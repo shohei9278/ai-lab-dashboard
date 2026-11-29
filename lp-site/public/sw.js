@@ -28,15 +28,11 @@ function keyOf(url) {
   return { key: url.pathname + (r !== null ? `?r=${r}` : ""), storable: ok };
 }
 
-// ページの HTML に、アプリの設定（<link rel="manifest">）があるか。rel の値を空白で区切った中に manifest があるかで見る（data-rel などは見ない）
-function hasManifest(html) {
-  for (const [tag] of html.matchAll(/<link\b[^>]*>/gi)) {
-    const m = /\srel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(tag);
-    const rel = m ? (m[1] ?? m[2] ?? m[3]) : "";
-    if (rel.toLowerCase().split(/\s+/).includes("manifest")) return true;
-  }
-  return false;
-}
+// ツールのページか。公開サイトが公開中の動くツールのページに出す、決まった形の manifest の link（lp-site/src/app/[slug]/page.tsx の metadata）があるかで見る
+// HTML を読み解かず、この形だけを探す（PR #248 の ai-review の指摘。正規表現で link を読むと、コメントや属性の中の > で見分けを間違える）
+const hasManifest = (html, pathname) => html.includes(`<link rel="manifest" href="${pathname}/manifest.webmanifest"`);
+// HTML の応答か（Content-Type の大文字・小文字と、charset などの付け足しは見ない）
+const isHtml = (res) => (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase() === "text/html";
 
 // 書き込み（残す・消す）は1つずつ順に行う
 let queue = Promise.resolve();
@@ -60,17 +56,17 @@ async function remember(url, key, storable, gen, res) {
   // 通信の失敗・5xx などは、保存を残したままにする
   if (!res.ok || res.type !== "basic") return;
   // 通信は成功したのに HTML でない・アプリの設定が付いていない（ツールでなくなった）なら、そのツールの保存を消す
-  if (!(res.headers.get("content-type") || "").includes("text/html")) return forget(url.pathname);
+  if (!isHtml(res)) return forget(url.pathname);
   const html = await res.text();
-  if (!hasManifest(html)) return forget(url.pathname);
+  if (!hasManifest(html, url.pathname)) return forget(url.pathname);
   if (!storable) return;
   const headers = new Headers(res.headers);
   headers.set(SAVED_AT, String(Date.now()));
   return serial(async () => {
     // 開き始めてから、このツールの保存を消していたら残さない
     if (genOf(url.pathname) !== gen) return;
+    // 先に消さずに置き換える（保存に失敗しても、前の分が残る）。置き換えた分は、いちばん新しいものとして後ろに回る
     const cache = await caches.open(CACHE);
-    await cache.delete(key);
     await cache.put(key, new Response(html, { status: res.status, statusText: res.statusText, headers }));
     // 多くても MAX_PAGES ページ。古いもの（先に入れたもの）から消す
     const keys = await cache.keys();
@@ -78,12 +74,15 @@ async function remember(url, key, storable, gen, res) {
   });
 }
 
-async function fallback(key) {
-  const cache = await caches.open(CACHE);
-  const hit = await cache.match(key);
-  const at = Number(hit?.headers.get(SAVED_AT));
-  if (!hit || !Number.isFinite(at) || Date.now() - at > MAX_AGE_MS) return Response.error();
-  return hit;
+// 通信できないときに、残した中身を出す。書き込みと同じ順番に並べ、先に決まった保存の削除が終わってから読む
+function fallback(key) {
+  return serial(async () => {
+    const cache = await caches.open(CACHE);
+    const hit = await cache.match(key);
+    const at = Number(hit?.headers.get(SAVED_AT));
+    if (!hit || !Number.isFinite(at) || Date.now() - at > MAX_AGE_MS) return Response.error();
+    return hit;
+  });
 }
 
 self.addEventListener("fetch", (e) => {
