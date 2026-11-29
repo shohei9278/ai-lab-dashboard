@@ -1,0 +1,71 @@
+import "./setup";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { test } from "node:test";
+import { db } from "../src/lib/db";
+import { EXPLORE_MANUAL, exploreDone, exploreMissingDone, exploreMissingPlan, exploreStats, missingOf } from "../src/lib/explore";
+import { EXPLORE_FREE_RULE, reviveIdea } from "../src/lib/loop";
+
+// 実験枠を枠なしにする第2段（docs/design-idea-free.md）
+
+const cand = (explore: number, payload: Record<string, unknown>, o: { practice?: number; ago?: string } = {}) =>
+  Number(db().prepare("INSERT INTO idea_candidates (at, batch_id, label, author_model, title, payload, practice, explore) VALUES (datetime('now', ?), 'b', 'A', 'claude-opus-5-5', ?, ?, ?, ?)")
+    .run(o.ago ?? "-1 hours", String(payload.title ?? "案"), JSON.stringify(payload), o.practice ?? 0, explore).lastInsertRowid);
+const miss = [{ what: "カメラで撮った写真を AI に見せる", why: "自分の部屋で遊べるので見せたくなる", how: "ページでカメラを開き、公開サイトのサーバーが AI に送る", human: "なし" }];
+
+test("足りない仕組みの形: 何が要るか・なぜ・どう作るかがそろったものだけ、3つまで。人の作業がなければ「なし」", () => {
+  assert.deepEqual(missingOf(miss), miss);
+  assert.deepEqual(missingOf([{ what: " メール ", why: "毎朝来る", how: "送る仕組み" }]), [{ what: "メール", why: "毎朝来る", how: "送る仕組み", human: "なし" }]);
+  for (const bad of [null, "x", [{}], [{ what: "a", why: "b" }], [{ what: "", why: "b", how: "c" }], [1]]) assert.deepEqual(missingOf(bad), [], JSON.stringify(bad));
+  assert.equal(missingOf(Array.from({ length: 5 }, () => miss[0])).length, 3);
+});
+
+test("実験枠の半分: 直近7日の中身で数え、1件ごとに少ないほうを頼む（同じなら今ない仕組みを使う案）", () => {
+  assert.deepEqual(exploreMissingPlan(1, { withMissing: 0, without: 0 }), [true]);
+  assert.deepEqual(exploreMissingPlan(2, { withMissing: 0, without: 0 }), [true, false]);
+  // 偏っていたら、2件とも少ないほうを頼む（交互にしない。PR #256 の ai-review の指摘）
+  assert.deepEqual(exploreMissingPlan(2, { withMissing: 3, without: 1 }), [false, false]);
+  assert.deepEqual(exploreMissingPlan(3, { withMissing: 1, without: 3 }), [true, true, true]);
+  assert.deepEqual(exploreMissingPlan(0), []);
+  // 数えるのは、頼んだ区分ではなく、案の中身（missing が1件以上あるか）。見るだけ・古い・ふつうの枠の案は数えない
+  db().exec("DELETE FROM idea_candidates");
+  cand(1, { title: "a", missing: miss });
+  cand(1, { title: "b", missing: [] }); // 今ない仕組みを頼んだが、書かなかった案
+  cand(EXPLORE_MANUAL, { title: "c", missing: miss }); // 手で出した実験枠の案も、実験枠の中の割合には数える
+  cand(1, { title: "d", missing: miss }, { practice: 1 });
+  cand(1, { title: "e", missing: miss }, { ago: "-8 days" });
+  cand(0, { title: "f", missing: miss });
+  assert.deepEqual(exploreMissingDone(), { withMissing: 2, without: 1 });
+});
+
+test("手で出した実験枠の案は、自動の1割の数え方に入れない。成績では実験枠として数える", () => {
+  db().exec("DELETE FROM idea_candidates");
+  cand(0, { title: "ふつう1" });
+  cand(0, { title: "ふつう2" });
+  cand(1, { title: "自動の実験枠" });
+  cand(EXPLORE_MANUAL, { title: "手の実験枠1" });
+  cand(EXPLORE_MANUAL, { title: "手の実験枠2" });
+  assert.deepEqual(exploreDone(), { ideas: 3, explore: 1 });
+  assert.equal(exploreStats().explore.ideas, 3);
+  assert.equal(exploreStats().normal.ideas, 2);
+});
+
+test("今ない仕組みが要る案は、仕組み待ちができるまで案件にしない（敗者復活でも）", async () => {
+  db().exec("DELETE FROM idea_candidates");
+  const idea = { title: "写真を見せる遊び", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, kind: "tool", aim: "spread", missing: miss };
+  const c = cand(1, idea);
+  const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(c).lastInsertRowid);
+  await assert.rejects(reviveIdea(req), /今ない仕組みが要るため/);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM projects WHERE title = '写真を見せる遊び'").get() as { n: number }).n, 0);
+});
+
+test("指示と採点: 実験枠だけ仕組みの枠を外し、「本当に作れるか」では採点しない", () => {
+  assert.match(EXPLORE_FREE_RULE, /今の仕組みにないもの/);
+  assert.match(EXPLORE_FREE_RULE, /missing に書く/);
+  const loop = fs.readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(loop, /tool なら本当に作れるか|tool なら、本当に作れるか/);
+  assert.match(loop, /今ある仕組みで作れるかでは減点しない/);
+  assert.match(loop, /今ない仕組みが要ること自体では減点しない/);
+  // 足りない仕組みのある案は、案件にしないで候補として残す（acceptOne）
+  assert.match(loop, /kind: "missing-skipped"|"missing-skipped"/);
+});

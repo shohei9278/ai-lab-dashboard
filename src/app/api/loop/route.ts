@@ -50,9 +50,11 @@ export async function POST(req: Request) {
         const mechanism = body.mechanism === undefined || body.mechanism === "" ? undefined : isIdeaMechanism(body.mechanism) ? body.mechanism : null;
         if (mechanism === null) throw new Error("使う仕組みの選び方が正しくありません");
         const deepAll = deep || !!mechanism;
+        // 枠: 実験枠だけ（全部を実験枠で出す。ジャンルは使わない。docs/design-idea-free.md の 5）
+        const exploreOnly = body.explore === true;
         if (deepAll && aim && AIMS[aim].kind !== "tool") throw new Error("じっくり案件では、需要を確かめる（事前登録LP）は選べません");
         ideaFree();
-        background(null, "アイデア出し", generateIdeas(theme, deepAll ? Math.min(count, 2) : count, deepAll, aim, genre, mechanism));
+        background(null, "アイデア出し", generateIdeas(theme, deepAll ? Math.min(count, 2) : count, deepAll, aim, exploreOnly ? undefined : genre, mechanism, exploreOnly));
         return NextResponse.json({ accepted: true });
       }
       case "decide": {

@@ -24,6 +24,8 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
   const aimNow = deepLike && aim && AIMS[aim].kind !== "tool" ? "" : aim;
   // ジャンル: 空なら設定の画面のジャンル（おまかせ）。選んだときは、この1回だけに使い、設定は変えない（11/27 に運営者が決めた）
   const [genre, setGenre] = useState("");
+  // 枠: おまかせ（全体の1割になるように実験枠を混ぜる）か、実験枠だけ（その回の案を全部、実験枠で出す。ジャンルは実験枠が選ぶので使わない。docs/design-idea-free.md の 5）
+  const [exploreOnly, setExploreOnly] = useState(false);
   const ideaBusy = useIdeaBusy();
   // 受け付けたら、会議は裏で進む（ライブで見られる）
   const [accepted, setAccepted] = useState(false);
@@ -64,6 +66,11 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
             どの案も「{MECHANISM_LABEL[mechanism]}」を使う、じっくり案件で出させます（使わない案は捨てます）。案件は人の作業待ちで止まるので、{mechanism === "api" ? "API の決まりを読んで承認してから" : "要るものを確かめてから"}「済み」にすると作り始めます。自動のアイデア出しには効きません。
           </p>
         )}
+        {exploreOnly && (
+          <p className="mt-1 text-xs text-ink-2">
+            その回の案を全部、実験枠で出させます。これまでの数字・効いた手・人気のジャンルを渡さず、まだ作ったことのないジャンルや形で考えさせます。今の仕組みにないものが要る案も出ます（その案は、仕組み待ちができるまで案件にせず、候補として残します）。ジャンルは実験枠が選ぶので、選べません。
+          </p>
+        )}
         {blocked && <p className="mt-1 text-xs text-ink-2">いまは{blocked}。押すと会議と採点だけ行い、案件にはしません（会議の記録には残ります）。</p>}
       </div>
       <div className="flex flex-wrap gap-2">
@@ -94,9 +101,19 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
           {IDEA_MECHANISM_KEYS.map((m) => <option key={m} value={m}>使う仕組み: {MECHANISM_LABEL[m]}</option>)}
         </select>
         <select
-          value={genre}
-          onChange={(e) => setGenre(e.target.value)}
+          value={exploreOnly ? "explore" : ""}
+          onChange={(e) => { const v = e.target.value === "explore"; setExploreOnly(v); if (v) setGenre(""); }}
           className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
+          aria-label="枠"
+        >
+          <option value="">枠: おまかせ</option>
+          <option value="explore">枠: 実験枠だけ</option>
+        </select>
+        <select
+          value={genre}
+          disabled={exploreOnly}
+          onChange={(e) => setGenre(e.target.value)}
+          className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm disabled:opacity-50"
           aria-label="ジャンル（この1回だけ）"
         >
           <option value="">ジャンル: 設定どおり</option>
@@ -115,11 +132,12 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
           disabled={!!busy || !!ideaBusy}
           onClick={async () => {
             setAccepted(false);
-            if (await run("受け付けています…", { action: "ideas", theme, count: n, deep, ...(aimNow ? { aim: aimNow } : {}), ...(genre ? { genre } : {}), ...(mechanism ? { mechanism } : {}) })) {
+            if (await run("受け付けています…", { action: "ideas", theme, count: n, deep, ...(aimNow ? { aim: aimNow } : {}), ...(genre && !exploreOnly ? { genre } : {}), ...(mechanism ? { mechanism } : {}), ...(exploreOnly ? { explore: true } : {}) })) {
               setTheme("");
               // ジャンルはこの1回だけなので、受け付けたら「設定どおり」に戻す（失敗したときは、選び直さずにもう一度押せるよう残す。PR #223 の ai-review の指摘）
               setGenre("");
               setMechanism("");
+              setExploreOnly(false);
               setAccepted(true);
             }
           }}

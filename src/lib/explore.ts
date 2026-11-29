@@ -16,9 +16,58 @@ export function exploreSlots(total: number, done: { ideas: number; explore: numb
   return Math.max(0, Math.min(total, want - done.explore));
 }
 
+// 自動の1割の数え方: 手で「実験枠だけ」を頼んで出した案（idea_candidates.explore = 2）は、数えない
+// （1割は自動の方の下限。手で出して1割を超えても、自動の方の実験枠は減らさない。docs/design-idea-free.md の 5。11/29 に運営者が決めた）
+export const EXPLORE_MANUAL = 2;
 export function exploreDone(): { ideas: number; explore: number } {
-  const r = db().prepare("SELECT COUNT(*) AS n, COALESCE(SUM(explore), 0) AS e FROM idea_candidates WHERE practice = 0 AND at >= datetime('now', '-7 days')").get() as { n: number; e: number };
+  const r = db().prepare("SELECT COUNT(*) AS n, COALESCE(SUM(explore = 1), 0) AS e FROM idea_candidates WHERE practice = 0 AND explore != ? AND at >= datetime('now', '-7 days')").get(EXPLORE_MANUAL) as { n: number; e: number };
   return { ideas: r.n, explore: r.e };
+}
+
+// ---- 実験枠の「今ない仕組み」（docs/design-idea-free.md の 1） ----
+// 実験枠の案は、今ない仕組みが要る案もよい。今ない仕組みは、案の missing（足りない仕組み）に書かせる
+export type MissingNeed = { what: string; why: string; how: string; human: string };
+export const MISSING_MAX = 3;
+// 案の missing を、決まった形にそろえる（3つまで。何が要るか・なぜ要るか・どう作るかがそろったものだけ。人の作業は、なければ「なし」）
+export function missingOf(v: unknown): MissingNeed[] {
+  if (!Array.isArray(v)) return [];
+  const str = (x: unknown, max: number) => (typeof x === "string" && x.trim() ? x.trim().slice(0, max) : "");
+  const out: MissingNeed[] = [];
+  for (const x of v) {
+    if (!x || typeof x !== "object") continue;
+    const o = x as Record<string, unknown>;
+    const m = { what: str(o.what, 100), why: str(o.why, 200), how: str(o.how, 300), human: str(o.human, 150) || "なし" };
+    if (!m.what || !m.why || !m.how) continue;
+    out.push(m);
+    if (out.length >= MISSING_MAX) break;
+  }
+  return out;
+}
+
+// 直近7日の実験枠の案のうち、今ない仕組みを使う案（missing が1件以上）とそうでない案の数（頼んだ区分ではなく、案の中身で数える）
+// 手で出した実験枠の案も数える（実験枠の中の割合なので）
+export function exploreMissingDone(): { withMissing: number; without: number } {
+  const rows = db().prepare("SELECT payload FROM idea_candidates WHERE practice = 0 AND explore >= 1 AND at >= datetime('now', '-7 days')").all() as { payload: string }[];
+  let withMissing = 0;
+  for (const r of rows) {
+    let m: unknown;
+    try { m = (JSON.parse(r.payload) as { missing?: unknown }).missing; } catch { continue; }
+    if (missingOf(m).length) withMissing++;
+  }
+  return { withMissing, without: rows.length - withMissing };
+}
+
+// 今回の実験枠の n 件それぞれに、今ない仕組みを使う案を頼むか（true）。1件ごとに、その回に割り当てた分も足して、少ないほうを頼む（同じなら true）
+// （実験枠の半分は、今ない仕組みを使う案にする。毎回1件でも、2件ずつでも、直近7日の偏りを縮める。PR #256 の ai-review の指摘）
+export function exploreMissingPlan(n: number, done = exploreMissingDone()): boolean[] {
+  let w = done.withMissing, o = done.without;
+  const out: boolean[] = [];
+  for (let i = 0; i < n; i++) {
+    const pick = w <= o;
+    out.push(pick);
+    if (pick) w++; else o++;
+  }
+  return out;
 }
 
 // 実験枠の案に渡す、これまで作ったジャンル（これ以外から選ばせる。数字や人気の順は渡さない）
@@ -31,7 +80,8 @@ type SlotStats = { ideas: number; avgScore: number | null; projects: number; pub
 // 実験枠とふつうの枠の成績（案の数・平均点・案件にした数・公開・訪問・登録や利用・続ける・撤退）
 export function exploreStats(): { explore: SlotStats; normal: SlotStats } {
   const one = (flag: 0 | 1): SlotStats => {
-    const c = db().prepare("SELECT COUNT(*) AS n, AVG(avg_score) AS a FROM idea_candidates WHERE practice = 0 AND explore = ?").get(flag) as { n: number; a: number | null };
+    // 手で出した実験枠の案（explore = 2）も、成績では実験枠として数える
+    const c = db().prepare(`SELECT COUNT(*) AS n, AVG(avg_score) AS a FROM idea_candidates WHERE practice = 0 AND ${flag ? "explore >= 1" : "explore = 0"}`).get() as { n: number; a: number | null };
     const p = db().prepare(
       `SELECT COUNT(*) AS n, SUM(public_slug IS NOT NULL) AS pub, SUM(stage = 'continued' OR growth_phase = 1) AS cont, SUM(stage = 'killed') AS killed
        FROM projects WHERE demo = 0 AND explore = ?`,
