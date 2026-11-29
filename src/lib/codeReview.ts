@@ -97,3 +97,19 @@ export function reviewContext(): { id: number; title: string; how: string | null
     "SELECT id, title, how, status, source, scene, score, note FROM plan_requests WHERE target = 'system' AND (status = 'open' OR decided_at >= datetime('now', '-60 days')) ORDER BY id DESC",
   ).all() as { id: number; title: string; how: string | null; status: string; source: string; scene: string | null; score: number | null; note: string | null }[];
 }
+
+// ---- 人の承認が要る提案（docs/design-idea-free.md の第1段） ----
+// 印を付けた提案から作られた PR（claude/proposal-<番号>）は、自動マージの見回りが、触れたファイルに関係なく人に回す（scripts/auto-merge.ts の proposalNeedsHuman）
+// 印は外さない（一度付けたら、その提案の PR はいつも人に回す）。仕組みを足す提案（アイデアの実験枠から）や、その提案にまとめたものに付ける
+
+export function markProposalHumanMerge(id: number, why: string): boolean {
+  const r = db().prepare("UPDATE plan_requests SET human_merge = 1 WHERE id = ? AND human_merge = 0").run(id);
+  if (r.changes) logEvent(null, "system", "proposal-human-merge", `提案箱 #${id} から作られた PR は、自動マージせずに人に回します（${why.slice(0, 120)}）`);
+  return !!db().prepare("SELECT 1 FROM plan_requests WHERE id = ? AND human_merge = 1").get(id);
+}
+
+// その提案に、人の承認が要るか。提案がなければ null
+export function proposalNeedsHumanMerge(id: number): boolean | null {
+  const r = db().prepare("SELECT human_merge FROM plan_requests WHERE id = ?").get(id) as { human_merge: number } | undefined;
+  return r ? r.human_merge === 1 : null;
+}
