@@ -431,6 +431,18 @@ CREATE TABLE IF NOT EXISTS tool_api_keys (
   key_name TEXT NOT NULL,
   at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- 外部の API の承認の版の番号（案件と API の名前ごと。承認を消しても残す。同じ名前で足し直しても、前の版の番号を使わない。PR #251 の ai-review の指摘）
+CREATE TABLE IF NOT EXISTS tool_api_revs (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  PRIMARY KEY (project_id, name)
+);
+-- Supabase に承認を書き始めた案件（書き始めたら残す。却下のときに、Supabase の決まりを消さないといけないかを見る。PR #251 の ai-review の指摘）
+CREATE TABLE IF NOT EXISTS tool_api_synced (
+  project_id INTEGER PRIMARY KEY REFERENCES projects(id),
+  at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 -- 運営者が承認した外部の API の決まり（案件と API の名前ごと）。rev は、決まりか鍵の登録が変わって承認し直すたびに進める
 CREATE TABLE IF NOT EXISTS tool_api_approvals (
   project_id INTEGER NOT NULL REFERENCES projects(id),

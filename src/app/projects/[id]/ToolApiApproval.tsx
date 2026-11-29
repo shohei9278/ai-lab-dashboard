@@ -8,7 +8,8 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 // 外部の API を使う案件の、API の決まりの承認と却下（docs/design-tool-limits.md の ②。toolApiApproval.ts）
 // 鍵が要る API は、運営者が Vercel に鍵の変数を入れてから承認する。鍵の値はここには出さず、入れる変数の名前だけを出す
 // digest: 画面に出した決まり一式と鍵の登録の印。承認のときに送り、サーバーの今のものと違えば止まる（apiNeedsDigest）
-export function ToolApiApproval({ id, apis, digest }: { id: number; apis: ApiNeedView[]; digest: string }) {
+// approvedAll: 承認の一式が、今の要るものの一式とぴったり同じか（サーバーの apiNeedsApproved。消した API の承認が残っていれば false）
+export function ToolApiApproval({ id, apis, digest, approvedAll }: { id: number; apis: ApiNeedView[]; digest: string; approvedAll: boolean }) {
   const router = useRouter();
   const { run, busy, error } = useLoopAction();
   const [present, setPresent] = useState<Record<string, boolean> | null>(null);
@@ -18,7 +19,7 @@ export function ToolApiApproval({ id, apis, digest }: { id: number; apis: ApiNee
   const [reason, setReason] = useState("");
   const invalid = apis.some((a) => !a.spec);
   const needKey = apis.some((a) => a.spec?.key);
-  const allApproved = apis.every((a) => a.approved);
+  const allApproved = approvedAll;
 
   async function checkKeys() {
     setChecking(true);

@@ -59,7 +59,11 @@ export function apiUrlProblem(raw: string, { allowQuery = false } = {}): string 
   let u: URL;
   try { u = new URL(raw); } catch { return "URL の形になっていません"; }
   if (u.protocol !== "https:" || !/^https:\/\//i.test(raw)) return "https の URL だけです";
-  const authority = raw.slice(8).split(/[/?#]/)[0];
+  // https:// の直後に、空でないホスト名だけがある形にする（余分な / や \・ユーザー名・ポートは、URL の読み方とずれるので受け付けない。PR #251 の ai-review の指摘）
+  const m = /^https:\/\/([^/?#\\@:\s]+)(?:[/?#][^\\\s]*)?$/i.exec(raw);
+  if (!m) return "https://ホスト名/パス の形にしてください（ユーザー名・ポート・余分な / や \\・空白は入れられません）";
+  try { if (new URL(`https://${m[1]}`).hostname !== u.hostname) return "ホスト名の読み方がずれます"; } catch { return "ホスト名の形になっていません"; }
+  const authority = m[1];
   if (u.username || u.password || authority.includes("@")) return "URL にユーザー名やパスワードは入れられません";
   if (u.port || authority.includes(":")) return "ポートの指定は入れられません";
   if (!allowQuery && (u.search || u.hash || /[?#]/.test(raw))) return "呼ぶ先の URL にはクエリ（?）や # を付けません（引数は params と fixed に書きます）";

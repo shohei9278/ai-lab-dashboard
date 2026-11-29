@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { approveToolApis, getProject, rejectToolApis } from "../src/lib/loop";
 import { needsOf } from "../src/lib/needs";
-import { apiApprovalOf, apiKeyRowFor, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiNeedsView, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "../src/lib/toolApiApproval";
+import { apiApprovalOf, apiSyncStarted, apiKeyRowFor, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiNeedsView, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "../src/lib/toolApiApproval";
 import { apiKeyVar, apiUrlProblem, isApiKeyVar, toolApiSpecOf, type ToolApiSpec } from "../lp-site/src/lp/toolApi";
 import { apiKeyPresence } from "../lp-site/src/lib/toolApiKeys";
 
@@ -53,6 +53,7 @@ test("呼ぶ先の URL: https・決まったホストだけ。IP アドレスや
   assert.equal(apiUrlProblem("https://api.open-meteo.com/v1/forecast"), null);
   for (const bad of ["ftp://a.org/x", "https://10.0.0.1/x", "https://2130706433/x", "https://svc.internal/x", "https://printer.local/x", "https://intra/x", "notaurl",
     // 正規化で消えるもの（PR #251 の ai-review の指摘）
+    "https:///api.open-meteo.com/v1/forecast", "https:\\\\api.open-meteo.com/v1", "https://api.open-meteo.com\\v1", "https://api.open-meteo.com:/v1",
     "https://api.open-meteo.com:443/v1/forecast", "https://api.open-meteo.com/v1/forecast?", "https://api.open-meteo.com/v1/forecast#", "https://svc.internal./x", "https://api.open-meteo.com./v1", "https://@api.open-meteo.com/v1", "HTTPS://api.open-meteo.com/v1 "]) assert.notEqual(apiUrlProblem(bad), null, bad);
   assert.equal(apiUrlProblem("https://open-meteo.com/en/docs?x=1#y", { allowQuery: true }), null);
 });
@@ -165,69 +166,89 @@ test("鍵があるかを公開サイトに聞く: 合言葉・URL がなけれ�
 });
 
 // Supabase（PostgREST）への書き込みを、通信を差し替えて受ける
-async function withFakeSupabase(fn: (calls: { method: string; url: string }[], fail: { on: string | null }) => Promise<void>) {
+type Call = { method: string; url: string; body: unknown };
+async function withFakeSupabase(fn: (calls: Call[], fail: { on: boolean }) => Promise<void>) {
   const saved = { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY, fetch: globalThis.fetch };
   process.env.SUPABASE_URL = "https://sb.example.org";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "k";
-  const calls: { method: string; url: string }[] = [];
-  const fail = { on: null as string | null };
+  const calls: Call[] = [];
+  const fail = { on: false };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = decodeURIComponent(String(input instanceof Request ? input.url : input));
     const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-    calls.push({ method, url });
-    if (fail.on === method) return new Response(JSON.stringify({ message: "boom" }), { status: 500, headers: { "content-type": "application/json" } });
-    return new Response(null, { status: method === "POST" ? 201 : 204 });
+    calls.push({ method, url, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
+    if (fail.on) return new Response(JSON.stringify({ message: "boom" }), { status: 500, headers: { "content-type": "application/json" } });
+    return new Response(null, { status: 204 });
   }) as typeof fetch;
   try { await fn(calls, fail); } finally {
     globalThis.fetch = saved.fetch;
     for (const [k, v] of [["SUPABASE_URL", saved.url], ["SUPABASE_SERVICE_ROLE_KEY", saved.key]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 }
+const rpcRows = (c: Call) => ((c.body as { p_rows: { name: string; rev: number }[] }).p_rows).map((r) => `${r.name}:${r.rev}`);
 
-test("承認: 画面で見た印が今のものと同じときだけ。案件の承認を今の一式に置き換える（PR #251 の ai-review の指摘）", async () => {
-  await withFakeSupabase(async (calls) => {
+test("承認: 画面で見た印が今のものと同じときだけ。Supabase の1つの関数で、案件の承認を今の一式に置き換える（PR #251 の ai-review の指摘）", async () => {
+  await withFakeSupabase(async (calls, fail) => {
     const map = { ...spec, name: "map", url: "https://tile.example.net/x" };
+    const both = JSON.stringify(needsOf([{ kind: "api", what: "天気", why: "", api: spec }, { kind: "api", what: "地図", why: "", api: map }]));
     const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }, { kind: "api", what: "地図", why: "", api: map }]);
     await assert.rejects(approveToolApis(id, "old"), /読み直して/);
     assert.equal(calls.length, 0);
-    await approveToolApis(id, apiNeedsDigest(getProject(id)!));
-    assert.ok(apiApprovalOf(id, "weather") && apiApprovalOf(id, "map"));
-    assert.equal(apiNeedsApproved(getProject(id)!), true);
-    assert.deepEqual(calls.map((c) => c.method), ["POST", "DELETE"]);
-    // 地図を外して承認し直すと、地図の承認は SQLite からも Supabase からも消す
-    db().prepare("UPDATE projects SET needs = ? WHERE id = ?").run(JSON.stringify(needsOf([{ kind: "api", what: "天気", why: "", api: spec }])), id);
+    // Supabase に書けなければ、手元には承認を残さない（書き始めた印だけ残す）
+    fail.on = true;
+    await assert.rejects(approveToolApis(id, apiNeedsDigest(getProject(id)!)), /Supabase に書けませんでした/);
+    assert.equal(apiApprovalOf(id, "weather"), null);
+    assert.equal(apiSyncStarted(id), true);
+    fail.on = false;
     calls.length = 0;
     await approveToolApis(id, apiNeedsDigest(getProject(id)!));
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/rpc\/replace_tool_api_specs$/);
+    assert.deepEqual(rpcRows(calls[0]), ["weather:1", "map:1"]);
+    assert.equal(apiNeedsApproved(getProject(id)!), true);
+    // 地図を外すと、残った天気が承認済みでも、一式が違うので承認済みではない。承認し直すと地図の承認は消える
+    db().prepare("UPDATE projects SET needs = ? WHERE id = ?").run(JSON.stringify(needsOf([{ kind: "api", what: "天気", why: "", api: spec }])), id);
+    assert.equal(apiNeedsApproved(getProject(id)!), false);
+    calls.length = 0;
+    await approveToolApis(id, apiNeedsDigest(getProject(id)!));
+    assert.deepEqual(rpcRows(calls[0]), ["weather:1"]);
     assert.equal(apiApprovalOf(id, "map"), null);
-    assert.ok(apiApprovalOf(id, "weather"));
-    assert.match(calls[1].url, /project_id=eq\.\d+.*name=not\.in\.\(weather\)/);
+    assert.equal(apiNeedsApproved(getProject(id)!), true);
+    // 消した地図を同じ名前で足し直すと、前の版（1）は使わず2にする
+    db().prepare("UPDATE projects SET needs = ? WHERE id = ?").run(both, id);
+    calls.length = 0;
+    await approveToolApis(id, apiNeedsDigest(getProject(id)!));
+    assert.deepEqual(rpcRows(calls[0]), ["weather:1", "map:2"]);
   });
 });
 
-test("承認と却下は、1つの案件で1つずつ。却下は手元の記録がなくても Supabase の決まりを消し、消せなければ見送らない（PR #251 の ai-review の指摘）", async () => {
+test("承認と却下は、1つの案件で1つずつ。却下は、Supabase に書き始めたことがあれば消してから見送り、消せなければ見送らない（PR #251 の ai-review の指摘）", async () => {
   await withFakeSupabase(async (calls, fail) => {
     const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }]);
-    fail.on = "DELETE";
-    await assert.rejects(rejectToolApis(id, ""), /もう一度却下/);
-    assert.equal(getProject(id)!.stage, "idea");
-    fail.on = null;
     // 承認の途中（Supabase を待っている間）に却下が来たら、却下は止める
     const approving = approveToolApis(id, apiNeedsDigest(getProject(id)!));
     await assert.rejects(rejectToolApis(id, ""), /ほかで進めています/);
     await approving;
+    fail.on = true;
+    await assert.rejects(rejectToolApis(id, ""), /もう一度却下/);
+    assert.equal(getProject(id)!.stage, "idea");
+    fail.on = false;
     calls.length = 0;
     await rejectToolApis(id, "やめる");
     assert.equal(getProject(id)!.stage, "rejected");
     assert.equal(apiApprovalOf(id, "weather"), null);
-    assert.deepEqual(calls.map((c) => c.method), ["DELETE"]);
-    assert.match(calls[0].url, /tool_api_specs\?project_id=eq\.\d+$/);
+    assert.equal(apiSyncStarted(id), false);
+    assert.equal(calls.length, 1);
+    assert.deepEqual((calls[0].body as { p_rows: unknown[] }).p_rows, []);
   });
 });
 
-test("却下: 人の作業待ちの API の案件だけ、案件を終える", async () => {
-  await withFakeSupabase(async () => {
+test("却下: 承認を書き始めたことがない案件は、Supabase に頼らずに見送る（PR #251 の ai-review の指摘）", async () => {
+  await withFakeSupabase(async (calls, fail) => {
+    fail.on = true;
     const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }]);
     await rejectToolApis(id, "料金が高い");
+    assert.equal(calls.length, 0);
     assert.equal(getProject(id)!.stage, "rejected");
     assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'api-reject'").get(id) as { message: string }).message, /料金が高い/);
     await assert.rejects(rejectToolApis(id, ""), /人の作業待ち/);

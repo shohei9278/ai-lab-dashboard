@@ -41,7 +41,7 @@ import { researchText } from "./research";
 import { budgetState } from "./budget";
 import { deepAllowance, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
-import { apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
+import { apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
 import { TOOL_API_VISITOR_DAY_MAX, apiKeyVar } from "../../lp-site/src/lp/toolApi";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
@@ -718,10 +718,11 @@ export function markNeedsDone(projectId: number): Promise<void> {
 
 // ---- 外部の API の承認と却下（docs/design-tool-limits.md の ②。toolApiApproval.ts） ----
 
-function apiWaitingProject(projectId: number): ProjectRow {
+// allowSynced: 要るものに API がなくても、Supabase に承認を書き始めたことがあれば通す（却下で、残った承認を消せるように）
+function apiWaitingProject(projectId: number, { allowSynced = false } = {}): ProjectRow {
   const p = getProject(projectId);
   if (!p || !p.needs || p.needs_done || p.stage !== "idea") throw new Error("人の作業待ちの案件ではありません");
-  if (!apiNeedsOf(p).length) throw new Error("この案件には、外部の API の要るものがありません");
+  if (!apiNeedsOf(p).length && !(allowSynced && apiSyncStarted(p.id))) throw new Error("この案件には、外部の API の要るものがありません");
   return p;
 }
 
@@ -768,25 +769,26 @@ export function approveToolApis(projectId: number, digest: string): Promise<void
     // 待っている間に、案件や決まりが変わっていないか（見送った・ほかで決まりが変わった）を確かめ直してから書く
     const now = apiWaitingProject(projectId);
     if (digest !== apiNeedsDigest(now)) throw new Error("API の決まりか鍵の登録が、承認の途中で変わりました。画面を読み直してください");
-    const at = new Date().toISOString();
-    const names = items.map((i) => i.spec.name);
-    const up = await sb().from("tool_api_specs").upsert(items.map((i) => ({ project_id: p.id, name: i.spec.name, spec: i.spec, key_var: i.keyVar, rev: i.rev, approved_at: at })), { onConflict: "project_id,name" });
-    if (up.error) throw new Error(`承認した決まりを Supabase に書けませんでした（${up.error.message.slice(0, 120)}）`);
-    const del = await sb().from("tool_api_specs").delete().eq("project_id", p.id).not("name", "in", `(${names.join(",")})`);
-    if (del.error) throw new Error(`今の一式にない承認を Supabase から消せませんでした（${del.error.message.slice(0, 120)}）。もう一度承認してください`);
+    // 書き始める前に印を残す（途中で止まっても、却下のときに Supabase を消すように）。置き換えは Supabase の1つの関数で行い、失敗したら何も変わらない
+    markApiSyncStarted(p.id);
+    const { error } = await sb().rpc("replace_tool_api_specs", { p_project_id: p.id, p_rows: items.map((i) => ({ name: i.spec.name, spec: i.spec, key_var: i.keyVar, rev: i.rev })) });
+    if (error) throw new Error(`承認した決まりを Supabase に書けませんでした（${error.message.slice(0, 120)}）`);
     saveApiApprovals(p.id, items);
     logEvent(p.id, "human", "api-approve", `外部の API の決まりを承認しました（${items.map((i) => `${i.spec.name}: ${i.spec.provider}・版${i.rev}${i.keyVar ? `・鍵 ${i.keyVar}` : ""}`).join(" / ")}）`);
   });
 }
 
 // 運営者が、案件の外部の API を却下する。案件は終える（見送り）
-// 手元の記録に関係なく、Supabase の決まりを毎回消す（承認の途中で止まって、Supabase にだけ残っている分も消す。消せなければ見送らずに止め、もう一度押せるようにする）
+// Supabase に承認を書き始めたことがある案件は、Supabase の決まりを消してから見送る（承認の途中で止まって、Supabase にだけ残っている分も消す。消せなければ見送らずに止め、もう一度押せるようにする）
+// 書き始めたことがない案件は、Supabase に頼らずに見送る（Supabase が止まっていても見送れる。PR #251 の ai-review の指摘）
 export function rejectToolApis(projectId: number, reason: string): Promise<void> {
   return withApiLock(projectId, async () => {
-    const p = apiWaitingProject(projectId);
-    const { error } = await sb().from("tool_api_specs").delete().eq("project_id", p.id);
-    if (error) throw new Error(`承認した決まりを Supabase から消せませんでした（${error.message.slice(0, 120)}）。もう一度却下してください`);
-    db().prepare("DELETE FROM tool_api_approvals WHERE project_id = ?").run(p.id);
+    const p = apiWaitingProject(projectId, { allowSynced: true });
+    if (apiSyncStarted(p.id)) {
+      const { error } = await sb().rpc("replace_tool_api_specs", { p_project_id: p.id, p_rows: [] });
+      if (error) throw new Error(`承認した決まりを Supabase から消せませんでした（${error.message.slice(0, 120)}）。もう一度却下してください`);
+    }
+    clearApiApprovals(p.id);
     setStage(p.id, "rejected");
     const r = reason.trim().slice(0, 200);
     logEvent(p.id, "human", "api-reject", `外部の API を却下したため、案件を終えました${r ? `（${r}）` : ""}`);

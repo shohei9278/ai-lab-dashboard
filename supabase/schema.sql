@@ -435,3 +435,21 @@ create table if not exists tool_api_specs (
 );
 alter table tool_api_specs enable row level security;
 revoke all on tool_api_specs from anon, authenticated;
+-- 書くのはダッシュボード（service_role）だけ。新しい表に既定の権限が付かない Supabase でも書けるよう、権限を明示する（PR #251 の ai-review の指摘）
+grant select, insert, update, delete on tool_api_specs to service_role;
+
+-- 案件の承認を、今の一式に置き換える（一式にない名前を消し、一式を書く）。1回の操作で行い、途中で失敗したら何も変えない（PR #251 の ai-review の指摘）
+-- p_rows: [{"name": …, "spec": {…}, "key_var": … か null, "rev": …}]。空の配列なら、案件の承認を全部消す
+create or replace function replace_tool_api_specs(p_project_id integer, p_rows jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if jsonb_typeof(p_rows) <> 'array' then raise exception 'p_rows must be an array'; end if;
+  delete from tool_api_specs where project_id = p_project_id
+    and name not in (select r->>'name' from jsonb_array_elements(p_rows) r);
+  insert into tool_api_specs (project_id, name, spec, key_var, rev, approved_at)
+    select p_project_id, r->>'name', r->'spec', nullif(r->>'key_var', ''), (r->>'rev')::integer, now()
+    from jsonb_array_elements(p_rows) r
+  on conflict (project_id, name) do update set spec = excluded.spec, key_var = excluded.key_var, rev = excluded.rev, approved_at = excluded.approved_at;
+end $$;
+revoke all on function replace_tool_api_specs(integer, jsonb) from public, anon, authenticated;
+grant execute on function replace_tool_api_specs(integer, jsonb) to service_role;

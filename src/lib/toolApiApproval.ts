@@ -69,9 +69,13 @@ export function apiSpecApproved(projectId: number, spec: ToolApiSpec): boolean {
 }
 
 // 案件の外部の API が、全部、今の形のまま承認されているか（要るものに API がなければ true）
+// 承認の一式が、今の要るものの一式とぴったり同じときだけ true（要るものから消した API の承認が残っていれば false。PR #251 の ai-review の指摘）
 export function apiNeedsApproved(p: Pick<ProjectRow, "id" | "needs">): boolean {
   const needs = apiNeedsOf(p);
-  return needs.every((n) => !!n.spec && apiSpecApproved(p.id, n.spec));
+  if (!needs.every((n) => !!n.spec && apiSpecApproved(p.id, n.spec))) return false;
+  const approved = (db().prepare("SELECT name FROM tool_api_approvals WHERE project_id = ?").all(p.id) as { name: string }[]).map((r) => r.name).sort();
+  const current = needs.map((n) => n.spec!.name).sort();
+  return approved.length === current.length && approved.every((n, i) => n === current[i]);
 }
 
 // 承認の画面に出すもの（読むだけ。鍵の番号がまだなければ、変数の名前は null）
@@ -119,10 +123,23 @@ export async function apiKeysPresent(names: string[], fetcher: typeof fetch = fe
 }
 
 // 次に承認したときの版。決まりか鍵の登録が変わったときだけ進める（Supabase に先に書くため、書く前に決める）
+// 版の番号は tool_api_revs で数え、承認を消しても戻さない（消した API を同じ名前で足し直しても、前の版の番号を使わない。PR #251 の ai-review の指摘）
 export function nextApiRev(projectId: number, spec: ToolApiSpec, keyId: number | null): number {
   const prev = apiApprovalOf(projectId, spec.name);
-  if (!prev) return 1;
-  return prev.spec === JSON.stringify(spec) && prev.key_id === keyId ? prev.rev : prev.rev + 1;
+  if (prev && prev.spec === JSON.stringify(spec) && prev.key_id === keyId) return prev.rev;
+  const last = (db().prepare("SELECT rev FROM tool_api_revs WHERE project_id = ? AND name = ?").get(projectId, spec.name) as { rev: number } | undefined)?.rev ?? 0;
+  return Math.max(last, prev?.rev ?? 0) + 1;
+}
+
+// Supabase に承認を書き始めた印（却下のときに、Supabase の決まりを消さないといけないかを見る）
+export const apiSyncStarted = (projectId: number): boolean => !!db().prepare("SELECT 1 FROM tool_api_synced WHERE project_id = ?").get(projectId);
+export const markApiSyncStarted = (projectId: number): void => { db().prepare("INSERT OR IGNORE INTO tool_api_synced (project_id) VALUES (?)").run(projectId); };
+// 却下で Supabase の決まりを消せたあとに、手元の承認と印を消す
+export function clearApiApprovals(projectId: number): void {
+  db().transaction(() => {
+    db().prepare("DELETE FROM tool_api_approvals WHERE project_id = ?").run(projectId);
+    db().prepare("DELETE FROM tool_api_synced WHERE project_id = ?").run(projectId);
+  })();
 }
 
 // 承認したものを SQLite に書く（Supabase に書けたあとに呼ぶ）。案件の承認を、今の一式に置き換える（一式にない名前の承認は消す。PR #251 の ai-review の指摘）
@@ -133,6 +150,7 @@ export function saveApiApprovals(projectId: number, items: { spec: ToolApiSpec; 
     for (const { spec, keyId, rev } of items) {
       db().prepare("INSERT INTO tool_api_approvals (project_id, name, spec, key_id, rev, approved_at) VALUES (?, ?, ?, ?, ?, datetime('now')) ON CONFLICT (project_id, name) DO UPDATE SET spec = excluded.spec, key_id = excluded.key_id, rev = excluded.rev, approved_at = excluded.approved_at")
         .run(projectId, spec.name, JSON.stringify(spec), keyId, rev);
+      db().prepare("INSERT INTO tool_api_revs (project_id, name, rev) VALUES (?, ?, ?) ON CONFLICT (project_id, name) DO UPDATE SET rev = max(rev, excluded.rev)").run(projectId, spec.name, rev);
     }
   })();
 }
