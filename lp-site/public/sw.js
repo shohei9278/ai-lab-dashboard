@@ -2,33 +2,60 @@
 // - ツールのページ（/p72 など。公開サイトの案件のページは p と番号）を開いたときだけ、まず通信で取りに行き、
 //   取れたら最後に開いた中身として残し、通信できないときは残した中身を出す（電波が弱いところで開けないことを減らす）
 // - 残すのは、アプリの設定（manifest）が付いた HTML、つまり公開中の動くツールのページだけ（事前登録のページなど、ツールのないページは残さない）
-// - 残すときの名前は、パスと、表示を変えるクエリ（結果の番号 ?r= など）。数えるための印（?s=）だけは除く（結果つきのリンクを取り違えない）
+// - 残すときの名前は、パスと結果の番号（?r=）だけ。数えるための印（?s=）は除く。それ以外のクエリが付いた URL は残さない
+//   （広告の印などで同じページがたまり続けないように。PR #247 の ai-review の指摘）
+// - 通信して、公開を終えた（404・410）・ツールでなくなった（manifest がない）と分かったら、そのツールの保存（結果つきの分も）を消す
+// - 残したものは14日で使わない。残すのは多くても30ページで、古いものから消す
 // - 書き込みが終わるまで Service Worker を止めない（waitUntil）。ページの応答は待たせない
 // - ほかのリクエスト（画像・API・ほかのページ）には手を出さない。残すのはページの HTML だけで、訪問者の入力や保存したものは残さない
-// （PR #247 の ai-review の指摘）
-const CACHE = "lab-tool-pages-v2";
+const CACHE = "lab-tool-pages-v3";
 const TOOL_PAGE = /^\/p\d{1,6}$/;
+const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const MAX_PAGES = 30;
+const SAVED_AT = "x-lab-saved-at";
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("lab-tool-pages-") && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
+// 残すときの名前（パスと結果の番号だけ）と、残してよい URL か（結果の番号と ?s= 以外のクエリがない）
 function keyOf(url) {
-  const q = new URLSearchParams(url.search);
-  q.delete("s");
-  q.sort();
-  const rest = q.toString();
-  return url.pathname + (rest ? `?${rest}` : "");
+  const r = url.searchParams.get("r");
+  const ok = [...url.searchParams.keys()].every((k) => k === "r" || k === "s") && (r === null || /^\d{1,2}$/.test(r));
+  return { key: url.pathname + (r !== null && /^\d{1,2}$/.test(r) ? `?r=${r}` : ""), storable: ok };
 }
 
-async function remember(key, res) {
-  if (!res.ok || res.type !== "basic" || !(res.headers.get("content-type") || "").includes("text/html")) return;
-  const html = await res.clone().text();
-  // アプリの設定が付いたページだけ（公開中の動くツールのページ）
-  if (!/<link[^>]+rel="manifest"/i.test(html)) return;
+// そのツールの保存を全部消す（結果つきの分も）
+async function forget(pathname) {
   const cache = await caches.open(CACHE);
-  await cache.put(key, res);
+  const keys = await cache.keys();
+  await Promise.all(keys.filter((k) => new URL(k.url).pathname === pathname).map((k) => cache.delete(k)));
+}
+
+async function remember(url, key, storable, res) {
+  if (res.status === 404 || res.status === 410) return forget(url.pathname);
+  if (!res.ok || res.type !== "basic" || !(res.headers.get("content-type") || "").includes("text/html")) return;
+  const html = await res.text();
+  // アプリの設定が付いていない（ツールでなくなった）なら、そのツールの保存を消す
+  if (!/<link[^>]+rel="manifest"/i.test(html)) return forget(url.pathname);
+  if (!storable) return;
+  const headers = new Headers(res.headers);
+  headers.set(SAVED_AT, String(Date.now()));
+  const cache = await caches.open(CACHE);
+  await cache.delete(key);
+  await cache.put(key, new Response(html, { status: res.status, statusText: res.statusText, headers }));
+  // 多くても MAX_PAGES ページ。古いもの（先に入れたもの）から消す
+  const keys = await cache.keys();
+  await Promise.all(keys.slice(0, Math.max(0, keys.length - MAX_PAGES)).map((k) => cache.delete(k)));
+}
+
+async function fallback(key) {
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(key);
+  const at = Number(hit?.headers.get(SAVED_AT));
+  if (!hit || !Number.isFinite(at) || Date.now() - at > MAX_AGE_MS) return Response.error();
+  return hit;
 }
 
 self.addEventListener("fetch", (e) => {
@@ -36,13 +63,13 @@ self.addEventListener("fetch", (e) => {
   if (req.method !== "GET" || req.mode !== "navigate") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || !TOOL_PAGE.test(url.pathname)) return;
-  const key = keyOf(url);
+  const { key, storable } = keyOf(url);
   e.respondWith(
     fetch(req)
       .then((res) => {
-        e.waitUntil(remember(key, res.clone()).catch(() => {}));
+        e.waitUntil(remember(url, key, storable, res.clone()).catch(() => {}));
         return res;
       })
-      .catch(() => caches.open(CACHE).then((c) => c.match(key)).then((hit) => hit || Response.error())),
+      .catch(() => fallback(key)),
   );
 });
