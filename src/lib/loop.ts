@@ -32,7 +32,7 @@ import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
 import { planIdeaNote, planPausesNew } from "./plan";
-import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf } from "./explore";
+import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
 import { CANVAS_HELPERS_JS, TWEEN_JS } from "./toolParts";
 import { outsideText, recordVoiceEffects } from "./outside";
@@ -74,6 +74,7 @@ export type Idea = {
   needs?: Need[]; // じっくり案件で、作るのに要るもの（保存の場所・外部のAPI・その場でAIを呼ぶ など。要るものがあれば、人の作業待ちで止める。人が「済み」にしたら作り始める）
   // 実験枠の案で、今ない仕組みが要るとき: 足りない仕組み（explore.ts の missingOf でそろえる。docs/design-idea-free.md）。ふつうの枠では書かない
   missing?: unknown;
+  missing_declared?: boolean; // 足りない仕組みに何か書いてあったか（保存するときに付ける。形が正しくなくても true。explore.ts の normalizeIdeaMissing）
   aim?: Aim; // ねらい（aims.ts）。形（kind）はねらいから決まる
   genre?: string; // ジャンル（短い言葉）
 };
@@ -3533,7 +3534,8 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
         for (const idea of ideas) {
           liveNote({ who: modelLabel(author), provider: prov(author), kind: `アイデアを提案（${explore ? `${EXPLORE_LABEL}・` : ""}${AIMS[aimOfIdea(idea)].label}・${idea.kind === "tool" ? "動くツール" : "事前登録LP"}${idea.genre ? `・${idea.genre}` : ""}・${idea.season === "seasonal" ? "季節もの" : "1年中"}）`, text: `「${idea.title}」— ${idea.solution}${idea.channel ? `\n届け方: ${idea.channel}` : ""}`, batch: batchId });
         }
-        return ideas.map((idea) => ({ author, idea, explore }));
+        // 足りない仕組みは、保存する前に整え、何か書いてあったかを印で残す（explore.ts の normalizeIdeaMissing）
+        return ideas.map((idea) => ({ author, idea: normalizeIdeaMissing(idea), explore }));
       } catch (e) {
         setStep(act, title, modelLabel(author), "失敗しました");
         logEvent(null, "system", "idea-error", `${modelLabel(author)}のアイデア出し${explore ? `（${EXPLORE_LABEL}）` : ""}に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
@@ -3655,7 +3657,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
     const skip = (kind: string, text: string) => { if (!dry) logEvent(null, "system", kind, text); return false; };
     // 今ない仕組みが要る案は、仕組み待ち（docs/design-idea-free.md の第3段）ができるまで案件にしない（アイデアの候補として記録するだけ。止める仕組みがないまま作り始めないように）
     // 書きかけ（形が正しくない）の足りない仕組みも、書いてあれば案件にしない（PR #258 の ai-review の指摘）
-    if (missingDeclared(c.idea.missing)) {
+    if (missingDeclared(c.idea.missing, c.idea.missing_declared)) {
       const missing = missingOf(c.idea.missing);
       return skip("missing-skipped", `アイデア「${c.idea.title}」は、今ない仕組み（${missing.map((m) => m.what).join("・") || "書きかけ"}）が要るため、今は案件にしません（仕組み待ちができるまで、候補として残します）`);
     }
@@ -3719,7 +3721,7 @@ function proposeRevival(losers: Candidate[]) {
   if (db().prepare("SELECT 1 FROM plan_requests WHERE source = 'revival' AND created_at >= datetime('now', '-1 day')").get()) return;
   const best = losers
     .map((c) => ({ c, top: db().prepare("SELECT scorer_model, score, reason FROM idea_scores WHERE candidate_id = ? AND scorer_model != ? ORDER BY score DESC LIMIT 1").get(c.id, c.author) as { scorer_model: string; score: number; reason: string | null } | undefined }))
-    .filter((x) => !missingDeclared(x.c.idea.missing) && (x.c.avg >= 7 || (x.top && x.top.score >= 9)))
+    .filter((x) => !missingDeclared(x.c.idea.missing, x.c.idea.missing_declared) && (x.c.avg >= 7 || (x.top && x.top.score >= 9)))
     .sort((a, b) => b.c.avg - a.c.avg)[0];
   if (!best) return;
   const { c, top } = best;
@@ -3739,7 +3741,7 @@ export async function reviveIdea(requestId: number): Promise<number> {
   if (!row || row.selected) throw new Error("この案は、すでに案件になっています");
   const idea = JSON.parse(row.payload) as Idea;
   // 今ない仕組みが要る案は、仕組み待ちができるまで案件にしない（docs/design-idea-free.md の第3段）
-  if (missingDeclared(idea.missing)) throw new Error("この案は今ない仕組みが要るため、仕組み待ちができるまで案件にできません");
+  if (missingDeclared(idea.missing, idea.missing_declared)) throw new Error("この案は今ない仕組みが要るため、仕組み待ちができるまで案件にできません");
   const peer = db().prepare("SELECT AVG(score) AS a FROM idea_scores WHERE candidate_id = ? AND scorer_model != ?").get(row.id, row.author_model) as { a: number | null };
   const conf = peer.a !== null ? { value: peer.a / 10, source: "他社のAIによる採点の平均" } : selfConfidence(idea);
   const id = insertProject(idea, "", { ...nextMode(conf), confidence: conf.value }, "manual", row.author_model, row.explore >= 1); // 手で出した実験枠の案（explore = 2）も、実験枠の案件にする（PR #258 の ai-review の指摘）

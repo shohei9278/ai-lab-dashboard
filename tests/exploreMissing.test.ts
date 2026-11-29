@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { EXPLORE_MANUAL, exploreDone, exploreMissingDone, exploreMissingPlan, exploreStats, missingDeclared, missingOf } from "../src/lib/explore";
+import { EXPLORE_MANUAL, exploreDone, exploreMissingDone, exploreMissingPlan, exploreStats, missingDeclared, missingOf, normalizeIdeaMissing } from "../src/lib/explore";
 import { EXPLORE_FREE_RULE, getProject, reviveIdea } from "../src/lib/loop";
 
 // 実験枠を枠なしにする第2段（docs/design-idea-free.md）
@@ -75,7 +75,10 @@ test("書きかけの足りない仕組みも、書いてあれば案件にし�
     assert.equal(missingDeclared(v), true, JSON.stringify(v));
     assert.equal(missingOf(v).length, 0); // 形としては正しくないが
   }
-  for (const v of [undefined, null, [], "", [{}], [{ what: " " }], {}]) assert.equal(missingDeclared(v), false, JSON.stringify(v));
+  for (const v of [undefined, null, [], "", [{}], [{ what: " " }], {}, [[], {}], [{ what: [] }]]) assert.equal(missingDeclared(v), false, JSON.stringify(v));
+  // 入れ子・数など、文字でない書き方も、書いてあるとみなす（PR #258 の ai-review の指摘）
+  for (const v of [[{ what: ["ログイン"] }], [{ what: { name: "ログイン" } }], [1], { what: "ログイン" }, "ログイン", 0, true]) assert.equal(missingDeclared(v), true, JSON.stringify(v));
+  assert.equal(missingDeclared(undefined, true), true);
   db().exec("DELETE FROM idea_candidates");
   const idea = { title: "ログインして続きから遊ぶ", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, kind: "tool", aim: "return", missing: [{ what: "ログイン", why: "続きから遊ぶ" }] };
   const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(cand(1, idea)).lastInsertRowid);
@@ -95,4 +98,26 @@ test("答えの見本の missing の欄は、実験枠のときだけ見せる�
   const loop = fs.readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   assert.match(loop, /\$\{explore \? `"missing":\[\{"what":/);
   assert.doesNotMatch(loop, /（実験枠の案で、今ない仕組みが要るときだけ。ふつうは書かない）/);
+});
+
+test("保存する前に足りない仕組みを整え、何か書いてあったかを印で残す（PR #258 の ai-review の指摘）", async () => {
+  const many = Array.from({ length: 5 }, (_, i) => ({ ...miss[0], what: `仕組み${i}` }));
+  const n = normalizeIdeaMissing({ title: "t", missing: [...many, { what: "書きかけ" }] });
+  assert.equal((n.missing as unknown[]).length, 3);
+  assert.equal(n.missing_declared, true);
+  // 形が正しいものが1つもなくても、印は残る
+  const broken = normalizeIdeaMissing({ title: "t", missing: [{ what: ["ログイン"] }] });
+  assert.deepEqual(broken.missing, []);
+  assert.equal(broken.missing_declared, true);
+  assert.equal(missingDeclared(broken.missing, broken.missing_declared), true);
+  // 何も書いていなければ、欄ごと外す
+  const empty: { title: string; missing?: unknown } = { title: "t", missing: [] };
+  const none: { title: string; missing?: unknown } = { title: "t" };
+  assert.deepEqual(normalizeIdeaMissing(empty), { title: "t" });
+  assert.deepEqual(normalizeIdeaMissing(none), { title: "t" });
+  // 印だけが残った案も、敗者復活で案件にしない
+  db().exec("DELETE FROM idea_candidates");
+  const idea = { ...broken, title: "印だけの案", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, kind: "tool", aim: "spread" };
+  const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(cand(1, idea)).lastInsertRowid);
+  await assert.rejects(reviveIdea(req), /今ない仕組みが要るため/);
 });

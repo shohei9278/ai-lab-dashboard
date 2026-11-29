@@ -46,9 +46,22 @@ export function missingOf(v: unknown): MissingNeed[] {
 
 // 案に足りない仕組みが書いてあるか（形が正しくなくても、何か書いてあれば true）。案件にしない・敗者復活にしない判断に使う
 // （「どう作るか」を書き忘れた項目は missingOf では捨てるが、今ない仕組みに頼る案であることは変わらないので、すり抜けさせない。PR #258 の ai-review の指摘）
-export function missingDeclared(v: unknown): boolean {
-  if (!Array.isArray(v)) return v !== undefined && v !== null && v !== "" && !(typeof v === "object" && !Object.keys(v).length);
-  return v.some((x) => (typeof x === "string" && x.trim() !== "") || (!!x && typeof x === "object" && Object.values(x as Record<string, unknown>).some((y) => typeof y === "string" && y.trim() !== "")));
+// 「書いていない」とみなすのは、欄がない・null・空の文字・空の配列・空の項目（{}・空白の文字）だけの配列のときだけ。
+// それ以外（入れ子の配列や数など、形が正しくない書き方も）は、書いてあるとみなす（すり抜けさせない側に倒す。PR #258 の ai-review の指摘）
+// 案の印 missing_declared（保存するときに付ける。normalizeIdeaMissing）があれば、それも見る
+const blankValue = (x: unknown): boolean => x === undefined || x === null || (typeof x === "string" && x.trim() === "") || (Array.isArray(x) && x.every(blankValue)) || (!!x && typeof x === "object" && !Array.isArray(x) && Object.values(x as Record<string, unknown>).every(blankValue));
+export function missingDeclared(v: unknown, declaredMark?: unknown): boolean {
+  if (declaredMark === true) return true;
+  return !blankValue(v);
+}
+
+// 保存する前に、案の足りない仕組みを整える（missingOf でそろえ、3つまで）。何か書いてあったかは missing_declared として残す
+// （整えて全部消えても、案件にしない判断を保てるように。PR #258 の ai-review の指摘）
+export function normalizeIdeaMissing<T extends { missing?: unknown; missing_declared?: unknown }>(idea: T): T & { missing?: unknown; missing_declared?: boolean } {
+  const declared = missingDeclared(idea.missing, idea.missing_declared);
+  const { missing: _m, missing_declared: _d, ...rest } = idea;
+  void _m; void _d;
+  return (declared ? { ...rest, missing: missingOf(idea.missing), missing_declared: true } : rest) as T & { missing?: unknown; missing_declared?: boolean };
 }
 
 // 直近7日の実験枠の案のうち、今ない仕組みを使う案（missing が1件以上）とそうでない案の数（頼んだ区分ではなく、案の中身で数える）
