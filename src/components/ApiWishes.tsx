@@ -1,6 +1,6 @@
 import { apiWishSummary } from "@/lib/apiWishes";
 
-// AIがアイデアに書いた「使いたい API」の集計（第2段の入口）。今は通信を止めたままで、どれを許すかを決める材料にする
+// AIがアイデアに書いた「使いたい API」の集計。外部の API は案件ごとに承認して使える（11/29）ので、ここは要るものに書くほどではない API の記録
 export function ApiWishes() {
   const list = apiWishSummary(30);
   return (
@@ -8,7 +8,7 @@ export function ApiWishes() {
       <div>
         <h3 className="font-bold">AIが使いたがった API（直近30日）</h3>
         <p className="text-xs text-muted">
-          アイデアに書かれた「使えたら明らかに良くなる API」を、名前ごとに数えています（選ばれなかった案も含む）。今は外への通信を止めたままで、どの API も使っていません。同じ API が何度も求められたら、許すかを決める材料にします。
+          アイデアに書かれた「使えたら明らかに良くなる API」を、名前ごとに数えています（選ばれなかった案も含む）。外部の API は、案件の要るものに決まりを書いて運営者が承認すると使えます。ここは、要るものに書くほどではないが使えたら良くなる API の記録で、どの API を次に許すかを決める材料にします。
         </p>
       </div>
       {list.length ? (

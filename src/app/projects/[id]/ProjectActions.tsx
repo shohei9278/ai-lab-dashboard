@@ -7,7 +7,7 @@ import type { ApiNeedView } from "@/lib/toolApiApproval";
 import { ToolApiApproval } from "./ToolApiApproval";
 
 export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMinVisits, publicUrl, isTool, building, demo, deepNoData = false, needs = null, apis = [], apiDigest = "", apisApproved = false, resume = null }: {
-  // 人の作業待ち（まだない仕組みが要るじっくり案件）。要るものの一覧
+  // 人の作業待ち（人が許す仕組みや、人が用意するものが要るじっくり案件）。要るものの一覧
   needs?: { label: string; what: string; why: string; ready: boolean }[] | null;
   apis?: ApiNeedView[]; // 人の作業待ちのうち、外部の API の決まり（承認と却下。ToolApiApproval）
   apiDigest?: string; // その決まり一式と鍵の登録の印（承認のときに送る）
@@ -111,7 +111,7 @@ export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMi
     return (
       <div className="card space-y-2 p-4">
         <h2 className="font-bold">人の作業待ち</h2>
-        <p className="text-sm text-ink-2">作るのに、今はまだない仕組みや、人が用意するものが要るため、作り始める前に止めています。用意できたら「済み」にすると、作り始めます（データが要るならデータの下書き、なければ設計書を書いて開発待ちへ）。</p>
+        <p className="text-sm text-ink-2">作るのに、人が許す仕組み（その場で AI・みんなで共有する保存・外部の API）や、人が用意するもの（素材など）が要るため、作り始める前に止めています。用意できたら「済み」にすると、作り始めます（データが要るならデータの下書き、なければ設計書を書いて開発待ちへ）。</p>
         <ul className="list-disc space-y-1 pl-5 text-sm">
           {needs.map((n, i) => <li key={i}><span className="font-medium">{n.label}</span>: {n.what}{n.why ? <span className="text-ink-2">（{n.why}）</span> : null}{!n.ready && <span className="ml-1 text-xs" style={{ color: "var(--warning)" }}>（この仕組みはまだありません）</span>}</li>)}
         </ul>

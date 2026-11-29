@@ -137,7 +137,7 @@ function ProjectCard({ p, pending, target, owner }: { p: ProjectRow; pending: Ap
   );
 }
 
-// 人の作業待ち: まだない仕組み（保存の場所・API・AIなど）が要るじっくり案件を、要るものの種類ごとにまとめる（これを作れば、どの案件が動くか）
+// 人の作業待ち: 人が許す仕組み（保存の場所・API・AIなど）や、人が用意するものが要るじっくり案件を、要るものの種類ごとにまとめる（何を許せば・用意すれば、どの案件が動くか）
 function NeedsQueue() {
   const list = needsProjects().filter((p) => !p.demo);
   if (!list.length) return null;
@@ -146,7 +146,7 @@ function NeedsQueue() {
     <div className="card space-y-3 p-4">
       <div>
         <h3 className="font-bold">人の作業待ち（{list.length}件）</h3>
-        <p className="text-xs text-muted">作るのに、今はまだない仕組みや、人が用意するものが要るじっくり案件です。要るものの種類ごとに、どの案件が待っているかを出しています（多いものから作ると、たくさんの案件が動き出します）。用意できたら、案件の画面で「済み」にすると作り始めます。{NEEDS_STALE_DAYS}日以上手が付いていない案件は、見送りの候補です。</p>
+        <p className="text-xs text-muted">作るのに、人が許す仕組み（その場で AI・みんなで共有する保存・外部の API）や、人が用意するもの（素材など）が要るじっくり案件です。要るものの種類ごとに、どの案件が待っているかを出しています（多いものから作ると、たくさんの案件が動き出します）。用意できたら、案件の画面で「済み」にすると作り始めます。{NEEDS_STALE_DAYS}日以上手が付いていない案件は、見送りの候補です。</p>
       </div>
       {groups.map((g) => (
         <div key={g.kind}>

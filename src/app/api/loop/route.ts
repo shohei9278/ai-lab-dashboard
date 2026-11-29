@@ -1,7 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { GuardError } from "@/lib/ai";
 import {
-  holdProject, ideaRunning, logEvent, resumeProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
+  holdProject, ideaRunning, logEvent, resumeProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
   type ApprovalAction,
 } from "@/lib/loop";
 import { signupEmails } from "@/lib/publish";
@@ -46,9 +46,13 @@ export async function POST(req: Request) {
         const aim = isAim(body.aim) ? body.aim : undefined;
         // その回だけのジャンル（設定の画面のジャンルは変えない）。自由な言葉は受け付けず、ジャンルの一覧にあるものだけ
         const genre = genreOnceOf(body.genre);
-        if (deep && aim && AIMS[aim].kind !== "tool") throw new Error("じっくり案件では、需要を確かめる（事前登録LP）は選べません");
+        // 使う仕組み（その場で AI・みんなで共有する保存・外部の API）。選んだときは、じっくり案件だけで出す
+        const mechanism = body.mechanism === undefined || body.mechanism === "" ? undefined : isIdeaMechanism(body.mechanism) ? body.mechanism : null;
+        if (mechanism === null) throw new Error("使う仕組みの選び方が正しくありません");
+        const deepAll = deep || !!mechanism;
+        if (deepAll && aim && AIMS[aim].kind !== "tool") throw new Error("じっくり案件では、需要を確かめる（事前登録LP）は選べません");
         ideaFree();
-        background(null, "アイデア出し", generateIdeas(theme, deep ? Math.min(count, 2) : count, deep, aim, genre));
+        background(null, "アイデア出し", generateIdeas(theme, deepAll ? Math.min(count, 2) : count, deepAll, aim, genre, mechanism));
         return NextResponse.json({ accepted: true });
       }
       case "decide": {
