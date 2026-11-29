@@ -54,8 +54,14 @@ test("印を読むのはマージに進む直前だけ。読めなければマ�
   assert.equal(mergeGate(d, [], false, true).action, "human");
   assert.equal(mergeGate(d, ["supabase/schema.sql"], false, false).action, "human");
   assert.equal(mergeGate(d, [], true, false).action, "human");
-  // 読めないときは、守りの所に触れていても待つ（マージには進まない）
-  for (const prot of [[], ["supabase/schema.sql"]]) assert.equal(mergeGate(d, prot, false, null).action, "wait");
+  // 読めないときは、ほかに人に回す理由がなければ待つ（マージには進まない）
+  assert.equal(mergeGate(d, [], false, null).action, "wait");
+  // 守りの所・プロンプトで人に回すと決まっている PR は、読めなくても人に回す（印の理由は書かない。PR #257 の ai-review の指摘）
+  for (const [prot, prompt] of [[["supabase/schema.sql"], false], [[], true]] as const) {
+    const g = mergeGate(d, [...prot], prompt, null);
+    assert.equal(g.action, "human");
+    assert.doesNotMatch(g.reason, /人の承認が要る提案/);
+  }
   // 見回りは、印を「マージしてよい」と決まったあとの1か所（finish）でだけ読み、協議のあとも同じところを通る
   const src = fs.readFileSync(new URL("../scripts/auto-merge.ts", import.meta.url), "utf8");
   assert.equal(src.match(/proposalNeedsHuman\(pr\.head\.ref\)/g)?.length, 1);
