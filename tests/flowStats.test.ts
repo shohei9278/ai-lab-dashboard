@@ -2,6 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
+import { autoAskStatus } from "../src/lib/autoAsk";
 import { REVIEW_SCENE } from "../src/lib/codeReview";
 import { checkFlowJump, durText, flowStats, flowText } from "../src/lib/flowStats";
 
@@ -81,17 +82,25 @@ test("仕組みの詰まり: 自動の依頼が決まりで頼まない間は、
   request("守り（10時間）", { target: "system", source: "review", scene: REVIEW_SCENE, createdAgo: 10 });
   // 運営者の提案: 1時間は決まりの待ち、そのあと頼むまでの2時間は依頼待ち
   request("運営者の提案", { target: "system", source: "human", createdAgo: 4, askedAgo: 1 });
+  // scene のない見直しの提案: 自動の依頼の候補（candidate()）に入らないので、点があっても決まりの待ち
+  request("場面なしの見直し", { target: "system", source: "review", score: 8, createdAgo: 2 });
   const wait = row("boxWait");
   assert.equal(wait.waiting, 3);
   assert.deepEqual(wait.oldest.map((o) => o.title), ["守り（30時間）", "正式な6点", "仮の8点"]);
   near(wait.hours, 6 + 5 + 3 + 2);
   assert.equal(wait.finished, 1);
   const hold = row("boxHold");
-  assert.equal(hold.waiting, 4);
-  near(hold.hours, 30 + 20 + 10 + 24 + 10 + 1);
+  assert.equal(hold.waiting, 5);
+  near(hold.hours, 30 + 20 + 10 + 24 + 10 + 1 + 2);
+  assert.ok(!wait.oldest.some((o) => o.title === "場面なしの見直し"));
+  // 依頼待ちのいま待っている数は、提案箱の「頼める提案」の数（autoAsk.ts の candidate()）とそろう
+  assert.equal(autoAskStatus().waiting, wait.waiting);
   // 決まりの待ちは、急に増えても知らせない
   assert.equal(checkFlowJump(NOW), null);
-  assert.match(flowText(NOW), /提案箱の採点・決まりの待ち: 合計/);
+  const text = flowText(NOW);
+  assert.match(text, /提案箱の採点・決まりの待ち: 合計/);
+  // 定例会議のAIが、わざと設けた待ちを短くする改善案を出さないように、対象から外すと書く
+  assert.match(text, /「提案箱の採点・決まりの待ち」は、詰まりと判定せず、待ち時間を短くする改善案の対象にもしない/);
 });
 
 test("仕組みの詰まり: 定例会議の材料に、工程ごとの時間と長いものを渡す。記録がなければそう書く", () => {

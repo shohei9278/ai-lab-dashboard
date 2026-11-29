@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { logEvent } from "./loop";
-import { ASKABLE_SCORE_SQL, FIX_WAIT_HOURS, HUMAN_WAIT_HOURS } from "./autoAsk";
+import { FIX_WAIT_HOURS, HUMAN_WAIT_HOURS, SCORED_ASKABLE_SQL } from "./autoAsk";
 import { REVIEW_SCENE } from "./codeReview";
 
 // 仕組みの詰まり（運営者が決めた）: 工程ごとに、どれだけの時間止まっていたかを、記録から数える（AIは呼ばない）
@@ -50,8 +50,8 @@ function items(now: number): Item[] {
     if (end !== null && !Number.isFinite(end)) continue;
     out.push({ stage, start, end, title: `${stage === "judge" ? `${JUDGE_KIND_LABEL[a.kind]}: ` : ""}#${a.pid ?? "?"} ${a.title ?? ""}`.trim() });
   }
-  // askable: 採点で頼むものの点の条件（autoAsk.ts の candidate() と同じ）を、いま満たしているか
-  const reqs = db().prepare(`SELECT title, target, source, scene, status, created_at, decided_at, ai_fix_at, CASE WHEN ${ASKABLE_SCORE_SQL} THEN 1 ELSE 0 END AS askable FROM plan_requests`).all() as
+  // askable: 採点で頼むものの対象と点の条件（autoAsk.ts の candidate() と同じ式）を、いま満たしているか（NULL になるものは満たさない）
+  const reqs = db().prepare(`SELECT title, target, source, scene, status, created_at, decided_at, ai_fix_at, CASE WHEN ${SCORED_ASKABLE_SQL} THEN 1 ELSE 0 END AS askable FROM plan_requests`).all(REVIEW_SCENE) as
     { title: string; target: string; source: string; scene: string | null; status: string; created_at: string; decided_at: string | null; ai_fix_at: string | null; askable: number }[];
   for (const r of reqs) {
     const created = ms(r.created_at);
@@ -130,7 +130,7 @@ export function flowText(now = Date.now()): string {
   return `仕組みの詰まり（工程ごとに、直近7日に止まっていた時間の合計。件数より、止まった時間の長さで直す価値を見る。記録から数えた）:
 ${rows.map((r) => `- ${r.label}: 合計${durText(r.hours)}（その前の7日は${durText(r.prevHours)}）・入った${r.entered}件・終わった${r.finished}件${r.avgHours === null ? "" : `（入ってから終わるまで平均${durText(r.avgHours)}）`}・いま待っている${r.waiting}件${r.oldest.length ? `（長いもの: ${r.oldest.map((o) => `「${o.title.slice(0, 40)}」${durText(o.hours)}`).join("・")}）` : ""}`).join("\n")}
 「提案箱の採点・決まりの待ち」は、自動の依頼が決まり（見直しの守りの1日・運営者の提案の1時間・点がない・5点未満・朝会の仮の点で7点未満）で頼まずに待たせている分で、依頼の遅れではない
-止まった時間の合計が多い工程・長く止まっているものがあれば、その工程を短くする仕組みの改善を出してよい（人の手を減らす向き。待っている理由が人の返事なら、人がいなくても進む形を考える）`;
+止まった時間の合計が多い工程・長く止まっているものがあれば、その工程を短くする仕組みの改善を出してよい（人の手を減らす向き。待っている理由が人の返事なら、人がいなくても進む形を考える）。ただし「提案箱の採点・決まりの待ち」は、詰まりと判定せず、待ち時間を短くする改善案の対象にもしない（運営者が見送れるように、わざと設けた待ちのため）`;
 }
 
 // 止まっていた時間が急に増えたら知らせる（1週に1回まで。月曜の定例会議を待たずに気づけるように。AIは呼ばない）
