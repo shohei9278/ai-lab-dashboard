@@ -418,3 +418,20 @@ language sql security definer set search_path = public as $$
 $$;
 revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
 grant execute on function purge_tool_ai_ip() to service_role;
+
+-- ---- 追加（外部の API の承認）。ここから下だけを実行すればよい ----
+-- 運営者がダッシュボードで承認した、案件ごとの外部の API の決まり（docs/design-tool-limits.md の ②。ダッシュボードの toolApiApproval.ts）
+-- 公開サイトの中継（/api/tool-api。第2段）が読む。書くのはダッシュボード（service_role）だけで、訪問者からは読めない
+-- key_var: 鍵の変数の名前（LAB_API_KEY_<案件番号>_<番号>。仕組みが決めたもの）。鍵の値はここに置かない（Vercel の変数にだけ置く）
+-- rev: 決まりか鍵の登録が変わって承認し直すたびに進める（中継がためた結果を、今の版のものだけ使うため）
+create table if not exists tool_api_specs (
+  project_id integer not null,
+  name text not null,
+  spec jsonb not null,
+  key_var text check (key_var is null or key_var ~ '^LAB_API_KEY_[0-9]{1,6}_[0-9]{1,6}$'),
+  rev integer not null check (rev >= 1),
+  approved_at timestamptz not null default now(),
+  primary key (project_id, name)
+);
+alter table tool_api_specs enable row level security;
+revoke all on tool_api_specs from anon, authenticated;

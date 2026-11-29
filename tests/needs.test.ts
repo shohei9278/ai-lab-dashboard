@@ -21,7 +21,8 @@ test("人の作業待ち: 要るものは決めた種類だけ、3つまでそ�
     { kind: "other", what: "4つ目" },
   ]), [
     { kind: "store", what: "みんなの投票の結果", why: "ランキングを見せる" },
-    { kind: "api", what: "天気", why: "" },
+    // 外部の API は、決まり（api）がなければ、その理由を残す（承認の画面に出す。toolApi.test.ts）
+    { kind: "api", what: "天気", why: "", api_error: "API の決まり（api）がありません" },
     { kind: "asset", what: "効果音", why: "" },
   ]);
   assert.deepEqual(needsOf("store"), []);

@@ -420,6 +420,27 @@ CREATE TABLE IF NOT EXISTS tool_shared_spec_revs (
   rev INTEGER NOT NULL,
   PRIMARY KEY (project_id, html_hash)
 );
+-- 外部の API の鍵の登録（toolApiApproval.ts）。番号が鍵の変数の名前（LAB_API_KEY_<案件番号>_<番号>）になる
+-- 提供元・ホスト・鍵の付け方のどれかが変わったら、新しい登録（新しい番号）にする（前の提供元の鍵を、新しい提供元に送らない）
+CREATE TABLE IF NOT EXISTS tool_api_keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  provider TEXT NOT NULL,
+  host TEXT NOT NULL,
+  key_in TEXT NOT NULL,
+  key_name TEXT NOT NULL,
+  at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- 運営者が承認した外部の API の決まり（案件と API の名前ごと）。rev は、決まりか鍵の登録が変わって承認し直すたびに進める
+CREATE TABLE IF NOT EXISTS tool_api_approvals (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL,
+  spec TEXT NOT NULL,
+  key_id INTEGER REFERENCES tool_api_keys(id),
+  rev INTEGER NOT NULL,
+  approved_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (project_id, name)
+);
 
 -- 実験の記録の動画（運営者が不要と決めて、作る仕組みを外した。前に作った分の記録だけが残る）
 CREATE TABLE IF NOT EXISTS record_videos (

@@ -3,10 +3,13 @@
 import { useState } from "react";
 import type { Stage } from "@/lib/db";
 import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
+import type { ApiNeedView } from "@/lib/toolApiApproval";
+import { ToolApiApproval } from "./ToolApiApproval";
 
-export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMinVisits, publicUrl, isTool, building, demo, deepNoData = false, needs = null, resume = null }: {
+export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMinVisits, publicUrl, isTool, building, demo, deepNoData = false, needs = null, apis = [], resume = null }: {
   // 人の作業待ち（まだない仕組みが要るじっくり案件）。要るものの一覧
   needs?: { label: string; what: string; why: string; ready: boolean }[] | null;
+  apis?: ApiNeedView[]; // 人の作業待ちのうち、外部の API の決まり（承認と却下。ToolApiApproval）
   id: number; convNoun: string; stage: Stage; hasLp: boolean; hasPending: boolean; judgeMinVisits: number; isTool: boolean; demo: boolean;
   deepNoData?: boolean; // じっくり案件で、まだ承認したデータがない（止まっていたら、ツールではなくデータの下書きからやり直す）
   building: { what: string; since: number } | null; // AIが今作業中なら、その内容
@@ -110,6 +113,7 @@ export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMi
         <ul className="list-disc space-y-1 pl-5 text-sm">
           {needs.map((n, i) => <li key={i}><span className="font-medium">{n.label}</span>: {n.what}{n.why ? <span className="text-ink-2">（{n.why}）</span> : null}{!n.ready && <span className="ml-1 text-xs" style={{ color: "var(--warning)" }}>（この仕組みはまだありません）</span>}</li>)}
         </ul>
+        {apis.length > 0 && <ToolApiApproval id={id} apis={apis} />}
         {needs.some((n) => !n.ready) && <p className="text-xs text-muted">まだない仕組みが要るため、まだ「済み」にできません。その仕組みを作るとき（ツールから使えるようにするとき）に、押せるようになります。</p>}
         <div className="flex flex-wrap gap-2">
           <ActionButton variant="primary" disabled={!!busy || needs.some((n) => !n.ready)} onClick={() => run("受け付けています…", { action: "needs-done", projectId: id })}>
