@@ -3,10 +3,7 @@
 import { useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "./LoopAction";
 import { useIdeaBusy } from "./useIdeaBusy";
-import { AIMS, AIM_KEYS, GENRES, type Aim } from "@/lib/aims";
-
-// 使う仕組みの名前（loop.ts の IDEA_MECHANISMS と同じ。画面の部品から loop.ts を読み込まないため、ここに置く）
-const MECHANISM_LABEL = { ai: "その場で AI", store: "みんなで共有する保存", api: "外部の API" } as const;
+import { AIMS, AIM_KEYS, GENRES, IDEA_MECHANISMS as MECHANISM_LABEL, IDEA_MECHANISM_KEYS, type Aim, type IdeaMechanism } from "@/lib/aims";
 
 // blocked: 新しい案件を作れない理由。あるときは、会議と採点だけ行い案件にしない（アイデアの質の確かめには使える）
 // allDeep: ツールを全部じっくり案件として作るとき（loop.ts の allToolsDeep）。「ふつう／じっくり案件だけ」の切り替えを出さない
@@ -18,7 +15,7 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
   // じっくり案件だけ: ふつうのツールの制限を外して作り込む案だけを出させる（費用が高く、データが要る案は人が確かめるので、件数は2件まで）
   const [deepPick, setDeep] = useState(false);
   // 使う仕組み: 空ならおまかせ。選ぶと、どの案もその仕組みを要るものに書いた、じっくり案件で出す（11/29 に運営者が決めた。1件ずつ公開まで通して確かめるため）
-  const [mechanism, setMechanism] = useState<"" | "ai" | "store" | "api">("");
+  const [mechanism, setMechanism] = useState<"" | IdeaMechanism>("");
   const deep = (deepPick || !!mechanism) && !allDeep;
   const deepLike = deep || (allDeep && !!mechanism);
   const n = deep || mechanism ? Math.min(count, 2) : count;
@@ -89,12 +86,12 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
         </select>
         <select
           value={mechanism}
-          onChange={(e) => setMechanism(e.target.value as "" | "ai" | "store" | "api")}
+          onChange={(e) => setMechanism(e.target.value as "" | IdeaMechanism)}
           className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
           aria-label="使う仕組み"
         >
           <option value="">使う仕組み: おまかせ</option>
-          {(Object.keys(MECHANISM_LABEL) as (keyof typeof MECHANISM_LABEL)[]).map((m) => <option key={m} value={m}>使う仕組み: {MECHANISM_LABEL[m]}</option>)}
+          {IDEA_MECHANISM_KEYS.map((m) => <option key={m} value={m}>使う仕組み: {MECHANISM_LABEL[m]}</option>)}
         </select>
         <select
           value={genre}

@@ -14,6 +14,13 @@ export const isAim = (v: unknown): v is Aim => typeof v === "string" && Object.h
 
 // アイデアの problem 欄の呼び名。ねらいで書く中身が違う（運営者の指摘: 遊びの案にも「困りごと」と出ていて、困りごとがあるように見えた）
 // 広がる = その人のどんな気持ちに刺さるか、また来てもらう = 毎日来る動機、役に立つ・需要を確かめる（とねらいのない古い案件）= 困りごと
+// 運営者が手で出すアイデア出しで選べる「使う仕組み」（11/29 に運営者が決めた）。画面（IdeaForm）とサーバー（/api/loop・loop.ts）の両方でここを使う
+// 種類の名前は、要るもの（needs.ts の NEED_KINDS）の種類と同じ
+export const IDEA_MECHANISMS = { ai: "その場で AI", store: "みんなで共有する保存", api: "外部の API" } as const;
+export type IdeaMechanism = keyof typeof IDEA_MECHANISMS;
+export const IDEA_MECHANISM_KEYS = Object.keys(IDEA_MECHANISMS) as IdeaMechanism[];
+export const isIdeaMechanism = (v: unknown): v is IdeaMechanism => typeof v === "string" && Object.hasOwn(IDEA_MECHANISMS, v);
+
 export function problemLabel(aim: unknown): string {
   if (aim === "spread") return "刺さる気持ち";
   if (aim === "return") return "毎日来る動機";
