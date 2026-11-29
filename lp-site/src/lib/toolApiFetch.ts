@@ -27,10 +27,15 @@ for (const [a, p] of [
   ["2002::", 16], ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8],
 ] as const) blocked6.addSubnet(a, p, "ipv6");
 
+// IPv6 は、公開の通信に使う範囲（2000::/3）だけを通し、その中の特別な用途の範囲を止める（並べていない予約の範囲を通さない。PR #252 の ai-review の指摘）
+const global6 = new net.BlockList();
+global6.addSubnet("2000::", 3, "ipv6");
+blocked6.addSubnet("3fff::", 20, "ipv6"); // 文書用
+
 export function isPublicAddress(address: string): boolean {
   const family = net.isIP(address);
   if (family === 4) return !blocked.check(address, "ipv4");
-  if (family === 6) return !blocked6.check(address, "ipv6");
+  if (family === 6) return global6.check(address, "ipv6") && !blocked6.check(address, "ipv6");
   return false;
 }
 
@@ -42,10 +47,17 @@ export async function fetchApi(url: string, headers: Record<string, string>, opt
   if (u.protocol !== "https:") throw new ApiFetchError(false, "not-https");
   const started = Date.now();
   let addrs: { address: string; family: number }[];
+  // 名前を引く間も、全体の期限に入れる（間に合わなければ送っていないとして止め、あとで引けてもつながない。PR #252 の ai-review の指摘）
+  let dnsTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    addrs = await (opts.lookup ?? ((h) => dns.lookup(h, { all: true, verbatim: true })))(u.hostname);
-  } catch {
-    throw new ApiFetchError(false, "dns");
+    addrs = await Promise.race([
+      (opts.lookup ?? ((h) => dns.lookup(h, { all: true, verbatim: true })))(u.hostname),
+      new Promise<never>((_, no) => { dnsTimer = setTimeout(() => no(new ApiFetchError(false, "timeout")), opts.timeoutMs); }),
+    ]);
+  } catch (e) {
+    throw e instanceof ApiFetchError ? e : new ApiFetchError(false, "dns");
+  } finally {
+    clearTimeout(dnsTimer);
   }
   if (!addrs.length || !addrs.every((a) => isPublicAddress(a.address))) throw new ApiFetchError(false, "private-address");
   const target = addrs[0];
@@ -81,8 +93,9 @@ export async function fetchApi(url: string, headers: Record<string, string>, opt
       res.on("end", () => { clearTimeout(timer); resolve({ status, contentType: String(res.headers["content-type"] ?? ""), body: Buffer.concat(chunks).toString("utf8") }); });
       res.on("error", () => fail("response"));
     });
-    // つながったら、送ったものとみなす（そのあとの失敗は、お金がかかったか分からない）
-    req.on("socket", (s) => { s.once("connect", () => { sent = true; }); });
+    // TLS のつなぎ込みが終わったら、送ったものとみなす（そのあとの失敗は、お金がかかったか分からない）
+    // つながっただけ・証明書の確かめで失敗したときは、まだ GET を送っていない（PR #252 の ai-review の指摘）
+    req.on("socket", (s) => { s.once("secureConnect", () => { sent = true; }); });
     req.on("error", () => fail("request"));
     req.end();
   });

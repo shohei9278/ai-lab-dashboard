@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { withToolAi } from "../src/lib/publish";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { TOOL_API_ARRAY_MAX, TOOL_API_LIVE, apiQueryOf, apiUrlProblem, pickReturns, relayToolApi, toolApiAnswerOf, toolApiCallOf, toolApiNamesOf, toolApiSpecOf, usesToolApi, type ToolApiAnswer, type ToolApiCall, type ToolApiSpec } from "../lp-site/src/lp/toolApi";
-import { answerToolApi, apiCacheKey, containsKey, type ApprovedApi, type ToolApiDeps } from "../lp-site/src/lib/toolApiServer";
+import { answerToolApi, apiCacheKey, containsKey, keyForms, type ApprovedApi, type ToolApiDeps } from "../lp-site/src/lib/toolApiServer";
 import { ApiFetchError, fetchApi, isPublicAddress } from "../lp-site/src/lib/toolApiFetch";
 
 // 外部の API の中継（docs/design-tool-limits.md の ②。第2段）
@@ -74,28 +74,35 @@ test("枠からの頼みの中継: 専用の通り道でだけ答え、形がお
 });
 
 test("つなぐ先は公開の住所だけ。内向きの住所・名前は、送る前に止める", async () => {
-  for (const a of ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"]) assert.equal(isPublicAddress(a), true, a);
+  for (const a of ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "2a00:1450:4001::1"]) assert.equal(isPublicAddress(a), true, a);
+  // IPv6 は 2000::/3 だけを通し、その中の文書用（3fff::/20・2001:db8::/32）などを止める（PR #252 の ai-review の指摘）
+  for (const a of ["3fff::1", "2001:2::1", "2001::1", "2002::1", "4000::1", "100::1", "::ffff:8.8.8.8"]) assert.equal(isPublicAddress(a), false, a);
   for (const a of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "::", "fc00::1", "fd12::1", "fe80::1", "::ffff:127.0.0.1", "64:ff9b::7f00:1", "2001:db8::1", "not-an-ip"]) assert.equal(isPublicAddress(a), false, a);
   const opts = { timeoutMs: 1000, maxBytes: 1000 };
   await assert.rejects(fetchApi("https://api.example.org/x", {}, { ...opts, lookup: async () => [{ address: "8.8.8.8", family: 4 }, { address: "10.0.0.1", family: 4 }] }), (e) => e instanceof ApiFetchError && !e.sent && e.kind === "private-address");
   await assert.rejects(fetchApi("https://api.example.org/x", {}, { ...opts, lookup: async () => { throw new Error("nx"); } }), (e) => e instanceof ApiFetchError && !e.sent && e.kind === "dns");
   await assert.rejects(fetchApi("http://api.example.org/x", {}, opts), (e) => e instanceof ApiFetchError && !e.sent);
+  // 名前を引くのが期限に間に合わなければ、送っていないとして止める（PR #252 の ai-review の指摘）
+  const t0 = Date.now();
+  await assert.rejects(fetchApi("https://api.example.org/x", {}, { timeoutMs: 100, maxBytes: 1000, lookup: () => new Promise(() => {}) }), (e) => e instanceof ApiFetchError && !e.sent && e.kind === "timeout");
+  assert.ok(Date.now() - t0 < 1000);
   // home.arpa などの内向きの名前は、決まりの時点で受け付けない（PR #251 の ai-review で第2段に回した指摘）
   for (const h of ["https://printer.home.arpa/x", "https://x.onion/a", "https://a.alt/b"]) assert.notEqual(apiUrlProblem(h), null, h);
 });
 
 function deps(over: Partial<ToolApiDeps> & { approvedApi?: ApprovedApi | null } = {}) {
   const log: string[] = [];
-  const calls = { reserve: 0, settle: [] as boolean[], fetch: [] as { url: string; headers: Record<string, string> }[], put: [] as { key: string; seconds: number }[] };
+  const calls = { reserve: 0, reserved: [] as ApprovedApi[], settle: [] as boolean[], fetch: [] as { url: string; headers: Record<string, string> }[], put: [] as { key: string; seconds: number }[] };
   const a: ApprovedApi | null = over.approvedApi === undefined ? { projectId: 7, spec, rev: 1, keyVar: null } : over.approvedApi;
   const d: ToolApiDeps = {
     live: true,
     ip: { hash: "h", day: "2026-11-29" },
     approved: async (_s, _v, name) => (a && a.spec.name === name ? a : null),
     key: () => "SECRET-KEY-123",
+    enabled: async () => true,
     cacheGet: async () => null,
     cachePut: async (key, _d, seconds) => { calls.put.push({ key, seconds }); },
-    reserve: async () => { calls.reserve++; return 1; },
+    reserve: async (r) => { calls.reserve++; calls.reserved.push(r.approved); return 1; },
     settle: async (_id, sent) => { calls.settle.push(sent); },
     fetch: async (url, headers) => { calls.fetch.push({ url, headers }); return { status: 200, contentType: "application/json; charset=utf-8", body: JSON.stringify({ daily: { time: ["t1"], max: 3, secret: "s" } }) }; },
     log: (m) => log.push(m),
@@ -110,6 +117,8 @@ test("中継: 決まりに合う頼みだけを、枠を取ってから呼び、
   const ans = await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), d);
   assert.deepEqual(ans, { ok: true, data: { "daily.time[]": ["t1"], "daily.max": 3, "items[].tags[]": null } });
   assert.equal(calls.reserve, 1);
+  // 予約には、確かめた承認（案件・版・決まり・鍵の変数）を渡す（関数が今の承認と照らし合わせる。PR #252 の ai-review の指摘）
+  assert.deepEqual(calls.reserved[0], { projectId: 7, spec, rev: 1, keyVar: null });
   assert.deepEqual(calls.settle, [true]);
   assert.equal(calls.fetch[0].url, "https://api.open-meteo.com/v1/forecast?latitude=35&timezone=Asia%2FTokyo");
   assert.deepEqual(calls.fetch[0].headers, {});
@@ -127,6 +136,12 @@ test("中継: ためた結果があれば、枠を取らずに返す。ためた
   const { d, calls } = deps({ cacheGet: async () => ({ x: 1 }) });
   assert.deepEqual(await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), d), { ok: true, data: { x: 1 } });
   assert.equal(calls.reserve, 0);
+  // 止めているときは、ためた結果があっても返さない（PR #252 の ai-review の指摘）
+  for (const enabled of [async () => false, async () => { throw new Error("x"); }]) {
+    const stopped = deps({ cacheGet: async () => ({ x: 1 }), enabled });
+    assert.deepEqual(await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), stopped.d), { ok: false, reason: "unavailable" });
+    assert.equal(stopped.calls.reserve, 0);
+  }
   const q = apiQueryOf(spec, { latitude: 35 })!;
   const base: ApprovedApi = { projectId: 7, spec, rev: 1, keyVar: null };
   assert.notEqual(apiCacheKey(base, q), apiCacheKey({ ...base, rev: 2 }, q));
@@ -181,5 +196,10 @@ test("中継: 鍵はサーバーが決めた付け方で付け、答えに鍵の
     assert.match(echo.log.join(), /key-in-answer/);
   }
   assert.equal(containsKey({ a: "a%2Bb" }, "a+b"), true);
+  // 送るときの書き方（URLSearchParams は空白を + にする）で返されても見落とさない（PR #252 の ai-review の指摘）
+  const k = "a b+c/=é";
+  assert.ok(keyForms(k).includes(new URLSearchParams({ k }).toString().slice(2)));
+  for (const f of keyForms(k)) assert.equal(containsKey({ v: `x${f}y` }, k), true, f);
+  assert.equal(containsKey({ v: "a b" }, k), false);
   assert.equal(containsKey({ a: "x" }, ""), false);
 });

@@ -54,12 +54,20 @@ export async function getToolAiSpec(slug: string, version: number): Promise<Tool
 // 承認した外部の API の送り先（プライバシーポリシーに並べる。docs/design-tool-limits.md の ②）。提供元・ホスト・目的・送る情報の組み合わせごとに1つ
 // 承認すれば載り、取り消せば消える（ダッシュボードが承認のときに tool_api_specs に書く）。読めなければ投げる（呼ぶ側で、読めなかったことを書く）
 export type ApprovedApiDest = { provider: string; host: string; purpose: string; sends: string };
+// Supabase が一度に返す数には上限があるので、順番を決めて分けて全部読む。途中で読めなければ投げる（途中までの一覧は出さない。PR #252 の ai-review の指摘）
+const API_LIST_PAGE = 500;
 export async function listApprovedApis(): Promise<ApprovedApiDest[]> {
-  const { data, error } = await supabase().from("tool_api_specs").select("spec").order("project_id");
-  if (error) throw error;
+  const rows: { spec: unknown }[] = [];
+  for (let from = 0; ; from += API_LIST_PAGE) {
+    const { data, error } = await supabase().from("tool_api_specs").select("spec").order("project_id").order("name").range(from, from + API_LIST_PAGE - 1);
+    if (error) throw error;
+    const page = (data ?? []) as { spec: unknown }[];
+    rows.push(...page);
+    if (page.length < API_LIST_PAGE) break;
+  }
   const seen = new Set<string>();
   const out: ApprovedApiDest[] = [];
-  for (const r of (data ?? []) as { spec: unknown }[]) {
+  for (const r of rows) {
     const s = toolApiSpecOf(r.spec);
     if (typeof s === "string") continue;
     const d = { provider: s.provider, host: new URL(s.url).hostname, purpose: s.purpose, sends: s.sends };

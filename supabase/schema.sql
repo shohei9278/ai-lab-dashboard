@@ -490,7 +490,10 @@ revoke all on tool_api_cache from anon, authenticated;
 grant select, insert, update, delete on tool_api_cache to service_role;
 
 -- 先に枠を取る。{"status": "ok", "id": 番号} か {"status": "unavailable" | "limit" | "invalid"}
-create or replace function reserve_tool_api(p_slug text, p_version integer, p_name text, p_visitor text, p_ip text, p_ip_day date, p_visitor_max integer, p_ip_max integer, p_paid_day_max numeric) returns jsonb
+-- p_project_id・p_rev・p_spec・p_key_var: 公開サイトのサーバーが読んで確かめた承認。今の承認と同じときだけ取る
+-- （読んでから予約までに承認が差し替わったら、新しい決まりの料金で数えて古い送り先を呼ぶことにならないよう、取らない。PR #252 の ai-review の指摘）
+drop function if exists reserve_tool_api(text, integer, text, text, text, date, integer, integer, numeric);
+create or replace function reserve_tool_api(p_slug text, p_version integer, p_name text, p_project_id integer, p_rev integer, p_spec jsonb, p_key_var text, p_visitor text, p_ip text, p_ip_day date, p_visitor_max integer, p_ip_max integer, p_paid_day_max numeric) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   s tool_ai_settings;
@@ -518,7 +521,9 @@ begin
   select project_id into pid from lps where slug = p_slug and status = 'published' and version = p_version
     and jsonb_typeof(content->'tool'->'api') = 'array' and (content->'tool'->'api') ? p_name for share;
   if not found then return jsonb_build_object('status', 'unavailable'); end if;
-  select a.spec into spec from tool_api_specs a where a.project_id = pid and a.name = p_name for share;
+  if pid is distinct from p_project_id then return jsonb_build_object('status', 'unavailable'); end if;
+  -- 承認の行は押さえたまま読み、サーバーが確かめたものと同じか（版・決まりの中身・鍵の変数）を見る
+  select a.spec into spec from tool_api_specs a where a.project_id = pid and a.name = p_name and a.rev = p_rev and a.spec = p_spec and a.key_var is not distinct from p_key_var for share;
   if not found then return jsonb_build_object('status', 'unavailable'); end if;
   amount := coalesce((spec->>'price_jpy')::numeric, -1);
   daily := coalesce((spec->>'daily_max')::integer, 0);
@@ -548,9 +553,9 @@ begin
     delete from tool_api_uses where id = p_id and settled_at is null;
   end if;
 end $$;
-revoke all on function reserve_tool_api(text, integer, text, text, text, date, integer, integer, numeric) from public, anon, authenticated;
+revoke all on function reserve_tool_api(text, integer, text, integer, integer, jsonb, text, text, text, date, integer, integer, numeric) from public, anon, authenticated;
 revoke all on function settle_tool_api(bigint, boolean) from public, anon, authenticated;
-grant execute on function reserve_tool_api(text, integer, text, text, text, date, integer, integer, numeric) to service_role;
+grant execute on function reserve_tool_api(text, integer, text, integer, integer, jsonb, text, text, text, date, integer, integer, numeric) to service_role;
 grant execute on function settle_tool_api(bigint, boolean) to service_role;
 
 -- 今月（日本時間）に使った額に、外部の API の分を足す（ダッシュボードの月の予算に入れる）

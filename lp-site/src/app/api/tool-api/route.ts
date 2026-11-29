@@ -45,6 +45,10 @@ async function handle(req: Request): Promise<Response> {
     ip: ipOf(req),
     approved: (slug, version, name) => approved(slug, version, name).catch(() => null),
     key: (keyVar) => (isApiKeyVar(keyVar) ? process.env[keyVar]?.trim() || null : null),
+    enabled: async () => {
+      const { data, error } = await supabase().from("tool_ai_settings").select("enabled").eq("id", 1).maybeSingle();
+      return !error && (data as { enabled?: unknown } | null)?.enabled === true;
+    },
     cacheGet: async (key) => {
       const { data, error } = await supabase().from("tool_api_cache").select("data").eq("key", key).gt("expires_at", new Date().toISOString()).maybeSingle();
       const d = (data as { data: unknown } | null)?.data;
@@ -55,7 +59,7 @@ async function handle(req: Request): Promise<Response> {
       if (error) console.error("tool-api: cache", error.code);
     },
     reserve: async (r) => {
-      const { data, error } = await supabase().rpc("reserve_tool_api", { p_slug: r.slug, p_version: r.version, p_name: r.name, p_visitor: r.visitorId, p_ip: r.ipHash, p_ip_day: r.ipDay, p_visitor_max: TOOL_API_VISITOR_DAY_MAX, p_ip_max: TOOL_API_IP_DAY_MAX, p_paid_day_max: TOOL_API_PAID_DAY_JPY });
+      const { data, error } = await supabase().rpc("reserve_tool_api", { p_slug: r.slug, p_version: r.version, p_name: r.name, p_project_id: r.approved.projectId, p_rev: r.approved.rev, p_spec: r.approved.spec, p_key_var: r.approved.keyVar, p_visitor: r.visitorId, p_ip: r.ipHash, p_ip_day: r.ipDay, p_visitor_max: TOOL_API_VISITOR_DAY_MAX, p_ip_max: TOOL_API_IP_DAY_MAX, p_paid_day_max: TOOL_API_PAID_DAY_JPY });
       if (error) { console.error("tool-api: reserve", error.code); return "failed"; }
       const d = data as { status?: unknown; id?: unknown } | null;
       if (d?.status !== "ok") return reasonOf(d?.status);
