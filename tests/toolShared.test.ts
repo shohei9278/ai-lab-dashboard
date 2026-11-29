@@ -231,3 +231,13 @@ test("公開の承認: 承認済みの決まりの仕組みの許可が取り消
   await assert.rejects(decide(ap, "approve", undefined, { aiDigest: digest }), /承認できませんでした/);
   assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
 });
+
+test("公開の承認: すべて承認済みなら、印を送らなくても通り、許可だけ確かめ直す（PR #246 の ai-review の指摘）", async () => {
+  const id = addProject({ needs: storeNeeds, needsDone: 1, html });
+  replaceGateSpec("shared", id, html, spec);
+  approve(id);
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'p', 'r', '{}')").run(id).lastInsertRowid);
+  db().prepare("UPDATE projects SET needs_done = 0 WHERE id = ?").run(id);
+  await assert.rejects(decide(ap, "approve"), /承認できませんでした/);
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
+});

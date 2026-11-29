@@ -24,15 +24,32 @@ const hasLocks = () => typeof navigator !== "undefined" && !!navigator.locks;
 let visitorReady: Promise<boolean> | null = null;
 async function initVisitor(): Promise<boolean> {
   const go = async () => {
-    const res = await fetch("/api/tool-visitor", { method: "POST", signal: AbortSignal.timeout(VISITOR_INIT_MS) });
-    const d = (await within(res.json().catch(() => null), VISITOR_INIT_MS)) as { ok?: unknown } | null;
-    return res.ok && d?.ok === true;
+    // 通信（ヘッダーが届くまで）と、答えの中身の読み取りに、それぞれ期限を付ける（通信の期限が読み取りに食い込まないように。PR #246 の ai-review の指摘）
+    const ctl = new AbortController();
+    let timer = setTimeout(() => ctl.abort(), VISITOR_INIT_MS);
+    try {
+      const res = await fetch("/api/tool-visitor", { method: "POST", signal: ctl.signal });
+      clearTimeout(timer);
+      timer = setTimeout(() => ctl.abort(), VISITOR_INIT_MS);
+      const d = (await res.json().catch(() => null)) as { ok?: unknown } | null;
+      return res.ok && d?.ok === true;
+    } finally {
+      clearTimeout(timer);
+    }
   };
   return hasLocks() ? navigator.locks.request("lab-visitor-cookie", { signal: AbortSignal.timeout(VISITOR_LOCK_MS) }, go) : go();
 }
+// 受け取り中・受け取った Promise を、ページの中の頼みで分け合う。捨てるのは、自分が使ったものがまだ今のものと同じときだけ
+// （401 が2つ重なっても、受け取り直しを重ねない。古い Promise の失敗が、新しい受け取り直しを消さない。PR #246 の ai-review の指摘）
 function ensureVisitor(): Promise<boolean> {
-  visitorReady ??= initVisitor().catch(() => false).then((ok) => { if (!ok) visitorReady = null; return ok; });
+  if (!visitorReady) {
+    const mine: Promise<boolean> = initVisitor().catch(() => false).then((ok) => { if (!ok && visitorReady === mine) visitorReady = null; return ok; });
+    visitorReady = mine;
+  }
   return visitorReady;
+}
+function dropVisitor(used: Promise<boolean> | null) {
+  if (used && visitorReady === used) visitorReady = null;
 }
 // 期限までに終わらなければ null
 const within = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
@@ -44,14 +61,15 @@ const within = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
 async function relay(url: string, body: unknown, budgetMs: number, needVisitor = true): Promise<unknown> {
   const deadline = Date.now() + budgetMs;
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (needVisitor && (await within(ensureVisitor(), deadline - Date.now())) !== true) return null;
+    const used = needVisitor ? ensureVisitor() : null;
+    if (used && (await within(used, deadline - Date.now())) !== true) return null;
     const left = deadline - Date.now();
     if (left < 500) return null;
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(left) }).catch(() => null);
     if (!res) return null;
     const d = await within(res.json().catch(() => null), deadline - Date.now());
     // Cookie がない・合わないと断られたら、受け取り直して1回だけやり直す
-    if (res.status === 401 && (d as { visitor?: unknown } | null)?.visitor === "missing") { visitorReady = null; continue; }
+    if (res.status === 401 && (d as { visitor?: unknown } | null)?.visitor === "missing") { dropVisitor(used); continue; }
     return d;
   }
   return null;
