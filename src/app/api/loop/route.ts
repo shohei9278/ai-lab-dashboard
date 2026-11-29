@@ -1,7 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { GuardError } from "@/lib/ai";
 import {
-  holdProject, ideaRunning, logEvent, resumeProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
+  holdProject, ideaRunning, logEvent, resumeProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
   type ApprovalAction,
 } from "@/lib/loop";
 import { signupEmails } from "@/lib/publish";
@@ -136,6 +136,15 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       case "abandon":
         abandonStuck(requireProject(body).id, typeof body.reason === "string" ? body.reason : "");
+        return NextResponse.json({ ok: true });
+      // 外部の API の承認・却下・鍵の確かめ（docs/design-tool-limits.md の ②。toolApiApproval.ts）
+      case "api-keys":
+        return NextResponse.json({ ok: true, present: await checkToolApiKeys(requireProject(body).id) });
+      case "api-approve":
+        await approveToolApis(requireProject(body).id, typeof body.digest === "string" ? body.digest : "");
+        return NextResponse.json({ ok: true });
+      case "api-reject":
+        await rejectToolApis(requireProject(body).id, typeof body.reason === "string" ? body.reason : "");
         return NextResponse.json({ ok: true });
       case "deep-retry":
         await retryDeepData(requireProject(body).id);

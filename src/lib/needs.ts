@@ -1,4 +1,5 @@
 import { db, getSettings } from "./db";
+import { toolApiSpecOf, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 
 // 人の作業待ち: 作るのに、今はまだない仕組み（保存の場所・外部のAPI・その場でAIを呼ぶ など）や、人が用意するもの（素材など）が要るじっくり案件
 // アイデアに「要るもの（needs）」を書かせ、選ばれたら案件にして、作り始める前に止める。人が用意したら（仕組みを作ったら）「済み」にして作り始める
@@ -10,7 +11,9 @@ import { db, getSettings } from "./db";
 export const NEED_KINDS = {
   // 自由な文は保存しない（選んだ番号とスコアの数だけ。運営者が決めた）
   store: { label: "保存の場所", hint: "みんなの投票（選んだ人数）・スコアの順位・遊んだ人数を、ほかの人に見せる（自由な文は保存できない）", ready: true },
-  api: { label: "外部のAPI", hint: "天気・地図・翻訳など、外のサービスのデータや機能を呼ぶ", ready: false },
+  // 外部の API は、案件ごとに AI が API の決まり（api）を書き、運営者が承認したら作る（toolApi.ts・toolApiApproval.ts。11/29 に運営者が決めた）
+  // 承認と却下は第1段で作った。ツールから呼ぶ中継（第2段）ができるまでは ready を false のままにする
+  api: { label: "外部のAPI", hint: "天気・地図・祝日・翻訳など、外のサービスのデータを呼ぶ。api に API の決まりを書き、運営者が承認したら作る。却下されたら案件は終わる", ready: false },
   // 絵を描くのは、まだできない（文だけ。運営者が決めた）
   ai: { label: "その場でAIを呼ぶ", hint: "訪問者の入力に、AIがその場で短い文で答える・名前を付ける（絵はまだ描けない）", ready: true },
   asset: { label: "素材", hint: "画像・音・フォントなど、人が用意する素材", ready: true },
@@ -19,7 +22,8 @@ export const NEED_KINDS = {
 // まだない仕組み（作るまで「済み」にできない）
 export const notReady = (needs: Need[]) => needs.filter((n) => !NEED_KINDS[n.kind].ready);
 export type NeedKind = keyof typeof NEED_KINDS;
-export type Need = { kind: NeedKind; what: string; why: string };
+// api: 外部の API の決まり（kind が api のときだけ。toolApi.ts の toolApiSpecOf で確かめたもの）。api_error: 決まりが正しくなかったときの理由（承認の画面に出す）
+export type Need = { kind: NeedKind; what: string; why: string; api?: ToolApiSpec; api_error?: string };
 export const isNeedKind = (v: unknown): v is NeedKind => typeof v === "string" && Object.hasOwn(NEED_KINDS, v);
 
 // アイデアに書かれた要るものを、決めた形にそろえる（3つまで。種類が違う・中身がないものは外す）
@@ -30,7 +34,14 @@ export function needsOf(v: unknown): Need[] {
     if (!x || typeof x !== "object") continue;
     const o = x as Record<string, unknown>;
     if (!isNeedKind(o.kind) || typeof o.what !== "string" || !o.what.trim()) continue;
-    out.push({ kind: o.kind, what: o.what.trim().slice(0, 100), why: typeof o.why === "string" ? o.why.trim().slice(0, 160) : "" });
+    const n: Need = { kind: o.kind, what: o.what.trim().slice(0, 100), why: typeof o.why === "string" ? o.why.trim().slice(0, 160) : "" };
+    if (o.kind === "api") {
+      // アイデアのときは api（決まり）を確かめる。保存したものを読み直すときは、確かめた結果（api か api_error）をそのまま使う
+      const r = o.api !== undefined ? toolApiSpecOf(o.api) : typeof o.api_error === "string" ? o.api_error.slice(0, 300) : "API の決まり（api）がありません";
+      if (typeof r === "string") n.api_error = r;
+      else n.api = r;
+    }
+    out.push(n);
     if (out.length >= 3) break;
   }
   return out;

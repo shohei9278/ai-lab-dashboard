@@ -40,7 +40,9 @@ import { notifyEvent, notifyHuman } from "./liveNotify";
 import { researchText } from "./research";
 import { budgetState } from "./budget";
 import { deepAllowance, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
-import { closeLp, deleteSignups, publicUrl, publishLp, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
+import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
+import { apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
+import { TOOL_API_VISITOR_DAY_MAX, apiKeyVar } from "../../lp-site/src/lp/toolApi";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
   db, getSettings, saveSettings,
@@ -345,7 +347,8 @@ export async function askIdeas(theme: string, count: number, modelId?: string, a
 - tool: 動くツール。診断・シミュレーター・計算機・ジェネレーターなど、1つのWebページの中だけで完結して今すぐ使えるもの。外部のAPIやサーバー、ログイン、ブラウザの保存領域（localStorage など）は使えない。記録や保存が欲しい案は、solution に「画面を閉じると消える一時的な保持」と明記する（ただし、保存の場所・外部のAPI・その場でAIを呼ぶ などがないと成り立たない案は、縮めずに、下の needs を書いたじっくり案件として出してよい）。何度も使いたくなるもの・結果を人に見せたくなるものが向く
 ${deepRule}
 - じっくり案件で大きなデータ（数百〜${TOOL_DATA_ROWS_MAX}件ほどの一覧。例: 全国の市町村ごとの特徴・数百の職業の特徴）が要るときだけ、deep_data に要るデータ（何の一覧で、1件ごとに何を持ち、何件くらいか）を書く。AIがデータを下書きし、人が確かめてから作る。deep_data には、データがどのくらいの頻度で変わるか（変わらない・年1回・毎月など）と、変わるときに誰がどう更新するかも書く（すぐ古くなるデータ（売り場・配信作品・価格など）は、更新の手立てがなければ出さない）。データが要らないじっくり案件は deep_data を書かない
-- 外部の API・サービスは今は使えない（通信は止めている）。使えたら明らかに良くなる、または使えないと作れない API があれば、api_wish に書く（API の名前・何に使うか・鍵（APIキー）が要るか・訪問者のどんな情報を送ることになるか）。人が、その API を許すかを決める材料として記録する。api_wish は、通信なしでも成り立つ案で、API があればもっと良くなるときに書く（solution は通信なしで作れる形にする）。API がないと成り立たない案は、api_wish ではなく needs（api）を書いたじっくり案件にする。思いつきで書かず、本当に効くものだけにする（なければ書かない）
+- 外部の API・サービスは今は使えない（通信は止めている）。使えたら明らかに良くなる、または使えないと作れない API があれば、api_wish に書く（API の名前・何に使うか・鍵（APIキー）が要るか・訪問者のどんな情報を送ることになるか）。人が、その API を許すかを決める材料として記録する。api_wish は、通信なしでも成り立つ案で、API があればもっと良くなるときに書く（solution は通信なしで作れる形にする）。API がないと成り立たない案は、api_wish ではなく needs（api）を書いたじっくり案件にする（下の API の決まり）。思いつきで書かず、本当に効くものだけにする（なければ書かない）
+${TOOL_API_IDEA_RULE}
 - 次のような、今はまだない仕組みが要る案も出してよい。じっくり案件にして、needs に要るものを書く（作り始める前に止めて、人が仕組みを用意してから作る。何が要る案がどれだけ溜まるかで、次に作る仕組みを決める）: ${Object.entries(NEED_KINDS).map(([k, v]) => `${k}（${v.label}: ${v.hint}）`).join(" / ")}。needs を書いた案の solution は、その仕組みがある前提で書いてよい（「通信なし・保存なし」の決まりは、needs を書かない案だけのもの）。仕組みがなくても作れる案には needs を書かない
 アイデアごとに、ねらい（aim）を1つ決める。ねらいは、何をもって当たりとするかを決める。形（kind）はねらいから決まる（demand は lp、ほかは tool）。
 - spread（${AIMS.spread.label}）: tool。見た人が思わず触り、結果やオチを人に見せたくなり、作った人の次の作品も見たくなるもの。遊び・診断・ネタ・おもちゃ・なりきり・見て楽しむものなど、形は自由（役に立たなくてよい）。30秒ほどで遊べて、何をするものかが1秒で伝わるものにする
@@ -373,7 +376,7 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
 - 最初の利用者にどう届くかも、一緒に考える。広告は使わず、フォロワーがほぼいないSNSアカウント（X・Threads・Bluesky への自動投稿ができる）と、運営者の手作業でできる範囲で。「SNSで宣伝する」のような曖昧な書き方ではなく、その対象者がすでに集まっている具体的な場所（検索される言葉・ハッシュタグ・コミュニティ・時期の話題など）と、そこでの見せ方を書く。他人の投稿やQ&Aサイトの質問に、宣伝のための返信・回答をする案や、知らない人へのDM・個別の勧誘は出さない（スパム扱いされやすいため）
 - 自分の投稿だけ（フォロワーほぼ0では、ほとんど表示されない）にせず、運営者が手でできる直接の接点を最低1つ、数つきで channel に入れる（first_test には書かない）。例: 対象の人が集まるコミュニティ・グループの管理者に、紹介してよいか相談する（2か所）/ 対象に当てはまる知人に使ってもらい、感想を聞く（3人）/ ルールで紹介が認められている場（自己紹介・成果物の共有の場など）に1回だけ載せる
 過去の教訓がある場合は必ず踏まえ、既にある案件と重複しないこと。教訓の確かさが「低」のものは仮説として扱い、それだけで題材や対象者を避けない。「最近出た案」と同じ題材・同じ困りごとの言い換えも出さない（別の対象者・別の困りごとを探す）。
-形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）","kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（運営者が手で行う直接の接点も、ここに数つきで書く）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"visits":判断に入る訪問,"days":訪問が少なくても判断する日数,"why":"この案件だけ基準を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"alternative":"代わりになる既存の無料サービスの名前と、それとの違い","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store は、みんなの投票（決めた選択肢から選んだ人数）・スコアの順位・遊んだ人数を見せるとき（自由な文は保存できない。人が許すまで作り始めない）。api は今はない仕組み）","what":"何が要るか（短く）","why":"なぜ要るか"}],"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"}}]}`,
+形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）","kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（運営者が手で行う直接の接点も、ここに数つきで書く）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"visits":判断に入る訪問,"days":訪問が少なくても判断する日数,"why":"この案件だけ基準を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"alternative":"代わりになる既存の無料サービスの名前と、それとの違い","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store は、みんなの投票（決めた選択肢から選んだ人数）・スコアの順位・遊んだ人数を見せるとき（自由な文は保存できない。人が許すまで作り始めない）。api は、外のサービスのデータを呼ぶとき（下の API の決まりを api に書く。人が承認するまで作り始めず、却下されたら案件は終わる））","what":"何が要るか（短く）","why":"なぜ要るか","api":{API の決まり（kind が api のときだけ）}}],"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"}}]}`,
     // 仮説の基準と、判断で使う目標がずれないように揃える
     user: `テーマ: ${theme ? `${theme}${SEASONAL_THEME_IDEA}` : "おまかせ"}\n件数: ${count}${aims.length ? `\n今回のねらい（この順に1件ずつ出す）: ${aims.map((a, i) => `${i + 1}件目=${a}（${AIMS[a].label}）`).join("、")}` : ""}\nジャンル: ${explore ? `これまで作ったジャンル（これ以外から選ぶ）: ${madeGenres().join("・") || "まだなし"}` : genres.length ? `運営者が選んだもの（合うものがなければ、ないジャンルを使ってよい）: ${genres.join("・")}` : `おまかせ（最近の案件のジャンル: ${recentGenres.join("・") || "まだなし"}。同じジャンルが続かないようにする）`}${explore ? `\n今回は${EXPLORE_LABEL}: まだ作ったことのないジャンルや形（遊び方・見た目・使う場面）を1つ選び、過去の成功に似せないこと。これまでの数字・効いた手・人気のジャンルは、わざと渡していない。題材や対象者も、既にある案件の言い換えにしない` : ""}${deepOnly ? "\n今回は運営者の依頼で、すべてをじっくり案件（kind は tool、deep に何を作り込むかを書く。大きなデータが要るときは deep_data も書く）で出すこと。ふつうの tool の制限では面白さが出ない題材を選ぶ" : ""}\n仮説の判定基準（形ごと。この基準を使うこと）:\n- lp: 訪問者の事前登録率 ${(s.targetSignupRate * 100).toFixed(1)}% 以上\n- tool: 訪問者のうち実際に使った人の割合 ${(s.targetUseRate * 100).toFixed(0)}% 以上（シェア数も参考にする）\n- 判断に入る基準（ねらいごと）: ${aimJudgeLine(s)}。この案件だけ違う時間がかかる理由（例: 週に1回しか使わない道具なので再訪に日がかかる）があれば、judge に書く（ねらいの基準の半分〜1.5倍まで。公開のあとは変えられない）。judge で変わるのは、判断に入る訪問と、訪問が少なくても判断する日数だけ。「広がる」では当たったあとの基準にだけ使い、最初の当たりの判定（公開から${s.spreadJudgeDays}日・遊んだ人${s.spreadHitPlays}人・シェア${s.spreadHitShares}件）は案件ごとには変えられない\n- spread は上の tool の基準に加えて、公開から${s.spreadJudgeDays}日の、遊んだ人の数とシェアの数も見る。return は、何日かあとにまた来た人がいるかも見る${explore ? "" : `\n\n参考のヒント（使わなくてよい。${theme ? "テーマ自体が季節や行事でなければ、" : ""}季節もの以外のアイデアも半分以上出すこと）\n時期のネタ:\n${seasonalContext(new Date(), s.trendNotes)}\n\n${trendsText() || "（いまの話題はまだ取得していません）"}\n\n過去の教訓（${LESSON_USE_RULE}。lessons_used に書く）:\n${lessons}${hitsText()}${hotIdeaHint()}`}\n\n既にある案件:\n${existing}\n\n最近出た案（選ばれなかったものも含む。同じ題材は出さない）:\n${recent}${explore ? "" : `${viralHints("idea")}${wantsText()}${planIdeaNote()}\n\n${outsideText()}（アイデア出しでは、実際の人が何に困ったか・何に反応したかを、題材や届け方の参考にする）\n${researchText()}`}`,
     validate: (v): v is { ideas: Idea[] } => isObj(v) && Array.isArray(v.ideas) && v.ideas.length > 0 && v.ideas.every(isIdea),
@@ -411,6 +414,8 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
         adjust?.visits ?? null, adjust?.days ?? null, adjust?.reason ?? null)
       .lastInsertRowid,
   );
+  // 鍵が要る外部の API は、ここで鍵の登録の番号（変数の名前）を決めておく（運営者が承認の前に変数を入れられるように。toolApiApproval.ts）
+  registerApiKeys(id, apiNeedsOf(getProject(id)!));
   logEvent(id, "ai", "idea", `アイデアを提案: ${idea.title}（${KIND_LABEL[idea.kind === "tool" ? "tool" : "lp"]}・${AIMS[aimOfIdea(idea)].label}${isStr(idea.genre) && idea.genre.trim() ? `・${idea.genre.trim().slice(0, 30)}` : ""}${deep && !all ? "・じっくり案件" : ""}${explore ? `・${EXPLORE_LABEL}` : ""}・${MODE_LABEL[mode]}モード${choice.why === "設定" ? "" : `・${choice.why}`}）`);
   // 教訓を見て変えた案なら、その使い方を残す（案件になった案だけ。lessons.ts）
   // その回に渡した教訓の番号だけを受け付ける（実験枠は教訓を渡さないので受け付けない。PR #211 の ai-review の指摘）
@@ -683,6 +688,11 @@ export async function retryDeepData(projectId: number) {
   await prepareDeepData(projectId);
 }
 
+// アイデアで、外部の API の決まり（needs の api）を書くときの決まり（toolApi.ts の toolApiSpecOf で確かめる。docs/design-tool-limits.md の ②）
+export const TOOL_API_IDEA_RULE = `- 外部の API が要る案（needs の kind が api）は、api に API の決まりを書く。人が読んで承認したら作り始め、却下されたら案件は終わる。鍵が要る API もよい（人が提供元で鍵を取って入れる。鍵の値や変数の名前は書かない）
+  形: {"name":"ツールから呼ぶ名前（英小文字・数字・_）","purpose":"何に使うか","provider":"提供元","docs_url":"使い方・規約のページ（https）","pricing_url":"料金のページ（鍵が要る・お金がかかるとき）","url":"呼ぶ先（https の決まったホストとパス。? 以降は付けない）","params":[{"name":"引数の名前","type":"string（max_len）・number（min・max）・choice（choices）のどれか","max_len":数,"required":true か false}],"fixed":{"決まった値のクエリの名前":"値"},"key":{"in":"header か query","name":"鍵を付けるヘッダーかクエリの名前"}（鍵が要らなければ null）,"sends":"訪問者のどんな情報を送るか（なければ「なし」）","returns":[{"path":"ツールに返してよい項目の場所（a.b・items[].title の形）","type":"string・number・boolean"}],"daily_max":1日の回数の上限,"price_jpy":1回の料金の上限（円。無料なら0）,"price_basis":"料金の上限の出し方（お金がかかるとき。固定の料金か、許した入力の長さから出した一番高い料金か）","cache_sec":同じ引数の結果をためておく秒数}
+  呼べるのは GET だけで、ツールが渡せるのは params の値だけ。返るのは returns に書いた項目だけ。1ブラウザ1日${TOOL_API_VISITOR_DAY_MAX}回まで。料金が入力によって決まらない API・訪問者の情報を多く送る API は避ける`;
+
 // ---- 人の作業待ち ----
 
 // 要るものを人が用意した（仕組みを作った）ので、作り始める（データが要ればデータの下書き、なければ設計書を書いて開発待ちへ）
@@ -693,6 +703,8 @@ export function markNeedsDone(projectId: number): Promise<void> {
   // まだない仕組み（保存の場所・API・AI）が要るものは、仕組みを作る（ツールの決まりも変える）までは「済み」にできない（作ってもツールから使えないため）
   const missing = notReady(needsOf(JSON.parse(p.needs)));
   if (missing.length) throw new Error(`まだない仕組み（${[...new Set(missing.map((n) => NEED_KINDS[n.kind].label))].join("・")}）が要るため、まだ「済み」にできません（その仕組みを作るときに、使えるようにします）`);
+  // 外部の API は、運営者が今の決まりのまま承認してからでないと「済み」にできない（toolApiApproval.ts）
+  if (!apiNeedsApproved(p)) throw new Error("外部の API の決まりを、まだ承認していません（案件の画面で承認してから「済み」にします）");
   db().prepare("UPDATE projects SET needs_done = 1, needs_done_at = datetime('now'), updated_at = datetime('now') WHERE id = ?").run(projectId);
   logEvent(projectId, "human", "needs-done", "作るのに要るものを用意したので、作り始めます");
   // 人が「済み」で決めたので、毎回承認の設定でもアイデアの承認は挟まない。作り始めに失敗したら、人の作業待ちに戻す（宙に浮かせない）
@@ -701,6 +713,85 @@ export function markNeedsDone(projectId: number): Promise<void> {
     // 失敗の詳しい内容は、来訪者には伏せる（種類に error を含めると伏せられる）
     logEvent(projectId, "system", "needs-error", `作り始めに失敗したため、人の作業待ちに戻しました（もう一度「済み」にできます）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     throw e;
+  });
+}
+
+// ---- 外部の API の承認と却下（docs/design-tool-limits.md の ②。toolApiApproval.ts） ----
+
+// allowSynced: 要るものに API がなくても、Supabase に承認を書き始めたことがあれば通す（却下で、残った承認を消せるように）
+function apiWaitingProject(projectId: number, { allowSynced = false } = {}): ProjectRow {
+  const p = getProject(projectId);
+  if (!p || !p.needs || p.needs_done || p.stage !== "idea") throw new Error("人の作業待ちの案件ではありません");
+  if (!apiNeedsOf(p).length && !(allowSynced && apiSyncStarted(p.id))) throw new Error("この案件には、外部の API の要るものがありません");
+  return p;
+}
+
+// 鍵が要る API の、鍵の変数が公開サイトに入っているかを確かめる（鍵の登録がなければ、ここで番号を振る）。変数の名前ごとに、あるかないか
+export async function checkToolApiKeys(projectId: number): Promise<Record<string, boolean>> {
+  const p = apiWaitingProject(projectId);
+  const names = apiNeedsOf(p).flatMap((n) => {
+    if (!n.spec?.key) return [];
+    const k = ensureApiKey(p.id, n.spec)!;
+    return [apiKeyVar(p.id, k.id)];
+  });
+  return apiKeysPresent(names);
+}
+
+// 1つの案件の承認と却下は、1つずつ順に行う（承認が Supabase を待つ間に却下が来て、見送った案件に承認が残らないように。PR #251 の ai-review の指摘）
+// ダッシュボードのサーバーは1つなので、この中で数える
+const apiDeciding = new Set<number>();
+async function withApiLock<T>(projectId: number, fn: () => Promise<T>): Promise<T> {
+  if (apiDeciding.has(projectId)) throw new Error("この案件の外部の API の承認か却下を、ほかで進めています。終わってから、画面を読み直してください");
+  apiDeciding.add(projectId);
+  try { return await fn(); } finally { apiDeciding.delete(projectId); }
+}
+
+// 運営者が、案件の外部の API の決まりを承認する。鍵が要るものは、公開サイトに鍵の変数が入っていないと承認できない（鍵待ち）
+// digest: 運営者が画面で見た決まり一式と鍵の登録の印（apiNeedsDigest）。今のものと違えば止める
+// 承認した決まりは、先に Supabase（公開サイトの中継が読む）に書き、書けたら SQLite に書く。どちらも、案件の承認を今の一式に置き換える
+// ツールから呼ぶ中継ができるまで（api の ready が false のあいだ）は、承認しても「済み」にはできず、人の作業待ちのまま
+export function approveToolApis(projectId: number, digest: string): Promise<void> {
+  return withApiLock(projectId, async () => {
+    const p = apiWaitingProject(projectId);
+    if (digest !== apiNeedsDigest(p)) throw new Error("API の決まりか鍵の登録が、画面を開いたあとに変わりました。画面を読み直して、今の内容を確かめてから承認してください");
+    const needs = apiNeedsOf(p);
+    const problem = apiNeedsProblem(needs);
+    if (problem) throw new Error(problem);
+    const items = needs.map((n) => {
+      const key = n.spec!.key ? ensureApiKey(p.id, n.spec!) : null;
+      return { spec: n.spec!, keyId: key?.id ?? null, keyVar: key ? apiKeyVar(p.id, key.id) : null, rev: nextApiRev(p.id, n.spec!, key?.id ?? null) };
+    });
+    if (digest !== apiNeedsDigest(p)) throw new Error("鍵の登録の番号を、いま決めました。画面を読み直して、入れる変数の名前を確かめてから承認してください");
+    const vars = items.flatMap((i) => (i.keyVar ? [i.keyVar] : []));
+    const present = await apiKeysPresent(vars);
+    const missing = vars.filter((v) => !present[v]);
+    if (missing.length) throw new Error(`鍵待ち: 公開サイト（Vercel）に ${missing.join("・")} が入っていません。鍵を入れて公開サイトを出し直してから、承認してください`);
+    // 待っている間に、案件や決まりが変わっていないか（見送った・ほかで決まりが変わった）を確かめ直してから書く
+    const now = apiWaitingProject(projectId);
+    if (digest !== apiNeedsDigest(now)) throw new Error("API の決まりか鍵の登録が、承認の途中で変わりました。画面を読み直してください");
+    // 書き始める前に印を残す（途中で止まっても、却下のときに Supabase を消すように）。置き換えは Supabase の1つの関数で行い、失敗したら何も変わらない
+    markApiSyncStarted(p.id);
+    const { error } = await sb().rpc("replace_tool_api_specs", { p_project_id: p.id, p_rows: items.map((i) => ({ name: i.spec.name, spec: i.spec, key_var: i.keyVar, rev: i.rev })) });
+    if (error) throw new Error(`承認した決まりを Supabase に書けませんでした（${error.message.slice(0, 120)}）`);
+    saveApiApprovals(p.id, items);
+    logEvent(p.id, "human", "api-approve", `外部の API の決まりを承認しました（${items.map((i) => `${i.spec.name}: ${i.spec.provider}・版${i.rev}${i.keyVar ? `・鍵 ${i.keyVar}` : ""}`).join(" / ")}）`);
+  });
+}
+
+// 運営者が、案件の外部の API を却下する。案件は終える（見送り）
+// Supabase に承認を書き始めたことがある案件は、Supabase の決まりを消してから見送る（承認の途中で止まって、Supabase にだけ残っている分も消す。消せなければ見送らずに止め、もう一度押せるようにする）
+// 書き始めたことがない案件は、Supabase に頼らずに見送る（Supabase が止まっていても見送れる。PR #251 の ai-review の指摘）
+export function rejectToolApis(projectId: number, reason: string): Promise<void> {
+  return withApiLock(projectId, async () => {
+    const p = apiWaitingProject(projectId, { allowSynced: true });
+    if (apiSyncStarted(p.id)) {
+      const { error } = await sb().rpc("replace_tool_api_specs", { p_project_id: p.id, p_rows: [] });
+      if (error) throw new Error(`承認した決まりを Supabase から消せませんでした（${error.message.slice(0, 120)}）。もう一度却下してください`);
+    }
+    clearApiApprovals(p.id);
+    setStage(p.id, "rejected");
+    const r = reason.trim().slice(0, 200);
+    logEvent(p.id, "human", "api-reject", `外部の API を却下したため、案件を終えました${r ? `（${r}）` : ""}`);
   });
 }
 

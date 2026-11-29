@@ -418,3 +418,38 @@ language sql security definer set search_path = public as $$
 $$;
 revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
 grant execute on function purge_tool_ai_ip() to service_role;
+
+-- ---- 追加（外部の API の承認）。ここから下だけを実行すればよい ----
+-- 運営者がダッシュボードで承認した、案件ごとの外部の API の決まり（docs/design-tool-limits.md の ②。ダッシュボードの toolApiApproval.ts）
+-- 公開サイトの中継（/api/tool-api。第2段）が読む。書くのはダッシュボード（service_role）だけで、訪問者からは読めない
+-- key_var: 鍵の変数の名前（LAB_API_KEY_<案件番号>_<番号>。仕組みが決めたもの）。鍵の値はここに置かない（Vercel の変数にだけ置く）
+-- rev: 決まりか鍵の登録が変わって承認し直すたびに進める（中継がためた結果を、今の版のものだけ使うため）
+create table if not exists tool_api_specs (
+  project_id integer not null,
+  name text not null,
+  spec jsonb not null,
+  key_var text check (key_var is null or key_var ~ '^LAB_API_KEY_[0-9]{1,6}_[0-9]{1,6}$'),
+  rev integer not null check (rev >= 1),
+  approved_at timestamptz not null default now(),
+  primary key (project_id, name)
+);
+alter table tool_api_specs enable row level security;
+revoke all on tool_api_specs from anon, authenticated;
+-- 書くのはダッシュボード（service_role）だけ。新しい表に既定の権限が付かない Supabase でも書けるよう、権限を明示する（PR #251 の ai-review の指摘）
+grant select, insert, update, delete on tool_api_specs to service_role;
+
+-- 案件の承認を、今の一式に置き換える（一式にない名前を消し、一式を書く）。1回の操作で行い、途中で失敗したら何も変えない（PR #251 の ai-review の指摘）
+-- p_rows: [{"name": …, "spec": {…}, "key_var": … か null, "rev": …}]。空の配列なら、案件の承認を全部消す
+create or replace function replace_tool_api_specs(p_project_id integer, p_rows jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if jsonb_typeof(p_rows) <> 'array' then raise exception 'p_rows must be an array'; end if;
+  delete from tool_api_specs where project_id = p_project_id
+    and name not in (select r->>'name' from jsonb_array_elements(p_rows) r);
+  insert into tool_api_specs (project_id, name, spec, key_var, rev, approved_at)
+    select p_project_id, r->>'name', r->'spec', nullif(r->>'key_var', ''), (r->>'rev')::integer, now()
+    from jsonb_array_elements(p_rows) r
+  on conflict (project_id, name) do update set spec = excluded.spec, key_var = excluded.key_var, rev = excluded.rev, approved_at = excluded.approved_at;
+end $$;
+revoke all on function replace_tool_api_specs(integer, jsonb) from public, anon, authenticated;
+grant execute on function replace_tool_api_specs(integer, jsonb) to service_role;
