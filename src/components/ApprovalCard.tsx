@@ -22,9 +22,14 @@ export type ApprovalView = {
   data?: { id: number | null; count: number; groups: number; note: string; fields: { key: string; label: string; kind: "fact" | "view" }[]; sample?: Record<string, unknown>[]; error?: string; owner: boolean };
   // じっくり案件の開発待ち（Claude Code で作る）。設計書と依頼文は運営者にだけ入る
   dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: { name: string; url: string; bytes: number }[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
-  // 公開の承認で、その場で AI を呼ぶツールのAIへの指示（運営者にだけ入る）。承認すると、今のコードとこの指示の組み合わせを承認する
-  // digest: カードに出したコードと指示の組み合わせの印（承認のときに送り、今のものと合うときだけ承認する）
-  ai?: { instruction: string; inputMax: number; outputMax: number; approved: boolean; digest: string };
+  // 公開の承認で、ツールに添えた決まり（運営者にだけ入る）。承認すると、今のコードとこの決まりの組み合わせを承認する（toolAi.ts）
+  // ai: その場で AI の指示。shared: みんなで共有する保存の選択肢・スコアの決まり
+  // digest: カードに出したコードと決まりの組み合わせの印（承認のときに送り、今のものと合うときだけ承認する）
+  gates?: {
+    digest: string;
+    ai?: { instruction: string; inputMax: number; outputMax: number; approved: boolean };
+    shared?: { choices?: string[]; score?: { order: "desc" | "asc"; min: number; max: number }; approved: boolean };
+  };
   conv: { noun: string; rate: string }; // 成果の呼び方（事前登録LPは登録、動くツールは利用）
   decision?: { confidence: number; nextAction: string };
   review?: { ok: boolean; issues: string[] };
@@ -71,7 +76,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
 
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
-    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : undefined, aiDigest: decision === "approve" ? a.ai?.digest : undefined });
+    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined });
 
   return (
     <article className="card space-y-3 p-4">
@@ -124,17 +129,40 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
               <Link href={`/lp/${a.project.id}/compare`} target="_blank" className="text-accent underline">公開中の第{a.project.publicVersion}版と見比べる ↗</Link>
             )}
           </span>
-          {a.ai && (
+          {a.gates?.ai && (
             <div className="rounded-lg border border-line p-3 text-sm">
               <p className="font-bold">その場で AI を呼ぶツールです</p>
               <p className="mt-1 text-xs text-ink-2">
-                {a.ai.approved
+                {a.gates.ai.approved
                   ? "このツールのコードとAIへの指示は、承認済みです。"
                   : "公開を承認すると、このツールのコードと下のAIへの指示の組み合わせも承認します（コードか指示が変わったら、もう一度承認が要ります）。"}
               </p>
               <p className="mt-2 text-xs text-muted">AIへの指示（訪問者の入力に、どう答えるか）</p>
-              <p className="mt-1 whitespace-pre-wrap break-words rounded bg-surface-2 p-2 text-ink">{a.ai.instruction}</p>
-              <p className="mt-2 text-xs text-ink-2">訪問者の入力は{a.ai.inputMax}文字まで・答えは{a.ai.outputMax}文字まで</p>
+              <p className="mt-1 whitespace-pre-wrap break-words rounded bg-surface-2 p-2 text-ink">{a.gates.ai.instruction}</p>
+              <p className="mt-2 text-xs text-ink-2">訪問者の入力は{a.gates.ai.inputMax}文字まで・答えは{a.gates.ai.outputMax}文字まで</p>
+            </div>
+          )}
+          {a.gates?.shared && (
+            <div className="rounded-lg border border-line p-3 text-sm">
+              <p className="font-bold">みんなで共有する保存を使うツールです</p>
+              <p className="mt-1 text-xs text-ink-2">
+                {a.gates.shared.approved
+                  ? "このツールのコードと共有の保存の決まりは、承認済みです。"
+                  : "公開を承認すると、このツールのコードと下の決まりの組み合わせも承認します（訪問者が選んだもの・スコアの数だけを保存し、ほかの人に人数や順位として見せます。自由な文は保存しません）。"}
+              </p>
+              {a.gates.shared.choices && (
+                <>
+                  <p className="mt-2 text-xs text-muted">選べるもの（選んだ人数をみんなに見せる）</p>
+                  <ul className="mt-1 flex flex-wrap gap-1.5">
+                    {a.gates.shared.choices.map((c) => <li key={c} className="break-words rounded bg-surface-2 px-2 py-0.5 text-ink">{c}</li>)}
+                  </ul>
+                </>
+              )}
+              {a.gates.shared.score && (
+                <p className="mt-2 text-xs text-ink-2">
+                  スコアの順位をみんなに見せる（{a.gates.shared.score.order === "desc" ? "大きいほどよい" : "小さいほどよい"}・{a.gates.shared.score.min}〜{a.gates.shared.score.max}）
+                </p>
+              )}
             </div>
           )}
           {a.review && !a.review.ok && a.review.issues.length > 0 && (

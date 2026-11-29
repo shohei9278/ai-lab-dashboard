@@ -6,15 +6,22 @@ import { problemLabel } from "./aims";
 import { toolAssets } from "./toolAssets";
 import { sampleRows, type DeepSpec } from "./deep";
 import { autoWork, toolRoutineView } from "./toolRoutine";
-import { aiDigest, aiSpecFor, toolHtmlOf } from "./toolAi";
+import { currentGateDigest, gateSpecFor, toolHtmlOf } from "./toolAi";
 
-// 公開の承認に出す、その場で AI を呼ぶツールのAIへの指示（toolAi.ts）。指示はAIが書いたものなので、運営者にだけ渡す
-// 承認すると、今のツールのコードとこの指示の組み合わせを承認する（承認済みなら approved）
-function aiView(projectId: number): ApprovalView["ai"] {
-  const p = db().prepare("SELECT lp FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "lp"> | undefined;
+// 公開の承認に出す、ツールに添えた決まり（その場で AI の指示・共有の保存の選択肢など。toolAi.ts）。AIが書いたものなので、運営者にだけ渡す
+// 承認すると、今のツールのコードとこの決まりの組み合わせを承認する（承認済みなら approved）。digest は、そのときに送る組み合わせの印
+function gatesView(projectId: number): ApprovalView["gates"] {
+  const p = db().prepare("SELECT id, lp FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "id" | "lp"> | undefined;
   const html = p ? toolHtmlOf(p) : null;
-  const s = html ? aiSpecFor(projectId, html) : null;
-  return s && html ? { ...s.spec, approved: s.approved, digest: aiDigest(html, s.spec) } : undefined;
+  const digest = p ? currentGateDigest(p) : null;
+  if (!html || !digest) return undefined;
+  const ai = gateSpecFor("ai", projectId, html);
+  const shared = gateSpecFor("shared", projectId, html);
+  return {
+    digest,
+    ...(ai ? { ai: { ...ai.spec, approved: ai.approved } } : {}),
+    ...(shared ? { shared: { ...shared.spec, approved: shared.approved } } : {}),
+  };
 }
 
 // じっくり案件の開発待ちに出すもの。設計書と依頼文はAIの出力なので、運営者にだけ渡す
@@ -74,7 +81,7 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       },
       data: r.kind === "data" ? dataView(r.payload, owner) : undefined,
       dev: r.kind === "dev" ? devView(r.project_id, r.payload, owner, r) : undefined,
-      ai: r.kind === "publish" && owner ? aiView(r.project_id) : undefined,
+      gates: r.kind === "publish" && owner ? gatesView(r.project_id) : undefined,
       decision: d ? { confidence: d.confidence, nextAction: d.next_action } : undefined,
       review,
       totals: t ? { visits: t.visits, signups: t.signups, rate: t.rate, adSpendJpy: t.adSpendJpy, simulated: t.simulated } : undefined,

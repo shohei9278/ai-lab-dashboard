@@ -405,6 +405,21 @@ CREATE TABLE IF NOT EXISTS tool_ai_spec_revs (
   rev INTEGER NOT NULL,
   PRIMARY KEY (project_id, html_hash)
 );
+-- みんなで共有する保存の決まり（選択肢・スコアの決まり。toolAi.ts の共有の仕組み）。tool_ai_specs と同じ形
+CREATE TABLE IF NOT EXISTS tool_shared_specs (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  html_hash TEXT NOT NULL,
+  spec TEXT NOT NULL,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  approved_at TEXT,
+  PRIMARY KEY (project_id, html_hash)
+);
+CREATE TABLE IF NOT EXISTS tool_shared_spec_revs (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  html_hash TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  PRIMARY KEY (project_id, html_hash)
+);
 
 -- 実験の記録の動画（運営者が不要と決めて、作る仕組みを外した。前に作った分の記録だけが残る）
 CREATE TABLE IF NOT EXISTS record_videos (
@@ -864,6 +879,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "needs_done", "INTEGER NOT NULL DEFAULT 0"], // 要るものを人が用意した（「済み」）か。0 のあいだは、作り始める前に止めておく
   ["projects", "needs_done_at", "TEXT"], // 人の作業待ちを「済み」にして作り始めた日時（じっくり案件の週の上限は、この日から数える）
   ["projects", "ai_approved_ever", "INTEGER NOT NULL DEFAULT 0"], // その場で AI を呼ぶツールとして、人がAIへの指示を承認したことがあるか（指示の表を書き換えても消さない。toolAi.ts）
+  ["projects", "shared_approved_ever", "INTEGER NOT NULL DEFAULT 0"], // みんなで共有する保存を使うツールとして、人が決まりを承認したことがあるか（toolAi.ts）
   ["projects", "hold_until", "TEXT"], // 集客に戻す日（日本時間 YYYY-MM-DD）
   ["check_evals", "beat_at", "TEXT"], // 評価が最後に例を1件終えた日時（動いているかの印）
   ["projects", "resumed_at", "TEXT"], // 保留から戻した日時（戻ってすぐ「日数がたった」と判断しないように）
@@ -1259,6 +1275,7 @@ export type ProjectRow = {
   needs: string | null; // 作るのに要るもの（Need[] の JSON）
   needs_done: number; // 要るものを人が用意した（「済み」）か
   ai_approved_ever: number; // その場で AI を呼ぶツールとして、人がAIへの指示を承認したことがあるか
+  shared_approved_ever: number; // みんなで共有する保存を使うツールとして、人が決まりを承認したことがあるか
   needs_done_at: string | null; // 「済み」にして作り始めた日時
   growth_count: number;
   human_review: "ok" | "bad" | null;

@@ -1,6 +1,7 @@
 import { toolImagesOf, type ToolImages } from "./content";
 import { TOOL_STORE_MAX } from "./toolStore";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_WAIT_MS } from "./toolAi";
+import { TOOL_SHARED_WAIT_MS } from "./toolShared";
 
 // ツール本体を、隔離された枠に入れるページの形にする。公開サイト・プレビュー・公開前の自動テストで同じものを使う
 // - CSP で外部への通信や外部ファイルの読み込みを止める
@@ -26,6 +27,8 @@ import { TOOL_AI_INPUT_MAX, TOOL_AI_WAIT_MS } from "./toolAi";
 //   答えは { ok: true, text } か { ok: false, reason }（unavailable: 使えない・limit: 今日はここまで・invalid: 入力がおかしい・failed: うまくいかなかった）。ページが答えないときは TOOL_AI_WAIT_MS で failed
 //   入力が文字列でない・TOOL_AI_INPUT_MAX 文字を超えるときは、切らずに invalid（PR #241 の ai-review の指摘）。形の違う答えは failed
 //   頼みごとに専用の通り道（MessageChannel）を作り、答えはその通り道でだけ受け取る（枠の中で別のページに移っても、移った先には答えが届かない。PR #242 の ai-review の指摘）
+// - みんなで共有する保存を使えるツールは window.labShared.pick(番号)・score(数)・count() で、ページの側に頼む（toolShared.ts。人が許して承認したツールだけ、ページが公開サイトのサーバーに中継する）
+//   答えは { ok: true, op, … } か { ok: false, reason }。頼みごとに専用の通り道（MessageChannel）を使う。ページが答えないときは TOOL_SHARED_WAIT_MS で failed
 // fonts: Google Fonts を使ってよいとき、読み込めるのはその2か所の CSS と文字の形だけ
 // imgOrigins: このツールの紹介イラストと、人が入れた画像（素材）を置いている場所（https のときだけ。画像の読み込みだけを許す）。ほかへの通信は止めたまま
 function csp(fonts: boolean, imgOrigins: string[]): string {
@@ -70,7 +73,8 @@ var mp=null;window.labMotion={request:function(){if(mp)return mp;mp=new Promise(
 function sreq(m){return new Promise(function(ok){if(parent===window){ok(null);return}var id=++sq,t=setTimeout(function(){delete sw[id];ok(null)},1500);sw[id]=function(d){clearTimeout(t);ok(d)};m.id=id;parent.postMessage(m,"*")})}
 window.labStore={get:function(){return sreq({__lab:"store-get"}).then(function(d){if(!d||!d.ok||typeof d.value!=="string")return null;try{return JSON.parse(d.value)}catch(x){return null}})},
 set:function(v){var s;try{s=JSON.stringify(v)}catch(x){return Promise.resolve(false)}if(typeof s!=="string"||s.length>${TOOL_STORE_MAX})return Promise.resolve(false);return sreq({__lab:"store-set",value:s}).then(function(d){return !!(d&&d.ok)})}};
-var R=["unavailable","limit","invalid","failed"];window.labAi={ask:function(t){return new Promise(function(ok){if(typeof t!=="string"||t.length>${TOOL_AI_INPUT_MAX}){ok({ok:false,reason:"invalid"});return}if(parent===window||typeof MessageChannel!=="function"){ok({ok:false,reason:"unavailable"});return}var c=new MessageChannel(),done=false;function fin(a){if(done)return;done=true;clearTimeout(w);c.port1.close();ok(a)}var w=setTimeout(function(){fin({ok:false,reason:"failed"})},${TOOL_AI_WAIT_MS});c.port1.onmessage=function(e){var d=e.data||{};if(d.ok===true&&typeof d.text==="string")fin({ok:true,text:d.text});else if(d.ok===false&&R.indexOf(d.reason)>=0)fin({ok:false,reason:d.reason});else fin({ok:false,reason:"failed"})};parent.postMessage({__lab:"ai-ask",input:t},"*",[c.port2])})}};})();</script>`;
+var R=["unavailable","limit","invalid","failed"];window.labAi={ask:function(t){return new Promise(function(ok){if(typeof t!=="string"||t.length>${TOOL_AI_INPUT_MAX}){ok({ok:false,reason:"invalid"});return}if(parent===window||typeof MessageChannel!=="function"){ok({ok:false,reason:"unavailable"});return}var c=new MessageChannel(),done=false;function fin(a){if(done)return;done=true;clearTimeout(w);c.port1.close();ok(a)}var w=setTimeout(function(){fin({ok:false,reason:"failed"})},${TOOL_AI_WAIT_MS});c.port1.onmessage=function(e){var d=e.data||{};if(d.ok===true&&typeof d.text==="string")fin({ok:true,text:d.text});else if(d.ok===false&&R.indexOf(d.reason)>=0)fin({ok:false,reason:d.reason});else fin({ok:false,reason:"failed"})};parent.postMessage({__lab:"ai-ask",input:t},"*",[c.port2])})}};var SR=["unavailable","limit","invalid","failed"];function sh(op){return new Promise(function(ok){if(parent===window||typeof MessageChannel!=="function"){ok({ok:false,reason:"unavailable"});return}var c=new MessageChannel(),done=false;function fin(a){if(done)return;done=true;clearTimeout(w);c.port1.close();ok(a)}var w=setTimeout(function(){fin({ok:false,reason:"failed"})},${TOOL_SHARED_WAIT_MS});c.port1.onmessage=function(e){var d=e.data||{};if(d.ok===true&&d.op===op.op)fin(d);else if(d.ok===false&&SR.indexOf(d.reason)>=0)fin({ok:false,reason:d.reason});else fin({ok:false,reason:"failed"})};parent.postMessage({__lab:"shared",op:op},"*",[c.port2])})}
+window.labShared={pick:function(i){return typeof i==="number"&&i>=0&&Math.floor(i)===i?sh({op:"pick",choice:i}):Promise.resolve({ok:false,reason:"invalid"})},score:function(v){return typeof v==="number"&&isFinite(v)?sh({op:"score",value:v}):Promise.resolve({ok:false,reason:"invalid"})},count:function(){return sh({op:"count"})}};})();</script>`;
 
 // data: じっくり案件の、人が確かめたデータ。ツールより先に window.labData として置く（通信せずに読める）
 // fonts: Google Fonts を使ってよいか

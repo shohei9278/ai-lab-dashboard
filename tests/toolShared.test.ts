@@ -1,0 +1,151 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { db } from "../src/lib/db";
+import { getProject, staticToolIssues, startDevUpload } from "../src/lib/loop";
+import { withToolAi } from "../src/lib/publish";
+import { approveGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
+import { takeAiScript, takeSharedScript } from "../lp-site/src/lp/htmlDom";
+import { normalizeLp } from "../lp-site/src/lp/content";
+import { answerToolShared, type ToolSharedDeps } from "../lp-site/src/lib/toolSharedServer";
+import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_LIVE, relayToolShared, sharedOpFits, toolSharedAnswerOf, toolSharedOpOf, toolSharedSpecOf, usesToolShared, type ToolSharedAnswer, type ToolSharedOp } from "../lp-site/src/lp/toolShared";
+import { toolAiSpecOf } from "../lp-site/src/lp/toolAi";
+
+// みんなで共有する保存（docs/design-tool-limits.md の ①）。Supabase は差し替えて確かめる
+
+const spec = { choices: ["犬派", "猫派", "どっちも"], score: { order: "desc" as const, min: 0, max: 100 } };
+const html = '<div></div><script>window.labShared && window.labShared.pick(0)</script>';
+const storeNeeds = JSON.stringify([{ kind: "store", what: "みんなの投票", why: "割合を見せるため" }]);
+const aiNeeds = JSON.stringify([{ kind: "ai", what: "あだ名", why: "" }, { kind: "store", what: "投票", why: "" }]);
+
+function addProject(opts: { needs?: string | null; needsDone?: number; html?: string } = {}): number {
+  const lp = opts.html === undefined ? null : JSON.stringify({ headline: "h", tool: { html: opts.html, shareText: "s" } });
+  return Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, needs, needs_done, lp) VALUES ('t', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', ?, ?, ?)")
+    .run(opts.needs ?? null, opts.needsDone ?? 0, lp).lastInsertRowid);
+}
+const addDev = (projectId: number) => Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', 'p', 'r', '{}')").run(projectId).lastInsertRowid);
+const approve = (id: number) => approveGateSpecs(getProject(id)!, currentGateDigest(getProject(id)!) ?? "");
+
+test("共有の保存の決まりの形: 選択肢（2〜12個・重ならない・30文字まで）かスコアの決まり（desc/asc・min<max）の少なくとも一方", () => {
+  assert.deepEqual(toolSharedSpecOf(spec), spec);
+  assert.deepEqual(toolSharedSpecOf({ choices: ["a", "b"] }), { choices: ["a", "b"] });
+  assert.deepEqual(toolSharedSpecOf({ score: { order: "asc", min: 0.5, max: 9.5 } }), { score: { order: "asc", min: 0.5, max: 9.5 } });
+  for (const bad of [null, {}, { choices: ["a"] }, { choices: Array.from({ length: TOOL_SHARED_CHOICES_MAX + 1 }, (_, i) => `c${i}`) }, { choices: ["a", "a"] }, { choices: ["a", " b"] }, { choices: ["a", "x".repeat(31)] }, { score: { order: "up", min: 0, max: 1 } }, { score: { order: "desc", min: 1, max: 1 } }, { score: { order: "desc", min: 0, max: Infinity } }]) {
+    assert.equal(typeof toolSharedSpecOf(bad), "string", JSON.stringify(bad));
+  }
+});
+
+test("頼みの形と決まりに合うか: 選択肢の番号の範囲・スコアの範囲", () => {
+  assert.deepEqual(toolSharedOpOf({ op: "pick", choice: 2 }), { op: "pick", choice: 2 });
+  assert.deepEqual(toolSharedOpOf({ op: "count" }), { op: "count" });
+  for (const bad of [null, { op: "pick", choice: -1 }, { op: "pick", choice: 1.5 }, { op: "score", value: "3" }, { op: "score", value: NaN }, { op: "text", value: "x" }]) assert.equal(toolSharedOpOf(bad), null, JSON.stringify(bad));
+  assert.equal(sharedOpFits({ op: "pick", choice: 2 }, spec), true);
+  assert.equal(sharedOpFits({ op: "pick", choice: 3 }, spec), false);
+  assert.equal(sharedOpFits({ op: "score", value: 101 }, spec), false);
+  assert.equal(sharedOpFits({ op: "pick", choice: 0 }, { score: spec.score }), false);
+  assert.equal(sharedOpFits({ op: "score", value: 1 }, { choices: spec.choices }), false);
+});
+
+test("答えの形: 頼んだ種類の決まった形のときだけ受け取り、ほかは failed", () => {
+  assert.deepEqual(toolSharedAnswerOf({ ok: true, op: "pick", counts: [3, 1, 0], mine: 1 }, "pick"), { ok: true, op: "pick", counts: [3, 1, 0], mine: 1 });
+  assert.deepEqual(toolSharedAnswerOf({ ok: true, op: "score", rank: 2, total: 5, best: 88 }, "score"), { ok: true, op: "score", rank: 2, total: 5, best: 88 });
+  assert.deepEqual(toolSharedAnswerOf({ ok: false, reason: "limit" }, "pick"), { ok: false, reason: "limit" });
+  for (const [bad, want] of [[{ ok: true, op: "score", rank: 1, total: 1, best: 1 }, "pick"], [{ ok: true, op: "pick", counts: [1], mine: 1 }, "pick"], [{ ok: true, op: "score", rank: 6, total: 5, best: 1 }, "score"], [{ ok: true, op: "count", players: -1 }, "count"], [{ ok: false, reason: "x" }, "count"], [null, "count"]] as const) {
+    assert.deepEqual(toolSharedAnswerOf(bad, want), { ok: false, reason: "failed" }, JSON.stringify(bad));
+  }
+});
+
+test("決まりの取り出し: lab-shared の script だけを除く。機械のチェック: 許していない案件で window.labShared を使うと止める", () => {
+  const tag = `<script type="application/json" id="lab-shared">${JSON.stringify(spec)}</script>`;
+  const r = takeSharedScript(`${html}\n${tag}`);
+  assert.equal(r.html, `${html}\n`);
+  assert.deepEqual(JSON.parse(r.json!), spec);
+  assert.ok(takeSharedScript(tag + tag).error);
+  assert.equal(usesToolShared(html), true);
+  assert.ok(staticToolIssues(html).some((x) => x.includes("labShared")));
+  assert.deepEqual(staticToolIssues(html, false, { shared: true }), []);
+});
+
+test("使ってよい案件と承認: 保存の場所が要る案件を人が「済み」にしたときだけ。承認はコードと決まり（AI の指示と一緒に）の組み合わせごと", () => {
+  assert.equal(sharedAllowed({ needs: storeNeeds, needs_done: 1 }), true);
+  assert.equal(sharedAllowed({ needs: storeNeeds, needs_done: 0 }), false);
+  const id = addProject({ needs: aiNeeds, needsDone: 1, html });
+  replaceGateSpec("shared", id, html, spec);
+  const onlyShared = currentGateDigest(getProject(id)!);
+  // AI の指示も添えると、組み合わせの印が変わる
+  replaceAiSpec(id, html, { instruction: "あだ名を付ける", inputMax: 10, outputMax: 20 });
+  assert.notEqual(currentGateDigest(getProject(id)!), onlyShared);
+  assert.equal(approveGateSpecs(getProject(id)!, onlyShared!), false);
+  assert.equal(gatesApproved(getProject(id)!), false);
+  assert.equal(approve(id), true);
+  assert.equal(gateSpecFor("shared", id, html)?.approved, true);
+  assert.equal(gateSpecFor("ai", id, html)?.approved, true);
+  assert.equal(gatesApproved(getProject(id)!), true);
+  assert.equal(gateEverApproved(id), true);
+  // 公開する中身に、承認した決まりを両方入れる。画面に読むときも、共有の保存の決まりはそのまま残す（指示の本文は落とす）
+  const out = withToolAi(getProject(id)!, { headline: "h", tool: { html, shareText: "s", shared: { choices: ["紛れた", "選択肢"] } } });
+  assert.deepEqual((out.tool as { shared?: unknown }).shared, spec);
+  const lp = normalizeLp({ headline: "h", subheadline: "s", cta: "c", features: [], faq: [], tool: { html, shareText: "s", ...(out.tool as object) } });
+  assert.deepEqual(lp.tool?.shared, spec);
+  assert.deepEqual(lp.tool?.ai, { inputMax: 10, outputMax: 20 });
+  // 直す人に渡すツールには、両方の決まりを付ける
+  const fix = toolHtmlForFix(id, html);
+  const a = takeAiScript(fix);
+  const sh = takeSharedScript(a.html);
+  assert.equal(sh.html.trim(), html);
+  assert.deepEqual(toolSharedSpecOf(JSON.parse(sh.json!)), spec);
+  assert.equal(typeof toolAiSpecOf(JSON.parse(a.json!)), "object");
+  // 保存の場所の許しがない案件では、共有の保存の決まりは承認しない
+  const other = addProject({ needs: JSON.stringify([{ kind: "ai", what: "x", why: "" }]), needsDone: 1, html });
+  replaceGateSpec("shared", other, html, spec);
+  assert.equal(approve(other), false);
+});
+
+test("ツールを入れる: 許されていない案件には共有の保存の決まりを入れられない。許された案件で labShared を使うなら決まりが要る", () => {
+  const tag = (v: unknown) => `<script type="application/json" id="lab-shared">${JSON.stringify(v)}</script>`;
+  const denied = addProject({ needs: null, html: "<p>x</p><script></script>" });
+  assert.throws(() => startDevUpload(addDev(denied), `${html}${tag(spec)}`), /許されていない/);
+  const allowed = addProject({ needs: storeNeeds, needsDone: 1, html: "<p>x</p><script></script>" });
+  assert.throws(() => startDevUpload(addDev(allowed), html), /lab-shared/);
+  assert.throws(() => startDevUpload(addDev(allowed), `${html}${tag({ choices: ["a"] })}`), /choices/);
+  assert.equal(gateSpecFor("shared", allowed, html), null);
+});
+
+test("ページの中継: 答えは頼みに付いてきた通り道でだけ返し、頼みの形が違えば invalid、中継しないときは unavailable", async () => {
+  const ask = (op: unknown, askShared?: (o: ToolSharedOp) => Promise<ToolSharedAnswer>) => {
+    const ch = new MessageChannel();
+    const got = new Promise<unknown>((ok) => { ch.port1.onmessage = (m) => ok(m.data); });
+    relayToolShared({ data: { __lab: "shared", op }, ports: [ch.port2], source: {} }, askShared, new WeakSet());
+    return got.finally(() => ch.port1.close());
+  };
+  assert.deepEqual(await ask({ op: "count" }), { ok: false, reason: "unavailable" });
+  assert.deepEqual(await ask({ op: "pick", choice: -1 }, async () => ({ ok: true, op: "count", players: 1 })), { ok: false, reason: "invalid" });
+  assert.deepEqual(await ask({ op: "count" }, async () => ({ ok: true, op: "count", players: 7 })), { ok: true, op: "count", players: 7 });
+  assert.equal(relayToolShared({ data: { __lab: "ai-ask" }, ports: [], source: {} }, undefined, new WeakSet()), false);
+});
+
+test("サーバー: 使えるようにしていないときは unavailable。公開中の版の決まりに合う頼みだけを書き、断られたら limit", async () => {
+  assert.equal(TOOL_SHARED_LIVE, false);
+  const calls: string[] = [];
+  const deps = (o: Partial<ToolSharedDeps> = {}): ToolSharedDeps => ({
+    live: true,
+    ip: { hash: "h", day: "2026-11-29" },
+    spec: async (slug, version) => (slug === "p9" && version === 2 ? spec : null),
+    pick: async (r) => { calls.push(`pick:${r.choice}:${r.ipHash}@${r.ipDay}`); return { counts: [1, 2, 0], mine: r.choice }; },
+    score: async (r) => { calls.push(`score:${r.value}`); return { rank: 1, total: 3, best: r.value }; },
+    count: async () => 12,
+    ...o,
+  });
+  const body = (op: unknown, extra: object = {}) => ({ slug: "p9", version: 2, visitorId: "v-1", op, ...extra });
+  assert.deepEqual(await answerToolShared(body({ op: "count" }), deps({ live: false })), { ok: false, reason: "unavailable" });
+  assert.deepEqual(await answerToolShared(body({ op: "count" }, { version: 1 }), deps()), { ok: false, reason: "unavailable" });
+  assert.deepEqual(await answerToolShared(body({ op: "pick", choice: 3 }), deps()), { ok: false, reason: "invalid" });
+  assert.deepEqual(await answerToolShared(body({ op: "score", value: 101 }), deps()), { ok: false, reason: "invalid" });
+  assert.deepEqual(await answerToolShared(body({ op: "pick", choice: 1 }, { visitorId: "a b" }), deps()), { ok: false, reason: "invalid" });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await answerToolShared(body({ op: "pick", choice: 1 }), deps()), { ok: true, op: "pick", counts: [1, 2, 0], mine: 1 });
+  assert.deepEqual(await answerToolShared(body({ op: "score", value: 88 }), deps()), { ok: true, op: "score", rank: 1, total: 3, best: 88 });
+  assert.deepEqual(await answerToolShared(body({ op: "count" }), deps()), { ok: true, op: "count", players: 12 });
+  assert.deepEqual(await answerToolShared(body({ op: "pick", choice: 0 }), deps({ pick: async () => null })), { ok: false, reason: "limit" });
+  assert.deepEqual(calls, ["pick:1:h@2026-11-29", "score:88"]);
+});

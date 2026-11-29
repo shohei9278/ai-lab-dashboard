@@ -10,7 +10,7 @@ import { checkToolErrors } from "./funnel";
 import { autoRollback } from "./rollback";
 import { logEvent } from "./loop";
 import { classifySiteCategory, isSiteCategory, type SiteCategory } from "./siteCategory";
-import { aiAllowed, approvedAiSpec } from "./toolAi";
+import { aiAllowed, approvedGateSpec, sharedAllowed } from "./toolAi";
 
 // 公開用LPサイト（Vercel）とデータ（Supabase）をつなぐ部分。
 // Supabase の設定がなければ何もしない（今までどおり手入力・シミュレーションで動く）
@@ -40,15 +40,18 @@ async function categoryFor(p: ProjectRow): Promise<SiteCategory | null> {
   return classifySiteCategory(now);
 }
 
-// 公開する中身の、その場で AI を呼ぶ窓口の指示（toolAi.ts）。人が承認した、今のツールのコードの指示だけを入れる
-// LP の中身（AIが書いたもの）に紛れた ai は使わずに外す（許可は、ツールを作る流れからは変えられない。docs/design-tool-limits.md）
-// ツールの中身の形がおかしくても（html が文字列でない など）、紛れた ai は先に外す（PR #240 の ai-review の指摘）
+// 公開する中身の、ツールに添えた決まり（その場で AI の指示・共有の保存の選択肢など。toolAi.ts）。人が承認した、今のツールのコードの決まりだけを入れる
+// LP の中身（AIが書いたもの）に紛れた ai・shared は使わずに外す（許可は、ツールを作る流れからは変えられない。docs/design-tool-limits.md）
+// ツールの中身の形がおかしくても（html が文字列でない など）、紛れたものは先に外す（PR #240 の ai-review の指摘）
 export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id" | "needs" | "needs_done">, content: T): T {
   if (!content.tool || typeof content.tool !== "object" || Array.isArray(content.tool)) return content;
-  const { ai: _ignored, ...tool } = content.tool as Record<string, unknown>;
-  void _ignored;
-  const spec = typeof tool.html === "string" && aiAllowed(p) ? approvedAiSpec(p.id, tool.html) : undefined;
-  return { ...content, tool: spec ? { ...tool, ai: spec } : tool };
+  const { ai: _ai, shared: _shared, ...tool } = content.tool as Record<string, unknown>;
+  void _ai;
+  void _shared;
+  if (typeof tool.html !== "string") return { ...content, tool };
+  const ai = aiAllowed(p) ? approvedGateSpec("ai", p.id, tool.html) : undefined;
+  const shared = sharedAllowed(p) ? approvedGateSpec("shared", p.id, tool.html) : undefined;
+  return { ...content, tool: { ...tool, ...(ai ? { ai } : {}), ...(shared ? { shared } : {}) } };
 }
 
 // 今のLPの版を公開する（すでに公開中なら新しい版に差し替える）

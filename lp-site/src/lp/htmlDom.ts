@@ -97,6 +97,11 @@ export function takeAiScript(html: string): { html: string; json: string | null;
   return takeJsonScript(html, "lab-ai", "AIへの指示");
 }
 
+// みんなで共有する保存を使うツールに添える、選択肢・スコアの決まり（<script type="application/json" id="lab-shared">{...}</script>）を取り出す（toolShared.ts）
+export function takeSharedScript(html: string): { html: string; json: string | null; error?: string } {
+  return takeJsonScript(html, "lab-shared", "共有の保存の決まり");
+}
+
 // id の付いた JSON の script を1つだけ取り出し、その要素を除いた HTML（ほかの部分は1文字も変えない）も返す
 function takeJsonScript(html: string, id: string, label: string): { html: string; json: string | null; error?: string } {
   const tags = elementsOf(parseFragment(html, { sourceCodeLocationInfo: true })).filter((el) => el.tagName === "script" && attrOf(el, "id") === id);
