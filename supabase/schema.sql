@@ -179,7 +179,8 @@ begin
   d := (t at time zone 'Asia/Tokyo')::date;
   -- 公開中の、同じ版の、人が承認した AI の指示があるツールだけ（サーバーで指示を読んだあとに、非公開・別の版になったときも取らない。PR #241 の ai-review の指摘）
   if not exists (select 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'ai') = 'object') then return null; end if;
-  select * into s from tool_ai_settings where id = 1;
+  -- 設定の行は、押さえたまま読む（この予約が終わるまで、止めるスイッチの書き込みを待たせる。止めるスイッチを書いて成功が返ったあとに、止める前の設定を読んだ予約が通らないように。PR #242 の ai-review の指摘）
+  select * into s from tool_ai_settings where id = 1 for update;
   -- 予算の印は、今月の分で、期限内のときだけ信じる（ダッシュボードが止まって書き直さなくなったら、期限で切れる。PR #242 の ai-review の指摘）
   if not found or not s.enabled or not s.budget_ok or s.budget_until is null or s.budget_until < t or s.budget_month is distinct from to_char(d, 'YYYY-MM') then return null; end if;
   select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) into used_day from tool_ai_uses where day = d;
@@ -187,6 +188,9 @@ begin
   select count(*) into n from tool_ai_uses where day = d and visitor_id = p_visitor;
   select count(*) into m from tool_ai_uses where day = d and ip_hash = p_ip;
   if used_day + p_amount > s.day_cap_jpy or used_month + p_amount > s.month_cap_jpy or n >= s.visitor_day_max or m >= s.ip_day_max then return null; end if;
+  -- 書き込む直前に、もう一度今の時刻で確かめる（集計しているうちに期限や日付をまたいだら、古い判断で取らない。PR #242 の ai-review の指摘）
+  t := clock_timestamp();
+  if s.budget_until < t or (t at time zone 'Asia/Tokyo')::date <> d then return null; end if;
   insert into tool_ai_uses (slug, version, visitor_id, ip_hash, day, reserved_jpy) values (p_slug, p_version, p_visitor, p_ip, d, p_amount) returning id into rid;
   return rid;
 end $$;
