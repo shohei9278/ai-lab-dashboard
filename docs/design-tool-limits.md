@@ -130,6 +130,12 @@
 
 - 11/29 PR #242 で残した4件: 接続元の印を作った日付も予約に渡して合わなければ取らない・予約は公開中の版の行も押さえる・ダッシュボードから Supabase への呼び出しに10秒の期限・ページの中継を `relayToolAiAsk` に分けてテストした
 
+- 11/29 ① みんなで共有する保存の1つ目（1a。仕組み。まだどの案件も使えない）: `lp-site/src/lp/toolShared.ts`・`lp-site/src/lib/toolSharedServer.ts`・`lp-site/src/app/api/tool-shared/route.ts`・`supabase/schema.sql` の「追加（みんなで共有する保存）」
+  - できることは3つ（11/29 に運営者が決めた）: `window.labShared.pick(番号)`（決めた選択肢から1つ。1つのツールの1つの版で1ブラウザ1票・選び直せる。選択肢ごとの人数を返す）・`score(数)`（1ブラウザの一番よい記録だけ残し、何位・何人中を返す）・`count()`（遊んだ人数。今ある「使った」の記録から数える）。自由な文は保存しない
+  - 選択肢とスコアの決まりは、ツールを入れるときに `<script type="application/json" id="lab-shared">` で添え、AI の指示と同じ仕組み（`src/lib/toolAi.ts` の決まりの保存と承認。`tool_shared_specs`）で、人が公開の承認で確かめる。使ってよいのは、保存の場所が要る案件を人が「済み」にした案件だけ
+  - Supabase の関数（`shared_pick`・`shared_score`・`shared_players`）が、止めるスイッチ・公開中の同じ版・決まりに合うか・1日の書き込みの回数（1ブラウザ30回・1つの接続元100回）を確かめて書く
+  - 2b と同じく、`TOOL_SHARED_LIVE` と `needs.ts` の保存の場所の `ready` は false のまま。1b で、作るときの決まり・ルーティンへの指示・プライバシーポリシーと一緒に使えるようにする
+
 ## 運営者が決めたこと（11/28）
 Claude Code のおすすめを、運営者が「おすすめの通りで」と決めた。
 - 順番は、上の「順番」のとおり

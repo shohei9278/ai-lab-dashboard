@@ -1,8 +1,8 @@
-import crypto from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { NextResponse } from "next/server";
 import { getToolAiSpec, supabase } from "@/lib/supabase";
-import { answerToolAi, jstDay, ModelCallError, type ModelCall, type ModelResult } from "@/lib/toolAiServer";
+import { answerToolAi, ModelCallError, type ModelCall, type ModelResult } from "@/lib/toolAiServer";
+import { ipOf } from "@/lib/ipMark";
 import { TOOL_AI_CALL_TIMEOUT_MS, TOOL_AI_LIVE, TOOL_AI_MODEL } from "@/lp/toolAi";
 
 // その場で AI を呼ぶツールの頼み（window.labAi.ask）に答える（toolAiServer.ts。docs/design-tool-limits.md の ③）
@@ -39,17 +39,6 @@ async function callModel(c: ModelCall): Promise<ModelResult> {
     if (e instanceof Anthropic.APIError && typeof e.status === "number" && e.status >= 400 && e.status < 500) throw new ModelCallError("not-billed");
     throw new ModelCallError("unknown");
   }
-}
-
-// 接続元の印: 日本時間の日付と、サーバーだけが持つ値で混ぜた IP のハッシュ（IP そのものは残さない。日が替わると別の印になる）
-// 印を作った日付も一緒に返し、予約の日付と合うときだけ数える（日付の変わり目に、前の日の印で新しい日を数えない。PR #242 の ai-review の指摘）
-// 日付が変わったあと、予約のときとダッシュボードの5分ごとの処理で消す（reserve_tool_ai・purge_tool_ai_ip）。IP が分からなければ null
-function ipOf(req: Request): { hash: string; day: string } | null {
-  const ip = (req.headers.get("x-forwarded-for")?.split(",")[0] ?? req.headers.get("x-real-ip") ?? "").trim();
-  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!ip || !secret) return null;
-  const day = jstDay();
-  return { hash: crypto.createHmac("sha256", secret).update(`tool-ai|${day}|${ip}`).digest("hex").slice(0, 32), day };
 }
 
 export async function POST(req: Request) {

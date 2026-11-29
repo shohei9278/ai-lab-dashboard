@@ -257,3 +257,136 @@ language sql security definer set search_path = public as $$
 $$;
 revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
 grant execute on function purge_tool_ai_ip() to service_role;
+
+-- ---- 追加（みんなで共有する保存）。「追加（その場で AI を呼ぶツール）」から下をまとめて実行すればよい ----
+-- 公開サイトのサーバー（/api/tool-shared）が、ツールの window.labShared の頼みを、ここの関数で書き込み・読み出しする（docs/design-tool-limits.md の ①）
+-- 保存するのは、選んだ番号（pick）とスコアの数（score）だけ。訪問者が書いた自由な文は保存しない（11/29 に運営者が決めた）
+-- 選択肢とスコアの決まりは、人が公開の承認で確かめたもの（lps.content.tool.shared）。関数の中でも、公開中の同じ版でその決まりに合うかを確かめる
+-- 書き込みは、1ブラウザ1日30回・1つの接続元1日100回まで（tool_shared_writes で数える。接続元の印は日付が変わったあと消す）
+-- 止めるスイッチ（tool_ai_settings.enabled。ダッシュボードの緊急停止）が入っていたら、書き込みも読み出しも断る
+create table if not exists tool_shared_picks (
+  slug text not null references lps(slug),
+  version integer not null,
+  visitor_id text not null,
+  choice integer not null check (choice >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (slug, version, visitor_id)
+);
+alter table tool_shared_picks enable row level security;
+
+create table if not exists tool_shared_scores (
+  slug text not null references lps(slug),
+  version integer not null,
+  visitor_id text not null,
+  best numeric not null,
+  updated_at timestamptz not null default now(),
+  primary key (slug, version, visitor_id)
+);
+create index if not exists tool_shared_scores_best on tool_shared_scores (slug, version, best);
+alter table tool_shared_scores enable row level security;
+
+create table if not exists tool_shared_writes (
+  id bigserial primary key,
+  visitor_id text not null,
+  ip_hash text,                                 -- 接続元の印（その日のうちだけ。日付が変わったあと消す）
+  day date not null
+);
+create index if not exists tool_shared_writes_visitor_day on tool_shared_writes (visitor_id, day);
+create index if not exists tool_shared_writes_ip_day on tool_shared_writes (ip_hash, day);
+alter table tool_shared_writes enable row level security;
+
+-- 書いてよいか（止めていない・印の日付が今日・今日の回数が残っている）を確かめ、書いた回数を数える。だめなら false
+create or replace function shared_write_ok(p_visitor text, p_ip text, p_ip_day date) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare
+  d date := (clock_timestamp() at time zone 'Asia/Tokyo')::date;
+  n integer;
+  m integer;
+begin
+  if p_ip is null or p_ip_day is null or p_ip_day <> d then return false; end if;
+  -- 止めるスイッチの行は押さえたまま読む（書き込みが終わるまで、緊急停止の書き込みを待たせる。止めたあとに、止める前の設定で書かない）
+  perform 1 from tool_ai_settings where id = 1 and enabled for share;
+  if not found then return false; end if;
+  -- 同じブラウザ・接続元の書き込みは順番に数える（同時に来ても上限を超えない）
+  perform pg_advisory_xact_lock(hashtext('tool_shared_writes'));
+  select count(*) into n from tool_shared_writes where day = d and visitor_id = p_visitor;
+  select count(*) into m from tool_shared_writes where day = d and ip_hash = p_ip;
+  if n >= 30 or m >= 100 then return false; end if;
+  insert into tool_shared_writes (visitor_id, ip_hash, day) values (p_visitor, p_ip, d);
+  return true;
+end $$;
+revoke all on function shared_write_ok(text, text, date) from public, anon, authenticated;
+
+-- 選ぶ。公開中の同じ版で、承認した選択肢の範囲の番号だけ。答えは選択肢ごとの人数と、自分の選んだ番号。断ったら null
+create or replace function shared_pick(p_slug text, p_version integer, p_visitor text, p_ip text, p_ip_day date, p_choice integer) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  n integer;
+begin
+  select jsonb_array_length(content->'tool'->'shared'->'choices') into n from lps
+  where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'choices') = 'array' for share;
+  if n is null or p_choice is null or p_choice < 0 or p_choice >= n then return null; end if;
+  if not shared_write_ok(p_visitor, p_ip, p_ip_day) then return null; end if;
+  insert into tool_shared_picks (slug, version, visitor_id, choice) values (p_slug, p_version, p_visitor, p_choice)
+  on conflict (slug, version, visitor_id) do update set choice = excluded.choice, updated_at = now();
+  return jsonb_build_object(
+    'counts', (select jsonb_agg(coalesce(c.cnt, 0) order by i) from generate_series(0, n - 1) i
+               left join (select choice, count(*) as cnt from tool_shared_picks where slug = p_slug and version = p_version group by choice) c on c.choice = i),
+    'mine', p_choice);
+end $$;
+revoke all on function shared_pick(text, integer, text, text, date, integer) from public, anon, authenticated;
+grant execute on function shared_pick(text, integer, text, text, date, integer) to service_role;
+
+-- スコアを入れる。公開中の同じ版で、承認したスコアの範囲の数だけ。1ブラウザの一番よい記録だけ残す
+-- 答えは何位（自分より良い記録の人数＋1）・記録のある人数・自分の一番よい記録。断ったら null
+create or replace function shared_score(p_slug text, p_version integer, p_visitor text, p_ip text, p_ip_day date, p_value numeric) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  sc jsonb;
+  descending boolean;
+  b numeric;
+  r bigint;
+  t bigint;
+begin
+  select content->'tool'->'shared'->'score' into sc from lps
+  where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'score') = 'object' for share;
+  if sc is null or p_value is null then return null; end if;
+  if p_value < (sc->>'min')::numeric or p_value > (sc->>'max')::numeric then return null; end if;
+  descending := (sc->>'order') = 'desc';
+  if not shared_write_ok(p_visitor, p_ip, p_ip_day) then return null; end if;
+  insert into tool_shared_scores (slug, version, visitor_id, best) values (p_slug, p_version, p_visitor, p_value)
+  on conflict (slug, version, visitor_id) do update
+    set best = case when descending then greatest(tool_shared_scores.best, excluded.best) else least(tool_shared_scores.best, excluded.best) end,
+        updated_at = now()
+  returning best into b;
+  if descending then
+    select count(*) into r from tool_shared_scores where slug = p_slug and version = p_version and best > b;
+  else
+    select count(*) into r from tool_shared_scores where slug = p_slug and version = p_version and best < b;
+  end if;
+  select count(*) into t from tool_shared_scores where slug = p_slug and version = p_version;
+  return jsonb_build_object('rank', r + 1, 'total', t, 'best', b);
+end $$;
+revoke all on function shared_score(text, integer, text, text, date, numeric) from public, anon, authenticated;
+grant execute on function shared_score(text, integer, text, text, date, numeric) to service_role;
+
+-- これまでに遊んだ人数（そのツールを使ったブラウザの数。どの版でも数える）。公開中の同じ版で、共有の保存の決まりがあるツールだけ。断ったら null
+create or replace function shared_players(p_slug text, p_version integer) returns bigint
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from tool_ai_settings where id = 1 and enabled) then return null; end if;
+  if not exists (select 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared') = 'object') then return null; end if;
+  return (select count(distinct visitor_id) from tool_events where slug = p_slug and kind = 'use');
+end $$;
+revoke all on function shared_players(text, integer) from public, anon, authenticated;
+grant execute on function shared_players(text, integer) to service_role;
+
+-- 前の日（日本時間）までの接続元の印を消す（その場で AI と、みんなで共有する保存の両方）。ダッシュボードが5分ごとに呼ぶ
+-- 共有の保存の書き込みの記録は、回数を数え終えた前の日までのものを行ごと消す
+create or replace function purge_tool_ai_ip() returns void
+language sql security definer set search_path = public as $$
+  update tool_ai_uses set ip_hash = null where ip_hash is not null and day < (now() at time zone 'Asia/Tokyo')::date;
+  delete from tool_shared_writes where day < (now() at time zone 'Asia/Tokyo')::date;
+$$;
+revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
+grant execute on function purge_tool_ai_ip() to service_role;

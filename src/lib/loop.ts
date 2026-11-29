@@ -16,9 +16,10 @@ import { callClaude, callJson, callLong, claudeModelId, isObj, isStr } from "./a
 import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
-import { hasResultsTag, takeAiScript, takePlayScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
+import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
+import { toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { aiAllowed, aiEverApproved, aiSpecPending, approveAiSpec, approvedAiSpec, currentAiDigest, replaceAiSpec, toolHtmlOf } from "./toolAi";
+import { aiAllowed, aiSpecPending, approveAiSpec, currentAiDigest, gateEverApproved, gatesApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
 import { MODELS, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 import { seasonalContext } from "./season";
@@ -909,7 +910,18 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     if (typeof s === "string") throw new Error(s);
     aiSpec = s;
   }
-  const t = aiTag.html.trim();
+  // みんなで共有する保存の決まり（あれば）も取り出し、公開するツールからは除く（toolAi.ts・lp-site の toolShared.ts）
+  const sharedTag = takeSharedScript(aiTag.html);
+  if (sharedTag.error) throw new Error(sharedTag.error);
+  let sharedSpec: ToolSharedSpec | null = null;
+  if (sharedTag.json !== null) {
+    let v: unknown;
+    try { v = JSON.parse(sharedTag.json); } catch { throw new Error("共有の保存の決まり（lab-shared）が JSON として読めません"); }
+    const s = toolSharedSpecOf(v);
+    if (typeof s === "string") throw new Error(s);
+    sharedSpec = s;
+  }
+  const t = sharedTag.html.trim();
   if (!t) throw new Error("ツールのHTMLが空です");
   if (t.length > TOOL_HTML_MAX) throw new Error(`ツールのHTMLが長すぎます（${t.length.toLocaleString("en-US")}文字。${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）`);
   const p = getProject(a.project_id)!;
@@ -920,15 +932,19 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   // AIへの指示を添えられるのは、人が「済み」にした、その場で AI が要る案件だけ（ツールを作る流れからは許可を変えられない）
   if (aiSpec && !aiAllowed(p)) throw new Error("この案件では、その場で AI を呼ぶことが許されていないため、AIへの指示（lab-ai）は入れられません");
   if (aiSpec === null && usesToolAi(t) && aiAllowed(p)) throw new Error("window.labAi を使うときは、AIへの指示（lab-ai）を添えてください");
+  // 共有の保存の決まりを添えられるのは、人が「済み」にした、保存の場所が要る案件だけ
+  if (sharedSpec && !sharedAllowed(p)) throw new Error("この案件では、みんなで共有する保存が許されていないため、共有の保存の決まり（lab-shared）は入れられません");
+  if (sharedSpec === null && usesToolShared(t) && sharedAllowed(p)) throw new Error("window.labShared を使うときは、共有の保存の決まり（lab-shared）を添えてください");
   // Google Fonts の読み込みは、どのツールでも staticToolIssues の最初で外してから見る（じっくり案件でも使える）
   // 第2引数（deep）で変わるのは長さの上限だけ。Claude Code で作ったものは、上で TOOL_HTML_MAX（80,000文字）まで見たので、既定のままでよい
-  const issues = staticToolIssues(t, false, { ai: !!aiSpec });
+  const issues = staticToolIssues(t, false, { ai: !!aiSpec, shared: !!sharedSpec });
   if (issues.length) throw new Error(`決まりに合わないため入れられません: ${issues.join(" / ")}`);
   db().prepare("UPDATE approvals SET status = 'approved', comment = ?, decided_at = datetime('now') WHERE id = ?").run(`${by} で作ったツールを入れた`, approvalId);
   // 台本を入れ替える（台本なしで入れ直したら消す）。取り込みが失敗したら前の台本に戻す
   const undoPlay = replacePlayScript(p.id, t, given);
   const undoAi = replaceAiSpec(p.id, t, aiSpec);
-  logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}`);
+  const undoShared = replaceGateSpec("shared", p.id, t, sharedSpec);
+  logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}`);
   const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null };
   const instruction = payload.instruction ?? undefined;
   // 取り込みの途中（紹介ページづくり・チェックなど）で失敗したら、開発待ちに戻す（同じHTMLをもう一度入れられるように。作り直しにはしない）
@@ -936,6 +952,7 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
     undoPlay();
     undoAi();
+    undoShared();
     addApproval(p.id, "dev", a.proposal, `入れたツールの取り込みに失敗しました（${msg}）。同じHTMLを、もう一度ここから入れてください。`, payload);
     throw e;
   });
@@ -1217,7 +1234,7 @@ function scriptStrings(js: string): string[] {
 // deep: じっくり案件のとき（コードの上限は TOOL_DEEP_CODE_MAX）
 // opts.ai: その場で AI を呼ぶ窓口（window.labAi）を使ってよいか（人が許した案件で、AIへの指示を添えたときだけ。toolAi.ts）
 // 窓口のチェックは、今の禁止の項目に足す（置き換えない。alert・window.open などは CSP では止められないため。docs/design-tool-limits.md）
-export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean } = {}): string[] {
+export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean } = {}): string[] {
   const src = html.replace(/<link[^>]*\bhref\s*=\s*["']https:\/\/fonts\.googleapis\.com\/[^"']*["'][^>]*>/gi, "").replace(/@import\s+url\(\s*["']?https:\/\/fonts\.googleapis\.com\/[^)]*\)\s*;?/gi, "");
   const rules: [RegExp, string][] = [
     [/\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|navigator\.sendBeacon/, "外部と通信している（通信は遮断されるので動かない）"],
@@ -1229,6 +1246,7 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
   ];
   const issues = rules.filter(([re]) => re.test(src)).map(([, msg]) => msg);
   if (!opts.ai && usesToolAi(src)) issues.push("その場で AI を呼ぶ窓口（window.labAi）を使っている（この案件では許されていない）");
+  if (!opts.shared && usesToolShared(src)) issues.push("みんなで共有する保存の窓口（window.labShared）を使っている（この案件では許されていない）");
   const max = deep ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
   if (html.length > max) issues.push(`長すぎる（${html.length}文字。${max}文字以内${deep ? "。データは window.labData のまま使い、コードに書き写さない" : ""}）`);
   if (!/<script[\s>]/i.test(html)) issues.push("スクリプトがなく、ツールとして動かない");
@@ -2492,7 +2510,7 @@ async function autoImprove(projectId: number, d: Decision): Promise<ImproveOutco
   // （承認は、コードと指示の組み合わせごと。紹介ページだけ直してコードが同じなら、前の承認のまま差し替えてよい。toolAi.ts）
   const nowP = getProject(projectId)!;
   const nowHtml = toolHtmlOf(nowP);
-  if (review.ok && nowP.kind === "tool" && aiEverApproved(projectId) && !(nowHtml && approvedAiSpec(projectId, nowHtml))) {
+  if (review.ok && nowP.kind === "tool" && gateEverApproved(projectId) && !(nowHtml && gatesApproved(nowP))) {
     setStage(projectId, "lp");
     addApproval(projectId, "publish", "改善したツールを公開する", "その場で AI を呼ぶツールのコードが変わったため、自動公開を止めました。AIへの指示とツールを確かめてから公開してください", { review });
     return { kind: "held", detail: `第${version}版を作ったが、その場で AI を呼ぶツールのコードが変わったため、公開せず承認待ちにした` };
