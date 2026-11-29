@@ -14,21 +14,42 @@ import { TOOL_SHARED_WAIT_MS, toolSharedAnswerOf, type ToolSharedAnswer, type To
 // ブラウザの番号の Cookie を、頼む前に受け取る（サーバーは、すでに持っている Cookie があるときだけ書き込みを受け付け、
 // Cookie を発行するのは /api/tool-visitor だけ。visitorCookie.ts）
 // - 受け取るのは、タブをまたいで1つずつ（Web Locks）。先のタブが受け取った Cookie を、次のタブは送るので、別の番号を発行されない
-//   （Cookie のない2つのタブが同時に受け取って、別々の番号で2票にならないように。PR #245 の ai-review の指摘）。Web Locks がないブラウザでは、このページの中だけ
-// - 受け取れたか（HTTP の状態と ok）を確かめ、失敗したら覚えずに、次の頼みでやり直す
+//   （Cookie のない2つのタブが同時に受け取って、別々の番号で2票にならないように。PR #245 の ai-review の指摘）
+// - 受け取る通信・答えの読み取り・鍵（Lock）を待つ時間には期限を付ける。期限切れ・失敗のときは覚えずに、次の頼みでやり直す（Lock も放す）
+// - 受け取ったあとでも、サーバーが「Cookie がない・合わない」と断ったら（401・visitor: missing）、覚えていたものを捨てて受け取り直す
+const VISITOR_INIT_MS = 5_000;
+const VISITOR_LOCK_MS = 8_000;
+// Web Locks が使えるか（使えないブラウザでは、タブをまたいだ順番を守れないので、番号に頼る書き込み（投票・スコア）は使えないことにする。PR #245 の ai-review の指摘）
+const hasLocks = () => typeof navigator !== "undefined" && !!navigator.locks;
 let visitorReady: Promise<boolean> | null = null;
 async function initVisitor(): Promise<boolean> {
   const go = async () => {
-    const res = await fetch("/api/tool-visitor", { method: "POST" });
-    const d = (await res.json().catch(() => null)) as { ok?: unknown } | null;
-    return res.ok && d?.ok === true;
+    // 通信（ヘッダーが届くまで）と、答えの中身の読み取りに、それぞれ期限を付ける（通信の期限が読み取りに食い込まないように。PR #246 の ai-review の指摘）
+    const ctl = new AbortController();
+    let timer = setTimeout(() => ctl.abort(), VISITOR_INIT_MS);
+    try {
+      const res = await fetch("/api/tool-visitor", { method: "POST", signal: ctl.signal });
+      clearTimeout(timer);
+      timer = setTimeout(() => ctl.abort(), VISITOR_INIT_MS);
+      const d = (await res.json().catch(() => null)) as { ok?: unknown } | null;
+      return res.ok && d?.ok === true;
+    } finally {
+      clearTimeout(timer);
+    }
   };
-  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  return locks ? locks.request("lab-visitor-cookie", go) : go();
+  return hasLocks() ? navigator.locks.request("lab-visitor-cookie", { signal: AbortSignal.timeout(VISITOR_LOCK_MS) }, go) : go();
 }
+// 受け取り中・受け取った Promise を、ページの中の頼みで分け合う。捨てるのは、自分が使ったものがまだ今のものと同じときだけ
+// （401 が2つ重なっても、受け取り直しを重ねない。古い Promise の失敗が、新しい受け取り直しを消さない。PR #246 の ai-review の指摘）
 function ensureVisitor(): Promise<boolean> {
-  visitorReady ??= initVisitor().catch(() => false).then((ok) => { if (!ok) visitorReady = null; return ok; });
+  if (!visitorReady) {
+    const mine: Promise<boolean> = initVisitor().catch(() => false).then((ok) => { if (!ok && visitorReady === mine) visitorReady = null; return ok; });
+    visitorReady = mine;
+  }
   return visitorReady;
+}
+function dropVisitor(used: Promise<boolean> | null) {
+  if (used && visitorReady === used) visitorReady = null;
 }
 // 期限までに終わらなければ null
 const within = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
@@ -36,13 +57,22 @@ const within = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
 
 // 中継（Cookie を受け取る・サーバーに頼む・答えを読む）は、頼まれたときから数えて、枠の中の待ち時間より短い期限の中で行う
 // （Cookie を受け取るのを待つ時間も期限に入れる。間に合わなければ、サーバーに頼まずに failed を返す。PR #244・#245 の ai-review の指摘）
-async function relay(url: string, body: unknown, budgetMs: number): Promise<unknown> {
+// needVisitor: Cookie が要る頼みか（人数を数えるだけの count は要らないので、受け取るのを待たない）
+async function relay(url: string, body: unknown, budgetMs: number, needVisitor = true): Promise<unknown> {
   const deadline = Date.now() + budgetMs;
-  if ((await within(ensureVisitor(), deadline - Date.now())) !== true) return null;
-  const left = deadline - Date.now();
-  if (left < 500) return null;
-  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(left) }).catch(() => null);
-  return res ? within(res.json().catch(() => null), deadline - Date.now()) : null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const used = needVisitor ? ensureVisitor() : null;
+    if (used && (await within(used, deadline - Date.now())) !== true) return null;
+    const left = deadline - Date.now();
+    if (left < 500) return null;
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(left) }).catch(() => null);
+    if (!res) return null;
+    const d = await within(res.json().catch(() => null), deadline - Date.now());
+    // Cookie がない・合わないと断られたら、受け取り直して1回だけやり直す
+    if (res.status === 401 && (d as { visitor?: unknown } | null)?.visitor === "missing") { dropVisitor(used); continue; }
+    return d;
+  }
+  return null;
 }
 
 // その場で AI を呼べるツール（人が許して承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-ai）
@@ -65,7 +95,9 @@ function record(slug: string, version: number, kind: "use" | "share") {
 // ツール本体。最初に操作されたときに「使った」と記録する
 // みんなで共有する保存を使えるツール（人が許して承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-shared）
 async function askToolShared(slug: string, version: number, op: ToolSharedOp): Promise<ToolSharedAnswer> {
-  return toolSharedAnswerOf(await relay("/api/tool-shared", { slug, version, visitorId: visitorId(), op }, TOOL_SHARED_WAIT_MS - 2_000), op.op);
+  // 番号に頼る書き込み（投票・スコア）は、Web Locks が使えないブラウザでは使えないことにする（タブをまたいで別の番号になりうるため）
+  if (op.op !== "count" && !hasLocks()) return { ok: false, reason: "unavailable" };
+  return toolSharedAnswerOf(await relay("/api/tool-shared", { slug, version, visitorId: visitorId(), op }, TOOL_SHARED_WAIT_MS - 2_000, op.op !== "count"), op.op);
 }
 
 // shared: みんなで共有する保存を使えるツールか（公開の中身に、人が承認した共有の保存の決まりがあるとき）
