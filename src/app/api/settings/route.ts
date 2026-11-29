@@ -5,6 +5,9 @@ import { getSettings, saveSettings } from "@/lib/db";
 import { MODELS } from "@/lib/models";
 import { genresOf } from "@/lib/aims";
 
+// 伝えられなかったときの知らせ。緊急停止のボタンをもう一度押すと解除になってしまうので、それは案内しない（PR #242 の ai-review の指摘）
+const TOOL_AI_SYNC_ERROR = "ダッシュボードの設定は保存しましたが、公開サイトのツールの「その場で AI」には、まだ伝えられていません（5分ごとに自動で伝え直します）。急ぐときは、緊急停止のボタンの下の「公開サイトに伝え直す」を押してください";
+
 export async function GET(req: Request) {
   const s = getSettings();
   if (req.headers.get("x-viewer") !== "owner") return NextResponse.json({ ...s, contactEmail: "", operatorName: "" });
@@ -13,6 +16,12 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const body = (await req.json()) as Record<string, unknown>;
+  // 公開サイトのツールの「その場で AI」に、止めるスイッチと予算を伝え直すだけ（設定は変えない。緊急停止のボタンの知らせから押す。PR #242 の ai-review の指摘）
+  if (body.toolAiResend === true) {
+    const error = await pushToolAiFlags({ explicit: true }).then(() => null, (e) => (e instanceof Error ? e.message : String(e)));
+    if (error) logEvent(null, "system", "tool-ai-sync-error", `その場で AI の止めるスイッチ・予算を公開サイトに伝え直せませんでした: ${error}`.slice(0, 300));
+    return NextResponse.json(error ? { ok: false, toolAiSyncError: TOOL_AI_SYNC_ERROR } : { ok: true });
+  }
   const patch: Parameters<typeof saveSettings>[0] = {};
   if (body.monthlyBudgetJpy !== undefined) {
     const v = Number(body.monthlyBudgetJpy);
@@ -137,9 +146,13 @@ export async function POST(req: Request) {
   if (patch.wantsPerQuery !== undefined && patch.wantsPerQuery > 0 && patch.wantsPerQuery < 10) return NextResponse.json({ error: "wantsPerQuery は 0 か 10〜100 にしてください" }, { status: 400 });
   saveSettings(patch);
   // 止めるスイッチ・予算を変えたら、公開サイトのその場で AI にもすぐ伝える（待たない。失敗してもスケジューラーが5分ごとに伝え直す。toolAiSync.ts）
+  // 止める・予算の印だけを書き、伝わったかを待つ。伝わらなければ記録に残し、画面にも返す（スケジューラーも5分ごとに伝え直す。PR #241 の ai-review の指摘）
+  let toolAiSyncError: string | undefined;
   if (patch.killSwitch !== undefined || patch.monthlyBudgetJpy !== undefined || patch.usdJpy !== undefined) {
-    // 止める・予算の印だけを書き、伝わったかを待つ。伝わらなければ記録に残す（スケジューラーも5分ごとに伝え直す。PR #241 の ai-review の指摘）
-    await pushToolAiFlags().catch((e) => logEvent(null, "system", "tool-ai-sync-error", `その場で AI の止めるスイッチ・予算を公開サイトに伝えられませんでした（5分ごとに伝え直します）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+    await pushToolAiFlags({ explicit: true }).catch((e) => {
+      toolAiSyncError = TOOL_AI_SYNC_ERROR;
+      logEvent(null, "system", "tool-ai-sync-error", `その場で AI の止めるスイッチ・予算を公開サイトに伝えられませんでした（5分ごとに伝え直します）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    });
   }
-  return NextResponse.json(getSettings());
+  return NextResponse.json(toolAiSyncError ? { ...getSettings(), toolAiSyncError } : getSettings());
 }

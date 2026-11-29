@@ -52,6 +52,8 @@ function ipHashOf(req: Request): string | null {
 }
 
 export async function POST(req: Request) {
+  // 使えるようにしていないときは、中身を読まずに unavailable と答える（PR #241 の ai-review の指摘）
+  if (!TOOL_AI_LIVE) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
   const body = await req.json().catch(() => null);
   const answer = await answerToolAi(body, {
     live: TOOL_AI_LIVE,

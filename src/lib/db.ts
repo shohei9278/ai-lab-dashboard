@@ -944,6 +944,7 @@ export type Settings = {
   usdJpy: number;
   toolAiMonthJpy: number; // 公開サイトのツールがその場で AI を呼んで使った額（円。toolAiMonth の月の分。Supabase から取り込む。toolAiSync.ts。月の予算に数える）
   toolAiMonth: string; // toolAiMonthJpy がどの月（日本時間の YYYY-MM）の分か。今月でなければ数えない
+  toolAiMonthAt: string; // toolAiMonthJpy を最後に読めた日時（ISO）。古ければ、公開サイトのその場で AI を予算内として許さない
   killSwitch: boolean;
   loopModel: string; // 製品ループで使うAI
   adBudgetPerProjectJpy: number; // 1案件あたりの広告費上限
@@ -1046,6 +1047,7 @@ const DEFAULTS: Settings = {
   usdJpy: 150,
   toolAiMonthJpy: 0,
   toolAiMonth: "",
+  toolAiMonthAt: "",
   killSwitch: false,
   loopModel: "claude-opus-5-5",
   adBudgetPerProjectJpy: 10000,
@@ -1130,7 +1132,7 @@ const DEFAULTS: Settings = {
   lpBaseUrl: "",
 };
 
-const STRING_KEYS = new Set(["toolAiMonth", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
+const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
 const BOOL_KEYS = new Set(["autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {

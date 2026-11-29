@@ -141,7 +141,11 @@ test("枠の中の窓口: window.labAi.ask がページとやりとりして答�
         var d = e.data, f = document.getElementById("f").contentWindow;
         if (e.source !== f || !d) return;
         if (d.result) { window.__result = d.result; return; }
-        if (d.__lab === "ai-ask") f.postMessage(d.input === "たろう" ? { __lab: "ai-answer", id: d.id, ok: true, text: "たろちゃん" } : d.input === "ok-missing" ? { __lab: "ai-answer", id: d.id, reason: "limit" } : { __lab: "ai-answer", id: d.id, ok: false, reason: "へんな理由" }, "*");
+        // 答えは、頼みに付いてきた専用の通り道（ポート）で返す。枠の window に送った答え（id の付いた古い形）は受け取らない
+        if (d.__lab === "ai-ask") {
+          f.postMessage({ __lab: "ai-answer", id: 1, ok: true, text: "窓に送った答え" }, "*");
+          e.ports[0].postMessage(d.input === "たろう" ? { ok: true, text: "たろちゃん" } : d.input === "ok-missing" ? { reason: "limit" } : { ok: false, reason: "へんな理由" });
+        }
       });
     </script>`);
     await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(tool));
@@ -154,8 +158,9 @@ test("枠の中の窓口: window.labAi.ask がページとやりとりして答�
   }
 });
 
-test("使えるようにするまでは: どんな頼みにも unavailable と答え、額も取らず AI も呼ばない（PR #241 の ai-review の指摘）", async () => {
-  assert.equal(TOOL_AI_LIVE, false);
+test("使えるようにしていないときは: どんな頼みにも unavailable と答え、額も取らず AI も呼ばない（PR #241 の ai-review の指摘）", async () => {
+  // 11/29 に使えるようにした（needs.ts の ready と一緒）
+  assert.equal(TOOL_AI_LIVE, true);
   const f = fakeDeps({ live: false });
   assert.deepEqual(await answerToolAi(body, f.deps), { ok: false, reason: "unavailable" });
   assert.equal(f.reserved.length, 0);

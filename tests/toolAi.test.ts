@@ -1,10 +1,11 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
-import { decide, getProject, staticToolIssues, startDevUpload } from "../src/lib/loop";
+import { db, saveSettings } from "../src/lib/db";
+import { decide, getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
-import { aiAllowed, aiEverApproved, aiSpecFor, aiSpecPending, approveAiSpec, approvedAiSpec, currentAiDigest, replaceAiSpec } from "../src/lib/toolAi";
+import { aiAllowed, aiEverApproved, aiSpecFor, aiSpecPending, approveAiSpec, approvedAiSpec, currentAiDigest, replaceAiSpec, toolHtmlForFix } from "../src/lib/toolAi";
+import { CLOCK_SKEW_MS, SPEND_FRESH_MS, budgetFlag, budgetOk, monthSpentOf, pushToolAiFlags } from "../src/lib/toolAiSync";
 import { takeAiScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiLimitsOf, toolAiSpecOf, usesToolAi } from "../lp-site/src/lp/toolAi";
@@ -183,4 +184,73 @@ test("取り込みの失敗で戻すとき: 同じ指示を書いた別の取り
   const undo = replaceAiSpec(other, html, spec);
   undo();
   assert.equal(aiSpecFor(other, html), null);
+});
+
+test("作るときの決まり: その場で AI の決まりは、人が許した案件のときだけ渡す", () => {
+  assert.ok(!toolRules(null).includes("window.labAi.ask"));
+  const rules = toolRules(null, false, null, true);
+  assert.ok(rules.includes("window.labAi.ask"));
+  assert.ok(rules.includes('id="lab-ai"'));
+});
+
+test("直す人に渡すツール: 添えてある AI への指示を、入れるときと同じ形で最後に付け、取り出すと同じ指示に戻る", () => {
+  const id = addProject({ needs: aiNeeds, needsDone: 1, html });
+  assert.equal(toolHtmlForFix(id, html), html);
+  const tricky = { ...spec, instruction: "</script><b>x</b> と書かない" };
+  replaceAiSpec(id, html, tricky);
+  const out = toolHtmlForFix(id, html);
+  const r = takeAiScript(out);
+  assert.equal(r.html.trim(), html);
+  assert.deepEqual(toolAiSpecOf(JSON.parse(r.json!)), tricky);
+});
+
+test("止めるスイッチと予算: 予算内と書くのは、今月の額を最近読めていて、月の予算に届いていないときだけ", () => {
+  const now = Date.parse("2026-11-29T03:00:00Z");
+  saveSettings({ toolAiMonthJpy: 10, toolAiMonth: "2026-11", toolAiMonthAt: new Date(now - 60_000).toISOString(), monthlyBudgetJpy: 1_000_000 });
+  assert.equal(budgetOk(now), true);
+  // 公開サイトに渡す印には、今月と期限（読めた時刻＋15分）を付ける（ダッシュボードが止まっても、期限で切れる。PR #242 の ai-review の指摘）
+  assert.deepEqual(budgetFlag(now), { ok: true, month: "2026-11", until: new Date(now - 60_000 + SPEND_FRESH_MS).toISOString() });
+  // 読めたのが古い
+  saveSettings({ toolAiMonthAt: new Date(now - SPEND_FRESH_MS - 1).toISOString() });
+  assert.equal(budgetOk(now), false);
+  // 集計した時刻がこちらの時計で未来すぎる（時計のずれ。PR #242 の ai-review の指摘）。少しのずれは許す
+  saveSettings({ toolAiMonthAt: new Date(now + CLOCK_SKEW_MS + 1).toISOString() });
+  assert.equal(budgetOk(now), false);
+  saveSettings({ toolAiMonthAt: new Date(now + 1000).toISOString() });
+  assert.equal(budgetOk(now), true);
+  // 読めたのが前の月の分
+  saveSettings({ toolAiMonthAt: new Date(now - 60_000).toISOString(), toolAiMonth: "2026-10" });
+  assert.equal(budgetOk(now), false);
+  // 一度も読めていない
+  saveSettings({ toolAiMonth: "2026-11", toolAiMonthAt: "" });
+  assert.equal(budgetOk(now), false);
+  saveSettings({ toolAiMonthJpy: 0, toolAiMonth: "", toolAiMonthAt: "", monthlyBudgetJpy: 10000 });
+});
+
+test("今月の額の答え: 月と額がそろっているときだけ使う（月は Supabase が集計した時点のもの）", () => {
+  const at = "2026-11-29T01:00:00.123456+00:00";
+  assert.deepEqual(monthSpentOf({ month: "2026-11", spent: "12.345", at }), { month: "2026-11", spent: 12.35, at: "2026-11-29T01:00:00.123Z" });
+  assert.deepEqual(monthSpentOf({ month: "2026-11", spent: 0, at }), { month: "2026-11", spent: 0, at: "2026-11-29T01:00:00.123Z" });
+  // 集計した時刻（Supabase の時計）がなければ使わない
+  assert.equal(monthSpentOf({ month: "2026-11", spent: 1 }), null);
+  // 額が null・空・真偽値・空白だけのときは、0 や 1 と読まない（PR #242 の ai-review の指摘）
+  for (const bad of [null, 3, { spent: 1, at }, { month: "2026-1", spent: 1, at }, { month: "2026-11", spent: -1, at }, { month: "2026-11", spent: "x", at }, { month: "2026-11", spent: null, at }, { month: "2026-11", spent: "", at }, { month: "2026-11", spent: " ", at }, { month: "2026-11", spent: true, at }, { month: "2026-11", at }, { month: "2026-11", spent: 1, at: "x" }]) assert.equal(monthSpentOf(bad), null, JSON.stringify(bad));
+});
+
+test("作るときの決まり: 入力は端末の中だけで処理する決まりに、AI に頼むときだけの例外を書く（許した案件だけ）", () => {
+  assert.ok(toolRules(null, false, null, true).includes("例外は、訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すときだけ"));
+  assert.ok(!toolRules(null).includes("window.labAi.ask に渡すときだけ"));
+});
+
+test("伝える: 運営者が押したときは、ダッシュボードに Supabase の設定がなければ失敗にする（5分ごとの処理では何もしない）", async () => {
+  const saved = { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  delete process.env.SUPABASE_URL;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  try {
+    await assert.rejects(pushToolAiFlags({ explicit: true }), /送れていません/);
+    await pushToolAiFlags();
+  } finally {
+    if (saved.url !== undefined) process.env.SUPABASE_URL = saved.url;
+    if (saved.key !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = saved.key;
+  }
 });

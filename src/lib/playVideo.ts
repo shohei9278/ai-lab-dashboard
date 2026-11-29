@@ -276,7 +276,10 @@ export async function renderPlay(script: PlayScript, toolHtml: string, opts: { d
 iframe{position:absolute;top:${TOP}px;left:0;width:${PHONE_W}px;height:${(1920 - TOP - BOTTOM) / SCALE}px;border:0;background:#fff;transform:scale(${SCALE});transform-origin:0 0}
 #ff{position:absolute;top:${TOP + 28}px;right:28px;padding:10px 26px;border-radius:999px;background:rgba(17,17,17,.78);color:#fff;font-size:44px;font-weight:800;display:none;z-index:6}
 #finger{position:absolute;width:96px;height:96px;margin:-48px 0 0 -48px;border-radius:50%;background:rgba(255,80,80,.45);border:6px solid rgba(255,255,255,.9);box-shadow:0 4px 18px rgba(0,0,0,.35);opacity:0;transition:left .3s ease,top .3s ease,opacity .2s,transform .12s;z-index:5;pointer-events:none}
-</style><div id="top">${esc(script.hook || title)}</div><iframe id="f"></iframe><div id="bottom"><span>${esc(bandTitle(title))}｜登録なしで遊べる</span></div><div id="ff">▶▶ 早送り</div><div id="finger"></div>`);
+</style><div id="top">${esc(script.hook || title)}</div><iframe id="f"></iframe><div id="bottom"><span>${esc(bandTitle(title))}｜登録なしで遊べる</span></div><div id="ff">▶▶ 早送り</div><div id="finger"></div><script>
+// その場で AI を呼ぶツールの頼みには、すぐ「使えない」と答える（録画では AI を呼ばない。待たせて録画を止めないため。toolAi.ts）
+addEventListener("message",function(e){var f=document.getElementById("f");if(!f||e.source!==f.contentWindow||!e.data||e.data.__lab!=="ai-ask"||!e.ports[0])return;e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()});
+</script>`);
     const frameEl = page.locator("#f");
     await frameEl.evaluate((el, html) => { (el as HTMLIFrameElement).srcdoc = html; }, wrapToolHtml(toolHtml, opts));
     await page.waitForTimeout(400);

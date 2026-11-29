@@ -23,7 +23,8 @@ import { TOOL_AI_INPUT_MAX, type ToolAiAnswer } from "./toolAi";
 //   1つの枠から同時に頼めるのは1つまで（答えを待っている間の頼みは failed）
 // onDepth: 遊びの深さ（遊んだ時間・結果を出した回数・結果の種類）の区切りを超えたときに呼ぶ（公開サイトだけ。playDepth.ts）
 export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, illustration, images, fill = false, storeKey, fit = false, askAi }: { html: string; title: string; onUse?: () => void; onDepth?: (e: DepthEvent) => void; onError?: (e: { name: string; line: number }) => void; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; storeKey?: string; fit?: boolean; askAi?: (input: string) => Promise<ToolAiAnswer> }) {
-  const aiBusy = useRef(false);
+  // その場で AI の頼みを待っている枠（枠の window ごと）
+  const aiBusy = useRef(new WeakSet<object>());
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   // 縮めて収めるときの、枠（外の箱）の大きさ。測るまでは縮めない
@@ -54,6 +55,9 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   // 受け取る側は入れ替えのあとも付けたままなので、聞き直し（ping）は要らない
   const errSeen = useRef(new Set<string>());
   useLayoutEffect(() => { errSeen.current = new Set(); }, [doc]);
+  // 中身が入れ替わったら、枠そのものを作り直す（同じ枠の srcdoc を替えるだけだと、前の中身が送った頼みと新しい中身の頼みを見分けられない。
+  // 作り直せば、前の中身からの知らせは送り元が違うので受け取らず、前の中身への答えも新しい中身には届かない。PR #242 の ai-review の指摘）
+  // key は中身そのもの（短い印だと、違う中身が同じ印になって作り直さないことがある）
   const tracking = !!onDepth;
   useEffect(() => {
     if (!tracking) return;
@@ -97,14 +101,19 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
         gate.current?.request(e.data.id);
         return;
       }
-      if (e.data.__lab === "ai-ask" && typeof e.data.id === "number") {
-        const id = e.data.id;
-        const reply = (a: ToolAiAnswer) => ref.current?.contentWindow?.postMessage({ __lab: "ai-answer", id, ...a }, "*");
+      if (e.data.__lab === "ai-ask") {
+        // 答えは、頼んだページが渡した専用の通り道（MessageChannel のポート）でだけ返す（枠の中で別のページに移ったり、枠が作り直されたりしても、
+        // 前のページへの答えがほかのページに届かない。PR #242 の ai-review の指摘）。通り道がなければ答えない
+        const port = e.ports[0];
+        if (!port || e.ports.length !== 1) return;
+        const reply = (a: ToolAiAnswer) => { try { port.postMessage(a); } catch { /* 頼んだページがもうない */ } port.close(); };
         if (!askAi) { reply({ ok: false, reason: "unavailable" }); return; }
         if (typeof e.data.input !== "string" || e.data.input.length > TOOL_AI_INPUT_MAX) { reply({ ok: false, reason: "invalid" }); return; }
-        if (aiBusy.current) { reply({ ok: false, reason: "failed" }); return; }
-        aiBusy.current = true;
-        askAi(e.data.input).catch((): ToolAiAnswer => ({ ok: false, reason: "failed" })).then(reply).finally(() => { aiBusy.current = false; });
+        // 同時に頼めるのは、1つの枠から1つまで（枠ごとに数える。作り直した枠は、前の枠の頼みを待たない。PR #242 の ai-review の指摘）
+        const src = e.source as object;
+        if (aiBusy.current.has(src)) { reply({ ok: false, reason: "failed" }); return; }
+        aiBusy.current.add(src);
+        askAi(e.data.input).catch((): ToolAiAnswer => ({ ok: false, reason: "failed" })).then(reply).finally(() => { aiBusy.current.delete(src); });
         return;
       }
       if (e.data.__lab === "active") { depth.current?.active(Date.now()); return; }
@@ -144,6 +153,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   return (
     <div ref={box} style={{ position: "relative", height: fill ? "100%" : undefined, overflow: scaled ? "hidden" : undefined }}>
     <iframe
+      key={doc}
       ref={ref}
       title={title}
       sandbox="allow-scripts allow-downloads"

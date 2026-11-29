@@ -1,5 +1,6 @@
 import { approvedDeepData, getProject, type Lp } from "@/lib/loop";
 import { isOwner } from "@/lib/viewer";
+import { toolHtmlForFix } from "@/lib/toolAi";
 
 // じっくり案件を Claude Code で作る・直すときに使う、承認したデータ（JSON）と今のツールのHTML（運営者だけ）
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -16,7 +17,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (file === "tool") {
     const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
     if (!html) return new Response("Not found", { status: 404 });
-    return new Response(html, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    // 添えてある AI への指示があれば、入れるときと同じ形で付ける（toolAi.ts）
+    return new Response(toolHtmlForFix(p.id, html), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
   }
   return new Response("Bad request", { status: 400 });
 }
