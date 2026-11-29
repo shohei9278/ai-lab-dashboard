@@ -3,9 +3,10 @@
 //   （Threads から来た人は、来た元のページが facebook.com と記録されるため、専用リンクを優先する）
 // - 専用リンクがないときだけ、来た元のページ（referrer）のサイトで分ける。サイト名だけを使い、URLの残りは保存も表示もしない
 
-export type ChannelKey = "x" | "threads" | "bluesky" | "index" | "search" | "meta" | "site" | "direct" | "other";
+// home: ホーム画面に置いたツールのアイコンから開いた（?s=home。lp-site の toolApp.ts）
+export type ChannelKey = "x" | "threads" | "bluesky" | "index" | "home" | "search" | "meta" | "site" | "direct" | "other";
 export const CHANNEL_LABEL: Record<ChannelKey, string> = {
-  x: "X", threads: "Threads", bluesky: "Bluesky", index: "公開サイトの一覧", search: "検索",
+  x: "X", threads: "Threads", bluesky: "Bluesky", index: "公開サイトの一覧", home: "ホーム画面のアイコン", search: "検索",
   meta: "Facebook・Instagram", site: "公開サイトの中", direct: "直接・不明", other: "ほかのサイト",
 };
 
@@ -28,6 +29,7 @@ const has = (host: string, ...names: string[]) => names.some((n) => host === n |
 
 export function channelOf(view: Pick<View, "source" | "referrer">, postPlatform: Map<string, string>, siteHost?: string | null): { key: ChannelKey; host?: string } {
   if (view.source === "index") return { key: "index" };
+  if (view.source === "home") return { key: "home" };
   // ほかのページの下の「ほかのツール」から来た人（?s=related）
   if (view.source === "related") return { key: "site" };
   const platform = view.source ? postPlatform.get(view.source) : undefined;

@@ -19,6 +19,8 @@ import { RelatedPages } from "./RelatedPages";
 import { PageSummary } from "./PageSummary";
 import { ResultSheet } from "./ResultSheet";
 import { pickOthers } from "@/lp/categories";
+import { APPLE_ICON_SIZE, appShortName } from "@/lp/toolApp";
+import { AddToHome } from "./AddToHome";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +30,14 @@ export async function generateMetadata({ params, searchParams }: { params: Promi
   const lp = await getLp(slug);
   if (!lp) return { title: SITE_NAME };
   // 結果つきでシェアされたリンク（?r=番号）は、その結果のシェア画像と題にする（番号はツールが決めた結果の一覧の中だけ）
+  // 公開中の動くツールは、ホーム画面に置けるアプリにする（ツールごとの manifest とアイコン。toolApp.ts）
+  const app: Metadata = lp.content.tool && lp.status === "published"
+    ? {
+      manifest: `/${slug}/manifest.webmanifest`,
+      appleWebApp: { capable: true, title: appShortName(lp.title), statusBarStyle: "default" },
+      icons: { apple: [{ url: `/${slug}/app-icon/${APPLE_ICON_SIZE}?v=${lp.version}`, sizes: `${APPLE_ICON_SIZE}x${APPLE_ICON_SIZE}` }] },
+    }
+    : {};
   const no = r !== undefined && /^\d{1,2}$/.test(r) ? Number(r) : null;
   const resultName = no !== null ? lp.content.tool?.results?.[no] : undefined;
   if (resultName) {
@@ -35,6 +45,7 @@ export async function generateMetadata({ params, searchParams }: { params: Promi
     // 作り直すと結果の名前やデザインが変わるので、版の番号を付けて、前の版の画像がキャッシュから出ないようにする
     const image = { url: `/${slug}/share/${no}?v=${lp.version}`, width: 1200, height: 630, alt: `${lp.title}の結果「${resultName}」` };
     return {
+      ...app,
       title: rTitle,
       description: lp.content.subheadline,
       alternates: { canonical: `/${slug}` },
@@ -47,6 +58,7 @@ export async function generateMetadata({ params, searchParams }: { params: Promi
   // canonical: 投稿ごとの目印（?s=…）付きのURLを、同じページとして扱わせる
   // 受付を終えたページは、検索結果に出さない
   return {
+    ...app,
     title,
     description: lp.content.subheadline,
     alternates: { canonical: `/${slug}` },
@@ -111,6 +123,7 @@ export default async function LpPage({ params }: { params: Promise<{ slug: strin
                 // サイト全体の下の欄（運営者名・プライバシーポリシー）は遊ぶ画面の下に隠れるので、ここにも出す
                 home: (
                   <>
+                    <AddToHome title={lp.title} />
                     <Link href="/?s=related" className="underline">{SITE_NAME} のほかのツールを見る</Link>
                     {" ・ "}
                     <Link href="/privacy" className="underline">プライバシーポリシー</Link>
@@ -144,6 +157,7 @@ export default async function LpPage({ params }: { params: Promise<{ slug: strin
               <div className="mx-auto max-w-md space-y-4 text-center">
                 <h2 className="text-xl font-bold">役に立ったら、シェアしてもらえるとうれしいです</h2>
                 <ShareButtons slug={lp.slug} version={lp.version} text={tool.shareText} results={tool.results} />
+                <AddToHome title={lp.title} />
               </div>
             </section>
           }
@@ -164,7 +178,7 @@ export default async function LpPage({ params }: { params: Promise<{ slug: strin
         topCta={<CtaLink slug={lp.slug} version={lp.version} href={lp.content.tool ? "#tool" : "#signup"}>{lp.content.cta}</CtaLink>}
         signup={
           lp.content.tool
-            ? <ShareButtons slug={lp.slug} version={lp.version} text={lp.content.tool.shareText} results={lp.content.tool.results} />
+            ? <><ShareButtons slug={lp.slug} version={lp.version} text={lp.content.tool.shareText} results={lp.content.tool.results} />{lp.status === "published" && <AddToHome title={lp.title} />}</>
             : <SignupForm slug={lp.slug} version={lp.version} cta={lp.content.cta} />
         }
         tool={lp.content.tool ? <ToolSection slug={lp.slug} version={lp.version} html={lp.content.tool.html} title={lp.title} data={lp.content.tool.data} fonts={lp.content.tool.fonts} illustration={lp.content.design?.illustration?.url} images={lp.content.tool.images} ai={!!lp.content.tool.ai} shared={!!lp.content.tool.shared} /> : undefined}
