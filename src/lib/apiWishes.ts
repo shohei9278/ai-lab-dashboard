@@ -2,7 +2,7 @@ import { isObj, isStr } from "./ai";
 import { db } from "./db";
 
 // 第2段（外部の API を許す）の入口: アイデアに書かれた「使いたい API」（api_wish）を数える
-// 今は通信を止めたまま。どの API を、どれだけの案が、何のために欲しがったかを見て、許すかを人が決める
+// 11/29 から、外部の API は案件ごとに needs（api）で承認して使える（toolApiApproval.ts）。ここは、needs に書くほどではない「使えたら良くなる API」の記録として残す
 
 export type ApiWish = { name: string; purpose: string; key: boolean; sends: string };
 export type ApiWishSummary = { name: string; count: number; purposes: string[]; key: boolean; sends: string[]; lastAt: string };

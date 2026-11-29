@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "./LoopAction";
 import { useIdeaBusy } from "./useIdeaBusy";
-import { AIMS, AIM_KEYS, GENRES, type Aim } from "@/lib/aims";
+import { AIMS, AIM_KEYS, GENRES, IDEA_MECHANISMS as MECHANISM_LABEL, IDEA_MECHANISM_KEYS, type Aim, type IdeaMechanism } from "@/lib/aims";
 
 // blocked: 新しい案件を作れない理由。あるときは、会議と採点だけ行い案件にしない（アイデアの質の確かめには使える）
 // allDeep: ツールを全部じっくり案件として作るとき（loop.ts の allToolsDeep）。「ふつう／じっくり案件だけ」の切り替えを出さない
@@ -14,11 +14,14 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
   const [count, setCount] = useState(3);
   // じっくり案件だけ: ふつうのツールの制限を外して作り込む案だけを出させる（費用が高く、データが要る案は人が確かめるので、件数は2件まで）
   const [deepPick, setDeep] = useState(false);
-  const deep = deepPick && !allDeep;
-  const n = deep ? Math.min(count, 2) : count;
+  // 使う仕組み: 空ならおまかせ。選ぶと、どの案もその仕組みを要るものに書いた、じっくり案件で出す（11/29 に運営者が決めた。1件ずつ公開まで通して確かめるため）
+  const [mechanism, setMechanism] = useState<"" | IdeaMechanism>("");
+  const deep = (deepPick || !!mechanism) && !allDeep;
+  const deepLike = deep || (allDeep && !!mechanism);
+  const n = deep || mechanism ? Math.min(count, 2) : count;
   // ねらい: 空ならおまかせ（設定の配分どおり）。じっくり案件はツールだけなので、需要を確かめる（事前登録LP）は選べない
   const [aim, setAim] = useState<Aim | "">("");
-  const aimNow = deep && aim && AIMS[aim].kind !== "tool" ? "" : aim;
+  const aimNow = deepLike && aim && AIMS[aim].kind !== "tool" ? "" : aim;
   // ジャンル: 空なら設定の画面のジャンル（おまかせ）。選んだときは、この1回だけに使い、設定は変えない（11/27 に運営者が決めた）
   const [genre, setGenre] = useState("");
   const ideaBusy = useIdeaBusy();
@@ -56,6 +59,11 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
             ふつうのツールの制限（40,000文字まで・データは代表的なものだけ・フォントなし）を外して作り込む案だけを出させます。AIが設計書を書いて判断待ち（開発）に出すので、依頼文を Claude Code に貼って作り、できたツールのHTMLを入れてください。大きなデータ（数百〜2,500件の一覧）が要る案は、先にAIがデータを下書きし、あなたが確かめます。手で頼んだ分は、週の上限や開発待ちの上限が埋まっていても作ります（数には入ります）。
           </p>
         )}
+        {mechanism && (
+          <p className="mt-1 text-xs text-ink-2">
+            どの案も「{MECHANISM_LABEL[mechanism]}」を使う、じっくり案件で出させます（使わない案は捨てます）。案件は人の作業待ちで止まるので、{mechanism === "api" ? "API の決まりを読んで承認してから" : "要るものを確かめてから"}「済み」にすると作り始めます。自動のアイデア出しには効きません。
+          </p>
+        )}
         {blocked && <p className="mt-1 text-xs text-ink-2">いまは{blocked}。押すと会議と採点だけ行い、案件にはしません（会議の記録には残ります）。</p>}
       </div>
       <div className="flex flex-wrap gap-2">
@@ -74,7 +82,16 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
           aria-label="ねらい"
         >
           <option value="">ねらい: おまかせ（配分どおり）</option>
-          {AIM_KEYS.filter((a) => !deep || AIMS[a].kind === "tool").map((a) => <option key={a} value={a}>ねらい: {AIMS[a].label}</option>)}
+          {AIM_KEYS.filter((a) => !deepLike || AIMS[a].kind === "tool").map((a) => <option key={a} value={a}>ねらい: {AIMS[a].label}</option>)}
+        </select>
+        <select
+          value={mechanism}
+          onChange={(e) => setMechanism(e.target.value as "" | IdeaMechanism)}
+          className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
+          aria-label="使う仕組み"
+        >
+          <option value="">使う仕組み: おまかせ</option>
+          {IDEA_MECHANISM_KEYS.map((m) => <option key={m} value={m}>使う仕組み: {MECHANISM_LABEL[m]}</option>)}
         </select>
         <select
           value={genre}
@@ -91,17 +108,18 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
           className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
           aria-label="件数"
         >
-          {(deep ? [1, 2] : [1, 2, 3, 4, 5]).map((x) => <option key={x} value={x}>{x}件</option>)}
+          {(deep || mechanism ? [1, 2] : [1, 2, 3, 4, 5]).map((x) => <option key={x} value={x}>{x}件</option>)}
         </select>
         <ActionButton
           variant="primary"
           disabled={!!busy || !!ideaBusy}
           onClick={async () => {
             setAccepted(false);
-            if (await run("受け付けています…", { action: "ideas", theme, count: n, deep, ...(aimNow ? { aim: aimNow } : {}), ...(genre ? { genre } : {}) })) {
+            if (await run("受け付けています…", { action: "ideas", theme, count: n, deep, ...(aimNow ? { aim: aimNow } : {}), ...(genre ? { genre } : {}), ...(mechanism ? { mechanism } : {}) })) {
               setTheme("");
               // ジャンルはこの1回だけなので、受け付けたら「設定どおり」に戻す（失敗したときは、選び直さずにもう一度押せるよう残す。PR #223 の ai-review の指摘）
               setGenre("");
+              setMechanism("");
               setAccepted(true);
             }
           }}
