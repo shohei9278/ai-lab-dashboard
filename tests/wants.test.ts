@@ -9,23 +9,25 @@ import { keyOf, maybeResearchWants, sameDemand, wants, wantsText, WANT_RESEARCH_
 const idea = (title: string, payload: Record<string, unknown>, o: { practice?: number; ago?: string } = {}) =>
   db().prepare("INSERT INTO idea_candidates (at, batch_id, label, author_model, title, payload, practice) VALUES (datetime('now', ?), 'b', 'A', 'claude-opus-5-5', ?, ?, ?)")
     .run(o.ago ?? "-1 days", title, JSON.stringify(payload), o.practice ?? 0);
-const store = (what = "みんなのランキング") => ({ needs: [{ kind: "store", what, why: "みんなの結果を見せる" }] });
+// 外部の API はまだない仕組み（保存の場所・その場で AI は 11/29 に使えるようにしたので、数えない）
+const api = (what = "天気予報") => ({ needs: [{ kind: "api", what, why: "外のデータを出す" }] });
+const wish = (name: string) => ({ api_wish: { name, purpose: "使う", key: false, sends: "なし" } });
 const reset = () => db().exec("DELETE FROM idea_candidates; DELETE FROM research");
 const noop = async () => {};
 
 test("欲しい仕組み: 直近30日の案の「要る仕組み」と「使いたいAPI」を、案の数で数える（人が用意できるもの・見るだけの案・古い案は数えない）", () => {
   reset();
-  idea("ランキング診断", { needs: [{ kind: "store", what: "みんなのランキング", why: "w" }, { kind: "store", what: "投票", why: "w" }] }); // 同じ案の中の2つは1件
-  idea("みんなの投票", store("投票の集計"));
-  idea("天気の服", { needs: [{ kind: "api", what: "天気予報", why: "w" }, { kind: "asset", what: "絵", why: "w" }] }); // 素材は数えない
-  idea("見るだけ", store(), { practice: 1 });
-  idea("古い案", store(), { ago: "-40 days" });
+  idea("天気の服", { needs: [{ kind: "api", what: "天気予報", why: "w" }, { kind: "api", what: "気温", why: "w" }] }); // 同じ案の中の2つは1件
+  idea("旅の天気", api("週間予報"));
+  idea("みんなの投票", { needs: [{ kind: "store", what: "投票", why: "w" }, { kind: "asset", what: "絵", why: "w" }] }); // 使える仕組み（保存の場所）と素材は数えない
+  idea("見るだけ", api(), { practice: 1 });
+  idea("古い案", api(), { ago: "-40 days" });
   idea("地図の道具", { api_wish: { name: "OpenStreetMap", purpose: "地図を出す", key: false, sends: "なし" } });
   const list = wants();
-  const s = list.find((w) => w.key === "need:store")!;
-  assert.deepEqual([s.count, s.examples], [2, ["ランキング診断", "みんなの投票"]]);
-  assert.match(s.detail, /みんなのランキング \/ 投票の集計/);
-  assert.equal(list.find((w) => w.key === "need:api")!.count, 1);
+  const s = list.find((w) => w.key === "need:api")!;
+  assert.deepEqual([s.count, s.examples], [2, ["天気の服", "旅の天気"]]);
+  assert.match(s.detail, /天気予報 \/ 週間予報/);
+  assert.equal(list.some((w) => w.key === "need:store"), false);
   assert.equal(list.some((w) => w.key === "need:asset"), false);
   const map = list.find((w) => w.key === "api:openstreetmap")!;
   // 使いたいAPI にも、どの案が欲しがったかを残す（PR #194 の ai-review の指摘）
@@ -33,7 +35,7 @@ test("欲しい仕組み: 直近30日の案の「要る仕組み」と「使い�
   assert.match(map.detail, /用途: 地図を出す・鍵: 要らない/);
   // 定例会議の材料: 数と、契約を頼むときの書き方（鍵の値は書かせない・つなぐ仕組みの案は出させない）
   const text = wantsText();
-  assert.match(text, /保存の場所（[^）]*）: 2件（例: 「ランキング診断」・「みんなの投票」）/);
+  assert.match(text, /外部のAPI（[^）]*）: 2件（例: 「天気の服」・「旅の天気」）/);
   assert.match(text, /Railway の変数の名前と、値の取り方。値そのものは書かない/);
   assert.match(text, /この集計を根拠に契約や用意を運営者に頼むのは、何度も出ていて、「調べたこと」に調べ終わった結果があるものだけ/);
   assert.match(text, /調べるのは週に1回までなので、まだ調べていないものもある/);
@@ -43,24 +45,24 @@ test("欲しい仕組み: 同じものが3件以上の案で欲しがられた�
   reset();
   const ran: number[] = [];
   const run = async (id: number) => { ran.push(id); };
-  for (let i = 0; i < WANT_RESEARCH_MIN - 1; i++) idea(`保存の案${i}`, store());
+  for (let i = 0; i < WANT_RESEARCH_MIN - 1; i++) idea(`天気の案${i}`, api());
   assert.equal(maybeResearchWants({ run }), null, "2件ではまだ調べない");
-  idea("保存の案3", store());
+  idea("天気の案3", api());
   const id = maybeResearchWants({ run });
   assert.ok(id);
   assert.deepEqual(ran, [id]);
   const r = db().prepare("SELECT question, why, how, plan_id, asked_by FROM research WHERE id = ?").get(id) as { question: string; why: string; how: string; plan_id: number | null; asked_by: string };
-  assert.match(r.question, /保存の場所.*候補を2〜3個比べる（欲しい仕組みの調べもの: need:store）/);
+  assert.match(r.question, /外部のAPI.*候補を2〜3個比べる（欲しい仕組みの調べもの: need:api）/);
   assert.match(r.why, /3件が欲しがった/);
   assert.match(r.how, /料金と無料枠.*契約したあとに入れるもの（APIキーなど。値は書かない）.*Supabase をすでに使っている/);
   assert.deepEqual([r.plan_id, r.asked_by], [null, "system"]);
   // 週に1回まで（別の欲しいものが3件になっても、今週は調べない）
-  for (let i = 0; i < 3; i++) idea(`天気の案${i}`, { needs: [{ kind: "api", what: "天気", why: "w" }] });
+  for (let i = 0; i < 3; i++) idea(`地図の案${i}`, wish("OpenStreetMap"));
   assert.equal(maybeResearchWants({ run }), null);
-  // 週がたてば、まだ調べていないもの（外部のAPI）を調べる。同じもの（保存の場所）は30日のあいだ調べない
+  // 週がたてば、まだ調べていないもの（使いたいAPI「OpenStreetMap」）を調べる。同じもの（外部のAPI）は30日のあいだ調べない
   db().prepare("UPDATE research SET at = datetime('now', '-8 days')").run();
   const id2 = maybeResearchWants({ run });
-  assert.match((db().prepare("SELECT question FROM research WHERE id = ?").get(id2) as { question: string }).question, /need:api/);
+  assert.match((db().prepare("SELECT question FROM research WHERE id = ?").get(id2) as { question: string }).question, /api:openstreetmap/);
   // 緊急停止中は調べない
   db().prepare("UPDATE research SET at = datetime('now', '-40 days')").run();
   const before = getSettings().killSwitch;
@@ -119,7 +121,7 @@ test("欲しい仕組み: API の名前に全角のかっこがあっても、�
 test("欲しい仕組み: 集計と契約の決まりは定例会議だけに渡し、臨時会議の材料（meetingMaterial）には入れない（PR #194 の ai-review の指摘）", async () => {
   const { meetingMaterial } = await import("../src/lib/weekly");
   reset();
-  for (let i = 0; i < 3; i++) idea(`保存の案${i}`, store());
+  for (let i = 0; i < 3; i++) idea(`天気の案${i}`, api());
   assert.doesNotMatch(meetingMaterial("2026-11-01"), /欲しい仕組み（直近/);
   reset();
 });

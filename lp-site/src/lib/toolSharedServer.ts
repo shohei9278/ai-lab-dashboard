@@ -1,4 +1,4 @@
-import { sharedOpFits, toolSharedOpOf, type ToolSharedAnswer, type ToolSharedSpec } from "../lp/toolShared";
+import { sharedOpFits, toolSharedOpOf, type ToolSharedAnswer, type ToolSharedReason, type ToolSharedSpec } from "../lp/toolShared";
 import { jstDay } from "./toolAiServer";
 
 // 公開サイトのサーバーで、ツールの「みんなで共有する保存」の頼み（window.labShared）に答える（/api/tool-shared。docs/design-tool-limits.md の ①）
@@ -12,10 +12,11 @@ export type ToolSharedDeps = {
   // 接続元の印（日替わりの値で混ぜた IP のハッシュ）と、印を作った日本時間の日付。分からなければ null
   ip: { hash: string; day: string } | null;
   spec: (slug: string, version: number) => Promise<ToolSharedSpec | null>;
-  // それぞれ、断られたら（止めている・回数を使い切った・公開中でない）null
-  pick: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; choice: number }) => Promise<{ counts: number[]; mine: number } | null>;
-  score: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; value: number }) => Promise<{ rank: number; total: number; best: number } | null>;
-  count: (r: { slug: string; version: number }) => Promise<number | null>;
+  // それぞれ、断られたら理由（limit: 今日の回数を使い切った・unavailable: 止めている／公開中でない・invalid: 決まりに合わない・failed: 予期しない失敗）
+  // （断った理由を分けて返す。止めている・関数がないのを「今日はここまで」と伝えない。PR #244 の ai-review の指摘）
+  pick: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; choice: number }) => Promise<{ counts: number[]; mine: number } | ToolSharedReason>;
+  score: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; value: number }) => Promise<{ rank: number; total: number; best: number } | ToolSharedReason>;
+  count: (r: { slug: string; version: number }) => Promise<number | ToolSharedReason>;
 };
 
 const VISITOR_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -37,12 +38,12 @@ export async function answerToolShared(body: unknown, deps: ToolSharedDeps): Pro
   const base = { slug: b.slug, version: b.version, visitorId: b.visitorId, ipHash: ip.hash, ipDay: ip.day };
   if (op.op === "pick") {
     const r = await deps.pick({ ...base, choice: op.choice });
-    return r ? { ok: true, op: "pick", counts: r.counts, mine: r.mine } : { ok: false, reason: "limit" };
+    return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "pick", counts: r.counts, mine: r.mine };
   }
   if (op.op === "score") {
     const r = await deps.score({ ...base, value: op.value });
-    return r ? { ok: true, op: "score", rank: r.rank, total: r.total, best: r.best } : { ok: false, reason: "limit" };
+    return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "score", rank: r.rank, total: r.total, best: r.best };
   }
   const players = await deps.count({ slug: b.slug, version: b.version });
-  return players === null ? { ok: false, reason: "unavailable" } : { ok: true, op: "count", players };
+  return typeof players === "string" ? { ok: false, reason: players } : { ok: true, op: "count", players };
 }

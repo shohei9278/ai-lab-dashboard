@@ -64,12 +64,22 @@ export function gateSpecPending(p: Pick<ProjectRow, "id" | "lp">): boolean {
 }
 export const aiSpecPending = gateSpecPending;
 
-// 今のツールに決まりが添えてあり、どれも承認済みか（自動改善で差し替えてよいか。紹介ページだけ直してコードが同じなら、前の承認のまま）
+// 自動改善で、承認を取り直さずに差し替えてよいか（紹介ページだけ直してコードが同じなら、前の承認のまま）
+// 前に承認したことのある仕組み（AI・共有の保存）ごとに、今のコードの決まりが承認済みであること。承認していない決まりが1つでもあれば、だめ
+// （承認済みの仕組みが外れる変更も、人の承認に回す。共有の保存だけ承認済みでも、AI の決まりが外れていればだめ。PR #244 の ai-review の指摘）
 export function gatesApproved(p: Pick<ProjectRow, "id" | "lp">): boolean {
   const html = toolHtmlOf(p);
   if (!html) return false;
-  const specs = KINDS.map((k) => gateSpecFor(k, p.id, html)).filter((s) => s !== null);
-  return specs.length > 0 && specs.every((s) => s.approved);
+  const ever = db().prepare("SELECT ai_approved_ever, shared_approved_ever FROM projects WHERE id = ?").get(p.id) as { ai_approved_ever: number; shared_approved_ever: number } | undefined;
+  const everOf: Record<GateKind, boolean> = { ai: !!ever?.ai_approved_ever, shared: !!ever?.shared_approved_ever };
+  let any = false;
+  for (const k of KINDS) {
+    const s = gateSpecFor(k, p.id, html);
+    if (s && !s.approved) return false;
+    if (everOf[k] && !s) return false;
+    if (s) any = true;
+  }
+  return any;
 }
 
 // この案件で、人が決まりを承認したことがあるか（その仕組みを使うツールとして公開したことがある）
@@ -96,6 +106,9 @@ export function currentGateDigest(p: Pick<ProjectRow, "id" | "lp">): string | nu
   return ai || shared ? gateDigest(html, { ai, shared }) : null;
 }
 export const currentAiDigest = currentGateDigest;
+// 前の形の、コードと AI の指示だけの印（互換のために残す。新しい承認の流れでは gateDigest を使う。PR #244 の ai-review の指摘）
+export const aiDigest = (html: string, spec: ToolAiSpec): string =>
+  crypto.createHash("sha256").update(`${hashOf(html)}\n${JSON.stringify([spec.instruction, spec.inputMax, spec.outputMax])}`).digest("hex");
 
 // ツールを入れるときに、そのコードの決まりを入れ替える（決まりなしで入れ直したら消す）。戻す関数を返す（取り込みが失敗したとき用。playVideo.ts の台本と同じ）
 // 同じコードに同じ決まりを入れ直したときだけ、前の承認を残す（コードか決まりが変われば、承認し直す）
@@ -129,21 +142,43 @@ const revOf = (kind: GateKind, projectId: number, hash: string): number =>
 
 // 人が公開を承認したときに、今のツールのコードと、添えた決まりの組み合わせを承認する。1つでも承認したら true
 // digest: 運営者がカードで見た組み合わせの印。今のものと違えば承認しない。使ってよい案件でなくなった仕組み（人の作業待ちに戻した など）の決まりは承認しない
-export function approveGateSpecs(p: Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done">, digest: string): boolean {
-  const html = toolHtmlOf(p);
-  if (!html || currentGateDigest(p) !== digest) return false;
-  let any = false;
-  for (const kind of KINDS) {
-    if (!gateAllowed(kind, p)) continue;
-    const g = GATES[kind];
-    const ok = db().prepare(`UPDATE ${g.table} SET approved_at = datetime('now') WHERE project_id = ? AND html_hash = ? AND approved_at IS NULL`).run(p.id, hashOf(html)).changes > 0;
-    if (!ok) continue;
-    any = true;
-    db().prepare(`UPDATE projects SET ${g.ever} = 1 WHERE id = ?`).run(p.id);
-    bumpRev(kind, p.id, hashOf(html));
-  }
-  return any;
+// 最新の案件（コード・許可）と決まりの読み取り、印の照合、承認の書き込みを、1つのトランザクションで行う（照合と書き込みの間に決まりが差し替わらない。PR #244 の ai-review の指摘）
+export function approveGateSpecs(target: number | Pick<ProjectRow, "id">, digest: string): boolean {
+  const projectId = typeof target === "number" ? target : target.id;
+  return db().transaction(() => {
+    const p = db().prepare("SELECT id, lp, needs, needs_done FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done"> | undefined;
+    const html = p ? toolHtmlOf(p) : null;
+    if (!p || !html || currentGateDigest(p) !== digest) return false;
+    // 承認待ちの決まりの仕組みが、どれも使ってよいかを先に確かめる。1つでも許可がなければ、何も書かない
+    // （許可のある片方だけ承認して、公開は断られたのに承認の記録だけ変わる、ということをしない。PR #245 の ai-review の指摘）
+    const pending = KINDS.filter((k) => { const sp = gateSpecFor(k, p.id, html); return !!sp && !sp.approved; });
+    if (pending.some((k) => !gateAllowed(k, p))) return false;
+    let any = false;
+    for (const kind of pending) {
+      const g = GATES[kind];
+      const ok = db().prepare(`UPDATE ${g.table} SET approved_at = datetime('now') WHERE project_id = ? AND html_hash = ? AND approved_at IS NULL`).run(p.id, hashOf(html)).changes > 0;
+      if (!ok) continue;
+      any = true;
+      db().prepare(`UPDATE projects SET ${g.ever} = 1 WHERE id = ?`).run(p.id);
+      bumpRev(kind, p.id, hashOf(html));
+    }
+    return any;
+  })();
 }
+
+// 公開の承認のカードに出す決まりと、その組み合わせの印を、1回の読み取りで作る（表示と印がずれない。PR #244 の ai-review の指摘）
+export function gatesSnapshot(projectId: number): { digest: string; ai: { spec: ToolAiSpec; approved: boolean } | null; shared: { spec: ToolSharedSpec; approved: boolean } | null } | null {
+  return db().transaction(() => {
+    const p = db().prepare("SELECT id, lp FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "id" | "lp"> | undefined;
+    const html = p ? toolHtmlOf(p) : null;
+    if (!html) return null;
+    const ai = gateSpecFor("ai", projectId, html);
+    const shared = gateSpecFor("shared", projectId, html);
+    if (!ai && !shared) return null;
+    return { digest: gateDigest(html, { ai: ai?.spec ?? null, shared: shared?.spec ?? null }), ai, shared };
+  })();
+}
+
 export const approveAiSpec = approveGateSpecs;
 
 // 今のツールを、直す人（ルーティン・運営者の手元の Claude Code）に渡すときの HTML。添えてある決まりがあれば、

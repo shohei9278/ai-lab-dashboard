@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getToolAiSpec, supabase } from "@/lib/supabase";
 import { answerToolAi, ModelCallError, type ModelCall, type ModelResult } from "@/lib/toolAiServer";
 import { ipOf } from "@/lib/ipMark";
+import { visitorOf } from "@/lib/visitorCookie";
 import { TOOL_AI_CALL_TIMEOUT_MS, TOOL_AI_LIVE, TOOL_AI_MODEL } from "@/lp/toolAi";
 
 // その場で AI を呼ぶツールの頼み（window.labAi.ask）に答える（toolAiServer.ts。docs/design-tool-limits.md の ③）
@@ -41,10 +42,18 @@ async function callModel(c: ModelCall): Promise<ModelResult> {
   }
 }
 
-export async function POST(req: Request) {
+async function handle(req: Request): Promise<Response> {
   // 使えるようにしていないときは、中身を読まずに unavailable と答える（PR #241 の ai-review の指摘）
   if (!TOOL_AI_LIVE) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
-  const body = await req.json().catch(() => null);
+  const raw = await req.json().catch(() => null);
+  // ブラウザの番号は、本文の番号ではなく、サーバーが発行して確かめた番号（Cookie）を使う（visitorCookie.ts）
+  const visitor = visitorOf(req);
+  if (!visitor) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
+  const body = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw, visitorId: visitor.id } : raw;
+  // AI への頼みは、すでに持っている正しい Cookie があるときだけ。初めて（Cookie がない・署名が合わない）なら断る。Cookie は /api/tool-visitor でだけ発行する（visitorCookie.ts）
+  if (visitor.fresh) {
+    return NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
+  }
   const answer = await answerToolAi(body, {
     live: TOOL_AI_LIVE,
     ip: ipOf(req),
@@ -64,5 +73,16 @@ export async function POST(req: Request) {
     // 訪問者の入力と AI の答えはログに出さない（種類だけ）
     log: (msg) => console.error(msg),
   });
+  // Cookie を発行するのは /api/tool-visitor だけ（ここでは発行しない。タブをまたいで別の番号を配らないように。PR #245 の ai-review の指摘）
   return NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
+}
+
+// 中で思わぬ失敗（例外）が起きても、決まった形（failed）で答える（入力の中身はログに出さない。PR #245 の ai-review の指摘）
+export async function POST(req: Request) {
+  try {
+    return await handle(req);
+  } catch (e) {
+    console.error("tool-ai: unexpected", e instanceof Error ? e.name : "error");
+    return NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
+  }
 }

@@ -2,9 +2,9 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { getProject, staticToolIssues, startDevUpload } from "../src/lib/loop";
+import { decide, getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
-import { approveGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
+import { aiDigest, approveGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gatesSnapshot, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
 import { takeAiScript, takeSharedScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { answerToolShared, type ToolSharedDeps } from "../lp-site/src/lib/toolSharedServer";
@@ -124,8 +124,9 @@ test("ページの中継: 答えは頼みに付いてきた通り道でだけ返
   assert.equal(relayToolShared({ data: { __lab: "ai-ask" }, ports: [], source: {} }, undefined, new WeakSet()), false);
 });
 
-test("サーバー: 使えるようにしていないときは unavailable。公開中の版の決まりに合う頼みだけを書き、断られたら limit", async () => {
-  assert.equal(TOOL_SHARED_LIVE, false);
+test("サーバー: 使えるようにしていないときは unavailable。公開中の版の決まりに合う頼みだけを書き、断られたら理由を返す", async () => {
+  // 11/29 に使えるようにした（needs.ts の保存の場所の ready と一緒）
+  assert.equal(TOOL_SHARED_LIVE, true);
   const calls: string[] = [];
   const deps = (o: Partial<ToolSharedDeps> = {}): ToolSharedDeps => ({
     live: true,
@@ -146,6 +147,72 @@ test("サーバー: 使えるようにしていないときは unavailable。公
   assert.deepEqual(await answerToolShared(body({ op: "pick", choice: 1 }), deps()), { ok: true, op: "pick", counts: [1, 2, 0], mine: 1 });
   assert.deepEqual(await answerToolShared(body({ op: "score", value: 88 }), deps()), { ok: true, op: "score", rank: 1, total: 3, best: 88 });
   assert.deepEqual(await answerToolShared(body({ op: "count" }), deps()), { ok: true, op: "count", players: 12 });
-  assert.deepEqual(await answerToolShared(body({ op: "pick", choice: 0 }), deps({ pick: async () => null })), { ok: false, reason: "limit" });
+  // 断った理由は分けて返す（止めている・公開中でないは unavailable、回数を使い切ったら limit。PR #244 の ai-review の指摘）
+  assert.deepEqual(await answerToolShared(body({ op: "pick", choice: 0 }), deps({ pick: async () => "limit" })), { ok: false, reason: "limit" });
+  assert.deepEqual(await answerToolShared(body({ op: "score", value: 1 }), deps({ score: async () => "unavailable" })), { ok: false, reason: "unavailable" });
+  assert.deepEqual(await answerToolShared(body({ op: "count" }), deps({ count: async () => "failed" })), { ok: false, reason: "failed" });
   assert.deepEqual(calls, ["pick:1:h@2026-11-29", "score:88"]);
+});
+
+test("自動改善: 前に承認したことのある仕組みごとに、今のコードの決まりが承認済みのときだけ差し替えてよい（PR #244 の ai-review の指摘）", () => {
+  const id = addProject({ needs: aiNeeds, needsDone: 1, html });
+  replaceGateSpec("shared", id, html, spec);
+  replaceAiSpec(id, html, { instruction: "あだ名", inputMax: 10, outputMax: 20 });
+  approve(id);
+  assert.equal(gatesApproved(getProject(id)!), true);
+  // 新しいコードに、共有の保存の決まりだけを承認済みで付けた（AI の決まりが外れた）
+  const html2 = `${html}<!-- v2 -->`;
+  db().prepare("UPDATE projects SET lp = ? WHERE id = ?").run(JSON.stringify({ headline: "h", tool: { html: html2, shareText: "s" } }), id);
+  replaceGateSpec("shared", id, html2, spec);
+  db().prepare("UPDATE tool_shared_specs SET approved_at = datetime('now') WHERE project_id = ?").run(id);
+  assert.equal(gatesApproved(getProject(id)!), false);
+});
+
+test("承認のカード: 表示する決まりと印を1回の読み取りで作る。前の形の aiDigest も残す", () => {
+  const id = addProject({ needs: aiNeeds, needsDone: 1, html });
+  assert.equal(gatesSnapshot(id), null);
+  replaceGateSpec("shared", id, html, spec);
+  const snap = gatesSnapshot(id)!;
+  assert.equal(snap.digest, currentGateDigest(getProject(id)!));
+  assert.deepEqual(snap.shared?.spec, spec);
+  assert.equal(snap.ai, null);
+  assert.equal(approveGateSpecs(id, snap.digest), true);
+  assert.equal(typeof aiDigest(html, { instruction: "x", inputMax: 1, outputMax: 1 }), "string");
+});
+
+test("作るときの決まり: 共有の保存の決まりは、人が許した案件のときだけ渡す", () => {
+  assert.ok(!toolRules(null).includes("window.labShared"));
+  const rules = toolRules(null, false, null, false, true);
+  assert.ok(rules.includes("window.labShared.pick"));
+  assert.ok(rules.includes('id="lab-shared"'));
+});
+
+test("作るときの決まり: 選択肢の番号は 0 から数えると書き、端末の中だけで処理する決まりに共有の保存の例外も書く（PR #245 の ai-review の指摘）", () => {
+  const rules = toolRules(null, false, null, false, true);
+  assert.ok(rules.includes("最初の選択肢は pick(0)"));
+  assert.ok(rules.includes("選んだ番号とスコアの数だけを window.labShared に渡すとき"));
+  assert.ok(!rules.includes("window.labAi.ask に渡すとき"));
+  const both = toolRules(null, false, null, true, true);
+  assert.ok(both.includes("window.labAi.ask に渡すときと、訪問者が選んだ"));
+});
+
+test("公開の承認: 添えた決まりを承認できないとき（許可が取り消された）は、承認リクエストを変えずに断り、公開に進まない（PR #245 の ai-review の指摘）", async () => {
+  const id = addProject({ needs: storeNeeds, needsDone: 1, html });
+  replaceGateSpec("shared", id, html, spec);
+  const digest = currentGateDigest(getProject(id)!)!;
+  db().prepare("UPDATE projects SET needs_done = 0 WHERE id = ?").run(id);
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'p', 'r', '{}')").run(id).lastInsertRowid);
+  await assert.rejects(decide(ap, "approve", undefined, { aiDigest: digest }), /承認できませんでした/);
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
+  assert.equal(getProject(id)!.stage, "lp");
+});
+
+test("承認: 承認待ちの決まりの仕組みのうち、1つでも許可がなければ、どれも承認しない（片方だけ承認しない。PR #245 の ai-review の指摘）", () => {
+  const id = addProject({ needs: JSON.stringify([{ kind: "store", what: "投票", why: "" }]), needsDone: 1, html });
+  replaceGateSpec("shared", id, html, spec);
+  replaceAiSpec(id, html, { instruction: "あだ名", inputMax: 10, outputMax: 20 }); // AI の許しはない
+  assert.equal(approve(id), false);
+  assert.equal(gateSpecFor("shared", id, html)?.approved, false);
+  assert.equal(gateSpecFor("ai", id, html)?.approved, false);
+  assert.equal(gateEverApproved(id), false);
 });

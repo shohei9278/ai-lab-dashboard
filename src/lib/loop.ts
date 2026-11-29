@@ -17,9 +17,9 @@ import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, TH
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
-import { toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
+import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { aiAllowed, aiSpecPending, approveAiSpec, currentAiDigest, gateEverApproved, gatesApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
+import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gatesApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
 import { MODELS, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 import { seasonalContext } from "./season";
@@ -373,7 +373,7 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
 - 最初の利用者にどう届くかも、一緒に考える。広告は使わず、フォロワーがほぼいないSNSアカウント（X・Threads・Bluesky への自動投稿ができる）と、運営者の手作業でできる範囲で。「SNSで宣伝する」のような曖昧な書き方ではなく、その対象者がすでに集まっている具体的な場所（検索される言葉・ハッシュタグ・コミュニティ・時期の話題など）と、そこでの見せ方を書く。他人の投稿やQ&Aサイトの質問に、宣伝のための返信・回答をする案や、知らない人へのDM・個別の勧誘は出さない（スパム扱いされやすいため）
 - 自分の投稿だけ（フォロワーほぼ0では、ほとんど表示されない）にせず、運営者が手でできる直接の接点を最低1つ、数つきで channel に入れる（first_test には書かない）。例: 対象の人が集まるコミュニティ・グループの管理者に、紹介してよいか相談する（2か所）/ 対象に当てはまる知人に使ってもらい、感想を聞く（3人）/ ルールで紹介が認められている場（自己紹介・成果物の共有の場など）に1回だけ載せる
 過去の教訓がある場合は必ず踏まえ、既にある案件と重複しないこと。教訓の確かさが「低」のものは仮説として扱い、それだけで題材や対象者を避けない。「最近出た案」と同じ題材・同じ困りごとの言い換えも出さない（別の対象者・別の困りごとを探す）。
-形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）","kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（運営者が手で行う直接の接点も、ここに数つきで書く）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"visits":判断に入る訪問,"days":訪問が少なくても判断する日数,"why":"この案件だけ基準を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"alternative":"代わりになる既存の無料サービスの名前と、それとの違い","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store・api は今はない仕組み）","what":"何が要るか（短く）","why":"なぜ要るか"}],"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"}}]}`,
+形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）","kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（運営者が手で行う直接の接点も、ここに数つきで書く）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"visits":判断に入る訪問,"days":訪問が少なくても判断する日数,"why":"この案件だけ基準を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"alternative":"代わりになる既存の無料サービスの名前と、それとの違い","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store は、みんなの投票（決めた選択肢から選んだ人数）・スコアの順位・遊んだ人数を見せるとき（自由な文は保存できない。人が許すまで作り始めない）。api は今はない仕組み）","what":"何が要るか（短く）","why":"なぜ要るか"}],"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"}}]}`,
     // 仮説の基準と、判断で使う目標がずれないように揃える
     user: `テーマ: ${theme ? `${theme}${SEASONAL_THEME_IDEA}` : "おまかせ"}\n件数: ${count}${aims.length ? `\n今回のねらい（この順に1件ずつ出す）: ${aims.map((a, i) => `${i + 1}件目=${a}（${AIMS[a].label}）`).join("、")}` : ""}\nジャンル: ${explore ? `これまで作ったジャンル（これ以外から選ぶ）: ${madeGenres().join("・") || "まだなし"}` : genres.length ? `運営者が選んだもの（合うものがなければ、ないジャンルを使ってよい）: ${genres.join("・")}` : `おまかせ（最近の案件のジャンル: ${recentGenres.join("・") || "まだなし"}。同じジャンルが続かないようにする）`}${explore ? `\n今回は${EXPLORE_LABEL}: まだ作ったことのないジャンルや形（遊び方・見た目・使う場面）を1つ選び、過去の成功に似せないこと。これまでの数字・効いた手・人気のジャンルは、わざと渡していない。題材や対象者も、既にある案件の言い換えにしない` : ""}${deepOnly ? "\n今回は運営者の依頼で、すべてをじっくり案件（kind は tool、deep に何を作り込むかを書く。大きなデータが要るときは deep_data も書く）で出すこと。ふつうの tool の制限では面白さが出ない題材を選ぶ" : ""}\n仮説の判定基準（形ごと。この基準を使うこと）:\n- lp: 訪問者の事前登録率 ${(s.targetSignupRate * 100).toFixed(1)}% 以上\n- tool: 訪問者のうち実際に使った人の割合 ${(s.targetUseRate * 100).toFixed(0)}% 以上（シェア数も参考にする）\n- 判断に入る基準（ねらいごと）: ${aimJudgeLine(s)}。この案件だけ違う時間がかかる理由（例: 週に1回しか使わない道具なので再訪に日がかかる）があれば、judge に書く（ねらいの基準の半分〜1.5倍まで。公開のあとは変えられない）。judge で変わるのは、判断に入る訪問と、訪問が少なくても判断する日数だけ。「広がる」では当たったあとの基準にだけ使い、最初の当たりの判定（公開から${s.spreadJudgeDays}日・遊んだ人${s.spreadHitPlays}人・シェア${s.spreadHitShares}件）は案件ごとには変えられない\n- spread は上の tool の基準に加えて、公開から${s.spreadJudgeDays}日の、遊んだ人の数とシェアの数も見る。return は、何日かあとにまた来た人がいるかも見る${explore ? "" : `\n\n参考のヒント（使わなくてよい。${theme ? "テーマ自体が季節や行事でなければ、" : ""}季節もの以外のアイデアも半分以上出すこと）\n時期のネタ:\n${seasonalContext(new Date(), s.trendNotes)}\n\n${trendsText() || "（いまの話題はまだ取得していません）"}\n\n過去の教訓（${LESSON_USE_RULE}。lessons_used に書く）:\n${lessons}${hitsText()}${hotIdeaHint()}`}\n\n既にある案件:\n${existing}\n\n最近出た案（選ばれなかったものも含む。同じ題材は出さない）:\n${recent}${explore ? "" : `${viralHints("idea")}${wantsText()}${planIdeaNote()}\n\n${outsideText()}（アイデア出しでは、実際の人が何に困ったか・何に反応したかを、題材や届け方の参考にする）\n${researchText()}`}`,
     validate: (v): v is { ideas: Idea[] } => isObj(v) && Array.isArray(v.ideas) && v.ideas.length > 0 && v.ideas.every(isIdea),
@@ -863,7 +863,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
   let dataNote = "なし（コードの中に書く）";
   try {
     const deep = deepContext(p);
-    rules = toolRules(deep, shortToolPage(p.aim), p.genre, aiAllowed(p));
+    rules = toolRules(deep, shortToolPage(p.aim), p.genre, aiAllowed(p), sharedAllowed(p));
     if (deep?.data) dataNote = `window.labData（${deep.data.rows.length}件）。${deep.data.spec.note}。案件の画面の「データを保存」から JSON を取れます`;
   } catch (e) {
     rules = `（作るときの決まりを出せませんでした: ${e instanceof Error ? e.message : String(e)}）`;
@@ -1300,6 +1300,18 @@ export const MOTION_RULE = `- スマホの動き（振る・傾ける）を使�
 // deep: じっくり案件か（data は、大きなデータが要るときだけ）
 // short: 短いページで出すツールか（shortToolPage）。画面の高さに収める決まりを足す
 // ai: その場で AI を呼べる案件か（人が許した案件だけ。toolAi.ts の aiAllowed。ルーティンへの依頼文だけで渡す）
+// みんなで共有する保存を使える案件のツールの決まり（docs/design-tool-limits.md の ①。人が許した案件だけに渡す）
+const TOOL_SHARED_RULE = `- この案件は、みんなで共有する保存を使える（人が許した案件）。window.labShared で、ほかの訪問者と数を共有できる（どれも Promise。失敗は { ok: false, reason }。reason は unavailable（使えない。公開前の自動テスト・プレビュー・動画の録画では必ずこれ）・limit（今日はここまで）・invalid（決まりに合わない）・failed（うまくいかなかった））
+  - window.labShared.pick(番号): 決めた選択肢から1つ選ぶ（1ブラウザ1票。選び直せる）→ { ok: true, op: "pick", counts: 選択肢ごとの人数の配列, mine: 自分の番号 }。番号は choices の並びの 0 から数える（最初の選択肢は pick(0)。counts も同じ並び）
+  - window.labShared.score(数): スコアを入れる（1ブラウザの一番よい記録だけ残る）→ { ok: true, op: "score", rank: 何位, total: 何人中, best: 自分の一番よい記録 }
+  - window.labShared.count(): これまでに遊んだ人数 → { ok: true, op: "count", players: 人数 }
+  - 選択肢とスコアの決まりは、ツールのコードに書かない。ツールの HTML の最後に <script type="application/json" id="lab-shared">{"choices":["選択肢の名前", …],"score":{"order":"desc（大きいほどよい）か asc（小さいほどよい）","min":受け付ける一番小さい数,"max":一番大きい数}}</script> を1つ添える（使うほうだけ書く。choices は2〜${TOOL_SHARED_CHOICES_MAX}個・1つ${TOOL_SHARED_CHOICE_LEN}文字まで・重ならない。入れるときに取り出し、人が公開の承認で確かめる）
+  - 保存できるのは、選んだ番号とスコアの数だけ。訪問者が書いた文・名前は保存できないし、送らない
+  - 呼ぶのは、訪問者が選んだ・遊び終えたときだけ（自動で何度も呼ばない）。書き込みは1ブラウザ1日30回までなので、連打しても1回だけ呼ぶ
+  - ok でないとき（とくに unavailable）も、みんなの数なしで遊べる作りにする（自分の結果だけ見せる など）。数が出るまでは「集計中」などと見せる
+  - 人数が少ないうちは、割合を大きく見せない（例: 合計が10人未満なら、割合ではなく人数を出す）
+  - 窓口の名前（labShared）を、画面の文・コメントに書かない（使っているかを、この名前で見分けている）`;
+
 // その場で AI を呼べる案件のツールの決まり（docs/design-tool-limits.md の ③。人が許した案件だけに渡す）
 const TOOL_AI_RULE = `- この案件は、その場で AI を呼べる（人が許した案件）。window.labAi && window.labAi.ask(訪問者が入れた文) で、AI の短い答えを受け取れる（Promise。{ ok: true, text } か { ok: false, reason }。reason は unavailable（使えない。公開前の自動テスト・プレビュー・動画の録画では必ずこれ）・limit（今日はここまで）・invalid（入力が空・長すぎる）・failed（うまくいかなかった））
   - AI への指示（どう答えるか）は、ツールのコードに書かない。ツールの HTML の最後に <script type="application/json" id="lab-ai">{"instruction":"どう答えるか（具体的に。${TOOL_AI_INSTRUCTION_MAX}文字まで）","inputMax":訪問者の入力の上限の文字数（1〜${TOOL_AI_INPUT_MAX}）,"outputMax":答えの上限の文字数（1〜${TOOL_AI_OUTPUT_MAX}）}</script> を1つ添える（入れるときに取り出し、人が公開の承認で確かめる。公開するツールのコードには入らない）
@@ -1310,7 +1322,8 @@ const TOOL_AI_RULE = `- この案件は、その場で AI を呼べる（人が�
   - 入力欄に、名前・住所など個人を特定できる情報を書かせない（placeholder でも求めない）
   - 窓口の名前（labAi）を、画面の文・コメントに書かない（使っているかを、この名前で見分けている）`;
 
-export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false): string {
+// shared: みんなで共有する保存を使える案件か（人が許した案件だけ。toolAi.ts の sharedAllowed。ルーティンへの依頼文だけで渡す）
+export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false, shared = false): string {
   return `守ること:
 - 1つのHTMLの断片だけを書く（<style> と <script> を含めてよい。<html><head><body> は書かない）
 ${deep ? deepToolNote(deep.data) : `${FONT_RULE}。必要なデータはコードの中に書く`}
@@ -1318,8 +1331,8 @@ ${ASSET_RULE}
 - localStorage・sessionStorage・Cookie・IndexedDB・alert・confirm・prompt・window.open は使えない（エラーになる）。別のページを開くリンクも動かない
 - 次に開いたときにも残したいもの（見つけたもの・最高記録など）は、window.labStore で残せる。window.labStore && window.labStore.get() で前の値（なければ null）、window.labStore.set(値) で残す（どちらも Promise。値は JSON にできる形で${TOOL_STORE_MAX.toLocaleString("en-US")}文字まで。そのツール専用で、使う人のブラウザの中にだけ残る）。ないとき・残せないときも、その場では遊べる作りにする
 ${MOTION_RULE}
-${ai ? `${TOOL_AI_RULE}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
-- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai ? "（例外は、訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すときだけ）" : ""}
+${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
+- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai || shared ? `（例外は、${[ai ? "訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すとき" : "", shared ? "訪問者が選んだ・遊び終えたときに、選んだ番号とスコアの数だけを window.labShared に渡すとき" : ""].filter(Boolean).join("と、")}だけ）` : ""}
 - 名前・メールアドレスなど個人を特定できる情報は入力させない
 - スマホ幅（360px）でも崩れない。prefers-color-scheme でライト・ダークの両方で読めるようにする
 ${short ? `${FIT_SCREEN_RULE}\n` : ""}${isGachaGenre(genre) ? `${GACHA_STAGING_RULE}\n` : ""}- 日本語。開いた瞬間に使い方が分かるようにする。入力欄は空にし、入力例は placeholder で見せる（入力例の値で、結果を最初から出しておかない。結果は利用者が入力・選択・ボタンを押したときにすぐ表示する）。すぐ試したい人のために「例で試す」ボタンを置いてもよい
@@ -2600,6 +2613,14 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     const now = getProject(a.project_id);
     // 印が送られてきたら、今の指示の有無や承認にかかわらず照合する（指示のないコード・承認済みの別の組み合わせに差し替わったときも断る。PR #240 の ai-review の指摘）
     if (now && (opts.aiDigest !== undefined || aiSpecPending(now)) && opts.aiDigest !== currentAiDigest(now)) throw new Error("ツールのコードかAIへの指示が変わりました。画面を読み直して、今の内容を確かめてから承認してください");
+    // 添えた決まり（AI の指示・共有の保存）は、承認リクエストの状態を変える前に承認する。承認できなかったら（印が合わない・許可が取り消された）、
+    // 何も変えずに断る（決まりを承認しないまま公開に進まない。PR #245 の ai-review の指摘）
+    if (now && aiSpecPending(now)) {
+      if (!opts.aiDigest || !approveGateSpecs(now.id, opts.aiDigest) || aiSpecPending(getProject(now.id)!)) {
+        throw new Error("ツールに添えた決まりを承認できませんでした（内容が変わったか、その仕組みを使ってよい案件でなくなりました）。画面を読み直して、今の内容を確かめてください");
+      }
+      logEvent(now.id, "human", "ai-spec", `第${now.lp_version}版のツールに添えた決まり（AIへの指示・共有の保存）を承認しました`);
+    }
   }
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");
   // 開発待ちは、ここ（Claude Code）で作ったツールのHTMLを入れることで進める（承認のボタンでは進めない）
@@ -2653,9 +2674,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     if (action === "reject") rejectPublish(pid);
     else if (action === "revise") await prepareLp(pid, comment);
     else {
-      // その場で AI を呼ぶツールは、人が公開を承認したこのときに、今のコードとAIへの指示の組み合わせを承認する（toolAi.ts）
-      const now = getProject(pid)!;
-      if (opts.aiDigest && approveAiSpec(now, opts.aiDigest)) logEvent(pid, "human", "ai-spec", `第${now.lp_version}版のツールのAIへの指示を承認しました`);
+      // ツールに添えた決まりは、この関数の最初（承認リクエストの状態を変える前）に承認した（toolAi.ts）
       setStage(pid, "live");
       await announcePublish(pid);
     }
