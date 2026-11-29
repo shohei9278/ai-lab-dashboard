@@ -9,6 +9,7 @@ import type { ToolImages } from "./content";
 import { wrapToolHtml } from "./toolHtml";
 import { relayToolAiAsk, type ToolAiAnswer } from "./toolAi";
 import { relayToolShared, type ToolSharedAnswer, type ToolSharedOp } from "./toolShared";
+import { relayToolApi, type ToolApiAnswer, type ToolApiCall } from "./toolApi";
 
 // AIが作ったツールを、隔離された枠（sandbox）の中で動かす（枠の中身の組み立ては toolHtml.ts）
 // - allow-same-origin を付けないので、ツールからはこのサイトの Cookie・保存領域・ページに触れない
@@ -21,13 +22,15 @@ import { relayToolShared, type ToolSharedAnswer, type ToolSharedOp } from "./too
 // fit: 遊ぶ画面（fill）で、見えている高さが低いときは、ツールを決まった高さ（inApp.ts の PLAY_MIN_HEIGHT）で作らせて枠ごと縮める（運営者が決めた）
 // onError: ツールの中でエラーが起きたとき（種類と行の番号）。公開サイトだけ
 // askShared: みんなで共有する保存を使えるツール（人が許して承認したもの）で、枠の中の window.labShared を公開サイトのサーバーに中継する。なければ unavailable
+// askApi: 外部の API を使えるツール（人が承認したもの）で、枠の中の window.labApi を公開サイトのサーバーに中継する。なければ unavailable
 // askAi: その場で AI を呼べるツール（人が許して承認したもの）で、枠の中の window.labAi.ask を公開サイトのサーバーに中継する。なければ unavailable を返す（プレビュー・自動テスト）
 //   1つの枠から同時に頼めるのは1つまで（答えを待っている間の頼みは failed）
 // onDepth: 遊びの深さ（遊んだ時間・結果を出した回数・結果の種類）の区切りを超えたときに呼ぶ（公開サイトだけ。playDepth.ts）
-export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, illustration, images, fill = false, storeKey, fit = false, askAi, askShared }: { html: string; title: string; onUse?: () => void; onDepth?: (e: DepthEvent) => void; onError?: (e: { name: string; line: number }) => void; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; storeKey?: string; fit?: boolean; askAi?: (input: string) => Promise<ToolAiAnswer>; askShared?: (op: ToolSharedOp) => Promise<ToolSharedAnswer> }) {
+export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, illustration, images, fill = false, storeKey, fit = false, askAi, askShared, askApi }: { html: string; title: string; onUse?: () => void; onDepth?: (e: DepthEvent) => void; onError?: (e: { name: string; line: number }) => void; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; storeKey?: string; fit?: boolean; askAi?: (input: string) => Promise<ToolAiAnswer>; askShared?: (op: ToolSharedOp) => Promise<ToolSharedAnswer>; askApi?: (call: ToolApiCall) => Promise<ToolApiAnswer> }) {
   // その場で AI の頼みを待っている枠（枠の window ごと）
   const aiBusy = useRef(new WeakSet<object>());
   const sharedBusy = useRef(new WeakSet<object>());
+  const apiBusy = useRef(new WeakSet<object>());
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   // 縮めて収めるときの、枠（外の箱）の大きさ。測るまでは縮めない
@@ -108,6 +111,8 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
       if (relayToolAiAsk(e, askAi, aiBusy.current)) return;
       // みんなで共有する保存の頼みも、同じ形で中継する（toolShared.ts の relayToolShared）
       if (relayToolShared(e, askShared, sharedBusy.current)) return;
+      // 外部の API の頼みも、同じ形で中継する（toolApi.ts の relayToolApi）
+      if (relayToolApi(e, askApi, apiBusy.current)) return;
       if (e.data.__lab === "active") { depth.current?.active(Date.now()); return; }
       if (e.data.__lab === "error" && typeof e.data.name === "string") {
         // 枠は、ページの準備ができる前に起きたエラーを ping でもう一度送るので、同じもの（種類と行）は1回だけ知らせる
@@ -140,7 +145,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
     // 受け取れるようになる前に枠が読み込まれていると、最初の高さの知らせを取りこぼすので、今の高さを聞き直す
     ref.current?.contentWindow?.postMessage({ __lab: "ping" }, "*");
     return () => window.removeEventListener("message", onMessage);
-  }, [onUse, onError, storeKey, askAi, askShared]);
+  }, [onUse, onError, storeKey, askAi, askShared, askApi]);
 
   return (
     <div ref={box} style={{ position: "relative", height: fill ? "100%" : undefined, overflow: scaled ? "hidden" : undefined }}>

@@ -41,13 +41,15 @@ async function categoryFor(p: ProjectRow): Promise<SiteCategory | null> {
 }
 
 // 公開する中身の、ツールに添えた決まり（その場で AI の指示・共有の保存の選択肢など。toolAi.ts）。人が承認した、今のツールのコードの決まりだけを入れる
-// LP の中身（AIが書いたもの）に紛れた ai・shared は使わずに外す（許可は、ツールを作る流れからは変えられない。docs/design-tool-limits.md）
+// LP の中身（AIが書いたもの）に紛れた ai・shared・api は使わずに外す（許可は、ツールを作る流れからは変えられない。docs/design-tool-limits.md）
+// api（そのツールで承認した外部の API の名前）を入れるのは、外部の API を使えるようにする第3段で足す（② の第2段では外すだけ）
 // ツールの中身の形がおかしくても（html が文字列でない など）、紛れたものは先に外す（PR #240 の ai-review の指摘）
 export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id" | "needs" | "needs_done">, content: T): T {
   if (!content.tool || typeof content.tool !== "object" || Array.isArray(content.tool)) return content;
-  const { ai: _ai, shared: _shared, ...tool } = content.tool as Record<string, unknown>;
+  const { ai: _ai, shared: _shared, api: _api, ...tool } = content.tool as Record<string, unknown>;
   void _ai;
   void _shared;
+  void _api;
   if (typeof tool.html !== "string") return { ...content, tool };
   const ai = aiAllowed(p) ? approvedGateSpec("ai", p.id, tool.html) : undefined;
   const shared = sharedAllowed(p) ? approvedGateSpec("shared", p.id, tool.html) : undefined;

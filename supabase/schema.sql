@@ -453,3 +453,138 @@ begin
 end $$;
 revoke all on function replace_tool_api_specs(integer, jsonb) from public, anon, authenticated;
 grant execute on function replace_tool_api_specs(integer, jsonb) to service_role;
+
+-- ---- 追加（外部の API の中継）。「追加（外部の API の承認）」のあとに、ここから下だけを実行すればよい ----
+-- 公開サイトの中継（/api/tool-api）が、提供元を呼ぶ前に、回数の枠（API ごとの1日・1ブラウザ・接続元）とお金の枠を、reserve_tool_api の1回の操作で取る（docs/design-tool-limits.md の ②）
+-- 枠を戻すのは、提供元に送っていないと分かったときだけ（settle_tool_api の p_sent が false）。送ったあとは、失敗しても回数もお金も使ったものとして残す
+-- 1ブラウザ1日10回・接続元1日30回は、③ と同じく外部の API 全体で数える（API ごとの1日の回数とお金は API ごとに数える。PR #252 の ai-review の指摘）
+-- お金は、承認した決まりの1回の料金の上限（price_jpy）で数える。有料の API は、1つの API で1日 p_paid_day_max 円まで。今月の分は tool_ai_month_spent に足し、ダッシュボードの月の予算に入れる
+-- 上限の数（1ブラウザ・接続元・有料の1日）は、公開サイトの toolApi.ts の TOOL_API_* を引数で渡す（11/29 に運営者が決めた）
+create table if not exists tool_api_uses (
+  id bigserial primary key,
+  slug text not null references lps(slug),
+  version integer not null,
+  name text not null,
+  visitor_id text not null,
+  ip_hash text,                                 -- 接続元の印（その日のうちだけ。次の日に消す）
+  day date not null default (now() at time zone 'Asia/Tokyo')::date,
+  reserved_jpy numeric not null check (reserved_jpy >= 0),
+  created_at timestamptz not null default now(),
+  settled_at timestamptz
+);
+create index if not exists tool_api_uses_slug_name_day on tool_api_uses (slug, name, day);
+create index if not exists tool_api_uses_visitor_day on tool_api_uses (visitor_id, day);
+create index if not exists tool_api_uses_ip_day on tool_api_uses (ip_hash, day);
+alter table tool_api_uses enable row level security;
+revoke all on tool_api_uses from anon, authenticated;
+grant select, insert, update, delete on tool_api_uses to service_role;
+
+-- 同じ引数の結果をためておく（決まりの時間だけ）。key は、案件・API・承認の版・決まりの中身の印・そろえた引数から作った印（toolApiServer.ts）
+create table if not exists tool_api_cache (
+  key text primary key,
+  data jsonb not null,
+  expires_at timestamptz not null
+);
+create index if not exists tool_api_cache_expires on tool_api_cache (expires_at);
+alter table tool_api_cache enable row level security;
+revoke all on tool_api_cache from anon, authenticated;
+grant select, insert, update, delete on tool_api_cache to service_role;
+
+-- 先に枠を取る。{"status": "ok", "id": 番号} か {"status": "unavailable" | "limit" | "invalid"}
+-- p_project_id・p_rev・p_spec・p_key_var: 公開サイトのサーバーが読んで確かめた承認。今の承認と同じときだけ取る
+-- （読んでから予約までに承認が差し替わったら、新しい決まりの料金で数えて古い送り先を呼ぶことにならないよう、取らない。PR #252 の ai-review の指摘）
+drop function if exists reserve_tool_api(text, integer, text, text, text, date, integer, integer, numeric);
+create or replace function reserve_tool_api(p_slug text, p_version integer, p_name text, p_project_id integer, p_rev integer, p_spec jsonb, p_key_var text, p_visitor text, p_ip text, p_ip_day date, p_visitor_max integer, p_ip_max integer, p_paid_day_max numeric) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s tool_ai_settings;
+  t timestamptz;
+  d date;
+  pid integer;
+  spec jsonb;
+  amount numeric;
+  daily integer;
+  n_all integer;
+  n_vis integer;
+  n_ip integer;
+  paid numeric;
+  rid bigint;
+begin
+  if p_ip is null or p_ip_day is null or p_visitor is null then return jsonb_build_object('status', 'invalid'); end if;
+  -- お金の枠はその場で AI と同じ月の予算に入るので、同じ鍵で順番にする
+  perform pg_advisory_xact_lock(hashtext('tool_ai_budget'));
+  t := clock_timestamp();
+  d := (t at time zone 'Asia/Tokyo')::date;
+  update tool_api_uses set ip_hash = null where day < d and ip_hash is not null;
+  t := clock_timestamp();
+  d := (t at time zone 'Asia/Tokyo')::date;
+  -- 公開中の、同じ版の、その API を承認したツールだけ。行は押さえたまま読む（予約が終わるまで、非公開・別の版への切り替えを待たせる）
+  select project_id into pid from lps where slug = p_slug and status = 'published' and version = p_version
+    and jsonb_typeof(content->'tool'->'api') = 'array' and (content->'tool'->'api') ? p_name for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  if pid is distinct from p_project_id then return jsonb_build_object('status', 'unavailable'); end if;
+  -- 承認の行は押さえたまま読み、サーバーが確かめたものと同じか（版・決まりの中身・鍵の変数）を見る
+  select a.spec into spec from tool_api_specs a where a.project_id = pid and a.name = p_name and a.rev = p_rev and a.spec = p_spec and a.key_var is not distinct from p_key_var for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  amount := coalesce((spec->>'price_jpy')::numeric, -1);
+  daily := coalesce((spec->>'daily_max')::integer, 0);
+  if amount < 0 or daily < 1 then return jsonb_build_object('status', 'unavailable'); end if;
+  -- 止めるスイッチ（ダッシュボードの緊急停止）。お金がかかる API は、今月の予算の印が期限内のときだけ
+  select * into s from tool_ai_settings where id = 1 for update;
+  if not found or not s.enabled then return jsonb_build_object('status', 'unavailable'); end if;
+  if amount > 0 and (not s.budget_ok or s.budget_until is null or s.budget_until < t or s.budget_month is distinct from to_char(d, 'YYYY-MM')) then return jsonb_build_object('status', 'limit'); end if;
+  select count(*) into n_all from tool_api_uses where slug = p_slug and name = p_name and day = d;
+  select count(*) into n_vis from tool_api_uses where day = d and visitor_id = p_visitor;
+  select count(*) into n_ip from tool_api_uses where day = d and ip_hash = p_ip;
+  select coalesce(sum(reserved_jpy), 0) into paid from tool_api_uses where slug = p_slug and name = p_name and day = d;
+  if n_all >= daily or n_vis >= p_visitor_max or n_ip >= p_ip_max or (amount > 0 and paid + amount > p_paid_day_max) then return jsonb_build_object('status', 'limit'); end if;
+  -- 書き込む直前に、もう一度今の時刻で確かめる（行の鍵を待つ間に、日付をまたいだ・お金がかかる API の予算の印の期限が切れたら取らない。PR #252 の ai-review の指摘）
+  t := clock_timestamp();
+  if (t at time zone 'Asia/Tokyo')::date <> d or p_ip_day <> d then return jsonb_build_object('status', 'limit'); end if;
+  if amount > 0 and s.budget_until < t then return jsonb_build_object('status', 'limit'); end if;
+  insert into tool_api_uses (slug, version, name, visitor_id, ip_hash, day, reserved_jpy) values (p_slug, p_version, p_name, p_visitor, p_ip, d, amount) returning id into rid;
+  return jsonb_build_object('status', 'ok', 'id', rid);
+end $$;
+
+-- 精算する。p_sent が false（提供元に送っていない）なら、取った枠を戻す（行を消す）。true なら、使ったものとして残す。1回だけ
+create or replace function settle_tool_api(p_id bigint, p_sent boolean) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if p_sent then
+    update tool_api_uses set settled_at = now() where id = p_id and settled_at is null;
+  else
+    delete from tool_api_uses where id = p_id and settled_at is null;
+  end if;
+end $$;
+revoke all on function reserve_tool_api(text, integer, text, integer, integer, jsonb, text, text, text, date, integer, integer, numeric) from public, anon, authenticated;
+revoke all on function settle_tool_api(bigint, boolean) from public, anon, authenticated;
+grant execute on function reserve_tool_api(text, integer, text, integer, integer, jsonb, text, text, text, date, integer, integer, numeric) to service_role;
+grant execute on function settle_tool_api(bigint, boolean) to service_role;
+
+-- 今月（日本時間）に使った額に、外部の API の分を足す（ダッシュボードの月の予算に入れる）
+create or replace function tool_ai_month_spent() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  t timestamptz := clock_timestamp();
+  d date := (t at time zone 'Asia/Tokyo')::date;
+  m date := date_trunc('month', d)::date;
+  total numeric;
+  api numeric;
+begin
+  select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) into total from tool_ai_uses where day >= m;
+  select coalesce(sum(reserved_jpy), 0) into api from tool_api_uses where day >= m;
+  return jsonb_build_object('month', to_char(m, 'YYYY-MM'), 'spent', total + api, 'at', t);
+end $$;
+revoke all on function tool_ai_month_spent() from public, anon, authenticated;
+grant execute on function tool_ai_month_spent() to service_role;
+
+-- 前の日までの接続元の印を消す処理に、外部の API の分と、期限を過ぎたためた結果を足す（ダッシュボードが5分ごとに呼ぶ）
+create or replace function purge_tool_ai_ip() returns void
+language sql security definer set search_path = public as $$
+  update tool_ai_uses set ip_hash = null where ip_hash is not null and day < (now() at time zone 'Asia/Tokyo')::date;
+  delete from tool_shared_writes where day < (now() at time zone 'Asia/Tokyo')::date;
+  update tool_api_uses set ip_hash = null where ip_hash is not null and day < (now() at time zone 'Asia/Tokyo')::date;
+  delete from tool_api_cache where expires_at < now();
+$$;
+revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
+grant execute on function purge_tool_ai_ip() to service_role;

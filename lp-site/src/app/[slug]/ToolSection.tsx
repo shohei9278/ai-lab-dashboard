@@ -10,6 +10,7 @@ import { lpButtonClass, lpButtonStyle } from "@/lp/LpView";
 import { isExcluded, visitorId } from "./visitor";
 import { TOOL_AI_WAIT_MS, toolAiAnswerOf, type ToolAiAnswer } from "@/lp/toolAi";
 import { TOOL_SHARED_WAIT_MS, toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
+import { TOOL_API_WAIT_MS, toolApiAnswerOf, type ToolApiAnswer, type ToolApiCall } from "@/lp/toolApi";
 
 // ブラウザの番号の Cookie を、頼む前に受け取る（サーバーは、すでに持っている Cookie があるときだけ書き込みを受け付け、
 // Cookie を発行するのは /api/tool-visitor だけ。visitorCookie.ts）
@@ -100,13 +101,20 @@ async function askToolShared(slug: string, version: number, op: ToolSharedOp): P
   return toolSharedAnswerOf(await relay("/api/tool-shared", { slug, version, visitorId: visitorId(), op }, TOOL_SHARED_WAIT_MS - 2_000, op.op !== "count"), op.op);
 }
 
+// 外部の API を使えるツール（人が承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-api）。回数をブラウザごとに数えるので、Cookie が要る
+async function askToolApi(slug: string, version: number, call: ToolApiCall): Promise<ToolApiAnswer> {
+  return toolApiAnswerOf(await relay("/api/tool-api", { slug, version, call }, TOOL_API_WAIT_MS - 2_000));
+}
+
+// api: 外部の API を使えるツールか（公開の中身に、人が承認した API の名前があるとき）
 // shared: みんなで共有する保存を使えるツールか（公開の中身に、人が承認した共有の保存の決まりがあるとき）
 // ai: その場で AI を呼べるツールか（公開の中身に、人が承認した AI の長さの上限があるとき）
-export function ToolSection({ slug, version, html, title, data, fonts, illustration, images, fill, fit, ai = false, shared = false }: { slug: string; version: number; html: string; title: string; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; fit?: boolean; ai?: boolean; shared?: boolean }) {
+export function ToolSection({ slug, version, html, title, data, fonts, illustration, images, fill, fit, ai = false, shared = false, api = false }: { slug: string; version: number; html: string; title: string; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; fit?: boolean; ai?: boolean; shared?: boolean; api?: boolean }) {
   const askAi = useCallback((input: string) => askToolAi(slug, version, input), [slug, version]);
   const askShared = useCallback((op: ToolSharedOp) => askToolShared(slug, version, op), [slug, version]);
+  const askApi = useCallback((call: ToolApiCall) => askToolApi(slug, version, call), [slug, version]);
   // その場で AI・共有の保存を使うツールは、開いたときに Cookie を先に受け取っておく
-  useEffect(() => { if (ai || shared) void ensureVisitor(); }, [ai, shared]);
+  useEffect(() => { if (ai || shared || api) void ensureVisitor(); }, [ai, shared, api]);
   const onUse = useCallback(() => {
     record(slug, version, "use");
     gaEvent("tool_use", { lp_slug: slug, lp_version: version });
@@ -123,7 +131,7 @@ export function ToolSection({ slug, version, html, title, data, fonts, illustrat
     if (!value || isExcluded()) return;
     gaEvent("tool_error", { lp_slug: slug, lp_version: version, value });
   }, [slug, version]);
-  return <ToolFrame html={html} title={title} onUse={onUse} onDepth={onDepth} onError={onError} data={data} fonts={fonts} illustration={illustration} images={images} fill={fill} storeKey={slug} fit={fit} askAi={ai ? askAi : undefined} askShared={shared ? askShared : undefined} />;
+  return <ToolFrame html={html} title={title} onUse={onUse} onDepth={onDepth} onError={onError} data={data} fonts={fonts} illustration={illustration} images={images} fill={fill} storeKey={slug} fit={fit} askAi={ai ? askAi : undefined} askShared={shared ? askShared : undefined} askApi={api ? askApi : undefined} />;
 }
 
 // シェアのボタン（X とリンクのコピー）
