@@ -144,6 +144,14 @@ export function toolApiSpecOf(v: unknown): ToolApiSpec | string {
   if ((key || v.price_jpy > 0) && !pricing) return "鍵が要る・お金がかかる API は、pricing_url（料金のページ）を書いてください";
   if (pricing) { const bad = apiUrlProblem(pricing, { allowQuery: true }); if (bad) return `pricing_url: ${bad}`; }
   if (!intIn(v.cache_sec, 0, TOOL_API_CACHE_MAX_SEC)) return `cache_sec は、0〜${TOOL_API_CACHE_MAX_SEC}の整数（秒）にしてください`;
+  // ツールを作る依頼文に写す文に、呼ぶ先の URL・ホスト名・鍵の変数を書かせない（依頼文には書かない決まり。PR #253 の ai-review の指摘）
+  const host = new URL(url!).hostname.toLowerCase();
+  const shown: [string, string][] = [["purpose", purpose], ["provider", provider], ["sends", sends], ...(priceBasis ? [["price_basis", priceBasis] as [string, string]] : []),
+    ...params.flatMap((p) => (p.type === "choice" ? p.choices.map((c): [string, string] => [`params の ${p.name} の choices`, c]) : []))];
+  for (const [field, text] of shown) {
+    const t = text.toLowerCase();
+    if (/[a-z][a-z0-9+.-]*:\/\//.test(t) || t.includes(host) || t.includes("lab_api_key")) return `${field} に、URL・呼ぶ先のホスト名（${host}）・鍵の変数の名前を書かないでください（ツールを作る依頼文に写すため）`;
+  }
 
   return { name, purpose, provider, docs_url: docs!, pricing_url: pricing, url: url!, params, fixed, key, sends, returns, daily_max: v.daily_max, price_jpy: v.price_jpy, price_basis: v.price_jpy > 0 ? priceBasis : null, cache_sec: v.cache_sec };
 }

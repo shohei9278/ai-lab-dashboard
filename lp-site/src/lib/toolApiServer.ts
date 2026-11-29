@@ -63,7 +63,8 @@ export function containsKey(data: unknown, key: string): boolean {
 // JSON の答えか（; より前の種類が application/json か application/…+json に完全に合うときだけ。PR #252 の ai-review の指摘）
 export function isJsonType(contentType: string): boolean {
   const t = contentType.split(";")[0].trim().toLowerCase();
-  return t === "application/json" || /^application\/[a-z0-9!#$&^_.-]+\+json$/.test(t);
+  // 種類の名前は、最初が英数字で、途中に + があってもよい（application/foo+bar+json は正しく、application/.+json は正しくない。PR #253 の ai-review の指摘）
+  return t === "application/json" || /^application\/[a-z0-9][a-z0-9!#$&^_.+-]{0,120}\+json$/.test(t);
 }
 
 export async function answerToolApi(body: unknown, deps: ToolApiDeps): Promise<ToolApiAnswer> {

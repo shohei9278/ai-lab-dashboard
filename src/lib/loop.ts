@@ -1343,8 +1343,11 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
   if (usesToolApi(src)) {
     if (!opts.api?.length) issues.push("外部の API の窓口（window.labApi）を使っている（この案件では許されていない）");
     else {
-      // 名前を文字で書いて呼んでいるものは、承認した名前かを見る（変数で渡したものは、公開サイトのサーバーが断る）
-      const unknown = [...new Set([...src.matchAll(/labApi\.call\(\s*["'`]([^"'`]+)["'`]/g)].map((m) => m[1]))].filter((n) => !opts.api!.includes(n));
+      // 名前を文字で書いて呼んでいるものは、承認した名前かを見る（変数で渡したもの・組み立てた名前は、公開サイトのサーバーが断る）
+      // 空白・コメントを挟んでも見つけ、名前が文字だけで書かれ、すぐ後に , か ) が来るときだけ照らし合わせる（PR #253 の ai-review の指摘）
+      const gap = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
+      const callRe = new RegExp(String.raw`labApi${gap}\.${gap}call${gap}\(${gap}(["'\x60])((?:(?!\1)[^\\$\n])*)\1${gap}[,)]`, "g");
+      const unknown = [...new Set([...src.matchAll(callRe)].map((m) => m[2]))].filter((n) => !opts.api!.includes(n));
       if (unknown.length) issues.push(`承認していない外部の API（${unknown.join("・")}）を呼んでいる（呼べるのは ${opts.api.join("・")}）`);
     }
   }
