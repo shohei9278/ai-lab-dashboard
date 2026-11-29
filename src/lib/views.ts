@@ -6,21 +6,17 @@ import { problemLabel } from "./aims";
 import { toolAssets } from "./toolAssets";
 import { sampleRows, type DeepSpec } from "./deep";
 import { autoWork, toolRoutineView } from "./toolRoutine";
-import { currentGateDigest, gateSpecFor, toolHtmlOf } from "./toolAi";
+import { gatesSnapshot } from "./toolAi";
 
 // 公開の承認に出す、ツールに添えた決まり（その場で AI の指示・共有の保存の選択肢など。toolAi.ts）。AIが書いたものなので、運営者にだけ渡す
 // 承認すると、今のツールのコードとこの決まりの組み合わせを承認する（承認済みなら approved）。digest は、そのときに送る組み合わせの印
 function gatesView(projectId: number): ApprovalView["gates"] {
-  const p = db().prepare("SELECT id, lp FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "id" | "lp"> | undefined;
-  const html = p ? toolHtmlOf(p) : null;
-  const digest = p ? currentGateDigest(p) : null;
-  if (!html || !digest) return undefined;
-  const ai = gateSpecFor("ai", projectId, html);
-  const shared = gateSpecFor("shared", projectId, html);
+  const g = gatesSnapshot(projectId);
+  if (!g) return undefined;
   return {
-    digest,
-    ...(ai ? { ai: { ...ai.spec, approved: ai.approved } } : {}),
-    ...(shared ? { shared: { ...shared.spec, approved: shared.approved } } : {}),
+    digest: g.digest,
+    ...(g.ai ? { ai: { ...g.ai.spec, approved: g.ai.approved } } : {}),
+    ...(g.shared ? { shared: { ...g.shared.spec, approved: g.shared.approved } } : {}),
   };
 }
 

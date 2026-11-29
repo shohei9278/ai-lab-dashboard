@@ -1,20 +1,27 @@
 import { NextResponse } from "next/server";
 import { getLp, supabase } from "@/lib/supabase";
 import { ipOf } from "@/lib/ipMark";
+import { visitorOf } from "@/lib/visitorCookie";
 import { answerToolShared } from "@/lib/toolSharedServer";
-import { TOOL_SHARED_LIVE } from "@/lp/toolShared";
+import { TOOL_SHARED_LIVE, type ToolSharedReason } from "@/lp/toolShared";
 
 // みんなで共有する保存の頼み（window.labShared）に答える（toolSharedServer.ts。docs/design-tool-limits.md の ①）
 // 書き込みと読み出しは Supabase の関数（shared_pick・shared_score・shared_players）が、止めるスイッチ・公開中の版・決まり・1日の回数を確かめて行う
-// 関数がない・断られたときは、使えない・上限と答える
+// 関数が断ったときは、その理由（上限・使えない・決まりに合わない）を、関数がない・予期しない失敗は failed と答える
 
 const num = (v: unknown) => (typeof v === "string" ? Number(v) : v);
 const nonNegInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+// Supabase の関数が断った理由を、枠に返す理由にする（stale: 印の日付が今日でない・知らない理由は failed）
+const reasonOf = (status: unknown): ToolSharedReason => (status === "limit" || status === "unavailable" || status === "invalid" ? status : "failed");
 
 export async function POST(req: Request) {
   // 使えるようにしていないときは、中身を読まずに unavailable と答える
   if (!TOOL_SHARED_LIVE) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
-  const body = await req.json().catch(() => null);
+  const raw = await req.json().catch(() => null);
+  // ブラウザの番号は、本文の番号ではなく、サーバーが発行して確かめた番号（Cookie）を使う（visitorCookie.ts）
+  const visitor = visitorOf(req);
+  if (!visitor) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
+  const body = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw, visitorId: visitor.id } : raw;
   const answer = await answerToolShared(body, {
     live: TOOL_SHARED_LIVE,
     ip: ipOf(req),
@@ -24,24 +31,30 @@ export async function POST(req: Request) {
     },
     pick: async (r) => {
       const { data, error } = await supabase().rpc("shared_pick", { p_slug: r.slug, p_version: r.version, p_visitor: r.visitorId, p_ip: r.ipHash, p_ip_day: r.ipDay, p_choice: r.choice });
-      if (error) { console.error("tool-shared: pick", error.code); return null; }
-      const d = data as { counts?: unknown; mine?: unknown } | null;
-      const counts = Array.isArray(d?.counts) ? d.counts.map(num) : null;
-      return counts && counts.every(nonNegInt) && nonNegInt(num(d?.mine)) ? { counts: counts as number[], mine: num(d?.mine) as number } : null;
+      if (error) { console.error("tool-shared: pick", error.code); return "failed"; }
+      const d = data as { status?: unknown; counts?: unknown; mine?: unknown } | null;
+      if (d?.status !== "ok") return reasonOf(d?.status);
+      const counts = Array.isArray(d.counts) ? d.counts.map(num) : null;
+      return counts && counts.every(nonNegInt) && nonNegInt(num(d.mine)) ? { counts: counts as number[], mine: num(d.mine) as number } : "failed";
     },
     score: async (r) => {
       const { data, error } = await supabase().rpc("shared_score", { p_slug: r.slug, p_version: r.version, p_visitor: r.visitorId, p_ip: r.ipHash, p_ip_day: r.ipDay, p_value: r.value });
-      if (error) { console.error("tool-shared: score", error.code); return null; }
-      const d = data as { rank?: unknown; total?: unknown; best?: unknown } | null;
-      const rank = num(d?.rank), total = num(d?.total), best = num(d?.best);
-      return nonNegInt(rank) && nonNegInt(total) && typeof best === "number" && Number.isFinite(best) ? { rank, total, best } : null;
+      if (error) { console.error("tool-shared: score", error.code); return "failed"; }
+      const d = data as { status?: unknown; rank?: unknown; total?: unknown; best?: unknown } | null;
+      if (d?.status !== "ok") return reasonOf(d?.status);
+      const rank = num(d.rank), total = num(d.total), best = num(d.best);
+      return nonNegInt(rank) && nonNegInt(total) && typeof best === "number" && Number.isFinite(best) ? { rank, total, best } : "failed";
     },
     count: async (r) => {
       const { data, error } = await supabase().rpc("shared_players", { p_slug: r.slug, p_version: r.version });
-      if (error) { console.error("tool-shared: count", error.code); return null; }
-      const n = num(data);
-      return nonNegInt(n) ? n : null;
+      if (error) { console.error("tool-shared: count", error.code); return "failed"; }
+      const d = data as { status?: unknown; players?: unknown } | null;
+      if (d?.status !== "ok") return reasonOf(d?.status);
+      const n = num(d.players);
+      return nonNegInt(n) ? n : "failed";
     },
   });
-  return NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
+  const res = NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
+  if (visitor.setCookie) res.headers.append("Set-Cookie", visitor.setCookie);
+  return res;
 }

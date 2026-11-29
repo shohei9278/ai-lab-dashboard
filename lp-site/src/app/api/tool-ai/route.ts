@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getToolAiSpec, supabase } from "@/lib/supabase";
 import { answerToolAi, ModelCallError, type ModelCall, type ModelResult } from "@/lib/toolAiServer";
 import { ipOf } from "@/lib/ipMark";
+import { visitorOf } from "@/lib/visitorCookie";
 import { TOOL_AI_CALL_TIMEOUT_MS, TOOL_AI_LIVE, TOOL_AI_MODEL } from "@/lp/toolAi";
 
 // その場で AI を呼ぶツールの頼み（window.labAi.ask）に答える（toolAiServer.ts。docs/design-tool-limits.md の ③）
@@ -44,7 +45,11 @@ async function callModel(c: ModelCall): Promise<ModelResult> {
 export async function POST(req: Request) {
   // 使えるようにしていないときは、中身を読まずに unavailable と答える（PR #241 の ai-review の指摘）
   if (!TOOL_AI_LIVE) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
-  const body = await req.json().catch(() => null);
+  const raw = await req.json().catch(() => null);
+  // ブラウザの番号は、本文の番号ではなく、サーバーが発行して確かめた番号（Cookie）を使う（visitorCookie.ts）
+  const visitor = visitorOf(req);
+  if (!visitor) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
+  const body = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw, visitorId: visitor.id } : raw;
   const answer = await answerToolAi(body, {
     live: TOOL_AI_LIVE,
     ip: ipOf(req),
@@ -64,5 +69,7 @@ export async function POST(req: Request) {
     // 訪問者の入力と AI の答えはログに出さない（種類だけ）
     log: (msg) => console.error(msg),
   });
-  return NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
+  const res = NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
+  if (visitor.setCookie) res.headers.append("Set-Cookie", visitor.setCookie);
+  return res;
 }

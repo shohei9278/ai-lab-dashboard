@@ -13,7 +13,8 @@ export const TOOL_SHARED_CHOICE_LEN = 30;
 export const TOOL_SHARED_SCORE_ABS_MAX = 1_000_000_000;
 
 // 「みんなで共有する保存」を使えるようにしたか。false のあいだは、公開サイトのサーバー（/api/tool-shared）が、どんな頼みにも unavailable と答える
-export const TOOL_SHARED_LIVE = false;
+// 11/29 に、ダッシュボードの needs.ts の保存の場所の ready と一緒に true にした。急いで止めたいときは、ダッシュボードの緊急停止（公開サイトに伝わる）か、ここを false にして出し直す
+export const TOOL_SHARED_LIVE = true;
 
 export type ToolSharedSpec = {
   // pick で選べるもの（決めた選択肢の名前。1〜TOOL_SHARED_CHOICES_MAX 個）。なければ pick は使えない

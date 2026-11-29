@@ -8,13 +8,15 @@ import { toolErrorDetail } from "@/lp/toolErrors";
 import type { ToolImages } from "@/lp/content";
 import { lpButtonClass, lpButtonStyle } from "@/lp/LpView";
 import { isExcluded, visitorId } from "./visitor";
-import { toolAiAnswerOf, type ToolAiAnswer } from "@/lp/toolAi";
-import { toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
+import { TOOL_AI_WAIT_MS, toolAiAnswerOf, type ToolAiAnswer } from "@/lp/toolAi";
+import { TOOL_SHARED_WAIT_MS, toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
 
 // その場で AI を呼べるツール（人が許して承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-ai）
 // 答えの形が違えば failed にする（サーバーの答えをそのまま枠に渡さない）
+// 通信には、枠の中の待ち時間より短い期限を付ける（答えが返らないまま、その枠の「頼み中」が外れなくならないように。PR #244 の ai-review の指摘）
+// 本文の visitorId は今は使わない（サーバーが Cookie で番号を発行する。visitorCookie.ts）。前の版のサーバーとの互換のため送っている
 async function askToolAi(slug: string, version: number, input: string): Promise<ToolAiAnswer> {
-  const res = await fetch("/api/tool-ai", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug, version, visitorId: visitorId(), input }) }).catch(() => null);
+  const res = await fetch("/api/tool-ai", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug, version, visitorId: visitorId(), input }), signal: AbortSignal.timeout(TOOL_AI_WAIT_MS - 5_000) }).catch(() => null);
   return toolAiAnswerOf(await res?.json().catch(() => null));
 }
 
@@ -31,7 +33,7 @@ function record(slug: string, version: number, kind: "use" | "share") {
 // ツール本体。最初に操作されたときに「使った」と記録する
 // みんなで共有する保存を使えるツール（人が許して承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-shared）
 async function askToolShared(slug: string, version: number, op: ToolSharedOp): Promise<ToolSharedAnswer> {
-  const res = await fetch("/api/tool-shared", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug, version, visitorId: visitorId(), op }) }).catch(() => null);
+  const res = await fetch("/api/tool-shared", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug, version, visitorId: visitorId(), op }), signal: AbortSignal.timeout(TOOL_SHARED_WAIT_MS - 3_000) }).catch(() => null);
   return toolSharedAnswerOf(await res?.json().catch(() => null), op.op);
 }
 

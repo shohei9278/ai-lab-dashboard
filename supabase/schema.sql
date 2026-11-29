@@ -295,41 +295,56 @@ create index if not exists tool_shared_writes_visitor_day on tool_shared_writes 
 create index if not exists tool_shared_writes_ip_day on tool_shared_writes (ip_hash, day);
 alter table tool_shared_writes enable row level security;
 
--- 書いてよいか（止めていない・印の日付が今日・今日の回数が残っている）を確かめ、書いた回数を数える。だめなら false
-create or replace function shared_write_ok(p_visitor text, p_ip text, p_ip_day date) returns boolean
+-- 前の版（1a）の、返す形が違う関数を消す（返す形を変えるときは、作り直す前に消す必要がある）
+drop function if exists shared_write_ok(text, text, date);
+drop function if exists shared_pick(text, integer, text, text, date, integer);
+drop function if exists shared_score(text, integer, text, text, date, numeric);
+drop function if exists shared_players(text, integer);
+
+-- 書いてよいか（止めていない・印の日付が今日・今日の回数が残っている）を確かめ、書いた回数を数える
+-- 答えは ok・unavailable（止めている）・stale（印の日付が今日でない）・limit（今日の回数を使い切った）
+create or replace function shared_write_ok(p_visitor text, p_ip text, p_ip_day date) returns text
 language plpgsql security definer set search_path = public as $$
 declare
-  d date := (clock_timestamp() at time zone 'Asia/Tokyo')::date;
+  d date;
   n integer;
   m integer;
 begin
-  if p_ip is null or p_ip_day is null or p_ip_day <> d then return false; end if;
+  if p_ip is null or p_ip_day is null then return 'stale'; end if;
   -- 止めるスイッチの行は押さえたまま読む（書き込みが終わるまで、緊急停止の書き込みを待たせる。止めたあとに、止める前の設定で書かない）
   perform 1 from tool_ai_settings where id = 1 and enabled for share;
-  if not found then return false; end if;
+  if not found then return 'unavailable'; end if;
   -- 同じブラウザ・接続元の書き込みは順番に数える（同時に来ても上限を超えない）
   perform pg_advisory_xact_lock(hashtext('tool_shared_writes'));
+  -- 日付は、鍵を取ったあとの実際の今の時刻で決める（鍵を待つ間に日付をまたいでも、前の日の印で書かない。PR #244 の ai-review の指摘）
+  d := (clock_timestamp() at time zone 'Asia/Tokyo')::date;
+  if p_ip_day <> d then return 'stale'; end if;
   select count(*) into n from tool_shared_writes where day = d and visitor_id = p_visitor;
   select count(*) into m from tool_shared_writes where day = d and ip_hash = p_ip;
-  if n >= 30 or m >= 100 then return false; end if;
+  if n >= 30 or m >= 100 then return 'limit'; end if;
   insert into tool_shared_writes (visitor_id, ip_hash, day) values (p_visitor, p_ip, d);
-  return true;
+  return 'ok';
 end $$;
 revoke all on function shared_write_ok(text, text, date) from public, anon, authenticated;
 
--- 選ぶ。公開中の同じ版で、承認した選択肢の範囲の番号だけ。答えは選択肢ごとの人数と、自分の選んだ番号。断ったら null
+-- 選ぶ。公開中の同じ版で、承認した選択肢の範囲の番号だけ
+-- 答えは { status: ok, counts: 選択肢ごとの人数, mine: 自分の選んだ番号 } か { status: unavailable / invalid / stale / limit }（PR #244 の ai-review の指摘で、断った理由を返す）
 create or replace function shared_pick(p_slug text, p_version integer, p_visitor text, p_ip text, p_ip_day date, p_choice integer) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   n integer;
+  w text;
 begin
   select jsonb_array_length(content->'tool'->'shared'->'choices') into n from lps
   where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'choices') = 'array' for share;
-  if n is null or p_choice is null or p_choice < 0 or p_choice >= n then return null; end if;
-  if not shared_write_ok(p_visitor, p_ip, p_ip_day) then return null; end if;
+  if n is null then return jsonb_build_object('status', 'unavailable'); end if;
+  if p_choice is null or p_choice < 0 or p_choice >= n then return jsonb_build_object('status', 'invalid'); end if;
+  w := shared_write_ok(p_visitor, p_ip, p_ip_day);
+  if w <> 'ok' then return jsonb_build_object('status', w); end if;
   insert into tool_shared_picks (slug, version, visitor_id, choice) values (p_slug, p_version, p_visitor, p_choice)
   on conflict (slug, version, visitor_id) do update set choice = excluded.choice, updated_at = now();
   return jsonb_build_object(
+    'status', 'ok',
     'counts', (select jsonb_agg(coalesce(c.cnt, 0) order by i) from generate_series(0, n - 1) i
                left join (select choice, count(*) as cnt from tool_shared_picks where slug = p_slug and version = p_version group by choice) c on c.choice = i),
     'mine', p_choice);
@@ -338,22 +353,31 @@ revoke all on function shared_pick(text, integer, text, text, date, integer) fro
 grant execute on function shared_pick(text, integer, text, text, date, integer) to service_role;
 
 -- スコアを入れる。公開中の同じ版で、承認したスコアの範囲の数だけ。1ブラウザの一番よい記録だけ残す
--- 答えは何位（自分より良い記録の人数＋1）・記録のある人数・自分の一番よい記録。断ったら null
+-- 答えは { status: ok, rank: 何位（自分より良い記録の人数＋1）, total: 記録のある人数, best: 自分の一番よい記録 } か { status: unavailable / invalid / stale / limit }
 create or replace function shared_score(p_slug text, p_version integer, p_visitor text, p_ip text, p_ip_day date, p_value numeric) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   sc jsonb;
+  lo numeric;
+  hi numeric;
   descending boolean;
+  w text;
   b numeric;
   r bigint;
   t bigint;
 begin
   select content->'tool'->'shared'->'score' into sc from lps
   where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'score') = 'object' for share;
-  if sc is null or p_value is null then return null; end if;
-  if p_value < (sc->>'min')::numeric or p_value > (sc->>'max')::numeric then return null; end if;
+  -- 公開中の決まりが、数の上下限（下限 < 上限）と並び順（desc・asc）をそろえているときだけ使う。書き込みの回数を使う前に確かめる（PR #244 の ai-review の指摘）
+  -- （項目がないと比べた結果が null になり、条件を通ってしまうので、coalesce で空にしてから比べる）
+  if sc is null or coalesce(jsonb_typeof(sc->'min'), '') <> 'number' or coalesce(jsonb_typeof(sc->'max'), '') <> 'number' or coalesce(sc->>'order', '') not in ('desc', 'asc') then return jsonb_build_object('status', 'unavailable'); end if;
+  lo := (sc->>'min')::numeric;
+  hi := (sc->>'max')::numeric;
+  if lo >= hi then return jsonb_build_object('status', 'unavailable'); end if;
+  if p_value is null or p_value < lo or p_value > hi then return jsonb_build_object('status', 'invalid'); end if;
   descending := (sc->>'order') = 'desc';
-  if not shared_write_ok(p_visitor, p_ip, p_ip_day) then return null; end if;
+  w := shared_write_ok(p_visitor, p_ip, p_ip_day);
+  if w <> 'ok' then return jsonb_build_object('status', w); end if;
   insert into tool_shared_scores (slug, version, visitor_id, best) values (p_slug, p_version, p_visitor, p_value)
   on conflict (slug, version, visitor_id) do update
     set best = case when descending then greatest(tool_shared_scores.best, excluded.best) else least(tool_shared_scores.best, excluded.best) end,
@@ -365,18 +389,22 @@ begin
     select count(*) into r from tool_shared_scores where slug = p_slug and version = p_version and best < b;
   end if;
   select count(*) into t from tool_shared_scores where slug = p_slug and version = p_version;
-  return jsonb_build_object('rank', r + 1, 'total', t, 'best', b);
+  return jsonb_build_object('status', 'ok', 'rank', r + 1, 'total', t, 'best', b);
 end $$;
 revoke all on function shared_score(text, integer, text, text, date, numeric) from public, anon, authenticated;
 grant execute on function shared_score(text, integer, text, text, date, numeric) to service_role;
 
--- これまでに遊んだ人数（そのツールを使ったブラウザの数。どの版でも数える）。公開中の同じ版で、共有の保存の決まりがあるツールだけ。断ったら null
-create or replace function shared_players(p_slug text, p_version integer) returns bigint
+-- これまでに遊んだ人数（そのツールを使ったブラウザの数。どの版でも数える）。公開中の同じ版で、共有の保存の決まりがあるツールだけ
+-- 公開の行と止めるスイッチの行を押さえたまま数える（確かめたあとに止められたり、版が替わったりしても、古い許可で答えない。PR #244 の ai-review の指摘）
+-- 答えは { status: ok, players: 人数 } か { status: unavailable }
+create or replace function shared_players(p_slug text, p_version integer) returns jsonb
 language plpgsql security definer set search_path = public as $$
 begin
-  if not exists (select 1 from tool_ai_settings where id = 1 and enabled) then return null; end if;
-  if not exists (select 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared') = 'object') then return null; end if;
-  return (select count(distinct visitor_id) from tool_events where slug = p_slug and kind = 'use');
+  perform 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared') = 'object' for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  perform 1 from tool_ai_settings where id = 1 and enabled for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  return jsonb_build_object('status', 'ok', 'players', (select count(distinct visitor_id) from tool_events where slug = p_slug and kind = 'use'));
 end $$;
 revoke all on function shared_players(text, integer) from public, anon, authenticated;
 grant execute on function shared_players(text, integer) to service_role;

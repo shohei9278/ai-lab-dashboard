@@ -136,6 +136,11 @@
   - Supabase の関数（`shared_pick`・`shared_score`・`shared_players`）が、止めるスイッチ・公開中の同じ版・決まりに合うか・1日の書き込みの回数（1ブラウザ30回・1つの接続元100回）を確かめて書く
   - 2b と同じく、`TOOL_SHARED_LIVE` と `needs.ts` の保存の場所の `ready` は false のまま。1b で、作るときの決まり・ルーティンへの指示・プライバシーポリシーと一緒に使えるようにする
 
+- 11/29 ① の2つ目（1b。使えるようにした）
+  - 1a のレビューで残した9件を直した: 承認のカードは1回の読み取りで決まりと印を作り（`gatesSnapshot`）、承認は読み取り・照合・書き込みを1つのトランザクションで行う（`approveGateSpecs`）・自動改善は前に承認した仕組みごとに確かめる（`gatesApproved`）・ブラウザの番号はサーバーが発行して確かめる署名付きの Cookie（`lp-site/src/lib/visitorCookie.ts`。その場で AI も同じ）・Supabase の関数は鍵を取ったあとに日付を決め、人数も行を押さえて数え、スコアの決まりを書く前に確かめ、断った理由（limit・unavailable・invalid）を返す・中継の通信に期限・`aiDigest` を互換のために残す
+  - 作るときの決まり（`toolRules` の5つ目の引数。人が許した案件だけ）・ルーティンへの指示・動画の録画の枠ですぐ unavailable・プライバシーポリシー（選んだ番号とスコア・Cookie の識別子）
+  - `needs.ts` の保存の場所の `ready` と `TOOL_SHARED_LIVE` を true にした。外部の API（②）はまだ
+
 ## 運営者が決めたこと（11/28）
 Claude Code のおすすめを、運営者が「おすすめの通りで」と決めた。
 - 順番は、上の「順番」のとおり
