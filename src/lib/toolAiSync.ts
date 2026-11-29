@@ -12,6 +12,8 @@ import { publishingConfigured, sb } from "./publish";
 // - 順番に並べるのは印の書き込みだけ。前の日の接続元の印を消す・今月の額を読む処理は、並びの外で行う（止めるスイッチを待たせない）
 
 export const SPEND_FRESH_MS = 15 * 60_000;
+// ダッシュボードと Supabase の時計のずれとして許す幅（これより大きくずれていたら、予算内とは書かない）
+export const CLOCK_SKEW_MS = 60_000;
 
 const g = globalThis as unknown as { __aiLabToolAiChain?: Promise<unknown>; __aiLabToolAiRev?: number };
 function serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -31,7 +33,9 @@ export function budgetFlag(now = Date.now()): { ok: true; month: string; until: 
   const s = getSettings();
   const at = Date.parse(s.toolAiMonthAt);
   const month = jstMonth(now);
-  const fresh = Number.isFinite(at) && now - at <= SPEND_FRESH_MS && s.toolAiMonth === month;
+  // 集計した時刻（Supabase の時計）が、こちらの時計で未来すぎる・古すぎるなら信じない（時計のずれ。PR #242 の ai-review の指摘）
+  const age = now - at;
+  const fresh = Number.isFinite(at) && age >= -CLOCK_SKEW_MS && age <= SPEND_FRESH_MS && s.toolAiMonth === month;
   if (!fresh || monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) return { ok: false };
   return { ok: true, month, until: new Date(at + SPEND_FRESH_MS).toISOString() };
 }
@@ -72,15 +76,16 @@ export function pushToolAiFlags(opts: { explicit?: boolean } = {}): Promise<void
   return serial(writeFlags);
 }
 
-// 今月の額の答え（{ month: "YYYY-MM", spent: 円 }）を読む。形が違えば null
+// 今月の額の答え（{ month: "YYYY-MM", spent: 円, at: 集計した時刻（Supabase の時計） }）を読む。形が違えば null
 // 額は数か、空でない数の文字列のときだけ受け取る（null・空・真偽値を 0 や 1 と読まない。PR #242 の ai-review の指摘）
-export function monthSpentOf(v: unknown): { month: string; spent: number } | null {
+export function monthSpentOf(v: unknown): { month: string; spent: number; at: string } | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
   const raw = o.spent;
   const spent = typeof raw === "number" ? raw : typeof raw === "string" && /^\s*\d+(\.\d+)?\s*$/.test(raw) ? Number(raw) : NaN;
-  if (typeof o.month !== "string" || !/^\d{4}-\d{2}$/.test(o.month) || !Number.isFinite(spent) || spent < 0) return null;
-  return { month: o.month, spent: Math.round(spent * 100) / 100 };
+  const at = typeof o.at === "string" ? Date.parse(o.at) : NaN;
+  if (typeof o.month !== "string" || !/^\d{4}-\d{2}$/.test(o.month) || !Number.isFinite(spent) || spent < 0 || !Number.isFinite(at)) return null;
+  return { month: o.month, spent: Math.round(spent * 100) / 100, at: new Date(at).toISOString() };
 }
 
 // スケジューラーの5分ごとに呼ぶ。3つの処理を同時に始め、失敗はまとめて返す（1つが失敗・止まっても、ほかは待たずに行う。PR #242 の ai-review の指摘）
@@ -99,13 +104,12 @@ export async function syncToolAiSettings(): Promise<void> {
       if (purge.error) throw new Error(`前の日の接続元の印を消せませんでした: ${purge.error.message}`);
     }),
     step(async () => {
-      // 予算の印の期限は、頼んだ時刻から数える（答えが遅れて届いても、古い集計を長く信じない。PR #242 の ai-review の指摘）
-      const asked = new Date().toISOString();
+      // 予算の印の期限は、Supabase が集計した時刻から数える（答えが遅れて届いても古い集計を長く信じず、時計のずれにも引きずられない。PR #242 の ai-review の指摘）
       const res = await sb().rpc("tool_ai_month_spent");
       if (res.error) throw new Error(`今月の額を読めませんでした: ${res.error.message}`);
       const m = monthSpentOf(res.data);
       if (!m) throw new Error("今月の額の形が違います");
-      saveSettings({ toolAiMonthJpy: m.spent, toolAiMonth: m.month, toolAiMonthAt: asked });
+      saveSettings({ toolAiMonthJpy: m.spent, toolAiMonth: m.month, toolAiMonthAt: m.at });
       await pushToolAiFlags();
     }),
   ]);

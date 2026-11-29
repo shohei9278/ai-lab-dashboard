@@ -5,7 +5,7 @@ import { db, saveSettings } from "../src/lib/db";
 import { decide, getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
 import { aiAllowed, aiEverApproved, aiSpecFor, aiSpecPending, approveAiSpec, approvedAiSpec, currentAiDigest, replaceAiSpec, toolHtmlForFix } from "../src/lib/toolAi";
-import { SPEND_FRESH_MS, budgetFlag, budgetOk, monthSpentOf, pushToolAiFlags } from "../src/lib/toolAiSync";
+import { CLOCK_SKEW_MS, SPEND_FRESH_MS, budgetFlag, budgetOk, monthSpentOf, pushToolAiFlags } from "../src/lib/toolAiSync";
 import { takeAiScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiLimitsOf, toolAiSpecOf, usesToolAi } from "../lp-site/src/lp/toolAi";
@@ -213,6 +213,11 @@ test("止めるスイッチと予算: 予算内と書くのは、今月の額を
   // 読めたのが古い
   saveSettings({ toolAiMonthAt: new Date(now - SPEND_FRESH_MS - 1).toISOString() });
   assert.equal(budgetOk(now), false);
+  // 集計した時刻がこちらの時計で未来すぎる（時計のずれ。PR #242 の ai-review の指摘）。少しのずれは許す
+  saveSettings({ toolAiMonthAt: new Date(now + CLOCK_SKEW_MS + 1).toISOString() });
+  assert.equal(budgetOk(now), false);
+  saveSettings({ toolAiMonthAt: new Date(now + 1000).toISOString() });
+  assert.equal(budgetOk(now), true);
   // 読めたのが前の月の分
   saveSettings({ toolAiMonthAt: new Date(now - 60_000).toISOString(), toolAiMonth: "2026-10" });
   assert.equal(budgetOk(now), false);
@@ -223,10 +228,13 @@ test("止めるスイッチと予算: 予算内と書くのは、今月の額を
 });
 
 test("今月の額の答え: 月と額がそろっているときだけ使う（月は Supabase が集計した時点のもの）", () => {
-  assert.deepEqual(monthSpentOf({ month: "2026-11", spent: "12.345" }), { month: "2026-11", spent: 12.35 });
-  assert.deepEqual(monthSpentOf({ month: "2026-11", spent: 0 }), { month: "2026-11", spent: 0 });
+  const at = "2026-11-29T01:00:00.123456+00:00";
+  assert.deepEqual(monthSpentOf({ month: "2026-11", spent: "12.345", at }), { month: "2026-11", spent: 12.35, at: "2026-11-29T01:00:00.123Z" });
+  assert.deepEqual(monthSpentOf({ month: "2026-11", spent: 0, at }), { month: "2026-11", spent: 0, at: "2026-11-29T01:00:00.123Z" });
+  // 集計した時刻（Supabase の時計）がなければ使わない
+  assert.equal(monthSpentOf({ month: "2026-11", spent: 1 }), null);
   // 額が null・空・真偽値・空白だけのときは、0 や 1 と読まない（PR #242 の ai-review の指摘）
-  for (const bad of [null, 3, { spent: 1 }, { month: "2026-1", spent: 1 }, { month: "2026-11", spent: -1 }, { month: "2026-11", spent: "x" }, { month: "2026-11", spent: null }, { month: "2026-11", spent: "" }, { month: "2026-11", spent: " " }, { month: "2026-11", spent: true }, { month: "2026-11" }]) assert.equal(monthSpentOf(bad), null, JSON.stringify(bad));
+  for (const bad of [null, 3, { spent: 1, at }, { month: "2026-1", spent: 1, at }, { month: "2026-11", spent: -1, at }, { month: "2026-11", spent: "x", at }, { month: "2026-11", spent: null, at }, { month: "2026-11", spent: "", at }, { month: "2026-11", spent: " ", at }, { month: "2026-11", spent: true, at }, { month: "2026-11", at }, { month: "2026-11", spent: 1, at: "x" }]) assert.equal(monthSpentOf(bad), null, JSON.stringify(bad));
 });
 
 test("作るときの決まり: 入力は端末の中だけで処理する決まりに、AI に頼むときだけの例外を書く（許した案件だけ）", () => {

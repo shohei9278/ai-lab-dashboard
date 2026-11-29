@@ -12,30 +12,36 @@ export function KillSwitch({ active }: { active: boolean }) {
   const [problem, setProblem] = useState<{ kind: "save" | "sync"; text: string } | null>(null);
 
   // 答えの形と HTTP の状態を確かめる（失敗を成功と取り違えない。PR #242 の ai-review の指摘）
-  async function post(body: Record<string, unknown>): Promise<{ kind: "save" | "sync"; text: string } | null> {
+  // 止める・解除: 返ってきた設定の killSwitch が送った値と同じなら保存できた。伝え直す: ok が true なら伝わった
+  async function post(body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }).catch(() => null);
-    const d = (await res?.json().catch(() => null)) as { toolAiSyncError?: unknown; error?: unknown } | null;
-    if (!res?.ok || !d || typeof d !== "object") {
-      return { kind: "save", text: `保存できたか確かめられませんでした${typeof d?.error === "string" ? `（${d.error}）` : ""}。画面を読み直して、今の状態を確かめてください` };
-    }
-    return typeof d.toolAiSyncError === "string" ? { kind: "sync", text: d.toolAiSyncError } : null;
+    const d = (await res?.json().catch(() => null)) as unknown;
+    return res?.ok && d && typeof d === "object" && !Array.isArray(d) ? (d as Record<string, unknown>) : null;
   }
+  const syncText = (d: Record<string, unknown> | null) =>
+    typeof d?.toolAiSyncError === "string" ? d.toolAiSyncError : "公開サイトのツールの「その場で AI」に伝わったか、確かめられませんでした。もう一度「公開サイトに伝え直す」を押してください";
 
   async function toggle() {
     if (!active && !confirm("実行中のものも含めて、すべての処理を止めます。よろしいですか？")) return;
     setBusy(true);
-    setProblem(await post({ killSwitch: !active }));
+    const want = !active;
+    const d = await post({ killSwitch: want });
+    if (!d || d.killSwitch !== want) {
+      setProblem({ kind: "save", text: `保存できたか確かめられませんでした${typeof d?.error === "string" ? `（${d.error}）` : ""}。画面を読み直して、今の状態を確かめてください` });
+    } else setProblem(typeof d.toolAiSyncError === "string" ? { kind: "sync", text: d.toolAiSyncError } : null);
     setBusy(false);
     router.refresh();
   }
 
+  // 伝え直すのは設定を変えないので、失敗しても「保存できたか」の知らせにはせず、伝え直すボタンを残す（PR #242 の ai-review の指摘）
   async function resend() {
     setBusy(true);
-    setProblem(await post({ toolAiResend: true }));
+    const d = await post({ toolAiResend: true });
+    setProblem(d?.ok === true ? null : { kind: "sync", text: syncText(d) });
     setBusy(false);
   }
 

@@ -108,7 +108,7 @@ alter table lp_views add column if not exists inapp text;
 -- 取るのと残りを確かめるのは reserve_tool_ai の1回の操作で行う（同時に呼ばれても上限を超えないよう、1つの鍵で順番にする）
 -- お金がかかったか分からない呼び出しは、取っておいた額のまま残す（spent_jpy が null なら reserved_jpy で数える）
 -- 上限（1日100円・月3,100円・1ブラウザ1日10回）は、11/28 に運営者が決めた。ブラウザの番号は訪問者の側で作るので、接続元（IP）の印でも1日30回までにする（11/29 に運営者が決めた）
--- 接続元の印は、日替わりの値で混ぜた IP のハッシュ（IP そのものは残さない）。日が替わったら消す（予約のときと、ダッシュボードが5分ごとに呼ぶ purge_tool_ai_ip。1日分だけ残す）
+-- 接続元の印は、日替わりの値で混ぜた IP のハッシュ（IP そのものは残さない）。日が替わったあと、予約のときと、ダッシュボードが5分ごとに呼ぶ purge_tool_ai_ip で消す（ダッシュボードが止まっていて予約も来なければ、消えるのはそのあと。プライバシーポリシーは「順次消します」と書く）
 -- 止めるスイッチと、ダッシュボードの月の予算が残っているかは、ダッシュボードが tool_ai_settings に書く
 create table if not exists tool_ai_settings (
   id integer primary key check (id = 1),
@@ -174,6 +174,9 @@ begin
   d := (t at time zone 'Asia/Tokyo')::date;
   -- 前の日までの接続元の印は消す（1日分だけ数える）
   update tool_ai_uses set ip_hash = null where day < d and ip_hash is not null;
+  -- 消すのに行の鍵を待つことがあるので、時刻と日付を取り直す（期限と月は、この時刻で判断する。PR #242 の ai-review の指摘）
+  t := clock_timestamp();
+  d := (t at time zone 'Asia/Tokyo')::date;
   -- 公開中の、同じ版の、人が承認した AI の指示があるツールだけ（サーバーで指示を読んだあとに、非公開・別の版になったときも取らない。PR #241 の ai-review の指摘）
   if not exists (select 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'ai') = 'object') then return null; end if;
   select * into s from tool_ai_settings where id = 1;
@@ -204,15 +207,17 @@ grant execute on function settle_tool_ai(bigint, numeric) to service_role;
 
 -- 今月（日本時間）に使った額（円）と、どの月の分か（YYYY-MM）。ダッシュボードが月の予算に数えるために読む
 -- 月は、集計した時点の月を一緒に返す（月の境目で答えが翌月に届いても、前の月の分を翌月の分と取り違えない）
+-- at: 集計した時刻（Supabase の時計）。ダッシュボードは、予算の印の期限をこの時刻から数える（ダッシュボードの時計がずれても、予約の側と同じ時計で15分を見る。PR #242 の ai-review の指摘）
 create or replace function tool_ai_month_spent() returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  d date := (now() at time zone 'Asia/Tokyo')::date;
+  t timestamptz := clock_timestamp();
+  d date := (t at time zone 'Asia/Tokyo')::date;
   m date := date_trunc('month', d)::date;
   total numeric;
 begin
   select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) into total from tool_ai_uses where day >= m;
-  return jsonb_build_object('month', to_char(m, 'YYYY-MM'), 'spent', total);
+  return jsonb_build_object('month', to_char(m, 'YYYY-MM'), 'spent', total, 'at', t);
 end $$;
 revoke all on function tool_ai_month_spent() from public, anon, authenticated;
 grant execute on function tool_ai_month_spent() to service_role;
