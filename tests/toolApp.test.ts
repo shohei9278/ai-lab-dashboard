@@ -27,6 +27,10 @@ test("アイコンの大きさ・名前・色: 決めた大きさだけ作る。
   assert.equal(appShortName("とても長いツールの名前ですよこれは"), "とても長いツールの名前…");
   assert.equal(appShortName("とても長いツールの名前ですよこれは").length, 12);
   assert.equal(appIconText("「犬派猫派」メーター"), "犬派");
+  // 絵文字の途中で切らない（PR #247 の ai-review の指摘）
+  assert.equal(appShortName("1234567890🎮ゲームです"), "1234567890🎮…");
+  assert.equal(appShortName("👨‍👩‍👧‍👦家族のツール"), "👨‍👩‍👧‍👦家族のツール");
+  assert.equal(appIconText("🎮ゲーム"), "🎮ゲ");
   assert.equal(appIconText("  "), "?");
   assert.deepEqual(appColors({ design: undefined }), { accent: THEMES.trust.accent[0], soft: THEMES.trust.soft[0] });
 });
