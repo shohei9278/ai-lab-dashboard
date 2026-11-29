@@ -2,6 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
+import { REVIEW_SCENE } from "../src/lib/codeReview";
 import { checkFlowJump, durText, flowStats, flowText } from "../src/lib/flowStats";
 
 // 仕組みの詰まり（運営者が決めた）: 工程ごとに、直近7日に止まっていた時間の合計を、記録から数える
@@ -12,9 +13,9 @@ const at = (hoursAgo: number) => new Date(NOW - hoursAgo * H).toISOString().repl
 const project = (title: string, demo = 0) => Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, demo) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', ?)").run(title, demo).lastInsertRowid);
 const approval = (pid: number, kind: string, createdAgo: number, decidedAgo: number | null, status = decidedAgo === null ? "pending" : "approved") =>
   db().prepare("INSERT INTO approvals (project_id, kind, status, proposal, reason, created_at, decided_at) VALUES (?, ?, ?, 'p', 'r', ?, ?)").run(pid, kind, status, at(createdAgo), decidedAgo === null ? null : at(decidedAgo));
-const request = (title: string, o: { target: string; source?: string; createdAgo: number; askedAgo?: number; decidedAgo?: number; status?: string }) =>
-  db().prepare("INSERT INTO plan_requests (title, target, source, status, created_at, ai_fix_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(title, o.target, o.source ?? "plan", o.status ?? (o.decidedAgo === undefined ? "open" : "done"), at(o.createdAgo), o.askedAgo === undefined ? null : at(o.askedAgo), o.decidedAgo === undefined ? null : at(o.decidedAgo));
+const request = (title: string, o: { target: string; source?: string; scene?: string; score?: number; provisional?: boolean; createdAgo: number; askedAgo?: number; decidedAgo?: number; status?: string }) =>
+  db().prepare("INSERT INTO plan_requests (title, target, source, scene, score, score_provisional, status, created_at, ai_fix_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(title, o.target, o.source ?? "plan", o.scene ?? null, o.score ?? null, o.provisional ? 1 : 0, o.status ?? (o.decidedAgo === undefined ? "open" : "done"), at(o.createdAgo), o.askedAgo === undefined ? null : at(o.askedAgo), o.decidedAgo === undefined ? null : at(o.decidedAgo));
 const reset = () => db().exec("DELETE FROM approvals; DELETE FROM plan_requests; DELETE FROM events WHERE kind = 'flow-alert'");
 const row = (stage: string) => flowStats(NOW).find((r) => r.stage === stage)!;
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 0.01, `${a} ≒ ${b}`);
@@ -47,8 +48,8 @@ test("仕組みの詰まり: 提案箱は、頼むまで（依頼待ち）と、
   reset();
   // 仕組みの改善: 30時間待って頼み、そこから6時間でマージ
   request("詰まりを数える", { target: "system", createdAgo: 40, askedAgo: 10, decidedAgo: 4 });
-  // 仕組みの改善: 頼まずに見送り
-  request("見送った", { target: "system", createdAgo: 20, decidedAgo: 8, status: "declined" });
+  // 仕組みの改善: 頼める点（6点）だったが、頼まずに見送り
+  request("見送った", { target: "system", score: 6, createdAgo: 20, decidedAgo: 8, status: "declined" });
   // 仕組みの改善: 頼んで、まだ PR がマージされていない
   request("直している", { target: "system", createdAgo: 12, askedAgo: 3 });
   // AIが運営者にお願いしたもの（返事待ち）と、運営者が自分で書いたもの（数えない）
@@ -64,6 +65,33 @@ test("仕組みの詰まり: 提案箱は、頼むまで（依頼待ち）と、
   const ask = row("ask");
   near(ask.hours, 72);
   assert.deepEqual([ask.waiting, ask.oldest.map((o) => o.title)], [1, ["掲載の相談"]]);
+});
+
+test("仕組みの詰まり: 自動の依頼が決まりで頼まない間は、依頼待ちでなく「採点・決まりの待ち」に数える", () => {
+  reset();
+  // 点なし・仮の6点・5点未満: 頼めないので、ずっと決まりの待ち
+  request("点なし", { target: "system", createdAgo: 30 });
+  request("仮の6点", { target: "system", score: 6, provisional: true, createdAgo: 20 });
+  request("4点", { target: "system", score: 4, createdAgo: 10 });
+  // 頼める提案（正式な6点・仮の8点）は、依頼待ち
+  request("正式な6点", { target: "system", score: 6, createdAgo: 5 });
+  request("仮の8点", { target: "system", score: 8, provisional: true, createdAgo: 3 });
+  // 見直しの守り: 入ってから1日は決まりの待ち。30時間前に入ったものは、そのあとの6時間が依頼待ち。10時間前のものは、まだ決まりの待ち
+  request("守り（30時間）", { target: "system", source: "review", scene: REVIEW_SCENE, createdAgo: 30 });
+  request("守り（10時間）", { target: "system", source: "review", scene: REVIEW_SCENE, createdAgo: 10 });
+  // 運営者の提案: 1時間は決まりの待ち、そのあと頼むまでの2時間は依頼待ち
+  request("運営者の提案", { target: "system", source: "human", createdAgo: 4, askedAgo: 1 });
+  const wait = row("boxWait");
+  assert.equal(wait.waiting, 3);
+  assert.deepEqual(wait.oldest.map((o) => o.title), ["守り（30時間）", "正式な6点", "仮の8点"]);
+  near(wait.hours, 6 + 5 + 3 + 2);
+  assert.equal(wait.finished, 1);
+  const hold = row("boxHold");
+  assert.equal(hold.waiting, 4);
+  near(hold.hours, 30 + 20 + 10 + 24 + 10 + 1);
+  // 決まりの待ちは、急に増えても知らせない
+  assert.equal(checkFlowJump(NOW), null);
+  assert.match(flowText(NOW), /提案箱の採点・決まりの待ち: 合計/);
 });
 
 test("仕組みの詰まり: 定例会議の材料に、工程ごとの時間と長いものを渡す。記録がなければそう書く", () => {

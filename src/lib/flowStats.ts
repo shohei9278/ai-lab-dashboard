@@ -1,5 +1,7 @@
 import { db } from "./db";
 import { logEvent } from "./loop";
+import { ASKABLE_SCORE_SQL, FIX_WAIT_HOURS, HUMAN_WAIT_HOURS } from "./autoAsk";
+import { REVIEW_SCENE } from "./codeReview";
 
 // 仕組みの詰まり（運営者が決めた）: 工程ごとに、どれだけの時間止まっていたかを、記録から数える（AIは呼ばない）
 // これまでは「じっくり案件が8件たまっている」のような詰まりを、運営者が気づいて仕組みを変えていた。件数だけでは、
@@ -10,14 +12,17 @@ import { logEvent } from "./loop";
 // - 人の判断待ち: 承認（アイデア・公開・判断・データの確認）が出てから、人が決めるまで
 // - 開発待ち: じっくり案件などのツールを Claude Code で作る承認が出てから、入るまで
 // - 運営者へのお願い: AIが運営者にお願いした提案が出てから、返事があるまで
-// - 提案箱の依頼待ち: 仕組みの改善の提案が入ってから、ルーティンに頼む（か見送る）まで
+// - 提案箱の依頼待ち: 仕組みの改善の提案が入ってから、ルーティンに頼む（か見送る）まで。自動の依頼（autoAsk.ts）が頼める提案だけ
+// - 提案箱の採点・決まりの待ち: 自動の依頼が決まりで頼まずに待たせている間（見直しの守りの1日・運営者の提案の1時間・
+//   点がない・5点未満・朝会の仮の点で7点未満）。依頼待ちに混ぜると、詰まりの場所を取り違えるため（提案箱 #120）
 // - 提案箱の直し: ルーティンに頼んでから、PR がマージされる（か見送る）まで
 
-export type FlowStage = "judge" | "dev" | "ask" | "boxWait" | "boxFix";
+export type FlowStage = "judge" | "dev" | "ask" | "boxHold" | "boxWait" | "boxFix";
 export const FLOW_STAGE_LABEL: Record<FlowStage, string> = {
   judge: "人の判断待ち",
   dev: "開発待ち（Claude Code でツールを作る）",
   ask: "運営者へのお願い",
+  boxHold: "提案箱の採点・決まりの待ち",
   boxWait: "提案箱の依頼待ち",
   boxFix: "提案箱の直し（ルーティンからマージまで）",
 };
@@ -31,7 +36,7 @@ const HOUR = 3_600_000;
 const WINDOW_DAYS = 7;
 const ms = (s: string | null) => (s ? Date.parse(`${s.replace(" ", "T")}Z`) : NaN);
 
-function items(): Item[] {
+function items(now: number): Item[] {
   const out: Item[] = [];
   // 承認: 決まったのに決めた時刻のないもの（古い記録など）は、いつまで待ったか分からないので数えない
   const approvals = db().prepare(
@@ -45,8 +50,9 @@ function items(): Item[] {
     if (end !== null && !Number.isFinite(end)) continue;
     out.push({ stage, start, end, title: `${stage === "judge" ? `${JUDGE_KIND_LABEL[a.kind]}: ` : ""}#${a.pid ?? "?"} ${a.title ?? ""}`.trim() });
   }
-  const reqs = db().prepare("SELECT title, target, source, status, created_at, decided_at, ai_fix_at FROM plan_requests").all() as
-    { title: string; target: string; source: string; status: string; created_at: string; decided_at: string | null; ai_fix_at: string | null }[];
+  // askable: 採点で頼むものの点の条件（autoAsk.ts の candidate() と同じ）を、いま満たしているか
+  const reqs = db().prepare(`SELECT title, target, source, scene, status, created_at, decided_at, ai_fix_at, CASE WHEN ${ASKABLE_SCORE_SQL} THEN 1 ELSE 0 END AS askable FROM plan_requests`).all() as
+    { title: string; target: string; source: string; scene: string | null; status: string; created_at: string; decided_at: string | null; ai_fix_at: string | null; askable: number }[];
   for (const r of reqs) {
     const created = ms(r.created_at);
     const decided = r.status === "open" ? null : ms(r.decided_at);
@@ -57,12 +63,25 @@ function items(): Item[] {
       continue;
     }
     const asked = ms(r.ai_fix_at);
-    if (Number.isFinite(asked)) {
-      out.push({ stage: "boxWait", start: created, end: asked, title: r.title });
-      out.push({ stage: "boxFix", start: asked, end: decided, title: r.title });
+    const waitEnd = Number.isFinite(asked) ? asked : decided;
+    // 見直しの守りは1日、運営者の提案は1時間、決まりで頼まずに待つ。そのあとが依頼待ち
+    const holdHours = r.source === "review" && r.scene === REVIEW_SCENE ? FIX_WAIT_HOURS : r.source === "human" ? HUMAN_WAIT_HOURS : null;
+    if (holdHours !== null) {
+      const holdEnd = created + holdHours * HOUR;
+      // 待つ間がまだ終わっていなければ、決まりの待ちのまま（いま待っているものに数える）
+      if (waitEnd !== null ? waitEnd <= holdEnd : holdEnd > now) out.push({ stage: "boxHold", start: created, end: waitEnd, title: r.title });
+      else {
+        out.push({ stage: "boxHold", start: created, end: holdEnd, title: r.title });
+        out.push({ stage: "boxWait", start: holdEnd, end: waitEnd, title: r.title });
+      }
+    } else if (Number.isFinite(asked) || r.askable) {
+      // 採点で頼むもの: 頼んだもの・点の条件を満たすものは、入ってから頼む（か見送る）までが依頼待ち
+      out.push({ stage: "boxWait", start: created, end: waitEnd, title: r.title });
     } else {
-      out.push({ stage: "boxWait", start: created, end: decided, title: r.title });
+      // 点がない・5点未満・仮の点で7点未満: 自動の依頼が決まりで頼まないので、決まりの待ち
+      out.push({ stage: "boxHold", start: created, end: waitEnd, title: r.title });
     }
+    if (Number.isFinite(asked)) out.push({ stage: "boxFix", start: asked, end: decided, title: r.title });
   }
   return out;
 }
@@ -81,7 +100,7 @@ export type FlowRow = {
 const overlap = (it: Item, from: number, to: number) => Math.max(0, Math.min(it.end ?? to, to) - Math.max(it.start, from));
 
 export function flowStats(now = Date.now()): FlowRow[] {
-  const all = items();
+  const all = items(now);
   const from = now - WINDOW_DAYS * 24 * HOUR;
   const prevFrom = from - WINDOW_DAYS * 24 * HOUR;
   return FLOW_STAGES.map((stage) => {
@@ -110,14 +129,16 @@ export function flowText(now = Date.now()): string {
   if (rows.every((r) => !r.hours && !r.prevHours && !r.waiting)) return "仕組みの詰まり（工程ごとに止まっていた時間）: まだ記録がない";
   return `仕組みの詰まり（工程ごとに、直近7日に止まっていた時間の合計。件数より、止まった時間の長さで直す価値を見る。記録から数えた）:
 ${rows.map((r) => `- ${r.label}: 合計${durText(r.hours)}（その前の7日は${durText(r.prevHours)}）・入った${r.entered}件・終わった${r.finished}件${r.avgHours === null ? "" : `（入ってから終わるまで平均${durText(r.avgHours)}）`}・いま待っている${r.waiting}件${r.oldest.length ? `（長いもの: ${r.oldest.map((o) => `「${o.title.slice(0, 40)}」${durText(o.hours)}`).join("・")}）` : ""}`).join("\n")}
+「提案箱の採点・決まりの待ち」は、自動の依頼が決まり（見直しの守りの1日・運営者の提案の1時間・点がない・5点未満・朝会の仮の点で7点未満）で頼まずに待たせている分で、依頼の遅れではない
 止まった時間の合計が多い工程・長く止まっているものがあれば、その工程を短くする仕組みの改善を出してよい（人の手を減らす向き。待っている理由が人の返事なら、人がいなくても進む形を考える）`;
 }
 
 // 止まっていた時間が急に増えたら知らせる（1週に1回まで。月曜の定例会議を待たずに気づけるように。AIは呼ばない）
 // 直近7日の合計が、その前の7日の2倍以上で、かつ FLOW_ALERT_HOURS 以上増えた工程があるとき
+// 提案箱の採点・決まりの待ちは、決まりで待たせているだけなので見ない（提案箱 #120）
 export const FLOW_ALERT_HOURS = 48;
 export function checkFlowJump(now = Date.now()): string | null {
-  const up = flowStats(now).filter((r) => r.hours - r.prevHours >= FLOW_ALERT_HOURS && r.hours >= r.prevHours * 2);
+  const up = flowStats(now).filter((r) => r.stage !== "boxHold" && r.hours - r.prevHours >= FLOW_ALERT_HOURS && r.hours >= r.prevHours * 2);
   if (!up.length) return null;
   const week = (db().prepare("SELECT date('now', '+9 hours', '-6 days', 'weekday 1') AS w").get() as { w: string }).w;
   const mark = `（${week} の週）`;
