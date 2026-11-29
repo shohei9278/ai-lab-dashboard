@@ -70,8 +70,9 @@ export async function listApprovedApis(): Promise<ApprovedApiDest[]> {
     const { data, error } = await q;
     if (error) throw error;
     const page = (data ?? []) as { project_id: number; name: string; spec: unknown }[];
+    // 次に読むものが0件になるまで読む（Supabase の設定で、一度に返す数が頼んだ数より少なくても読み終えない。PR #252 の ai-review の指摘）
+    if (!page.length) break;
     rows.push(...page);
-    if (page.length < API_LIST_PAGE) break;
     last = page[page.length - 1];
   }
   const seen = new Set<string>();

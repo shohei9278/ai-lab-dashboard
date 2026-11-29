@@ -5,15 +5,15 @@ import { toolApiSpecOf, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 // アイデアに「要るもの（needs）」を書かせ、選ばれたら案件にして、作り始める前に止める。人が用意したら（仕組みを作ったら）「済み」にして作り始める
 // 何が要る案件が、どれだけ溜まっているかが、次にどの仕組みを作るかを決める材料になる
 
-// ready: その仕組みが今あるか（人が用意すれば、ツールから使えるか）。外部の API はまだないので、「済み」にできない
-// その場で AI（③）と、みんなで共有する保存（①）は 11/29 に使えるようにした（toolAi.ts・lp-site の /api/tool-ai・/api/tool-shared。docs/design-tool-limits.md）
+// ready: その仕組みが今あるか（人が用意すれば、ツールから使えるか）。false のものは「済み」にできない
+// その場で AI（③）・みんなで共有する保存（①）・外部の API（②）は 11/29 に使えるようにした（toolAi.ts・toolApiApproval.ts・lp-site の /api/tool-ai・/api/tool-shared・/api/tool-api。docs/design-tool-limits.md）
 // 仕組みを作るときに、ツールを作るときの決まり（toolRules・staticToolIssues）も一緒に変えて、ここを true にする
 export const NEED_KINDS = {
   // 自由な文は保存しない（選んだ番号とスコアの数だけ。運営者が決めた）
   store: { label: "保存の場所", hint: "みんなの投票（選んだ人数）・スコアの順位・遊んだ人数を、ほかの人に見せる（自由な文は保存できない）", ready: true },
   // 外部の API は、案件ごとに AI が API の決まり（api）を書き、運営者が承認したら作る（toolApi.ts・toolApiApproval.ts。11/29 に運営者が決めた）
-  // 承認と却下は第1段で作った。ツールから呼ぶ中継（第2段）ができるまでは ready を false のままにする
-  api: { label: "外部のAPI", hint: "天気・地図・祝日・翻訳など、外のサービスのデータを呼ぶ。api に API の決まりを書き、運営者が承認したら作る。却下されたら案件は終わる", ready: false },
+  // 承認と却下（第1段）・ツールから呼ぶ中継（第2段）を作り、第3段（11/29）で ready を true にした。承認していない API は「済み」にできない（loop.ts の markNeedsDone）
+  api: { label: "外部のAPI", hint: "天気・地図・祝日・翻訳など、外のサービスのデータを呼ぶ。api に API の決まりを書き、運営者が承認したら作る。却下されたら案件は終わる", ready: true },
   // 絵を描くのは、まだできない（文だけ。運営者が決めた）
   ai: { label: "その場でAIを呼ぶ", hint: "訪問者の入力に、AIがその場で短い文で答える・名前を付ける（絵はまだ描けない）", ready: true },
   asset: { label: "素材", hint: "画像・音・フォントなど、人が用意する素材", ready: true },

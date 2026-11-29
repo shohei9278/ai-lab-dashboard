@@ -19,8 +19,9 @@ export const TOOL_API_CACHE_MAX_SEC = 86_400;
 export const TOOL_API_WAIT_MS = 12_000;
 // 返す項目のうち、配列（[]）から取り出す数の上限（1つの [] ごと）
 export const TOOL_API_ARRAY_MAX = 100;
-// 外部の API を使えるようにしたか。false のあいだは、公開サイトのサーバー（/api/tool-api）が、どんな頼みにも unavailable と答える（第3段で true にする）
-export const TOOL_API_LIVE = false;
+// 外部の API を使えるようにしたか。false のあいだは、公開サイトのサーバー（/api/tool-api）が、どんな頼みにも unavailable と答える
+// 11/29 の第3段で true にした。急いで止めたいときは、ダッシュボードの緊急停止（公開サイトに伝わる）か、ここを false にして出し直す
+export const TOOL_API_LIVE = true;
 
 export type ToolApiParam =
   | { name: string; type: "string"; max_len: number; required: boolean }

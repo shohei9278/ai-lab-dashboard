@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { db, getSettings } from "../src/lib/db";
 import { deepAllowance } from "../src/lib/deep";
 import { devRequestText, getProject, markNeedsDone } from "../src/lib/loop";
+import { NEED_KINDS } from "../src/lib/needs";
 import { needsGroups, needsOf, needsProjects, needsWaiting } from "../src/lib/needs";
 import { waitingItems } from "../src/lib/overview";
 
@@ -53,9 +54,22 @@ test("人の作業待ち（PR #91 の2回目の ai-review の指摘）: 長く�
   assert.equal(deepAllowance(), before);
 });
 
-test("人の作業待ち（PR #91 の ai-review の指摘）: まだない仕組み（外部の API）が要る案件は、まだ「済み」にできない（その場で AI と保存の場所は 11/29 に使えるようにした）", () => {
-  const id = add([{ kind: "asset", what: "効果音" }, { kind: "api", what: "天気を読む" }]);
-  assert.throws(() => markNeedsDone(id), /まだない仕組み（外部のAPI）が要るため/);
+test("人の作業待ち（PR #91 の ai-review の指摘）: まだない仕組みが要る案件は、まだ「済み」にできない（11/29 に全部使えるようにしたので、テストの中だけ外部の API をまだない仕組みにする）", () => {
+  const api = NEED_KINDS.api as { ready: boolean };
+  api.ready = false;
+  try {
+    const id = add([{ kind: "asset", what: "効果音" }, { kind: "api", what: "天気を読む" }]);
+    assert.throws(() => markNeedsDone(id), /まだない仕組み（外部のAPI）が要るため/);
+    assert.equal(getProject(id)!.needs_done, 0);
+  } finally {
+    api.ready = true;
+  }
+});
+
+test("人の作業待ち: 外部の API が要る案件は、API の決まりを承認するまで「済み」にできない（docs/design-tool-limits.md の ②）", () => {
+  assert.equal(NEED_KINDS.api.ready, true);
+  const id = add([{ kind: "api", what: "天気を読む" }]);
+  assert.throws(() => markNeedsDone(id), /外部の API の決まりを、まだ承認していません/);
   assert.equal(getProject(id)!.needs_done, 0);
 });
 

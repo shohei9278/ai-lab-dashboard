@@ -11,6 +11,8 @@ import { autoRollback } from "./rollback";
 import { logEvent } from "./loop";
 import { classifySiteCategory, isSiteCategory, type SiteCategory } from "./siteCategory";
 import { aiAllowed, approvedGateSpec, sharedAllowed } from "./toolAi";
+import { apiAllowedSpecs } from "./toolApiApproval";
+import { usesToolApi } from "../../lp-site/src/lp/toolApi";
 
 // 公開用LPサイト（Vercel）とデータ（Supabase）をつなぐ部分。
 // Supabase の設定がなければ何もしない（今までどおり手入力・シミュレーションで動く）
@@ -42,7 +44,7 @@ async function categoryFor(p: ProjectRow): Promise<SiteCategory | null> {
 
 // 公開する中身の、ツールに添えた決まり（その場で AI の指示・共有の保存の選択肢など。toolAi.ts）。人が承認した、今のツールのコードの決まりだけを入れる
 // LP の中身（AIが書いたもの）に紛れた ai・shared・api は使わずに外す（許可は、ツールを作る流れからは変えられない。docs/design-tool-limits.md）
-// api（そのツールで承認した外部の API の名前）を入れるのは、外部の API を使えるようにする第3段で足す（② の第2段では外すだけ）
+// api: そのツールで承認した外部の API の名前。人が承認した案件で、ツールが window.labApi を使うときだけ入れる（公開サイトの中継は、この名前と Supabase の承認の両方を見る）
 // ツールの中身の形がおかしくても（html が文字列でない など）、紛れたものは先に外す（PR #240 の ai-review の指摘）
 export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id" | "needs" | "needs_done">, content: T): T {
   if (!content.tool || typeof content.tool !== "object" || Array.isArray(content.tool)) return content;
@@ -53,7 +55,8 @@ export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id
   if (typeof tool.html !== "string") return { ...content, tool };
   const ai = aiAllowed(p) ? approvedGateSpec("ai", p.id, tool.html) : undefined;
   const shared = sharedAllowed(p) ? approvedGateSpec("shared", p.id, tool.html) : undefined;
-  return { ...content, tool: { ...tool, ...(ai ? { ai } : {}), ...(shared ? { shared } : {}) } };
+  const api = usesToolApi(tool.html) ? apiAllowedSpecs(p)?.map((s) => s.name) : undefined;
+  return { ...content, tool: { ...tool, ...(ai ? { ai } : {}), ...(shared ? { shared } : {}), ...(api?.length ? { api } : {}) } };
 }
 
 // 今のLPの版を公開する（すでに公開中なら新しい版に差し替える）

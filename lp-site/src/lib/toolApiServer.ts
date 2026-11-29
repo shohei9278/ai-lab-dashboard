@@ -25,10 +25,10 @@ export type ToolApiDeps = {
   key: (keyVar: string) => string | null;
   // 鍵の値から作った印（サーバーの秘密で混ぜたもの。鍵そのものは入れない）。ためた結果の名前に入れ、鍵を差し替えたら前の結果を使わない（PR #252 の ai-review の指摘）
   keyMark: (value: string) => string;
-  cacheGet: (key: string) => Promise<Record<string, unknown> | null>;
+  // ためた結果を読む。公開中の版・公開の中身の名前・承認（確かめた承認と同じか）・止めるスイッチの確かめと、取り出しを Supabase の1回の操作で行う
+  // （読んでから取り出すまでの間に、非公開・承認の取り消し・緊急停止があっても返さない。PR #252 の ai-review の指摘）。hit: ためた結果・miss: ない・unavailable: 使えない
+  cacheGet: (r: { slug: string; version: number; name: string; approved: ApprovedApi; key: string }) => Promise<{ hit: Record<string, unknown> } | "miss" | "unavailable">;
   cachePut: (key: string, data: Record<string, unknown>, seconds: number) => Promise<void>;
-  // 止めるスイッチ（ダッシュボードの緊急停止）が切れているか（使ってよいとき true）。ためた結果を返す前にも見る（PR #252 の ai-review の指摘）
-  enabled: () => Promise<boolean>;
   // 先に枠を取る。取れたら番号、断られたら理由（limit: 今日の回数・お金を使い切った・unavailable: 止めている／公開中でない／承認が変わった）
   // approved: サーバーが読んで確かめた承認。予約の関数が、今の承認と同じかを照らし合わせる（PR #252 の ai-review の指摘）
   reserve: (r: { slug: string; version: number; name: string; approved: ApprovedApi; visitorId: string; ipHash: string; ipDay: string }) => Promise<number | ToolApiReason>;
@@ -51,11 +51,19 @@ export function keyForms(key: string): string[] {
   const forms = [key, encodeURIComponent(key), new URLSearchParams({ k: key }).toString().slice(2), JSON.stringify(key).slice(1, -1)];
   return [...new Set(forms.filter((f) => f.length > 0))];
 }
+// URL の形の16進（%2b と %2B）は、大文字にそろえてから比べる（PR #252 の ai-review の指摘）
+const upperHex = (s: string) => s.replace(/%[0-9a-fA-F]{2}/g, (m) => m.toUpperCase());
 export function containsKey(data: unknown, key: string): boolean {
   if (!key) return false;
-  const s = JSON.stringify(data);
-  const forms = keyForms(key);
+  const s = upperHex(JSON.stringify(data));
+  const forms = keyForms(key).map(upperHex);
   return forms.some((f) => s.includes(f) || s.includes(JSON.stringify(f).slice(1, -1)));
+}
+
+// JSON の答えか（; より前の種類が application/json か application/…+json に完全に合うときだけ。PR #252 の ai-review の指摘）
+export function isJsonType(contentType: string): boolean {
+  const t = contentType.split(";")[0].trim().toLowerCase();
+  return t === "application/json" || /^application\/[a-z0-9!#$&^_.-]+\+json$/.test(t);
 }
 
 export async function answerToolApi(body: unknown, deps: ToolApiDeps): Promise<ToolApiAnswer> {
@@ -74,12 +82,12 @@ export async function answerToolApi(body: unknown, deps: ToolApiDeps): Promise<T
   const keyValue = a.spec.key ? (a.keyVar ? deps.key(a.keyVar) : null) : null;
   if (a.spec.key && !keyValue) return { ok: false, reason: "unavailable" };
 
-  // 止めているときは、ためた結果も返さない（予約の関数でも、もう一度見る）
-  if (!(await deps.enabled().catch(() => false))) return { ok: false, reason: "unavailable" };
   const cacheKey = apiCacheKey(a, query, keyValue ? deps.keyMark(keyValue) : null);
   if (a.spec.cache_sec > 0) {
-    const hit = await deps.cacheGet(cacheKey).catch(() => null);
-    if (hit) return { ok: true, data: hit };
+    // 止めている・承認が変わったときは、ためた結果も返さない（予約の関数でも、もう一度見る）。読めなかったときは、ためた結果を使わずに進む
+    const c = await deps.cacheGet({ slug: b.slug, version: b.version, name: call.name, approved: a, key: cacheKey }).catch((): "miss" => "miss");
+    if (c === "unavailable") return { ok: false, reason: "unavailable" };
+    if (c !== "miss") return { ok: true, data: c.hit };
   }
 
   // 接続元が分からないときは、みんなで1つの枠を使う（数えずに通すことはしない）
@@ -106,7 +114,7 @@ export async function answerToolApi(body: unknown, deps: ToolApiDeps): Promise<T
   // 送ったので、ここから先の失敗でも枠は戻さない
   await deps.settle(id, true).catch(() => {});
   if (res.status < 200 || res.status >= 300) { deps.log(`tool-api: status ${res.status}`); return { ok: false, reason: "failed" }; }
-  if (!/^application\/([a-z0-9.+-]*\+)?json\b/i.test(res.contentType.trim())) { deps.log("tool-api: not-json"); return { ok: false, reason: "failed" }; }
+  if (!isJsonType(res.contentType)) { deps.log("tool-api: not-json"); return { ok: false, reason: "failed" }; }
   if (Buffer.byteLength(res.body) > TOOL_API_RESPONSE_MAX) return { ok: false, reason: "failed" };
   let json: unknown;
   try { json = JSON.parse(res.body); } catch { deps.log("tool-api: bad-json"); return { ok: false, reason: "failed" }; }

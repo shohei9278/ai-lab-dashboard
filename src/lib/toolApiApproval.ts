@@ -78,6 +78,14 @@ export function apiNeedsApproved(p: Pick<ProjectRow, "id" | "needs">): boolean {
   return approved.length === current.length && approved.every((n, i) => n === current[i]);
 }
 
+// その案件のツールが、外部の API を使ってよいか（第3段）。人が「済み」にした、API の要るものが今の形のまま全部承認された案件だけ。使ってよい API の決まりの一覧（だめなら null）
+export function apiAllowedSpecs(p: Pick<ProjectRow, "id" | "needs" | "needs_done">): ToolApiSpec[] | null {
+  if (p.needs_done !== 1) return null;
+  const needs = apiNeedsOf(p);
+  if (!needs.length || !apiNeedsApproved(p)) return null;
+  return needs.map((n) => n.spec!);
+}
+
 // 承認の画面に出すもの（読むだけ。鍵の番号がまだなければ、変数の名前は null）
 export type ApiNeedView = ApiNeed & { keyVar: string | null; approved: { rev: number; at: string } | null };
 export function apiNeedsView(p: Pick<ProjectRow, "id" | "needs">): ApiNeedView[] {

@@ -49,7 +49,7 @@ export default async function Privacy() {
           <li>Vercel Inc.（米国）: ウェブサイトの配信</li>
           <li>Supabase Inc.（米国）: データの保管</li>
           {apis === null ? <li>外部のサービスのデータを使うツールでは、そのツールで使うサービスの事業者に、ツールで入力・選択いただいた内容を送ります（一覧を読み込めませんでした。時間をおいて開き直してください）</li> : null}
-          {apis?.map((a) => <li key={`${a.provider}|${a.host}|${a.purpose}|${a.sends}`}>{a.provider}（{a.host}）: {a.purpose}。送る情報: {a.sends}</li>)}
+          {apis?.map((a) => <li key={JSON.stringify([a.provider, a.host, a.purpose, a.sends])}>{a.provider}（{a.host}）: {a.purpose}。送る情報: {a.sends}</li>)}
           <li>Anthropic PBC（米国）: AI が答えるツールで、入力いただいた文への答えを作ること。Anthropic は、送られた文と答えを原則として30日以内に削除し、AI の学習には使いません（Anthropic の利用の決まりに反すると判定されたものは、最長2年保持されます）</li>
         </ul>
       </Section>

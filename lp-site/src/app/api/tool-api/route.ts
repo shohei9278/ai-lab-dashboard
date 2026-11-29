@@ -48,14 +48,12 @@ async function handle(req: Request): Promise<Response> {
     key: (keyVar) => (isApiKeyVar(keyVar) ? process.env[keyVar]?.trim() || null : null),
     // 鍵の印は、サーバーだけが持つ値で混ぜる（ためた結果の表に、鍵から戻せる値を置かない）
     keyMark: (value) => crypto.createHmac("sha256", process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").update(`tool-api-key|${value}`).digest("hex").slice(0, 32),
-    enabled: async () => {
-      const { data, error } = await supabase().from("tool_ai_settings").select("enabled").eq("id", 1).maybeSingle();
-      return !error && (data as { enabled?: unknown } | null)?.enabled === true;
-    },
-    cacheGet: async (key) => {
-      const { data, error } = await supabase().from("tool_api_cache").select("data").eq("key", key).gt("expires_at", new Date().toISOString()).maybeSingle();
-      const d = (data as { data: unknown } | null)?.data;
-      return !error && d && typeof d === "object" && !Array.isArray(d) ? (d as Record<string, unknown>) : null;
+    cacheGet: async (r) => {
+      const { data, error } = await supabase().rpc("get_tool_api_cache", { p_slug: r.slug, p_version: r.version, p_name: r.name, p_project_id: r.approved.projectId, p_rev: r.approved.rev, p_spec: r.approved.spec, p_key_var: r.approved.keyVar, p_key: r.key });
+      if (error) { console.error("tool-api: cache-get", error.code); return "miss"; }
+      const d = data as { status?: unknown; data?: unknown } | null;
+      if (d?.status === "unavailable") return "unavailable";
+      return d?.status === "hit" && d.data && typeof d.data === "object" && !Array.isArray(d.data) ? { hit: d.data as Record<string, unknown> } : "miss";
     },
     cachePut: async (key, data, seconds) => {
       const { error } = await supabase().from("tool_api_cache").upsert({ key, data, expires_at: new Date(Date.now() + seconds * 1000).toISOString() });

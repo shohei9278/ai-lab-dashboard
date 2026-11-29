@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { withToolAi } from "../src/lib/publish";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { TOOL_API_ARRAY_MAX, TOOL_API_LIVE, apiQueryOf, apiUrlProblem, pickReturns, relayToolApi, toolApiAnswerOf, toolApiCallOf, toolApiNamesOf, toolApiSpecOf, usesToolApi, type ToolApiAnswer, type ToolApiCall, type ToolApiSpec } from "../lp-site/src/lp/toolApi";
-import { answerToolApi, apiCacheKey, containsKey, keyForms, type ApprovedApi, type ToolApiDeps } from "../lp-site/src/lib/toolApiServer";
+import { answerToolApi, apiCacheKey, containsKey, isJsonType, keyForms, type ApprovedApi, type ToolApiDeps } from "../lp-site/src/lib/toolApiServer";
 import { ApiFetchError, fetchApi, isPublicAddress } from "../lp-site/src/lib/toolApiFetch";
 
 // 外部の API の中継（docs/design-tool-limits.md の ②。第2段）
@@ -50,8 +50,8 @@ test("サーバーの答えを枠に渡す形にそろえる。公開の中身�
   assert.equal(lp(["Bad"])?.tool?.api, undefined);
   const out = withToolAi({ id: 1, needs: null, needs_done: 0 }, { tool: { html: "<p>x</p>", api: ["weather"] } }) as { tool: Record<string, unknown> };
   assert.equal("api" in out.tool, false);
-  // 使えるようにするのは第3段
-  assert.equal(TOOL_API_LIVE, false);
+  // 11/29 の第3段で使えるようにした
+  assert.equal(TOOL_API_LIVE, true);
 });
 
 test("枠からの頼みの中継: 専用の通り道でだけ答え、形がおかしい頼み・同じ枠からの重なりは断る", async () => {
@@ -102,9 +102,8 @@ function deps(over: Partial<ToolApiDeps> & { approvedApi?: ApprovedApi | null } 
     ip: { hash: "h", day: "2026-11-29" },
     approved: async (_s, _v, name) => (a && a.spec.name === name ? a : null),
     key: () => "SECRET-KEY-123",
-    enabled: async () => true,
     keyMark: (v) => `mark:${v.length}:${v.slice(-1)}`,
-    cacheGet: async () => null,
+    cacheGet: async () => "miss",
     cachePut: async (key, _d, seconds) => { calls.put.push({ key, seconds }); },
     reserve: async (r) => { calls.reserve++; calls.reserved.push(r.approved); return 1; },
     settle: async (_id, sent) => { calls.settle.push(sent); },
@@ -137,15 +136,21 @@ test("中継: 決まりに合う頼みだけを、枠を取ってから呼び、
 });
 
 test("中継: ためた結果があれば、枠を取らずに返す。ためた結果の名前は、承認の版と決まりの中身で変わる", async () => {
-  const { d, calls } = deps({ cacheGet: async () => ({ x: 1 }) });
+  let seen: { name: string; approved: ApprovedApi; key: string } | null = null;
+  const { d, calls } = deps({ cacheGet: async (r) => { seen = r; return { hit: { x: 1 } }; } });
   assert.deepEqual(await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), d), { ok: true, data: { x: 1 } });
   assert.equal(calls.reserve, 0);
-  // 止めているときは、ためた結果があっても返さない（PR #252 の ai-review の指摘）
-  for (const enabled of [async () => false, async () => { throw new Error("x"); }]) {
-    const stopped = deps({ cacheGet: async () => ({ x: 1 }), enabled });
-    assert.deepEqual(await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), stopped.d), { ok: false, reason: "unavailable" });
-    assert.equal(stopped.calls.reserve, 0);
-  }
+  // ためた結果を読むときも、確かめた承認を渡す（公開・承認・止めるスイッチの確かめと取り出しを、Supabase の1回の操作で行う。PR #252 の ai-review の指摘）
+  assert.equal(seen!.name, "weather");
+  assert.deepEqual(seen!.approved, { projectId: 7, spec, rev: 1, keyVar: null });
+  // 止めている・承認が変わったと言われたら、ためた結果を返さず、枠も取らない
+  const stopped = deps({ cacheGet: async () => "unavailable" });
+  assert.deepEqual(await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), stopped.d), { ok: false, reason: "unavailable" });
+  assert.equal(stopped.calls.reserve, 0);
+  // 読めなかったときは、ためた結果を使わずに進む（予約の関数がもう一度確かめる）
+  const broken = deps({ cacheGet: async () => { throw new Error("x"); } });
+  assert.equal((await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), broken.d)).ok, true);
+  assert.equal(broken.calls.reserve, 1);
   const q = apiQueryOf(spec, { latitude: 35 })!;
   const base: ApprovedApi = { projectId: 7, spec, rev: 1, keyVar: null };
   assert.notEqual(apiCacheKey(base, q), apiCacheKey({ ...base, rev: 2 }, q));
@@ -161,7 +166,7 @@ test("中継: ためた結果があれば、枠を取らずに返す。ためた
   await answerToolApi(body({ name: "translate", params: { latitude: 35 } }), swapped.d);
   assert.notEqual(swapped.calls.put[0].key, k1);
   // ためない決まりなら、ためた結果を見ない
-  const nocache = deps({ approvedApi: { ...base, spec: { ...spec, cache_sec: 0 } }, cacheGet: async () => ({ x: 1 }) });
+  const nocache = deps({ approvedApi: { ...base, spec: { ...spec, cache_sec: 0 } }, cacheGet: async () => ({ hit: { x: 1 } }) });
   await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), nocache.d);
   assert.equal(nocache.calls.reserve, 1);
   assert.equal(nocache.calls.put.length, 0);
@@ -180,7 +185,7 @@ test("中継: 枠を取れなければ呼ばない。送る前に止まったら
     assert.deepEqual(await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), sent.d), { ok: false, reason: "failed" });
     assert.deepEqual(sent.calls.settle, [true]);
   }
-  for (const res of [{ status: 500, contentType: "application/json", body: "{}" }, { status: 302, contentType: "application/json", body: "{}" }, { status: 200, contentType: "text/html", body: "{}" }, { status: 200, contentType: "application/json", body: "{bad" }]) {
+  for (const res of [{ status: 500, contentType: "application/json", body: "{}" }, { status: 302, contentType: "application/json", body: "{}" }, { status: 200, contentType: "text/html", body: "{}" }, { status: 200, contentType: "application/json-seq", body: "{}" }, { status: 200, contentType: "application/json", body: "{bad" }]) {
     const r = deps({ fetch: async () => res });
     assert.deepEqual(await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), r.d), { ok: false, reason: "failed" }, JSON.stringify(res));
     assert.deepEqual(r.calls.settle, [true]);
@@ -212,6 +217,12 @@ test("中継: 鍵はサーバーが決めた付け方で付け、答えに鍵の
   assert.deepEqual(await answerToolApi(body({ name: "translate", params: { latitude: 35 } }), hidden.d), { ok: false, reason: "failed" });
   assert.equal(hidden.calls.put.length, 0);
   assert.equal(containsKey({ a: "a%2Bb" }, "a+b"), true);
+  // 16進の大文字・小文字が違っても見つける（PR #252 の ai-review の指摘）
+  assert.equal(containsKey({ a: "a%2bb" }, "a+b"), true);
+  assert.equal(containsKey({ a: "x%2fy%3d" }, "x/y="), true);
+  // JSON の種類は、; より前が application/json か application/…+json に完全に合うときだけ（PR #252 の ai-review の指摘）
+  for (const t of ["application/json", "Application/JSON; charset=utf-8", "application/vnd.api+json", "application/problem+json ; x=1"]) assert.equal(isJsonType(t), true, t);
+  for (const t of ["application/json-seq", "application/jsonx", "text/json", "application/x+jsonp", "", "application/json+xml"]) assert.equal(isJsonType(t), false, t);
   // 送るときの書き方（URLSearchParams は空白を + にする）で返されても見落とさない（PR #252 の ai-review の指摘）
   const k = "a b+c/=é";
   assert.ok(keyForms(k).includes(new URLSearchParams({ k }).toString().slice(2)));
