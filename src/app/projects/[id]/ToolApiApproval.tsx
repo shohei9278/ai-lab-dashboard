@@ -17,7 +17,7 @@ export function ToolApiApproval({ id, apis, digest, approvedAll }: { id: number;
   const [checking, setChecking] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
-  const invalid = apis.some((a) => !a.spec);
+  const invalid = apis.some((a) => !a.spec || !!a.shownProblem);
   const needKey = apis.some((a) => a.spec?.key);
   const allApproved = approvedAll;
 
@@ -50,6 +50,7 @@ export function ToolApiApproval({ id, apis, digest, approvedAll }: { id: number;
             <span className="font-medium">{a.spec ? a.spec.name : a.what}</span>
             {a.approved ? <span className="ml-2 text-xs" style={{ color: "var(--good)" }}>✓ 承認済み（版{a.approved.rev}）</span> : null}
           </p>
+          {a.spec && a.shownProblem && !a.approved ? <p className="text-xs" style={{ color: "var(--critical)" }}><span aria-hidden>! </span>承認できません: {a.shownProblem}</p> : null}
           {a.spec ? <SpecDetail a={a} present={present} /> : <p className="text-xs" style={{ color: "var(--critical)" }}><span aria-hidden>! </span>決まりが正しくないため承認できません: {a.error}</p>}
         </div>
       ))}

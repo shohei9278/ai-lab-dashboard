@@ -221,8 +221,8 @@ test("中継: 鍵はサーバーが決めた付け方で付け、答えに鍵の
   assert.equal(containsKey({ a: "a%2bb" }, "a+b"), true);
   assert.equal(containsKey({ a: "x%2fy%3d" }, "x/y="), true);
   // JSON の種類は、; より前が application/json か application/…+json に完全に合うときだけ（PR #252 の ai-review の指摘）
-  for (const t of ["application/json", "Application/JSON; charset=utf-8", "application/vnd.api+json", "application/problem+json ; x=1", "application/foo+bar+json"]) assert.equal(isJsonType(t), true, t);
-  for (const t of ["application/json-seq", "application/jsonx", "text/json", "application/x+jsonp", "", "application/json+xml", "application/.+json", "application/+json"]) assert.equal(isJsonType(t), false, t);
+  for (const t of ["application/json", "Application/JSON; charset=utf-8", "application/vnd.api+json", "application/problem+json ; x=1", "application/foo+bar+json", `application/${"a".repeat(122)}+json`]) assert.equal(isJsonType(t), true, t);
+  for (const t of ["application/json-seq", "application/jsonx", "text/json", "application/x+jsonp", "", "application/json+xml", "application/.+json", "application/+json", `application/${"a".repeat(123)}+json`]) assert.equal(isJsonType(t), false, t);
   // 送るときの書き方（URLSearchParams は空白を + にする）で返されても見落とさない（PR #252 の ai-review の指摘）
   const k = "a b+c/=é";
   assert.ok(keyForms(k).includes(new URLSearchParams({ k }).toString().slice(2)));

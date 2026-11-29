@@ -42,7 +42,7 @@ import { budgetState } from "./budget";
 import { deepAllowance, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
-import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
+import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, redactShown, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
   db, getSettings, saveSettings,
@@ -1326,6 +1326,20 @@ function scriptStrings(js: string): string[] {
 // deep: じっくり案件のとき（コードの上限は TOOL_DEEP_CODE_MAX）
 // opts.ai: その場で AI を呼ぶ窓口（window.labAi）を使ってよいか（人が許した案件で、AIへの指示を添えたときだけ。toolAi.ts）
 // 窓口のチェックは、今の禁止の項目に足す（置き換えない。alert・window.open などは CSP では止められないため。docs/design-tool-limits.md）
+// ブロックのコメント（/* … */）を空白に置き換える。1回だけ前から読む（終わりのないコメントは、そこから後ろを全部消す）
+export function stripBlockComments(s: string): string {
+  let out = "";
+  let i = 0;
+  for (;;) {
+    const start = s.indexOf("/*", i);
+    if (start < 0) return out + s.slice(i);
+    out += `${s.slice(i, start)} `;
+    const end = s.indexOf("*/", start + 2);
+    if (end < 0) return out;
+    i = end + 2;
+  }
+}
+
 // opts.api: 外部の API を使える案件で、承認した API の名前（なければ、window.labApi を使えない）
 export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[] } = {}): string[] {
   const src = html.replace(/<link[^>]*\bhref\s*=\s*["']https:\/\/fonts\.googleapis\.com\/[^"']*["'][^>]*>/gi, "").replace(/@import\s+url\(\s*["']?https:\/\/fonts\.googleapis\.com\/[^)]*\)\s*;?/gi, "");
@@ -1345,9 +1359,10 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
     else {
       // 名前を文字で書いて呼んでいるものは、承認した名前かを見る（変数で渡したもの・組み立てた名前は、公開サイトのサーバーが断る）
       // 空白・コメントを挟んでも見つけ、名前が文字だけで書かれ、すぐ後に , か ) が来るときだけ照らし合わせる（PR #253 の ai-review の指摘）
-      const gap = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
+      // ブロックのコメントは先に1回で消してから探す（探す式の中でコメントを飛ばすと、コメントが続くときに組み合わせが増えて長く止まる。PR #253 の ai-review の指摘）
+      const gap = String.raw`(?:\s|\/\/[^\n]*\n)*`;
       const callRe = new RegExp(String.raw`labApi${gap}\.${gap}call${gap}\(${gap}(["'\x60])((?:(?!\1)[^\\$\n])*)\1${gap}[,)]`, "g");
-      const unknown = [...new Set([...src.matchAll(callRe)].map((m) => m[2]))].filter((n) => !opts.api!.includes(n));
+      const unknown = [...new Set([...stripBlockComments(src).matchAll(callRe)].map((m) => m[2]))].filter((n) => !opts.api!.includes(n));
       if (unknown.length) issues.push(`承認していない外部の API（${unknown.join("・")}）を呼んでいる（呼べるのは ${opts.api.join("・")}）`);
     }
   }
@@ -1432,7 +1447,8 @@ export function toolApiRule(specs: ToolApiSpec[]): string {
   const list = specs.map((s) => {
     const params = s.params.map((p) => `${p.name}（${p.type === "string" ? `文字列・${p.max_len}文字まで` : p.type === "number" ? `数・${p.min}〜${p.max}` : `${p.choices.map((c) => JSON.stringify(c)).join("・")} のどれか`}${p.required ? "・必須" : "・なくてもよい"}）`).join("、") || "なし";
     const returns = s.returns.map((r) => `"${r.path}"（${r.type}${r.path.includes("[]") ? " の配列" : ""}）`).join("、");
-    return `  - "${s.name}": ${s.purpose}（${s.provider}）。渡せる引数: ${params}。返る data の項目: ${returns}。送るのは「${s.sends}」。全体で1日${s.daily_max}回まで${s.cache_sec ? `・同じ引数の答えは${s.cache_sec}秒ためて使い回す` : ""}`;
+    // 写す文は、URL・呼ぶ先のホスト名・鍵の変数の名前を伏せてから写す（前に承認した決まりに入っていても、依頼文には出さない。PR #253 の ai-review の指摘）
+    return `  - "${s.name}": ${redactShown(s.purpose, s)}（${redactShown(s.provider, s)}）。渡せる引数: ${redactShown(params, s)}。返る data の項目: ${redactShown(returns, s)}。送るのは「${redactShown(s.sends, s)}」。全体で1日${s.daily_max}回まで${s.cache_sec ? `・同じ引数の答えは${s.cache_sec}秒ためて使い回す` : ""}`;
   }).join("\n");
   return `- この案件は、人が承認した外部の API を使える。window.labApi && window.labApi.call(名前, { 引数 }) で呼ぶ（Promise。{ ok: true, data } か { ok: false, reason }。reason は unavailable（使えない。公開前の自動テスト・プレビュー・動画の録画では必ずこれ）・limit（今日はここまで）・invalid（名前や引数が決まりに合わない）・failed（うまくいかなかった）。答えが返るまで最大${Math.round(TOOL_API_WAIT_MS / 1000)}秒）
   - 呼べる API（名前は文字でそのまま書く。これ以外は呼べない）:

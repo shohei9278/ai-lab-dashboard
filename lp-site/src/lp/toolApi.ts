@@ -144,16 +144,28 @@ export function toolApiSpecOf(v: unknown): ToolApiSpec | string {
   if ((key || v.price_jpy > 0) && !pricing) return "鍵が要る・お金がかかる API は、pricing_url（料金のページ）を書いてください";
   if (pricing) { const bad = apiUrlProblem(pricing, { allowQuery: true }); if (bad) return `pricing_url: ${bad}`; }
   if (!intIn(v.cache_sec, 0, TOOL_API_CACHE_MAX_SEC)) return `cache_sec は、0〜${TOOL_API_CACHE_MAX_SEC}の整数（秒）にしてください`;
-  // ツールを作る依頼文に写す文に、呼ぶ先の URL・ホスト名・鍵の変数を書かせない（依頼文には書かない決まり。PR #253 の ai-review の指摘）
-  const host = new URL(url!).hostname.toLowerCase();
-  const shown: [string, string][] = [["purpose", purpose], ["provider", provider], ["sends", sends], ...(priceBasis ? [["price_basis", priceBasis] as [string, string]] : []),
-    ...params.flatMap((p) => (p.type === "choice" ? p.choices.map((c): [string, string] => [`params の ${p.name} の choices`, c]) : []))];
+
+  return { name, purpose, provider, docs_url: docs!, pricing_url: pricing, url: url!, params, fixed, key, sends, returns, daily_max: v.daily_max, price_jpy: v.price_jpy, price_basis: v.price_jpy > 0 ? priceBasis : null, cache_sec: v.cache_sec };
+}
+
+// ツールを作る依頼文に写すもの（名前・何に使うか・提供元・送る情報・料金の出し方・引数の名前と選択肢・返す項目の場所）に、
+// 呼ぶ先の URL・ホスト名・鍵の変数の名前が入っていないか。入っていれば理由（依頼文には書かない決まり。PR #253 の ai-review の指摘）
+// 決まりの形の確かめ（toolApiSpecOf）とは分け、承認するときにだけ見る（前に承認した決まりを、読み直すたびに無効にしない）。依頼文を作るときは redactShown で伏せる
+export function apiSpecShownProblem(spec: ToolApiSpec): string | null {
+  const host = new URL(spec.url).hostname.toLowerCase();
+  const shown: [string, string][] = [["name", spec.name], ["purpose", spec.purpose], ["provider", spec.provider], ["sends", spec.sends], ...(spec.price_basis ? [["price_basis", spec.price_basis] as [string, string]] : []),
+    ...spec.params.flatMap((p): [string, string][] => [[`params の名前`, p.name], ...(p.type === "choice" ? p.choices.map((c): [string, string] => [`params の ${p.name} の choices`, c]) : [])]),
+    ...spec.returns.map((r): [string, string] => ["returns の path", r.path])];
   for (const [field, text] of shown) {
     const t = text.toLowerCase();
     if (/[a-z][a-z0-9+.-]*:\/\//.test(t) || t.includes(host) || t.includes("lab_api_key")) return `${field} に、URL・呼ぶ先のホスト名（${host}）・鍵の変数の名前を書かないでください（ツールを作る依頼文に写すため）`;
   }
-
-  return { name, purpose, provider, docs_url: docs!, pricing_url: pricing, url: url!, params, fixed, key, sends, returns, daily_max: v.daily_max, price_jpy: v.price_jpy, price_basis: v.price_jpy > 0 ? priceBasis : null, cache_sec: v.cache_sec };
+  return null;
+}
+// 依頼文に写す文から、URL・呼ぶ先のホスト名・鍵の変数の名前を伏せる（前に承認した決まりで、写す文に入っていても依頼文に出さない）
+export function redactShown(text: string, spec: ToolApiSpec): string {
+  const host = new URL(spec.url).hostname.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(/[a-z][a-z0-9+.-]*:\/\/\S*/gi, "（伏せた）").replace(new RegExp(host, "gi"), "（伏せた）").replace(/lab_api_key\w*/gi, "（伏せた）");
 }
 
 // 鍵の変数の名前（仕組みが決める。AI が書いた名前や、ほかの秘密の変数の名前は使わない。PR #250 の ai-review の指摘）

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { db, getSettings, type ProjectRow } from "./db";
 import { needsOf, type Need } from "./needs";
-import { apiKeyBinding, apiKeyVar, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
+import { apiKeyBinding, apiKeyVar, apiSpecShownProblem, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 
 // 外部の API を使う案件の承認（docs/design-tool-limits.md の ②。第1段）
 // - AI がアイデアの「要るもの」（needs の api）に API の決まりを書き、運営者が案件の画面で承認か却下を決める（承認・却下の操作は loop.ts の approveToolApis・rejectToolApis）
@@ -26,6 +26,8 @@ export function apiNeedsProblem(needs: ApiNeed[]): string | null {
   if (bad) return `API の決まりが正しくありません（${bad.what}: ${bad.error}）`;
   const names = needs.map((n) => n.spec!.name);
   if (new Set(names).size !== names.length) return "同じ名前の API が2つあります";
+  // 依頼文に写すものに、URL・ホスト名・鍵の変数の名前が入っていたら承認しない（承認するときだけ見る）
+  for (const n of needs) { const p = apiSpecShownProblem(n.spec!); if (p) return `${n.spec!.name}: ${p}`; }
   return null;
 }
 
@@ -87,12 +89,13 @@ export function apiAllowedSpecs(p: Pick<ProjectRow, "id" | "needs" | "needs_done
 }
 
 // 承認の画面に出すもの（読むだけ。鍵の番号がまだなければ、変数の名前は null）
-export type ApiNeedView = ApiNeed & { keyVar: string | null; approved: { rev: number; at: string } | null };
+// shownProblem: 依頼文に写すものに URL などが入っていて、承認できない理由（apiSpecShownProblem）
+export type ApiNeedView = ApiNeed & { keyVar: string | null; approved: { rev: number; at: string } | null; shownProblem: string | null };
 export function apiNeedsView(p: Pick<ProjectRow, "id" | "needs">): ApiNeedView[] {
   return apiNeedsOf(p).map((n) => {
     const key = n.spec ? apiKeyRowFor(p.id, n.spec) : null;
     const a = n.spec && apiSpecApproved(p.id, n.spec) ? apiApprovalOf(p.id, n.spec.name) : null;
-    return { ...n, keyVar: key ? apiKeyVar(p.id, key.id) : null, approved: a ? { rev: a.rev, at: a.approved_at } : null };
+    return { ...n, keyVar: key ? apiKeyVar(p.id, key.id) : null, approved: a ? { rev: a.rev, at: a.approved_at } : null, shownProblem: n.spec ? apiSpecShownProblem(n.spec) : null };
   });
 }
 
