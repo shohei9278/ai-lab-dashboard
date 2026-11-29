@@ -22,12 +22,10 @@ async function handle(req: Request): Promise<Response> {
   const visitor = visitorOf(req);
   if (!visitor) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
   const body = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw, visitorId: visitor.id } : raw;
-  // 書き込み（pick・score）は、すでに持っている正しい Cookie があるときだけ。初めてなら Cookie だけ渡して断る（visitorCookie.ts）
+  // 書き込み（pick・score）は、すでに持っている正しい Cookie があるときだけ。初めて（Cookie がない・署名が合わない）なら断る。Cookie は /api/tool-visitor でだけ発行する（visitorCookie.ts）
   const op = (raw as { op?: { op?: unknown } } | null)?.op?.op;
   if (visitor.fresh && op !== "count") {
-    const res = NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
-    if (visitor.setCookie) res.headers.append("Set-Cookie", visitor.setCookie);
-    return res;
+    return NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
   }
   const answer = await answerToolShared(body, {
     live: TOOL_SHARED_LIVE,
@@ -61,9 +59,8 @@ async function handle(req: Request): Promise<Response> {
       return nonNegInt(n) ? n : "failed";
     },
   });
-  const res = NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
-  if (visitor.setCookie) res.headers.append("Set-Cookie", visitor.setCookie);
-  return res;
+  // Cookie を発行するのは /api/tool-visitor だけ（ここでは発行しない。タブをまたいで別の番号を配らないように。PR #245 の ai-review の指摘）
+  return NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
 }
 
 // 中で思わぬ失敗（例外）が起きても、決まった形（failed）で答える（入力の中身はログに出さない。PR #245 の ai-review の指摘）

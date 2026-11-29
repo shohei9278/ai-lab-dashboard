@@ -5,8 +5,8 @@ import crypto from "node:crypto";
 // 本文で送られてくる番号（訪問者の側で作るので、変えれば別のブラウザになれる）は使わない（PR #244 の ai-review の指摘）
 // - 番号はランダム。サーバーだけが持つ値で署名し、HttpOnly の Cookie（/api だけに送る）で1年持たせる。署名が合わなければ、新しく発行する
 // - Cookie を消せば作り直せる（それは防げない）。そのぶん、接続元（IP）の印の1日の上限も合わせて使う（ipMark.ts）
-// - 書き込み（投票・スコア・AI への頼み）は、すでに持っている正しい Cookie があるときだけ受け付ける（fresh なら断る）。ページは開いたときに
-//   /api/tool-visitor で先に Cookie だけを受け取る（Cookie のない初めての頼みが同時に来て、別々の番号で2票にならないように。PR #245 の ai-review の指摘）
+// - 書き込み（投票・スコア・AI への頼み）は、すでに持っている正しい Cookie があるときだけ受け付ける（fresh なら断る）。Cookie を発行するのは /api/tool-visitor だけで、
+//   ページはタブをまたいで1つずつ（Web Locks）ここを呼ぶ（Cookie のない初めての頼みが同時に来て、別々の番号で2票にならないように。PR #245 の ai-review の指摘）
 export const VISITOR_COOKIE = "lab_vid";
 const MAX_AGE = 60 * 60 * 24 * 365;
 

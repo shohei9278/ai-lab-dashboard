@@ -11,22 +11,45 @@ import { isExcluded, visitorId } from "./visitor";
 import { TOOL_AI_WAIT_MS, toolAiAnswerOf, type ToolAiAnswer } from "@/lp/toolAi";
 import { TOOL_SHARED_WAIT_MS, toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
 
-// ブラウザの番号の Cookie を、頼む前に1回だけ受け取る（サーバーは、すでに持っている Cookie があるときだけ書き込みを受け付ける。visitorCookie.ts）
-// 同じページの中の頼みは、この1回を待ってから送る（Cookie のない頼みが同時に出て、別々の番号にならないように。PR #245 の ai-review の指摘）
-let visitorReady: Promise<void> | null = null;
-function ensureVisitor(): Promise<void> {
-  visitorReady ??= fetch("/api/tool-visitor", { method: "POST", signal: AbortSignal.timeout(5_000) }).then(() => undefined, () => { visitorReady = null; });
+// ブラウザの番号の Cookie を、頼む前に受け取る（サーバーは、すでに持っている Cookie があるときだけ書き込みを受け付け、
+// Cookie を発行するのは /api/tool-visitor だけ。visitorCookie.ts）
+// - 受け取るのは、タブをまたいで1つずつ（Web Locks）。先のタブが受け取った Cookie を、次のタブは送るので、別の番号を発行されない
+//   （Cookie のない2つのタブが同時に受け取って、別々の番号で2票にならないように。PR #245 の ai-review の指摘）。Web Locks がないブラウザでは、このページの中だけ
+// - 受け取れたか（HTTP の状態と ok）を確かめ、失敗したら覚えずに、次の頼みでやり直す
+let visitorReady: Promise<boolean> | null = null;
+async function initVisitor(): Promise<boolean> {
+  const go = async () => {
+    const res = await fetch("/api/tool-visitor", { method: "POST" });
+    const d = (await res.json().catch(() => null)) as { ok?: unknown } | null;
+    return res.ok && d?.ok === true;
+  };
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  return locks ? locks.request("lab-visitor-cookie", go) : go();
+}
+function ensureVisitor(): Promise<boolean> {
+  visitorReady ??= initVisitor().catch(() => false).then((ok) => { if (!ok) visitorReady = null; return ok; });
   return visitorReady;
+}
+// 期限までに終わらなければ null
+const within = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
+  ms <= 0 ? Promise.resolve(null) : Promise.race([p, new Promise<null>((ok) => setTimeout(() => ok(null), ms))]);
+
+// 中継（Cookie を受け取る・サーバーに頼む・答えを読む）は、頼まれたときから数えて、枠の中の待ち時間より短い期限の中で行う
+// （Cookie を受け取るのを待つ時間も期限に入れる。間に合わなければ、サーバーに頼まずに failed を返す。PR #244・#245 の ai-review の指摘）
+async function relay(url: string, body: unknown, budgetMs: number): Promise<unknown> {
+  const deadline = Date.now() + budgetMs;
+  if ((await within(ensureVisitor(), deadline - Date.now())) !== true) return null;
+  const left = deadline - Date.now();
+  if (left < 500) return null;
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(left) }).catch(() => null);
+  return res ? within(res.json().catch(() => null), deadline - Date.now()) : null;
 }
 
 // その場で AI を呼べるツール（人が許して承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-ai）
 // 答えの形が違えば failed にする（サーバーの答えをそのまま枠に渡さない）
-// 通信には、枠の中の待ち時間より短い期限を付ける（答えが返らないまま、その枠の「頼み中」が外れなくならないように。PR #244 の ai-review の指摘）
-// 本文の visitorId は今は使わない（サーバーが Cookie で番号を発行する。visitorCookie.ts）。前の版のサーバーとの互換のため送っている
+// 本文の visitorId は今は使わない（サーバーが Cookie の番号を使う。visitorCookie.ts）。前の版のサーバーとの互換のため送っている
 async function askToolAi(slug: string, version: number, input: string): Promise<ToolAiAnswer> {
-  await ensureVisitor();
-  const res = await fetch("/api/tool-ai", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug, version, visitorId: visitorId(), input }), signal: AbortSignal.timeout(TOOL_AI_WAIT_MS - 5_000) }).catch(() => null);
-  return toolAiAnswerOf(await res?.json().catch(() => null));
+  return toolAiAnswerOf(await relay("/api/tool-ai", { slug, version, visitorId: visitorId(), input }, TOOL_AI_WAIT_MS - 3_000));
 }
 
 function record(slug: string, version: number, kind: "use" | "share") {
@@ -42,9 +65,7 @@ function record(slug: string, version: number, kind: "use" | "share") {
 // ツール本体。最初に操作されたときに「使った」と記録する
 // みんなで共有する保存を使えるツール（人が許して承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-shared）
 async function askToolShared(slug: string, version: number, op: ToolSharedOp): Promise<ToolSharedAnswer> {
-  await ensureVisitor();
-  const res = await fetch("/api/tool-shared", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug, version, visitorId: visitorId(), op }), signal: AbortSignal.timeout(TOOL_SHARED_WAIT_MS - 3_000) }).catch(() => null);
-  return toolSharedAnswerOf(await res?.json().catch(() => null), op.op);
+  return toolSharedAnswerOf(await relay("/api/tool-shared", { slug, version, visitorId: visitorId(), op }, TOOL_SHARED_WAIT_MS - 2_000), op.op);
 }
 
 // shared: みんなで共有する保存を使えるツールか（公開の中身に、人が承認した共有の保存の決まりがあるとき）

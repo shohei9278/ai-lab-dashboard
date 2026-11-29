@@ -206,3 +206,13 @@ test("公開の承認: 添えた決まりを承認できないとき（許可が
   assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
   assert.equal(getProject(id)!.stage, "lp");
 });
+
+test("承認: 承認待ちの決まりの仕組みのうち、1つでも許可がなければ、どれも承認しない（片方だけ承認しない。PR #245 の ai-review の指摘）", () => {
+  const id = addProject({ needs: JSON.stringify([{ kind: "store", what: "投票", why: "" }]), needsDone: 1, html });
+  replaceGateSpec("shared", id, html, spec);
+  replaceAiSpec(id, html, { instruction: "あだ名", inputMax: 10, outputMax: 20 }); // AI の許しはない
+  assert.equal(approve(id), false);
+  assert.equal(gateSpecFor("shared", id, html)?.approved, false);
+  assert.equal(gateSpecFor("ai", id, html)?.approved, false);
+  assert.equal(gateEverApproved(id), false);
+});

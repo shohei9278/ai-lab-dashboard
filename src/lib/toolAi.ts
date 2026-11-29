@@ -149,9 +149,12 @@ export function approveGateSpecs(target: number | Pick<ProjectRow, "id">, digest
     const p = db().prepare("SELECT id, lp, needs, needs_done FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done"> | undefined;
     const html = p ? toolHtmlOf(p) : null;
     if (!p || !html || currentGateDigest(p) !== digest) return false;
+    // 承認待ちの決まりの仕組みが、どれも使ってよいかを先に確かめる。1つでも許可がなければ、何も書かない
+    // （許可のある片方だけ承認して、公開は断られたのに承認の記録だけ変わる、ということをしない。PR #245 の ai-review の指摘）
+    const pending = KINDS.filter((k) => { const sp = gateSpecFor(k, p.id, html); return !!sp && !sp.approved; });
+    if (pending.some((k) => !gateAllowed(k, p))) return false;
     let any = false;
-    for (const kind of KINDS) {
-      if (!gateAllowed(kind, p)) continue;
+    for (const kind of pending) {
       const g = GATES[kind];
       const ok = db().prepare(`UPDATE ${g.table} SET approved_at = datetime('now') WHERE project_id = ? AND html_hash = ? AND approved_at IS NULL`).run(p.id, hashOf(html)).changes > 0;
       if (!ok) continue;
