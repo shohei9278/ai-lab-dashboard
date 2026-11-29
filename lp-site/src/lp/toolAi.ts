@@ -87,3 +87,28 @@ export function toolAiAnswerOf(d: unknown): ToolAiAnswer {
   const reason = o.ok === false ? TOOL_AI_REASONS.find((r) => r === o.reason) : undefined;
   return { ok: false, reason: reason ?? "failed" };
 }
+
+// ページ（ToolFrame）が、枠の中の window.labAi.ask の頼み（{ __lab: "ai-ask", input } と専用のポート）を中継する。頼みを扱ったら true
+// - 答えは、頼んだページが渡した専用の通り道（MessageChannel のポート）でだけ返す（枠の中で別のページに移ったり、枠が作り直されたりしても、
+//   前のページへの答えがほかのページに届かない。PR #242 の ai-review の指摘）。通り道がなければ答えない
+// - 同時に頼めるのは、1つの枠から1つまで（枠の window ごとに数える。作り直した枠は、前の枠の頼みを待たない）
+// 送り元がその枠かどうかは、呼ぶ側（ToolFrame）が先に確かめる
+export function relayToolAiAsk(
+  e: { data: unknown; ports: readonly { postMessage(m: unknown): void; close(): void }[]; source: unknown },
+  askAi: ((input: string) => Promise<ToolAiAnswer>) | undefined,
+  busy: WeakSet<object>,
+): boolean {
+  const d = e.data as { __lab?: unknown; input?: unknown } | null;
+  if (!d || typeof d !== "object" || d.__lab !== "ai-ask") return false;
+  const port = e.ports[0];
+  if (!port || e.ports.length !== 1) return true;
+  const reply = (a: ToolAiAnswer) => { try { port.postMessage(a); } catch { /* 頼んだページがもうない */ } port.close(); };
+  if (!askAi) { reply({ ok: false, reason: "unavailable" }); return true; }
+  if (typeof d.input !== "string" || d.input.length > TOOL_AI_INPUT_MAX) { reply({ ok: false, reason: "invalid" }); return true; }
+  const src = e.source;
+  if (!src || typeof src !== "object") { reply({ ok: false, reason: "failed" }); return true; }
+  if (busy.has(src)) { reply({ ok: false, reason: "failed" }); return true; }
+  busy.add(src);
+  void askAi(d.input).catch((): ToolAiAnswer => ({ ok: false, reason: "failed" })).then(reply).finally(() => { busy.delete(src); });
+  return true;
+}

@@ -2,8 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch } from "../src/lib/freePage";
-import { answerToolAi, checkPassed, ModelCallError, parseToolAiRequest, type ModelCall, type ModelResult, type ToolAiDeps } from "../lp-site/src/lib/toolAiServer";
-import { TOOL_AI_INPUT_MAX, TOOL_AI_JPY_PER_USD, TOOL_AI_LIVE, maxCostJpy, tokensCostJpy, toolAiAnswerOf } from "../lp-site/src/lp/toolAi";
+import { answerToolAi, checkPassed, jstDay, ModelCallError, parseToolAiRequest, type ModelCall, type ModelResult, type ToolAiDeps } from "../lp-site/src/lib/toolAiServer";
+import { TOOL_AI_INPUT_MAX, TOOL_AI_JPY_PER_USD, TOOL_AI_LIVE, maxCostJpy, relayToolAiAsk, tokensCostJpy, toolAiAnswerOf, type ToolAiAnswer } from "../lp-site/src/lp/toolAi";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 
 // 公開サイトのサーバーで、その場で AI を呼ぶ（docs/design-tool-limits.md の ③）。AI と Supabase は差し替えて確かめる（お金はかからない）
@@ -11,7 +11,7 @@ import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 const spec = { instruction: "名前に、やさしいあだ名を1つ付ける", inputMax: 20, outputMax: 40 };
 const body = { slug: "p90", version: 3, visitorId: "0b6f1c2e-1111-4a5b-9c3d-123456789abc", input: "たろう" };
 
-function fakeDeps(o: { spec?: typeof spec | null; reserve?: number | null; results?: (ModelResult | Error)[]; live?: boolean; ipHash?: string | null } = {}) {
+function fakeDeps(o: { spec?: typeof spec | null; reserve?: number | null; results?: (ModelResult | Error)[]; live?: boolean; ip?: { hash: string; day: string } | null } = {}) {
   const calls: ModelCall[] = [];
   const reserved: number[] = [];
   const ips: string[] = [];
@@ -20,9 +20,9 @@ function fakeDeps(o: { spec?: typeof spec | null; reserve?: number | null; resul
   const results = [...(o.results ?? [{ text: "たろちゃん", inputTokens: 300, outputTokens: 10, refused: false }, { text: "OK", inputTokens: 200, outputTokens: 1, refused: false }])];
   const deps: ToolAiDeps = {
     live: o.live ?? true,
-    ipHash: o.ipHash === undefined ? "abc" : o.ipHash,
+    ip: o.ip === undefined ? { hash: "abc", day: "2026-11-29" } : o.ip,
     spec: async (slug, version) => (slug === body.slug && version === body.version ? (o.spec === undefined ? spec : o.spec) : null),
-    reserve: async (r) => { reserved.push(r.amountJpy); ips.push(r.ipHash); return o.reserve === undefined ? 7 : o.reserve; },
+    reserve: async (r) => { reserved.push(r.amountJpy); ips.push(`${r.ipHash}@${r.ipDay}`); return o.reserve === undefined ? 7 : o.reserve; },
     settle: async (id, jpy) => { settled.push([id, jpy]); },
     call: async (c) => {
       calls.push(c);
@@ -167,12 +167,13 @@ test("使えるようにしていないときは: どんな頼みにも unavaila
   assert.equal(f.calls.length, 0);
 });
 
-test("接続元: 印を額の先取りに渡す。分からなければ、みんなで1つの枠（unknown）を使う", async () => {
-  const f = fakeDeps({ ipHash: "h1" });
+test("接続元: 印と、印を作った日付を額の先取りに渡す。分からなければ、今日の日付で、みんなで1つの枠（unknown）を使う", async () => {
+  const f = fakeDeps({ ip: { hash: "h1", day: "2026-11-28" } });
   await answerToolAi(body, f.deps);
-  const g = fakeDeps({ ipHash: null });
+  const g = fakeDeps({ ip: null });
   await answerToolAi(body, g.deps);
-  assert.deepEqual([...f.ips, ...g.ips], ["h1", "unknown"]);
+  assert.deepEqual([...f.ips, ...g.ips], ["h1@2026-11-28", `unknown@${jstDay()}`]);
+  assert.equal(jstDay(Date.parse("2026-11-28T15:00:00Z")), "2026-11-29");
 });
 
 test("入力の長さ: 共通の上限を超える入力は、空白を除いて短くなっても invalid（切って送らない）", async () => {
@@ -193,4 +194,30 @@ test("答えの形: 成功は ok が true で text が文字列、失敗は ok �
   for (const bad of [null, "x", { ok: true }, { reason: "limit" }, { ok: "false", reason: "limit" }, { ok: false, reason: "へんな理由" }, { ok: true, text: 3, reason: "limit" }]) {
     assert.deepEqual(toolAiAnswerOf(bad), { ok: false, reason: "failed" }, JSON.stringify(bad));
   }
+});
+
+test("ページの中継（ToolFrame と同じ関数）: 答えは頼みに付いてきた通り道でだけ返し、通り道がなければ答えない。頼み中は枠ごと", async () => {
+  const ask = (input: unknown, source: object, askAi?: (i: string) => Promise<ToolAiAnswer>, busy = new WeakSet<object>()) => {
+    const ch = new MessageChannel();
+    const got = new Promise<unknown>((ok) => { ch.port1.onmessage = (m) => ok(m.data); });
+    const handled = relayToolAiAsk({ data: { __lab: "ai-ask", input }, ports: [ch.port2], source }, askAi, busy);
+    return { handled, got: Promise.race([got, new Promise((ok) => setTimeout(() => ok("届かない"), 300))]).finally(() => ch.port1.close()) };
+  };
+  const frameA = {}, frameB = {};
+  // 中継しない（プレビュー・自動テスト）・入力がおかしい
+  assert.deepEqual(await ask("たろう", frameA).got, { ok: false, reason: "unavailable" });
+  assert.deepEqual(await ask("x".repeat(TOOL_AI_INPUT_MAX + 1), frameA, async () => ({ ok: true, text: "x" })).got, { ok: false, reason: "invalid" });
+  // 頼みの形でなければ扱わない。通り道がなければ答えない
+  assert.equal(relayToolAiAsk({ data: { __lab: "store-get" }, ports: [], source: frameA }, undefined, new WeakSet()), false);
+  assert.equal(relayToolAiAsk({ data: { __lab: "ai-ask", input: "x" }, ports: [], source: frameA }, async () => ({ ok: true, text: "x" }), new WeakSet()), true);
+  // 頼み中は、同じ枠からの次の頼みは failed。別の枠（作り直した枠）は待たない
+  let release!: () => void;
+  const slow = () => new Promise<ToolAiAnswer>((ok) => { release = () => ok({ ok: true, text: "たろちゃん" }); });
+  const busy = new WeakSet<object>();
+  const first = ask("たろう", frameA, slow, busy);
+  assert.deepEqual(await ask("じろう", frameA, slow, busy).got, { ok: false, reason: "failed" });
+  const other = ask("さぶろう", frameB, async () => ({ ok: true, text: "さぶちゃん" }), busy);
+  assert.deepEqual(await other.got, { ok: true, text: "さぶちゃん" });
+  release();
+  assert.deepEqual(await first.got, { ok: true, text: "たろちゃん" });
 });

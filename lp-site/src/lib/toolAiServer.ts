@@ -10,6 +10,9 @@ import { CHECK_MAX_TOKENS, TOOL_AI_INPUT_MAX, answerMaxTokens, maxCostJpy, token
 // - 訪問者の入力と AI の答えは、DB にもログにも残さない（ログに出すのは、エラーの種類だけ）
 // AI の会社や Supabase への呼び出しは、引数で受け取る（テストで差し替えるため。実際の呼び出しは route.ts）
 
+// 日本時間の今日（YYYY-MM-DD）
+export const jstDay = (now = Date.now()) => new Date(now + 9 * 3600_000).toISOString().slice(0, 10);
+
 export type ModelCall = { system: string; user: string; maxTokens: number };
 export type ModelResult = { text: string; inputTokens: number; outputTokens: number; refused: boolean };
 // 呼び出しの失敗のうち、AI の会社に届いていない・お金がかかっていないと分かるもの（4xx の答えが返ってきた）は "not-billed"。ほかは "unknown"
@@ -19,11 +22,11 @@ export class ModelCallError extends Error {
 
 export type ToolAiDeps = {
   live: boolean;
-  // 接続元の印（日替わりの値で混ぜた IP のハッシュ。分からなければ null）
-  ipHash: string | null;
+  // 接続元の印（日替わりの値で混ぜた IP のハッシュ）と、印を作った日本時間の日付（YYYY-MM-DD）。分からなければ null
+  ip: { hash: string; day: string } | null;
   spec: (slug: string, version: number) => Promise<ToolAiSpec | null>;
   // 先に取っておく。取れたら番号、上限などで取れなければ null
-  reserve: (r: { slug: string; version: number; visitorId: string; ipHash: string; amountJpy: number }) => Promise<number | null>;
+  reserve: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; amountJpy: number }) => Promise<number | null>;
   // 精算する。spentJpy が null なら、お金がかかったか分からない（取っておいた額のまま残す）
   settle: (id: number, spentJpy: number | null) => Promise<void>;
   call: (c: ModelCall) => Promise<ModelResult>;
@@ -70,9 +73,9 @@ export async function answerToolAi(body: unknown, deps: ToolAiDeps): Promise<Too
   const input = req.input.trim();
   if (!input || req.input.length > TOOL_AI_INPUT_MAX || input.length > spec.inputMax) return { ok: false, reason: "invalid" };
   // 接続元が分からないときは、みんなで1つの枠を使う（数えずに通すことはしない）
-  const ipHash = deps.ipHash ?? "unknown";
+  const ip = deps.ip ?? { hash: "unknown", day: jstDay() };
 
-  const id = await deps.reserve({ slug: req.slug, version: req.version, visitorId: req.visitorId, ipHash, amountJpy: maxCostJpy(spec, input.length) });
+  const id = await deps.reserve({ slug: req.slug, version: req.version, visitorId: req.visitorId, ipHash: ip.hash, ipDay: ip.day, amountJpy: maxCostJpy(spec, input.length) });
   if (id === null) return { ok: false, reason: "limit" };
 
   let spent = 0;

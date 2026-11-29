@@ -7,7 +7,7 @@ import { playDepth, type DepthEvent } from "./playDepth";
 import { fitScale } from "./inApp";
 import type { ToolImages } from "./content";
 import { wrapToolHtml } from "./toolHtml";
-import { TOOL_AI_INPUT_MAX, type ToolAiAnswer } from "./toolAi";
+import { relayToolAiAsk, type ToolAiAnswer } from "./toolAi";
 
 // AIが作ったツールを、隔離された枠（sandbox）の中で動かす（枠の中身の組み立ては toolHtml.ts）
 // - allow-same-origin を付けないので、ツールからはこのサイトの Cookie・保存領域・ページに触れない
@@ -101,21 +101,8 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
         gate.current?.request(e.data.id);
         return;
       }
-      if (e.data.__lab === "ai-ask") {
-        // 答えは、頼んだページが渡した専用の通り道（MessageChannel のポート）でだけ返す（枠の中で別のページに移ったり、枠が作り直されたりしても、
-        // 前のページへの答えがほかのページに届かない。PR #242 の ai-review の指摘）。通り道がなければ答えない
-        const port = e.ports[0];
-        if (!port || e.ports.length !== 1) return;
-        const reply = (a: ToolAiAnswer) => { try { port.postMessage(a); } catch { /* 頼んだページがもうない */ } port.close(); };
-        if (!askAi) { reply({ ok: false, reason: "unavailable" }); return; }
-        if (typeof e.data.input !== "string" || e.data.input.length > TOOL_AI_INPUT_MAX) { reply({ ok: false, reason: "invalid" }); return; }
-        // 同時に頼めるのは、1つの枠から1つまで（枠ごとに数える。作り直した枠は、前の枠の頼みを待たない。PR #242 の ai-review の指摘）
-        const src = e.source as object;
-        if (aiBusy.current.has(src)) { reply({ ok: false, reason: "failed" }); return; }
-        aiBusy.current.add(src);
-        askAi(e.data.input).catch((): ToolAiAnswer => ({ ok: false, reason: "failed" })).then(reply).finally(() => { aiBusy.current.delete(src); });
-        return;
-      }
+      // その場で AI の頼みは、専用の通り道で中継する（toolAi.ts の relayToolAiAsk）
+      if (relayToolAiAsk(e, askAi, aiBusy.current)) return;
       if (e.data.__lab === "active") { depth.current?.active(Date.now()); return; }
       if (e.data.__lab === "error" && typeof e.data.name === "string") {
         // 枠は、ページの準備ができる前に起きたエラーを ping でもう一度送るので、同じもの（種類と行）は1回だけ知らせる

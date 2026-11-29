@@ -151,11 +151,13 @@ alter table tool_ai_uses enable row level security;
 
 -- 前の版（2a）の、引数や返す形が違う関数を消す（残ると、同じ名前の関数が2つになる・作り直せない）
 drop function if exists reserve_tool_ai(text, integer, text, numeric);
+drop function if exists reserve_tool_ai(text, integer, text, text, numeric);
 drop function if exists tool_ai_month_spent();
 drop function if exists set_tool_ai_flags(boolean, boolean, bigint);
 
 -- 先に取っておく。取れたら番号、止まっている・予算の印が今月の期限内でない・公開中の同じ版で AI の指示があるツールでない・上限を超える・回数を使い切ったときは null
-create or replace function reserve_tool_ai(p_slug text, p_version integer, p_visitor text, p_ip text, p_amount numeric) returns bigint
+-- p_ip_day: 接続元の印を作った日本時間の日付。予約の日付と合わなければ取らない（日付の変わり目に、前の日の印で新しい日を数えない。PR #242 の ai-review の指摘）
+create or replace function reserve_tool_ai(p_slug text, p_version integer, p_visitor text, p_ip text, p_ip_day date, p_amount numeric) returns bigint
 language plpgsql security definer set search_path = public as $$
 declare
   s tool_ai_settings;
@@ -167,7 +169,7 @@ declare
   m integer;
   rid bigint;
 begin
-  if p_amount is null or p_amount <= 0 or p_ip is null then return null; end if;
+  if p_amount is null or p_amount <= 0 or p_ip is null or p_ip_day is null then return null; end if;
   perform pg_advisory_xact_lock(hashtext('tool_ai_budget'));
   -- 時刻と日付は、鍵を取ったあとの実際の今の時刻で決める（now() は取引の始まりの時刻なので、鍵を待つ間に期限を過ぎても期限内に見える。PR #242 の ai-review の指摘）
   t := clock_timestamp();
@@ -178,7 +180,9 @@ begin
   t := clock_timestamp();
   d := (t at time zone 'Asia/Tokyo')::date;
   -- 公開中の、同じ版の、人が承認した AI の指示があるツールだけ（サーバーで指示を読んだあとに、非公開・別の版になったときも取らない。PR #241 の ai-review の指摘）
-  if not exists (select 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'ai') = 'object') then return null; end if;
+  -- その行は押さえたまま読み、予約が終わるまで、非公開・別の版への切り替えを待たせる（PR #242 の ai-review の指摘）
+  perform 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'ai') = 'object' for share;
+  if not found then return null; end if;
   -- 設定の行は、押さえたまま読む（この予約が終わるまで、止めるスイッチの書き込みを待たせる。止めるスイッチを書いて成功が返ったあとに、止める前の設定を読んだ予約が通らないように。PR #242 の ai-review の指摘）
   select * into s from tool_ai_settings where id = 1 for update;
   -- 予算の印は、今月の分で、期限内のときだけ信じる（ダッシュボードが止まって書き直さなくなったら、期限で切れる。PR #242 の ai-review の指摘）
@@ -190,7 +194,7 @@ begin
   if used_day + p_amount > s.day_cap_jpy or used_month + p_amount > s.month_cap_jpy or n >= s.visitor_day_max or m >= s.ip_day_max then return null; end if;
   -- 書き込む直前に、もう一度今の時刻で確かめる（集計しているうちに期限や日付をまたいだら、古い判断で取らない。PR #242 の ai-review の指摘）
   t := clock_timestamp();
-  if s.budget_until < t or (t at time zone 'Asia/Tokyo')::date <> d then return null; end if;
+  if s.budget_until < t or (t at time zone 'Asia/Tokyo')::date <> d or p_ip_day <> d then return null; end if;
   insert into tool_ai_uses (slug, version, visitor_id, ip_hash, day, reserved_jpy) values (p_slug, p_version, p_visitor, p_ip, d, p_amount) returning id into rid;
   return rid;
 end $$;
@@ -204,9 +208,9 @@ begin
 end $$;
 
 -- 呼べるのは、公開サイトとダッシュボードのサーバー（service_role）だけ
-revoke all on function reserve_tool_ai(text, integer, text, text, numeric) from public, anon, authenticated;
+revoke all on function reserve_tool_ai(text, integer, text, text, date, numeric) from public, anon, authenticated;
 revoke all on function settle_tool_ai(bigint, numeric) from public, anon, authenticated;
-grant execute on function reserve_tool_ai(text, integer, text, text, numeric) to service_role;
+grant execute on function reserve_tool_ai(text, integer, text, text, date, numeric) to service_role;
 grant execute on function settle_tool_ai(bigint, numeric) to service_role;
 
 -- 今月（日本時間）に使った額（円）と、どの月の分か（YYYY-MM）。ダッシュボードが月の予算に数えるために読む
