@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { markProposalHumanMerge, proposalNeedsHumanMerge } from "../src/lib/codeReview";
 import { addProposal } from "../src/lib/voices";
-import { protectedFiles, readyForHuman, type Decision } from "../scripts/auto-merge-rules";
+import fs from "node:fs";
+import { mergeGate, protectedFiles, readyForHuman, type Decision } from "../scripts/auto-merge-rules";
 import { GET } from "../src/app/api/code-review/human-merge/route";
 
 // 実験枠を枠なしにする設計の第1段: 守り（docs/design-idea-free.md）
@@ -45,4 +46,20 @@ test("提案箱の印: 付けた提案は人の承認が要ると答え、印は
   assert.deepEqual(await get("?id=999999"), [404, { error: "not found" }]);
   assert.deepEqual(await get("?id=abc"), [400, { error: "id" }]);
   assert.deepEqual(await get(""), [400, { error: "id" }]);
+});
+
+test("印を読むのはマージに進む直前だけ。読めなければマージに進まずに待つが、直し・協議・人に回すことは止めない（PR #257 の ai-review の指摘）", () => {
+  const d: Decision = { action: "merge", reason: "2社とも直すべき指摘なし" };
+  assert.deepEqual(mergeGate(d, [], false, false), d);
+  assert.equal(mergeGate(d, [], false, true).action, "human");
+  assert.equal(mergeGate(d, ["supabase/schema.sql"], false, false).action, "human");
+  assert.equal(mergeGate(d, [], true, false).action, "human");
+  // 読めないときは、守りの所に触れていても待つ（マージには進まない）
+  for (const prot of [[], ["supabase/schema.sql"]]) assert.equal(mergeGate(d, prot, false, null).action, "wait");
+  // 見回りは、印を「マージしてよい」と決まったあとの1か所（finish）でだけ読み、協議のあとも同じところを通る
+  const src = fs.readFileSync(new URL("../scripts/auto-merge.ts", import.meta.url), "utf8");
+  assert.equal(src.match(/proposalNeedsHuman\(pr\.head\.ref\)/g)?.length, 1);
+  assert.match(src, /const finish = async \(ok: Decision\)[\s\S]*?mergeGate\(ok, prot, prompt, await proposalNeedsHuman\(pr\.head\.ref\)\)/);
+  assert.equal(src.match(/return finish\((d|after)\);/g)?.length, 2);
+  assert.doesNotMatch(src, /mergeNow\(pr, link, (d|after)\)/); // マージは finish を通るものだけ
 });
