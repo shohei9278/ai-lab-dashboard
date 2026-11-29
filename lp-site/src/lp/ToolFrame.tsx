@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { answerStore, localBackend, memoryBackend, storeKey as keyOf, type StoreBackend } from "./toolStore";
 import { motionGate } from "./toolMotion";
 import { playDepth, type DepthEvent } from "./playDepth";
@@ -8,13 +8,6 @@ import { fitScale } from "./inApp";
 import type { ToolImages } from "./content";
 import { wrapToolHtml } from "./toolHtml";
 import { TOOL_AI_INPUT_MAX, type ToolAiAnswer } from "./toolAi";
-
-// 枠の中身ごとの印（中身が替わったら枠を作り直すための key。短い数で足りる）
-function docKey(doc: string): string {
-  let h = 5381;
-  for (let i = 0; i < doc.length; i++) h = ((h << 5) + h + doc.charCodeAt(i)) | 0;
-  return `${doc.length}-${h >>> 0}`;
-}
 
 // AIが作ったツールを、隔離された枠（sandbox）の中で動かす（枠の中身の組み立ては toolHtml.ts）
 // - allow-same-origin を付けないので、ツールからはこのサイトの Cookie・保存領域・ページに触れない
@@ -63,7 +56,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   useLayoutEffect(() => { errSeen.current = new Set(); }, [doc]);
   // 中身が入れ替わったら、枠そのものを作り直す（同じ枠の srcdoc を替えるだけだと、前の中身が送った頼みと新しい中身の頼みを見分けられない。
   // 作り直せば、前の中身からの知らせは送り元が違うので受け取らず、前の中身への答えも新しい中身には届かない。PR #242 の ai-review の指摘）
-  const frameKey = useMemo(() => docKey(doc), [doc]);
+  // key は中身そのもの（短い印だと、違う中身が同じ印になって作り直さないことがある）
   const tracking = !!onDepth;
   useEffect(() => {
     if (!tracking) return;
@@ -156,7 +149,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   return (
     <div ref={box} style={{ position: "relative", height: fill ? "100%" : undefined, overflow: scaled ? "hidden" : undefined }}>
     <iframe
-      key={frameKey}
+      key={doc}
       ref={ref}
       title={title}
       sandbox="allow-scripts allow-downloads"

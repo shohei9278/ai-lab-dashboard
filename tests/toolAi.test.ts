@@ -5,7 +5,7 @@ import { db, saveSettings } from "../src/lib/db";
 import { decide, getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
 import { aiAllowed, aiEverApproved, aiSpecFor, aiSpecPending, approveAiSpec, approvedAiSpec, currentAiDigest, replaceAiSpec, toolHtmlForFix } from "../src/lib/toolAi";
-import { SPEND_FRESH_MS, budgetFlag, budgetOk, monthSpentOf } from "../src/lib/toolAiSync";
+import { SPEND_FRESH_MS, budgetFlag, budgetOk, monthSpentOf, pushToolAiFlags } from "../src/lib/toolAiSync";
 import { takeAiScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiLimitsOf, toolAiSpecOf, usesToolAi } from "../lp-site/src/lp/toolAi";
@@ -227,4 +227,22 @@ test("今月の額の答え: 月と額がそろっているときだけ使う（
   assert.deepEqual(monthSpentOf({ month: "2026-11", spent: 0 }), { month: "2026-11", spent: 0 });
   // 額が null・空・真偽値・空白だけのときは、0 や 1 と読まない（PR #242 の ai-review の指摘）
   for (const bad of [null, 3, { spent: 1 }, { month: "2026-1", spent: 1 }, { month: "2026-11", spent: -1 }, { month: "2026-11", spent: "x" }, { month: "2026-11", spent: null }, { month: "2026-11", spent: "" }, { month: "2026-11", spent: " " }, { month: "2026-11", spent: true }, { month: "2026-11" }]) assert.equal(monthSpentOf(bad), null, JSON.stringify(bad));
+});
+
+test("作るときの決まり: 入力は端末の中だけで処理する決まりに、AI に頼むときだけの例外を書く（許した案件だけ）", () => {
+  assert.ok(toolRules(null, false, null, true).includes("例外は、訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すときだけ"));
+  assert.ok(!toolRules(null).includes("window.labAi.ask に渡すときだけ"));
+});
+
+test("伝える: 運営者が押したときは、ダッシュボードに Supabase の設定がなければ失敗にする（5分ごとの処理では何もしない）", async () => {
+  const saved = { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  delete process.env.SUPABASE_URL;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  try {
+    await assert.rejects(pushToolAiFlags({ explicit: true }), /送れていません/);
+    await pushToolAiFlags();
+  } finally {
+    if (saved.url !== undefined) process.env.SUPABASE_URL = saved.url;
+    if (saved.key !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = saved.key;
+  }
 });

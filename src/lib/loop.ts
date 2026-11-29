@@ -1301,7 +1301,7 @@ ${ASSET_RULE}
 - 次に開いたときにも残したいもの（見つけたもの・最高記録など）は、window.labStore で残せる。window.labStore && window.labStore.get() で前の値（なければ null）、window.labStore.set(値) で残す（どちらも Promise。値は JSON にできる形で${TOOL_STORE_MAX.toLocaleString("en-US")}文字まで。そのツール専用で、使う人のブラウザの中にだけ残る）。ないとき・残せないときも、その場では遊べる作りにする
 ${MOTION_RULE}
 ${ai ? `${TOOL_AI_RULE}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
-- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する
+- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai ? "（例外は、訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すときだけ）" : ""}
 - 名前・メールアドレスなど個人を特定できる情報は入力させない
 - スマホ幅（360px）でも崩れない。prefers-color-scheme でライト・ダークの両方で読めるようにする
 ${short ? `${FIT_SCREEN_RULE}\n` : ""}${isGachaGenre(genre) ? `${GACHA_STAGING_RULE}\n` : ""}- 日本語。開いた瞬間に使い方が分かるようにする。入力欄は空にし、入力例は placeholder で見せる（入力例の値で、結果を最初から出しておかない。結果は利用者が入力・選択・ボタンを押したときにすぐ表示する）。すぐ試したい人のために「例で試す」ボタンを置いてもよい

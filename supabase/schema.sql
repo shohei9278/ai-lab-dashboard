@@ -159,7 +159,8 @@ create or replace function reserve_tool_ai(p_slug text, p_version integer, p_vis
 language plpgsql security definer set search_path = public as $$
 declare
   s tool_ai_settings;
-  d date := (now() at time zone 'Asia/Tokyo')::date;
+  t timestamptz;
+  d date;
   used_day numeric;
   used_month numeric;
   n integer;
@@ -168,13 +169,16 @@ declare
 begin
   if p_amount is null or p_amount <= 0 or p_ip is null then return null; end if;
   perform pg_advisory_xact_lock(hashtext('tool_ai_budget'));
+  -- 時刻と日付は、鍵を取ったあとの実際の今の時刻で決める（now() は取引の始まりの時刻なので、鍵を待つ間に期限を過ぎても期限内に見える。PR #242 の ai-review の指摘）
+  t := clock_timestamp();
+  d := (t at time zone 'Asia/Tokyo')::date;
   -- 前の日までの接続元の印は消す（1日分だけ数える）
   update tool_ai_uses set ip_hash = null where day < d and ip_hash is not null;
   -- 公開中の、同じ版の、人が承認した AI の指示があるツールだけ（サーバーで指示を読んだあとに、非公開・別の版になったときも取らない。PR #241 の ai-review の指摘）
   if not exists (select 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'ai') = 'object') then return null; end if;
   select * into s from tool_ai_settings where id = 1;
   -- 予算の印は、今月の分で、期限内のときだけ信じる（ダッシュボードが止まって書き直さなくなったら、期限で切れる。PR #242 の ai-review の指摘）
-  if not found or not s.enabled or not s.budget_ok or s.budget_until is null or s.budget_until < now() or s.budget_month is distinct from to_char(d, 'YYYY-MM') then return null; end if;
+  if not found or not s.enabled or not s.budget_ok or s.budget_until is null or s.budget_until < t or s.budget_month is distinct from to_char(d, 'YYYY-MM') then return null; end if;
   select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) into used_day from tool_ai_uses where day = d;
   select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) into used_month from tool_ai_uses where day >= date_trunc('month', d)::date;
   select count(*) into n from tool_ai_uses where day = d and visitor_id = p_visitor;

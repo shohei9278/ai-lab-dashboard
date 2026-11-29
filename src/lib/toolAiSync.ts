@@ -63,8 +63,12 @@ async function writeFlags(): Promise<void> {
 }
 
 // 止めるスイッチと予算の印だけを書く（設定を保存したとき・伝え直すとき）
-export function pushToolAiFlags(): Promise<void> {
-  if (!publishingConfigured()) return Promise.resolve();
+// 運営者が押したとき（explicit）は、ダッシュボードに Supabase の設定がなければ、送れていないことを失敗として返す
+// （公開サイトが動いているのに、ダッシュボードの設定だけが欠けていると、止めても伝わらないため。PR #242 の ai-review の指摘）
+export function pushToolAiFlags(opts: { explicit?: boolean } = {}): Promise<void> {
+  if (!publishingConfigured()) {
+    return opts.explicit ? Promise.reject(new Error("ダッシュボードに公開サイトのデータ（Supabase）の設定がないため、送れていません")) : Promise.resolve();
+  }
   return serial(writeFlags);
 }
 
@@ -79,7 +83,7 @@ export function monthSpentOf(v: unknown): { month: string; spent: number } | nul
   return { month: o.month, spent: Math.round(spent * 100) / 100 };
 }
 
-// スケジューラーの5分ごとに呼ぶ。3つの処理をそれぞれ行い、失敗はまとめて返す（1つが失敗しても、ほかは行う。PR #242 の ai-review の指摘）
+// スケジューラーの5分ごとに呼ぶ。3つの処理を同時に始め、失敗はまとめて返す（1つが失敗・止まっても、ほかは待たずに行う。PR #242 の ai-review の指摘）
 // 1. 止めるスイッチと予算の印を書く（先に。ほかの失敗に巻き込まない）
 // 2. 前の日までの接続元の印を消す（プライバシーポリシーの「翌日に消します」を、印の書き込みの成否と関係なく守る）
 // 3. 今月の額を取り込み、予算の印を書き直す
@@ -88,18 +92,22 @@ export async function syncToolAiSettings(): Promise<void> {
   if (!publishingConfigured()) return;
   const errors: string[] = [];
   const step = async (fn: () => Promise<void>) => { try { await fn(); } catch (e) { errors.push(e instanceof Error ? e.message : String(e)); } };
-  await step(() => pushToolAiFlags());
-  await step(async () => {
-    const purge = await sb().rpc("purge_tool_ai_ip");
-    if (purge.error) throw new Error(`前の日の接続元の印を消せませんでした: ${purge.error.message}`);
-  });
-  await step(async () => {
-    const res = await sb().rpc("tool_ai_month_spent");
-    if (res.error) throw new Error(`今月の額を読めませんでした: ${res.error.message}`);
-    const m = monthSpentOf(res.data);
-    if (!m) throw new Error("今月の額の形が違います");
-    saveSettings({ toolAiMonthJpy: m.spent, toolAiMonth: m.month, toolAiMonthAt: new Date().toISOString() });
-    await pushToolAiFlags();
-  });
+  await Promise.all([
+    step(() => pushToolAiFlags()),
+    step(async () => {
+      const purge = await sb().rpc("purge_tool_ai_ip");
+      if (purge.error) throw new Error(`前の日の接続元の印を消せませんでした: ${purge.error.message}`);
+    }),
+    step(async () => {
+      // 予算の印の期限は、頼んだ時刻から数える（答えが遅れて届いても、古い集計を長く信じない。PR #242 の ai-review の指摘）
+      const asked = new Date().toISOString();
+      const res = await sb().rpc("tool_ai_month_spent");
+      if (res.error) throw new Error(`今月の額を読めませんでした: ${res.error.message}`);
+      const m = monthSpentOf(res.data);
+      if (!m) throw new Error("今月の額の形が違います");
+      saveSettings({ toolAiMonthJpy: m.spent, toolAiMonth: m.month, toolAiMonthAt: asked });
+      await pushToolAiFlags();
+    }),
+  ]);
   if (errors.length) throw new Error(errors.join(" / "));
 }

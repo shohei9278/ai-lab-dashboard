@@ -8,30 +8,34 @@ import { useState } from "react";
 export function KillSwitch({ active }: { active: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
+  // save: 設定を保存できたか分からない（もう一度押せばよい）。sync: 保存はできたが、公開サイトに伝えられていない（伝え直すボタンを出す）
+  const [problem, setProblem] = useState<{ kind: "save" | "sync"; text: string } | null>(null);
 
-  async function post(body: Record<string, unknown>): Promise<string | null> {
+  // 答えの形と HTTP の状態を確かめる（失敗を成功と取り違えない。PR #242 の ai-review の指摘）
+  async function post(body: Record<string, unknown>): Promise<{ kind: "save" | "sync"; text: string } | null> {
     const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }).catch(() => null);
-    if (!res) return "通信できませんでした。少し待ってから、もう一度試してください";
-    const d = (await res.json().catch(() => null)) as { toolAiSyncError?: unknown } | null;
-    return typeof d?.toolAiSyncError === "string" ? d.toolAiSyncError : null;
+    const d = (await res?.json().catch(() => null)) as { toolAiSyncError?: unknown; error?: unknown } | null;
+    if (!res?.ok || !d || typeof d !== "object") {
+      return { kind: "save", text: `保存できたか確かめられませんでした${typeof d?.error === "string" ? `（${d.error}）` : ""}。画面を読み直して、今の状態を確かめてください` };
+    }
+    return typeof d.toolAiSyncError === "string" ? { kind: "sync", text: d.toolAiSyncError } : null;
   }
 
   async function toggle() {
     if (!active && !confirm("実行中のものも含めて、すべての処理を止めます。よろしいですか？")) return;
     setBusy(true);
-    setSyncError(await post({ killSwitch: !active }));
+    setProblem(await post({ killSwitch: !active }));
     setBusy(false);
     router.refresh();
   }
 
   async function resend() {
     setBusy(true);
-    setSyncError(await post({ toolAiResend: true }));
+    setProblem(await post({ toolAiResend: true }));
     setBusy(false);
   }
 
@@ -49,12 +53,14 @@ export function KillSwitch({ active }: { active: boolean }) {
       >
         {active ? "緊急停止を解除" : "■ 緊急停止"}
       </button>
-      {syncError && (
+      {problem && (
         <div role="alert" className="max-w-md space-y-2 rounded-lg border p-3 text-xs" style={{ borderColor: "var(--critical)" }}>
-          <p style={{ color: "var(--critical)" }}>{syncError}</p>
-          <button type="button" onClick={resend} disabled={busy} className="rounded-lg border border-line px-3 py-1.5 font-medium disabled:opacity-50">
-            公開サイトに伝え直す
-          </button>
+          <p style={{ color: "var(--critical)" }}>{problem.text}</p>
+          {problem.kind === "sync" && (
+            <button type="button" onClick={resend} disabled={busy} className="rounded-lg border border-line px-3 py-1.5 font-medium disabled:opacity-50">
+              公開サイトに伝え直す
+            </button>
+          )}
         </div>
       )}
     </div>
