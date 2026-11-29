@@ -59,6 +59,21 @@ async function productionIdle(): Promise<boolean | null> {
   }
 }
 
+// その提案が、人の承認が要る提案か（ダッシュボードの /api/code-review/human-merge。提案箱で印を付けたもの）
+// 読めないとき（通信の失敗・形が違う）は null（分からないので、マージに進まずに待つ）
+async function proposalNeedsHuman(branch: string): Promise<boolean | null> {
+  const m = AUTO_BRANCH.exec(branch);
+  if (!m) return null;
+  try {
+    const res = await fetch(`${DASHBOARD}/api/code-review/human-merge?id=${encodeURIComponent(m[1])}`, { signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { human?: unknown };
+    return typeof j.human === "boolean" ? j.human : null;
+  } catch {
+    return null;
+  }
+}
+
 // main の本番の確認（smoke.yml）の、いちばん新しい結果
 async function smokeOk(): Promise<boolean | null> {
   // main の結果だけを見る（ほかのブランチの結果で決めない。PR #153 の ai-review の指摘）。決まりは smokeResult
@@ -207,12 +222,16 @@ async function handle(pr: Pull, idle: boolean | null, smoke: boolean | null): Pr
   const d = afterReview(reviews, fixRounds(comments));
   // AIへの指示（プロンプト）を変えている PR も、マージに進める状態になったら、レビュー済みとして人に回す
   const prompt = promptChanged(reviews);
-  const toPerson = prot.length > 0 || prompt;
+  // 人の承認が要る提案（仕組みを足す提案など）から作られた PR は、触れたファイルに関係なく人に回す（docs/design-idea-free.md の第1段）
+  // 印は、マージに進む直前に読む（レビューの間に印が付いても拾う）。読めなければ、マージに進まずに待つ
+  const humanProposal = await proposalNeedsHuman(pr.head.ref);
+  if (humanProposal === null) return { action: "wait", reason: "提案に人の承認が要るかを読めなかった（次の見回りでもう一度）" };
+  const toPerson = prot.length > 0 || prompt || humanProposal;
   // マージも直しも、レビューを PR に書けたときだけ（書けないと、次の版のレビューに、この指摘が渡らない。PR #153 の ai-review の指摘）
   if (!recorded) return { action: "wait", reason: "レビューを PR に書けなかった（次の見回りでもう一度）" };
 
   if (d.action === "merge") {
-    return toPerson ? toHuman(pr, link, readyForHuman(d, prot, prompt).reason) : mergeNow(pr, link, d);
+    return toPerson ? toHuman(pr, link, readyForHuman(d, prot, prompt, humanProposal).reason) : mergeNow(pr, link, d);
   } else if (d.action === "deliberate") {
     // 残った 🟡 を2社で協議する。結果は PR に書いて、人があとから見直せるようにする
     const findings = REVIEWERS.flatMap((r) => blocking(reviews[r]!));
@@ -221,7 +240,7 @@ async function handle(pr: Pull, idle: boolean | null, smoke: boolean | null): Pr
     const posted = await comment(pr.number, deliberationComment(findings, results)).then(() => true, () => false);
     if (!posted) return { action: "wait", reason: "協議の結果を PR に書けなかった（次の見回りでもう一度）" };
     if (after.action !== "merge") return toHuman(pr, link, after.reason);
-    return toPerson ? toHuman(pr, link, readyForHuman(after, prot, prompt).reason) : mergeNow(pr, link, after);
+    return toPerson ? toHuman(pr, link, readyForHuman(after, prot, prompt, humanProposal).reason) : mergeNow(pr, link, after);
   } else if (d.action === "fix") {
     const text = fixText(pr, REVIEWERS.flatMap((r) => blocking(reviews[r]!)));
     if (!text) return toHuman(pr, link, "直すべき指摘が長く、ルーティンに全部を渡せない");

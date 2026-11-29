@@ -21,6 +21,16 @@ export const PROTECTED: RegExp[] = [
   /^package(-lock)?\.json$/, /^lp-site\/package(-lock)?\.json$/, // 依存の追加
   /^docs\/routine-/, // ルーティンへの指示
   /^CLAUDE\.md$/, /^AGENTS\.md$/,
+  // 公開サイトの守り（docs/design-idea-free.md の第1段。11/29 に運営者が決めた。新しい仕組みは、ほぼ必ずここに触れる）
+  // ツールの枠と窓口（隔離・外への通信の制限・窓口の決まり）・ページの中継・公開サイトのサーバーの入口とその中身・プライバシーポリシー
+  /^lp-site\/src\/lp\/(toolHtml|ToolFrame|toolAi|toolShared|toolApi|toolStore|content)\.tsx?$/,
+  /^lp-site\/src\/app\/\[slug\]\/ToolSection\.tsx$/,
+  /^lp-site\/src\/app\/api\//,
+  /^lp-site\/src\/lib\/(toolAiServer|toolSharedServer|toolApiServer|toolApiFetch|toolApiKeys|visitorCookie|ipMark|supabase)\.ts$/,
+  /^lp-site\/src\/app\/privacy\//,
+  /^lp-site\/(next\.config\.[a-z]+|vercel\.json)$/, // 公開サイトの応答のヘッダー（CSP など）
+  /^supabase\//, // Supabase の SQL（表・関数・権限）
+  /^src\/lib\/(needs|toolAi|toolAiSync|toolApiApproval|publish)\.ts$/, // 要るものの種類と人の許可・公開する中身
 ];
 export const protectedFiles = (files: string[]) => files.filter((f) => PROTECTED.some((re) => re.test(f)));
 // PR の変えたファイル（GitHub の files API の1件）。名前を変えたときは、前の名前も見る（危ない所から外へ名前を変えて、見張りをすり抜けないように）
@@ -134,10 +144,12 @@ export function beforeReview(x: {
 export const promptChanged = (reviews: Partial<Record<Reviewer, Review>>) => REVIEWERS.some((r) => reviews[r]?.promptChanged !== false);
 
 // 自動で触れない所に触れている・AIへの指示を変えている PR が、レビュー（と協議）を通ってマージに進める状態になったとき。マージはせず、レビュー済みとして人に回す
-export function readyForHuman(d: Decision, prot: string[], prompt = false): Decision {
+// humanProposal: 人の承認が要る提案（仕組みを足す提案など。提案箱で印を付けたもの）から作られた PR か
+export function readyForHuman(d: Decision, prot: string[], prompt = false, humanProposal = false): Decision {
   const why = [
     prot.length ? `自動ではマージしない所（${prot.slice(0, 5).join("・")}${prot.length > 5 ? " ほか" : ""}）に触れている` : "",
     prompt ? "AIへの指示（プロンプト）を変えている" : "",
+    humanProposal ? "人の承認が要る提案（仕組みを足す提案など）から作られた" : "",
   ].filter(Boolean).join("・");
   return { action: "human", reason: `✅ レビュー済みで、マージしてよい状態（${d.reason}）。ただし、${why}` };
 }
