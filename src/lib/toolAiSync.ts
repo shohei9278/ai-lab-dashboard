@@ -2,12 +2,14 @@ import { getSettings, jstMonth, monthSpendUsd, saveSettings } from "./db";
 import { publishingConfigured, sb } from "./publish";
 
 // 公開サイトのツールが、その場で AI を呼ぶときの「止める」と「予算」を、ダッシュボードから伝える（docs/design-tool-limits.md の ③）
-// - 公開サイトのサーバー（/api/tool-ai）は、Supabase の tool_ai_settings が enabled かつ budget_ok のときだけ、AI を呼ぶ前の額を取れる
+// - 公開サイトのサーバー（/api/tool-ai）は、Supabase の tool_ai_settings が enabled で、予算の印が今月の期限内のときだけ、AI を呼ぶ前の額を取れる
 // - enabled: 止めるスイッチ（killSwitch）が切れている
 // - budget_ok: 今月の公開サイトの額を、最近（SPEND_FRESH_MS 以内に）読めていて、今月のAI費用（公開サイトの分も含む）が月の予算に届いていない
-//   読めない状態が続いたら、古い額のまま「予算内」と書き続けない（PR #241 の ai-review の指摘）
-// - 書き込みは、このサーバーの中で1つずつ順番に行い、書く直前に設定を読む。Supabase の側でも、番号（rev）が新しいときだけ書く
-//   （5分ごとの書き込みと、止めるスイッチを保存したときの書き込みの順が入れ替わって、止めたのに有効に戻らないように。PR #241 の ai-review の指摘）
+//   印には、どの月の判断か（budget_month）と期限（budget_until。読めた時刻＋SPEND_FRESH_MS）を付ける。ダッシュボードが止まって書き直さなくなっても、
+//   期限を過ぎたら公開サイトが予算内とみなさない（reserve_tool_ai。PR #242 の ai-review の指摘）
+// - 印を書くのは、このサーバーの中で1つずつ順番に行い、書く直前に設定を読む。Supabase の側でも、番号（rev）が新しいときだけ書く
+//   番号が古くて断られたら（再起動して時計が遅れたときなど）、今の番号を読み直して続きの番号で1回だけ書き直す。それでも書けなければ失敗にする
+// - 順番に並べるのは印の書き込みだけ。前の日の接続元の印を消す・今月の額を読む処理は、並びの外で行う（止めるスイッチを待たせない）
 
 export const SPEND_FRESH_MS = 15 * 60_000;
 
@@ -17,55 +19,87 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
   g.__aiLabToolAiChain = run;
   return run;
 }
-// 書くたびに必ず大きくなる番号（時刻のミリ秒 × 1000 ＋ 同じミリ秒の中の順番）
+// 書くたびに必ず大きくなる番号（時刻のミリ秒 × 1000 ＋ 同じミリ秒の中の順番。Supabase で断られたら、そこから続ける）
 function nextRev(): number {
   const r = Math.max(Date.now() * 1000, (g.__aiLabToolAiRev ?? 0) + 1);
   g.__aiLabToolAiRev = r;
   return r;
 }
 
-// 予算の印（今の設定と、最後に読めた今月の額から）
-export function budgetOk(now = Date.now()): boolean {
+// 予算の印（今の設定と、最後に読めた今月の額から）。予算内なら、どの月の判断かと期限も返す
+export function budgetFlag(now = Date.now()): { ok: true; month: string; until: string } | { ok: false } {
   const s = getSettings();
   const at = Date.parse(s.toolAiMonthAt);
-  const fresh = Number.isFinite(at) && now - at <= SPEND_FRESH_MS && s.toolAiMonth === jstMonth(now);
-  return fresh && monthSpendUsd() * s.usdJpy < s.monthlyBudgetJpy;
+  const month = jstMonth(now);
+  const fresh = Number.isFinite(at) && now - at <= SPEND_FRESH_MS && s.toolAiMonth === month;
+  if (!fresh || monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) return { ok: false };
+  return { ok: true, month, until: new Date(at + SPEND_FRESH_MS).toISOString() };
+}
+export const budgetOk = (now = Date.now()) => budgetFlag(now).ok;
+
+async function writeFlagsOnce(rev: number): Promise<boolean> {
+  const s = getSettings();
+  const b = budgetFlag();
+  const { data, error } = await sb().rpc("set_tool_ai_flags", {
+    p_enabled: !s.killSwitch,
+    p_budget_ok: b.ok,
+    p_budget_month: b.ok ? b.month : null,
+    p_budget_until: b.ok ? b.until : null,
+    p_rev: rev,
+  });
+  if (error) throw new Error(`止めるスイッチ・予算を伝えられませんでした: ${error.message}`);
+  return data !== null && data !== undefined;
 }
 
 async function writeFlags(): Promise<void> {
-  const s = getSettings();
-  const { error } = await sb().rpc("set_tool_ai_flags", { p_enabled: !s.killSwitch, p_budget_ok: budgetOk(), p_rev: nextRev() });
-  if (error) throw new Error(`止めるスイッチ・予算を伝えられませんでした: ${error.message}`);
+  if (await writeFlagsOnce(nextRev())) return;
+  // 番号が古くて断られた（PR #242 の ai-review の指摘）。今の番号を読み、続きの番号で1回だけ書き直す
+  const cur = await sb().rpc("tool_ai_flags_rev");
+  if (cur.error) throw new Error(`止めるスイッチ・予算を伝えられませんでした（番号を読めませんでした）: ${cur.error.message}`);
+  const n = Number(cur.data);
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error("止めるスイッチ・予算を伝えられませんでした（番号の形が違います）");
+  g.__aiLabToolAiRev = Math.max(g.__aiLabToolAiRev ?? 0, n);
+  if (!(await writeFlagsOnce(nextRev()))) throw new Error("止めるスイッチ・予算を伝えられませんでした（新しい番号でも断られました）");
 }
 
-// 止めるスイッチと予算の印だけを書く（設定を保存したとき）
+// 止めるスイッチと予算の印だけを書く（設定を保存したとき・伝え直すとき）
 export function pushToolAiFlags(): Promise<void> {
   if (!publishingConfigured()) return Promise.resolve();
   return serial(writeFlags);
 }
 
 // 今月の額の答え（{ month: "YYYY-MM", spent: 円 }）を読む。形が違えば null
+// 額は数か、空でない数の文字列のときだけ受け取る（null・空・真偽値を 0 や 1 と読まない。PR #242 の ai-review の指摘）
 export function monthSpentOf(v: unknown): { month: string; spent: number } | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
-  const spent = Number(o.spent);
+  const raw = o.spent;
+  const spent = typeof raw === "number" ? raw : typeof raw === "string" && /^\s*\d+(\.\d+)?\s*$/.test(raw) ? Number(raw) : NaN;
   if (typeof o.month !== "string" || !/^\d{4}-\d{2}$/.test(o.month) || !Number.isFinite(spent) || spent < 0) return null;
   return { month: o.month, spent: Math.round(spent * 100) / 100 };
 }
 
-// スケジューラーの5分ごとに呼ぶ。先に印を書き（止めるスイッチを、ほかの失敗に巻き込まない）、前の日までの接続元の印を消し、
-// 今月の額を取り込んでから、予算の印を書き直す。Supabase の表・関数がまだなければ失敗する（呼んだ側で1回だけ記録する）
-export function syncToolAiSettings(): Promise<void> {
-  if (!publishingConfigured()) return Promise.resolve();
-  return serial(async () => {
-    await writeFlags();
+// スケジューラーの5分ごとに呼ぶ。3つの処理をそれぞれ行い、失敗はまとめて返す（1つが失敗しても、ほかは行う。PR #242 の ai-review の指摘）
+// 1. 止めるスイッチと予算の印を書く（先に。ほかの失敗に巻き込まない）
+// 2. 前の日までの接続元の印を消す（プライバシーポリシーの「翌日に消します」を、印の書き込みの成否と関係なく守る）
+// 3. 今月の額を取り込み、予算の印を書き直す
+// Supabase の表・関数がまだなければ失敗する（呼んだ側で1回だけ記録する）
+export async function syncToolAiSettings(): Promise<void> {
+  if (!publishingConfigured()) return;
+  const errors: string[] = [];
+  const step = async (fn: () => Promise<void>) => { try { await fn(); } catch (e) { errors.push(e instanceof Error ? e.message : String(e)); } };
+  await step(() => pushToolAiFlags());
+  await step(async () => {
     const purge = await sb().rpc("purge_tool_ai_ip");
     if (purge.error) throw new Error(`前の日の接続元の印を消せませんでした: ${purge.error.message}`);
+  });
+  await step(async () => {
     const res = await sb().rpc("tool_ai_month_spent");
     if (res.error) throw new Error(`今月の額を読めませんでした: ${res.error.message}`);
     const m = monthSpentOf(res.data);
     if (!m) throw new Error("今月の額の形が違います");
     saveSettings({ toolAiMonthJpy: m.spent, toolAiMonth: m.month, toolAiMonthAt: new Date().toISOString() });
-    await writeFlags();
+    await pushToolAiFlags();
   });
+  if (errors.length) throw new Error(errors.join(" / "));
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { answerStore, localBackend, memoryBackend, storeKey as keyOf, type StoreBackend } from "./toolStore";
 import { motionGate } from "./toolMotion";
 import { playDepth, type DepthEvent } from "./playDepth";
@@ -8,6 +8,13 @@ import { fitScale } from "./inApp";
 import type { ToolImages } from "./content";
 import { wrapToolHtml } from "./toolHtml";
 import { TOOL_AI_INPUT_MAX, type ToolAiAnswer } from "./toolAi";
+
+// 枠の中身ごとの印（中身が替わったら枠を作り直すための key。短い数で足りる）
+function docKey(doc: string): string {
+  let h = 5381;
+  for (let i = 0; i < doc.length; i++) h = ((h << 5) + h + doc.charCodeAt(i)) | 0;
+  return `${doc.length}-${h >>> 0}`;
+}
 
 // AIが作ったツールを、隔離された枠（sandbox）の中で動かす（枠の中身の組み立ては toolHtml.ts）
 // - allow-same-origin を付けないので、ツールからはこのサイトの Cookie・保存領域・ページに触れない
@@ -24,8 +31,6 @@ import { TOOL_AI_INPUT_MAX, type ToolAiAnswer } from "./toolAi";
 // onDepth: 遊びの深さ（遊んだ時間・結果を出した回数・結果の種類）の区切りを超えたときに呼ぶ（公開サイトだけ。playDepth.ts）
 export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, illustration, images, fill = false, storeKey, fit = false, askAi }: { html: string; title: string; onUse?: () => void; onDepth?: (e: DepthEvent) => void; onError?: (e: { name: string; line: number }) => void; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; storeKey?: string; fit?: boolean; askAi?: (input: string) => Promise<ToolAiAnswer> }) {
   const aiBusy = useRef(false);
-  // 枠の中身の世代（入れ替わるたびに進める）。その場で AI の答えを、頼んだときの中身にだけ返すため
-  const docGen = useRef(0);
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   // 縮めて収めるときの、枠（外の箱）の大きさ。測るまでは縮めない
@@ -55,7 +60,10 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   // （useEffect だと、新しい中身が前と同じエラーを先に送って、捨てられることがあった。PR #125 の ai-review の指摘）
   // 受け取る側は入れ替えのあとも付けたままなので、聞き直し（ping）は要らない
   const errSeen = useRef(new Set<string>());
-  useLayoutEffect(() => { errSeen.current = new Set(); docGen.current += 1; }, [doc]);
+  useLayoutEffect(() => { errSeen.current = new Set(); }, [doc]);
+  // 中身が入れ替わったら、枠そのものを作り直す（同じ枠の srcdoc を替えるだけだと、前の中身が送った頼みと新しい中身の頼みを見分けられない。
+  // 作り直せば、前の中身からの知らせは送り元が違うので受け取らず、前の中身への答えも新しい中身には届かない。PR #242 の ai-review の指摘）
+  const frameKey = useMemo(() => docKey(doc), [doc]);
   const tracking = !!onDepth;
   useEffect(() => {
     if (!tracking) return;
@@ -101,9 +109,9 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
       }
       if (e.data.__lab === "ai-ask" && typeof e.data.id === "number") {
         const id = e.data.id;
-        // 頼んだときの中身のままのときだけ答える（答えを待つ間にツールが入れ替わったら、前のツールへの答えを新しいツールに渡さない。PR #241 の ai-review の指摘）
-        const asked = docGen.current;
-        const reply = (a: ToolAiAnswer) => { if (docGen.current === asked) ref.current?.contentWindow?.postMessage({ __lab: "ai-answer", id, ...a }, "*"); };
+        // 頼んだ枠のままのときだけ答える（答えを待つ間にツールが入れ替わって枠が作り直されたら、前のツールへの答えを新しいツールに渡さない。PR #241・#242 の ai-review の指摘）
+        const asked = e.source as Window;
+        const reply = (a: ToolAiAnswer) => { if (ref.current?.contentWindow === asked) asked.postMessage({ __lab: "ai-answer", id, ...a }, "*"); };
         if (!askAi) { reply({ ok: false, reason: "unavailable" }); return; }
         if (typeof e.data.input !== "string" || e.data.input.length > TOOL_AI_INPUT_MAX) { reply({ ok: false, reason: "invalid" }); return; }
         if (aiBusy.current) { reply({ ok: false, reason: "failed" }); return; }
@@ -148,6 +156,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   return (
     <div ref={box} style={{ position: "relative", height: fill ? "100%" : undefined, overflow: scaled ? "hidden" : undefined }}>
     <iframe
+      key={frameKey}
       ref={ref}
       title={title}
       sandbox="allow-scripts allow-downloads"

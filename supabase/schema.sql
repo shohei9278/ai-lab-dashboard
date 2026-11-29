@@ -119,8 +119,15 @@ create table if not exists tool_ai_settings (
   visitor_day_max integer not null default 10,
   ip_day_max integer not null default 30,
   rev bigint not null default 0,               -- ダッシュボードが書くたびに進める番号。古い書き込みが後から届いても上書きしない（set_tool_ai_flags）
+  budget_month text,                            -- budget_ok がどの月（日本時間の YYYY-MM）の判断か。今月でなければ予算内とみなさない
+  budget_until timestamptz,                     -- budget_ok の期限。ダッシュボードが止まって書き直さなくなったら、これを過ぎた時点で予算内とみなさない
   updated_at timestamptz not null default now()
 );
+-- 前の版（2a）のこの SQL を実行したあとでも、足りない列を足す（create table if not exists は、ある表の列を変えないため）
+alter table tool_ai_settings add column if not exists ip_day_max integer not null default 30;
+alter table tool_ai_settings add column if not exists rev bigint not null default 0;
+alter table tool_ai_settings add column if not exists budget_month text;
+alter table tool_ai_settings add column if not exists budget_until timestamptz;
 insert into tool_ai_settings (id) values (1) on conflict (id) do nothing;
 alter table tool_ai_settings enable row level security;
 
@@ -136,12 +143,18 @@ create table if not exists tool_ai_uses (
   created_at timestamptz not null default now(),
   settled_at timestamptz
 );
+alter table tool_ai_uses add column if not exists ip_hash text;
 create index if not exists tool_ai_uses_day on tool_ai_uses (day);
 create index if not exists tool_ai_uses_visitor_day on tool_ai_uses (visitor_id, day);
 create index if not exists tool_ai_uses_ip_day on tool_ai_uses (ip_hash, day);
 alter table tool_ai_uses enable row level security;
 
--- 先に取っておく。取れたら番号、止まっている・公開中の同じ版で AI の指示があるツールでない・上限を超える・回数を使い切ったときは null
+-- 前の版（2a）の、引数や返す形が違う関数を消す（残ると、同じ名前の関数が2つになる・作り直せない）
+drop function if exists reserve_tool_ai(text, integer, text, numeric);
+drop function if exists tool_ai_month_spent();
+drop function if exists set_tool_ai_flags(boolean, boolean, bigint);
+
+-- 先に取っておく。取れたら番号、止まっている・予算の印が今月の期限内でない・公開中の同じ版で AI の指示があるツールでない・上限を超える・回数を使い切ったときは null
 create or replace function reserve_tool_ai(p_slug text, p_version integer, p_visitor text, p_ip text, p_amount numeric) returns bigint
 language plpgsql security definer set search_path = public as $$
 declare
@@ -160,7 +173,8 @@ begin
   -- 公開中の、同じ版の、人が承認した AI の指示があるツールだけ（サーバーで指示を読んだあとに、非公開・別の版になったときも取らない。PR #241 の ai-review の指摘）
   if not exists (select 1 from lps where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'ai') = 'object') then return null; end if;
   select * into s from tool_ai_settings where id = 1;
-  if not found or not s.enabled or not s.budget_ok then return null; end if;
+  -- 予算の印は、今月の分で、期限内のときだけ信じる（ダッシュボードが止まって書き直さなくなったら、期限で切れる。PR #242 の ai-review の指摘）
+  if not found or not s.enabled or not s.budget_ok or s.budget_until is null or s.budget_until < now() or s.budget_month is distinct from to_char(d, 'YYYY-MM') then return null; end if;
   select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) into used_day from tool_ai_uses where day = d;
   select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) into used_month from tool_ai_uses where day >= date_trunc('month', d)::date;
   select count(*) into n from tool_ai_uses where day = d and visitor_id = p_visitor;
@@ -199,15 +213,25 @@ end $$;
 revoke all on function tool_ai_month_spent() from public, anon, authenticated;
 grant execute on function tool_ai_month_spent() to service_role;
 
--- ダッシュボードが、止めるスイッチと予算の印を書く。今より新しい番号のときだけ書く（古い書き込みが後から届いても戻さない）。書いたら true
-create or replace function set_tool_ai_flags(p_enabled boolean, p_budget_ok boolean, p_rev bigint) returns boolean
+-- ダッシュボードが、止めるスイッチと予算の印（どの月の判断か・期限）を書く。今より新しい番号のときだけ書く（古い書き込みが後から届いても戻さない）
+-- 書いたら書いた番号、番号が古くて書かなかったら null（ダッシュボードは今の番号を読み直して書き直す）
+create or replace function set_tool_ai_flags(p_enabled boolean, p_budget_ok boolean, p_budget_month text, p_budget_until timestamptz, p_rev bigint) returns bigint
 language plpgsql security definer set search_path = public as $$
 begin
-  update tool_ai_settings set enabled = p_enabled, budget_ok = p_budget_ok, rev = p_rev, updated_at = now() where id = 1 and rev < p_rev;
-  return found;
+  update tool_ai_settings set enabled = p_enabled, budget_ok = p_budget_ok, budget_month = p_budget_month, budget_until = p_budget_until, rev = p_rev, updated_at = now() where id = 1 and rev < p_rev;
+  if found then return p_rev; end if;
+  return null;
 end $$;
-revoke all on function set_tool_ai_flags(boolean, boolean, bigint) from public, anon, authenticated;
-grant execute on function set_tool_ai_flags(boolean, boolean, bigint) to service_role;
+revoke all on function set_tool_ai_flags(boolean, boolean, text, timestamptz, bigint) from public, anon, authenticated;
+grant execute on function set_tool_ai_flags(boolean, boolean, text, timestamptz, bigint) to service_role;
+
+-- 今の番号（ダッシュボードの番号が古くて断られたときに、続きの番号で書き直すために読む）
+create or replace function tool_ai_flags_rev() returns bigint
+language sql security definer set search_path = public as $$
+  select rev from tool_ai_settings where id = 1
+$$;
+revoke all on function tool_ai_flags_rev() from public, anon, authenticated;
+grant execute on function tool_ai_flags_rev() to service_role;
 
 -- 前の日（日本時間）までの接続元の印を消す。予約が来なくても消えるよう、ダッシュボードが5分ごとに呼ぶ（1日分だけ残す）
 create or replace function purge_tool_ai_ip() returns void

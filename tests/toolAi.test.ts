@@ -5,7 +5,7 @@ import { db, saveSettings } from "../src/lib/db";
 import { decide, getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
 import { aiAllowed, aiEverApproved, aiSpecFor, aiSpecPending, approveAiSpec, approvedAiSpec, currentAiDigest, replaceAiSpec, toolHtmlForFix } from "../src/lib/toolAi";
-import { SPEND_FRESH_MS, budgetOk, monthSpentOf } from "../src/lib/toolAiSync";
+import { SPEND_FRESH_MS, budgetFlag, budgetOk, monthSpentOf } from "../src/lib/toolAiSync";
 import { takeAiScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiLimitsOf, toolAiSpecOf, usesToolAi } from "../lp-site/src/lp/toolAi";
@@ -208,6 +208,8 @@ test("止めるスイッチと予算: 予算内と書くのは、今月の額を
   const now = Date.parse("2026-11-29T03:00:00Z");
   saveSettings({ toolAiMonthJpy: 10, toolAiMonth: "2026-11", toolAiMonthAt: new Date(now - 60_000).toISOString(), monthlyBudgetJpy: 1_000_000 });
   assert.equal(budgetOk(now), true);
+  // 公開サイトに渡す印には、今月と期限（読めた時刻＋15分）を付ける（ダッシュボードが止まっても、期限で切れる。PR #242 の ai-review の指摘）
+  assert.deepEqual(budgetFlag(now), { ok: true, month: "2026-11", until: new Date(now - 60_000 + SPEND_FRESH_MS).toISOString() });
   // 読めたのが古い
   saveSettings({ toolAiMonthAt: new Date(now - SPEND_FRESH_MS - 1).toISOString() });
   assert.equal(budgetOk(now), false);
@@ -222,5 +224,7 @@ test("止めるスイッチと予算: 予算内と書くのは、今月の額を
 
 test("今月の額の答え: 月と額がそろっているときだけ使う（月は Supabase が集計した時点のもの）", () => {
   assert.deepEqual(monthSpentOf({ month: "2026-11", spent: "12.345" }), { month: "2026-11", spent: 12.35 });
-  for (const bad of [null, 3, { spent: 1 }, { month: "2026-1", spent: 1 }, { month: "2026-11", spent: -1 }, { month: "2026-11", spent: "x" }]) assert.equal(monthSpentOf(bad), null, JSON.stringify(bad));
+  assert.deepEqual(monthSpentOf({ month: "2026-11", spent: 0 }), { month: "2026-11", spent: 0 });
+  // 額が null・空・真偽値・空白だけのときは、0 や 1 と読まない（PR #242 の ai-review の指摘）
+  for (const bad of [null, 3, { spent: 1 }, { month: "2026-1", spent: 1 }, { month: "2026-11", spent: -1 }, { month: "2026-11", spent: "x" }, { month: "2026-11", spent: null }, { month: "2026-11", spent: "" }, { month: "2026-11", spent: " " }, { month: "2026-11", spent: true }, { month: "2026-11" }]) assert.equal(monthSpentOf(bad), null, JSON.stringify(bad));
 });
