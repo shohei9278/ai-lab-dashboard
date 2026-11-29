@@ -14,6 +14,9 @@ import { publishingConfigured, sb } from "./publish";
 export const SPEND_FRESH_MS = 15 * 60_000;
 // ダッシュボードと Supabase の時計のずれとして許す幅（これより大きくずれていたら、予算内とは書かない）
 export const CLOCK_SKEW_MS = 60_000;
+// Supabase への呼び出しの期限。答えが返らなくても、ここで失敗として並びを進める（止めるスイッチの書き込みを待たせ続けない。PR #242 の ai-review の指摘）
+// 期限で切った書き込みが遅れて Supabase に届いても、あとの書き込みのほうが番号（rev）が新しいので、新しい設定を上書きしない
+export const FLAG_TIMEOUT_MS = 10_000;
 
 const g = globalThis as unknown as { __aiLabToolAiChain?: Promise<unknown>; __aiLabToolAiRev?: number };
 function serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -50,7 +53,7 @@ async function writeFlagsOnce(rev: number): Promise<boolean> {
     p_budget_month: b.ok ? b.month : null,
     p_budget_until: b.ok ? b.until : null,
     p_rev: rev,
-  });
+  }).abortSignal(AbortSignal.timeout(FLAG_TIMEOUT_MS));
   if (error) throw new Error(`止めるスイッチ・予算を伝えられませんでした: ${error.message}`);
   return data !== null && data !== undefined;
 }
@@ -58,7 +61,7 @@ async function writeFlagsOnce(rev: number): Promise<boolean> {
 async function writeFlags(): Promise<void> {
   if (await writeFlagsOnce(nextRev())) return;
   // 番号が古くて断られた（PR #242 の ai-review の指摘）。今の番号を読み、続きの番号で1回だけ書き直す
-  const cur = await sb().rpc("tool_ai_flags_rev");
+  const cur = await sb().rpc("tool_ai_flags_rev").abortSignal(AbortSignal.timeout(FLAG_TIMEOUT_MS));
   if (cur.error) throw new Error(`止めるスイッチ・予算を伝えられませんでした（番号を読めませんでした）: ${cur.error.message}`);
   const n = Number(cur.data);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error("止めるスイッチ・予算を伝えられませんでした（番号の形が違います）");
@@ -100,12 +103,12 @@ export async function syncToolAiSettings(): Promise<void> {
   await Promise.all([
     step(() => pushToolAiFlags()),
     step(async () => {
-      const purge = await sb().rpc("purge_tool_ai_ip");
+      const purge = await sb().rpc("purge_tool_ai_ip").abortSignal(AbortSignal.timeout(FLAG_TIMEOUT_MS));
       if (purge.error) throw new Error(`前の日の接続元の印を消せませんでした: ${purge.error.message}`);
     }),
     step(async () => {
       // 予算の印の期限は、Supabase が集計した時刻から数える（答えが遅れて届いても古い集計を長く信じず、時計のずれにも引きずられない。PR #242 の ai-review の指摘）
-      const res = await sb().rpc("tool_ai_month_spent");
+      const res = await sb().rpc("tool_ai_month_spent").abortSignal(AbortSignal.timeout(FLAG_TIMEOUT_MS));
       if (res.error) throw new Error(`今月の額を読めませんでした: ${res.error.message}`);
       const m = monthSpentOf(res.data);
       if (!m) throw new Error("今月の額の形が違います");
