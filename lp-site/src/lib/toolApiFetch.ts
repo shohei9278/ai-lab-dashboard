@@ -67,10 +67,12 @@ export async function fetchApi(url: string, headers: Record<string, string>, opt
     let sent = false;
     let size = 0;
     const chunks: Buffer[] = [];
-    // 待つ長さは、つなぐところから読み終わるまでの全部で数える（途中で少しずつ届き続けても、期限で切る）
-    const timer = setTimeout(() => { req.destroy(); fail("timeout"); }, left);
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
     const fail = (kind: string) => { clearTimeout(timer); reject(new ApiFetchError(sent, kind)); };
-    const req = https.request({
+    let req: ReturnType<typeof https.request>;
+    // 呼ぶ準備がその場で失敗したら（ヘッダーに使えない文字がある など）、送っていないとして止める（タイマーは始めない。PR #252 の ai-review の指摘）
+    try {
+      req = https.request({
       hostname: u.hostname,
       servername: u.hostname,
       port: 443,
@@ -83,7 +85,7 @@ export async function fetchApi(url: string, headers: Record<string, string>, opt
         else cb(null, target.address, target.family);
       }) as never,
       agent: false,
-    }, (res) => {
+      }, (res) => {
       const status = res.statusCode ?? 0;
       res.on("data", (c: Buffer) => {
         size += c.length;
@@ -92,7 +94,13 @@ export async function fetchApi(url: string, headers: Record<string, string>, opt
       });
       res.on("end", () => { clearTimeout(timer); resolve({ status, contentType: String(res.headers["content-type"] ?? ""), body: Buffer.concat(chunks).toString("utf8") }); });
       res.on("error", () => fail("response"));
-    });
+      });
+    } catch {
+      fail("request-build");
+      return;
+    }
+    // 待つ長さは、つなぐところから読み終わるまでの全部で数える（途中で少しずつ届き続けても、期限で切る）。準備ができてから始める
+    timer = setTimeout(() => { req.destroy(); fail("timeout"); }, left);
     // TLS のつなぎ込みが終わったら、送ったものとみなす（そのあとの失敗は、お金がかかったか分からない）
     // つながっただけ・証明書の確かめで失敗したときは、まだ GET を送っていない（PR #252 の ai-review の指摘）
     req.on("socket", (s) => { s.once("secureConnect", () => { sent = true; }); });

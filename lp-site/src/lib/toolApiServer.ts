@@ -23,6 +23,8 @@ export type ToolApiDeps = {
   approved: (slug: string, version: number, name: string) => Promise<ApprovedApi | null>;
   // 鍵の値（変数がなければ null）
   key: (keyVar: string) => string | null;
+  // 鍵の値から作った印（サーバーの秘密で混ぜたもの。鍵そのものは入れない）。ためた結果の名前に入れ、鍵を差し替えたら前の結果を使わない（PR #252 の ai-review の指摘）
+  keyMark: (value: string) => string;
   cacheGet: (key: string) => Promise<Record<string, unknown> | null>;
   cachePut: (key: string, data: Record<string, unknown>, seconds: number) => Promise<void>;
   // 止めるスイッチ（ダッシュボードの緊急停止）が切れているか（使ってよいとき true）。ためた結果を返す前にも見る（PR #252 の ai-review の指摘）
@@ -40,8 +42,8 @@ const VISITOR_ID = /^[A-Za-z0-9-]{1,64}$/;
 const SLUG = /^[a-z0-9-]{1,40}$/;
 const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 
-// ためた結果の名前（案件・API・承認の版・決まりの中身の印・そろえた引数）
-export const apiCacheKey = (a: ApprovedApi, query: [string, string][]) => sha(JSON.stringify([a.projectId, a.spec.name, a.rev, sha(JSON.stringify(a.spec)), query]));
+// ためた結果の名前（案件・API・承認の版・決まりの中身の印・鍵の印・そろえた引数）
+export const apiCacheKey = (a: ApprovedApi, query: [string, string][], keyMark: string | null = null) => sha(JSON.stringify([a.projectId, a.spec.name, a.rev, sha(JSON.stringify(a.spec)), keyMark, query]));
 
 // 答えに鍵の値が入っていないか。そのままの形・URL の形（encodeURIComponent と、送るときに使う URLSearchParams の両方）・JSON の中の形を探す
 // （送ったときの書き方で返されても見落とさない。PR #252 の ai-review の指摘）
@@ -74,7 +76,7 @@ export async function answerToolApi(body: unknown, deps: ToolApiDeps): Promise<T
 
   // 止めているときは、ためた結果も返さない（予約の関数でも、もう一度見る）
   if (!(await deps.enabled().catch(() => false))) return { ok: false, reason: "unavailable" };
-  const cacheKey = apiCacheKey(a, query);
+  const cacheKey = apiCacheKey(a, query, keyValue ? deps.keyMark(keyValue) : null);
   if (a.spec.cache_sec > 0) {
     const hit = await deps.cacheGet(cacheKey).catch(() => null);
     if (hit) return { ok: true, data: hit };
@@ -108,8 +110,9 @@ export async function answerToolApi(body: unknown, deps: ToolApiDeps): Promise<T
   if (Buffer.byteLength(res.body) > TOOL_API_RESPONSE_MAX) return { ok: false, reason: "failed" };
   let json: unknown;
   try { json = JSON.parse(res.body); } catch { deps.log("tool-api: bad-json"); return { ok: false, reason: "failed" }; }
+  // 応答全体に鍵の値が入っていたら、返す項目に入っていなくても捨てる（返さず・ためない。PR #252 の ai-review の指摘）
+  if (keyValue && containsKey(json, keyValue)) { deps.log("tool-api: key-in-answer"); return { ok: false, reason: "failed" }; }
   const data = pickReturns(a.spec, json);
-  if (keyValue && containsKey(data, keyValue)) { deps.log("tool-api: key-in-answer"); return { ok: false, reason: "failed" }; }
   if (a.spec.cache_sec > 0) await deps.cachePut(cacheKey, data, a.spec.cache_sec).catch(() => {});
   return { ok: true, data };
 }

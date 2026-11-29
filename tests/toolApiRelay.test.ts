@@ -86,6 +86,9 @@ test("つなぐ先は公開の住所だけ。内向きの住所・名前は、�
   const t0 = Date.now();
   await assert.rejects(fetchApi("https://api.example.org/x", {}, { timeoutMs: 100, maxBytes: 1000, lookup: () => new Promise(() => {}) }), (e) => e instanceof ApiFetchError && !e.sent && e.kind === "timeout");
   assert.ok(Date.now() - t0 < 1000);
+  // 呼ぶ準備がその場で失敗したら（ヘッダーに使えない文字）、送っていないとして止め、あとでタイマーが落ちない（PR #252 の ai-review の指摘）
+  await assert.rejects(fetchApi("https://api.example.org/x", { Authorization: "a\nb" }, { timeoutMs: 50, maxBytes: 1000, lookup: async () => [{ address: "8.8.8.8", family: 4 }] }), (e) => e instanceof ApiFetchError && !e.sent && e.kind === "request-build");
+  await new Promise((r) => setTimeout(r, 120));
   // home.arpa などの内向きの名前は、決まりの時点で受け付けない（PR #251 の ai-review で第2段に回した指摘）
   for (const h of ["https://printer.home.arpa/x", "https://x.onion/a", "https://a.alt/b"]) assert.notEqual(apiUrlProblem(h), null, h);
 });
@@ -100,6 +103,7 @@ function deps(over: Partial<ToolApiDeps> & { approvedApi?: ApprovedApi | null } 
     approved: async (_s, _v, name) => (a && a.spec.name === name ? a : null),
     key: () => "SECRET-KEY-123",
     enabled: async () => true,
+    keyMark: (v) => `mark:${v.length}:${v.slice(-1)}`,
     cacheGet: async () => null,
     cachePut: async (key, _d, seconds) => { calls.put.push({ key, seconds }); },
     reserve: async (r) => { calls.reserve++; calls.reserved.push(r.approved); return 1; },
@@ -148,6 +152,14 @@ test("中継: ためた結果があれば、枠を取らずに返す。ためた
   // 同じ版の番号でも、決まりの中身が違えば別の名前（PR #251 の ai-review で第2段に回した指摘）
   assert.notEqual(apiCacheKey(base, q), apiCacheKey({ ...base, spec: { ...spec, returns: [{ path: "daily.max", type: "number" }] } }, q));
   assert.notEqual(apiCacheKey(base, q), apiCacheKey(base, apiQueryOf(spec, { latitude: 36 })!));
+  // 鍵を差し替えたら（鍵の印が変われば）、前の結果を使わない（PR #252 の ai-review の指摘）
+  assert.notEqual(apiCacheKey(base, q, "mark-a"), apiCacheKey(base, q, "mark-b"));
+  const keyedCache = deps({ approvedApi: { projectId: 7, spec: keyed, rev: 1, keyVar: "LAB_API_KEY_7_1" } });
+  await answerToolApi(body({ name: "translate", params: { latitude: 35 } }), keyedCache.d);
+  const k1 = keyedCache.calls.put[0].key;
+  const swapped = deps({ approvedApi: { projectId: 7, spec: keyed, rev: 1, keyVar: "LAB_API_KEY_7_1" }, key: () => "OTHER-KEY-999" });
+  await answerToolApi(body({ name: "translate", params: { latitude: 35 } }), swapped.d);
+  assert.notEqual(swapped.calls.put[0].key, k1);
   // ためない決まりなら、ためた結果を見ない
   const nocache = deps({ approvedApi: { ...base, spec: { ...spec, cache_sec: 0 } }, cacheGet: async () => ({ x: 1 }) });
   await answerToolApi(body({ name: "weather", params: { latitude: 35 } }), nocache.d);
@@ -195,6 +207,10 @@ test("中継: 鍵はサーバーが決めた付け方で付け、答えに鍵の
     assert.equal(echo.calls.put.length, 0);
     assert.match(echo.log.join(), /key-in-answer/);
   }
+  // 返さない項目にだけ鍵が入っていても、応答ごと捨てる（PR #252 の ai-review の指摘）
+  const hidden = deps({ approvedApi: { projectId: 7, spec: keyed, rev: 1, keyVar: "LAB_API_KEY_7_1" }, fetch: async () => ({ status: 200, contentType: "application/json", body: JSON.stringify({ daily: { time: ["t"], max: 1 }, request: { auth: "SECRET-KEY-123" } }) }) });
+  assert.deepEqual(await answerToolApi(body({ name: "translate", params: { latitude: 35 } }), hidden.d), { ok: false, reason: "failed" });
+  assert.equal(hidden.calls.put.length, 0);
   assert.equal(containsKey({ a: "a%2Bb" }, "a+b"), true);
   // 送るときの書き方（URLSearchParams は空白を + にする）で返されても見落とさない（PR #252 の ai-review の指摘）
   const k = "a b+c/=é";

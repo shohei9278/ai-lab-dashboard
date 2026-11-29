@@ -457,6 +457,7 @@ grant execute on function replace_tool_api_specs(integer, jsonb) to service_role
 -- ---- 追加（外部の API の中継）。「追加（外部の API の承認）」のあとに、ここから下だけを実行すればよい ----
 -- 公開サイトの中継（/api/tool-api）が、提供元を呼ぶ前に、回数の枠（API ごとの1日・1ブラウザ・接続元）とお金の枠を、reserve_tool_api の1回の操作で取る（docs/design-tool-limits.md の ②）
 -- 枠を戻すのは、提供元に送っていないと分かったときだけ（settle_tool_api の p_sent が false）。送ったあとは、失敗しても回数もお金も使ったものとして残す
+-- 1ブラウザ1日10回・接続元1日30回は、③ と同じく外部の API 全体で数える（API ごとの1日の回数とお金は API ごとに数える。PR #252 の ai-review の指摘）
 -- お金は、承認した決まりの1回の料金の上限（price_jpy）で数える。有料の API は、1つの API で1日 p_paid_day_max 円まで。今月の分は tool_ai_month_spent に足し、ダッシュボードの月の予算に入れる
 -- 上限の数（1ブラウザ・接続元・有料の1日）は、公開サイトの toolApi.ts の TOOL_API_* を引数で渡す（11/29 に運営者が決めた）
 create table if not exists tool_api_uses (
@@ -533,12 +534,14 @@ begin
   if not found or not s.enabled then return jsonb_build_object('status', 'unavailable'); end if;
   if amount > 0 and (not s.budget_ok or s.budget_until is null or s.budget_until < t or s.budget_month is distinct from to_char(d, 'YYYY-MM')) then return jsonb_build_object('status', 'limit'); end if;
   select count(*) into n_all from tool_api_uses where slug = p_slug and name = p_name and day = d;
-  select count(*) into n_vis from tool_api_uses where slug = p_slug and name = p_name and day = d and visitor_id = p_visitor;
-  select count(*) into n_ip from tool_api_uses where slug = p_slug and name = p_name and day = d and ip_hash = p_ip;
+  select count(*) into n_vis from tool_api_uses where day = d and visitor_id = p_visitor;
+  select count(*) into n_ip from tool_api_uses where day = d and ip_hash = p_ip;
   select coalesce(sum(reserved_jpy), 0) into paid from tool_api_uses where slug = p_slug and name = p_name and day = d;
   if n_all >= daily or n_vis >= p_visitor_max or n_ip >= p_ip_max or (amount > 0 and paid + amount > p_paid_day_max) then return jsonb_build_object('status', 'limit'); end if;
+  -- 書き込む直前に、もう一度今の時刻で確かめる（行の鍵を待つ間に、日付をまたいだ・お金がかかる API の予算の印の期限が切れたら取らない。PR #252 の ai-review の指摘）
   t := clock_timestamp();
   if (t at time zone 'Asia/Tokyo')::date <> d or p_ip_day <> d then return jsonb_build_object('status', 'limit'); end if;
+  if amount > 0 and s.budget_until < t then return jsonb_build_object('status', 'limit'); end if;
   insert into tool_api_uses (slug, version, name, visitor_id, ip_hash, day, reserved_jpy) values (p_slug, p_version, p_name, p_visitor, p_ip, d, amount) returning id into rid;
   return jsonb_build_object('status', 'ok', 'id', rid);
 end $$;

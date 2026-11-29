@@ -5,8 +5,8 @@
 // 外部のライブラリを読み込まない（ダッシュボードと公開サイトの両方から読む）
 
 // 上限（11/29 に運営者が「案のとおり」で決めた）
-export const TOOL_API_VISITOR_DAY_MAX = 10; // 1ブラウザ1日（API ごと）
-export const TOOL_API_IP_DAY_MAX = 30; // 1 IP 1日（API ごと）
+export const TOOL_API_VISITOR_DAY_MAX = 10; // 1ブラウザ1日（③ と同じく、外部の API 全体で数える）
+export const TOOL_API_IP_DAY_MAX = 30; // 1 IP 1日（外部の API 全体で数える）
 export const TOOL_API_PAID_DAY_JPY = 100; // 有料の API の1日の上限（1つの API ごと。③ の1日100円とは別に数える）
 export const TOOL_API_RESPONSE_MAX = 100_000; // 提供元の応答の大きさの上限（バイト）
 export const TOOL_API_TIMEOUT_MS = 5_000; // 提供元を待つ長さ

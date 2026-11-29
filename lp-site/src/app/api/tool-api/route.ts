@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
 import { ipOf } from "@/lib/ipMark";
@@ -45,6 +46,8 @@ async function handle(req: Request): Promise<Response> {
     ip: ipOf(req),
     approved: (slug, version, name) => approved(slug, version, name).catch(() => null),
     key: (keyVar) => (isApiKeyVar(keyVar) ? process.env[keyVar]?.trim() || null : null),
+    // 鍵の印は、サーバーだけが持つ値で混ぜる（ためた結果の表に、鍵から戻せる値を置かない）
+    keyMark: (value) => crypto.createHmac("sha256", process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").update(`tool-api-key|${value}`).digest("hex").slice(0, 32),
     enabled: async () => {
       const { data, error } = await supabase().from("tool_ai_settings").select("enabled").eq("id", 1).maybeSingle();
       return !error && (data as { enabled?: unknown } | null)?.enabled === true;
