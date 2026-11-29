@@ -17,7 +17,7 @@ export function ToolApiApproval({ id, apis, digest, approvedAll }: { id: number;
   const [checking, setChecking] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
-  const invalid = apis.some((a) => !a.spec);
+  const invalid = apis.some((a) => !a.spec || !!a.shownProblem);
   const needKey = apis.some((a) => a.spec?.key);
   const allApproved = approvedAll;
 
@@ -41,7 +41,7 @@ export function ToolApiApproval({ id, apis, digest, approvedAll }: { id: number;
       <div>
         <h3 className="font-bold">外部の API の承認</h3>
         <p className="text-xs text-ink-2">
-          AIが書いた API の決まりを読んで、承認か却下を決めます。承認すると、ツールから呼ぶ仕組みができしだい作り始められます。却下すると、この案件は終わります。
+          AIが書いた API の決まりを読んで、承認か却下を決めます。承認したあと、下の「用意した（済み）」で作り始めます。却下すると、この案件は終わります。
         </p>
       </div>
       {apis.map((a, i) => (
@@ -50,6 +50,7 @@ export function ToolApiApproval({ id, apis, digest, approvedAll }: { id: number;
             <span className="font-medium">{a.spec ? a.spec.name : a.what}</span>
             {a.approved ? <span className="ml-2 text-xs" style={{ color: "var(--good)" }}>✓ 承認済み（版{a.approved.rev}）</span> : null}
           </p>
+          {a.spec && a.shownProblem && !a.approved ? <p className="text-xs" style={{ color: "var(--critical)" }}><span aria-hidden>! </span>承認できません: {a.shownProblem}</p> : null}
           {a.spec ? <SpecDetail a={a} present={present} /> : <p className="text-xs" style={{ color: "var(--critical)" }}><span aria-hidden>! </span>決まりが正しくないため承認できません: {a.error}</p>}
         </div>
       ))}

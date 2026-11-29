@@ -3,13 +3,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { keyOf, maybeResearchWants, sameDemand, wants, wantsText, WANT_RESEARCH_MIN } from "../src/lib/wants";
+import { NEED_KINDS } from "../src/lib/needs";
 
 // 欲しい仕組み（運営者が決めた）: アイデアが「要る」「使いたい」と書いたものを数え、何度も出たら使えるサービスを調べ、定例会議に渡す
 
 const idea = (title: string, payload: Record<string, unknown>, o: { practice?: number; ago?: string } = {}) =>
   db().prepare("INSERT INTO idea_candidates (at, batch_id, label, author_model, title, payload, practice) VALUES (datetime('now', ?), 'b', 'A', 'claude-opus-5-5', ?, ?, ?)")
     .run(o.ago ?? "-1 days", title, JSON.stringify(payload), o.practice ?? 0);
-// 外部の API はまだない仕組み（保存の場所・その場で AI は 11/29 に使えるようにしたので、数えない）
+// 11/29 に、保存の場所・その場で AI・外部の API を全部使えるようにしたので、今は「まだない仕組み」がない。
+// 数え方を確かめるため、このテストの中だけ、外部の API をまだない仕組みとして扱う（使えるようになった仕組みは数えない、という作りはそのまま）
+(NEED_KINDS.api as { ready: boolean }).ready = false;
 const api = (what = "天気予報") => ({ needs: [{ kind: "api", what, why: "外のデータを出す" }] });
 const wish = (name: string) => ({ api_wish: { name, purpose: "使う", key: false, sends: "なし" } });
 const reset = () => db().exec("DELETE FROM idea_candidates; DELETE FROM research");

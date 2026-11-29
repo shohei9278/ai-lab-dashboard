@@ -41,8 +41,8 @@ import { researchText } from "./research";
 import { budgetState } from "./budget";
 import { deepAllowance, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
-import { apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
-import { TOOL_API_VISITOR_DAY_MAX, apiKeyVar } from "../../lp-site/src/lp/toolApi";
+import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
+import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, redactShown, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
   db, getSettings, saveSettings,
@@ -954,7 +954,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
   let dataNote = "なし（コードの中に書く）";
   try {
     const deep = deepContext(p);
-    rules = toolRules(deep, shortToolPage(p.aim), p.genre, aiAllowed(p), sharedAllowed(p));
+    rules = toolRules(deep, shortToolPage(p.aim), p.genre, aiAllowed(p), sharedAllowed(p), apiAllowedSpecs(p));
     if (deep?.data) dataNote = `window.labData（${deep.data.rows.length}件）。${deep.data.spec.note}。案件の画面の「データを保存」から JSON を取れます`;
   } catch (e) {
     rules = `（作るときの決まりを出せませんでした: ${e instanceof Error ? e.message : String(e)}）`;
@@ -1028,7 +1028,8 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   if (sharedSpec === null && usesToolShared(t) && sharedAllowed(p)) throw new Error("window.labShared を使うときは、共有の保存の決まり（lab-shared）を添えてください");
   // Google Fonts の読み込みは、どのツールでも staticToolIssues の最初で外してから見る（じっくり案件でも使える）
   // 第2引数（deep）で変わるのは長さの上限だけ。Claude Code で作ったものは、上で TOOL_HTML_MAX（80,000文字）まで見たので、既定のままでよい
-  const issues = staticToolIssues(t, false, { ai: !!aiSpec, shared: !!sharedSpec });
+  // 外部の API は、案件で承認した名前だけ使える（決まりは承認のときに決まっているので、ツールには添えない。toolApiApproval.ts）
+  const issues = staticToolIssues(t, false, { ai: !!aiSpec, shared: !!sharedSpec, api: apiAllowedSpecs(p)?.map((s) => s.name) });
   if (issues.length) throw new Error(`決まりに合わないため入れられません: ${issues.join(" / ")}`);
   db().prepare("UPDATE approvals SET status = 'approved', comment = ?, decided_at = datetime('now') WHERE id = ?").run(`${by} で作ったツールを入れた`, approvalId);
   // 台本を入れ替える（台本なしで入れ直したら消す）。取り込みが失敗したら前の台本に戻す
@@ -1325,7 +1326,22 @@ function scriptStrings(js: string): string[] {
 // deep: じっくり案件のとき（コードの上限は TOOL_DEEP_CODE_MAX）
 // opts.ai: その場で AI を呼ぶ窓口（window.labAi）を使ってよいか（人が許した案件で、AIへの指示を添えたときだけ。toolAi.ts）
 // 窓口のチェックは、今の禁止の項目に足す（置き換えない。alert・window.open などは CSP では止められないため。docs/design-tool-limits.md）
-export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean } = {}): string[] {
+// ブロックのコメント（/* … */）を空白に置き換える。1回だけ前から読む（終わりのないコメントは、そこから後ろを全部消す）
+export function stripBlockComments(s: string): string {
+  let out = "";
+  let i = 0;
+  for (;;) {
+    const start = s.indexOf("/*", i);
+    if (start < 0) return out + s.slice(i);
+    out += `${s.slice(i, start)} `;
+    const end = s.indexOf("*/", start + 2);
+    if (end < 0) return out;
+    i = end + 2;
+  }
+}
+
+// opts.api: 外部の API を使える案件で、承認した API の名前（なければ、window.labApi を使えない）
+export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[] } = {}): string[] {
   const src = html.replace(/<link[^>]*\bhref\s*=\s*["']https:\/\/fonts\.googleapis\.com\/[^"']*["'][^>]*>/gi, "").replace(/@import\s+url\(\s*["']?https:\/\/fonts\.googleapis\.com\/[^)]*\)\s*;?/gi, "");
   const rules: [RegExp, string][] = [
     [/\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|navigator\.sendBeacon/, "外部と通信している（通信は遮断されるので動かない）"],
@@ -1338,6 +1354,18 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
   const issues = rules.filter(([re]) => re.test(src)).map(([, msg]) => msg);
   if (!opts.ai && usesToolAi(src)) issues.push("その場で AI を呼ぶ窓口（window.labAi）を使っている（この案件では許されていない）");
   if (!opts.shared && usesToolShared(src)) issues.push("みんなで共有する保存の窓口（window.labShared）を使っている（この案件では許されていない）");
+  if (usesToolApi(src)) {
+    if (!opts.api?.length) issues.push("外部の API の窓口（window.labApi）を使っている（この案件では許されていない）");
+    else {
+      // 名前を文字で書いて呼んでいるものは、承認した名前かを見る（変数で渡したもの・組み立てた名前は、公開サイトのサーバーが断る）
+      // 空白・コメントを挟んでも見つけ、名前が文字だけで書かれ、すぐ後に , か ) が来るときだけ照らし合わせる（PR #253 の ai-review の指摘）
+      // ブロックのコメントは先に1回で消してから探す（探す式の中でコメントを飛ばすと、コメントが続くときに組み合わせが増えて長く止まる。PR #253 の ai-review の指摘）
+      const gap = String.raw`(?:\s|\/\/[^\n]*\n)*`;
+      const callRe = new RegExp(String.raw`labApi${gap}\.${gap}call${gap}\(${gap}(["'\x60])((?:(?!\1)[^\\$\n])*)\1${gap}[,)]`, "g");
+      const unknown = [...new Set([...stripBlockComments(src).matchAll(callRe)].map((m) => m[2]))].filter((n) => !opts.api!.includes(n));
+      if (unknown.length) issues.push(`承認していない外部の API（${unknown.join("・")}）を呼んでいる（呼べるのは ${opts.api.join("・")}）`);
+    }
+  }
   const max = deep ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
   if (html.length > max) issues.push(`長すぎる（${html.length}文字。${max}文字以内${deep ? "。データは window.labData のまま使い、コードに書き写さない" : ""}）`);
   if (!/<script[\s>]/i.test(html)) issues.push("スクリプトがなく、ツールとして動かない");
@@ -1413,8 +1441,29 @@ const TOOL_AI_RULE = `- この案件は、その場で AI を呼べる（人が�
   - 入力欄に、名前・住所など個人を特定できる情報を書かせない（placeholder でも求めない）
   - 窓口の名前（labAi）を、画面の文・コメントに書かない（使っているかを、この名前で見分けている）`;
 
+// 外部の API を使える案件のツールの決まり（docs/design-tool-limits.md の ②。人が承認した案件だけに、承認した API の使い方を渡す）
+// 鍵の値・呼ぶ先の URL の組み立て方は渡さない（呼ぶのは公開サイトのサーバー）
+export function toolApiRule(specs: ToolApiSpec[]): string {
+  const list = specs.map((s) => {
+    const params = s.params.map((p) => `${p.name}（${p.type === "string" ? `文字列・${p.max_len}文字まで` : p.type === "number" ? `数・${p.min}〜${p.max}` : `${p.choices.map((c) => JSON.stringify(c)).join("・")} のどれか`}${p.required ? "・必須" : "・なくてもよい"}）`).join("、") || "なし";
+    const returns = s.returns.map((r) => `"${r.path}"（${r.type}${r.path.includes("[]") ? " の配列" : ""}）`).join("、");
+    // 写す文は、URL・呼ぶ先のホスト名・鍵の変数の名前を伏せてから写す（前に承認した決まりに入っていても、依頼文には出さない。PR #253 の ai-review の指摘）
+    return `  - "${s.name}": ${redactShown(s.purpose, s)}（${redactShown(s.provider, s)}）。渡せる引数: ${redactShown(params, s)}。返る data の項目: ${redactShown(returns, s)}。送るのは「${redactShown(s.sends, s)}」。全体で1日${s.daily_max}回まで${s.cache_sec ? `・同じ引数の答えは${s.cache_sec}秒ためて使い回す` : ""}`;
+  }).join("\n");
+  return `- この案件は、人が承認した外部の API を使える。window.labApi && window.labApi.call(名前, { 引数 }) で呼ぶ（Promise。{ ok: true, data } か { ok: false, reason }。reason は unavailable（使えない。公開前の自動テスト・プレビュー・動画の録画では必ずこれ）・limit（今日はここまで）・invalid（名前や引数が決まりに合わない）・failed（うまくいかなかった）。答えが返るまで最大${Math.round(TOOL_API_WAIT_MS / 1000)}秒）
+  - 呼べる API（名前は文字でそのまま書く。これ以外は呼べない）:
+${list}
+  - data は { "項目の場所": 値 } の形。「[]」を含む項目は配列。見つからない・型が違う値は null なので、null でも崩れないようにする
+  - 呼ぶのは、訪問者が選んだ・押したときだけ（自動で何度も呼ばない。開いたときに1回だけ呼ぶのはよい）。1ブラウザ1日${TOOL_API_VISITOR_DAY_MAX}回まで（外部の API 全体で）なので、連打しても1回だけ呼ぶ
+  - ok でないとき（とくに unavailable・limit）も、API なしで遊べる作りにする（決まった例の値で見せる など）。limit のときは「今日はここまで」と伝える
+  - 外のサービスのデータを使っていることと、提供元の名前を、画面のどこかに小さく書く（提供元の決まりで、出典の書き方が決まっていれば従う）
+  - 答えの文字は textContent で出す（innerHTML に入れない）。訪問者に、名前・住所など個人を特定できる情報を入れさせない
+  - 窓口の名前（labApi）を、画面の文・コメントに書かない（使っているかを、この名前で見分けている）`;
+}
+
 // shared: みんなで共有する保存を使える案件か（人が許した案件だけ。toolAi.ts の sharedAllowed。ルーティンへの依頼文だけで渡す）
-export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false, shared = false): string {
+// api: 外部の API を使える案件の、承認した API の決まり（toolApiApproval.ts の apiAllowedSpecs。ルーティンへの依頼文だけで渡す）
+export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false, shared = false, api: ToolApiSpec[] | null = null): string {
   return `守ること:
 - 1つのHTMLの断片だけを書く（<style> と <script> を含めてよい。<html><head><body> は書かない）
 ${deep ? deepToolNote(deep.data) : `${FONT_RULE}。必要なデータはコードの中に書く`}
@@ -1422,8 +1471,8 @@ ${ASSET_RULE}
 - localStorage・sessionStorage・Cookie・IndexedDB・alert・confirm・prompt・window.open は使えない（エラーになる）。別のページを開くリンクも動かない
 - 次に開いたときにも残したいもの（見つけたもの・最高記録など）は、window.labStore で残せる。window.labStore && window.labStore.get() で前の値（なければ null）、window.labStore.set(値) で残す（どちらも Promise。値は JSON にできる形で${TOOL_STORE_MAX.toLocaleString("en-US")}文字まで。そのツール専用で、使う人のブラウザの中にだけ残る）。ないとき・残せないときも、その場では遊べる作りにする
 ${MOTION_RULE}
-${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
-- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai || shared ? `（例外は、${[ai ? "訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すとき" : "", shared ? "訪問者が選んだ・遊び終えたときに、選んだ番号とスコアの数だけを window.labShared に渡すとき" : ""].filter(Boolean).join("と、")}だけ）` : ""}
+${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}${api?.length ? `${toolApiRule(api)}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
+- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai || shared || api?.length ? `（例外は、${[ai ? "訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すとき" : "", shared ? "訪問者が選んだ・遊び終えたときに、選んだ番号とスコアの数だけを window.labShared に渡すとき" : "", api?.length ? "訪問者が選んだ・押したときに、決まりの引数だけを window.labApi.call に渡すとき" : ""].filter(Boolean).join("と、")}だけ）` : ""}
 - 名前・メールアドレスなど個人を特定できる情報は入力させない
 - スマホ幅（360px）でも崩れない。prefers-color-scheme でライト・ダークの両方で読めるようにする
 ${short ? `${FIT_SCREEN_RULE}\n` : ""}${isGachaGenre(genre) ? `${GACHA_STAGING_RULE}\n` : ""}- 日本語。開いた瞬間に使い方が分かるようにする。入力欄は空にし、入力例は placeholder で見せる（入力例の値で、結果を最初から出しておかない。結果は利用者が入力・選択・ボタンを押したときにすぐ表示する）。すぐ試したい人のために「例で試す」ボタンを置いてもよい
@@ -2005,6 +2054,9 @@ function autoPublishBlocked(p: ProjectRow, review: Review): string | null {
   // その場で AI を呼ぶツールは、AIへの指示を人が確かめて承認するまで公開しない（呼んだ側の p は作る前のものなので、読み直す）
   const now = getProject(p.id);
   if (now && aiSpecPending(now)) return "その場で AI を呼ぶツールは、AIへの指示を人が確かめてから公開するため";
+  // 外部の API を使うツールは、人が公開を承認する（docs/design-tool-limits.md の ②。AI だけでは公開しない）
+  const html = now ? toolHtmlOf(now) : null;
+  if (html && usesToolApi(html)) return "外部の API を使うツールは、人が確かめてから公開するため";
   const n = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'auto-publish' AND at >= datetime('now', '-7 days')").get() as { n: number }).n;
   if (n >= s.autoPublishPerWeek) return `直近7日に人の承認なしで公開した件数が上限（${s.autoPublishPerWeek}件）に達したため`;
   return null;

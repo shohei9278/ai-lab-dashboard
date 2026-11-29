@@ -588,3 +588,26 @@ language sql security definer set search_path = public as $$
 $$;
 revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
 grant execute on function purge_tool_ai_ip() to service_role;
+
+-- ---- 追加（外部の API を使えるようにする）。「追加（外部の API の中継）」のあとに、ここから下だけを実行すればよい ----
+-- ためた結果を読む。公開中の同じ版で公開の中身にその名前があり、サーバーが確かめた承認が今の承認と同じで、止めるスイッチが切れているときだけ返す
+-- 確かめと取り出しを1回の操作で行う（読んでから取り出すまでの間に、非公開・承認の取り消し・緊急停止があっても返さない。PR #252 の ai-review の指摘）
+-- {"status": "hit", "data": …} か {"status": "miss"} か {"status": "unavailable"}
+create or replace function get_tool_api_cache(p_slug text, p_version integer, p_name text, p_project_id integer, p_rev integer, p_spec jsonb, p_key_var text, p_key text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  d jsonb;
+begin
+  perform 1 from lps where slug = p_slug and status = 'published' and version = p_version and project_id = p_project_id
+    and jsonb_typeof(content->'tool'->'api') = 'array' and (content->'tool'->'api') ? p_name for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  perform 1 from tool_api_specs a where a.project_id = p_project_id and a.name = p_name and a.rev = p_rev and a.spec = p_spec and a.key_var is not distinct from p_key_var for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  perform 1 from tool_ai_settings where id = 1 and enabled for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  select c.data into d from tool_api_cache c where c.key = p_key and c.expires_at > now();
+  if not found then return jsonb_build_object('status', 'miss'); end if;
+  return jsonb_build_object('status', 'hit', 'data', d);
+end $$;
+revoke all on function get_tool_api_cache(text, integer, text, integer, integer, jsonb, text, text) from public, anon, authenticated;
+grant execute on function get_tool_api_cache(text, integer, text, integer, integer, jsonb, text, text) to service_role;

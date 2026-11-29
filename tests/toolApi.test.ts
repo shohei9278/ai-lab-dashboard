@@ -2,10 +2,11 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
-import { approveToolApis, getProject, rejectToolApis } from "../src/lib/loop";
+import { approveToolApis, getProject, rejectToolApis, staticToolIssues, stripBlockComments, toolRules } from "../src/lib/loop";
+import { withToolAi } from "../src/lib/publish";
 import { needsOf } from "../src/lib/needs";
-import { apiApprovalOf, apiSyncStarted, apiKeyRowFor, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiNeedsView, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "../src/lib/toolApiApproval";
-import { apiKeyVar, apiUrlProblem, isApiKeyVar, toolApiSpecOf, type ToolApiSpec } from "../lp-site/src/lp/toolApi";
+import { apiAllowedSpecs, apiApprovalOf, apiSyncStarted, apiKeyRowFor, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiNeedsView, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "../src/lib/toolApiApproval";
+import { apiKeyVar, apiSpecShownProblem, apiUrlProblem, isApiKeyVar, toolApiSpecOf, type ToolApiSpec } from "../lp-site/src/lp/toolApi";
 import { apiKeyPresence } from "../lp-site/src/lib/toolApiKeys";
 
 // 外部の API の決まりと承認（docs/design-tool-limits.md の ②。第1段）
@@ -47,6 +48,24 @@ test("API の決まりの形: 正しければ決まり、だめなら理由", ()
     { ...spec, daily_max: 0 }, { ...spec, cache_sec: -1 }, { ...spec, cache_sec: 1.5 },
   ];
   for (const bad of bads) assert.equal(typeof toolApiSpecOf(bad), "string", JSON.stringify(bad));
+});
+
+test("依頼文に写すものに、URL・呼ぶ先のホスト名・鍵の変数があれば承認できない。決まりの形としては正しいまま（前の承認を無効にしない）、依頼文では伏せる（PR #253 の ai-review の指摘）", () => {
+  const bads = [{ ...spec, purpose: "https://api.open-meteo.com/v1 を呼ぶ" }, { ...spec, provider: "api.open-meteo.com" }, { ...spec, sends: "LAB_API_KEY_1_1 を付ける" }, { ...keyed, price_basis: "見積もり ftp://x.org" },
+    { ...spec, params: [{ name: "q", type: "choice", choices: ["API.OPEN-METEO.COM"], required: false }] }, { ...spec, returns: [{ path: "result.LAB_API_KEY_1_1", type: "string" }] }, { ...spec, name: "lab_api_key_x" }];
+  for (const bad of bads) {
+    const s = toolApiSpecOf(bad);
+    assert.equal(typeof s, "object", JSON.stringify(bad).slice(0, 80));
+    assert.match(String(apiSpecShownProblem(s as ToolApiSpec)), /書かないでください/, JSON.stringify(bad).slice(0, 80));
+    // 承認の確かめでも止まる
+    assert.match(apiNeedsProblem([{ what: "x", why: "", spec: s as ToolApiSpec, error: null }]) ?? "", /書かないでください/);
+  }
+  assert.equal(apiSpecShownProblem(toolApiSpecOf(spec) as ToolApiSpec), null);
+  // 依頼文では伏せる
+  const leaky = toolApiSpecOf({ ...spec, purpose: "天気（https://api.open-meteo.com/v1 から）", provider: "Open-Meteo api.open-meteo.com", sends: "緯度 LAB_API_KEY_9_9" }) as ToolApiSpec;
+  const line = toolRules(null, false, null, false, false, [leaky]).split("\n").find((l) => l.includes('"weather":'))!;
+  assert.doesNotMatch(line, /open-meteo\.com|https:|LAB_API_KEY/i);
+  assert.match(line, /天気（（伏せた） から）/);
 });
 
 test("呼ぶ先の URL: https・決まったホストだけ。IP アドレスや内向きの名前は受け付けない", () => {
@@ -255,4 +274,53 @@ test("却下: 承認を書き始めたことがない案件は、Supabase に頼
     const noApi = addWaiting([{ kind: "asset", what: "絵", why: "" }]);
     await assert.rejects(rejectToolApis(noApi, ""), /API の要るもの/);
   });
+});
+
+// ---- 第3段: 使えるようにする（docs/design-tool-limits.md の ②） ----
+
+test("使ってよい API: 人が「済み」にした、API の要るものが今の形のまま全部承認された案件だけ", () => {
+  const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }]);
+  const p = () => getProject(id)!;
+  assert.equal(apiAllowedSpecs(p()), null);
+  const s = apiNeedsOf(p())[0].spec!;
+  saveApiApprovals(id, [{ spec: s, keyId: null, rev: 1 }]);
+  assert.equal(apiAllowedSpecs(p()), null); // まだ「済み」にしていない
+  db().prepare("UPDATE projects SET needs_done = 1 WHERE id = ?").run(id);
+  assert.deepEqual(apiAllowedSpecs(p())?.map((x) => x.name), ["weather"]);
+  // 決まりが変わったら、承認し直すまで使えない
+  db().prepare("UPDATE projects SET needs = ? WHERE id = ?").run(JSON.stringify(needsOf([{ kind: "api", what: "天気", why: "", api: { ...spec, daily_max: 5 } }])), id);
+  assert.equal(apiAllowedSpecs(p()), null);
+});
+
+test("作るときの決まり・機械のチェック・公開の中身: 承認した API の名前だけ使え、公開の中身に入る", () => {
+  const s = toolApiSpecOf(spec) as ToolApiSpec;
+  const rule = toolRules(null, false, null, false, false, [s]);
+  assert.match(rule, /window\.labApi && window\.labApi\.call/);
+  assert.match(rule, /"weather": 入れた街の明日の天気を出す（Open-Meteo）/);
+  assert.match(rule, /latitude（数・-90〜90・必須）/);
+  assert.match(rule, /"daily\.weather_code\[\]"（number の配列）/);
+  assert.doesNotMatch(rule, /api\.open-meteo\.com|LAB_API_KEY/); // 呼ぶ先の URL と鍵の変数は渡さない
+  assert.doesNotMatch(toolRules(null), /labApi/);
+  const html = '<div id="a"></div><script>window.labApi.call("weather",{latitude:35}).then(function(r){})</script>';
+  assert.match(staticToolIssues(html).join(), /window\.labApi）を使っている（この案件では許されていない）/);
+  assert.deepEqual(staticToolIssues(html, false, { api: ["weather"] }), []);
+  assert.match(staticToolIssues(html.replace('"weather"', '"other_api"'), false, { api: ["weather"] }).join(), /承認していない外部の API（other_api）/);
+  // 空白・コメントを挟んだ呼び方も見つけ、組み立てた名前・変数は照らし合わせない（PR #253 の ai-review の指摘）
+  const issuesOf = (code: string) => staticToolIssues(`<script>${code}</script>`, false, { api: ["weather"] }).join();
+  for (const code of ['window.labApi.call ("other_api", a)', "labApi . call(\n 'other_api')", "labApi./* x */call(/* y */`other_api`,{})", 'labApi.call(// c\n"other_api")', 'labApi.call("")']) assert.match(issuesOf(code), /承認していない外部の API/, code);
+  // コメントが続いても長く止まらない（PR #253 の ai-review の指摘）
+  const t0 = Date.now();
+  staticToolIssues(`<script>labApi.call${"/**/".repeat(20000)}x("a"${"/* */ ".repeat(5000)}</script>`, false, { api: ["weather"] });
+  staticToolIssues(`<script>labApi.call(${"/*".repeat(20000)}</script>`, false, { api: ["weather"] });
+  assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0}ms`);
+  assert.equal(stripBlockComments("a/*x*/b/*y"), "a b ");
+  for (const code of ['labApi.call("weather", a)', 'labApi.call ( "weather" )', 'labApi.call("wea" + "ther")', "labApi.call(`${n}`)", "labApi.call(name)", 'labApi.call("other" + x)']) assert.doesNotMatch(issuesOf(code), /承認していない/, code);
+  // 公開の中身: 承認した案件で、ツールが labApi を使うときだけ名前を入れる
+  const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }]);
+  saveApiApprovals(id, [{ spec: s, keyId: null, rev: 1 }]);
+  db().prepare("UPDATE projects SET needs_done = 1 WHERE id = ?").run(id);
+  const p = getProject(id)!;
+  assert.deepEqual((withToolAi(p, { tool: { html } }) as { tool: { api?: string[] } }).tool.api, ["weather"]);
+  assert.equal((withToolAi(p, { tool: { html: "<script>1</script>" } }) as { tool: { api?: string[] } }).tool.api, undefined);
+  assert.equal((withToolAi({ ...p, needs_done: 0 }, { tool: { html } }) as { tool: { api?: string[] } }).tool.api, undefined);
 });
