@@ -44,6 +44,13 @@ export function missingOf(v: unknown): MissingNeed[] {
   return out;
 }
 
+// 案に足りない仕組みが書いてあるか（形が正しくなくても、何か書いてあれば true）。案件にしない・敗者復活にしない判断に使う
+// （「どう作るか」を書き忘れた項目は missingOf では捨てるが、今ない仕組みに頼る案であることは変わらないので、すり抜けさせない。PR #258 の ai-review の指摘）
+export function missingDeclared(v: unknown): boolean {
+  if (!Array.isArray(v)) return v !== undefined && v !== null && v !== "" && !(typeof v === "object" && !Object.keys(v).length);
+  return v.some((x) => (typeof x === "string" && x.trim() !== "") || (!!x && typeof x === "object" && Object.values(x as Record<string, unknown>).some((y) => typeof y === "string" && y.trim() !== "")));
+}
+
 // 直近7日の実験枠の案のうち、今ない仕組みを使う案（missing が1件以上）とそうでない案の数（頼んだ区分ではなく、案の中身で数える）
 // 手で出した実験枠の案も数える（実験枠の中の割合なので）
 export function exploreMissingDone(): { withMissing: number; without: number } {

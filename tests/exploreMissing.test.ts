@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { EXPLORE_MANUAL, exploreDone, exploreMissingDone, exploreMissingPlan, exploreStats, missingOf } from "../src/lib/explore";
-import { EXPLORE_FREE_RULE, reviveIdea } from "../src/lib/loop";
+import { EXPLORE_MANUAL, exploreDone, exploreMissingDone, exploreMissingPlan, exploreStats, missingDeclared, missingOf } from "../src/lib/explore";
+import { EXPLORE_FREE_RULE, getProject, reviveIdea } from "../src/lib/loop";
 
 // 実験枠を枠なしにする第2段（docs/design-idea-free.md）
 
@@ -68,4 +68,31 @@ test("指示と採点: 実験枠だけ仕組みの枠を外し、「本当に作
   assert.match(loop, /今ない仕組みが要ること自体では減点しない/);
   // 足りない仕組みのある案は、案件にしないで候補として残す（acceptOne）
   assert.match(loop, /kind: "missing-skipped"|"missing-skipped"/);
+});
+
+test("書きかけの足りない仕組みも、書いてあれば案件にしない・敗者復活にしない（PR #258 の ai-review の指摘）", async () => {
+  for (const v of [[{ what: "ログイン", why: "続きから遊ぶ" }], [{ what: "ログイン" }], ["ログインが要る"], [{ how: "x" }]]) {
+    assert.equal(missingDeclared(v), true, JSON.stringify(v));
+    assert.equal(missingOf(v).length, 0); // 形としては正しくないが
+  }
+  for (const v of [undefined, null, [], "", [{}], [{ what: " " }], {}]) assert.equal(missingDeclared(v), false, JSON.stringify(v));
+  db().exec("DELETE FROM idea_candidates");
+  const idea = { title: "ログインして続きから遊ぶ", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, kind: "tool", aim: "return", missing: [{ what: "ログイン", why: "続きから遊ぶ" }] };
+  const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(cand(1, idea)).lastInsertRowid);
+  await assert.rejects(reviveIdea(req), /今ない仕組みが要るため/);
+});
+
+test("手で出した実験枠の案を敗者復活させても、実験枠の案件として数える（PR #258 の ai-review の指摘）", async () => {
+  db().exec("DELETE FROM idea_candidates");
+  const idea = { title: "手で出した実験枠の案", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, kind: "tool", aim: "spread" };
+  const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(cand(EXPLORE_MANUAL, idea)).lastInsertRowid);
+  const id = await reviveIdea(req);
+  assert.equal(getProject(id)!.explore, 1);
+  await new Promise((r) => setTimeout(r, 50)); // 作り始め（裏で失敗する）を待つ
+});
+
+test("答えの見本の missing の欄は、実験枠のときだけ見せる（PR #258 の ai-review の指摘）", () => {
+  const loop = fs.readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  assert.match(loop, /\$\{explore \? `"missing":\[\{"what":/);
+  assert.doesNotMatch(loop, /（実験枠の案で、今ない仕組みが要るときだけ。ふつうは書かない）/);
 });
