@@ -1,10 +1,11 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
-import { decide, getProject, staticToolIssues, startDevUpload } from "../src/lib/loop";
+import { db, saveSettings } from "../src/lib/db";
+import { decide, getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
-import { aiAllowed, aiEverApproved, aiSpecFor, aiSpecPending, approveAiSpec, approvedAiSpec, currentAiDigest, replaceAiSpec } from "../src/lib/toolAi";
+import { aiAllowed, aiEverApproved, aiSpecFor, aiSpecPending, approveAiSpec, approvedAiSpec, currentAiDigest, replaceAiSpec, toolHtmlForFix } from "../src/lib/toolAi";
+import { SPEND_FRESH_MS, budgetOk, monthSpentOf } from "../src/lib/toolAiSync";
 import { takeAiScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiLimitsOf, toolAiSpecOf, usesToolAi } from "../lp-site/src/lp/toolAi";
@@ -183,4 +184,43 @@ test("取り込みの失敗で戻すとき: 同じ指示を書いた別の取り
   const undo = replaceAiSpec(other, html, spec);
   undo();
   assert.equal(aiSpecFor(other, html), null);
+});
+
+test("作るときの決まり: その場で AI の決まりは、人が許した案件のときだけ渡す", () => {
+  assert.ok(!toolRules(null).includes("window.labAi.ask"));
+  const rules = toolRules(null, false, null, true);
+  assert.ok(rules.includes("window.labAi.ask"));
+  assert.ok(rules.includes('id="lab-ai"'));
+});
+
+test("直す人に渡すツール: 添えてある AI への指示を、入れるときと同じ形で最後に付け、取り出すと同じ指示に戻る", () => {
+  const id = addProject({ needs: aiNeeds, needsDone: 1, html });
+  assert.equal(toolHtmlForFix(id, html), html);
+  const tricky = { ...spec, instruction: "</script><b>x</b> と書かない" };
+  replaceAiSpec(id, html, tricky);
+  const out = toolHtmlForFix(id, html);
+  const r = takeAiScript(out);
+  assert.equal(r.html.trim(), html);
+  assert.deepEqual(toolAiSpecOf(JSON.parse(r.json!)), tricky);
+});
+
+test("止めるスイッチと予算: 予算内と書くのは、今月の額を最近読めていて、月の予算に届いていないときだけ", () => {
+  const now = Date.parse("2026-11-29T03:00:00Z");
+  saveSettings({ toolAiMonthJpy: 10, toolAiMonth: "2026-11", toolAiMonthAt: new Date(now - 60_000).toISOString(), monthlyBudgetJpy: 1_000_000 });
+  assert.equal(budgetOk(now), true);
+  // 読めたのが古い
+  saveSettings({ toolAiMonthAt: new Date(now - SPEND_FRESH_MS - 1).toISOString() });
+  assert.equal(budgetOk(now), false);
+  // 読めたのが前の月の分
+  saveSettings({ toolAiMonthAt: new Date(now - 60_000).toISOString(), toolAiMonth: "2026-10" });
+  assert.equal(budgetOk(now), false);
+  // 一度も読めていない
+  saveSettings({ toolAiMonth: "2026-11", toolAiMonthAt: "" });
+  assert.equal(budgetOk(now), false);
+  saveSettings({ toolAiMonthJpy: 0, toolAiMonth: "", toolAiMonthAt: "", monthlyBudgetJpy: 10000 });
+});
+
+test("今月の額の答え: 月と額がそろっているときだけ使う（月は Supabase が集計した時点のもの）", () => {
+  assert.deepEqual(monthSpentOf({ month: "2026-11", spent: "12.345" }), { month: "2026-11", spent: 12.35 });
+  for (const bad of [null, 3, { spent: 1 }, { month: "2026-1", spent: 1 }, { month: "2026-11", spent: -1 }, { month: "2026-11", spent: "x" }]) assert.equal(monthSpentOf(bad), null, JSON.stringify(bad));
 });

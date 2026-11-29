@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 import { db, type ApprovalRow } from "@/lib/db";
 import { approvedDeepData, devRequestText, getProject, logEvent, startDevUpload, type Lp } from "@/lib/loop";
 import { labTokenOk } from "@/lib/toolRoutine";
+import { toolHtmlForFix } from "@/lib/toolAi";
 
 // 案件のツールを作るルーティン（クラウドの Claude Code）専用の入口（toolRoutine.ts・docs/routine-tool-build.md）
 // 合言葉（LAB_TOOL_TOKEN）を Authorization: Bearer で送ったときだけ使える。[id] は開発待ちの番号
@@ -33,7 +34,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
   if (file === "tool") {
     const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
-    return html ? text(html) : new Response("Not found", { status: 404 });
+    // 添えてある AI への指示があれば、入れるときと同じ形で付ける（toolAi.ts）
+    return html ? text(toolHtmlForFix(p.id, html)) : new Response("Not found", { status: 404 });
   }
   if (file === "status") {
     // 入れたあと、チェック・動作の確かめ・紹介ページづくりがどこまで進んだか（案件の今の判断待ちと、新しい経過）

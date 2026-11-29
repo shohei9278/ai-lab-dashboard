@@ -108,7 +108,7 @@ alter table lp_views add column if not exists inapp text;
 -- 取るのと残りを確かめるのは reserve_tool_ai の1回の操作で行う（同時に呼ばれても上限を超えないよう、1つの鍵で順番にする）
 -- お金がかかったか分からない呼び出しは、取っておいた額のまま残す（spent_jpy が null なら reserved_jpy で数える）
 -- 上限（1日100円・月3,100円・1ブラウザ1日10回）は、11/28 に運営者が決めた。ブラウザの番号は訪問者の側で作るので、接続元（IP）の印でも1日30回までにする（11/29 に運営者が決めた）
--- 接続元の印は、日替わりの値で混ぜた IP のハッシュ（IP そのものは残さない）。次の日の最初の予約で消す（1日分だけ数える）
+-- 接続元の印は、日替わりの値で混ぜた IP のハッシュ（IP そのものは残さない）。日が替わったら消す（予約のときと、ダッシュボードが5分ごとに呼ぶ purge_tool_ai_ip。1日分だけ残す）
 -- 止めるスイッチと、ダッシュボードの月の予算が残っているかは、ダッシュボードが tool_ai_settings に書く
 create table if not exists tool_ai_settings (
   id integer primary key check (id = 1),
@@ -118,6 +118,7 @@ create table if not exists tool_ai_settings (
   month_cap_jpy numeric not null default 3100,
   visitor_day_max integer not null default 10,
   ip_day_max integer not null default 30,
+  rev bigint not null default 0,               -- ダッシュボードが書くたびに進める番号。古い書き込みが後から届いても上書きしない（set_tool_ai_flags）
   updated_at timestamptz not null default now()
 );
 insert into tool_ai_settings (id) values (1) on conflict (id) do nothing;
@@ -183,11 +184,35 @@ revoke all on function settle_tool_ai(bigint, numeric) from public, anon, authen
 grant execute on function reserve_tool_ai(text, integer, text, text, numeric) to service_role;
 grant execute on function settle_tool_ai(bigint, numeric) to service_role;
 
--- 今月（日本時間）に使った額（円）。ダッシュボードが月の予算に数えるために読む
-create or replace function tool_ai_month_spent() returns numeric
-language sql security definer set search_path = public as $$
-  select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) from tool_ai_uses
-  where day >= date_trunc('month', (now() at time zone 'Asia/Tokyo')::date)::date
-$$;
+-- 今月（日本時間）に使った額（円）と、どの月の分か（YYYY-MM）。ダッシュボードが月の予算に数えるために読む
+-- 月は、集計した時点の月を一緒に返す（月の境目で答えが翌月に届いても、前の月の分を翌月の分と取り違えない）
+create or replace function tool_ai_month_spent() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  d date := (now() at time zone 'Asia/Tokyo')::date;
+  m date := date_trunc('month', d)::date;
+  total numeric;
+begin
+  select coalesce(sum(coalesce(spent_jpy, reserved_jpy)), 0) into total from tool_ai_uses where day >= m;
+  return jsonb_build_object('month', to_char(m, 'YYYY-MM'), 'spent', total);
+end $$;
 revoke all on function tool_ai_month_spent() from public, anon, authenticated;
 grant execute on function tool_ai_month_spent() to service_role;
+
+-- ダッシュボードが、止めるスイッチと予算の印を書く。今より新しい番号のときだけ書く（古い書き込みが後から届いても戻さない）。書いたら true
+create or replace function set_tool_ai_flags(p_enabled boolean, p_budget_ok boolean, p_rev bigint) returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  update tool_ai_settings set enabled = p_enabled, budget_ok = p_budget_ok, rev = p_rev, updated_at = now() where id = 1 and rev < p_rev;
+  return found;
+end $$;
+revoke all on function set_tool_ai_flags(boolean, boolean, bigint) from public, anon, authenticated;
+grant execute on function set_tool_ai_flags(boolean, boolean, bigint) to service_role;
+
+-- 前の日（日本時間）までの接続元の印を消す。予約が来なくても消えるよう、ダッシュボードが5分ごとに呼ぶ（1日分だけ残す）
+create or replace function purge_tool_ai_ip() returns void
+language sql security definer set search_path = public as $$
+  update tool_ai_uses set ip_hash = null where ip_hash is not null and day < (now() at time zone 'Asia/Tokyo')::date
+$$;
+revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
+grant execute on function purge_tool_ai_ip() to service_role;

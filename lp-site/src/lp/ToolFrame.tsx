@@ -24,6 +24,8 @@ import { TOOL_AI_INPUT_MAX, type ToolAiAnswer } from "./toolAi";
 // onDepth: 遊びの深さ（遊んだ時間・結果を出した回数・結果の種類）の区切りを超えたときに呼ぶ（公開サイトだけ。playDepth.ts）
 export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, illustration, images, fill = false, storeKey, fit = false, askAi }: { html: string; title: string; onUse?: () => void; onDepth?: (e: DepthEvent) => void; onError?: (e: { name: string; line: number }) => void; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; storeKey?: string; fit?: boolean; askAi?: (input: string) => Promise<ToolAiAnswer> }) {
   const aiBusy = useRef(false);
+  // 枠の中身の世代（入れ替わるたびに進める）。その場で AI の答えを、頼んだときの中身にだけ返すため
+  const docGen = useRef(0);
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   // 縮めて収めるときの、枠（外の箱）の大きさ。測るまでは縮めない
@@ -53,7 +55,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   // （useEffect だと、新しい中身が前と同じエラーを先に送って、捨てられることがあった。PR #125 の ai-review の指摘）
   // 受け取る側は入れ替えのあとも付けたままなので、聞き直し（ping）は要らない
   const errSeen = useRef(new Set<string>());
-  useLayoutEffect(() => { errSeen.current = new Set(); }, [doc]);
+  useLayoutEffect(() => { errSeen.current = new Set(); docGen.current += 1; }, [doc]);
   const tracking = !!onDepth;
   useEffect(() => {
     if (!tracking) return;
@@ -99,7 +101,9 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
       }
       if (e.data.__lab === "ai-ask" && typeof e.data.id === "number") {
         const id = e.data.id;
-        const reply = (a: ToolAiAnswer) => ref.current?.contentWindow?.postMessage({ __lab: "ai-answer", id, ...a }, "*");
+        // 頼んだときの中身のままのときだけ答える（答えを待つ間にツールが入れ替わったら、前のツールへの答えを新しいツールに渡さない。PR #241 の ai-review の指摘）
+        const asked = docGen.current;
+        const reply = (a: ToolAiAnswer) => { if (docGen.current === asked) ref.current?.contentWindow?.postMessage({ __lab: "ai-answer", id, ...a }, "*"); };
         if (!askAi) { reply({ ok: false, reason: "unavailable" }); return; }
         if (typeof e.data.input !== "string" || e.data.input.length > TOOL_AI_INPUT_MAX) { reply({ ok: false, reason: "invalid" }); return; }
         if (aiBusy.current) { reply({ ok: false, reason: "failed" }); return; }

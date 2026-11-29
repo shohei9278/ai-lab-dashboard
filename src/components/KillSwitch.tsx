@@ -10,12 +10,15 @@ export function KillSwitch({ active }: { active: boolean }) {
   async function toggle() {
     if (!active && !confirm("実行中のものも含めて、すべての処理を止めます。よろしいですか？")) return;
     setBusy(true);
-    await fetch("/api/settings", {
+    const res = await fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ killSwitch: !active }),
-    });
+    }).catch(() => null);
     setBusy(false);
+    // 公開サイトのツールの「その場で AI」に伝わらなかったら、知らせる（ダッシュボードの中は止まっている。toolAiSync.ts）
+    const d = (await res?.json().catch(() => null)) as { toolAiSyncError?: unknown } | null;
+    if (typeof d?.toolAiSyncError === "string") alert(d.toolAiSyncError);
     router.refresh();
   }
 

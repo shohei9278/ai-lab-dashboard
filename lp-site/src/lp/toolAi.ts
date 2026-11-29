@@ -39,8 +39,9 @@ export function toolAiSpecOf(v: unknown): ToolAiSpec | string {
 export const usesToolAi = (html: string): boolean => /\blabAi\b/.test(html);
 
 // 「その場でAIを呼ぶ」を使えるようにしたか。false のあいだは、公開サイトのサーバー（/api/tool-ai）が、どんな頼みにも unavailable と答える
-// （人が承認した指示が公開の中身にあっても、AI を呼ばない。ダッシュボードの needs.ts の ready と一緒に true にする。PR #241 の ai-review の指摘）
-export const TOOL_AI_LIVE = false;
+// （人が承認した指示が公開の中身にあっても、AI を呼ばない。PR #241 の ai-review の指摘）。11/29 に、ダッシュボードの needs.ts の ready と一緒に true にした
+// 急いで止めたいときは、ダッシュボードの緊急停止（公開サイトに伝わる）か、ここを false にして出し直す
+export const TOOL_AI_LIVE = true;
 
 // ---- AI を呼ぶときの費用（公開サイトのサーバー /api/tool-ai。docs/design-tool-limits.md の ③） ----
 // モデルは Claude Haiku 5.5（運営者が決めた）。料金は 100万トークンあたり入力 0.10ドル・出力 0.50ドル（入力が10万トークンまで）

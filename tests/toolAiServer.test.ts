@@ -154,8 +154,9 @@ test("枠の中の窓口: window.labAi.ask がページとやりとりして答�
   }
 });
 
-test("使えるようにするまでは: どんな頼みにも unavailable と答え、額も取らず AI も呼ばない（PR #241 の ai-review の指摘）", async () => {
-  assert.equal(TOOL_AI_LIVE, false);
+test("使えるようにしていないときは: どんな頼みにも unavailable と答え、額も取らず AI も呼ばない（PR #241 の ai-review の指摘）", async () => {
+  // 11/29 に使えるようにした（needs.ts の ready と一緒）
+  assert.equal(TOOL_AI_LIVE, true);
   const f = fakeDeps({ live: false });
   assert.deepEqual(await answerToolAi(body, f.deps), { ok: false, reason: "unavailable" });
   assert.equal(f.reserved.length, 0);

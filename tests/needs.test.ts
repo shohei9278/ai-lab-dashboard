@@ -52,9 +52,9 @@ test("人の作業待ち（PR #91 の2回目の ai-review の指摘）: 長く�
   assert.equal(deepAllowance(), before);
 });
 
-test("人の作業待ち（PR #91 の ai-review の指摘）: まだない仕組み（保存の場所・API・AI）が要る案件は、まだ「済み」にできない", () => {
-  const id = add([{ kind: "asset", what: "効果音" }, { kind: "ai", what: "AIが名前を付ける" }]);
-  assert.throws(() => markNeedsDone(id), /まだない仕組み（その場でAIを呼ぶ）が要るため/);
+test("人の作業待ち（PR #91 の ai-review の指摘）: まだない仕組み（保存の場所・API）が要る案件は、まだ「済み」にできない（その場で AI は 11/29 に使えるようにした）", () => {
+  const id = add([{ kind: "asset", what: "効果音" }, { kind: "store", what: "みんなの投票を残す" }]);
+  assert.throws(() => markNeedsDone(id), /まだない仕組み（保存の場所）が要るため/);
   assert.equal(getProject(id)!.needs_done, 0);
 });
 

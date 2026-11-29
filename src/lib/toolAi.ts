@@ -105,3 +105,12 @@ export function approveAiSpec(p: Pick<ProjectRow, "id" | "lp" | "needs" | "needs
   }
   return ok;
 }
+
+// 今のツールを、直す人（ルーティン・運営者の手元の Claude Code）に渡すときの HTML。添えてある AI への指示があれば、
+// 入れるときと同じ形（lab-ai）で最後に付ける（直したツールを入れ直すときに、指示が抜けて AI を使えなくならないように）
+export function toolHtmlForFix(projectId: number, html: string): string {
+  const s = aiSpecFor(projectId, html);
+  if (!s) return html;
+  const json = JSON.stringify({ instruction: s.spec.instruction, inputMax: s.spec.inputMax, outputMax: s.spec.outputMax }).replace(/</g, "\\u003c");
+  return `${html}\n<script type="application/json" id="lab-ai">${json}</script>\n`;
+}

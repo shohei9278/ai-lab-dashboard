@@ -23,6 +23,8 @@
 3. 依頼文の「作るときの決まり」に沿って、ツール（1つの HTML の断片。`<html><head><body>` は書かない）を作ります
    - 長さの上限・外部との通信をしない・保存の領域を使わない などの決まりは、入れるときにダッシュボードが確かめます
    - 画像（素材）は、依頼文に書いてある `window.labAssets.images.名前` で読みます。この環境からは画像そのものを取りに行けないので、読み込めないときも崩れない作りにします
+   - 依頼文の決まりに「その場で AI を呼べる」とある案件だけ、`window.labAi.ask` を使えます。AI への指示は、ツールの最後に `<script type="application/json" id="lab-ai">` で添えます（決まりに書いてある形）。直すときに `?file=tool` で読んだツールの最後に付いている lab-ai も、消さずに残して入れます（指示を変えるときは中身を直します。変えると、人が公開の承認でもう一度確かめます）
+   - この環境からは AI は呼べません（`window.labAi.ask` は unavailable を返します）。AI を使えないときの遊び方で動くことを確かめます
 4. 確かめます
    - `npm ci` のあと、`npx tsx scripts/tool-preview.mts <ツールのHTML>` で、公開と同じ枠に入れたページ（`data/tool-preview/index.html`）を作れます（データは入りません）
    - ブラウザ（Playwright の Chromium）が使えるなら、スマホ幅（360px）で開いて、操作から結果まで動くかを確かめます。動画の台本を付けたら `npx tsx scripts/play-check.mts <ツールのHTML>` でも確かめます（ffmpeg が要ります）
