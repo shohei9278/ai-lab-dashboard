@@ -7,7 +7,8 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
 // 外部の API を使う案件の、API の決まりの承認と却下（docs/design-tool-limits.md の ②。toolApiApproval.ts）
 // 鍵が要る API は、運営者が Vercel に鍵の変数を入れてから承認する。鍵の値はここには出さず、入れる変数の名前だけを出す
-export function ToolApiApproval({ id, apis }: { id: number; apis: ApiNeedView[] }) {
+// digest: 画面に出した決まり一式と鍵の登録の印。承認のときに送り、サーバーの今のものと違えば止まる（apiNeedsDigest）
+export function ToolApiApproval({ id, apis, digest }: { id: number; apis: ApiNeedView[]; digest: string }) {
   const router = useRouter();
   const { run, busy, error } = useLoopAction();
   const [present, setPresent] = useState<Record<string, boolean> | null>(null);
@@ -60,7 +61,7 @@ export function ToolApiApproval({ id, apis }: { id: number; apis: ApiNeedView[] 
       )}
       <div className="flex flex-wrap gap-2 border-t border-line pt-2">
         {!allApproved && (
-          <ActionButton variant="primary" disabled={!!busy || invalid || checking} onClick={() => run("承認しています…", { action: "api-approve", projectId: id })}>
+          <ActionButton variant="primary" disabled={!!busy || invalid || checking} onClick={() => run("承認しています…", { action: "api-approve", projectId: id, digest })}>
             API を承認する
           </ActionButton>
         )}

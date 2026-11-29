@@ -2,9 +2,9 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
-import { getProject, rejectToolApis } from "../src/lib/loop";
+import { approveToolApis, getProject, rejectToolApis } from "../src/lib/loop";
 import { needsOf } from "../src/lib/needs";
-import { apiKeyRowFor, apiKeysPresent, apiNeedsApproved, apiNeedsOf, apiNeedsProblem, apiNeedsView, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "../src/lib/toolApiApproval";
+import { apiApprovalOf, apiKeyRowFor, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiNeedsView, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "../src/lib/toolApiApproval";
 import { apiKeyVar, apiUrlProblem, isApiKeyVar, toolApiSpecOf, type ToolApiSpec } from "../lp-site/src/lp/toolApi";
 import { apiKeyPresence } from "../lp-site/src/lib/toolApiKeys";
 
@@ -51,7 +51,9 @@ test("API の決まりの形: 正しければ決まり、だめなら理由", ()
 
 test("呼ぶ先の URL: https・決まったホストだけ。IP アドレスや内向きの名前は受け付けない", () => {
   assert.equal(apiUrlProblem("https://api.open-meteo.com/v1/forecast"), null);
-  for (const bad of ["ftp://a.org/x", "https://10.0.0.1/x", "https://2130706433/x", "https://svc.internal/x", "https://printer.local/x", "https://intra/x", "notaurl"]) assert.notEqual(apiUrlProblem(bad), null, bad);
+  for (const bad of ["ftp://a.org/x", "https://10.0.0.1/x", "https://2130706433/x", "https://svc.internal/x", "https://printer.local/x", "https://intra/x", "notaurl",
+    // 正規化で消えるもの（PR #251 の ai-review の指摘）
+    "https://api.open-meteo.com:443/v1/forecast", "https://api.open-meteo.com/v1/forecast?", "https://api.open-meteo.com/v1/forecast#", "https://svc.internal./x", "https://api.open-meteo.com./v1", "https://@api.open-meteo.com/v1", "HTTPS://api.open-meteo.com/v1 "]) assert.notEqual(apiUrlProblem(bad), null, bad);
   assert.equal(apiUrlProblem("https://open-meteo.com/en/docs?x=1#y", { allowQuery: true }), null);
 });
 
@@ -139,6 +141,11 @@ test("鍵があるかを公開サイトに聞く: 合言葉・URL がなけれ�
     process.env.LAB_API_CHECK_SECRET = "s".repeat(40);
     saveSettings({ lpBaseUrl: "" });
     await assert.rejects(apiKeysPresent(names), /公開サイトの URL/);
+    // 合言葉は https の公開サイトにだけ送る（PR #251 の ai-review の指摘）
+    saveSettings({ lpBaseUrl: "http://hitoride.example.org/" });
+    let called = false;
+    await assert.rejects(apiKeysPresent(names, (async () => { called = true; return new Response("{}"); }) as typeof fetch), /https ではない/);
+    assert.equal(called, false);
     saveSettings({ lpBaseUrl: "https://hitoride.example.org/" });
     let seen: { url: string; auth: string | null } | null = null;
     const ok = (async (url: string, init?: RequestInit) => {
@@ -157,12 +164,74 @@ test("鍵があるかを公開サイトに聞く: 合言葉・URL がなけれ�
   }
 });
 
-test("却下: 人の作業待ちの API の案件だけ、案件を終える（承認したことがなければ Supabase は呼ばない）", async () => {
-  const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }]);
-  await rejectToolApis(id, "料金が高い");
-  assert.equal(getProject(id)!.stage, "rejected");
-  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'api-reject'").get(id) as { message: string }).message, /料金が高い/);
-  await assert.rejects(rejectToolApis(id, ""), /人の作業待ち/);
-  const noApi = addWaiting([{ kind: "asset", what: "絵", why: "" }]);
-  await assert.rejects(rejectToolApis(noApi, ""), /API の要るもの/);
+// Supabase（PostgREST）への書き込みを、通信を差し替えて受ける
+async function withFakeSupabase(fn: (calls: { method: string; url: string }[], fail: { on: string | null }) => Promise<void>) {
+  const saved = { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY, fetch: globalThis.fetch };
+  process.env.SUPABASE_URL = "https://sb.example.org";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "k";
+  const calls: { method: string; url: string }[] = [];
+  const fail = { on: null as string | null };
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = decodeURIComponent(String(input instanceof Request ? input.url : input));
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    calls.push({ method, url });
+    if (fail.on === method) return new Response(JSON.stringify({ message: "boom" }), { status: 500, headers: { "content-type": "application/json" } });
+    return new Response(null, { status: method === "POST" ? 201 : 204 });
+  }) as typeof fetch;
+  try { await fn(calls, fail); } finally {
+    globalThis.fetch = saved.fetch;
+    for (const [k, v] of [["SUPABASE_URL", saved.url], ["SUPABASE_SERVICE_ROLE_KEY", saved.key]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
+
+test("承認: 画面で見た印が今のものと同じときだけ。案件の承認を今の一式に置き換える（PR #251 の ai-review の指摘）", async () => {
+  await withFakeSupabase(async (calls) => {
+    const map = { ...spec, name: "map", url: "https://tile.example.net/x" };
+    const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }, { kind: "api", what: "地図", why: "", api: map }]);
+    await assert.rejects(approveToolApis(id, "old"), /読み直して/);
+    assert.equal(calls.length, 0);
+    await approveToolApis(id, apiNeedsDigest(getProject(id)!));
+    assert.ok(apiApprovalOf(id, "weather") && apiApprovalOf(id, "map"));
+    assert.equal(apiNeedsApproved(getProject(id)!), true);
+    assert.deepEqual(calls.map((c) => c.method), ["POST", "DELETE"]);
+    // 地図を外して承認し直すと、地図の承認は SQLite からも Supabase からも消す
+    db().prepare("UPDATE projects SET needs = ? WHERE id = ?").run(JSON.stringify(needsOf([{ kind: "api", what: "天気", why: "", api: spec }])), id);
+    calls.length = 0;
+    await approveToolApis(id, apiNeedsDigest(getProject(id)!));
+    assert.equal(apiApprovalOf(id, "map"), null);
+    assert.ok(apiApprovalOf(id, "weather"));
+    assert.match(calls[1].url, /project_id=eq\.\d+.*name=not\.in\.\(weather\)/);
+  });
+});
+
+test("承認と却下は、1つの案件で1つずつ。却下は手元の記録がなくても Supabase の決まりを消し、消せなければ見送らない（PR #251 の ai-review の指摘）", async () => {
+  await withFakeSupabase(async (calls, fail) => {
+    const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }]);
+    fail.on = "DELETE";
+    await assert.rejects(rejectToolApis(id, ""), /もう一度却下/);
+    assert.equal(getProject(id)!.stage, "idea");
+    fail.on = null;
+    // 承認の途中（Supabase を待っている間）に却下が来たら、却下は止める
+    const approving = approveToolApis(id, apiNeedsDigest(getProject(id)!));
+    await assert.rejects(rejectToolApis(id, ""), /ほかで進めています/);
+    await approving;
+    calls.length = 0;
+    await rejectToolApis(id, "やめる");
+    assert.equal(getProject(id)!.stage, "rejected");
+    assert.equal(apiApprovalOf(id, "weather"), null);
+    assert.deepEqual(calls.map((c) => c.method), ["DELETE"]);
+    assert.match(calls[0].url, /tool_api_specs\?project_id=eq\.\d+$/);
+  });
+});
+
+test("却下: 人の作業待ちの API の案件だけ、案件を終える", async () => {
+  await withFakeSupabase(async () => {
+    const id = addWaiting([{ kind: "api", what: "天気", why: "", api: spec }]);
+    await rejectToolApis(id, "料金が高い");
+    assert.equal(getProject(id)!.stage, "rejected");
+    assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'api-reject'").get(id) as { message: string }).message, /料金が高い/);
+    await assert.rejects(rejectToolApis(id, ""), /人の作業待ち/);
+    const noApi = addWaiting([{ kind: "asset", what: "絵", why: "" }]);
+    await assert.rejects(rejectToolApis(noApi, ""), /API の要るもの/);
+  });
 });

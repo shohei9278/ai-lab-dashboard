@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { db, getSettings, type ProjectRow } from "./db";
 import { needsOf, type Need } from "./needs";
 import { apiKeyBinding, apiKeyVar, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
@@ -83,6 +84,12 @@ export function apiNeedsView(p: Pick<ProjectRow, "id" | "needs">): ApiNeedView[]
   });
 }
 
+// 画面に出した API の決まり一式と鍵の登録の印。承認のときに画面から送らせ、今のものと違えば止める（読んでいない内容を承認しない。PR #251 の ai-review の指摘）
+export function apiNeedsDigest(p: Pick<ProjectRow, "id" | "needs">): string {
+  const items = apiNeedsOf(p).map((n) => ({ spec: n.spec, error: n.error, key: n.spec ? apiKeyRowFor(p.id, n.spec)?.id ?? null : null }));
+  return crypto.createHash("sha256").update(JSON.stringify(items)).digest("hex").slice(0, 32);
+}
+
 // 公開サイトに、鍵の変数が入っているかを聞く（値は聞かない。lp-site の /api/tool-api-keys）
 // 聞けないとき（合言葉がない・公開サイトの URL がない・通信の失敗）は、理由を投げる（承認しない側に倒す）
 export const API_KEY_CHECK_TIMEOUT_MS = 10_000;
@@ -92,6 +99,8 @@ export async function apiKeysPresent(names: string[], fetcher: typeof fetch = fe
   if (secret.length < 32) throw new Error("鍵を確かめる合言葉（LAB_API_CHECK_SECRET。32文字以上）が、ダッシュボード（Railway）に入っていません");
   const base = getSettings().lpBaseUrl.replace(/\/+$/, "");
   if (!base) throw new Error("公開サイトの URL（設定の lpBaseUrl）が入っていません");
+  // 合言葉を平文で送らないよう、https の公開サイトにだけ送る（PR #251 の ai-review の指摘）
+  if (!/^https:\/\//i.test(base)) throw new Error("公開サイトの URL（設定の lpBaseUrl）が https ではないため、合言葉を送りません");
   let res: Response;
   try {
     res = await fetcher(`${base}/api/tool-api-keys`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${secret}` }, body: JSON.stringify({ names }), signal: AbortSignal.timeout(API_KEY_CHECK_TIMEOUT_MS), cache: "no-store" });
@@ -116,9 +125,11 @@ export function nextApiRev(projectId: number, spec: ToolApiSpec, keyId: number |
   return prev.spec === JSON.stringify(spec) && prev.key_id === keyId ? prev.rev : prev.rev + 1;
 }
 
-// 承認したものを SQLite に書く（Supabase に書けたあとに呼ぶ）
+// 承認したものを SQLite に書く（Supabase に書けたあとに呼ぶ）。案件の承認を、今の一式に置き換える（一式にない名前の承認は消す。PR #251 の ai-review の指摘）
 export function saveApiApprovals(projectId: number, items: { spec: ToolApiSpec; keyId: number | null; rev: number }[]): void {
   db().transaction(() => {
+    const names = items.map((i) => i.spec.name);
+    db().prepare(`DELETE FROM tool_api_approvals WHERE project_id = ? AND name NOT IN (${names.map(() => "?").join(",") || "''"})`).run(projectId, ...names);
     for (const { spec, keyId, rev } of items) {
       db().prepare("INSERT INTO tool_api_approvals (project_id, name, spec, key_id, rev, approved_at) VALUES (?, ?, ?, ?, ?, datetime('now')) ON CONFLICT (project_id, name) DO UPDATE SET spec = excluded.spec, key_id = excluded.key_id, rev = excluded.rev, approved_at = excluded.approved_at")
         .run(projectId, spec.name, JSON.stringify(spec), keyId, rev);

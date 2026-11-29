@@ -54,13 +54,17 @@ const RETURN_PATH = /^[A-Za-z0-9_$-]{1,40}(\[\])?(\.[A-Za-z0-9_$-]{1,40}(\[\])?)
 const BAD_HEADERS = new Set(["host", "cookie", "content-length", "content-type", "transfer-encoding", "connection", "upgrade", "te", "trailer", "proxy-authorization", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded", "origin", "referer"]);
 
 // 呼ぶ先・案内のページの URL を確かめる（https・決まったホスト・IP アドレスや内向きの名前は受け付けない）
+// URL は正規化で、明示した既定のポート（:443）・空の ? や #・末尾の . などが消えるので、元の文字列でも確かめる（PR #251 の ai-review の指摘）
 export function apiUrlProblem(raw: string, { allowQuery = false } = {}): string | null {
   let u: URL;
   try { u = new URL(raw); } catch { return "URL の形になっていません"; }
-  if (u.protocol !== "https:") return "https の URL だけです";
-  if (u.username || u.password) return "URL にユーザー名やパスワードは入れられません";
-  if (u.port && u.port !== "443") return "ポートの指定は入れられません";
-  if (!allowQuery && (u.search || u.hash)) return "呼ぶ先の URL にはクエリ（?）や # を付けません（引数は params と fixed に書きます）";
+  if (u.protocol !== "https:" || !/^https:\/\//i.test(raw)) return "https の URL だけです";
+  const authority = raw.slice(8).split(/[/?#]/)[0];
+  if (u.username || u.password || authority.includes("@")) return "URL にユーザー名やパスワードは入れられません";
+  if (u.port || authority.includes(":")) return "ポートの指定は入れられません";
+  if (!allowQuery && (u.search || u.hash || /[?#]/.test(raw))) return "呼ぶ先の URL にはクエリ（?）や # を付けません（引数は params と fixed に書きます）";
+  if (/\s/.test(raw)) return "URL に空白は入れられません";
+  if (u.hostname.endsWith(".")) return "ホスト名の最後に . は付けません";
   const h = u.hostname.toLowerCase();
   if (/^[\d.]+$/.test(h) || h.includes(":") || h.startsWith("[")) return "IP アドレスのホストは受け付けません";
   if (!h.includes(".") || /(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|test|invalid|example)$/.test(h)) return "公開のホスト名だけです";

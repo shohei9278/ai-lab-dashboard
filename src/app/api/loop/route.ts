@@ -141,7 +141,7 @@ export async function POST(req: Request) {
       case "api-keys":
         return NextResponse.json({ ok: true, present: await checkToolApiKeys(requireProject(body).id) });
       case "api-approve":
-        await approveToolApis(requireProject(body).id);
+        await approveToolApis(requireProject(body).id, typeof body.digest === "string" ? body.digest : "");
         return NextResponse.json({ ok: true });
       case "api-reject":
         await rejectToolApis(requireProject(body).id, typeof body.reason === "string" ? body.reason : "");

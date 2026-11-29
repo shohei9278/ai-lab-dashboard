@@ -41,7 +41,7 @@ import { researchText } from "./research";
 import { budgetState } from "./budget";
 import { deepAllowance, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
-import { apiKeysPresent, apiNeedsApproved, apiNeedsOf, apiNeedsProblem, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
+import { apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, ensureApiKey, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
 import { TOOL_API_VISITOR_DAY_MAX, apiKeyVar } from "../../lp-site/src/lp/toolApi";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
@@ -736,40 +736,61 @@ export async function checkToolApiKeys(projectId: number): Promise<Record<string
   return apiKeysPresent(names);
 }
 
-// 運営者が、案件の外部の API の決まりを承認する。鍵が要るものは、公開サイトに鍵の変数が入っていないと承認できない（鍵待ち）
-// 承認した決まりは、先に Supabase（公開サイトの中継が読む）に書き、書けたら SQLite に書く
-// ツールから呼ぶ中継ができるまで（api の ready が false のあいだ）は、承認しても「済み」にはできず、人の作業待ちのまま
-export async function approveToolApis(projectId: number): Promise<void> {
-  const p = apiWaitingProject(projectId);
-  const needs = apiNeedsOf(p);
-  const problem = apiNeedsProblem(needs);
-  if (problem) throw new Error(problem);
-  const items = needs.map((n) => {
-    const key = n.spec!.key ? ensureApiKey(p.id, n.spec!) : null;
-    return { spec: n.spec!, keyId: key?.id ?? null, keyVar: key ? apiKeyVar(p.id, key.id) : null, rev: nextApiRev(p.id, n.spec!, key?.id ?? null) };
-  });
-  const vars = items.flatMap((i) => (i.keyVar ? [i.keyVar] : []));
-  const present = await apiKeysPresent(vars);
-  const missing = vars.filter((v) => !present[v]);
-  if (missing.length) throw new Error(`鍵待ち: 公開サイト（Vercel）に ${missing.join("・")} が入っていません。鍵を入れて公開サイトを出し直してから、承認してください`);
-  const now = new Date().toISOString();
-  const { error } = await sb().from("tool_api_specs").upsert(items.map((i) => ({ project_id: p.id, name: i.spec.name, spec: i.spec, key_var: i.keyVar, rev: i.rev, approved_at: now })), { onConflict: "project_id,name" });
-  if (error) throw new Error(`承認した決まりを Supabase に書けませんでした（${error.message.slice(0, 120)}）`);
-  saveApiApprovals(p.id, items);
-  logEvent(p.id, "human", "api-approve", `外部の API の決まりを承認しました（${items.map((i) => `${i.spec.name}: ${i.spec.provider}・版${i.rev}${i.keyVar ? `・鍵 ${i.keyVar}` : ""}`).join(" / ")}）`);
+// 1つの案件の承認と却下は、1つずつ順に行う（承認が Supabase を待つ間に却下が来て、見送った案件に承認が残らないように。PR #251 の ai-review の指摘）
+// ダッシュボードのサーバーは1つなので、この中で数える
+const apiDeciding = new Set<number>();
+async function withApiLock<T>(projectId: number, fn: () => Promise<T>): Promise<T> {
+  if (apiDeciding.has(projectId)) throw new Error("この案件の外部の API の承認か却下を、ほかで進めています。終わってから、画面を読み直してください");
+  apiDeciding.add(projectId);
+  try { return await fn(); } finally { apiDeciding.delete(projectId); }
 }
 
-// 運営者が、案件の外部の API を却下する。案件は終える（見送り）。承認したことがあれば、Supabase の決まりも消す
-export async function rejectToolApis(projectId: number, reason: string): Promise<void> {
-  const p = apiWaitingProject(projectId);
-  if (db().prepare("SELECT 1 FROM tool_api_approvals WHERE project_id = ?").get(p.id)) {
+// 運営者が、案件の外部の API の決まりを承認する。鍵が要るものは、公開サイトに鍵の変数が入っていないと承認できない（鍵待ち）
+// digest: 運営者が画面で見た決まり一式と鍵の登録の印（apiNeedsDigest）。今のものと違えば止める
+// 承認した決まりは、先に Supabase（公開サイトの中継が読む）に書き、書けたら SQLite に書く。どちらも、案件の承認を今の一式に置き換える
+// ツールから呼ぶ中継ができるまで（api の ready が false のあいだ）は、承認しても「済み」にはできず、人の作業待ちのまま
+export function approveToolApis(projectId: number, digest: string): Promise<void> {
+  return withApiLock(projectId, async () => {
+    const p = apiWaitingProject(projectId);
+    if (digest !== apiNeedsDigest(p)) throw new Error("API の決まりか鍵の登録が、画面を開いたあとに変わりました。画面を読み直して、今の内容を確かめてから承認してください");
+    const needs = apiNeedsOf(p);
+    const problem = apiNeedsProblem(needs);
+    if (problem) throw new Error(problem);
+    const items = needs.map((n) => {
+      const key = n.spec!.key ? ensureApiKey(p.id, n.spec!) : null;
+      return { spec: n.spec!, keyId: key?.id ?? null, keyVar: key ? apiKeyVar(p.id, key.id) : null, rev: nextApiRev(p.id, n.spec!, key?.id ?? null) };
+    });
+    if (digest !== apiNeedsDigest(p)) throw new Error("鍵の登録の番号を、いま決めました。画面を読み直して、入れる変数の名前を確かめてから承認してください");
+    const vars = items.flatMap((i) => (i.keyVar ? [i.keyVar] : []));
+    const present = await apiKeysPresent(vars);
+    const missing = vars.filter((v) => !present[v]);
+    if (missing.length) throw new Error(`鍵待ち: 公開サイト（Vercel）に ${missing.join("・")} が入っていません。鍵を入れて公開サイトを出し直してから、承認してください`);
+    // 待っている間に、案件や決まりが変わっていないか（見送った・ほかで決まりが変わった）を確かめ直してから書く
+    const now = apiWaitingProject(projectId);
+    if (digest !== apiNeedsDigest(now)) throw new Error("API の決まりか鍵の登録が、承認の途中で変わりました。画面を読み直してください");
+    const at = new Date().toISOString();
+    const names = items.map((i) => i.spec.name);
+    const up = await sb().from("tool_api_specs").upsert(items.map((i) => ({ project_id: p.id, name: i.spec.name, spec: i.spec, key_var: i.keyVar, rev: i.rev, approved_at: at })), { onConflict: "project_id,name" });
+    if (up.error) throw new Error(`承認した決まりを Supabase に書けませんでした（${up.error.message.slice(0, 120)}）`);
+    const del = await sb().from("tool_api_specs").delete().eq("project_id", p.id).not("name", "in", `(${names.join(",")})`);
+    if (del.error) throw new Error(`今の一式にない承認を Supabase から消せませんでした（${del.error.message.slice(0, 120)}）。もう一度承認してください`);
+    saveApiApprovals(p.id, items);
+    logEvent(p.id, "human", "api-approve", `外部の API の決まりを承認しました（${items.map((i) => `${i.spec.name}: ${i.spec.provider}・版${i.rev}${i.keyVar ? `・鍵 ${i.keyVar}` : ""}`).join(" / ")}）`);
+  });
+}
+
+// 運営者が、案件の外部の API を却下する。案件は終える（見送り）
+// 手元の記録に関係なく、Supabase の決まりを毎回消す（承認の途中で止まって、Supabase にだけ残っている分も消す。消せなければ見送らずに止め、もう一度押せるようにする）
+export function rejectToolApis(projectId: number, reason: string): Promise<void> {
+  return withApiLock(projectId, async () => {
+    const p = apiWaitingProject(projectId);
     const { error } = await sb().from("tool_api_specs").delete().eq("project_id", p.id);
-    if (error) throw new Error(`承認した決まりを Supabase から消せませんでした（${error.message.slice(0, 120)}）`);
+    if (error) throw new Error(`承認した決まりを Supabase から消せませんでした（${error.message.slice(0, 120)}）。もう一度却下してください`);
     db().prepare("DELETE FROM tool_api_approvals WHERE project_id = ?").run(p.id);
-  }
-  setStage(p.id, "rejected");
-  const r = reason.trim().slice(0, 200);
-  logEvent(p.id, "human", "api-reject", `外部の API を却下したため、案件を終えました${r ? `（${r}）` : ""}`);
+    setStage(p.id, "rejected");
+    const r = reason.trim().slice(0, 200);
+    logEvent(p.id, "human", "api-reject", `外部の API を却下したため、案件を終えました${r ? `（${r}）` : ""}`);
+  });
 }
 
 // ---- じっくり案件の開発（ここ = Claude Code で作る） ----
