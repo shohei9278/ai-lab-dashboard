@@ -42,7 +42,7 @@ async function callModel(c: ModelCall): Promise<ModelResult> {
   }
 }
 
-export async function POST(req: Request) {
+async function handle(req: Request): Promise<Response> {
   // 使えるようにしていないときは、中身を読まずに unavailable と答える（PR #241 の ai-review の指摘）
   if (!TOOL_AI_LIVE) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
   const raw = await req.json().catch(() => null);
@@ -50,6 +50,12 @@ export async function POST(req: Request) {
   const visitor = visitorOf(req);
   if (!visitor) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
   const body = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw, visitorId: visitor.id } : raw;
+  // AI への頼みは、すでに持っている正しい Cookie があるときだけ。初めてなら Cookie だけ渡して断る（visitorCookie.ts）
+  if (visitor.fresh) {
+    const res = NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
+    if (visitor.setCookie) res.headers.append("Set-Cookie", visitor.setCookie);
+    return res;
+  }
   const answer = await answerToolAi(body, {
     live: TOOL_AI_LIVE,
     ip: ipOf(req),
@@ -72,4 +78,14 @@ export async function POST(req: Request) {
   const res = NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
   if (visitor.setCookie) res.headers.append("Set-Cookie", visitor.setCookie);
   return res;
+}
+
+// 中で思わぬ失敗（例外）が起きても、決まった形（failed）で答える（入力の中身はログに出さない。PR #245 の ai-review の指摘）
+export async function POST(req: Request) {
+  try {
+    return await handle(req);
+  } catch (e) {
+    console.error("tool-ai: unexpected", e instanceof Error ? e.name : "error");
+    return NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
+  }
 }

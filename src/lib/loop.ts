@@ -1302,7 +1302,7 @@ export const MOTION_RULE = `- スマホの動き（振る・傾ける）を使�
 // ai: その場で AI を呼べる案件か（人が許した案件だけ。toolAi.ts の aiAllowed。ルーティンへの依頼文だけで渡す）
 // みんなで共有する保存を使える案件のツールの決まり（docs/design-tool-limits.md の ①。人が許した案件だけに渡す）
 const TOOL_SHARED_RULE = `- この案件は、みんなで共有する保存を使える（人が許した案件）。window.labShared で、ほかの訪問者と数を共有できる（どれも Promise。失敗は { ok: false, reason }。reason は unavailable（使えない。公開前の自動テスト・プレビュー・動画の録画では必ずこれ）・limit（今日はここまで）・invalid（決まりに合わない）・failed（うまくいかなかった））
-  - window.labShared.pick(番号): 決めた選択肢から1つ選ぶ（1ブラウザ1票。選び直せる）→ { ok: true, op: "pick", counts: 選択肢ごとの人数の配列, mine: 自分の番号 }
+  - window.labShared.pick(番号): 決めた選択肢から1つ選ぶ（1ブラウザ1票。選び直せる）→ { ok: true, op: "pick", counts: 選択肢ごとの人数の配列, mine: 自分の番号 }。番号は choices の並びの 0 から数える（最初の選択肢は pick(0)。counts も同じ並び）
   - window.labShared.score(数): スコアを入れる（1ブラウザの一番よい記録だけ残る）→ { ok: true, op: "score", rank: 何位, total: 何人中, best: 自分の一番よい記録 }
   - window.labShared.count(): これまでに遊んだ人数 → { ok: true, op: "count", players: 人数 }
   - 選択肢とスコアの決まりは、ツールのコードに書かない。ツールの HTML の最後に <script type="application/json" id="lab-shared">{"choices":["選択肢の名前", …],"score":{"order":"desc（大きいほどよい）か asc（小さいほどよい）","min":受け付ける一番小さい数,"max":一番大きい数}}</script> を1つ添える（使うほうだけ書く。choices は2〜${TOOL_SHARED_CHOICES_MAX}個・1つ${TOOL_SHARED_CHOICE_LEN}文字まで・重ならない。入れるときに取り出し、人が公開の承認で確かめる）
@@ -1332,7 +1332,7 @@ ${ASSET_RULE}
 - 次に開いたときにも残したいもの（見つけたもの・最高記録など）は、window.labStore で残せる。window.labStore && window.labStore.get() で前の値（なければ null）、window.labStore.set(値) で残す（どちらも Promise。値は JSON にできる形で${TOOL_STORE_MAX.toLocaleString("en-US")}文字まで。そのツール専用で、使う人のブラウザの中にだけ残る）。ないとき・残せないときも、その場では遊べる作りにする
 ${MOTION_RULE}
 ${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
-- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai ? "（例外は、訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すときだけ）" : ""}
+- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai || shared ? `（例外は、${[ai ? "訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すとき" : "", shared ? "訪問者が選んだ・遊び終えたときに、選んだ番号とスコアの数だけを window.labShared に渡すとき" : ""].filter(Boolean).join("と、")}だけ）` : ""}
 - 名前・メールアドレスなど個人を特定できる情報は入力させない
 - スマホ幅（360px）でも崩れない。prefers-color-scheme でライト・ダークの両方で読めるようにする
 ${short ? `${FIT_SCREEN_RULE}\n` : ""}${isGachaGenre(genre) ? `${GACHA_STAGING_RULE}\n` : ""}- 日本語。開いた瞬間に使い方が分かるようにする。入力欄は空にし、入力例は placeholder で見せる（入力例の値で、結果を最初から出しておかない。結果は利用者が入力・選択・ボタンを押したときにすぐ表示する）。すぐ試したい人のために「例で試す」ボタンを置いてもよい
@@ -2613,6 +2613,14 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     const now = getProject(a.project_id);
     // 印が送られてきたら、今の指示の有無や承認にかかわらず照合する（指示のないコード・承認済みの別の組み合わせに差し替わったときも断る。PR #240 の ai-review の指摘）
     if (now && (opts.aiDigest !== undefined || aiSpecPending(now)) && opts.aiDigest !== currentAiDigest(now)) throw new Error("ツールのコードかAIへの指示が変わりました。画面を読み直して、今の内容を確かめてから承認してください");
+    // 添えた決まり（AI の指示・共有の保存）は、承認リクエストの状態を変える前に承認する。承認できなかったら（印が合わない・許可が取り消された）、
+    // 何も変えずに断る（決まりを承認しないまま公開に進まない。PR #245 の ai-review の指摘）
+    if (now && aiSpecPending(now)) {
+      if (!opts.aiDigest || !approveGateSpecs(now.id, opts.aiDigest) || aiSpecPending(getProject(now.id)!)) {
+        throw new Error("ツールに添えた決まりを承認できませんでした（内容が変わったか、その仕組みを使ってよい案件でなくなりました）。画面を読み直して、今の内容を確かめてください");
+      }
+      logEvent(now.id, "human", "ai-spec", `第${now.lp_version}版のツールに添えた決まり（AIへの指示・共有の保存）を承認しました`);
+    }
   }
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");
   // 開発待ちは、ここ（Claude Code）で作ったツールのHTMLを入れることで進める（承認のボタンでは進めない）
@@ -2666,9 +2674,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     if (action === "reject") rejectPublish(pid);
     else if (action === "revise") await prepareLp(pid, comment);
     else {
-      // その場で AI を呼ぶツールは、人が公開を承認したこのときに、今のコードとAIへの指示の組み合わせを承認する（toolAi.ts）
-      const now = getProject(pid)!;
-      if (opts.aiDigest && approveGateSpecs(pid, opts.aiDigest)) logEvent(pid, "human", "ai-spec", `第${now.lp_version}版のツールに添えた決まり（AIへの指示・共有の保存）を承認しました`);
+      // ツールに添えた決まりは、この関数の最初（承認リクエストの状態を変える前）に承認した（toolAi.ts）
       setStage(pid, "live");
       await announcePublish(pid);
     }

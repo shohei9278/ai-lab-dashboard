@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
+import { decide, getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
 import { aiDigest, approveGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gatesSnapshot, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
 import { takeAiScript, takeSharedScript } from "../lp-site/src/lp/htmlDom";
@@ -185,4 +185,24 @@ test("作るときの決まり: 共有の保存の決まりは、人が許した
   const rules = toolRules(null, false, null, false, true);
   assert.ok(rules.includes("window.labShared.pick"));
   assert.ok(rules.includes('id="lab-shared"'));
+});
+
+test("作るときの決まり: 選択肢の番号は 0 から数えると書き、端末の中だけで処理する決まりに共有の保存の例外も書く（PR #245 の ai-review の指摘）", () => {
+  const rules = toolRules(null, false, null, false, true);
+  assert.ok(rules.includes("最初の選択肢は pick(0)"));
+  assert.ok(rules.includes("選んだ番号とスコアの数だけを window.labShared に渡すとき"));
+  assert.ok(!rules.includes("window.labAi.ask に渡すとき"));
+  const both = toolRules(null, false, null, true, true);
+  assert.ok(both.includes("window.labAi.ask に渡すときと、訪問者が選んだ"));
+});
+
+test("公開の承認: 添えた決まりを承認できないとき（許可が取り消された）は、承認リクエストを変えずに断り、公開に進まない（PR #245 の ai-review の指摘）", async () => {
+  const id = addProject({ needs: storeNeeds, needsDone: 1, html });
+  replaceGateSpec("shared", id, html, spec);
+  const digest = currentGateDigest(getProject(id)!)!;
+  db().prepare("UPDATE projects SET needs_done = 0 WHERE id = ?").run(id);
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'p', 'r', '{}')").run(id).lastInsertRowid);
+  await assert.rejects(decide(ap, "approve", undefined, { aiDigest: digest }), /承認できませんでした/);
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
+  assert.equal(getProject(id)!.stage, "lp");
 });

@@ -14,7 +14,7 @@ const nonNegInt = (v: unknown): v is number => typeof v === "number" && Number.i
 // Supabase の関数が断った理由を、枠に返す理由にする（stale: 印の日付が今日でない・知らない理由は failed）
 const reasonOf = (status: unknown): ToolSharedReason => (status === "limit" || status === "unavailable" || status === "invalid" ? status : "failed");
 
-export async function POST(req: Request) {
+async function handle(req: Request): Promise<Response> {
   // 使えるようにしていないときは、中身を読まずに unavailable と答える
   if (!TOOL_SHARED_LIVE) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
   const raw = await req.json().catch(() => null);
@@ -22,6 +22,13 @@ export async function POST(req: Request) {
   const visitor = visitorOf(req);
   if (!visitor) return NextResponse.json({ ok: false, reason: "unavailable" }, { headers: { "Cache-Control": "no-store" } });
   const body = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...raw, visitorId: visitor.id } : raw;
+  // 書き込み（pick・score）は、すでに持っている正しい Cookie があるときだけ。初めてなら Cookie だけ渡して断る（visitorCookie.ts）
+  const op = (raw as { op?: { op?: unknown } } | null)?.op?.op;
+  if (visitor.fresh && op !== "count") {
+    const res = NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
+    if (visitor.setCookie) res.headers.append("Set-Cookie", visitor.setCookie);
+    return res;
+  }
   const answer = await answerToolShared(body, {
     live: TOOL_SHARED_LIVE,
     ip: ipOf(req),
@@ -57,4 +64,14 @@ export async function POST(req: Request) {
   const res = NextResponse.json(answer, { headers: { "Cache-Control": "no-store" } });
   if (visitor.setCookie) res.headers.append("Set-Cookie", visitor.setCookie);
   return res;
+}
+
+// 中で思わぬ失敗（例外）が起きても、決まった形（failed）で答える（入力の中身はログに出さない。PR #245 の ai-review の指摘）
+export async function POST(req: Request) {
+  try {
+    return await handle(req);
+  } catch (e) {
+    console.error("tool-shared: unexpected", e instanceof Error ? e.name : "error");
+    return NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
+  }
 }
