@@ -319,6 +319,10 @@ export const ideaUsesMechanism = (idea: Pick<Idea, "needs">, m: IdeaMechanism) =
 
 // 頼みに沿う案か（deepOnly: 作り込む所を書いた tool の案・mechanism: その仕組みを要るものに書いた案）
 export const askedIdeaFits = (x: Idea, deepOnly: boolean, mechanism?: IdeaMechanism) => (!deepOnly || isDeepIdea(x)) && (!mechanism || ideaUsesMechanism(x, mechanism));
+// ねらいに合わせて形（tool・lp）を直す前に見られる分だけ（作り込む所を書いたか・使う仕組みを書いたか）。形は、そろえたあとに askedIdeaFits で見る
+// （形の書き間違い（広がるのに lp など）は、ねらいに合わせて直るので、ここでは落とさない。PR #255 の ai-review の指摘）
+export const askedIdeaFitsBeforeAlign = (x: Idea, deepOnly: boolean, mechanism?: IdeaMechanism) =>
+  (!deepOnly || (typeof x.deep === "string" && x.deep.trim().length > 0)) && (!mechanism || ideaUsesMechanism(x, mechanism));
 
 // deepOnly: 運営者が「じっくり案件だけ」を頼んだとき。全件を tool のじっくり案件で出させ、そうでない案は捨てる
 // mechanism: 運営者が「使う仕組み」を選んだとき。どの案にもその仕組みを要るものに書かせ、書いていない案は捨てる（deepOnly と一緒に使う）
@@ -392,14 +396,15 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
   });
   // 「作り込むツールだけ」「使う仕組み」を頼んだときは、頼みに沿わない案を、ねらいごとの件数で切る前に外す
   // （先に件数で切ると、沿わない案が枠を使い、沿う案が件数を超えたとして落ちる。PR #255 の ai-review の指摘）
-  const asked = out.ideas.filter((x) => askedIdeaFits(x, deepOnly, mechanism));
+  // 形（tool・lp）はねらいに合わせて直るので、ここでは形を見ずにふるい、そろえたあとにもう一度見る
+  const asked = out.ideas.filter((x) => askedIdeaFitsBeforeAlign(x, deepOnly, mechanism));
   // ねらいと形をそろえる。頼んだねらいにない案は候補にしない（運営者が絞ったねらい・配分を0にしたねらいの案件ができないように）
   const { ideas, dropped } = alignIdeaAims(asked, aims);
   for (const d of dropped) {
     logEvent(null, "system", "idea-aim-skip", `${modelId ? modelInfo(modelId).label : "AI"}の案「${String(d.idea.title).slice(0, 60)}」は、頼んだねらい（${aims.map((a) => AIMS[a].label).join("・")}）にない、または件数を超えた「${AIMS[d.aim].label}」だったため、候補にしませんでした`);
   }
   // 「作り込むツールだけ」を頼んだときは、全部じっくりのときも、作り込む所を書いた tool の案だけを残す（書いていない案は頼みに沿っていないため。PR #231 の ai-review の指摘）
-  return ideas.slice(0, count);
+  return ideas.filter((x) => askedIdeaFits(x, deepOnly, mechanism)).slice(0, count);
 }
 
 // explore: 実験枠の案か（explore.ts）。採点するAIに伝わらないように、Idea には入れず別に渡す
@@ -1104,12 +1109,14 @@ const DESIGN_DIRECTIONS = [
 // 人が許した仕組みで、ツールが外に送るもの（紹介ページ・設計書を書く AI に渡す）。許していない案件では空
 // 紹介ページが「入力はどこにも送られません」と言い切らないように（その場で AI・外部の API は入力を送る。docs/design-tool-limits.md）
 // API の決まりの「送る情報」が、訪問者の情報を送らない書き方か
-export const sendsNothing = (sends: string) => /^(なし|無し|ない|送らない|特になし|なし。.*)$/.test(sends.trim());
+// 文全体が決まった形のときだけ（「なし。ただし…」のような補足つきは、送るものがありうるので、送らないとは書かない。PR #255 の ai-review の指摘）
+export const sendsNothing = (sends: string) => /^(なし|無し|ない|送らない|特になし)[。.]?$/.test(sends.trim());
 export function toolSendsNote(p: Pick<ProjectRow, "id" | "needs" | "needs_done">): string {
   const api = apiAllowedSpecs(p);
   const lines = [
     aiAllowed(p) ? "その場で AI: 訪問者が入れた文を、答えを作るために AI に送る（保存はしない）" : "",
-    sharedAllowed(p) ? "みんなで共有する保存: 選んだ番号とスコアの数を、ほかの訪問者と共有するために保存する（文や名前は保存しない）" : "",
+    // 投票だけ・人数だけのツールもあるので、扱いうるものを並べ、そのツールが実際に使うものだけを書かせる（PR #255 の ai-review の指摘）
+    sharedAllowed(p) ? "みんなで共有する保存: そのツールが共有する数（選んだ番号・スコア・遊んだ人数のうち、ツールが実際に使うものだけ）を、ほかの訪問者と共有するために保存する（文や名前は保存しない。ツールが使わないものは、保存するとは書かない）" : "",
     // 送る情報が「なし」の API は、問い合わせるだけで訪問者の入力は送らない、と書き分ける（「なし」を送る、と書かない。PR #255 の ai-review の指摘）
     api ? `外部の API: ${api.map((s) => `${redactShown(s.provider, s)}${sendsNothing(s.sends) ? "に問い合わせる（訪問者の入力は送らない）" : `に「${redactShown(s.sends, s)}」を送る`}（${redactShown(s.purpose, s)}）`).join("、")}` : "",
   ].filter(Boolean);

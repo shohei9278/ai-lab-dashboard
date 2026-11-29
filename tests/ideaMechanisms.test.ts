@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { IDEA_MECHANISMS, askedIdeaFits, getProject, ideaUsesMechanism, isIdeaMechanism, sendsNothing, toolGateNote, toolSendsNote, type Idea } from "../src/lib/loop";
+import { IDEA_MECHANISMS, askedIdeaFits, askedIdeaFitsBeforeAlign, getProject, ideaUsesMechanism, isIdeaMechanism, sendsNothing, toolGateNote, toolSendsNote, type Idea } from "../src/lib/loop";
 import { IDEA_MECHANISMS as SHARED, alignIdeaAims } from "../src/lib/aims";
 import { needsOf } from "../src/lib/needs";
 import { saveApiApprovals, apiNeedsOf } from "../src/lib/toolApiApproval";
@@ -27,8 +27,13 @@ test("使う仕組みを頼んだときは、ねらいごとの件数で切る�
   const raw = [idea("使わない案", []), idea("AI を使う案", [{ kind: "ai", what: "一言返す", why: "見せたくなる" }])];
   const naive = alignIdeaAims(raw, ["spread"]).ideas.filter((x) => askedIdeaFits(x as Idea, true, "ai"));
   assert.equal(naive.length, 0); // 前の順番では、1件も残らなかった
-  const fixed = alignIdeaAims(raw.filter((x) => askedIdeaFits(x, true, "ai")), ["spread"]).ideas;
+  const fixed = alignIdeaAims(raw.filter((x) => askedIdeaFitsBeforeAlign(x, true, "ai")), ["spread"]).ideas.filter((x) => askedIdeaFits(x as Idea, true, "ai"));
   assert.deepEqual(fixed.map((x) => x.title), ["AI を使う案"]);
+  // 形を書き間違えた案（広がるのに lp）も、ねらいに合わせて tool に直ってから見るので、落とさない（PR #255 の ai-review の指摘）
+  const wrongKind = { ...idea("形を書き間違えた案", [{ kind: "ai", what: "一言返す", why: "" }]), kind: "lp" } as Idea;
+  assert.equal(askedIdeaFits(wrongKind, true, "ai"), false); // 直す前に見ると落ちる
+  const kept = alignIdeaAims([wrongKind].filter((x) => askedIdeaFitsBeforeAlign(x, true, "ai")), ["spread"]).ideas.filter((x) => askedIdeaFits(x as Idea, true, "ai"));
+  assert.deepEqual(kept.map((x) => [x.title, x.kind]), [["形を書き間違えた案", "tool"]]);
   assert.equal(askedIdeaFits(idea("x", []), false), true);
   assert.equal(askedIdeaFits({ ...idea("x", []), deep: undefined } as Idea, true), false);
 });
@@ -54,9 +59,14 @@ test("ツールのチェック: 人が許した窓口だけ、使っても問題
   assert.match(toolSendsNote(getProject(id)!), /外部の API: Open-Meteoに問い合わせる（訪問者の入力は送らない）（天気）/);
   assert.doesNotMatch(toolSendsNote(getProject(id)!), /「なし」を送る/);
   for (const v of ["なし", "無し", "送らない", " なし "]) assert.equal(sendsNothing(v), true, v);
-  for (const v of ["訪問者が選んだ街の緯度", "なしではない入力", "入力した単語"]) assert.equal(sendsNothing(v), false, v);
+  for (const v of ["訪問者が選んだ街の緯度", "なしではない入力", "入力した単語", "なし。ただし、訪問者が選んだ地域コードは送る", "なし（地域コードは送る）"]) assert.equal(sendsNothing(v), false, v);
+  for (const v of ["なし。", "特になし"]) assert.equal(sendsNothing(v), true, v);
   assert.equal(toolSendsNote(getProject(add([{ kind: "ai", what: "a", why: "" }], 0))!), "");
   assert.match(toolSendsNote(getProject(add([{ kind: "ai", what: "a", why: "" }], 1))!), /訪問者が入れた文を、答えを作るために AI に送る/);
+  // 共有の保存は、そのツールが実際に使う数だけを書かせる（投票だけのツールに「スコアを保存する」と書かない。PR #255 の ai-review の指摘）
+  const store = toolSendsNote(getProject(add([{ kind: "store", what: "投票", why: "" }], 1))!);
+  assert.match(store, /ツールが実際に使うものだけ/);
+  assert.doesNotMatch(store, /選んだ番号とスコアの数を、ほかの訪問者と共有するために保存する/);
 });
 
 test("AI への指示に、仕組みが使えない・まだない前提の古い書き方が残っていない", () => {
