@@ -25,7 +25,8 @@ async function handle(req: Request): Promise<Response> {
   // 書き込み（pick・score）は、すでに持っている正しい Cookie があるときだけ。初めて（Cookie がない・署名が合わない）なら断る。Cookie は /api/tool-visitor でだけ発行する（visitorCookie.ts）
   const op = (raw as { op?: { op?: unknown } } | null)?.op?.op;
   if (visitor.fresh && op !== "count") {
-    return NextResponse.json({ ok: false, reason: "failed" }, { headers: { "Cache-Control": "no-store" } });
+    // Cookie のせいで断ったことを、ふつうの失敗と区別して返す（ページは Cookie を受け取り直してから、もう一度頼む。PR #245 の ai-review の指摘）
+    return NextResponse.json({ ok: false, reason: "failed", visitor: "missing" }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
   const answer = await answerToolShared(body, {
     live: TOOL_SHARED_LIVE,

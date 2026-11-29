@@ -140,7 +140,7 @@ function bumpRev(kind: GateKind, projectId: number, hash: string): number {
 const revOf = (kind: GateKind, projectId: number, hash: string): number =>
   (db().prepare(`SELECT rev FROM ${GATES[kind].revs} WHERE project_id = ? AND html_hash = ?`).get(projectId, hash) as { rev: number } | undefined)?.rev ?? 0;
 
-// 人が公開を承認したときに、今のツールのコードと、添えた決まりの組み合わせを承認する。1つでも承認したら true
+// 人が公開を承認したときに、今のツールのコードと、添えた決まりの組み合わせを承認する。承認した（すでにすべて承認済みで許可もある場合も含む）なら true
 // digest: 運営者がカードで見た組み合わせの印。今のものと違えば承認しない。使ってよい案件でなくなった仕組み（人の作業待ちに戻した など）の決まりは承認しない
 // 最新の案件（コード・許可）と決まりの読み取り、印の照合、承認の書き込みを、1つのトランザクションで行う（照合と書き込みの間に決まりが差し替わらない。PR #244 の ai-review の指摘）
 export function approveGateSpecs(target: number | Pick<ProjectRow, "id">, digest: string): boolean {
@@ -149,11 +149,12 @@ export function approveGateSpecs(target: number | Pick<ProjectRow, "id">, digest
     const p = db().prepare("SELECT id, lp, needs, needs_done FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done"> | undefined;
     const html = p ? toolHtmlOf(p) : null;
     if (!p || !html || currentGateDigest(p) !== digest) return false;
-    // 承認待ちの決まりの仕組みが、どれも使ってよいかを先に確かめる。1つでも許可がなければ、何も書かない
-    // （許可のある片方だけ承認して、公開は断られたのに承認の記録だけ変わる、ということをしない。PR #245 の ai-review の指摘）
-    const pending = KINDS.filter((k) => { const sp = gateSpecFor(k, p.id, html); return !!sp && !sp.approved; });
-    if (pending.some((k) => !gateAllowed(k, p))) return false;
-    let any = false;
+    // 今のコードに添えてある決まりの仕組みが、承認済みかどうかにかかわらず、どれも使ってよいかを先に確かめる。1つでも許可がなければ、何も書かない
+    // （許可のある片方だけ承認して、公開は断られたのに承認の記録だけ変わる・許可が取り消された仕組みの決まりを付けたまま公開に進む、ということをしない。PR #245 の ai-review の指摘）
+    const attached = KINDS.filter((k) => !!gateSpecFor(k, p.id, html));
+    if (!attached.length || attached.some((k) => !gateAllowed(k, p))) return false;
+    const pending = attached.filter((k) => !gateSpecFor(k, p.id, html)!.approved);
+    let any = pending.length === 0; // すべて承認済みで許可もあれば、書かずに true
     for (const kind of pending) {
       const g = GATES[kind];
       const ok = db().prepare(`UPDATE ${g.table} SET approved_at = datetime('now') WHERE project_id = ? AND html_hash = ? AND approved_at IS NULL`).run(p.id, hashOf(html)).changes > 0;

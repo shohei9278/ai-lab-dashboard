@@ -2615,11 +2615,13 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     if (now && (opts.aiDigest !== undefined || aiSpecPending(now)) && opts.aiDigest !== currentAiDigest(now)) throw new Error("ツールのコードかAIへの指示が変わりました。画面を読み直して、今の内容を確かめてから承認してください");
     // 添えた決まり（AI の指示・共有の保存）は、承認リクエストの状態を変える前に承認する。承認できなかったら（印が合わない・許可が取り消された）、
     // 何も変えずに断る（決まりを承認しないまま公開に進まない。PR #245 の ai-review の指摘）
-    if (now && aiSpecPending(now)) {
+    // 決まりが1つでも添えてあれば（承認済みでも）、許可が今もあるかを確かめる（承認済みの仕組みの許可が取り消されていたら、公開に進まない。PR #245 の ai-review の指摘）
+    if (now && currentAiDigest(now)) {
+      const wasPending = aiSpecPending(now);
       if (!opts.aiDigest || !approveGateSpecs(now.id, opts.aiDigest) || aiSpecPending(getProject(now.id)!)) {
         throw new Error("ツールに添えた決まりを承認できませんでした（内容が変わったか、その仕組みを使ってよい案件でなくなりました）。画面を読み直して、今の内容を確かめてください");
       }
-      logEvent(now.id, "human", "ai-spec", `第${now.lp_version}版のツールに添えた決まり（AIへの指示・共有の保存）を承認しました`);
+      if (wasPending) logEvent(now.id, "human", "ai-spec", `第${now.lp_version}版のツールに添えた決まり（AIへの指示・共有の保存）を承認しました`);
     }
   }
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");

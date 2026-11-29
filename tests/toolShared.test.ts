@@ -216,3 +216,18 @@ test("承認: 承認待ちの決まりの仕組みのうち、1つでも許可�
   assert.equal(gateSpecFor("ai", id, html)?.approved, false);
   assert.equal(gateEverApproved(id), false);
 });
+
+test("公開の承認: 承認済みの決まりの仕組みの許可が取り消されていたら、公開に進まない。すべて承認済みで許可もあれば、書かずに通す（PR #245 の ai-review の指摘）", async () => {
+  const id = addProject({ needs: storeNeeds, needsDone: 1, html });
+  replaceGateSpec("shared", id, html, spec);
+  const digest = currentGateDigest(getProject(id)!)!;
+  assert.equal(approveGateSpecs(id, digest), true);
+  // すべて承認済みで許可もある: もう一度呼んでも true（書くものはない）
+  assert.equal(approveGateSpecs(id, digest), true);
+  // 許可が取り消された
+  db().prepare("UPDATE projects SET needs_done = 0 WHERE id = ?").run(id);
+  assert.equal(approveGateSpecs(id, digest), false);
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'p', 'r', '{}')").run(id).lastInsertRowid);
+  await assert.rejects(decide(ap, "approve", undefined, { aiDigest: digest }), /承認できませんでした/);
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
+});
