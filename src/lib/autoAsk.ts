@@ -53,13 +53,14 @@ function askedLastDay(): string[] {
 function candidate(): { next: { row: Row; why: string; kind: AutoKind } | null; waiting: number } {
   const open = "target = 'system' AND status = 'open' AND ai_fix_at IS NULL";
   const fixes = db().prepare(`SELECT id, title, scene, score FROM plan_requests WHERE source = 'review' AND scene = ? AND ${open} AND created_at <= datetime('now', ?) ORDER BY repeats DESC, created_at, id`).all(REVIEW_SCENE, FIX_WAIT) as Row[];
-  const humans = db().prepare(`SELECT id, title, scene, score FROM plan_requests WHERE source = 'human' AND ${open} AND created_at <= datetime('now', ?) ORDER BY created_at, id`).all(HUMAN_WAIT) as Row[];
+  // 運営者が書いた提案と、アイデアの実験枠の足りない仕組みの提案（missing。採点されないので、運営者が書いたものと同じく1時間待って頼む。docs/design-idea-free.md の第3段）
+  const humans = db().prepare(`SELECT id, title, scene, score, source FROM plan_requests WHERE source IN ('human', 'missing') AND ${open} AND created_at <= datetime('now', ?) ORDER BY created_at, id`).all(HUMAN_WAIT) as Row[];
   // 採点で決めるもの（見直しの攻め・AIの社員・会議など）。見直しの守りは、採点されても上の待ちで頼む
   // 朝会の仮の点（provisionalScore.ts）は、7点以上のものだけ頼む（重要そうなものを月曜を待たずに直す。5〜7点は、月曜の定例会議の正式な点を待つ。運営者が決めた）
-  const scored = db().prepare(`SELECT id, title, scene, score, source, score_provisional FROM plan_requests WHERE source != 'human' AND NOT (source = 'review' AND scene = ?) AND ${open} AND score >= ? AND (score_provisional = 0 OR score >= ?) ORDER BY score DESC, created_at, id`).all(REVIEW_SCENE, AUTO_MIN_SCORE, GROWTH_MIN_SCORE) as Row[];
+  const scored = db().prepare(`SELECT id, title, scene, score, source, score_provisional FROM plan_requests WHERE source NOT IN ('human', 'missing') AND NOT (source = 'review' AND scene = ?) AND ${open} AND score >= ? AND (score_provisional = 0 OR score >= ?) ORDER BY score DESC, created_at, id`).all(REVIEW_SCENE, AUTO_MIN_SCORE, GROWTH_MIN_SCORE) as Row[];
   const waiting = fixes.length + humans.length + scored.length;
   if (fixes[0]) return { next: { row: fixes[0], why: "自動: コードの見直しの守りの提案で、1日たっても見送られなかった", kind: "auto-fix" }, waiting };
-  if (humans[0]) return { next: { row: humans[0], why: "自動: 運営者が書いた提案で、1時間たっても見送られなかった", kind: "auto-box" }, waiting };
+  if (humans[0]) return { next: { row: humans[0], why: humans[0].source === "missing" ? "自動: アイデアの実験枠の、足りない仕組みの提案で、1時間たっても見送られなかった（PR は人に回る）" : "自動: 運営者が書いた提案で、1時間たっても見送られなかった", kind: "auto-box" }, waiting };
   const top = scored[0];
   if (!top) return { next: null, waiting };
   const growth = top.source === "review" && top.scene === GROWTH_SCENE;

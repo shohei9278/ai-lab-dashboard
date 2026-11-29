@@ -443,6 +443,18 @@ CREATE TABLE IF NOT EXISTS tool_api_synced (
   project_id INTEGER PRIMARY KEY REFERENCES projects(id),
   at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- 仕組み待ちの案件の、足りない仕組みと提案箱の提案のつながり（missingWait.ts。docs/design-idea-free.md の第3段）
+-- idx: 案件の足りない仕組みの何番目か。proposal_id: その仕組みを作る提案（提案を作れなかったときは null）。done_at: その仕組みができた時刻（第4段で入れる）
+CREATE TABLE IF NOT EXISTS missing_links (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  idx INTEGER NOT NULL,
+  what TEXT NOT NULL,
+  proposal_id INTEGER REFERENCES plan_requests(id),
+  human INTEGER NOT NULL DEFAULT 0,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  done_at TEXT,
+  PRIMARY KEY (project_id, idx)
+);
 -- 運営者が承認した外部の API の決まり（案件と API の名前ごと）。rev は、決まりか鍵の登録が変わって承認し直すたびに進める
 CREATE TABLE IF NOT EXISTS tool_api_approvals (
   project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -853,7 +865,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_requests", "ai_fix_pr_state", "TEXT"],
   ["plan_requests", "repeats", "INTEGER NOT NULL DEFAULT 0"],
   ["plan_requests", "wait_notified_at", "TEXT"],
-  ["plan_requests", "human_merge", "INTEGER NOT NULL DEFAULT 0"], // 1: この提案から作られた PR は、自動マージせずに人に回す（仕組みを足す提案など。codeReview.ts の markProposalHumanMerge。docs/design-idea-free.md） // 運営者へのお願いが7日返事待ちになったことを、運営者に知らせた日時（waits.ts） // 同じ趣旨の提案が、ほかに何回出たか（まとめた分。voices.ts）
+  ["plan_requests", "human_merge", "INTEGER NOT NULL DEFAULT 0"],
+  ["projects", "missing", "TEXT"], // 実験枠の案で、今ない仕組みが要るとき: 足りない仕組み（JSON。explore.ts の MissingNeed[]）。あれば仕組み待ち（missingWait.ts。docs/design-idea-free.md の第3段） // 1: この提案から作られた PR は、自動マージせずに人に回す（仕組みを足す提案など。codeReview.ts の markProposalHumanMerge。docs/design-idea-free.md） // 運営者へのお願いが7日返事待ちになったことを、運営者に知らせた日時（waits.ts） // 同じ趣旨の提案が、ほかに何回出たか（まとめた分。voices.ts）
   ["meetings", "kind", "TEXT NOT NULL DEFAULT 'weekly'"], // weekly = 週の定例会議 / adhoc = あなたが議題を出した臨時会議
   ["meetings", "topic", "TEXT"], // 臨時会議の議題
   ["voice_effects", "research_ids", "TEXT"], // JSON: 判断を変えた根拠になった調べもの（research の id）
@@ -1292,6 +1305,7 @@ export type ProjectRow = {
   site_category: string | null; // 公開サイトの一覧のカテゴリを運営者が選んだもの（空ならAIの判定を使う）
   site_category_auto: string | null; // 公開するときに軽いAIが選んだカテゴリ（合うものがなければ none）
   genre: string | null;
+  missing: string | null; // 足りない仕組み（JSON。あれば仕組み待ち。missingWait.ts）
   explore: number; // 1 = アイデア出しの実験枠の案（explore.ts）
   hold_until: string | null;
   resumed_at: string | null;

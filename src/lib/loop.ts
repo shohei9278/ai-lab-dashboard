@@ -33,6 +33,7 @@ import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
 import { planIdeaNote, planPausesNew } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
+import { MISSING_WAIT_MAX, missingPending, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
 import { CANVAS_HELPERS_JS, TWEEN_JS } from "./toolParts";
 import { outsideText, recordVoiceEffects } from "./outside";
@@ -425,8 +426,8 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
   const id = Number(
     db()
       .prepare(
-        `INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, ai_confidence, stage, model_id, theme, mode, origin, idea_model, mode_confidence, kind, first_channel, first_test, want_id, deep, deep_need, deep_plan, aim, genre, needs, explore, judge_visits, judge_days, judge_reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'idea', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, ai_confidence, stage, model_id, theme, mode, origin, idea_model, mode_confidence, kind, first_channel, first_test, want_id, deep, deep_need, deep_plan, aim, genre, needs, explore, judge_visits, judge_days, judge_reason, missing)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'idea', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(idea.title, idea.target, idea.problem, idea.solution, idea.hypothesis, idea.reason, conf, getSettings().loopModel, theme || null, mode, origin, ideaModel, choice.confidence, idea.kind === "tool" ? "tool" : "lp",
         isStr(idea.channel) ? idea.channel.slice(0, 500) : null, isStr(idea.first_test) ? idea.first_test.slice(0, 500) : null,
@@ -434,9 +435,13 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
         deep ? 1 : 0, deep && isStr(idea.deep_data) && idea.deep_data.trim() ? idea.deep_data.slice(0, 500) : null,
         isDeepIdea(idea) ? idea.deep!.slice(0, 500) : null, aimOfIdea(idea), isStr(idea.genre) ? idea.genre.trim().slice(0, 30) : null,
         deep && needsOf(idea.needs).length ? JSON.stringify(needsOf(idea.needs)) : null, explore ? 1 : 0,
-        adjust?.visits ?? null, adjust?.days ?? null, adjust?.reason ?? null)
+        adjust?.visits ?? null, adjust?.days ?? null, adjust?.reason ?? null,
+        // 実験枠の案で、今ない仕組みが要るとき: 足りない仕組み（あれば仕組み待ち。missingWait.ts）
+        explore && missingOf(idea.missing).length ? JSON.stringify(missingOf(idea.missing)) : null)
       .lastInsertRowid,
   );
+  // 今ない仕組みが要る案は、仕組み待ちにして、足りない仕組みを提案箱に入れる（docs/design-idea-free.md の第3段）
+  if (getProject(id)!.missing) startMissingWait(id);
   // 鍵が要る外部の API は、ここで鍵の登録の番号（変数の名前）を決めておく（運営者が承認の前に変数を入れられるように。toolApiApproval.ts）
   registerApiKeys(id, apiNeedsOf(getProject(id)!));
   logEvent(id, "ai", "idea", `アイデアを提案: ${idea.title}（${KIND_LABEL[idea.kind === "tool" ? "tool" : "lp"]}・${AIMS[aimOfIdea(idea)].label}${isStr(idea.genre) && idea.genre.trim() ? `・${idea.genre.trim().slice(0, 30)}` : ""}${deep && !all ? "・じっくり案件" : ""}${explore ? `・${EXPLORE_LABEL}` : ""}・${MODE_LABEL[mode]}モード${choice.why === "設定" ? "" : `・${choice.why}`}）`);
@@ -450,8 +455,18 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
 // 毎回承認ならアイデアの承認待ちへ、自動ならLPまで作って公開の承認待ちへ
 // 大きなデータが要るじっくり案件は、どちらのモードでも、まずデータの下書きを作って人の確認に回す（データが要らないじっくり案件は、ふつうと同じ）
 // decided: 人がすでに進めると決めた（人の作業待ちの「済み」など）。毎回承認の設定でも、アイデアの承認を挟まない
+// 仕組み待ちの案件は、どの入口（案件の画面の「作り直す」「やり直す」など、startProject を通らないものも）からも作り始めない
+function holdIfMissing(p: ProjectRow) {
+  if (p.missing && missingPending(p.id)) throw new Error("仕組み待ちの案件は、足りない仕組みが全部できるまで作り始めません（足りない仕組みは提案箱にあります）");
+}
+
 async function startProject(id: number, opts: { decided?: boolean } = {}) {
   const p = getProject(id)!;
+  // 仕組み待ち（今ない仕組みが要る案件）は、足りない仕組みが全部できるまで作り始めない（missingWait.ts。docs/design-idea-free.md の第3段）
+  if (p.missing && missingPending(id)) {
+    logEvent(id, "system", "missing-hold", "今ない仕組みが要るため、仕組み待ちのまま作り始めません（足りない仕組みは提案箱にあります）");
+    return;
+  }
   // 人が許す仕組み（保存の場所・API・AIなど）や、人が用意するもの（素材など）が要るじっくり案件は、人が「済み」にするまで、作り始めない（人の作業待ち）
   const needs = p.deep && p.needs ? needsOf(JSON.parse(p.needs)) : [];
   if (needs.length && !p.needs_done) {
@@ -581,6 +596,7 @@ export async function generateIdeas(theme: string, count = 3, deepAsked = false,
 // 下書きに失敗したときも、案件を止めたままにせず、判断待ち（データの確認）に失敗の理由を出す。人は作り直す・自分でデータを入れる・見送るを選べる
 async function prepareDeepData(projectId: number, comment?: string) {
   const p = getProject(projectId)!;
+  holdIfMissing(p);
   const prev = db().prepare("SELECT spec FROM deep_data WHERE project_id = ? ORDER BY id DESC LIMIT 1").get(projectId) as { spec: string } | undefined;
   let drafted: { spec: DeepSpec; rows: DeepRow[] };
   try {
@@ -2151,6 +2167,7 @@ export function routineFixTurn(p: Pick<ProjectRow, "id" | "kind" | "deep" | "lp"
 // keepTool: じっくり案件のツールを今のまま使い、紹介ページだけを作り直す（紹介ページの指摘だけを直すとき）
 export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean } = {}) {
   const p = getProject(projectId)!;
+  holdIfMissing(p);
   const current = opts.keepTool && p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
   // じっくり案件のツールは、AIが1回で書かずに、ここ（Claude Code）で作る・直す。AIは設計書を書き、開発待ちにする
   if (p.kind === "tool" && p.deep && opts.toolHtml === undefined && current === undefined) return requestDev(projectId, instruction);
@@ -3631,6 +3648,8 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   let deepMade = 0;
   // 今回案件にする、人の作業待ちになる案の数
   let needsMade = 0;
+  // 今回案件にする、仕組み待ちになる案の数（missingWait.ts）
+  let missingMade = 0;
   // ねらいの配分を守る: 最近30日の案件を数え、配分に比べていちばん足りないねらいから、点の高い案を選ぶ（pickByAims）
   const aimCounts: Partial<Record<Aim, number>> = {};
   for (const r of db().prepare("SELECT aim, COUNT(*) AS n FROM projects WHERE demo = 0 AND aim IS NOT NULL AND created_at >= datetime('now', '-30 days') GROUP BY aim").all() as { aim: string; n: number }[]) {
@@ -3656,10 +3675,20 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   const acceptOne = ({ c, aim }: { c: Candidate; aim: Aim }, dry = false) => {
     const skip = (kind: string, text: string) => { if (!dry) logEvent(null, "system", kind, text); return false; };
     // 今ない仕組みが要る案は、仕組み待ち（docs/design-idea-free.md の第3段）ができるまで案件にしない（アイデアの候補として記録するだけ。止める仕組みがないまま作り始めないように）
-    // 書きかけ（形が正しくない）の足りない仕組みも、書いてあれば案件にしない（PR #258 の ai-review の指摘）
+    // 今ない仕組みが要る案（docs/design-idea-free.md の第3段）: 実験枠の案で、足りない仕組みがそろって書いてあれば、仕組み待ちの案件にする（3件まで）
+    // ふつうの枠の案・書きかけ（形が正しくない）の案は、案件にしない（PR #258 の ai-review の指摘）
     if (missingDeclared(c.idea.missing, c.idea.missing_declared)) {
       const missing = missingOf(c.idea.missing);
-      return skip("missing-skipped", `アイデア「${c.idea.title}」は、今ない仕組み（${missing.map((m) => m.what).join("・") || "書きかけ"}）が要るため、今は案件にしません（仕組み待ちができるまで、候補として残します）`);
+      if (!c.explore) return skip("missing-skipped", `アイデア「${c.idea.title}」は、ふつうの枠の案なのに今ない仕組みに頼っているため、案件にしません`);
+      if (!missing.length) return skip("missing-skipped", `アイデア「${c.idea.title}」は、今ない仕組みの書き方が足りない（何が要るか・なぜ・どう作るか）ため、案件にしません（候補として残します）`);
+      if (!practice && missingWaiting() + missingMade >= MISSING_WAIT_MAX) {
+        return skip("missing-skipped", `アイデア「${c.idea.title}」は、今ない仕組み（${missing.map((m) => m.what).join("・")}）が要りますが、仕組み待ちが${MISSING_WAIT_MAX}件以上になるため、今回は案件にしません（候補として残します）`);
+      }
+      if (!dry) {
+        if (aim === "spread") spreadLeft--;
+        missingMade++;
+      }
+      return true;
     }
     // 「広がる」は今回案件にしてよい件数まで（同時に集客中の上限・1日の上限）、じっくり案件は直近7日の上限まで
     // どちらの条件も通ってから枠を減らす（片方で外れた案が、もう片方の枠を使わないように）

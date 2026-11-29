@@ -45,6 +45,8 @@ import { AIMS, isAim, problemLabel } from "@/lib/aims";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "@/lib/siteCategory";
 import { SiteCategoryPicker } from "./SiteCategoryPicker";
 import { NEED_KINDS, needsOf } from "@/lib/needs";
+import { MissingWaitCard } from "./MissingWaitCard";
+import { missingPending } from "@/lib/missingWait";
 import { apiNeedsApproved, apiNeedsDigest, apiNeedsView } from "@/lib/toolApiApproval";
 
 export const dynamic = "force-dynamic";
@@ -145,7 +147,9 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
         <AutoReviewCard id={p.id} review={p.human_review} note={p.human_review_note} at={p.human_review_at} url={publicUrl(p.id)} />
       )}
 
-      <ProjectActions needs={p.needs && !p.needs_done ? needsOf(JSON.parse(p.needs)).map((n) => ({ label: NEED_KINDS[n.kind].label, what: n.what, why: n.why, ready: NEED_KINDS[n.kind].ready })) : null} apis={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsView(p) : []} apiDigest={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsDigest(p) : ""} apisApproved={apiNeedsApproved(p)} demo={!!p.demo} isTool={isTool} building={buildingNow(p.id)} resume={resumeNote(p)} deepNoData={!!p.deep && !!p.deep_need && !approvedDeepData(p.id)} id={p.id} convNoun={conv.noun} stage={p.stage} hasLp={!!lp} hasPending={approvals.length > 0} judgeMinVisits={basis.visits} publicUrl={p.public_slug ? publicUrl(p.id) ?? `(URL未設定)/${p.public_slug}` : null} />
+      {p.missing && p.stage === "idea" ? <MissingWaitCard projectId={p.id} /> : null}
+
+      <ProjectActions needs={p.needs && !p.needs_done ? needsOf(JSON.parse(p.needs)).map((n) => ({ label: NEED_KINDS[n.kind].label, what: n.what, why: n.why, ready: NEED_KINDS[n.kind].ready })) : null} apis={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsView(p) : []} apiDigest={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsDigest(p) : ""} apisApproved={apiNeedsApproved(p)} demo={!!p.demo} isTool={isTool} building={buildingNow(p.id)} resume={resumeNote(p)} deepNoData={!!p.deep && !!p.deep_need && !approvedDeepData(p.id)} missingWait={!!p.missing && missingPending(p.id)} id={p.id} convNoun={conv.noun} stage={p.stage} hasLp={!!lp} hasPending={approvals.length > 0} judgeMinVisits={basis.visits} publicUrl={p.public_slug ? publicUrl(p.id) ?? `(URL未設定)/${p.public_slug}` : null} />
 
       {owner && !p.demo && ["live", "hold"].includes(p.stage) && (
         <HoldPanel id={p.id} held={p.stage === "hold"} reason={p.hold_reason} until={p.hold_until} today={jstToday()} blocked={approvals.length > 0 || !!buildingNow(p.id)} />

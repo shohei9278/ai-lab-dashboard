@@ -2,6 +2,7 @@ import { JST_TODAY_START, db, getSettings, jstThisMonth, monthAdSpendJpy, monthS
 import { NO_EXPIRE_KINDS, PUBLISH_FAILING_SQL, STUCK_SQL, buildingNow, projectTotals } from "./loop";
 import { maskEvents } from "./views";
 import { NEEDS_WAIT_SQL } from "./needs";
+import { MISSING_WAIT_SQL } from "./missingWait";
 
 // ホームの一覧画面（全体の様子）に出す数字をまとめる
 // 上の大きな数字とグラフはデモを除いた実データだけ。案件ごとの一覧はデモも出して、印で区別する
@@ -52,7 +53,8 @@ export function waitingItems(): WaitItem[] {
   // 作成・修正の途中で止まって、どこにも進めなくなった案件（案件の画面に「作り直す」「やり直す」が出るもの。STUCK_SQL）
   const stuck = db()
     .prepare(
-      `SELECT * FROM projects p WHERE ${STUCK_SQL} AND NOT (${NEEDS_WAIT_SQL})`,
+      // 人の作業待ち・仕組み待ち（missingWait.ts）は、止まっているのではなく、人や仕組みを待っているので外す
+      `SELECT * FROM projects p WHERE ${STUCK_SQL} AND NOT (${NEEDS_WAIT_SQL}) AND NOT (${MISSING_WAIT_SQL})`,
     )
     .all() as ProjectRow[];
   for (const p of stuck) {
