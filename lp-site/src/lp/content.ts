@@ -2,6 +2,7 @@
 // どちらの環境にも依存しないよう、ここでは外部のライブラリを読み込まない
 import { toolAiLimitsOf, type ToolAiLimits } from "./toolAi";
 import { toolSharedSpecOf, type ToolSharedSpec } from "./toolShared";
+import { toolApiNamesOf } from "./toolApi";
 
 export const THEMES = {
   // light / dark の色。アクセントは文字色との差が十分あるものだけ
@@ -76,7 +77,8 @@ export type Lp = {
   // images: じっくり案件で人が入れた画像（素材）。名前 → 公開用の保存領域の URL。枠の中で window.labAssets.images として読める
   // ai: その場で AI を呼べるツールの、長さの上限（人が承認したものだけ。指示の本文はここには入れない。toolAi.ts）
   // shared: みんなで共有する保存の決まり（選択肢・スコアの決まり。人が承認したものだけ。見せてよい中身なので、そのまま画面に渡す。toolShared.ts）
-  tool?: { html: string; shareText: string; data?: unknown[]; fonts?: boolean; results?: string[]; images?: ToolImages; ai?: ToolAiLimits; shared?: ToolSharedSpec };
+  // api: そのツールで人が承認した外部の API の名前（決まりの中身は公開サイトのサーバーが Supabase の tool_api_specs から読む。toolApi.ts）
+  tool?: { html: string; shareText: string; data?: unknown[]; fonts?: boolean; results?: string[]; images?: ToolImages; ai?: ToolAiLimits; shared?: ToolSharedSpec; api?: string[] };
   // AIが丸ごと自由に書いたページ（1つのHTML）。あれば部品の表示の代わりにこれを出す。上の文言はシェア画像・検索結果・予備に使う
   page?: { html: string };
   // 動くツールの案件だけ: 紹介ページを作らず、名前と一行 → ツール → シェア の短い形で出す（ねらいが「広がる」「また来てもらう」のツール。ShortToolView）
@@ -213,6 +215,8 @@ export function normalizeLp(raw: unknown): Lp {
     if (ai) lp.tool.ai = ai;
     const shared = v.tool.shared === undefined ? null : toolSharedSpecOf(v.tool.shared);
     if (shared && typeof shared !== "string") lp.tool.shared = shared;
+    const api = toolApiNamesOf(v.tool.api);
+    if (api) lp.tool.api = api;
   }
   if (isObj(v.page) && isStr(v.page.html) && v.page.html.length <= PAGE_HTML_MAX) lp.page = { html: v.page.html };
   if (v.short === true && lp.tool) lp.short = true;

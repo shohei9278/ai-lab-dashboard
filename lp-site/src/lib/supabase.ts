@@ -11,6 +11,7 @@ export function supabase() {
 
 import { normalizeLp, type Lp } from "@/lp/content";
 import { toolAiSpecOf, type ToolAiSpec } from "@/lp/toolAi";
+import { toolApiSpecOf } from "@/lp/toolApi";
 
 export type LpRow = { slug: string; project_id: number; version: number; title: string; content: Lp; status: "published" | "closed" };
 
@@ -48,4 +49,22 @@ export async function getToolAiSpec(slug: string, version: number): Promise<Tool
   if (!row || row.status !== "published" || row.version !== version) return null;
   const spec = toolAiSpecOf(row.ai);
   return typeof spec === "string" ? null : spec;
+}
+
+// 承認した外部の API の送り先（プライバシーポリシーに並べる。docs/design-tool-limits.md の ②）。提供元・ホスト・目的・送る情報の組み合わせごとに1つ
+// 承認すれば載り、取り消せば消える（ダッシュボードが承認のときに tool_api_specs に書く）。読めなければ投げる（呼ぶ側で、読めなかったことを書く）
+export type ApprovedApiDest = { provider: string; host: string; purpose: string; sends: string };
+export async function listApprovedApis(): Promise<ApprovedApiDest[]> {
+  const { data, error } = await supabase().from("tool_api_specs").select("spec").order("project_id");
+  if (error) throw error;
+  const seen = new Set<string>();
+  const out: ApprovedApiDest[] = [];
+  for (const r of (data ?? []) as { spec: unknown }[]) {
+    const s = toolApiSpecOf(r.spec);
+    if (typeof s === "string") continue;
+    const d = { provider: s.provider, host: new URL(s.url).hostname, purpose: s.purpose, sends: s.sends };
+    const k = JSON.stringify(d);
+    if (!seen.has(k)) { seen.add(k); out.push(d); }
+  }
+  return out;
 }

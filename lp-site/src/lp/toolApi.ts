@@ -1,7 +1,7 @@
 // 外部の API を呼ぶツールの決まり（window.labApi。docs/design-tool-limits.md の ②）。ダッシュボードと公開サイトの両方で使う
 // - 案件ごとに、AI がアイデアの「要るもの」（needs の api）に API の決まりを書き、運営者が承認したら作る。却下したら案件を終える（11/29 に運営者が決めた）
 // - 鍵が要る API も最初から入れる。鍵の値は Vercel の変数にだけ置き、変数の名前は仕組みが決める（apiKeyVar。AI には書かせない）
-// - 第1段（この PR）は、決まりの形・承認と却下・鍵があるかの確かめまで。ツールから呼ぶ中継（/api/tool-api）は第2段、使えるようにするのは第3段
+// - 第1段は、決まりの形・承認と却下・鍵があるかの確かめ。第2段は、ツールから呼ぶ窓口（labApi）と公開サイトの中継（/api/tool-api）。使えるようにするのは第3段
 // 外部のライブラリを読み込まない（ダッシュボードと公開サイトの両方から読む）
 
 // 上限（11/29 に運営者が「案のとおり」で決めた）
@@ -15,6 +15,12 @@ export const TOOL_API_PARAMS_MAX = 8;
 export const TOOL_API_RETURNS_MAX = 20;
 export const TOOL_API_DAILY_MAX = 10_000;
 export const TOOL_API_CACHE_MAX_SEC = 86_400;
+// 枠の中で答えを待つ長さ（提供元を待つ5秒に、Cookie の受け取り・Supabase の予約の分を足す）
+export const TOOL_API_WAIT_MS = 12_000;
+// 返す項目のうち、配列（[]）から取り出す数の上限（1つの [] ごと）
+export const TOOL_API_ARRAY_MAX = 100;
+// 外部の API を使えるようにしたか。false のあいだは、公開サイトのサーバー（/api/tool-api）が、どんな頼みにも unavailable と答える（第3段で true にする）
+export const TOOL_API_LIVE = false;
 
 export type ToolApiParam =
   | { name: string; type: "string"; max_len: number; required: boolean }
@@ -71,7 +77,7 @@ export function apiUrlProblem(raw: string, { allowQuery = false } = {}): string 
   if (u.hostname.endsWith(".")) return "ホスト名の最後に . は付けません";
   const h = u.hostname.toLowerCase();
   if (/^[\d.]+$/.test(h) || h.includes(":") || h.startsWith("[")) return "IP アドレスのホストは受け付けません";
-  if (!h.includes(".") || /(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|test|invalid|example)$/.test(h)) return "公開のホスト名だけです";
+  if (!h.includes(".") || /(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|test|invalid|example|arpa|onion|alt)$/.test(h)) return "公開のホスト名だけです";
   return null;
 }
 
@@ -151,4 +157,107 @@ export const isApiKeyVar = (v: unknown): v is string => typeof v === "string" &&
 export function apiKeyBinding(spec: ToolApiSpec): { provider: string; host: string; key_in: "header" | "query"; key_name: string } | null {
   if (!spec.key) return null;
   return { provider: spec.provider, host: new URL(spec.url).hostname.toLowerCase(), key_in: spec.key.in, key_name: spec.key.name };
+}
+
+// ---- ツールから呼ぶ窓口（window.labApi.call。第2段） ----
+
+// 枠の中の window.labApi.call(名前, 引数) の答え
+// 成功: { ok: true, data: { 返す項目の場所: 値 } }（決まりの returns に書いた項目だけ。[] を含む場所は配列。見つからない・型が違う値は null）
+// 失敗: { ok: false, reason }（unavailable: 使えない・limit: 今日はここまで・invalid: 名前や引数がおかしい・failed: うまくいかなかった）
+export const TOOL_API_REASONS = ["unavailable", "limit", "invalid", "failed"] as const;
+export type ToolApiReason = (typeof TOOL_API_REASONS)[number];
+export type ToolApiCall = { name: string; params: Record<string, string | number> };
+export type ToolApiAnswer = { ok: true; data: Record<string, unknown> } | { ok: false; reason: ToolApiReason };
+
+// 頼みの形を確かめる（だめなら null）。決まりに合うかは、別に確かめる（apiQueryOf）
+export function toolApiCallOf(v: unknown): ToolApiCall | null {
+  if (!isObj(v) || typeof v.name !== "string" || !API_NAME.test(v.name)) return null;
+  const raw = v.params === undefined ? {} : v.params;
+  if (!isObj(raw) || Object.keys(raw).length > TOOL_API_PARAMS_MAX) return null;
+  const params: Record<string, string | number> = {};
+  for (const [k, x] of Object.entries(raw)) {
+    if (!PARAM_NAME.test(k)) return null;
+    if (typeof x === "string" && x.length <= 200) params[k] = x;
+    else if (typeof x === "number" && Number.isFinite(x)) params[k] = x;
+    else return null;
+  }
+  return { name: v.name, params };
+}
+
+// 引数を決まりに合わせて、送るクエリ（名前の順）にする。決まりにない名前・型や範囲が違う・必須がないときは null
+// 送るのは、決まりの引数（渡されたもの）と決まった値だけ（鍵は、サーバーが別に付ける）
+export function apiQueryOf(spec: ToolApiSpec, params: Record<string, string | number>): [string, string][] | null {
+  const byName = new Map(spec.params.map((p) => [p.name, p]));
+  for (const k of Object.keys(params)) if (!byName.has(k)) return null;
+  const out: [string, string][] = [];
+  for (const p of spec.params) {
+    const v = params[p.name];
+    if (v === undefined) { if (p.required) return null; continue; }
+    if (p.type === "string") { if (typeof v !== "string" || v.length > p.max_len || (p.required && !v.trim())) return null; out.push([p.name, v]); }
+    else if (p.type === "number") { if (typeof v !== "number" || v < p.min || v > p.max) return null; out.push([p.name, String(v)]); }
+    else { if (typeof v !== "string" || !p.choices.includes(v)) return null; out.push([p.name, v]); }
+  }
+  for (const [k, v] of Object.entries(spec.fixed)) out.push([k, v]);
+  return out.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+
+// 提供元の答え（JSON）から、決まりの returns に書いた項目だけを取り出す
+// 「a.b」はその場所の値、「items[].title」は items の要素それぞれの title（配列）。型が違う・見つからない値は null
+export function pickReturns(spec: ToolApiSpec, json: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const r of spec.returns) out[r.path] = walk(json, r.path.split("."), r.type);
+  return out;
+}
+function walk(v: unknown, segs: string[], type: ToolApiReturn["type"]): unknown {
+  if (!segs.length) return typeof v === type ? v : null;
+  const [seg, ...rest] = segs;
+  const many = seg.endsWith("[]");
+  const key = many ? seg.slice(0, -2) : seg;
+  const next = isObj(v) && Object.hasOwn(v, key) ? v[key] : undefined;
+  if (!many) return next === undefined ? null : walk(next, rest, type);
+  if (!Array.isArray(next)) return null;
+  return next.slice(0, TOOL_API_ARRAY_MAX).map((x) => walk(x, rest, type));
+}
+
+// 公開サイトのサーバーの答えを、枠に渡す形にそろえる（決まった形のときだけ受け取り、ほかは failed）
+export function toolApiAnswerOf(d: unknown): ToolApiAnswer {
+  if (!isObj(d)) return { ok: false, reason: "failed" };
+  if (d.ok === false) {
+    const reason = TOOL_API_REASONS.find((r) => r === d.reason);
+    return { ok: false, reason: reason ?? "failed" };
+  }
+  if (d.ok !== true || !isObj(d.data) || Object.keys(d.data).length > TOOL_API_RETURNS_MAX) return { ok: false, reason: "failed" };
+  return { ok: true, data: d.data };
+}
+
+// 公開の中身（content.tool.api）の、そのツールで承認した API の名前の一覧。正しくなければ null
+export function toolApiNamesOf(v: unknown): string[] | null {
+  if (!Array.isArray(v) || v.length < 1 || v.length > TOOL_API_PARAMS_MAX || !v.every((x) => typeof x === "string" && API_NAME.test(x)) || new Set(v).size !== v.length) return null;
+  return v as string[];
+}
+
+// ツールのコードが、外部の API の窓口を使っているか
+export const usesToolApi = (html: string): boolean => /\blabApi\b/.test(html);
+
+// ページ（ToolFrame）が、枠の中の window.labApi の頼み（{ __lab: "api", call } と専用のポート）を中継する。頼みを扱ったら true
+// 答えは、頼んだページが渡した専用の通り道（MessageChannel のポート）でだけ返す（toolShared.ts の relayToolShared と同じ）
+// 同時に頼めるのは、1つの枠から1つまで（枠の window ごと）
+export function relayToolApi(
+  e: { data: unknown; ports: readonly { postMessage(m: unknown): void; close(): void }[]; source: unknown },
+  askApi: ((call: ToolApiCall) => Promise<ToolApiAnswer>) | undefined,
+  busy: WeakSet<object>,
+): boolean {
+  const d = e.data as { __lab?: unknown; call?: unknown } | null;
+  if (!d || typeof d !== "object" || d.__lab !== "api") return false;
+  const port = e.ports[0];
+  if (!port || e.ports.length !== 1) return true;
+  const reply = (a: ToolApiAnswer) => { try { port.postMessage(a); } catch { /* 頼んだページがもうない */ } port.close(); };
+  if (!askApi) { reply({ ok: false, reason: "unavailable" }); return true; }
+  const call = toolApiCallOf(d.call);
+  if (!call) { reply({ ok: false, reason: "invalid" }); return true; }
+  const src = e.source;
+  if (!src || typeof src !== "object" || busy.has(src)) { reply({ ok: false, reason: "failed" }); return true; }
+  busy.add(src);
+  void askApi(call).catch((): ToolApiAnswer => ({ ok: false, reason: "failed" })).then(reply).finally(() => { busy.delete(src); });
+  return true;
 }
