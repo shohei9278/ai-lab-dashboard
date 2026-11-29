@@ -85,5 +85,6 @@ test("AI への指示に、仕組みが使えない・まだない前提の古�
   assert.match(loop, /遠慮せずに needs に書く/);
   // 共有の保存を使う案には、一時的な保持を求めない（PR #255 の ai-review の指摘）
   assert.match(loop, /needs に store を書く案は、ほかの訪問者と何を共有・保存するか/);
-  assert.match(loop, /needs に書いた仕組みは使える前提で見る/);
+  // 採点は「本当に作れるか」で見ない（実験枠を枠なしにする第2段で、今ある仕組みで作れるかでは減点しないに変えた。docs/design-idea-free.md）
+  assert.match(loop, /今ある仕組みで作れるかでは減点しない/);
 });
