@@ -32,7 +32,7 @@ test("実験枠の案で足りない仕組みがあれば、仕組み待ちに�
   const rows = db().prepare("SELECT id, title, source, target, human_merge FROM plan_requests ORDER BY id").all() as { id: number; title: string; source: string; target: string; human_merge: number }[];
   assert.deepEqual(rows.map((r) => [r.title, r.source, r.target, r.human_merge]), [
     [`足りない仕組み: ${camera.what}`, "missing", "system", 1],
-    [`足りない仕組み: ${mail.what}`, "missing", "human", 1], // 人の作業が要るものは、運営者への頼み
+    [`足りない仕組みの用意: ${mail.what}`, "missing", "human", 1], // 人の作業が要るものは、運営者への頼み（作る提案と題を分ける。第4段）
   ]);
   for (const r of rows) assert.equal(proposalNeedsHumanMerge(r.id), true);
   assert.deepEqual(missingLinksView(id).map((l) => [l.what, l.human, l.proposalId, l.proposalStatus]), [[camera.what, false, rows[0].id, "open"], [mail.what, true, rows[1].id, "open"]]);

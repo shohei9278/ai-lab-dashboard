@@ -5,6 +5,7 @@ import { PageIntro } from "@/components/PageIntro";
 import { jstDateTime } from "@/lib/format";
 import { modelInfo } from "@/lib/models";
 import { openRequests, recentRequests, sourceLabel, type RequestRow } from "@/lib/plan";
+import { missingWaitersByProposal } from "@/lib/missingWait";
 import { AddProposal, AiFixRequest, AnswerRequest, ReviveIdea } from "../plan/PlanActions";
 import { aiFixConfigured, aiFixPrLabel, aiFixPrUrl, aiFixPrsUrl, aiFixRetryable } from "@/lib/aiFix";
 import { ASK_EVERY_MS, AUTO_MIN_SCORE, GROWTH_MIN_SCORE, autoAskStatus, type AutoAskStatus } from "@/lib/autoAsk";
@@ -56,7 +57,8 @@ function AutoAskPanel({ st }: { st: AutoAskStatus }) {
 
 export const dynamic = "force-dynamic";
 
-function Item({ r, owner, aiFix = false }: { r: RequestRow; owner: boolean; aiFix?: boolean }) {
+// waiters: その提案を待っている仕組み待ちの案件（アイデアの実験枠の足りない仕組み。missingWait.ts）
+function Item({ r, owner, aiFix = false, waiters = [] }: { r: RequestRow; owner: boolean; aiFix?: boolean; waiters?: { id: number; title: string }[] }) {
   const m = r.proposer ? modelInfo(r.proposer) : null;
   return (
     <li className="space-y-1 rounded-lg border border-line p-3 text-sm">
@@ -90,6 +92,11 @@ function Item({ r, owner, aiFix = false }: { r: RequestRow; owner: boolean; aiFi
           {owner && r.ai_fix_note && <div>あなたのひとこと: {r.ai_fix_note}</div>}
         </div>
       )}
+      {waiters.length > 0 && (
+        <div className="text-xs text-ink-2">
+          この仕組みを待っている案件: {waiters.map((w, i) => <span key={w.id}>{i ? "・" : ""}<Link href={`/projects/${w.id}`} className="underline">#{w.id} {w.title}</Link></span>)}
+        </div>
+      )}
       <div className="text-xs text-muted">
         {sourceLabel(r)}{r.scene && r.source === "scene" ? `（${r.scene}）` : ""}
         {r.project_id && <> ・<Link href={`/projects/${r.project_id}`} className="underline">#{r.project_id}</Link></>}
@@ -104,6 +111,7 @@ function Item({ r, owner, aiFix = false }: { r: RequestRow; owner: boolean; aiFi
 // 提案箱: AIたちが「やると効きそう」と考えたこと（運営者にやってほしいこと・仕組みの改善）を1か所に集める
 export default async function ProposalsPage() {
   const owner = await isOwner();
+  const waiters = missingWaitersByProposal();
   const human = openRequests("human");
   const system = openRequests("system").filter((r) => r.source !== "human");
   const mine = openRequests("system").filter((r) => r.source === "human");
@@ -121,7 +129,7 @@ export default async function ProposalsPage() {
 
       <section className="card space-y-3 p-4">
         <h2 className="font-bold">{owner ? "あなたにやってほしいこと" : "運営者へのお願い"}（{human.length}件）</h2>
-        {human.length ? <ul className="space-y-2">{human.map((r) => <Item key={r.id} r={r} owner={owner} />)}</ul> : <p className="text-sm text-ink-2">今はありません。</p>}
+        {human.length ? <ul className="space-y-2">{human.map((r) => <Item key={r.id} r={r} owner={owner} waiters={waiters.get(r.id)} />)}</ul> : <p className="text-sm text-ink-2">今はありません。</p>}
       </section>
 
       <section className="card space-y-3 p-4">
@@ -135,7 +143,7 @@ export default async function ProposalsPage() {
           </p>
         </div>
         {linked && <AutoAskPanel st={autoAsk} />}
-        {system.length ? <ul className="space-y-2">{system.map((r) => <Item key={r.id} r={r} owner={owner} aiFix={aiFix} />)}</ul> : <p className="text-sm text-ink-2">今はありません。</p>}
+        {system.length ? <ul className="space-y-2">{system.map((r) => <Item key={r.id} r={r} owner={owner} aiFix={aiFix} waiters={waiters.get(r.id)} />)}</ul> : <p className="text-sm text-ink-2">今はありません。</p>}
       </section>
 
       {owner && (
@@ -160,6 +168,8 @@ export default async function ProposalsPage() {
                 <span className="ml-1">{r.title}</span>
                 <span className="ml-2 text-xs text-muted">{r.source === "human" ? "あなたの提案" : r.target === "system" ? "仕組み" : "あなたへ"}・{sourceLabel(r)}{r.score !== null ? `・${r.score.toFixed(1)}点${r.score_provisional ? "（仮）" : ""}` : ""}</span>
                 {r.note && <span className="ml-2 text-xs text-ink-2">（{r.note}）</span>}
+                {/* マージ済みでも、マージのあとの作業や新しい版を待っている案件があれば出す（PR #261 の ai-review の指摘） */}
+                {(waiters.get(r.id) ?? []).length > 0 && <span className="ml-2 text-xs text-ink-2">待っている案件: {waiters.get(r.id)!.map((w, i) => <span key={w.id}>{i ? "・" : ""}<Link href={`/projects/${w.id}`} className="underline">#{w.id} {w.title}</Link></span>)}</span>}
               </li>
             ))}
           </ShowMore>

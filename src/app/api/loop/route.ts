@@ -4,6 +4,7 @@ import {
   holdProject, ideaRunning, logEvent, resumeProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
   type ApprovalAction,
 } from "@/lib/loop";
+import { markMissingWorkDone } from "@/lib/missingWait";
 import { signupEmails } from "@/lib/publish";
 import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
 import { makePlayVideo } from "@/lib/playVideo";
@@ -99,6 +100,10 @@ export async function POST(req: Request) {
       case "page":
         if (body.mode === "remove") await removePage(requireProject(body).id);
         else await redesignPage(requireProject(body).id);
+        return NextResponse.json({ ok: true });
+      case "missing-work-done":
+        // 仕組み待ち: 足りない仕組みの PR のマージのあとの運営者の作業（SQL・変数など）を終えた（missingWait.ts）
+        markMissingWorkDone(requireProject(body).id, Number(body.idx));
         return NextResponse.json({ ok: true });
       case "needs-done":
         background(Number(body.projectId), "作り始めること", markNeedsDone(requireProject(body).id));

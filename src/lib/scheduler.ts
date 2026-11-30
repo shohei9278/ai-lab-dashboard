@@ -16,6 +16,7 @@ import { syncReactions } from "./postReactions";
 import { maybeNightlyReport } from "./diary";
 import { expireStaleProposals, mergeSimilarOpen, proposeFromErrors } from "./voices";
 import { syncAiFixPrs } from "./aiFix";
+import { advanceMissing } from "./missingWait";
 import { maybeAutoAsk } from "./autoAsk";
 import { checkToolCheckJump } from "./toolCheckStats";
 import { maybeResearchWants } from "./wants";
@@ -146,6 +147,8 @@ async function tickNow() {
   // 開発待ちのツールを、設定の数の範囲でルーティンに頼む
   await autoToolRoutine().catch((e) => logEvent(null, "system", "tool-routine-error", `ツールを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   await syncAiFixPrs().catch((e) => logEvent(null, "system", "ai-fix-sync-error", `Claude Code に頼んだ改善の PR の状態を読めませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // 仕組み待ち: 足りない仕組みができた案件を人の作業待ちに移し、14日できなかった案件を見送る（1時間に1回。PR の状態を読んだあと。missingWait.ts）
+  await advanceMissing().catch((e) => logEvent(null, "system", "missing-advance-error", `仕組み待ちの案件を進める処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 提案箱の「仕組みの改善」を、自動でルーティンに頼む（15分に1回・一度に1件。autoAsk.ts）
   await maybeAutoAsk().catch((e) => logEvent(null, "system", "auto-ask-error", `提案箱の提案の自動の依頼でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // ツールのチェックの止めた割合が急に上がっていたら知らせる（1週に1回まで。AIは呼ばない。toolCheckStats.ts）
