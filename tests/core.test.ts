@@ -598,12 +598,12 @@ test("朝会: 意見が1社分しか取れなくても計画を作り、キー�
   assert.equal((JSON.parse(planRow(id3).content) as PlanContent).opinions, undefined);
   // キーが2社なら、もう1社だけに聞く
   await withKeys(["OPENAI_API_KEY", "GEMINI_API_KEY"], async () => {
-    assert.deepEqual(standupMembers("gpt-6.2-sol"), ["gemini-3.1-pro-preview"]);
-    assert.deepEqual(standupMembers("gemini-3.1-pro-preview"), ["gpt-6.2-sol"]);
+    assert.deepEqual(standupMembers("gpt-6.2-sol"), ["gemini-4-carbon"]);
+    assert.deepEqual(standupMembers("gemini-4-carbon"), ["gpt-6.2-sol"]);
   });
   // 担当が製品ループのAI（3社の候補にないモデル）でも、同じ会社の社員には聞かない
   await withKeys(KEY_ENV, async () => {
-    assert.deepEqual(standupMembers("claude-sonnet-5-5"), ["gpt-6.2-sol", "gemini-3.1-pro-preview"]);
+    assert.deepEqual(standupMembers("claude-sonnet-5-5"), ["gpt-6.2-sol", "gemini-4-carbon"]);
   });
 });
 

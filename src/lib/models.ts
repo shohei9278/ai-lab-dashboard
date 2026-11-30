@@ -1,4 +1,4 @@
-// 比較対象のモデル一覧。料金は 100万トークンあたりの USD（2026-10-30 に公式ページで確認。gpt-6.2-sol は 2026-11-25 に確認）。
+// 比較対象のモデル一覧。料金は 100万トークンあたりの USD（2026-10-30 に公式ページで確認。gpt-6.2-sol は 2026-11-25、gemini-4-carbon は 2026-11-30 に確認）。
 // 各社の最新世代から「上位」と「軽量」を1つずつ選んでいる。
 //   Claude: https://docs.claude.com/en/docs/about-claude/pricing
 //   OpenAI: https://developers.openai.com/api/docs/pricing
@@ -24,7 +24,9 @@ export const MODELS: ModelDef[] = [
   { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", provider: "anthropic", tier: "light", inputPerM: 0.1, outputPerM: 0.5, verified: true },
   { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", provider: "openai", tier: "top", inputPerM: 2, outputPerM: 10, verified: true },
   { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", provider: "openai", tier: "light", inputPerM: 0.2, outputPerM: 1.2, verified: true },
-  { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro (preview)", provider: "google", tier: "top", inputPerM: 2, outputPerM: 12, verified: true },
+  // Gemini の社員は、11/30 に gemini-3.1-pro-preview から切り替えた（運営者が、Gemini が劣って見えると言い、AIの成績でもアイデア・文章・デザインの部門がどれも最下位だったので、運営者が切り替えると決めた）
+  // 料金は 12/1 からのもの（11/30 までは入力 $2・出力 $10 の始めの値段だった）。出力には思考のトークンも入る
+  { id: "gemini-4-carbon", label: "Gemini 4 Carbon", provider: "google", tier: "top", inputPerM: 4, outputPerM: 20, verified: true },
   { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", provider: "google", tier: "light", inputPerM: 0.3, outputPerM: 2.5, verified: true },
 ];
 
@@ -48,6 +50,7 @@ export const PROVIDER_ENV: Record<Provider, string> = {
 // gpt-5.6-sol → gpt-6.2-sol: 2026-11-25。gpt-6.2-sol は新しく、料金が半分（$2 / $10）。gpt-5.6-sol の値下げは 11/30 までで、そのあとの料金は出ていなかった
 export const RETIRED: Record<string, { label: string; provider: Provider; replacedBy: string }> = {
   "gpt-5.6-sol": { label: "GPT-5.6 Sol", provider: "openai", replacedBy: "gpt-6.2-sol" },
+  "gemini-3.1-pro-preview": { label: "Gemini 3.1 Pro (preview)", provider: "google", replacedBy: "gemini-4-carbon" },
 };
 // 登録した ID だけを、外したモデルとして扱う（constructor など、オブジェクトがもともと持つ名前に当たらないように。PR #189 の ai-review の指摘）
 const retiredOf = (id: string) => (Object.hasOwn(RETIRED, id) ? RETIRED[id] : undefined);

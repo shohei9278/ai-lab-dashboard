@@ -1960,7 +1960,7 @@ async function buildLpVersionNow(projectId: number, opts: { instruction?: string
 }
 
 // ページのデザインで Claude と作り比べる、別の会社のAI。使える候補のうち、比べた回数が少ない方に順番に任せる
-export const PAGE_RIVALS = ["gpt-6.2-sol", "gemini-3.1-pro-preview"];
+export const PAGE_RIVALS = ["gpt-6.2-sol", "gemini-4-carbon"];
 
 function pageRivalFor(): string | null {
   const usable = PAGE_RIVALS.filter((id) => hasKey(modelInfo(id).provider));
