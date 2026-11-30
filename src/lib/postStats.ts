@@ -231,7 +231,8 @@ export function badPostsText(kind?: "promo" | "plain"): string {
 
 export type PairRow = { projectId: number; title: string; band: string; angle: string; x: { n: number; visits: number; uses: number }; threads: { n: number; visits: number; uses: number } };
 
-const bandOf = (at: string) => BANDS.find(([, a, b]) => { const h = jstHour(at); return h >= a && h < b; })?.[0] ?? "そのほかの時間";
+// 朝・昼・夕方・夜のどれにも入らない投稿は、同じ時間帯と言えないので組に入れない
+const bandOf = (at: string) => BANDS.find(([, a, b]) => { const h = jstHour(at); return h >= a && h < b; })?.[0] ?? null;
 
 export function pairedPlayStats(): PairRow[] {
   const rows = db().prepare(
@@ -243,6 +244,7 @@ export function pairedPlayStats(): PairRow[] {
   for (const r of rows) {
     if (projectType(r) !== "play") continue;
     const band = bandOf(r.at);
+    if (!band) continue;
     const k = `${r.projectId}|${band}|${r.angleType}`;
     const row = m.get(k) ?? { projectId: r.projectId, title: r.title, band, angle: isAngleType(r.angleType) ? ANGLE_TYPES[r.angleType] : ANGLE_TYPES.other, x: { n: 0, visits: 0, uses: 0 }, threads: { n: 0, visits: 0, uses: 0 } };
     const side = row[r.platform];
@@ -276,5 +278,5 @@ export function pairedPlayText(): string {
     : "- 比較できず（同じ案件・時間帯・切り口の型で、X と Threads の両方に出した遊ぶツールの宣伝がまだない）";
   return `遊ぶツールの宣伝の、X と Threads の同じ条件での比べ（同じ案件・同じ時間帯・同じ切り口の型の組だけ。切り口の型が付いていない投稿は使わない）:
 ${body}
-${next.length ? `次に両方で出す予定があり、比べに使える案件: ${next.join("、")}（新しい投稿の枠は足さない。両方の投稿の時間帯と切り口をそろえると、比べられる組になる）\n` : ""}上の「宣伝の投稿の成績」の場所ごとの数字は、配信の実績として見る。${pairs.length ? "" : "同じ条件の比べがまだないので、"}X と Threads の差を、媒体そのものの差と書かない（出した案件・時間帯・切り口が違えば、その違いの差かもしれない）${pairs.length ? "。同じ条件の比べがある組だけで、媒体の差を言う（件数が少ないうちは偶然の可能性が高い）" : ""}`;
+${next.length ? `次に両方で出す予定があり、比べに使える案件: ${next.join("、")}（新しい投稿の枠は足さない。両方の投稿の時間帯と切り口をそろえると、比べられる組になる）\n` : ""}上の「宣伝の投稿の成績」の場所ごとの数字は、配信の実績として見る。${pairs.length ? "" : "同じ条件の比べがまだないので、"}X と Threads の差を、媒体そのものの差と書かない（出した案件・時間帯・切り口が違えば、その違いの差かもしれない）${pairs.length ? "。同じ条件の比べがある組だけを、組ごとに投稿の件数と合わせて書く（組をそろえても投稿の件数が媒体で違えば、訪問や利用の合計の差は件数の差かもしれない。1件あたりで見ても、件数が少ないうちは偶然の可能性が高いので、媒体の優劣と言い切らない）" : ""}`;
 }

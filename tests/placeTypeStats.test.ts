@@ -151,7 +151,8 @@ test("遊ぶツールの宣伝を、同じ案件・時間帯・切り口の型�
     { id: play, band: "夜（18〜22時）", x: { n: 1, visits: 5, uses: 3 }, threads: { n: 1, visits: 20, uses: 1 } });
   const t = pairedPlayText();
   assert.match(t, /- t・夜（18〜22時）・問いかけ: X 投稿1件・訪問5人・利用3件 \/ Threads 投稿1件・訪問20人・利用1件/);
-  assert.match(t, /同じ条件の比べがある組だけで、媒体の差を言う/);
+  assert.match(t, /組ごとに投稿の件数と合わせて書く/);
+  assert.match(t, /媒体の優劣と言い切らない/);
   assert.doesNotMatch(t, /比較できず/);
 
   db().prepare("DELETE FROM sns_posts WHERE project_id = ? AND platform = 'threads'").run(play);
@@ -160,6 +161,13 @@ test("遊ぶツールの宣伝を、同じ案件・時間帯・切り口の型�
   assert.match(none, /比較できず/);
   assert.match(none, /X と Threads の差を、媒体そのものの差と書かない/);
   assert.doesNotMatch(none, /次に両方で出す予定/);
+
+  // 朝・昼・夕方・夜のどれにも入らない時刻（日本時間 3時）の投稿は、同じ案件・切り口でも組にしない
+  db().prepare("DELETE FROM sns_posts").run();
+  at(play, "x", "2026-11-20 18:00:00", "question", 5, 3);
+  at(play, "threads", "2026-11-21 18:30:00", "question", 20, 1);
+  assert.equal(pairedPlayStats().length, 0);
+  assert.match(pairedPlayText(), /比較できず/);
 
   // 次に両方で出す予定がある遊ぶツールを、比べに使う案件として出す（出し終わった予定・片方だけの予定は出さない）
   const plan = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES ('2099-01-01', 'm', '{}')").run().lastInsertRowid);
