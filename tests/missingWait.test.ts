@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { getProject, insertProject, resumeStuck, type Idea } from "../src/lib/loop";
-import { MISSING_WAIT_SQL, missingLinksView, missingPending, missingWaiting, needsHumanWork } from "../src/lib/missingWait";
+import { MISSING_WAIT_SQL, missingHolds, missingLinksView, missingWaiting, needsHumanWork } from "../src/lib/missingWait";
+import { addProposal, mergeSimilarOpen } from "../src/lib/voices";
+import fs from "node:fs";
 import { proposalNeedsHumanMerge } from "../src/lib/codeReview";
 import { nextAutoAsk } from "../src/lib/autoAsk";
 
@@ -25,7 +27,7 @@ test("実験枠の案で足りない仕組みがあれば、仕組み待ちに�
   const id = insertProject(idea("写真を見せる遊び", [camera, mail]), "", choice, "manual", "claude-opus-5-5", true);
   const p = getProject(id)!;
   assert.deepEqual(JSON.parse(p.missing!).map((m: { what: string }) => m.what), [camera.what, mail.what]);
-  assert.equal(missingPending(id), true);
+  assert.equal(missingHolds(getProject(id)!), true);
   assert.equal(missingWaiting(), 1);
   const rows = db().prepare("SELECT id, title, source, target, human_merge FROM plan_requests ORDER BY id").all() as { id: number; title: string; source: string; target: string; human_merge: number }[];
   assert.deepEqual(rows.map((r) => [r.title, r.source, r.target, r.human_merge]), [
@@ -70,4 +72,42 @@ test("仕組み待ちの案件は、案件の画面の「作り直す」（start
   await assert.rejects(resumeStuck(id), /仕組み待ち/);
   assert.equal(getProject(id)!.stage, "idea");
   assert.equal(getProject(id)!.lp, null);
+});
+
+test("提案箱とのつながりが書けていない仕組み待ちの案件も、作り始めない（PR #259 の ai-review の指摘）", async () => {
+  db().exec("DELETE FROM missing_links; DELETE FROM plan_requests");
+  const id = insertProject(idea("つながりの切れた案", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+  db().prepare("DELETE FROM missing_links WHERE project_id = ?").run(id); // 保存の途中で止まったときと同じ形
+  assert.equal(missingHolds(getProject(id)!), true);
+  await assert.rejects(resumeStuck(id), /仕組み待ち/);
+  assert.equal((db().prepare(`SELECT COUNT(*) AS n FROM projects p WHERE p.id = ? AND ${MISSING_WAIT_SQL}`).get(id) as { n: number }).n, 1);
+  assert.equal(missingWaiting() >= 1, true);
+});
+
+test("人の承認が要る印のない足りない仕組みの提案は、自動で頼まない（PR #259 の ai-review の指摘）", () => {
+  db().exec("DELETE FROM missing_links; DELETE FROM plan_requests; DELETE FROM events");
+  saveSettings({ autoAskReview: true });
+  addProposal({ title: "足りない仕組み: 印のない提案", target: "system", source: "missing", scene: "アイデアの実験枠", exact: true, how: "h", why: "w" });
+  db().prepare("UPDATE plan_requests SET created_at = datetime('now', '-2 hours')").run();
+  assert.equal(nextAutoAsk(), null);
+  db().prepare("UPDATE plan_requests SET human_merge = 1").run();
+  assert.equal(nextAutoAsk()?.row.title, "足りない仕組み: 印のない提案");
+});
+
+test("似た提案のまとめは、足りない仕組みの提案と印のある提案を消さない", () => {
+  db().exec("DELETE FROM missing_links; DELETE FROM plan_requests");
+  insertProject(idea("写真を見せる遊び", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+  const missingId = (db().prepare("SELECT id FROM plan_requests WHERE source = 'missing'").get() as { id: number }).id;
+  // 同じ趣旨のほかの出どころの提案（古い・点が高いので、まとめるなら、こちらが残る）
+  const other = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, score, scene, created_at) VALUES (?, ?, ?, 'meeting', 'system', 90, '会議', datetime('now', '-3 days'))")
+    .run(`足りない仕組み: ${camera.what}`, db().prepare("SELECT how FROM plan_requests WHERE id = ?").pluck().get(missingId), "w").lastInsertRowid);
+  mergeSimilarOpen(true);
+  assert.ok(db().prepare("SELECT 1 FROM plan_requests WHERE id = ?").get(missingId));
+  assert.ok(db().prepare("SELECT 1 FROM plan_requests WHERE id = ?").get(other));
+});
+
+test("仕組み待ちの案も、「広がる」の残り枠を確かめてから使う（PR #259 の ai-review の指摘）", () => {
+  const loop = fs.readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  const branch = loop.slice(loop.indexOf("if (missingDeclared(c.idea.missing"), loop.indexOf("// 「広がる」は今回案件にしてよい件数まで"));
+  assert.ok(branch.indexOf("spreadLeft <= 0") > 0 && branch.indexOf("spreadLeft <= 0") < branch.indexOf("spreadLeft--"));
 });

@@ -86,12 +86,13 @@ export function addProposal(p: NewProposal): number | null {
 // （頼んだもの・声から入れたものは消さないので、先に残すほうにしないと、両方が残り続ける。PR #126 の ai-review の指摘）
 // まとめるのは、ある提案と直接似ているものだけ（A と B、B と C が似ていても、A と C が似ていなければ、まとめない。つないでいくと、別の提案まで消すため）
 // 社員の声から入れたもの・Claude Code に頼んだもの・コードの見直しのルーティンが入れたもの（どのファイルをどう直すかが具体的で、まとめると消えるため）は消さない
+// アイデアの実験枠の足りない仕組みの提案（missing）と、人の承認が要る印のある提案は、まとめの対象にしない（消すと待っている案件のつながりが切れ、残ったほうに印がないと PR が自動マージされうる。docs/design-idea-free.md の第3段）
 const gMerge = globalThis as unknown as { __aiLabMergeCheck?: number };
 export function mergeSimilarOpen(force = false): number {
   if (!force && gMerge.__aiLabMergeCheck && Date.now() - gMerge.__aiLabMergeCheck < 3_600_000) return 0;
   gMerge.__aiLabMergeCheck = Date.now();
   type Row = Near & { score: number | null; repeats: number; ai_fix_at: string | null; voiced: number; reviewed: number };
-  const rows = db().prepare(`SELECT r.id, r.title, r.how, r.status, r.target, r.score, r.repeats, r.ai_fix_at, EXISTS (SELECT 1 FROM voices v WHERE v.request_id = r.id) AS voiced, r.source = 'review' AS reviewed FROM plan_requests r WHERE r.status = 'open' AND r.source != 'human' AND r.${NOT_EXACT} ORDER BY r.id`).all() as Row[];
+  const rows = db().prepare(`SELECT r.id, r.title, r.how, r.status, r.target, r.score, r.repeats, r.ai_fix_at, EXISTS (SELECT 1 FROM voices v WHERE v.request_id = r.id) AS voiced, r.source = 'review' AS reviewed FROM plan_requests r WHERE r.status = 'open' AND r.source NOT IN ('human', 'missing') AND r.human_merge = 0 AND r.${NOT_EXACT} ORDER BY r.id`).all() as Row[];
   const rank = (r: Row) => [r.ai_fix_at ? 0 : 1, r.voiced || r.reviewed ? 0 : 1, -(r.score ?? 0), r.id];
   const better = (a: Row, b: Row) => { const x = rank(a), y = rank(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i]; return false; };
   const gone = new Set<number>();

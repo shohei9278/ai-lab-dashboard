@@ -54,7 +54,8 @@ function candidate(): { next: { row: Row; why: string; kind: AutoKind } | null; 
   const open = "target = 'system' AND status = 'open' AND ai_fix_at IS NULL";
   const fixes = db().prepare(`SELECT id, title, scene, score FROM plan_requests WHERE source = 'review' AND scene = ? AND ${open} AND created_at <= datetime('now', ?) ORDER BY repeats DESC, created_at, id`).all(REVIEW_SCENE, FIX_WAIT) as Row[];
   // 運営者が書いた提案と、アイデアの実験枠の足りない仕組みの提案（missing。採点されないので、運営者が書いたものと同じく1時間待って頼む。docs/design-idea-free.md の第3段）
-  const humans = db().prepare(`SELECT id, title, scene, score, source FROM plan_requests WHERE source IN ('human', 'missing') AND ${open} AND created_at <= datetime('now', ?) ORDER BY created_at, id`).all(HUMAN_WAIT) as Row[];
+  // missing の提案は、人の承認が要る印（human_merge）があるものだけ頼む（印のないまま頼んで、PR が自動マージされないように。PR #259 の ai-review の指摘）
+  const humans = db().prepare(`SELECT id, title, scene, score, source FROM plan_requests WHERE (source = 'human' OR (source = 'missing' AND human_merge = 1)) AND ${open} AND created_at <= datetime('now', ?) ORDER BY created_at, id`).all(HUMAN_WAIT) as Row[];
   // 採点で決めるもの（見直しの攻め・AIの社員・会議など）。見直しの守りは、採点されても上の待ちで頼む
   // 朝会の仮の点（provisionalScore.ts）は、7点以上のものだけ頼む（重要そうなものを月曜を待たずに直す。5〜7点は、月曜の定例会議の正式な点を待つ。運営者が決めた）
   const scored = db().prepare(`SELECT id, title, scene, score, source, score_provisional FROM plan_requests WHERE source NOT IN ('human', 'missing') AND NOT (source = 'review' AND scene = ?) AND ${open} AND score >= ? AND (score_provisional = 0 OR score >= ?) ORDER BY score DESC, created_at, id`).all(REVIEW_SCENE, AUTO_MIN_SCORE, GROWTH_MIN_SCORE) as Row[];

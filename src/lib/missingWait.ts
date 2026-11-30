@@ -23,17 +23,19 @@ export function projectMissing(p: Pick<ProjectRow, "missing">): MissingNeed[] {
   try { return missingOf(JSON.parse(p.missing)); } catch { return []; }
 }
 
-// まだ足りない仕組みが残っているか（第3段では、できた印を付ける処理がないので、足りない仕組みのある案件は、ずっと待ち）
-export function missingPending(projectId: number): boolean {
-  return !!db().prepare("SELECT 1 FROM missing_links WHERE project_id = ? AND done_at IS NULL").get(projectId);
+// 仕組み待ちで止めるか: 足りない仕組みがあり、まだできていないものが残っている（第3段では、できた印を付ける処理がないので、ずっと待ち）
+// 提案箱とのつながり（missing_links）が1件もないときも止める（案件を保存したあと、つながりを書く前に止まっても、作り始めないように。PR #259 の ai-review の指摘）
+const HOLD_SQL = "(NOT EXISTS (SELECT 1 FROM missing_links l WHERE l.project_id = p.id) OR EXISTS (SELECT 1 FROM missing_links l WHERE l.project_id = p.id AND l.done_at IS NULL))";
+export function missingHolds(p: Pick<ProjectRow, "id" | "missing">): boolean {
+  return !!p.missing && !!db().prepare(`SELECT 1 FROM projects p WHERE p.id = ? AND ${HOLD_SQL}`).get(p.id);
 }
 
 // 仕組み待ちの案件の条件（SQL）。案件の表を p として使う（止まった案件の一覧から外す。overview.ts）
-export const MISSING_WAIT_SQL = "p.missing IS NOT NULL AND p.stage = 'idea' AND EXISTS (SELECT 1 FROM missing_links l WHERE l.project_id = p.id AND l.done_at IS NULL)";
+export const MISSING_WAIT_SQL = `p.missing IS NOT NULL AND p.stage = 'idea' AND ${HOLD_SQL}`;
 
 // 仕組み待ちの案件の数（作り始める前で、足りない仕組みが残っているもの）
 export function missingWaiting(): number {
-  return (db().prepare("SELECT COUNT(DISTINCT p.id) AS n FROM projects p JOIN missing_links l ON l.project_id = p.id WHERE p.stage = 'idea' AND p.demo = 0 AND l.done_at IS NULL").get() as { n: number }).n;
+  return (db().prepare(`SELECT COUNT(*) AS n FROM projects p WHERE p.demo = 0 AND ${MISSING_WAIT_SQL}`).get() as { n: number }).n;
 }
 
 // 案件を仕組み待ちにする: 足りない仕組みごとに、提案箱の提案を作るか、開いている同じ提案につなぐ。どちらも、人の承認が要る印を付ける
@@ -42,7 +44,8 @@ export function startMissingWait(projectId: number): { linked: number; created: 
   if (!p) return { linked: 0, created: 0, failed: 0 };
   const items = projectMissing(p);
   let linked = 0, created = 0, failed = 0;
-  items.forEach((m, idx) => {
+  // 提案の登録・印・つながりを1つの書き込みにまとめる（印を付けられないまま、提案だけが残って自動で頼まれないように。PR #259 の ai-review の指摘）
+  db().transaction(() => items.forEach((m, idx) => {
     if (db().prepare("SELECT 1 FROM missing_links WHERE project_id = ? AND idx = ?").get(p.id, idx)) return;
     const title = missingTitle(m);
     const human = needsHumanWork(m);
@@ -65,7 +68,7 @@ export function startMissingWait(projectId: number): { linked: number; created: 
     }
     if (!proposalId) failed++;
     db().prepare("INSERT INTO missing_links (project_id, idx, what, proposal_id, human) VALUES (?, ?, ?, ?, ?)").run(p.id, idx, m.what, proposalId, human ? 1 : 0);
-  });
+  }))();
   logEvent(p.id, "system", "missing-wait", `今ない仕組み（${items.map((m) => m.what).join("・")}）が要るため、仕組み待ちにしました（提案箱に新しく${created}件・開いている提案につないだのが${linked}件${failed ? `・提案を作れなかったのが${failed}件（同じ題の提案が最近見送られたなど。運営者が提案箱で確かめる）` : ""}）。足りない仕組みが全部できるまで作り始めません`);
   return { linked, created, failed };
 }
