@@ -240,6 +240,9 @@ test("遊びの深さ: 結果まで行った人（1回以上）は、1回を数�
   const old = depthOf([{ name: "play_time", detail: "0", visitors: 10 }, { name: "results", detail: "1", visitors: 2 }, { name: "results", detail: "2", visitors: 3 }]);
   assert.equal(old.results.find((x) => x.mark === 1), undefined);
   assert.doesNotMatch(playText({ kind: "tool", aim: "spread" }, old), /1回以上/);
+  // 数えている版で、誰も結果まで行かなかったときは、0人（0%）と出す（未計測と区別する）
+  const none = depthOf([{ name: "play_time", detail: "0", visitors: 20 }, { name: "results", detail: "0", visitors: 20 }]);
+  assert.match(playText({ kind: "tool", aim: "spread" }, none), /1回以上 0人（0%。1回を数え始めたあとの20人に対して）/);
 });
 
 test("遊びの深さ: 最初の結果で1回を知らせ、同じ結果の組では2度知らせない（提案箱 #127）", () => {
@@ -261,4 +264,16 @@ test("「広がる」の判定の記録: 結果まで行った割合は、1回�
   const note = spreadPlayNote(p());
   assert.match(note, /結果まで行った10人（1回を数え始めたあとの20人の50%）/);
   assert.match(note, /遊び始めた100人のうち、2回以上結果を出した7人（7%）/);
+});
+
+test("「広がる」の判定の記録: 操作より先に結果が届き、遊び始めた人が0人でも、結果まで行った割合を書く（PR #260 のレビューの指摘）", () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, lp_version) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 1)").run().lastInsertRowid);
+  const p = () => db().prepare("SELECT * FROM projects WHERE id = ?").get(id) as Parameters<typeof spreadPlayNote>[0];
+  const put = (detail: string, name: string, visitors: number) => db().prepare("INSERT INTO lp_funnel (project_id, version, name, detail, visitors) VALUES (?, 1, ?, ?, ?)").run(id, name, detail, visitors);
+  assert.equal(spreadPlayNote(p()), "");
+  put("0", "results", 8); put("1", "results", 8); put("2", "results", 3);
+  const note = spreadPlayNote(p());
+  assert.match(note, /結果まで行った8人（1回を数え始めたあとの8人の100%）/);
+  assert.match(note, /2回以上結果を出した3人（遊び始めた人が0人のため、割合は出せない）/);
+  assert.doesNotMatch(note, /NaN|Infinity/);
 });

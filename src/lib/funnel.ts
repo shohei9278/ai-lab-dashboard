@@ -149,7 +149,8 @@ export function playText(p: Pick<ProjectRow, "kind" | "aim">, d: PlayDepth | nul
   if (!d.hasData) return `\n遊びの深さ: 遊びの記録はまだ届いていない（別の日にまた来た ${d.revisit}人。遊ばずにページだけ見た人も入る）\n見方: ${playLens(p.aim)}`;
   const pc = (n: number, base = d.users) => (base ? `${Math.round((n / base) * 100)}%` : "—");
   const time = d.time.filter((x) => x.visitors > 0 || KEY_TIME_MARKS.includes(x.mark)).map((x) => `${x.mark < 60 ? `${x.mark}秒` : `${x.mark / 60}分`}以上 ${x.visitors}人（${pc(x.visitors)}）`).join("・");
-  const results = d.results.filter((x) => x.visitors > 0 || KEY_RESULT_MARKS.includes(x.mark)).map((x) => (x.mark === 1 ? `1回以上 ${x.visitors}人（${pc(x.visitors, d.resultBase)}。1回を数え始めたあとの${d.resultBase}人に対して）` : `${x.mark}回以上 ${x.visitors}人（${pc(x.visitors)}）`)).join("・");
+  // 1回以上は、数えている版（d.results に入っている）なら0人でも出す（0%と未計測を区別できるように。PR #260 のレビューの指摘）
+  const results = d.results.filter((x) => x.visitors > 0 || x.mark === 1 || KEY_RESULT_MARKS.includes(x.mark)).map((x) => (x.mark === 1 ? `1回以上 ${x.visitors}人（${pc(x.visitors, d.resultBase)}。1回を数え始めたあとの${d.resultBase}人に対して）` : `${x.mark}回以上 ${x.visitors}人（${pc(x.visitors)}）`)).join("・");
   const kinds = d.kinds.filter((x) => x.visitors > 0).map((x) => `${x.mark}種類以上 ${x.visitors}人（${pc(x.visitors)}）`).join("・");
   const parts = [
     `遊び始めた ${d.users}人`,
@@ -167,13 +168,16 @@ export function playText(p: Pick<ProjectRow, "kind" | "aim">, d: PlayDepth | nul
 // 外れたときに、結果まで行かないのか、行っても繰り返さない・シェアしないのかを見分けるため（提案箱 #127）。記録がなければ空
 export function spreadPlayNote(p: ProjectRow): string {
   const d = p.kind === "tool" ? funnel(p).play : null;
-  if (!d || !d.users) return "";
+  // 操作より先に結果が届いた人は、遊び始めた人（play_time の 0秒）に入らないので、遊び始めた人が0人でも結果の記録があれば書く（PR #260 のレビューの指摘）
+  if (!d || (!d.users && !d.resultBase)) return "";
   const pc = (n: number, base: number) => `${Math.round((n / base) * 100)}%`;
   const one = d.results.find((x) => x.mark === 1);
   const two = d.results.find((x) => x.mark === 2)?.visitors ?? 0;
   // 結果まで行った割合は、1回を数え始めたあとの人（resultBase）に対して。その記録がない版では未計測と書く（PR #260 のレビューの指摘）
   const reached = one ? `結果まで行った${one.visitors}人（1回を数え始めたあとの${d.resultBase}人の${pc(one.visitors, d.resultBase)}）` : "結果まで行った人は未計測（1回を数え始める前の版）";
-  return `（今の版の遊びの深さ: ${reached}・遊び始めた${d.users}人のうち、2回以上結果を出した${two}人（${pc(two, d.users)}））`;
+  // 2回以上の割合は遊び始めた人に対して。遊び始めた人が0人なら、割合は出せないと書く
+  const repeat = d.users ? `遊び始めた${d.users}人のうち、2回以上結果を出した${two}人（${pc(two, d.users)}）` : `2回以上結果を出した${two}人（遊び始めた人が0人のため、割合は出せない）`;
+  return `（今の版の遊びの深さ: ${reached}・${repeat}）`;
 }
 
 // AIの判断に渡す文
