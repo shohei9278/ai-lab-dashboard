@@ -183,3 +183,71 @@ test("14日を過ぎた・見送った案件では「作業を終えた」を受
   assert.equal(getProject(edge)!.stage, "rejected");
   assert.equal(getProject(edge)!.missing_done_at, null);
 });
+
+test("期限を過ぎた案件は、別の案件の「作業を終えた」や、見回りの途中で期限をまたいでも、人の作業待ちに移さない（PR #261 の ai-review の指摘）", async () => {
+  reset();
+  const a = insertProject(idea("期限すぎ（まだ見送られていない）", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+  const b = insertProject(idea("期限の内", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+  merge((db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingTitle(camera)) as { id: number }).id, 801);
+  await advanceMissing(github({ 801: "要るものの種類: store\n\n## マージのあとに運営者の作業が要ること\n- SQL を流す" }), true);
+  // a の作業も終えたことにして、期限を過ぎた状態にする（次の見回りまでは、見送られずに残っている）
+  db().prepare("UPDATE missing_links SET work = 0 WHERE project_id = ?").run(a);
+  db().prepare("UPDATE projects SET missing_since = datetime('now', '-15 days') WHERE id = ?").run(a);
+  markMissingWorkDone(b, 0);
+  assert.ok(getProject(b)!.missing_done_at);
+  assert.equal(getProject(a)!.missing_done_at, null);
+  assert.equal(missingLinksView(a)[0].done, false);
+  // GitHub を読んでいる間に期限をまたいだ案件も、その回に移さない
+  reset();
+  const c = insertProject(idea("読んでいる間に期限", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+  merge((db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingTitle(camera)) as { id: number }).id, 802);
+  await advanceMissing(async () => {
+    db().prepare("UPDATE projects SET missing_since = datetime('now', '-15 days') WHERE id = ?").run(c);
+    return new Response(JSON.stringify({ body: "要るものの種類: store" }), { status: 200 });
+  }, true);
+  assert.equal(getProject(c)!.missing_done_at, null);
+  await advanceMissing(github({}), true);
+  assert.equal(getProject(c)!.stage, "rejected");
+});
+
+test("見送った案件のつながりでは、作る提案を入れず、PR も読まない（PR #261 の ai-review の指摘）", async () => {
+  reset();
+  const id = insertProject(idea("見送った", [camera, mail]), "", choice, "manual", "claude-opus-5-5", true);
+  db().prepare("UPDATE projects SET stage = 'rejected' WHERE id = ?").run(id);
+  db().prepare("UPDATE plan_requests SET status = 'done', decided_at = datetime('now') WHERE title = ?").run(missingPrepTitle(mail));
+  merge((db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingTitle(camera)) as { id: number }).id, 901);
+  const calls: string[] = [];
+  await advanceMissing(github({ 901: "要るものの種類: store" }, calls), true);
+  assert.equal(calls.length, 0);
+  assert.equal(db().prepare("SELECT 1 FROM plan_requests WHERE title = ?").get(missingTitle(mail)), undefined);
+  assert.deepEqual(missingLinksView(id).map((l) => [l.pr, l.prepared]), [[null, false], [null, false]]);
+});
+
+test("第3段の題と第4段の題の作る提案は、開いていれば同じ仕組みとしてつなぐ（PR #261 の ai-review の指摘）", async () => {
+  reset();
+  // 第3段の頼み（作る提案と同じ題）を「やった」にして、「足りない仕組みを作る:」の提案ができる
+  const old = insertProject(idea("第3段の頼み", [mail]), "", choice, "manual", "claude-opus-5-5", true);
+  db().prepare("UPDATE plan_requests SET title = ?, status = 'done', decided_at = datetime('now') WHERE title = ?").run(missingTitle(mail), missingPrepTitle(mail));
+  await advanceMissing(github({}), true);
+  const build = (db().prepare("SELECT id FROM plan_requests WHERE title = ? AND status = 'open'").get(missingBuildTitle(mail)) as { id: number }).id;
+  assert.equal(missingLinksView(old)[0].proposalId, build);
+  // 第4段の頼みを「やった」にしても、開いている「足りない仕組みを作る:」の提案につなぐ
+  const next = insertProject(idea("第4段の頼み", [mail]), "", choice, "manual", "claude-opus-5-5", true);
+  db().prepare("UPDATE plan_requests SET status = 'done', decided_at = datetime('now') WHERE title = ? AND status = 'open'").run(missingPrepTitle(mail));
+  await advanceMissing(github({}), true);
+  assert.equal(missingLinksView(next)[0].proposalId, build);
+  // 人の作業が要らない形で同じ仕組みが要る案件も、同じ提案につなぐ
+  const plain = insertProject(idea("人の作業なしの同じ仕組み", [{ ...mail, human: "なし" }]), "", choice, "manual", "claude-opus-5-5", true);
+  assert.equal(missingLinksView(plain)[0].proposalId, build);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM plan_requests WHERE status = 'open' AND target = 'system'").get() as { n: number }).n, 1);
+});
+
+test("1日待って「そのほか」にした種類は保存し、あとでその種類の版が出ても変えない（PR #261 の ai-review の指摘）", async () => {
+  reset();
+  const id = insertProject(idea("知らない種類", [camera, { ...mail, human: "なし" }]), "", choice, "manual", "claude-opus-5-5", true);
+  merge((db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingTitle(camera)) as { id: number }).id, 1001);
+  await advanceMissing(github({ 1001: "要るものの種類: camera" }), true);
+  db().prepare("UPDATE missing_links SET merged_seen_at = datetime('now', '-2 days') WHERE project_id = ? AND idx = 0").run(id);
+  await advanceMissing(github({}), true);
+  assert.equal((db().prepare("SELECT need_kind FROM missing_links WHERE project_id = ? AND idx = 0").get(id) as { need_kind: string }).need_kind, "other");
+});

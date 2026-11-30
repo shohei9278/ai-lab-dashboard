@@ -29,6 +29,10 @@ export const missingPrepTitle = (m: Pick<MissingNeed, "what">) => `足りない�
 // 第3段で作った運営者への頼みは、作る提案と同じ題（missingTitle）だった。その用意のあとに入れる作る提案は、この題にする（同じ題だと、やったあと7日は入れられないため。PR #261 の ai-review の指摘）
 export const missingBuildTitle = (m: Pick<MissingNeed, "what">) => `足りない仕組みを作る: ${m.what}`.slice(0, 80);
 export const MISSING_EXPIRE_DAYS = 14;
+// 期限の内で、まだ仕組みを待っている案件（案件の表を p として使う）。見送った・期限を過ぎた・もう移した案件のつながりは、進めない（PR #261 の ai-review の指摘）
+const ACTIVE_SQL = `p.stage = 'idea' AND p.missing_done_at IS NULL AND (p.missing_since IS NULL OR p.missing_since > datetime('now', '-${MISSING_EXPIRE_DAYS} days'))`;
+// 開いている作る提案を探すときの題（第3段の頼みからの「足りない仕組みを作る:」と、ふつうの「足りない仕組み:」の両方。同じ仕組みを二重に頼まない。PR #261 の ai-review の指摘）
+const BUILD_TITLES_SQL = "title IN (?, ?)";
 
 // 案件の足りない仕組み（なければ空）
 export function projectMissing(p: Pick<ProjectRow, "missing">): MissingNeed[] {
@@ -64,7 +68,9 @@ export function startMissingWait(projectId: number): { linked: number; created: 
     const title = human ? missingPrepTitle(m) : missingTitle(m);
     const target = human ? "human" : "system";
     // 開いている同じ提案（出どころ missing）があれば、つなぐ
-    const open = db().prepare("SELECT id FROM plan_requests WHERE source = 'missing' AND status = 'open' AND title = ? AND target = ? ORDER BY id DESC LIMIT 1").get(title, target) as { id: number } | undefined;
+    const open = (human
+      ? db().prepare("SELECT id FROM plan_requests WHERE source = 'missing' AND status = 'open' AND title = ? AND target = 'human' ORDER BY id DESC LIMIT 1").get(title)
+      : db().prepare(`SELECT id FROM plan_requests WHERE source = 'missing' AND status = 'open' AND ${BUILD_TITLES_SQL} AND target = 'system' ORDER BY id DESC LIMIT 1`).get(missingTitle(m), missingBuildTitle(m))) as { id: number } | undefined;
     let proposalId = open?.id ?? null;
     let createdNow = false;
     if (proposalId) linked++;
@@ -134,13 +140,13 @@ type LinkRow = { project_id: number; idx: number; what: string; proposal_id: num
 // 運営者への頼みが「やった」になったものに、作る提案（仕組みの改善）を入れ直してつなぐ。開いている同じ提案があれば、それにつなぐ
 // 入れられなかったら、つながずに、次の回にもう一度試す（記録は最初の1回だけ。PR #261 の ai-review の指摘）
 function promotePrepared(): number {
-  const rows = db().prepare(`SELECT l.*, r.status FROM missing_links l JOIN plan_requests r ON r.id = l.proposal_id WHERE l.done_at IS NULL AND l.prepared_at IS NULL AND r.target = 'human' AND r.status = 'done'`).all() as (LinkRow & { status: string })[];
+  const rows = db().prepare(`SELECT l.*, r.status FROM missing_links l JOIN plan_requests r ON r.id = l.proposal_id JOIN projects p ON p.id = l.project_id WHERE l.done_at IS NULL AND l.prepared_at IS NULL AND r.target = 'human' AND r.status = 'done' AND ${ACTIVE_SQL}`).all() as (LinkRow & { status: string })[];
   let n = 0;
   for (const l of rows) {
     db().transaction(() => {
       const prep = db().prepare("SELECT title, how, why FROM plan_requests WHERE id = ?").get(l.proposal_id) as { title: string; how: string; why: string };
       const title = prep.title === missingTitle(l) ? missingBuildTitle(l) : missingTitle(l);
-      const open = db().prepare("SELECT id FROM plan_requests WHERE source = 'missing' AND status = 'open' AND target = 'system' AND title = ? ORDER BY id DESC LIMIT 1").get(title) as { id: number } | undefined;
+      const open = db().prepare(`SELECT id FROM plan_requests WHERE source = 'missing' AND status = 'open' AND target = 'system' AND ${BUILD_TITLES_SQL} ORDER BY id DESC LIMIT 1`).get(missingTitle(l), missingBuildTitle(l)) as { id: number } | undefined;
       let id = open?.id ?? addProposal({ title, target: "system", source: "missing", projectId: l.project_id, scene: "アイデアの実験枠", exact: true, how: `${prep.how}（運営者が用意した: 提案箱 #${l.proposal_id}）`.slice(0, 600), why: prep.why });
       const createdNow = !open && !!id;
       if (id && !markProposalHumanMerge(id, `アイデアの実験枠の足りない仕組み（案件 #${l.project_id}・運営者が用意した）`)) {
@@ -164,7 +170,7 @@ function promotePrepared(): number {
 
 // マージされた PR を読み、できた（または、運営者の作業待ち）にする
 async function readMerged(fetchImpl: Fetch): Promise<number> {
-  const rows = db().prepare(`SELECT l.*, r.ai_fix_pr FROM missing_links l JOIN plan_requests r ON r.id = l.proposal_id WHERE l.done_at IS NULL AND l.pr IS NULL AND r.target = 'system' AND r.ai_fix_pr_state = 'merged' AND r.ai_fix_pr IS NOT NULL`).all() as (LinkRow & { ai_fix_pr: number })[];
+  const rows = db().prepare(`SELECT l.*, r.ai_fix_pr FROM missing_links l JOIN plan_requests r ON r.id = l.proposal_id JOIN projects p ON p.id = l.project_id WHERE l.done_at IS NULL AND l.pr IS NULL AND r.target = 'system' AND r.ai_fix_pr_state = 'merged' AND r.ai_fix_pr IS NOT NULL AND ${ACTIVE_SQL}`).all() as (LinkRow & { ai_fix_pr: number })[];
   const repo = REPO_URL.replace("https://github.com/", "");
   const bodies = new Map<number, { kind: string; work: boolean }>();
   // 読めなかった PR は、その回は飛ばして、ほかの PR を読む（1件の失敗で、ほかの案件まで止めない。次の回に読み直す。PR #261 の ai-review の指摘）
@@ -196,15 +202,17 @@ async function readMerged(fetchImpl: Fetch): Promise<number> {
 }
 
 // マージを見つけたもので、運営者の作業がないものを、できたにする。種類が今のコードにないとき（新しい版がまだ出ていない）は、1日待ってから「そのほか」にする
-function settleMerged(): number {
-  const rows = db().prepare("SELECT * FROM missing_links WHERE done_at IS NULL AND pr IS NOT NULL AND work = 0").all() as LinkRow[];
+// projectId: その案件だけ（「作業を終えた」から。ほかの案件を進めない。PR #261 の ai-review の指摘）
+function settleMerged(projectId?: number): number {
+  const rows = db().prepare(`SELECT l.* FROM missing_links l JOIN projects p ON p.id = l.project_id WHERE l.done_at IS NULL AND l.pr IS NOT NULL AND l.work = 0 AND ${ACTIVE_SQL}${projectId === undefined ? "" : " AND p.id = ?"}`).all(...(projectId === undefined ? [] : [projectId])) as LinkRow[];
   let n = 0;
   for (const l of rows) {
     const known = !l.need_kind || isNeedKind(l.need_kind);
     const old = !!db().prepare("SELECT 1 FROM missing_links WHERE project_id = ? AND idx = ? AND merged_seen_at <= datetime('now', '-1 day')").get(l.project_id, l.idx);
     if (!known && !old) continue;
     if (!known) logEvent(l.project_id, "system", "missing-kind-unknown", `PR #${l.pr} に書かれた要るものの種類「${l.need_kind}」が、1日たっても今の版にないため、「そのほか」として扱います`);
-    db().prepare("UPDATE missing_links SET done_at = datetime('now') WHERE project_id = ? AND idx = ?").run(l.project_id, l.idx);
+    // 「そのほか」に決めた種類は保存する（あとでその種類の版が出ても、経過の記録と要るものを食い違わせない。PR #261 の ai-review の指摘）
+    db().prepare("UPDATE missing_links SET done_at = datetime('now'), need_kind = ? WHERE project_id = ? AND idx = ?").run(known ? l.need_kind : "other", l.project_id, l.idx);
     n++;
   }
   return n;
@@ -219,14 +227,15 @@ export function markMissingWorkDone(projectId: number, idx: number) {
   if (!p) throw new Error(`仕組み待ちの案件ではないか、${MISSING_EXPIRE_DAYS}日の期限を過ぎています`);
   db().prepare("UPDATE missing_links SET work = 0 WHERE project_id = ? AND idx = ?").run(projectId, idx);
   logEvent(projectId, "human", "missing-work-done", `「${l.what}」の仕組み（PR #${l.pr}）の、マージのあとの作業を終えました`);
-  settleMerged();
-  moveReady();
+  settleMerged(projectId);
+  moveReady(projectId);
 }
 
 // 足りない仕組みが全部できた案件を、人の作業待ちに移す。足りない仕組みは、PR が足した要るものの種類（なければ「そのほか」）の要るものに置き換える
-function moveReady(): number {
-  const ps = db().prepare(`SELECT p.* FROM projects p WHERE p.missing IS NOT NULL AND p.stage = 'idea' AND p.missing_done_at IS NULL
-    AND EXISTS (SELECT 1 FROM missing_links l WHERE l.project_id = p.id) AND NOT EXISTS (SELECT 1 FROM missing_links l WHERE l.project_id = p.id AND l.done_at IS NULL)`).all() as ProjectRow[];
+// 期限の内の案件だけ移す（見回りの途中で期限をまたいだ案件も移さない。PR #261 の ai-review の指摘）
+function moveReady(projectId?: number): number {
+  const ps = db().prepare(`SELECT p.* FROM projects p WHERE p.missing IS NOT NULL AND ${ACTIVE_SQL}${projectId === undefined ? "" : " AND p.id = ?"}
+    AND EXISTS (SELECT 1 FROM missing_links l WHERE l.project_id = p.id) AND NOT EXISTS (SELECT 1 FROM missing_links l WHERE l.project_id = p.id AND l.done_at IS NULL)`).all(...(projectId === undefined ? [] : [projectId])) as ProjectRow[];
   for (const p of ps) {
     const items = projectMissing(p);
     const links = db().prepare("SELECT * FROM missing_links WHERE project_id = ? ORDER BY idx").all(p.id) as LinkRow[];
