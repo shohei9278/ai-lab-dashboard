@@ -24,8 +24,14 @@ export const DAILY_MAX = 10;
 // 見回りの間。頼む提案がない・進めている提案がある・上限に達しているときは何もしないので、短くしても費用はかからない
 // （1時間に1回だと、PR がマージされてから次を頼むまで最大1時間あいていた。11/26 に運営者が15分に縮めると決めた）
 export const ASK_EVERY_MS = 15 * 60_000;
-const FIX_WAIT = "-1 day";
-const HUMAN_WAIT = "-1 hour";
+// 見直しの守り・運営者の提案を、頼まずに待つ長さ（その間に運営者が見送れるように）。仕組みの詰まり（flowStats.ts）も、この間は決まりの待ちとして分ける
+export const FIX_WAIT_HOURS = 24;
+export const HUMAN_WAIT_HOURS = 1;
+const FIX_WAIT = `-${FIX_WAIT_HOURS} hours`;
+const HUMAN_WAIT = `-${HUMAN_WAIT_HOURS} hours`;
+// 採点で頼むものの対象と点の条件（運営者の提案・見直しの守りの外で、5点以上。朝会の仮の点なら7点以上）。仕組みの詰まり（flowStats.ts）と共有する
+// ? には REVIEW_SCENE を渡す。scene が NULL の見直しの提案は、NOT (...) が NULL になり対象に入らない（集計もそれに合わせる。PR #254 のレビューの指摘）
+export const SCORED_ASKABLE_SQL = `source != 'human' AND NOT (source = 'review' AND scene = ?) AND score >= ${AUTO_MIN_SCORE} AND (score_provisional = 0 OR score >= ${GROWTH_MIN_SCORE})`;
 
 type Row = { id: number; title: string; scene: string; score: number | null; source?: string; score_provisional?: number };
 export type AutoKind = "auto-fix" | "auto-growth" | "auto-box";
@@ -56,7 +62,7 @@ function candidate(): { next: { row: Row; why: string; kind: AutoKind } | null; 
   const humans = db().prepare(`SELECT id, title, scene, score FROM plan_requests WHERE source = 'human' AND ${open} AND created_at <= datetime('now', ?) ORDER BY created_at, id`).all(HUMAN_WAIT) as Row[];
   // 採点で決めるもの（見直しの攻め・AIの社員・会議など）。見直しの守りは、採点されても上の待ちで頼む
   // 朝会の仮の点（provisionalScore.ts）は、7点以上のものだけ頼む（重要そうなものを月曜を待たずに直す。5〜7点は、月曜の定例会議の正式な点を待つ。運営者が決めた）
-  const scored = db().prepare(`SELECT id, title, scene, score, source, score_provisional FROM plan_requests WHERE source != 'human' AND NOT (source = 'review' AND scene = ?) AND ${open} AND score >= ? AND (score_provisional = 0 OR score >= ?) ORDER BY score DESC, created_at, id`).all(REVIEW_SCENE, AUTO_MIN_SCORE, GROWTH_MIN_SCORE) as Row[];
+  const scored = db().prepare(`SELECT id, title, scene, score, source, score_provisional FROM plan_requests WHERE ${open} AND ${SCORED_ASKABLE_SQL} ORDER BY score DESC, created_at, id`).all(REVIEW_SCENE) as Row[];
   const waiting = fixes.length + humans.length + scored.length;
   if (fixes[0]) return { next: { row: fixes[0], why: "自動: コードの見直しの守りの提案で、1日たっても見送られなかった", kind: "auto-fix" }, waiting };
   if (humans[0]) return { next: { row: humans[0], why: "自動: 運営者が書いた提案で、1時間たっても見送られなかった", kind: "auto-box" }, waiting };
