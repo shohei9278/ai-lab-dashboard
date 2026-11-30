@@ -129,13 +129,13 @@ async function askToolRecord(slug: string, version: number, op: ToolRecordOp): P
 // api: 外部の API を使えるツールか（公開の中身に、人が承認した API の名前があるとき）
 // shared: みんなで共有する保存を使えるツールか（公開の中身に、人が承認した共有の保存の決まりがあるとき）
 // ai: その場で AI を呼べるツールか（公開の中身に、人が承認した AI の長さの上限があるとき）
-export function ToolSection({ slug, version, html, title, data, fonts, illustration, images, fill, fit, ai = false, shared = false, api = false, record = false }: { slug: string; version: number; html: string; title: string; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; fit?: boolean; ai?: boolean; shared?: boolean; api?: boolean; record?: boolean }) {
+export function ToolSection({ slug, version, html, title, data, fonts, illustration, images, fill, fit, ai = false, shared = false, api = false, record: recordOn = false }: { slug: string; version: number; html: string; title: string; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; fit?: boolean; ai?: boolean; shared?: boolean; api?: boolean; record?: boolean }) {
   const askAi = useCallback((input: string) => askToolAi(slug, version, input), [slug, version]);
   const askShared = useCallback((op: ToolSharedOp) => askToolShared(slug, version, op), [slug, version]);
   const askApi = useCallback((call: ToolApiCall) => askToolApi(slug, version, call), [slug, version]);
   const askRecord = useCallback((op: ToolRecordOp) => askToolRecord(slug, version, op), [slug, version]);
   // その場で AI・共有の保存を使うツールは、開いたときに Cookie を先に受け取っておく
-  useEffect(() => { if (ai || shared || api || record) void ensureVisitor(); }, [ai, shared, api, record]);
+  useEffect(() => { if (ai || shared || api || recordOn) void ensureVisitor(); }, [ai, shared, api, recordOn]);
   const onUse = useCallback(() => {
     record(slug, version, "use");
     gaEvent("tool_use", { lp_slug: slug, lp_version: version });
@@ -152,7 +152,7 @@ export function ToolSection({ slug, version, html, title, data, fonts, illustrat
     if (!value || isExcluded()) return;
     gaEvent("tool_error", { lp_slug: slug, lp_version: version, value });
   }, [slug, version]);
-  return <ToolFrame html={html} title={title} onUse={onUse} onDepth={onDepth} onError={onError} data={data} fonts={fonts} illustration={illustration} images={images} fill={fill} storeKey={slug} fit={fit} askAi={ai ? askAi : undefined} askShared={shared ? askShared : undefined} askApi={api ? askApi : undefined} askRecord={record ? askRecord : undefined} />;
+  return <ToolFrame html={html} title={title} onUse={onUse} onDepth={onDepth} onError={onError} data={data} fonts={fonts} illustration={illustration} images={images} fill={fill} storeKey={slug} fit={fit} askAi={ai ? askAi : undefined} askShared={shared ? askShared : undefined} askApi={api ? askApi : undefined} askRecord={recordOn ? askRecord : undefined} />;
 }
 
 // シェアのボタン（X とリンクのコピー）
