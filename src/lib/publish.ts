@@ -10,7 +10,8 @@ import { checkToolErrors } from "./funnel";
 import { autoRollback } from "./rollback";
 import { logEvent } from "./loop";
 import { classifySiteCategory, isSiteCategory, type SiteCategory } from "./siteCategory";
-import { aiAllowed, approvedGateSpec, sharedAllowed } from "./toolAi";
+import { aiAllowed, approvedGateSpec, recordAllowed, sharedAllowed } from "./toolAi";
+import { usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { apiAllowedSpecs } from "./toolApiApproval";
 import { usesToolApi } from "../../lp-site/src/lp/toolApi";
 
@@ -48,7 +49,8 @@ async function categoryFor(p: ProjectRow): Promise<SiteCategory | null> {
 // ツールの中身の形がおかしくても（html が文字列でない など）、紛れたものは先に外す（PR #240 の ai-review の指摘）
 export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id" | "needs" | "needs_done">, content: T): T {
   if (!content.tool || typeof content.tool !== "object" || Array.isArray(content.tool)) return content;
-  const { ai: _ai, shared: _shared, api: _api, ...tool } = content.tool as Record<string, unknown>;
+  const { ai: _ai, shared: _shared, api: _api, record: _record, ...tool } = content.tool as Record<string, unknown>;
+  void _record;
   void _ai;
   void _shared;
   void _api;
@@ -56,7 +58,9 @@ export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id
   const ai = aiAllowed(p) ? approvedGateSpec("ai", p.id, tool.html) : undefined;
   const shared = sharedAllowed(p) ? approvedGateSpec("shared", p.id, tool.html) : undefined;
   const api = usesToolApi(tool.html) ? apiAllowedSpecs(p)?.map((s) => s.name) : undefined;
-  return { ...content, tool: { ...tool, ...(ai ? { ai } : {}), ...(shared ? { shared } : {}), ...(api?.length ? { api } : {}) } };
+  // record: URLで呼び出せる記録。人が「済み」にした記録が要る案件で、ツールが window.labRecord を使うときだけ入れる（公開サイトの中継と Supabase の関数が、この印を見る）
+  const record = recordAllowed(p) && usesToolRecord(tool.html);
+  return { ...content, tool: { ...tool, ...(ai ? { ai } : {}), ...(shared ? { shared } : {}), ...(api?.length ? { api } : {}), ...(record ? { record: true } : {}) } };
 }
 
 // 今のLPの版を公開する（すでに公開中なら新しい版に差し替える）

@@ -78,7 +78,7 @@ export type Lp = {
   // ai: その場で AI を呼べるツールの、長さの上限（人が承認したものだけ。指示の本文はここには入れない。toolAi.ts）
   // shared: みんなで共有する保存の決まり（選択肢・スコアの決まり。人が承認したものだけ。見せてよい中身なので、そのまま画面に渡す。toolShared.ts）
   // api: そのツールで人が承認した外部の API の名前（決まりの中身は公開サイトのサーバーが Supabase の tool_api_specs から読む。toolApi.ts）
-  tool?: { html: string; shareText: string; data?: unknown[]; fonts?: boolean; results?: string[]; images?: ToolImages; ai?: ToolAiLimits; shared?: ToolSharedSpec; api?: string[] };
+  tool?: { html: string; shareText: string; data?: unknown[]; fonts?: boolean; results?: string[]; images?: ToolImages; ai?: ToolAiLimits; shared?: ToolSharedSpec; api?: string[]; record?: true };
   // AIが丸ごと自由に書いたページ（1つのHTML）。あれば部品の表示の代わりにこれを出す。上の文言はシェア画像・検索結果・予備に使う
   page?: { html: string };
   // 動くツールの案件だけ: 紹介ページを作らず、名前と一行 → ツール → シェア の短い形で出す（ねらいが「広がる」「また来てもらう」のツール。ShortToolView）
@@ -217,6 +217,8 @@ export function normalizeLp(raw: unknown): Lp {
     if (shared && typeof shared !== "string") lp.tool.shared = shared;
     const api = toolApiNamesOf(v.tool.api);
     if (api) lp.tool.api = api;
+    // URLで呼び出せる記録を使ってよいか（人が「済み」にした案件で、ダッシュボードが入れた印。toolRecord.ts）
+    if (v.tool.record === true) lp.tool.record = true;
   }
   if (isObj(v.page) && isStr(v.page.html) && v.page.html.length <= PAGE_HTML_MAX) lp.page = { html: v.page.html };
   if (v.short === true && lp.tool) lp.short = true;

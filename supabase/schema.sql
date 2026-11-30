@@ -611,3 +611,98 @@ begin
 end $$;
 revoke all on function get_tool_api_cache(text, integer, text, integer, integer, jsonb, text, text) from public, anon, authenticated;
 grant execute on function get_tool_api_cache(text, integer, text, integer, integer, jsonb, text, text) to service_role;
+
+-- ---- 追加（URLで呼び出せる記録）。ここから下だけを実行すればよい ----
+-- 公開サイトのサーバー（/api/tool-record）が、ツールの window.labRecord の頼みを、ここの関数で書き込み・読み出しする（提案箱 #134。lp-site/src/lp/toolRecord.ts）
+-- 保存するのは、決めた項目の数（20個まで。数か null）だけ。訪問者が書いた自由な文は保存しない
+-- 番号（id）は、公開サイトのサーバーが乱数で作る16文字。番号を知っている人だけが読める（ツールのページの URL の #k=番号）
+-- 記録を使ってよいのは、公開中の版の中身に tool.record がある（人が「済み」にした案件で、ダッシュボードが入れた）ツールだけ
+-- 書き込みは、1ブラウザ1日 p_visitor_max 回・1つの接続元1日 p_ip_max 回まで（tool_record_writes で数える。接続元の印は日付が変わったあと消す）
+-- 1年（p_keep_days）開かれなかった記録は、読むときに見つからないものとして消し、purge_tool_ai_ip（ダッシュボードが5分ごとに呼ぶ）でも消す
+-- 止めるスイッチ（tool_ai_settings.enabled。ダッシュボードの緊急停止）が入っていたら、書き込みも読み出しも断る
+create table if not exists tool_records (
+  id text primary key check (id ~ '^[A-Za-z0-9_-]{16}$'),
+  slug text not null references lps(slug),
+  vals jsonb not null check (jsonb_typeof(vals) = 'array' and jsonb_array_length(vals) between 1 and 20),
+  created_at timestamptz not null default now(),
+  opened_at timestamptz not null default now()   -- 最後に保存・読み出しをした時刻（ここから1年で消す）
+);
+create index if not exists tool_records_opened on tool_records (opened_at);
+alter table tool_records enable row level security;
+
+create table if not exists tool_record_writes (
+  id bigserial primary key,
+  visitor_id text not null,
+  ip_hash text,                                 -- 接続元の印（その日のうちだけ。日付が変わったあと消す）
+  day date not null
+);
+create index if not exists tool_record_writes_visitor_day on tool_record_writes (visitor_id, day);
+create index if not exists tool_record_writes_ip_day on tool_record_writes (ip_hash, day);
+alter table tool_record_writes enable row level security;
+
+-- 保存する。答えは {status: ok} か {status: unavailable / invalid / stale / limit}
+create or replace function record_save(p_slug text, p_version integer, p_id text, p_values jsonb, p_visitor text, p_ip text, p_ip_day date, p_visitor_max integer, p_ip_max integer) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  d date;
+  n integer;
+  m integer;
+begin
+  perform 1 from lps where slug = p_slug and status = 'published' and version = p_version and content->'tool'->'record' = 'true'::jsonb for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  -- 数の配列の形（1〜20個・数か null・絶対値100万まで）。公開サイトのサーバーでも確かめているが、ここでも確かめる
+  if p_id is null or p_id !~ '^[A-Za-z0-9_-]{16}$' or jsonb_typeof(p_values) is distinct from 'array'
+     or jsonb_array_length(p_values) not between 1 and 20
+     or exists (select 1 from jsonb_array_elements(p_values) e where not (jsonb_typeof(e) = 'null' or (jsonb_typeof(e) = 'number' and abs(e::text::numeric) <= 1000000))) then
+    return jsonb_build_object('status', 'invalid');
+  end if;
+  if p_ip is null or p_ip_day is null then return jsonb_build_object('status', 'stale'); end if;
+  -- 止めるスイッチの行は押さえたまま読む（書き込みが終わるまで、緊急停止の書き込みを待たせる）
+  perform 1 from tool_ai_settings where id = 1 and enabled for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  -- 同じブラウザ・接続元の書き込みは順番に数える（同時に来ても上限を超えない）
+  perform pg_advisory_xact_lock(hashtext('tool_record_writes'));
+  d := (clock_timestamp() at time zone 'Asia/Tokyo')::date;
+  if p_ip_day <> d then return jsonb_build_object('status', 'stale'); end if;
+  select count(*) into n from tool_record_writes where day = d and visitor_id = p_visitor;
+  select count(*) into m from tool_record_writes where day = d and ip_hash = p_ip;
+  if n >= p_visitor_max or m >= p_ip_max then return jsonb_build_object('status', 'limit'); end if;
+  insert into tool_record_writes (visitor_id, ip_hash, day) values (p_visitor, p_ip, d);
+  insert into tool_records (id, slug, vals) values (p_id, p_slug, p_values);
+  return jsonb_build_object('status', 'ok');
+end $$;
+revoke all on function record_save(text, integer, text, jsonb, text, text, date, integer, integer) from public, anon, authenticated;
+grant execute on function record_save(text, integer, text, jsonb, text, text, date, integer, integer) to service_role;
+
+-- 読み出す。公開中の同じ版で記録を使ってよいツールの、同じツールの記録だけ。読んだら開いた時刻を進める
+-- 答えは {status: ok, values: 数の配列} か {status: none（ない・期限切れ） / unavailable}
+create or replace function record_load(p_slug text, p_version integer, p_id text, p_keep_days integer) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v jsonb;
+begin
+  perform 1 from lps where slug = p_slug and status = 'published' and version = p_version and content->'tool'->'record' = 'true'::jsonb for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  perform 1 from tool_ai_settings where id = 1 and enabled for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  delete from tool_records where id = p_id and opened_at < now() - make_interval(days => p_keep_days);
+  update tool_records set opened_at = now() where id = p_id and slug = p_slug returning vals into v;
+  if v is null then return jsonb_build_object('status', 'none'); end if;
+  return jsonb_build_object('status', 'ok', 'values', v);
+end $$;
+revoke all on function record_load(text, integer, text, integer) from public, anon, authenticated;
+grant execute on function record_load(text, integer, text, integer) to service_role;
+
+-- 前の日までの接続元の印を消す処理に、記録の書き込みの数え（前の日まで）と、1年開かれなかった記録を足す（ダッシュボードが5分ごとに呼ぶ）
+-- 1年は lp-site/src/lp/toolRecord.ts の TOOL_RECORD_KEEP_DAYS と同じ
+create or replace function purge_tool_ai_ip() returns void
+language sql security definer set search_path = public as $$
+  update tool_ai_uses set ip_hash = null where ip_hash is not null and day < (now() at time zone 'Asia/Tokyo')::date;
+  delete from tool_shared_writes where day < (now() at time zone 'Asia/Tokyo')::date;
+  update tool_api_uses set ip_hash = null where ip_hash is not null and day < (now() at time zone 'Asia/Tokyo')::date;
+  delete from tool_api_cache where expires_at < now();
+  delete from tool_record_writes where day < (now() at time zone 'Asia/Tokyo')::date;
+  delete from tool_records where opened_at < now() - interval '365 days';
+$$;
+revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
+grant execute on function purge_tool_ai_ip() to service_role;

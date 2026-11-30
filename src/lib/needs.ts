@@ -16,6 +16,8 @@ export const NEED_KINDS = {
   api: { label: "外部のAPI", hint: "天気・地図・祝日・翻訳など、外のサービスのデータを呼ぶ。api に API の決まりを書き、運営者が承認したら作る。却下されたら案件は終わる", ready: true },
   // 絵を描くのは、まだできない（文だけ。運営者が決めた）
   ai: { label: "その場でAIを呼ぶ", hint: "訪問者の入力に、AIがその場で短い文で答える・名前を付ける（絵はまだ描けない）", ready: true },
+  // 決めた項目の数（幅・高さ など20個まで）を保存し、URL の #k=番号 で呼び出す（提案箱 #134。lp-site の toolRecord.ts・/api/tool-record。自由な文は保存しない。1年開かれなければ消す）
+  record: { label: "URLで呼び出せる記録", hint: "決めた項目の数（家の寸法など20個まで）を保存し、短いURLで次に開いたとき・家族のスマホでも呼び出す（自由な文は保存できない。1年開かれなければ消える）", ready: true },
   asset: { label: "素材", hint: "画像・音・フォントなど、人が用意する素材", ready: true },
   other: { label: "そのほか", hint: "上にない、人の作業や仕組み", ready: true },
 } as const;

@@ -18,8 +18,9 @@ import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
+import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gatesApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
+import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gatesApproved, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
 import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 import { seasonalContext } from "./season";
@@ -1007,7 +1008,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
   let dataNote = "なし（コードの中に書く）";
   try {
     const deep = deepContext(p);
-    rules = toolRules(deep, shortToolPage(p.aim), p.genre, aiAllowed(p), sharedAllowed(p), apiAllowedSpecs(p));
+    rules = toolRules(deep, shortToolPage(p.aim), p.genre, aiAllowed(p), sharedAllowed(p), apiAllowedSpecs(p), recordAllowed(p));
     if (deep?.data) dataNote = `window.labData（${deep.data.rows.length}件）。${deep.data.spec.note}。案件の画面の「データを保存」から JSON を取れます`;
   } catch (e) {
     rules = `（作るときの決まりを出せませんでした: ${e instanceof Error ? e.message : String(e)}）`;
@@ -1082,7 +1083,7 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   // Google Fonts の読み込みは、どのツールでも staticToolIssues の最初で外してから見る（じっくり案件でも使える）
   // 第2引数（deep）で変わるのは長さの上限だけ。Claude Code で作ったものは、上で TOOL_HTML_MAX（80,000文字）まで見たので、既定のままでよい
   // 外部の API は、案件で承認した名前だけ使える（決まりは承認のときに決まっているので、ツールには添えない。toolApiApproval.ts）
-  const issues = staticToolIssues(t, false, { ai: !!aiSpec, shared: !!sharedSpec, api: apiAllowedSpecs(p)?.map((s) => s.name) });
+  const issues = staticToolIssues(t, false, { ai: !!aiSpec, shared: !!sharedSpec, api: apiAllowedSpecs(p)?.map((s) => s.name), record: recordAllowed(p) });
   if (issues.length) throw new Error(`決まりに合わないため入れられません: ${issues.join(" / ")}`);
   db().prepare("UPDATE approvals SET status = 'approved', comment = ?, decided_at = datetime('now') WHERE id = ?").run(`${by} で作ったツールを入れた`, approvalId);
   // 台本を入れ替える（台本なしで入れ直したら消す）。取り込みが失敗したら前の台本に戻す
@@ -1151,6 +1152,7 @@ export function toolSendsNote(p: Pick<ProjectRow, "id" | "needs" | "needs_done">
     aiAllowed(p) ? "その場で AI: 訪問者が入れた文を、答えを作るために AI に送る（保存はしない）" : "",
     // 投票だけ・人数だけのツールもあるので、扱いうるものを並べ、そのツールが実際に使うものだけを書かせる（PR #255 の ai-review の指摘）
     sharedAllowed(p) ? "みんなで共有する保存: そのツールが共有する数（選んだ番号・スコア・遊んだ人数のうち、ツールが実際に使うものだけ）を、ほかの訪問者と共有するために保存する（文や名前は保存しない。ツールが使わないものは、保存するとは書かない）" : "",
+    recordAllowed(p) ? "URLで呼び出せる記録: 訪問者が保存のボタンを押したときに、ツールが決めた項目の数（寸法など）だけを保存し、URL を知っている人が呼び出せるようにする（文や名前は保存しない。1年開かれなければ消す）" : "",
     // 送る情報が「なし」の API は、問い合わせるだけで訪問者の入力は送らない、と書き分ける（「なし」を送る、と書かない。PR #255 の ai-review の指摘）
     api ? `外部の API: ${api.map((s) => `${redactShown(s.provider, s)}${sendsNothing(s.sends) ? "に問い合わせる（訪問者の入力は送らない）" : `に「${redactShown(s.sends, s)}」を送る`}（${redactShown(s.purpose, s)}）`).join("、")}` : "",
   ].filter(Boolean);
@@ -1411,7 +1413,8 @@ export function stripBlockComments(s: string): string {
 }
 
 // opts.api: 外部の API を使える案件で、承認した API の名前（なければ、window.labApi を使えない）
-export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[] } = {}): string[] {
+// opts.record: URLで呼び出せる記録を使える案件か（なければ、window.labRecord を使えない）
+export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[]; record?: boolean } = {}): string[] {
   const src = html.replace(/<link[^>]*\bhref\s*=\s*["']https:\/\/fonts\.googleapis\.com\/[^"']*["'][^>]*>/gi, "").replace(/@import\s+url\(\s*["']?https:\/\/fonts\.googleapis\.com\/[^)]*\)\s*;?/gi, "");
   const rules: [RegExp, string][] = [
     [/\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|navigator\.sendBeacon/, "外部と通信している（通信は遮断されるので動かない）"],
@@ -1424,6 +1427,7 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
   const issues = rules.filter(([re]) => re.test(src)).map(([, msg]) => msg);
   if (!opts.ai && usesToolAi(src)) issues.push("その場で AI を呼ぶ窓口（window.labAi）を使っている（この案件では許されていない）");
   if (!opts.shared && usesToolShared(src)) issues.push("みんなで共有する保存の窓口（window.labShared）を使っている（この案件では許されていない）");
+  if (!opts.record && usesToolRecord(src)) issues.push("URLで呼び出せる記録の窓口（window.labRecord）を使っている（この案件では許されていない）");
   if (usesToolApi(src)) {
     if (!opts.api?.length) issues.push("外部の API の窓口（window.labApi）を使っている（この案件では許されていない）");
     else {
@@ -1501,6 +1505,16 @@ const TOOL_SHARED_RULE = `- この案件は、みんなで共有する保存を�
   - 人数が少ないうちは、割合を大きく見せない（例: 合計が10人未満なら、割合ではなく人数を出す）
   - 窓口の名前（labShared）を、画面の文・コメントに書かない（使っているかを、この名前で見分けている）`;
 
+// URLで呼び出せる記録を使える案件のツールの決まり（提案箱 #134。lp-site の toolRecord.ts。人が許した案件だけに渡す）
+const TOOL_RECORD_RULE = `- この案件は、URLで呼び出せる記録を使える（人が許した案件）。window.labRecord で、決めた項目の数（家の寸法など）を保存し、次に開いたとき・URL を送った家族のスマホで呼び出せる（どれも Promise。失敗は { ok: false, reason }。reason は none（呼び出す記録がない）・unavailable（使えない。公開前の自動テスト・プレビュー・動画の録画では必ずこれ）・limit（今日はここまで）・invalid（形が違う）・failed（うまくいかなかった））
+  - window.labRecord.save(数の配列): 1〜${TOOL_RECORD_FIELDS_MAX}個の数（絶対値${TOOL_RECORD_ABS_MAX.toLocaleString("en-US")}まで。まだ入れていない項目は null）を保存する → { ok: true, op: "save", id: 番号, url: 呼び出す URL }。ページの URL も、その URL に変わる
+  - window.labRecord.load(): ページの URL に付いた記録を読む → { ok: true, op: "load", id: 番号, values: 数の配列 }。付いていない・見つからない・1年開かれずに消えたときは reason が none。開いたときに1回だけ呼び、ok なら入力欄に入れる
+  - 配列の何番目が何の項目かは、ツールのコードの中で決めて、版を直しても変えない（増やすときは最後に足す。前に保存した記録を、新しい版でも同じ意味で読めるように）
+  - 保存できるのは数だけ。名前・メモなどの文は保存できないし、送らない。保存は、訪問者が保存のボタンを押したときだけ（自動で何度も保存しない。1ブラウザ1日${TOOL_RECORD_VISITOR_DAY_MAX}回まで）
+  - save が ok なら、url を画面に出し、コピーのボタン（クリップボードにコピー）を置く。「この URL を知っている人は見られる」と小さく書く
+  - ok でないとき（とくに unavailable）も、その場では使える作りにする（保存せずに判定できる など）
+  - 窓口の名前（labRecord）を、画面の文・コメントに書かない（使っているかを、この名前で見分けている）`;
+
 // その場で AI を呼べる案件のツールの決まり（docs/design-tool-limits.md の ③。人が許した案件だけに渡す）
 const TOOL_AI_RULE = `- この案件は、その場で AI を呼べる（人が許した案件）。window.labAi && window.labAi.ask(訪問者が入れた文) で、AI の短い答えを受け取れる（Promise。{ ok: true, text } か { ok: false, reason }。reason は unavailable（使えない。公開前の自動テスト・プレビュー・動画の録画では必ずこれ）・limit（今日はここまで）・invalid（入力が空・長すぎる）・failed（うまくいかなかった））
   - AI への指示（どう答えるか）は、ツールのコードに書かない。ツールの HTML の最後に <script type="application/json" id="lab-ai">{"instruction":"どう答えるか（具体的に。${TOOL_AI_INSTRUCTION_MAX}文字まで）","inputMax":訪問者の入力の上限の文字数（1〜${TOOL_AI_INPUT_MAX}）,"outputMax":答えの上限の文字数（1〜${TOOL_AI_OUTPUT_MAX}）}</script> を1つ添える（入れるときに取り出し、人が公開の承認で確かめる。公開するツールのコードには入らない）
@@ -1533,7 +1547,8 @@ ${list}
 
 // shared: みんなで共有する保存を使える案件か（人が許した案件だけ。toolAi.ts の sharedAllowed。ルーティンへの依頼文だけで渡す）
 // api: 外部の API を使える案件の、承認した API の決まり（toolApiApproval.ts の apiAllowedSpecs。ルーティンへの依頼文だけで渡す）
-export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false, shared = false, api: ToolApiSpec[] | null = null): string {
+// record: URLで呼び出せる記録を使える案件か（人が許した案件だけ。toolAi.ts の recordAllowed。ルーティンへの依頼文だけで渡す）
+export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false, shared = false, api: ToolApiSpec[] | null = null, record = false): string {
   return `守ること:
 - 1つのHTMLの断片だけを書く（<style> と <script> を含めてよい。<html><head><body> は書かない）
 ${deep ? deepToolNote(deep.data) : `${FONT_RULE}。必要なデータはコードの中に書く`}
@@ -1541,8 +1556,8 @@ ${ASSET_RULE}
 - localStorage・sessionStorage・Cookie・IndexedDB・alert・confirm・prompt・window.open は使えない（エラーになる）。別のページを開くリンクも動かない
 - 次に開いたときにも残したいもの（見つけたもの・最高記録など）は、window.labStore で残せる。window.labStore && window.labStore.get() で前の値（なければ null）、window.labStore.set(値) で残す（どちらも Promise。値は JSON にできる形で${TOOL_STORE_MAX.toLocaleString("en-US")}文字まで。そのツール専用で、使う人のブラウザの中にだけ残る）。ないとき・残せないときも、その場では遊べる作りにする
 ${MOTION_RULE}
-${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}${api?.length ? `${toolApiRule(api)}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
-- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai || shared || api?.length ? `（例外は、${[ai ? "訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すとき" : "", shared ? "訪問者が選んだ・遊び終えたときに、選んだ番号とスコアの数だけを window.labShared に渡すとき" : "", api?.length ? "訪問者が選んだ・押したときに、決まりの引数だけを window.labApi.call に渡すとき" : ""].filter(Boolean).join("と、")}だけ）` : ""}
+${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}${record ? `${TOOL_RECORD_RULE}\n` : ""}${api?.length ? `${toolApiRule(api)}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
+- フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai || shared || record || api?.length ? `（例外は、${[ai ? "訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すとき" : "", shared ? "訪問者が選んだ・遊び終えたときに、選んだ番号とスコアの数だけを window.labShared に渡すとき" : "", record ? "訪問者が保存のボタンを押したときに、決めた項目の数だけを window.labRecord.save に渡すとき" : "", api?.length ? "訪問者が選んだ・押したときに、決まりの引数だけを window.labApi.call に渡すとき" : ""].filter(Boolean).join("と、")}だけ）` : ""}
 - 名前・メールアドレスなど個人を特定できる情報は入力させない
 - スマホ幅（360px）でも崩れない。prefers-color-scheme でライト・ダークの両方で読めるようにする
 ${short ? `${FIT_SCREEN_RULE}\n` : ""}${isGachaGenre(genre) ? `${GACHA_STAGING_RULE}\n` : ""}- 日本語。開いた瞬間に使い方が分かるようにする。入力欄は空にし、入力例は placeholder で見せる（入力例の値で、結果を最初から出しておかない。結果は利用者が入力・選択・ボタンを押したときにすぐ表示する）。すぐ試したい人のために「例で試す」ボタンを置いてもよい
@@ -1622,7 +1637,7 @@ ${toolRules(deep, shortToolPage(p.aim), p.genre)}`;
 // ツールのチェックで、人が許した窓口（その場で AI・みんなで共有する保存・外部の API）を使うことを問題にしないよう伝える一文（許していない案件では空）
 // どれもページが用意した窓口で、ツールが自分で外と通信するのではない（docs/design-tool-limits.md）
 export function toolGateNote(p: Pick<ProjectRow, "id" | "needs" | "needs_done">): string {
-  const ok = [aiAllowed(p) ? "window.labAi.ask（その場で AI）" : "", sharedAllowed(p) ? "window.labShared（みんなで共有する保存）" : "", apiAllowedSpecs(p) ? `window.labApi.call（人が承認した外部の API: ${apiAllowedSpecs(p)!.map((s) => s.name).join("・")}）` : ""].filter(Boolean);
+  const ok = [aiAllowed(p) ? "window.labAi.ask（その場で AI）" : "", sharedAllowed(p) ? "window.labShared（みんなで共有する保存）" : "", recordAllowed(p) ? "window.labRecord（URLで呼び出せる記録）" : "", apiAllowedSpecs(p) ? `window.labApi.call（人が承認した外部の API: ${apiAllowedSpecs(p)!.map((s) => s.name).join("・")}）` : ""].filter(Boolean);
   return ok.length ? `（この案件は人が許したので、${ok.join("・")} を使うことも問題にしない。どれもページが用意した窓口で、ツールが自分で外と通信するのではない）` : "";
 }
 
@@ -2134,6 +2149,8 @@ function autoPublishBlocked(p: ProjectRow, review: Review): string | null {
   // 外部の API を使うツールは、人が公開を承認する（docs/design-tool-limits.md の ②。AI だけでは公開しない）
   const html = now ? toolHtmlOf(now) : null;
   if (html && usesToolApi(html)) return "外部の API を使うツールは、人が確かめてから公開するため";
+  // URLで呼び出せる記録を使うツールも、人が公開を承認する（docs/design-tool-limits.md の「AIだけで公開できる範囲は、新しい仕組みごとに決める。決めるまでは人の承認に回す」）
+  if (html && usesToolRecord(html)) return "URLで呼び出せる記録を使うツールは、人が確かめてから公開するため";
   const n = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'auto-publish' AND at >= datetime('now', '-7 days')").get() as { n: number }).n;
   if (n >= s.autoPublishPerWeek) return `直近7日に人の承認なしで公開した件数が上限（${s.autoPublishPerWeek}件）に達したため`;
   return null;
