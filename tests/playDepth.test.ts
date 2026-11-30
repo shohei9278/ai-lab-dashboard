@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch } from "../src/lib/freePage";
 import { db } from "../src/lib/db";
-import { funnel, playDepth as depthOf } from "../src/lib/funnel";
+import { funnel, playDepth as depthOf, playText, spreadPlayNote } from "../src/lib/funnel";
 import { funnelPeople } from "../src/lib/publish";
 import { pickChampion, pickWithChampion, type AimWeights } from "../src/lib/aims";
 import { scoreChecks, type HitRow } from "../src/lib/hits";
@@ -20,17 +20,17 @@ test("遊びの深さ: 触ってから10秒のあいだ、画面に出ている�
   const run = (secs: number, visible = true) => { for (let i = 0; i < secs; i++) { now += 1000; d.tick(now, visible); } };
   run(20); // 触っていなければ数えない
   assert.deepEqual(got, []);
-  d.active(now); // 初めて触ったら、遊び始めた（0秒）と知らせる
-  assert.deepEqual(got, [{ name: "play_time", value: 0 }]);
+  d.active(now); // 初めて触ったら、遊び始めた（0秒）と、結果の0回（結果まで行った割合の分母。PR #260 のレビューの指摘）を知らせる
+  assert.deepEqual(got, [{ name: "play_time", value: 0 }, { name: "results", value: 0 }]);
   run(10); // 触ってから10秒は数える
   run(5); // そのあとは数えない
-  assert.equal(got.length, 1);
+  assert.equal(got.length, 2);
   for (let i = 0; i < 30; i++) { d.active(now); run(1); } // 触り続けると数える（10+30=40秒）
-  assert.deepEqual(got, [{ name: "play_time", value: 0 }, { name: "play_time", value: 15 }, { name: "play_time", value: 30 }]);
+  assert.deepEqual(got, [{ name: "play_time", value: 0 }, { name: "results", value: 0 }, { name: "play_time", value: 15 }, { name: "play_time", value: 30 }]);
   d.active(now);
   run(5, false); // 画面に出ていない間は数えない
   run(5);
-  assert.equal(got.length, 3);
+  assert.equal(got.length, 4);
 });
 
 test("遊びの深さ: 合図が間引かれても、画面に出ていた実際の経過時間で数える（PR #123 の ai-review の指摘）", () => {
@@ -40,7 +40,7 @@ test("遊びの深さ: 合図が間引かれても、画面に出ていた実際
   d.active(0);
   d.tick(5000, true); // 合図が5秒あいても、5秒と数える
   d.tick(20000, true); // 触ってから10秒をすぎた分は数えない（ここまでで10秒）
-  assert.deepEqual(got, [{ name: "play_time", value: 0 }]);
+  assert.deepEqual(got, [{ name: "play_time", value: 0 }, { name: "results", value: 0 }]);
   d.active(20000);
   d.tick(26000, true); // 16秒
   assert.deepEqual(got.at(-1), { name: "play_time", value: 15 });
@@ -49,7 +49,7 @@ test("遊びの深さ: 合図が間引かれても、画面に出ていた実際
   d.tick(31000, true); // 17秒
   d.active(31000);
   d.tick(44000, true); // 27秒
-  assert.equal(got.length, 2);
+  assert.equal(got.length, 3);
   d.active(44000);
   d.tick(47000, true); // 30秒
   assert.deepEqual(got.at(-1), { name: "play_time", value: 30 });
@@ -63,7 +63,7 @@ test("遊びの深さ: 振った動き（持っているだけの揺れでなく
   for (let i = 0; i < 20; i++) { now += 1000; d.motion(now, 0.3, -9.6, 0.2); d.tick(now, true); } // 持っているだけ
   assert.deepEqual(got, []);
   for (let i = 0; i < 20; i++) { now += 1000; d.motion(now, i % 2 ? 12 : -12, -9.8, 0); d.tick(now, true); } // 振る
-  assert.deepEqual(got, [{ name: "play_time", value: 0 }, { name: "play_time", value: 15 }]);
+  assert.deepEqual(got, [{ name: "play_time", value: 0 }, { name: "results", value: 0 }, { name: "play_time", value: 15 }]);
 });
 
 test("遊びの深さ: labShare と labResult が組で続けて来たら1回、同じ種類が続いたら別の回と数える。結果の番号は種類の数を知らせる（PR #123 の ai-review の指摘）", () => {
@@ -76,6 +76,8 @@ test("遊びの深さ: labShare と labResult が組で続けて来たら1回、
   d.result(5700, "share"); // 4回目（直前はもう組になった）
   d.result(5800, "share"); // 5回目（同じ種類が続いた）
   assert.deepEqual(got, [
+    { name: "results", value: 0 }, // 触らずに結果が来ても、結果の0回（分母）を先に知らせる（PR #260 のレビューの指摘）
+    { name: "results", value: 1 }, // 結果まで行った（提案箱 #127）
     { name: "result_kinds", value: 1 },
     { name: "results", value: 2 },
     { name: "results", value: 3 },
@@ -90,6 +92,9 @@ test("遊びの深さ: 公開サイトの受け口と集計で、ありえない
   assert.equal(depthValueOk("play_time", "31"), false);
   assert.equal(depthValueOk("results", "5"), true);
   assert.equal(depthValueOk("results", "4"), false);
+  assert.equal(depthValueOk("results", "1"), true); // 結果まで行った（提案箱 #127）
+  assert.equal(depthValueOk("results", "0"), true); // 1回を数える版の画面で、遊び始めた（結果まで行った割合の分母。PR #260 のレビューの指摘）
+  assert.equal(depthValueOk("results", "6"), false);
   assert.equal(depthValueOk("result_kinds", "100"), true);
   assert.equal(depthValueOk("result_kinds", "999999"), false);
   assert.equal(depthValueOk("result_kinds", "0"), false);
@@ -148,6 +153,8 @@ test("遊びの深さ: 取り込みで、別の日にまた来た人を数え、
   assert.equal(d.users, 10);
   assert.equal(d.halfTime, 30); // 10人のうち5人が30秒以上
   assert.deepEqual(d.kinds, [{ mark: 1, visitors: 6 }, { mark: 3, visitors: 2 }]);
+  assert.deepEqual(d.results.map((x) => x.mark), [2, 3, 5, 10]); // 結果の0回の記録がない（1回を数え始める前の）版では、1回以上を未計測として出さない
+  assert.equal(d.resultBase, 0);
   assert.equal(d.results[0].visitors, 4);
   assert.equal(d.revisit, 3);
   assert.equal(d.hasData, true);
@@ -215,4 +222,71 @@ test("採点の答え合わせ: 作者以外のAIが付けた点を、当たっ�
   assert.deepEqual(claude, { model: "claude", hitN: 1, hitAvg: 8, missN: 1, missAvg: 4 });
   assert.equal(r.scorers.find((s) => s.model === "gpt"), undefined);
   assert.deepEqual(r.picks, [{ kind: "average", count: 2, judged: 1, hits: 1 }, { kind: "champion", count: 1, judged: 1, hits: 0 }]);
+});
+
+test("遊びの深さ: 結果まで行った人（1回以上）は、1回を数える版の画面の人（結果の0回）を分母にし、その記録がなければ出さない（提案箱 #127・PR #260 のレビューの指摘）", () => {
+  // 同じ版に、数える前の画面の80人（40人が結果まで、うち2回以上が5人）と、数える版の画面の20人（10人が結果まで、うち2回以上が2人）がいる
+  const mixed = depthOf([
+    { name: "play_time", detail: "0", visitors: 100 },
+    { name: "results", detail: "0", visitors: 20 }, { name: "results", detail: "1", visitors: 10 }, { name: "results", detail: "2", visitors: 7 },
+  ]);
+  assert.equal(mixed.users, 100);
+  assert.equal(mixed.resultBase, 20);
+  assert.deepEqual(mixed.results.slice(0, 2), [{ mark: 1, visitors: 10 }, { mark: 2, visitors: 7 }]);
+  const text = playText({ kind: "tool", aim: "spread" }, mixed);
+  assert.match(text, /1回以上 10人（50%。1回を数え始めたあとの20人に対して）/); // 100人に対する10%と出さない
+  assert.match(text, /2回以上 7人（7%）/);
+  // 結果の0回の記録がない版は、1回以上を出さない（未計測）
+  const old = depthOf([{ name: "play_time", detail: "0", visitors: 10 }, { name: "results", detail: "1", visitors: 2 }, { name: "results", detail: "2", visitors: 3 }]);
+  assert.equal(old.results.find((x) => x.mark === 1), undefined);
+  assert.doesNotMatch(playText({ kind: "tool", aim: "spread" }, old), /1回以上/);
+  // 数えている版で、誰も結果まで行かなかったときは、0人（0%）と出す（未計測と区別する）
+  const none = depthOf([{ name: "play_time", detail: "0", visitors: 20 }, { name: "results", detail: "0", visitors: 20 }]);
+  assert.match(playText({ kind: "tool", aim: "spread" }, none), /1回以上 0人（0%。1回を数え始めたあとの20人に対して）/);
+});
+
+test("遊びの深さ: 最初の結果で1回を知らせ、同じ結果の組では2度知らせない（提案箱 #127）", () => {
+  const got: DepthEvent[] = [];
+  const d = playDepth((e) => got.push(e));
+  d.result(0, "share"); d.result(200, "result", 0);
+  assert.deepEqual(got, [{ name: "results", value: 0 }, { name: "results", value: 1 }, { name: "result_kinds", value: 1 }]);
+  d.active(300); // あとから触っても、結果の0回は2度知らせない
+  assert.deepEqual(got.slice(3), [{ name: "play_time", value: 0 }]);
+});
+
+test("「広がる」の判定の記録: 結果まで行った割合は、1回を数え始めたあとの人に対して書き、記録がなければ未計測と書く（PR #260 のレビューの指摘）", () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, lp_version) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 1)").run().lastInsertRowid);
+  const p = () => db().prepare("SELECT * FROM projects WHERE id = ?").get(id) as Parameters<typeof spreadPlayNote>[0];
+  const put = (detail: string, name: string, visitors: number) => db().prepare("INSERT INTO lp_funnel (project_id, version, name, detail, visitors) VALUES (?, 1, ?, ?, ?)").run(id, name, detail, visitors);
+  put("0", "play_time", 100); put("1", "results", 10); put("2", "results", 7);
+  assert.match(spreadPlayNote(p()), /結果まで行った人は未計測/);
+  put("0", "results", 20);
+  const note = spreadPlayNote(p());
+  assert.match(note, /結果まで行った10人（1回を数え始めたあとの20人の50%）/);
+  assert.match(note, /2回以上結果を出した7人（遊び始めた100人とは別に数えるので、割合は出さない）/);
+  assert.doesNotMatch(note, /7%/);
+});
+
+test("「広がる」の判定の記録: 操作した人としていない人が混じっても、2回以上結果を出した人の割合を遊び始めた人に対して出さない（PR #260 のレビューの指摘）", () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, lp_version) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 1)").run().lastInsertRowid);
+  const p = () => db().prepare("SELECT * FROM projects WHERE id = ?").get(id) as Parameters<typeof spreadPlayNote>[0];
+  const put = (detail: string, name: string, visitors: number) => db().prepare("INSERT INTO lp_funnel (project_id, version, name, detail, visitors) VALUES (?, 1, ?, ?, ?)").run(id, name, detail, visitors);
+  // 操作せずに2回以上結果を出した3人と、結果を出さずに操作した1人
+  put("0", "results", 4); put("1", "results", 3); put("2", "results", 3); put("0", "play_time", 1);
+  const note = spreadPlayNote(p());
+  assert.match(note, /2回以上結果を出した3人（遊び始めた1人とは別に数えるので、割合は出さない）/);
+  assert.doesNotMatch(note, /300%|のうち、2回以上/);
+  assert.match(note, /結果まで行った3人（1回を数え始めたあとの4人の75%）/);
+});
+
+test("「広がる」の判定の記録: 操作より先に結果が届き、遊び始めた人が0人でも、結果まで行った割合を書く（PR #260 のレビューの指摘）", () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, lp_version) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 1)").run().lastInsertRowid);
+  const p = () => db().prepare("SELECT * FROM projects WHERE id = ?").get(id) as Parameters<typeof spreadPlayNote>[0];
+  const put = (detail: string, name: string, visitors: number) => db().prepare("INSERT INTO lp_funnel (project_id, version, name, detail, visitors) VALUES (?, 1, ?, ?, ?)").run(id, name, detail, visitors);
+  assert.equal(spreadPlayNote(p()), "");
+  put("0", "results", 8); put("1", "results", 8); put("2", "results", 3);
+  const note = spreadPlayNote(p());
+  assert.match(note, /結果まで行った8人（1回を数え始めたあとの8人の100%）/);
+  assert.match(note, /2回以上結果を出した3人（遊び始めた0人とは別に数えるので、割合は出さない）/);
+  assert.doesNotMatch(note, /NaN|Infinity/);
 });

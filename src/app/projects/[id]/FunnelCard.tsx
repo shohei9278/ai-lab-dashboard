@@ -191,7 +191,7 @@ function PlayDepthView({ d, visits }: { d: PlayDepth; visits: number }) {
             </div>
             <div>
               <div className="mb-1 text-xs text-muted">結果を出した回数</div>
-              <ul className="space-y-1">{d.results.map((x) => <Row key={x.mark} label={`${x.mark}回以上`} n={x.visitors} />)}</ul>
+              <ul className="space-y-1">{d.results.map((x) => <Row key={x.mark} label={`${x.mark}回以上`} n={x.visitors} base={x.mark === 1 ? `${pc(d.resultBase ? x.visitors / d.resultBase : null)}・数え始めたあとの${d.resultBase}人のうち` : undefined} />)}</ul>
             </div>
             {d.kinds.length > 0 && (
               <div>

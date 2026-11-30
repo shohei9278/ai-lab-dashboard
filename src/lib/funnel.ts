@@ -58,7 +58,8 @@ export type PlayDepth = {
   users: number; // 遊び始めた人（枠の中で初めて触った・押した・振った人。割合の分母）
   time: { mark: number; visitors: number }[]; // その秒数以上遊んだ人
   halfTime: number | null; // 遊び始めた人の半分以上が遊んだ秒数（区切りの中でいちばん長いもの。15秒に届かなければ null）
-  results: { mark: number; visitors: number }[]; // 結果をその回数以上出した人（1回目は「操作した」とほぼ同じなので2回から）
+  results: { mark: number; visitors: number }[]; // 結果をその回数以上出した人（1回は、1回を数える版の画面の記録があるときだけ。割合は resultBase に対して）
+  resultBase: number; // 1回を数える版の画面で、遊び始めたか結果を出した人（結果まで行った割合の分母。0なら、結果まで行った割合は未計測）
   kinds: { mark: number; visitors: number }[]; // 結果をその種類以上出した人（結果の種類が決まっているツールだけ）
   revisit: number; // この版に、別の日にまた来た人
   hasData: boolean; // 遊びの深さの記録が届いているか
@@ -109,6 +110,7 @@ export function playDepth(all: { name: string; detail: string; visitors: number 
   const rows = all.filter((r) => depthValueOk(r.name, r.detail)); // ありえない値は外す（前に送り込まれた記録にも耐える）
   const count = (name: string, detail: string) => rows.filter((r) => r.name === name && r.detail === detail).reduce((n, r) => n + r.visitors, 0);
   const users = count("play_time", PLAY_START);
+  const resultBase = count("results", "0");
   const time = PLAY_TIME_MARKS.map((mark) => ({ mark, visitors: count("play_time", String(mark)) }));
   const kindMarks = [...new Set(rows.filter((r) => r.name === "result_kinds").map((r) => Number(r.detail)).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
   const reached = time.filter((x) => users > 0 && x.visitors * 2 >= users);
@@ -116,7 +118,10 @@ export function playDepth(all: { name: string; detail: string; visitors: number 
     users,
     time,
     halfTime: reached.length ? reached[reached.length - 1].mark : null,
-    results: RESULT_MARKS.map((mark) => ({ mark, visitors: count("results", String(mark)) })),
+    // 1回（結果まで行った）は提案箱 #127 から数え始めた。数える前の画面の人が混じった版でも、分母を「1回を数える版の画面の人」（結果の 0回）に
+    // そろえて割合を出す。その記録がない版では、未計測として出さない（人数の大小で決めると、混じった版で少なく出る。PR #260 のレビューの指摘）
+    results: RESULT_MARKS.filter((mark) => mark !== 1 || resultBase > 0).map((mark) => ({ mark, visitors: count("results", String(mark)) })),
+    resultBase,
     kinds: kindMarks.map((mark) => ({ mark, visitors: count("result_kinds", String(mark)) })),
     revisit: count("revisit", ""),
     hasData: rows.some((r) => r.name === "play_time" || r.name === "results" || r.name === "result_kinds"),
@@ -142,9 +147,10 @@ export function playText(p: Pick<ProjectRow, "kind" | "aim">, d: PlayDepth | nul
   if (p.kind !== "tool" || !d || (!d.hasData && !d.revisit)) return "";
   // 遊びの記録がまだ届いていないときは、「遊び始めた 0人」と書かない（誰も遊ばなかったと読めるため）。再訪の人数だけ渡す（PR #207 の ai-review の指摘）
   if (!d.hasData) return `\n遊びの深さ: 遊びの記録はまだ届いていない（別の日にまた来た ${d.revisit}人。遊ばずにページだけ見た人も入る）\n見方: ${playLens(p.aim)}`;
-  const pc = (n: number) => (d.users ? `${Math.round((n / d.users) * 100)}%` : "—");
+  const pc = (n: number, base = d.users) => (base ? `${Math.round((n / base) * 100)}%` : "—");
   const time = d.time.filter((x) => x.visitors > 0 || KEY_TIME_MARKS.includes(x.mark)).map((x) => `${x.mark < 60 ? `${x.mark}秒` : `${x.mark / 60}分`}以上 ${x.visitors}人（${pc(x.visitors)}）`).join("・");
-  const results = d.results.filter((x) => x.visitors > 0 || KEY_RESULT_MARKS.includes(x.mark)).map((x) => `${x.mark}回以上 ${x.visitors}人（${pc(x.visitors)}）`).join("・");
+  // 1回以上は、数えている版（d.results に入っている）なら0人でも出す（0%と未計測を区別できるように。PR #260 のレビューの指摘）
+  const results = d.results.filter((x) => x.visitors > 0 || x.mark === 1 || KEY_RESULT_MARKS.includes(x.mark)).map((x) => (x.mark === 1 ? `1回以上 ${x.visitors}人（${pc(x.visitors, d.resultBase)}。1回を数え始めたあとの${d.resultBase}人に対して）` : `${x.mark}回以上 ${x.visitors}人（${pc(x.visitors)}）`)).join("・");
   const kinds = d.kinds.filter((x) => x.visitors > 0).map((x) => `${x.mark}種類以上 ${x.visitors}人（${pc(x.visitors)}）`).join("・");
   const parts = [
     `遊び始めた ${d.users}人`,
@@ -156,6 +162,23 @@ export function playText(p: Pick<ProjectRow, "kind" | "aim">, d: PlayDepth | nul
   ].filter(Boolean);
   const few = d.users < PLAY_FEW_USERS ? `（遊び始めた人が${PLAY_FEW_USERS}人未満のうちは、割合の差は偶然の可能性が高い）` : "";
   return `\n遊びの深さ（今の版。割合は遊び始めた人に対して）: ${parts.join(" / ")}${few}\n見方: ${playLens(p.aim)}`;
+}
+
+// 「広がる」の判定の記録に並べる、今の版の遊びの深さ（結果まで行った人・2回以上結果を出した人）。
+// 外れたときに、結果まで行かないのか、行っても繰り返さない・シェアしないのかを見分けるため（提案箱 #127）。記録がなければ空
+export function spreadPlayNote(p: ProjectRow): string {
+  const d = p.kind === "tool" ? funnel(p).play : null;
+  // 操作より先に結果が届いた人は、遊び始めた人（play_time の 0秒）に入らないので、遊び始めた人が0人でも結果の記録があれば書く（PR #260 のレビューの指摘）
+  if (!d || (!d.users && !d.resultBase)) return "";
+  const pc = (n: number, base: number) => `${Math.round((n / base) * 100)}%`;
+  const one = d.results.find((x) => x.mark === 1);
+  const two = d.results.find((x) => x.mark === 2)?.visitors ?? 0;
+  // 結果まで行った割合は、1回を数え始めたあとの人（resultBase）に対して。その記録がない版では未計測と書く（PR #260 のレビューの指摘）
+  const reached = one ? `結果まで行った${one.visitors}人（1回を数え始めたあとの${d.resultBase}人の${pc(one.visitors, d.resultBase)}）` : "結果まで行った人は未計測（1回を数え始める前の版）";
+  // 2回以上は人数だけ書く。結果は操作しなくても数えるので、2回以上の人は遊び始めた人（操作した人）の一部とは限らず、
+  // 集計（区切りごとの人数）からは両方を記録した人の重なりを取れない。割合にすると100%を超えることがある（PR #260 のレビューの指摘）
+  const repeat = `2回以上結果を出した${two}人（遊び始めた${d.users}人とは別に数えるので、割合は出さない）`;
+  return `（今の版の遊びの深さ: ${reached}・${repeat}）`;
 }
 
 // AIの判断に渡す文
