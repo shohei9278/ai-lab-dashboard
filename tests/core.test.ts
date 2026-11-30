@@ -7,7 +7,7 @@ import { getProject, holdProject, jstToday, newProjectBlock, resumeDueHolds, res
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { CANVAS_HELPERS_JS, TWEEN_JS } from "../src/lib/toolParts";
 import { listMeetings } from "../src/lib/meetings";
-import { PLAN_MODELS, answerRequest, editAnswer, createPlan, planModelStats, standupMembers, type PlanContent } from "../src/lib/plan";
+import { PLAN_MODELS, answerRequest, editAnswer, createPlan, planModelStats, standupMembers, type PlanContent, planIdeaAim } from "../src/lib/plan";
 import { isGoogleFonts, pageSystem, staticPageIssues } from "../src/lib/freePage";
 import { factorSummary, listPromptTests, startPromptTest } from "../src/lib/promptCompare";
 import { TALK_GAP_SECONDS, officeNumbers, officeShops, officeSnapshot, officeTalks, roomOf, showcaseOfficeSnapshot, talkDoing } from "../src/lib/office";
@@ -505,7 +505,7 @@ test("概要ページの写真の読み出し口: 載せる案件の、公開し
 });
 
 // 朝会のテスト用: AIを呼ばず、目的と担当ごとに仮の応答を返す。呼ばれた目的と社員を残す
-function fakeAsk(opts: { fail?: string[] } = {}) {
+function fakeAsk(opts: { fail?: string[]; plan?: Record<string, unknown> } = {}) {
   const calls: { purpose: string; modelId: string; user: string }[] = [];
   const ask = async <T,>(o: { purpose: string; modelId?: string; system: string; user: string; validate: (v: unknown) => v is T }): Promise<T> => {
     const modelId = o.modelId ?? "";
@@ -515,7 +515,7 @@ function fakeAsk(opts: { fail?: string[] } = {}) {
       if (opts.fail?.includes(modelId)) throw new Error("仮の失敗");
       v = { opinion: `意見テスト${modelId}: 今のネックは届かないこと。@someone に聞いた話ではない` };
     } else if (o.purpose === "毎日の計画") {
-      v = { bottleneck: "reach", evidence: "訪問が少ない", certainty: "low", review: "朝会テストの振り返り", focus: "朝会テストの方針", goals: [], pause_new: false, idea_note: "", tasks: [], research: null };
+      v = { bottleneck: "reach", evidence: "訪問が少ない", certainty: "low", review: "朝会テストの振り返り", focus: "朝会テストの方針", goals: [], pause_new: false, idea_note: "", tasks: [], research: null, ...opts.plan };
     } else if (o.purpose === "投稿の切り口の分類") {
       v = { types: [] };
     } else throw new Error(`想定していない呼び出し: ${o.purpose}`);
@@ -910,4 +910,17 @@ test("集客中の案件が上限に達すると、新しい案件を作らな�
   assert.match(newProjectBlock() ?? "", /集客中の「広がる」の案件が1件で、上限（1件）/);
   db().prepare("DELETE FROM projects WHERE title = '遊び'").run();
   saveSettings({ maxLive: 2, spreadMaxLive: 7 });
+});
+
+test("朝会: 今のネックから、次のアイデア出しで優先するねらいを決めて残す。おかしな値や null なら優先しない（11/30 に運営者が決めた）", async () => {
+  db().prepare("DELETE FROM daily_plans").run();
+  const spread = fakeAsk({ plan: { idea_aim: { aim: "spread", why: "訪問が少ないので、見た人が広げる案" } } });
+  await withKeys(KEY_ENV, () => createPlan({ force: true, ask: spread.ask }));
+  assert.deepEqual(planIdeaAim(), { aim: "spread", why: "訪問が少ないので、見た人が広げる案", bottleneck: "reach" });
+  assert.ok(spread.calls.find((c) => c.purpose === "毎日の計画"));
+  for (const bad of [null, { aim: "viral", why: "x" }, "spread"]) {
+    const f = fakeAsk({ plan: { idea_aim: bad } });
+    await withKeys(KEY_ENV, () => createPlan({ force: true, ask: f.ask }));
+    assert.equal(planIdeaAim(), null, JSON.stringify(bad));
+  }
 });

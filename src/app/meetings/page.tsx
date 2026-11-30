@@ -5,6 +5,7 @@ import { isOwner } from "@/lib/viewer";
 import { adhocRunning } from "@/lib/adhoc";
 import { members } from "@/lib/weekly";
 import { MeetingForm } from "./MeetingForm";
+import { AdoptIdea } from "./AdoptIdea";
 import { jstDateTime } from "@/lib/format";
 import { modelInfo } from "@/lib/models";
 import { MEETING_LABEL, listMeetings, type DecideFollowUp, type FollowUp, type Meeting, type MeetingKind } from "@/lib/meetings";
@@ -80,7 +81,7 @@ function DecideBox({ f }: { f: DecideFollowUp }) {
   );
 }
 
-function MeetingCard({ m }: { m: Meeting }) {
+function MeetingCard({ m, owner = false }: { m: Meeting; owner?: boolean }) {
   return (
     <article id={m.key} className="card scroll-mt-4 space-y-2 p-4">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -105,6 +106,7 @@ function MeetingCard({ m }: { m: Meeting }) {
                   <span className="font-medium">{it.title}</span>
                   {it.score != null && <span className="num text-xs text-ink-2">平均 {it.score.toFixed(1)}点{it.adjusted !== undefined ? `（採点者ごとの甘さ・辛さをならすと ${it.adjusted.toFixed(1)}点）` : ""}</span>}
                   {it.won && <span className="text-xs text-accent">採用</span>}
+                  {owner && it.candidateId !== undefined && <span className="ml-auto"><AdoptIdea id={it.candidateId} title={it.title} /></span>}
                 </div>
                 {it.text && <p className="mt-1 whitespace-pre-wrap text-ink-2">{it.text}</p>}
                 {it.scores && it.scores.length > 0 && (
@@ -152,7 +154,7 @@ export default async function MeetingsPage({ searchParams }: { searchParams: Pro
           <Link key={x} href={`/meetings?kind=${x}`} className={`rounded-full border px-3 py-1 ${k === x ? "border-accent bg-accent text-accent-ink" : "border-line text-ink-2"}`}>{MEETING_LABEL[x]}</Link>
         ))}
       </nav>
-      {list.length ? <ShowMore initial={10} className="space-y-3">{list.map((m) => <MeetingCard key={m.key} m={m} />)}</ShowMore> : <p className="text-sm text-ink-2">直近30日の会議はありません。</p>}
+      {list.length ? <ShowMore initial={10} className="space-y-3">{list.map((m) => <MeetingCard key={m.key} m={m} owner={owner} />)}</ShowMore> : <p className="text-sm text-ink-2">直近30日の会議はありません。</p>}
     </div>
   );
 }

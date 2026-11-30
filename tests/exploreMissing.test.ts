@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { EXPLORE_MANUAL, exploreDone, exploreMissingDone, exploreMissingPlan, exploreStats, missingDeclared, missingOf, normalizeIdeaMissing } from "../src/lib/explore";
 import { EXPLORE_FREE_RULE, getProject, reviveIdea } from "../src/lib/loop";
+import { missingHolds } from "../src/lib/missingWait";
 
 // 実験枠を枠なしにする第2段（docs/design-idea-free.md）
 
@@ -50,13 +51,17 @@ test("手で出した実験枠の案は、自動の1割の数え方に入れな�
   assert.equal(exploreStats().normal.ideas, 2);
 });
 
-test("今ない仕組みが要る案は、仕組み待ちができるまで案件にしない（敗者復活でも）", async () => {
-  db().exec("DELETE FROM idea_candidates");
+test("今ない仕組みが要る案を人が案件にすると、実験枠の案なら仕組み待ちの案件になり、ふつうの枠の案なら断る（敗者復活でも。仕組み待ちが入ったので、11/30 から）", async () => {
+  db().exec("DELETE FROM idea_candidates; DELETE FROM missing_links");
   const idea = { title: "写真を見せる遊び", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, kind: "tool", aim: "spread", missing: miss };
-  const c = cand(1, idea);
-  const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(c).lastInsertRowid);
-  await assert.rejects(reviveIdea(req), /今ない仕組みが要るため/);
+  const normal = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(cand(0, idea)).lastInsertRowid);
+  await assert.rejects(reviveIdea(normal), /今ない仕組みが要りますが/);
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM projects WHERE title = '写真を見せる遊び'").get() as { n: number }).n, 0);
+  const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(cand(1, idea)).lastInsertRowid);
+  const id = await reviveIdea(req);
+  assert.ok(getProject(id)!.missing);
+  assert.equal(missingHolds(getProject(id)!), true); // 作り始めない
+  await new Promise((r) => setTimeout(r, 50));
 });
 
 test("指示と採点: 実験枠だけ仕組みの枠を外し、「本当に作れるか」では採点しない", () => {
@@ -82,7 +87,7 @@ test("書きかけの足りない仕組みも、書いてあれば案件にし�
   db().exec("DELETE FROM idea_candidates");
   const idea = { title: "ログインして続きから遊ぶ", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, kind: "tool", aim: "return", missing: [{ what: "ログイン", why: "続きから遊ぶ" }] };
   const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(cand(1, idea)).lastInsertRowid);
-  await assert.rejects(reviveIdea(req), /今ない仕組みが要るため/);
+  await assert.rejects(reviveIdea(req), /今ない仕組みが要りますが/);
 });
 
 test("手で出した実験枠の案を敗者復活させても、実験枠の案件として数える（PR #258 の ai-review の指摘）", async () => {
@@ -119,5 +124,5 @@ test("保存する前に足りない仕組みを整え、何か書いてあっ�
   db().exec("DELETE FROM idea_candidates");
   const idea = { ...broken, title: "印だけの案", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, kind: "tool", aim: "spread" };
   const req = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, ref_id) VALUES ('敗者復活', 'h', 'w', 'revival', 'human', ?)").run(cand(1, idea)).lastInsertRowid);
-  await assert.rejects(reviveIdea(req), /今ない仕組みが要るため/);
+  await assert.rejects(reviveIdea(req), /今ない仕組みが要りますが/);
 });

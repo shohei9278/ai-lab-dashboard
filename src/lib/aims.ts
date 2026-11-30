@@ -67,6 +67,23 @@ export function allocateAims(total: number, weights: AimWeights, allowed: readon
   return [...rows].sort((p, q) => q.w - p.w).flatMap((r) => Array<Aim>(r.n).fill(r.a));
 }
 
+// 優先するねらい（朝会が今のネックから決めたもの）の案を、少なくとも min 件は出させる（足りなければ、重みの小さいねらいの枠から回す）
+// 出させないと、選ぶときに優先するねらいの案がなく、優先が効かないため
+export function withPriorityAim(aims: Aim[], first: Aim | undefined, min: number, weights: AimWeights): Aim[] {
+  if (!first || !aims.length) return aims;
+  const out = [...aims];
+  const need = Math.min(min, out.length) - out.filter((a) => a === first).length;
+  for (let k = 0; k < need; k++) {
+    // 重みのいちばん小さいねらい（同じなら後ろ）の枠を1つ回す
+    let at = -1;
+    for (let i = out.length - 1; i >= 0; i--) if (out[i] !== first && (at < 0 || (weights[out[i]] ?? 0) < (weights[out[at]] ?? 0))) at = i;
+    if (at < 0) break;
+    out[at] = first;
+  }
+  // 重みの大きい順の並びを保つ（各社に交互に配るため）。優先するねらいを先頭に寄せる
+  return [...out.filter((a) => a === first), ...out.filter((a) => a !== first)];
+}
+
 // 枠を、各社に交互に配る（[広がる, 広がる, 役に立つ, …] を、1社目・2社目・3社目・1社目…の順に）
 export function dealAims(aims: Aim[], authors: number): Aim[][] {
   const out: Aim[][] = Array.from({ length: authors }, () => []);
@@ -89,8 +106,10 @@ export function aimsByDeficit(weights: AimWeights, counts: Partial<Record<Aim, n
 // 枠ごとに、配分に比べていちばん足りないねらいから、そのねらいで点のいちばん高い案を選ぶ（点が floor 未満の案しかなければ、次に足りないねらいへ。
 // どのねらいにもなければ、ねらいに関係なく点の高い順）。同じ点なら、まだ選んでいない作者の案を先にする
 // accept が false を返した案（じっくり案件の上限など）は、案件にせずに次へ。counts は最近の案件の数（選んだ分を足していく）
+// first: 1件目だけ、配分より先に、このねらいの点のいちばん高い案から選ぶ（朝会が今のネックから決めた、優先するねらい。plan.ts の planIdeaAim。11/30 に運営者が決めた）
+//   このねらいに floor 以上の案がない・どれも accept で外れたときは、ふだんどおり配分で選ぶ
 export function pickByAims<T extends { aim: Aim; avg: number; author: string }>(
-  list: T[], keep: number, weights: AimWeights, counts: Partial<Record<Aim, number>>, allowed: readonly Aim[], floor: number, accept: (x: T) => boolean = () => true,
+  list: T[], keep: number, weights: AimWeights, counts: Partial<Record<Aim, number>>, allowed: readonly Aim[], floor: number, accept: (x: T) => boolean = () => true, first?: Aim,
 ): T[] {
   const kept: T[] = [];
   const n = { ...counts };
@@ -102,7 +121,9 @@ export function pickByAims<T extends { aim: Aim; avg: number; author: string }>(
   };
   while (kept.length < keep && rest.length) {
     let pick: T | undefined;
-    for (const aim of aimsByDeficit(weights, n, allowed)) {
+    const firstOf = !kept.length && first && allowed.includes(first) ? rest.filter((x) => x.aim === first && x.avg >= floor) : [];
+    if (firstOf.length) pick = bestOf(firstOf);
+    else for (const aim of aimsByDeficit(weights, n, allowed)) {
       const of = rest.filter((x) => x.aim === aim && x.avg >= floor);
       if (of.length) {
         pick = bestOf(of);
@@ -137,10 +158,10 @@ export function pickChampion<T extends { top: number | null; avg: number }>(rest
 // peek: accept と同じ条件を、件数を減らさずに確かめる。推し枠に当てはまる案がなければ、平均点の案を選ぶ
 export function pickWithChampion<T extends { aim: Aim; avg: number; author: string; top: number | null }>(
   list: T[], keep: number, weights: AimWeights, counts: Partial<Record<Aim, number>>, allowed: readonly Aim[], floor: number,
-  accept: (x: T) => boolean, peek: (x: T) => boolean,
+  accept: (x: T) => boolean, peek: (x: T) => boolean, first?: Aim,
 ): { picked: T[]; champion: T | null } {
-  if (keep < 2) return { picked: pickByAims(list, keep, weights, counts, allowed, floor, accept), champion: null };
-  const base = pickByAims(list, keep - 1, weights, counts, allowed, floor, accept);
+  if (keep < 2) return { picked: pickByAims(list, keep, weights, counts, allowed, floor, accept, first), champion: null };
+  const base = pickByAims(list, keep - 1, weights, counts, allowed, floor, accept, first);
   const rest = list.filter((x) => !base.includes(x));
   const n = { ...counts };
   for (const b of base) n[b.aim] = (n[b.aim] ?? 0) + 1;
