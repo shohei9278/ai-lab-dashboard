@@ -41,4 +41,7 @@ test("日付は年も付ける（年をまたいでも前後が分かる）。SN
   const t = outsideText();
   assert.match(t, /【声\d+】2025-12-31・.*年末の声/);
   assert.match(t, /2026-01-02・#\d+ SNSのコメント: 直したあともずれる/);
+  // 投稿日が分からないコメントは、取り込んだ日を投稿日として書かない
+  db().prepare("INSERT INTO sns_comments (post_id, project_id, platform, ext_id, author, text, fetched_at) VALUES (?, ?, 'threads', 'c2', 'someone', '前に投稿されたコメント', '2026-11-30 01:00:00')").run(post, pid);
+  assert.match(outsideText(), /投稿日不明（取り込み 2026-11-30）・#\d+ SNSのコメント: 前に投稿されたコメント/);
 });
