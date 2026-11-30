@@ -6,7 +6,7 @@ import { VoiceList } from "@/components/VoiceList";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db, getSettings, type EventRow } from "@/lib/db";
-import { modelInfo } from "@/lib/models";
+import { isOwnerIdea, modelInfo } from "@/lib/models";
 import type { PageJudge } from "@/lib/freePage";
 import { CONV, KIND_LABEL, MODE_LABEL, STAGE_LABEL, END_REASON_LABEL, approvedDeepData, buildingNow, jstToday, getProject, resumeNote, lpCandidates, pageCandidates, pageCandidateLabel, lpVersions, projectTotals, targetRate, type Lp, type Review } from "@/lib/loop";
 import { resultNote, shownStage } from "@/lib/projectStatus";
@@ -218,7 +218,14 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
 
       {/* 企画の中身は長いので、開いたときだけ読む */}
       <details className="card p-4">
-        <summary data-demo-ok className="cursor-pointer font-bold">AIのアイデア（誰向け・{problemLabel(p.aim)}・解決策・仮説）</summary>
+        <summary data-demo-ok className="cursor-pointer font-bold">{isOwnerIdea(p.idea_model) ? "運営者の企画（AI が整えた形・" : "AIのアイデア（"}誰向け・{problemLabel(p.aim)}・解決策・仮説）</summary>
+        {/* 運営者が書いた企画の原文（運営者だけに出す。作るときにも、この原文をそのまま渡している） */}
+        {owner && p.brief && (
+          <details className="rounded-lg border border-line p-2 text-sm">
+            <summary data-demo-ok className="cursor-pointer text-ink-2">企画の原文</summary>
+            <p className="mt-1 whitespace-pre-wrap">{p.brief}</p>
+          </details>
+        )}
         <div className="mt-3 space-y-3">
         <dl className="grid gap-3 text-sm sm:grid-cols-2">
           <Item label="誰向け">{p.target}</Item>
@@ -234,11 +241,11 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
             </Item>
           )}
           {p.growth_focus && <Item label={`今の集客の方針（見直し ${p.rethink_count}回）`}>{p.growth_focus}</Item>}
-          <Item label="AIがこれを選んだ理由">{p.ai_reason}</Item>
-          <Item label="AIの自信度">{p.ai_confidence === null ? "—" : `${Math.round(p.ai_confidence * 100)}%`}</Item>
+          <Item label={isOwnerIdea(p.idea_model) ? "ねらいに効く理由（AI が整えたもの）" : "AIがこれを選んだ理由"}>{p.ai_reason}</Item>
+          <Item label={isOwnerIdea(p.idea_model) ? "見込み（AI が整えたもの）" : "AIの自信度"}>{p.ai_confidence === null ? "—" : `${Math.round(p.ai_confidence * 100)}%`}</Item>
         </dl>
         <p className="text-xs text-muted">
-          アイデアを考えたAI: {authorHidden ? "（あなたが最初の承認をするまで伏せています）" : modelInfo(p.idea_model ?? p.model_id).label}
+          {isOwnerIdea(p.idea_model) ? "アイデア: 運営者の企画（AI の成績には入れていません）" : <>アイデアを考えたAI: {authorHidden ? "（あなたが最初の承認をするまで伏せています）" : modelInfo(p.idea_model ?? p.model_id).label}</>}
           ・LPなどを作るAI: {modelInfo(p.model_id).label}
           {p.theme ? `・テーマ「${p.theme}」` : ""}・この案件のAI費用 {yen(aiCost.s, s.usdJpy)}（{aiCost.n}回）
         </p>

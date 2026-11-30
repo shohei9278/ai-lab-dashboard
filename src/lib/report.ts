@@ -54,7 +54,7 @@ export function gather(start: string) {
   const ends = endReasons();
   const tops = rankings().filter((r) => r.rows.length > 1).map((r) => `- ${r.title}: 1位 ${r.rows[0].label}（${r.rows[0].display}）`);
   return [
-    `実験の累計: AIが作った案件 ${h.projects}件・公開 ${h.published}件・育てる段階 ${h.continued}件・撤退 ${h.killed}件 / AIだけで公開 ${h.auto.published}件（人が確認 ${h.auto.reviewed}件・ダメ ${h.auto.bad}件）/ 人が操作した回数 ${h.humanActs}回 / AIの費用の累計 ${Math.round(h.aiJpy)}円`,
+    `実験の累計: AIが作った案件 ${h.projects}件・公開 ${h.published}件・育てる段階 ${h.continued}件・撤退 ${h.killed}件 / AIだけで公開 ${h.auto.published}件（人が確認 ${h.auto.reviewed}件・ダメ ${h.auto.bad}件）/ 人が操作した回数 ${h.humanActs}回 / AIの費用の累計 ${Math.round(h.aiJpy)}円${h.owner.projects ? ` / 運営者の企画から作った案件 ${h.owner.projects}件（公開 ${h.owner.published}件・訪問 ${h.owner.visits}人・登録/利用 ${h.owner.conversions}人。AI の数字とは別）` : ""}`,
     `撤退した理由の内訳: ${ends.map((e) => `${e.label} ${e.n}件`).join("・") || "まだなし"}`,
     `AIのランキング（部門ごとの1位）:\n${tops.join("\n") || "（まだ比べられない）"}`,
     `期間: ${start} から今日まで`,

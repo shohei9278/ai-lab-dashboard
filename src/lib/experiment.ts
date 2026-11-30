@@ -1,7 +1,7 @@
 import { db, getSettings, type ProjectRow } from "./db";
-import { END_REASON_LABEL, autoPublishStats, designAuthorStats, getProject, ideaAuthorStats, projectTotals, shadowScores } from "./loop";
+import { BRIEF_DRAFT_PURPOSE, END_REASON_LABEL, autoPublishStats, designAuthorStats, getProject, ideaAuthorStats, projectTotals, shadowScores } from "./loop";
 import { costEfficiency } from "./cost";
-import { modelInfo } from "./models";
+import { OWNER_IDEA, isOwnerIdea, modelInfo } from "./models";
 import { runStats } from "./stats";
 import { planModelStats, predictionStats } from "./plan";
 
@@ -78,7 +78,7 @@ export function rankings(): Ranking[] {
     {
       key: "costper", title: "コスパ", question: "そのAIのアイデアの案件で、成果1件あたりにかかった費用（安いほど上）", better: "low",
       empty: "公開した案件で登録・利用が出ると、たまっていきます",
-      rows: rank(cost.byIdeaAuthor.filter((g) => g.perConversion !== null).map((g) => ({ modelId: g.key, value: g.perConversion!, n: g.conversions, display: yen(g.perConversion!) })), "low"),
+      rows: rank(cost.byIdeaAuthor.filter((g) => g.perConversion !== null && !isOwnerIdea(g.key)).map((g) => ({ modelId: g.key, value: g.perConversion!, n: g.conversions, display: yen(g.perConversion!) })), "low"),
     },
     {
       key: "fair", title: "審査の公平さ", question: "自分の案と他社の案に付けた点の差（小さいほど上。大きいと身内びいきの疑い）", better: "low", max: 3,
@@ -122,15 +122,21 @@ export function overallRanking(list: Ranking[]) {
 }
 
 // 上に出す大きな数字
+// 「AIが作った案件」の数字。運営者の企画から作った案件（idea_model = owner）は入れず、owner に別に数える（11/30 に運営者が決めた）
 export function headline() {
   const s = getSettings();
-  const projects = db().prepare("SELECT * FROM projects WHERE demo = 0").all() as ProjectRow[];
+  const all = db().prepare("SELECT * FROM projects WHERE demo = 0").all() as ProjectRow[];
+  const projects = all.filter((p) => !isOwnerIdea(p.idea_model));
+  const owners = all.filter((p) => isOwnerIdea(p.idea_model));
   const published = projects.filter((p) => p.public_slug).length;
   const totals = projects.map((p) => projectTotals(p.id));
   const visits = totals.reduce((n, t) => n + t.visits, 0);
   const conversions = totals.reduce((n, t) => n + t.signups, 0);
   const active = projects.reduce((a, p, i) => (p.stage === "hold" ? a : { visits: a.visits + totals[i].visits, conv: a.conv + totals[i].signups }), { visits: 0, conv: 0 });
+  // AI の費用の累計は、全部の呼び出し（実際に使った額）。成果1件あたりの費用だけは、運営者の企画の案件と、企画を整える分を除いて出す（PR #270 の ai-review の指摘）
   const allCost = (db().prepare("SELECT COALESCE(SUM(cost_usd), 0) AS s, COUNT(*) AS n FROM ai_calls WHERE error IS NULL").get() as { s: number; n: number });
+  const ideaCost = (db().prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM ai_calls WHERE error IS NULL AND purpose != ? AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE idea_model = ?))`).get(BRIEF_DRAFT_PURPOSE, OWNER_IDEA) as { s: number });
+  const ownerTotals = owners.map((p) => projectTotals(p.id));
   const auto = autoPublishStats();
   const blocked = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'auto-blocked'").get() as { n: number }).n;
   const aiDecisions = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind IN ('auto-decision', 'auto-improve')").get() as { n: number }).n;
@@ -140,10 +146,18 @@ export function headline() {
     projects: projects.length, published, visits, conversions,
     rate: active.visits ? active.conv / active.visits : null, // 保留中の案件は割合に入れない
     aiJpy: allCost.s * s.usdJpy, aiCalls: allCost.n,
-    perConversionJpy: conversions ? (allCost.s * s.usdJpy) / conversions : null,
+    aiIdeaJpy: ideaCost.s * s.usdJpy, // AI の案の分の費用（運営者の企画の案件と、企画を整える分を除く）
+    perConversionJpy: conversions ? (ideaCost.s * s.usdJpy) / conversions : null,
     auto, blocked, aiDecisions, humanActs, posts,
     continued: projects.filter((p) => p.stage === "continued" || p.growth_phase).length,
     killed: projects.filter((p) => p.stage === "killed").length,
+    // 運営者の企画から作った案件（AI の数字とは別）
+    owner: {
+      projects: owners.length,
+      published: owners.filter((p) => p.public_slug).length,
+      visits: ownerTotals.reduce((n, t) => n + t.visits, 0),
+      conversions: ownerTotals.reduce((n, t) => n + t.signups, 0),
+    },
   };
 }
 

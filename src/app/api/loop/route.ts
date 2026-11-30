@@ -5,6 +5,7 @@ import {
   type ApprovalAction,
 } from "@/lib/loop";
 import { markMissingWorkDone } from "@/lib/missingWait";
+import { createFromBrief, draftFromBrief } from "@/lib/loop";
 import { signupEmails } from "@/lib/publish";
 import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
 import { makePlayVideo } from "@/lib/playVideo";
@@ -101,6 +102,16 @@ export async function POST(req: Request) {
         if (body.mode === "remove") await removePage(requireProject(body).id);
         else await redesignPage(requireProject(body).id);
         return NextResponse.json({ ok: true });
+      case "brief-draft": {
+        // 運営者の企画を、案件の形に整える（AI を1回呼ぶ。まだ案件にしない。運営者が確かめてから brief-create）
+        if (typeof body.brief !== "string" || !isAim(body.aim)) return NextResponse.json({ error: "企画とねらいを入れてください" }, { status: 400 });
+        return NextResponse.json(await draftFromBrief(body.brief, body.aim));
+      }
+      case "brief-create": {
+        // 運営者が確かめた整えた案で、案件を作る
+        if (typeof body.brief !== "string" || !isAim(body.aim)) return NextResponse.json({ error: "企画とねらいを入れてください" }, { status: 400 });
+        return NextResponse.json({ projectId: await createFromBrief(body.brief, body.aim, body.draft) });
+      }
       case "missing-work-done":
         // 仕組み待ち: 足りない仕組みの PR のマージのあとの運営者の作業（SQL・変数など）を終えた（missingWait.ts）
         markMissingWorkDone(requireProject(body).id, Number(body.idx));

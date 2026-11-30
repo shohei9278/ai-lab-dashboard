@@ -6,6 +6,7 @@ import { pct } from "@/lib/format";
 import { CONV, MODE_LABEL, STAGE_LABEL, allToolsDeep, ideaAuthors, newProjectBlock, projectTotals, targetRate } from "@/lib/loop";
 import { getModel } from "@/lib/models";
 import { IdeaForm } from "@/components/IdeaForm";
+import { BriefForm } from "@/components/BriefForm";
 import { ApiWishes } from "@/components/ApiWishes";
 import { DailyCard } from "@/components/DailyCard";
 import { isOwner } from "@/lib/viewer";
@@ -95,6 +96,8 @@ export default async function ProjectsPage() {
             modeLabel={modeSetting}
           />
           <IdeaForm authors={ideaAuthors().map((id) => getModel(id).label)} blocked={newProjectBlock()} allDeep={allToolsDeep()} />
+          {/* 運営者の企画から案件を作る（運営者だけ。11/30 に運営者が決めた） */}
+          {owner && <BriefForm />}
         </div>
         <NeedsQueue />
         <ApiWishes />
