@@ -89,7 +89,7 @@ export default async function LabPage() {
 
       {/* 大きな数字 */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="AIが作った案件" value={`${h.projects}件`} sub={`公開 ${h.published}件・継続 ${h.continued}件・撤退 ${h.killed}件`} />
+        <Stat label="AIが作った案件" value={`${h.projects}件`} sub={`公開 ${h.published}件・継続 ${h.continued}件・撤退 ${h.killed}件${h.owner.projects ? `（ほかに運営者の企画 ${h.owner.projects}件・公開 ${h.owner.published}件・訪問 ${h.owner.visits}人・登録/利用 ${h.owner.conversions}人。AI の数字には入れていません）` : ""}`} />
         <Stat
           label="AIだけで公開して、人が見てダメだった割合"
           value={badRate === null ? "—" : pct(badRate, 0)}
