@@ -1,5 +1,6 @@
 import { openRequests } from "@/lib/plan";
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import { APP_BG, APP_BG_DARK } from "@/lib/appIcon";
 import Link from "next/link";
 import { pendingCount } from "@/lib/views";
 import { ActivityBadge } from "@/components/ActivityBadge";
@@ -20,6 +21,16 @@ const FONT_VARS = {
 export const metadata: Metadata = {
   title: "AI Product Lab",
   description: "AIが自動でプロダクトを作って改善する実験のダッシュボード",
+  // iPhone の「ホーム画面に追加」で、ブラウザのバーを出さずに開く（PWA。manifest.ts）
+  appleWebApp: { capable: true, title: "AI Lab", statusBarStyle: "default" },
+};
+
+// スマホの上のバーの色を、画面の背景に合わせる（明るい・暗い）
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: APP_BG },
+    { media: "(prefers-color-scheme: dark)", color: APP_BG_DARK },
+  ],
 };
 
 export const dynamic = "force-dynamic";
