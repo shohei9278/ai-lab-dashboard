@@ -11,7 +11,7 @@ import { jstDay, postPromo, safetyQuota } from "./sns";
 import { viralHints } from "./viralPosts";
 import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
-import { ANGLE_TYPES, badPostsText, classifyUntyped, isAngleType, postStatsText } from "./postStats";
+import { ANGLE_TYPES, badPostsText, classifyUntyped, isAngleType, pairedPlayText, postStatsText } from "./postStats";
 import { countByCurrent, hasKey, modelInfo } from "./models";
 import { isAim, type Aim } from "./aims";
 import { addProposal, addVoice } from "./voices";
@@ -351,6 +351,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     spreadWaitText(live),
     `公開サイトの一覧から来た人（投稿のリンクとは別。累計）: ${(() => { const r = db().prepare("SELECT COALESCE(SUM(index_visits), 0) AS v, COALESCE(SUM(index_uses), 0) AS u FROM projects WHERE demo = 0").get() as { v: number; u: number }; return `訪問${r.v}人・登録/利用${r.u}人`; })()}`,
     postStatsText() || "効いた手の集計: まだ投稿がない",
+    pairedPlayText(),
     platformCostText(),
     (() => { const c = trafficCapacity(); return `今の流入で育てられる案件の数: 直近7日の訪問は1日あたり約${c.perDay}人。判断の基準（ねらいの配分で重み付けして1件${c.visits}人。ねらいごとは ${aimJudgeLine(s)}）まで${c.days * 2}日で届けられるのは${c.projects}件くらい（公開中の案件がこれより多いと、1件あたりの訪問が薄まって、どれも判断できない。宣伝の投稿は、見込みのある少数の案件に集める）`; })(),
     `運営者からの提案（提案箱にあなたが入れたもの。返事待ち）:\n${(db().prepare("SELECT id, title, how FROM plan_requests WHERE source = 'human' AND status = 'open' ORDER BY id DESC LIMIT 10").all() as { id: number; title: string; how: string | null }[]).map((r) => `- 【${r.id}】${r.title}${r.how ? `: ${r.how}` : ""}`).join("\n") || "（なし）"}`,

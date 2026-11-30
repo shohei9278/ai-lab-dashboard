@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
-import { placeTypeStats, postStatsText } from "../src/lib/postStats";
+import { pairedPlayStats, pairedPlayText, placeTypeStats, postStatsText } from "../src/lib/postStats";
 import { postAllowed, xPlayPromoLeft } from "../src/lib/snsApi";
 import { xPlayReviewText } from "../src/lib/weekly";
 import { attributePosts } from "../src/lib/sns";
@@ -124,4 +124,63 @@ test("公開サイトの訪問の記録に入れる inapp は、決まった種�
   assert.equal(trackedInApp("threads"), null);
   assert.equal(trackedInApp(undefined), null);
   assert.equal(trackedInApp(1), null);
+});
+
+// 提案箱 #128: X と Threads の差を、同じ案件・時間帯・切り口でそろえた組だけで比べる
+test("遊ぶツールの宣伝を、同じ案件・時間帯・切り口の型で X と Threads の両方に出した組だけ並べ、なければ「比較できず」と出す", () => {
+  db().prepare("DELETE FROM sns_posts").run();
+  const play = project("tool", "spread");
+  const other = project("tool", "return");
+  const useful = project("tool", "useful");
+  // 日本時間 20時（夜）と 9時（朝）
+  const at = (pid: number, platform: string, utc: string, type: string | null, visits: number, conv: number) =>
+    db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author, posted_at, post_url, visits, conversions, angle_type) VALUES (?, ?, ?, '本文', 'posted', 'ai', ?, ?, ?, ?, ?)")
+      .run(pid, platform, `c${++code}`, utc, `https://example.com/${code}`, visits, conv, type);
+  at(play, "x", "2026-11-20 11:00:00", "question", 5, 3);
+  at(play, "threads", "2026-11-21 11:30:00", "question", 20, 1);
+  at(play, "threads", "2026-11-22 00:00:00", "question", 9, 0); // 朝: 夜の組には入らない
+  at(other, "x", "2026-11-20 11:00:00", "result", 4, 2); // Threads に同じ条件の投稿がない
+  at(other, "threads", "2026-11-20 11:00:00", "howto", 30, 0); // 切り口が違う
+  at(other, "threads", "2026-11-20 11:00:00", null, 30, 0); // 切り口の型が付いていない
+  at(useful, "x", "2026-11-20 11:00:00", "tip", 1, 1);
+  at(useful, "threads", "2026-11-20 11:00:00", "tip", 1, 1); // 遊ぶツールではない
+
+  const pairs = pairedPlayStats();
+  assert.equal(pairs.length, 1);
+  assert.deepEqual({ id: pairs[0].projectId, band: pairs[0].band, x: pairs[0].x, threads: pairs[0].threads },
+    { id: play, band: "夜（18〜22時）", x: { n: 1, visits: 5, uses: 3 }, threads: { n: 1, visits: 20, uses: 1 } });
+  const t = pairedPlayText();
+  assert.match(t, /- t・夜（18〜22時）・問いかけ: X 投稿1件・訪問5人・利用3件 \/ Threads 投稿1件・訪問20人・利用1件/);
+  assert.match(t, /組ごとに投稿の件数と合わせて書く/);
+  assert.match(t, /媒体の優劣と言い切らない/);
+  assert.doesNotMatch(t, /比較できず/);
+
+  db().prepare("DELETE FROM sns_posts WHERE project_id = ? AND platform = 'threads'").run(play);
+  assert.equal(pairedPlayStats().length, 0);
+  const none = pairedPlayText();
+  assert.match(none, /比較できず/);
+  assert.match(none, /X と Threads の差を、媒体そのものの差と書かない/);
+  assert.doesNotMatch(none, /次に両方で出す予定/);
+
+  // 朝・昼・夕方・夜のどれにも入らない時刻（日本時間 3時）の投稿は、同じ案件・切り口でも組にしない
+  db().prepare("DELETE FROM sns_posts").run();
+  at(play, "x", "2026-11-20 18:00:00", "question", 5, 3);
+  at(play, "threads", "2026-11-21 18:30:00", "question", 20, 1);
+  assert.equal(pairedPlayStats().length, 0);
+  assert.match(pairedPlayText(), /比較できず/);
+
+  // 次に両方で出す予定がある遊ぶツールを、比べに使う案件として出す（出し終わった予定・片方だけの予定は出さない）
+  const plan = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES ('2099-01-01', 'm', '{}')").run().lastInsertRowid);
+  const task = (pid: number, platform: string, status = "pending") =>
+    db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, project_id, status) VALUES (?, '20:00', 'promo', ?, ?, ?)").run(plan, platform, pid, status);
+  db().prepare("UPDATE projects SET title = 'あそび' WHERE id = ?").run(play);
+  task(play, "x");
+  task(play, "threads");
+  task(other, "x");
+  task(other, "threads", "done");
+  task(useful, "x");
+  task(useful, "threads");
+  assert.match(pairedPlayText(), /次に両方で出す予定があり、比べに使える案件: あそび（新しい投稿の枠は足さない/);
+  db().prepare("DELETE FROM plan_tasks WHERE plan_id = ?").run(plan);
+  db().prepare("DELETE FROM daily_plans WHERE id = ?").run(plan);
 });
