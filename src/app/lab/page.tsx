@@ -95,7 +95,7 @@ export default async function LabPage() {
           value={badRate === null ? "—" : pct(badRate, 0)}
           sub={`AIだけで公開 ${h.auto.published}件・あなたが確認 ${h.auto.reviewed}件・ダメ ${h.auto.bad}件`}
         />
-        <Stat label="訪問者のうち登録・利用した割合" value={h.rate === null ? "—" : pct(h.rate, 1)} sub={`訪問 ${h.visits}人・登録/利用 ${h.conversions}人・Xへの投稿 ${h.posts}件`} />
+        <Stat label="訪問者のうち登録・利用した割合" value={h.rate === null ? "—" : pct(h.rate, 1)} sub={`集客なしを除く 訪問${h.activeVisits}人・登録/利用${h.activeConversions}人（全期間 訪問${h.visits}人・${h.conversions}人）・Xへの投稿 ${h.posts}件`} />
         <Stat
           label="成果1件あたりのAI費用"
           value={h.perConversionJpy === null ? "—" : jpy(h.perConversionJpy)}
@@ -252,6 +252,7 @@ export default async function LabPage() {
             </div>
           ))}
         </div>
+        <p className="text-xs text-muted">割合・訪問・成果・1件あたり（AI費用＋広告費÷成果）は、集客なしの案件を除いて数えています。件数・継続・撤退は全部の案件です。</p>
       </section>
 
       {/* モードの比較 */}

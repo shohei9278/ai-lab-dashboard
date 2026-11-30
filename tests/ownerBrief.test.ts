@@ -86,3 +86,35 @@ test("企画を整える AI の費用は、AI の費用の累計には入れ、A
   assert.equal(after.aiCalls, before.aiCalls + 1);
   assert.equal(after.aiIdeaJpy, before.aiIdeaJpy);
 });
+
+test("割合と同じ行の人数・1件あたりは、集客なし（hold）の案件を除いた同じ案件の集まりから出す（提案箱 #122）", async () => {
+  const { kindComparison } = await import("../src/lib/experiment");
+  db().exec("DELETE FROM projects WHERE title LIKE '数え方の%'");
+  const ins = db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, idea_model) VALUES (?, 't', 'p', 's', 'h', 'r', ?, 'claude-opus-5-5', 'tool', 'gpt-6.2-sol')");
+  const metric = db().prepare("INSERT INTO metrics (project_id, day, visits, signups, ad_spend_jpy, source) VALUES (?, '2026-11-29', ?, ?, 0, 'real')");
+  const call = db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd, project_id) VALUES ('ツール作成', 'claude-opus-5-5', 1, 1, ?, ?)");
+  const before = headline();
+  const kBefore = kindComparison().find((k) => k.kind === "tool")!;
+  const live = Number(ins.run("数え方の集客中", "live").lastInsertRowid);
+  const hold = Number(ins.run("数え方の集客なし", "hold").lastInsertRowid);
+  metric.run(live, 100, 10);
+  metric.run(hold, 300, 30);
+  call.run(1, live);
+  call.run(3, hold);
+  const after = headline();
+  assert.equal(after.activeVisits - before.activeVisits, 100);
+  assert.equal(after.activeConversions - before.activeConversions, 10);
+  assert.equal(after.visits - before.visits, 400);
+  assert.equal(after.conversions - before.conversions, 40);
+  // 割合は activeVisits・activeConversions から出ている
+  assert.equal(after.rate, after.activeVisits ? after.activeConversions / after.activeVisits : null);
+  // 出し方の比較: 人数と1件あたりが、hold の案件の訪問・成果・費用を含まない
+  const k = kindComparison().find((x) => x.kind === "tool")!;
+  assert.equal(k.visits - kBefore.visits, 100);
+  assert.equal(k.conversions - kBefore.conversions, 10);
+  assert.equal(k.rate, k.visits ? k.conversions / k.visits : null);
+  // 1件あたり×成果＝費用の合計。増えたのは集客中の案件の費用（1ドル分）だけで、hold の案件の費用（3ドル）は入らない
+  const { getSettings } = await import("../src/lib/db");
+  const total = (x: { perConversion: number | null; conversions: number }) => (x.perConversion ?? 0) * x.conversions;
+  assert.ok(Math.abs(total(k) - total(kBefore) - 1 * getSettings().usdJpy) < 1e-6);
+});

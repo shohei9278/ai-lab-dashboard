@@ -1,6 +1,6 @@
 import { db, getSettings, type ProjectRow } from "./db";
 import { BRIEF_DRAFT_PURPOSE, END_REASON_LABEL, autoPublishStats, designAuthorStats, getProject, ideaAuthorStats, projectTotals, shadowScores } from "./loop";
-import { costEfficiency } from "./cost";
+import { costEfficiency, costGroup } from "./cost";
 import { OWNER_IDEA, isOwnerIdea, modelInfo } from "./models";
 import { runStats } from "./stats";
 import { planModelStats, predictionStats } from "./plan";
@@ -145,6 +145,7 @@ export function headline() {
   return {
     projects: projects.length, published, visits, conversions,
     rate: active.visits ? active.conv / active.visits : null, // 保留中の案件は割合に入れない
+    activeVisits: active.visits, activeConversions: active.conv, // 割合の元（集客なしの案件を除く）。割合と同じ行には、こちらを先に出す
     aiJpy: allCost.s * s.usdJpy, aiCalls: allCost.n,
     aiIdeaJpy: ideaCost.s * s.usdJpy, // AI の案の分の費用（運営者の企画の案件と、企画を整える分を除く）
     perConversionJpy: conversions ? (ideaCost.s * s.usdJpy) / conversions : null,
@@ -164,16 +165,16 @@ export function headline() {
 // 出し方（事前登録LP・動くツール）ごとの成績
 export function kindComparison() {
   const projects = db().prepare("SELECT * FROM projects WHERE demo = 0").all() as ProjectRow[];
-  const cost = costEfficiency().byKind;
   return (["lp", "tool"] as const).map((kind) => {
     const mine = projects.filter((p) => p.kind === kind);
-    const t = mine.filter((p) => p.stage !== "hold").map((p) => projectTotals(p.id)); // 保留中の案件は割合に入れない
+    const active = mine.filter((p) => p.stage !== "hold"); // 保留中の案件は割合に入れない
+    const t = active.map((p) => projectTotals(p.id));
     const visits = t.reduce((n, x) => n + x.visits, 0);
     const conv = t.reduce((n, x) => n + x.signups, 0);
     return {
       kind, projects: mine.length, published: mine.filter((p) => p.public_slug).length, visits, conversions: conv,
       rate: visits ? conv / visits : null,
-      perConversion: cost.find((c) => c.key === kind)?.perConversion ?? null,
+      perConversion: costGroup(kind, active).perConversion, // 割合・人数と同じ案件の集まり（保留中を除く）で出す
       continued: mine.filter((p) => p.stage === "continued" || p.growth_phase).length,
       killed: mine.filter((p) => p.stage === "killed").length,
     };
