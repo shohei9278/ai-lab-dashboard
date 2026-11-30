@@ -1,4 +1,5 @@
 import { callJson, isObj, isStr } from "./ai";
+import { jstDate } from "./format";
 import { db, getSettings, saveSettings } from "./db";
 import { logEvent } from "./loop";
 import { countByCurrent, currentModelId, hasKey, modelInfo } from "./models";
@@ -50,8 +51,10 @@ export function chairFor(list: string[]): string {
 export function meetingMaterial(start: string): string {
   const plans = (db().prepare("SELECT day, model_id, content FROM daily_plans WHERE day >= ? ORDER BY day").all(start) as { day: string; model_id: string; content: string }[])
     .map((p) => { const c = JSON.parse(p.content) as { focus: string; bottleneck: string }; return `- ${p.day} 担当 ${modelInfo(p.model_id).label}: ネック ${c.bottleneck}・${c.focus}`; });
-  const reqs = (db().prepare("SELECT * FROM plan_requests WHERE created_at >= datetime('now', '-45 days') ORDER BY id DESC").all() as RequestRow[])
-    .map((r) => `- 「${r.title}」（${r.target === "system" ? "仕組み" : "運営者"}向け）→ ${r.status === "open" ? "返事待ち" : r.status === "done" ? "やった" : r.note === STALE_NOTE ? "返事がないまま見送り（今も効くなら、もう一度出してよい）" : "見送り"}${r.repeats ? `・同じ趣旨の提案がほかに${r.repeats}回出た` : ""}${r.note && r.note !== STALE_NOTE ? `・運営者のひとこと: ${r.note}` : ""}`);
+  // 入ってから45日以内か、45日以内に返事をした（やった・見送った）提案（入ったのが古くても、最近やったものは載せる。PR #268 の ai-review の指摘）
+  const reqs = (db().prepare("SELECT * FROM plan_requests WHERE created_at >= datetime('now', '-45 days') OR decided_at >= datetime('now', '-45 days') ORDER BY id DESC").all() as RequestRow[])
+    // 入った日と、やった日を、年も付けて付ける（やったあとの声や数字かを、AI が見分けられるように。11/30 に運営者が直すと決めた）
+    .map((r) => `- ${jstDate(r.created_at)} 「${r.title}」（${r.target === "system" ? "仕組み" : "運営者"}向け）→ ${r.status === "open" ? "返事待ち" : r.status === "done" ? `やった（${r.decided_at ? jstDate(r.decided_at) : "日付不明"}）` : r.note === STALE_NOTE ? "返事がないまま見送り（今も効くなら、もう一度出してよい）" : "見送り"}${r.repeats ? `・同じ趣旨の提案がほかに${r.repeats}回出た` : ""}${r.note && r.note !== STALE_NOTE ? `・運営者のひとこと: ${r.note}` : ""}`);
   // 仕組みの改善の偏り: 返事待ちが、どこで出て、だれが出したものに偏っているか（作業の途中のチェックの手順の足しばかりになっていた。運営者が「幅が狭くないか」と気にした）
   const openSys = db().prepare("SELECT source, scene, proposer FROM plan_requests WHERE status = 'open' AND target = 'system' AND source != 'human'").all() as { source: string; scene: string | null; proposer: string | null }[];
   const tally = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}件`).join("・");
@@ -129,6 +132,7 @@ ${SETTINGS_RULE}
 守ること:
 - 材料にある数字だけを使う。件数が少ないときは「まだ偶然の可能性が高い」と書く
 - 提案箱で返事待ち・見送りになっているものと同じ提案は出さない
+- 提案箱で「やった」になっている提案と同じ問題は、やった日より後に起きた根拠（その日より後の日付の外の声・数字）があるときだけ出す（そのときは why に、直したあとも起きている根拠を日付つきで書く）。外の声・調べたこと・提案には日付があるので、やった日より前のものを、今も起きている根拠にしない。日付の分からないものも、直したあとの根拠にしない
 - 他人の投稿への宣伝の返信・DMなど、スパムになる案は出さない（広告や有料のサービスは、運営者に頼む案 human としてなら出してよい）
 - ツールから外につなぐ部分（その場で AI・みんなで共有する保存・外部の API の中継）は、11/29 に作ってある。アイデアの needs に書いて人が許せば使える。これらをもう一度作る案（system）は出さない。使う案を増やしたい・使い方を変えたいときは、そう書いた案にする。外部の API の契約や鍵の用意を頼む human の案は出してよい
 - voice は必ず書く（空にしない）。数字や出来事は材料にあるものだけを使い、体験談は作らない
