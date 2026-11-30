@@ -11,7 +11,7 @@ import { isExcluded, visitorId } from "./visitor";
 import { TOOL_AI_WAIT_MS, toolAiAnswerOf, type ToolAiAnswer } from "@/lp/toolAi";
 import { TOOL_SHARED_WAIT_MS, toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
 import { TOOL_API_WAIT_MS, toolApiAnswerOf, type ToolApiAnswer, type ToolApiCall } from "@/lp/toolApi";
-import { TOOL_RECORD_WAIT_MS, recordIdFromHash, toolRecordServerAnswerOf, type ToolRecordAnswer, type ToolRecordOp } from "@/lp/toolRecord";
+import { TOOL_RECORD_WAIT_MS, recordIdFromHash, recordSaveUrl, toolRecordServerAnswerOf, type ToolRecordAnswer, type ToolRecordOp } from "@/lp/toolRecord";
 
 // ブラウザの番号の Cookie を、頼む前に受け取る（サーバーは、すでに持っている Cookie があるときだけ書き込みを受け付け、
 // Cookie を発行するのは /api/tool-visitor だけ。visitorCookie.ts）
@@ -118,13 +118,12 @@ async function askToolRecord(slug: string, version: number, op: ToolRecordOp): P
     const r = toolRecordServerAnswerOf(await relay("/api/tool-record", { slug, version, id, op }, TOOL_RECORD_WAIT_MS - 2_000, false), "load");
     return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "load", id: r.id, values: r.values ?? [] };
   }
-  // 保存を始めたページの URL を先に覚えておく（答えを待つ間にサイト内で別のページへ移っても、移った先の URL を書き換えない。PR #269 の ai-review の指摘）
-  const page = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+  // 保存を始めたページの URL を # のあとまで先に覚えておく（答えを待つ間に、別のページや同じツールの別の #k リンクへ移っても、移った先の URL を書き換えない。PR #269 のレビューの指摘）
+  const start = window.location.href;
   const r = toolRecordServerAnswerOf(await relay("/api/tool-record", { slug, version, op }, TOOL_RECORD_WAIT_MS - 2_000), "save");
   if (typeof r === "string") return { ok: false, reason: r };
-  const url = `${page}#k=${r.id}`;
-  const still = `${window.location.origin}${window.location.pathname}${window.location.search}` === page;
-  if (still) { try { window.history.replaceState(window.history.state, "", url); } catch { /* URL を変えられなくても、番号と URL は返す */ } }
+  const { url, replace } = recordSaveUrl(start, window.location.href, r.id);
+  if (replace) { try { window.history.replaceState(window.history.state, "", url); } catch { /* URL を変えられなくても、番号と URL は返す */ } }
   return { ok: true, op: "save", id: r.id, url };
 }
 

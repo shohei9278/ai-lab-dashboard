@@ -10,7 +10,7 @@ import { launch } from "../src/lib/freePage";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { answerToolRecord, type ToolRecordDeps } from "../lp-site/src/lib/toolRecordServer";
-import { TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_LIVE, recordIdFromHash, relayToolRecord, toolRecordOpOf, toolRecordServerAnswerOf, toolRecordValuesOf, usesToolRecord, type ToolRecordAnswer, type ToolRecordOp } from "../lp-site/src/lp/toolRecord";
+import { TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_LIVE, recordIdFromHash, recordSaveUrl, relayToolRecord, toolRecordOpOf, toolRecordServerAnswerOf, toolRecordValuesOf, usesToolRecord, type ToolRecordAnswer, type ToolRecordOp } from "../lp-site/src/lp/toolRecord";
 
 // URLで呼び出せる記録（提案箱 #134）。Supabase は差し替えて確かめる
 
@@ -38,6 +38,20 @@ test("数の配列の形: 1〜20個の数か null だけ（文・大きすぎる
 test("URL の番号: #k=16文字だけを読む", () => {
   assert.equal(recordIdFromHash(`#k=${ID}`), ID);
   for (const bad of ["", "#k=short", `#k=${ID}x`, `#x=${ID}`, `#k=${ID.slice(0, 15)}!`]) assert.equal(recordIdFromHash(bad), null, bad);
+});
+
+test("保存のあとの URL: 答えを待つ間に # のあとだけ変わったら、ページの URL を書き換えない", () => {
+  const a = "AAAAAAAAAAAAAAAA", b = "BBBBBBBBBBBBBBBB", n = "CCCCCCCCCCCCCCCC";
+  const page = "https://hitoride.vercel.app/tool?x=1";
+  // 何も変わっていなければ書き換える（番号のない URL・前の番号の URL とも、# より前に新しい番号を付ける）
+  assert.deepEqual(recordSaveUrl(page, page, n), { url: `${page}#k=${n}`, replace: true });
+  assert.deepEqual(recordSaveUrl(`${page}#k=${a}`, `${page}#k=${a}`, n), { url: `${page}#k=${n}`, replace: true });
+  // 同じツールの別の #k リンクへ移った・番号を外した: 移った先を上書きしない（呼び出す URL は返す）
+  assert.deepEqual(recordSaveUrl(`${page}#k=${a}`, `${page}#k=${b}`, n), { url: `${page}#k=${n}`, replace: false });
+  assert.deepEqual(recordSaveUrl(page, `${page}#k=${b}`, n), { url: `${page}#k=${n}`, replace: false });
+  assert.deepEqual(recordSaveUrl(`${page}#k=${a}`, page, n), { url: `${page}#k=${n}`, replace: false });
+  // 別のページへ移った
+  assert.equal(recordSaveUrl(page, "https://hitoride.vercel.app/other", n).replace, false);
 });
 
 test("サーバーの答えの形: 決まった形のときだけ受け取り、ほかは failed", () => {

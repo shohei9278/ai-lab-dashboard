@@ -44,6 +44,16 @@ export function recordIdFromHash(hash: string): string | null {
   return m ? m[1] : null;
 }
 
+// 保存が終わったときの呼び出す URL と、ページの URL を書き換えてよいか
+// start: 保存を始めたときのページの URL（# のあとも含む）。current: 答えが届いたときのページの URL
+// - 呼び出す URL は、start の # より前に #k=番号 を付けたもの
+// - 書き換えるのは、ページの URL が保存を始めたときから # のあとまで変わっていないときだけ（答えを待つ間に、同じツールの別の #k リンクへ移ったら、移った先の番号を上書きしない。PR #269 のレビューの指摘）
+export function recordSaveUrl(start: string, current: string, id: string): { url: string; replace: boolean } {
+  const i = start.indexOf("#");
+  const base = i < 0 ? start : start.slice(0, i);
+  return { url: `${base}#k=${id}`, replace: current === start };
+}
+
 // 枠の中の window.labRecord の答え
 // save: { ok: true, op: "save", id: 番号, url: 呼び出す URL }
 // load: { ok: true, op: "load", id: 番号, values: 数の配列 }
