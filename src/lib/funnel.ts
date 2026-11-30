@@ -116,7 +116,9 @@ export function playDepth(all: { name: string; detail: string; visitors: number 
     users,
     time,
     halfTime: reached.length ? reached[reached.length - 1].mark : null,
-    results: RESULT_MARKS.map((mark) => ({ mark, visitors: count("results", String(mark)) })),
+    // 1回（結果まで行った）は提案箱 #127 から数え始めた。それより前の記録しかない版では 0人や2回以上より少なく出て、
+    // 「結果まで行かなかった」と読み違えるので、記録があって2回以上の人数以上のときだけ出す
+    results: RESULT_MARKS.map((mark) => ({ mark, visitors: count("results", String(mark)) })).filter((x, _, a) => x.mark !== 1 || (x.visitors > 0 && x.visitors >= (a.find((y) => y.mark === 2)?.visitors ?? 0))),
     kinds: kindMarks.map((mark) => ({ mark, visitors: count("result_kinds", String(mark)) })),
     revisit: count("revisit", ""),
     hasData: rows.some((r) => r.name === "play_time" || r.name === "results" || r.name === "result_kinds"),
@@ -156,6 +158,17 @@ export function playText(p: Pick<ProjectRow, "kind" | "aim">, d: PlayDepth | nul
   ].filter(Boolean);
   const few = d.users < PLAY_FEW_USERS ? `（遊び始めた人が${PLAY_FEW_USERS}人未満のうちは、割合の差は偶然の可能性が高い）` : "";
   return `\n遊びの深さ（今の版。割合は遊び始めた人に対して）: ${parts.join(" / ")}${few}\n見方: ${playLens(p.aim)}`;
+}
+
+// 「広がる」の判定の記録に並べる、今の版の遊びの深さ（結果まで行った人・2回以上結果を出した人）。
+// 外れたときに、結果まで行かないのか、行っても繰り返さない・シェアしないのかを見分けるため（提案箱 #127）。記録がなければ空
+export function spreadPlayNote(p: ProjectRow): string {
+  const d = p.kind === "tool" ? funnel(p).play : null;
+  if (!d || !d.users) return "";
+  const pc = (n: number) => `${Math.round((n / d.users) * 100)}%`;
+  const one = d.results.find((x) => x.mark === 1);
+  const two = d.results.find((x) => x.mark === 2)?.visitors ?? 0;
+  return `（今の版の遊びの深さ: 遊び始めた${d.users}人のうち、${one ? `結果まで行った${one.visitors}人（${pc(one.visitors)}）・` : ""}2回以上結果を出した${two}人（${pc(two)}））`;
 }
 
 // AIの判断に渡す文

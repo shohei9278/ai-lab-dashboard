@@ -76,6 +76,7 @@ test("遊びの深さ: labShare と labResult が組で続けて来たら1回、
   d.result(5700, "share"); // 4回目（直前はもう組になった）
   d.result(5800, "share"); // 5回目（同じ種類が続いた）
   assert.deepEqual(got, [
+    { name: "results", value: 1 }, // 結果まで行った（提案箱 #127）
     { name: "result_kinds", value: 1 },
     { name: "results", value: 2 },
     { name: "results", value: 3 },
@@ -90,6 +91,8 @@ test("遊びの深さ: 公開サイトの受け口と集計で、ありえない
   assert.equal(depthValueOk("play_time", "31"), false);
   assert.equal(depthValueOk("results", "5"), true);
   assert.equal(depthValueOk("results", "4"), false);
+  assert.equal(depthValueOk("results", "1"), true); // 結果まで行った（提案箱 #127）
+  assert.equal(depthValueOk("results", "0"), false);
   assert.equal(depthValueOk("result_kinds", "100"), true);
   assert.equal(depthValueOk("result_kinds", "999999"), false);
   assert.equal(depthValueOk("result_kinds", "0"), false);
@@ -148,6 +151,7 @@ test("遊びの深さ: 取り込みで、別の日にまた来た人を数え、
   assert.equal(d.users, 10);
   assert.equal(d.halfTime, 30); // 10人のうち5人が30秒以上
   assert.deepEqual(d.kinds, [{ mark: 1, visitors: 6 }, { mark: 3, visitors: 2 }]);
+  assert.deepEqual(d.results.map((x) => x.mark), [2, 3, 5, 10]); // 1回の記録がない（数え始める前の）版では、1回以上を出さない
   assert.equal(d.results[0].visitors, 4);
   assert.equal(d.revisit, 3);
   assert.equal(d.hasData, true);
@@ -215,4 +219,20 @@ test("採点の答え合わせ: 作者以外のAIが付けた点を、当たっ�
   assert.deepEqual(claude, { model: "claude", hitN: 1, hitAvg: 8, missN: 1, missAvg: 4 });
   assert.equal(r.scorers.find((s) => s.model === "gpt"), undefined);
   assert.deepEqual(r.picks, [{ kind: "average", count: 2, judged: 1, hits: 1 }, { kind: "champion", count: 1, judged: 1, hits: 0 }]);
+});
+
+test("遊びの深さ: 結果まで行った人（1回以上）は、記録があって2回以上の人数以上のときだけ出す（提案箱 #127）", () => {
+  const base = [{ name: "play_time", detail: "0", visitors: 10 }];
+  const with1 = depthOf([...base, { name: "results", detail: "1", visitors: 7 }, { name: "results", detail: "2", visitors: 3 }]);
+  assert.deepEqual(with1.results.slice(0, 2), [{ mark: 1, visitors: 7 }, { mark: 2, visitors: 3 }]);
+  // 数え始める前の記録が混じって、1回以上が2回以上より少ない版は出さない（結果まで行かなかったと読み違えないように）
+  const mixed = depthOf([...base, { name: "results", detail: "1", visitors: 2 }, { name: "results", detail: "2", visitors: 3 }]);
+  assert.equal(mixed.results.find((x) => x.mark === 1), undefined);
+});
+
+test("遊びの深さ: 最初の結果で1回を知らせ、同じ結果の組では2度知らせない（提案箱 #127）", () => {
+  const got: DepthEvent[] = [];
+  const d = playDepth((e) => got.push(e));
+  d.result(0, "share"); d.result(200, "result", 0);
+  assert.deepEqual(got, [{ name: "results", value: 1 }, { name: "result_kinds", value: 1 }]);
 });

@@ -26,7 +26,7 @@ import { seasonalContext } from "./season";
 import { trendsText } from "./trends";
 import { withIllustration } from "./illustration";
 import { buildPage, judgePages, pageTexts, type PageCheck } from "./freePage";
-import { funnelText } from "./funnel";
+import { funnelText, spreadPlayNote } from "./funnel";
 import { aimBasis, aimJudgeLine, capacityBasis, judgeAim, judgeBasis, parseJudgeAdjust } from "./judgeBasis";
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
@@ -3142,14 +3142,14 @@ export async function maybeAutoJudge(projectId: number) {
       db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
       if (!spreadExtended(p)) {
         db().prepare("UPDATE projects SET spread_extended = ? WHERE id = ?").run(spreadSince(p), projectId);
-        logEvent(projectId, "system", "spread-extend", `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件。訪問が${s.spreadMinVisits}人に届かず判断できないので、外れとせず、判定を${s.spreadJudgeDays}日延ばしました`);
+        logEvent(projectId, "system", "spread-extend", `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件。訪問が${s.spreadMinVisits}人に届かず判断できないので、外れとせず、判定を${s.spreadJudgeDays}日延ばしました${spreadPlayNote(p)}`);
         return false;
       }
-      restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人（遊んだ人${r.plays}人・シェア${r.shares}件）で、訪問が少なく（${s.spreadMinVisits}人未満）判断できなかった`);
+      restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人（遊んだ人${r.plays}人・シェア${r.shares}件）で、訪問が少なく（${s.spreadMinVisits}人未満）判断できなかった`, spreadPlayNote(p));
       return true;
     }
     db().prepare("UPDATE projects SET spread_hit = 0 WHERE id = ?").run(projectId);
-    restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）に届かなかった`);
+    restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）に届かなかった`, spreadPlayNote(p));
     return true;
   }
   const all = projectTotals(projectId);
@@ -3297,9 +3297,10 @@ export function spreadResult(p: ProjectRow): { plays: number; shares: number; hi
 }
 
 // 「広がる」で当たらなかった案件を、承認なしで集客お休みにする（ページは公開したまま遊べる。宣伝・判断・改善を止める。再開日は決めない）
-export function restSpread(projectId: number, why: string) {
+// note: 記録にだけ添える文（遊びの深さなど。お休みの理由（200文字まで）には入れない）
+export function restSpread(projectId: number, why: string, note = "") {
   db().prepare("UPDATE projects SET stage = 'hold', hold_reason = ?, hold_until = NULL, updated_at = datetime('now') WHERE id = ?").run(why.slice(0, 200), projectId);
-  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、集客に戻すときは手で戻してください）`);
+  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、集客に戻すときは手で戻してください）${note}`);
 }
 
 // 集客に戻す。保留中に増えた訪問では、戻った瞬間に判断しない
