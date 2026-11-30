@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { jstDateTime } from "./format";
+import { jstDate } from "./format";
 import { saveTrace } from "./traces";
 import { db, getSettings, monthSpendUsd } from "./db";
 import { logEvent } from "./loop";
@@ -140,6 +140,6 @@ export function researchText(projectId?: number): string {
 ${rows.map((r) => {
   const f = r.findings ? (JSON.parse(r.findings) as Finding[]) : [];
   // いつ調べたかを付ける（古い調べものを今の状態と取り違えないように。11/30 に運営者が直すと決めた）
-  return `- 【調べもの${r.id}】${jstDateTime(r.done_at ?? r.at).slice(0, 5)}に調べた・${r.project_id ? `#${r.project_id} ` : ""}問い: ${r.question} → ${r.status === "answered" ? `分かった: ${r.summary ?? ""}` : "分からなかった（保留）"}${r.unknown ? ` / まだ分からない: ${r.unknown}` : ""}${f.length ? `\n  出典: ${f.map((x) => `${x.title || x.url}（${x.url}）`).join(" / ")}` : ""}`;
+  return `- 【調べもの${r.id}】${jstDate(r.done_at ?? r.at)}に調べた・${r.project_id ? `#${r.project_id} ` : ""}問い: ${r.question} → ${r.status === "answered" ? `分かった: ${r.summary ?? ""}` : "分からなかった（保留）"}${r.unknown ? ` / まだ分からない: ${r.unknown}` : ""}${f.length ? `\n  出典: ${f.map((x) => `${x.title || x.url}（${x.url}）`).join(" / ")}` : ""}`;
 }).join("\n")}`;
 }
