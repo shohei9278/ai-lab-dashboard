@@ -11,6 +11,7 @@ import { isExcluded, visitorId } from "./visitor";
 import { TOOL_AI_WAIT_MS, toolAiAnswerOf, type ToolAiAnswer } from "@/lp/toolAi";
 import { TOOL_SHARED_WAIT_MS, toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
 import { TOOL_API_WAIT_MS, toolApiAnswerOf, type ToolApiAnswer, type ToolApiCall } from "@/lp/toolApi";
+import { TOOL_RECORD_WAIT_MS, recordIdFromHash, toolRecordServerAnswerOf, type ToolRecordAnswer, type ToolRecordOp } from "@/lp/toolRecord";
 
 // ブラウザの番号の Cookie を、頼む前に受け取る（サーバーは、すでに持っている Cookie があるときだけ書き込みを受け付け、
 // Cookie を発行するのは /api/tool-visitor だけ。visitorCookie.ts）
@@ -106,15 +107,35 @@ async function askToolApi(slug: string, version: number, call: ToolApiCall): Pro
   return toolApiAnswerOf(await relay("/api/tool-api", { slug, version, call }, TOOL_API_WAIT_MS - 2_000));
 }
 
+// URLで呼び出せる記録を使えるツール（人が許したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-record。toolRecord.ts）
+// - 番号は URL の # のあと（#k=番号）に置く（サーバー・アクセス解析・参照元に送られない）。load は今の URL の番号を読む。番号がなければ、サーバーに頼まずに none
+// - save で番号を受け取ったら、ページの URL を #k=番号 にする（そのままブックマーク・共有できる）。呼び出す URL を枠に返す（ツールが表示・コピーする）
+// - 保存は Cookie が要る（1日の回数をブラウザごとに数える）。読み出しは要らない（送ってもらった家族が初めて開いたときも読める）
+async function askToolRecord(slug: string, version: number, op: ToolRecordOp): Promise<ToolRecordAnswer> {
+  if (op.op === "load") {
+    const id = recordIdFromHash(window.location.hash);
+    if (!id) return { ok: false, reason: "none" };
+    const r = toolRecordServerAnswerOf(await relay("/api/tool-record", { slug, version, id, op }, TOOL_RECORD_WAIT_MS - 2_000, false), "load");
+    return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "load", id: r.id, values: r.values ?? [] };
+  }
+  const r = toolRecordServerAnswerOf(await relay("/api/tool-record", { slug, version, op }, TOOL_RECORD_WAIT_MS - 2_000), "save");
+  if (typeof r === "string") return { ok: false, reason: r };
+  const url = `${window.location.origin}${window.location.pathname}${window.location.search}#k=${r.id}`;
+  try { window.history.replaceState(window.history.state, "", url); } catch { /* URL を変えられなくても、番号と URL は返す */ }
+  return { ok: true, op: "save", id: r.id, url };
+}
+
+// record: URLで呼び出せる記録を使えるツールか（公開の中身に、ダッシュボードが入れた印があるとき）
 // api: 外部の API を使えるツールか（公開の中身に、人が承認した API の名前があるとき）
 // shared: みんなで共有する保存を使えるツールか（公開の中身に、人が承認した共有の保存の決まりがあるとき）
 // ai: その場で AI を呼べるツールか（公開の中身に、人が承認した AI の長さの上限があるとき）
-export function ToolSection({ slug, version, html, title, data, fonts, illustration, images, fill, fit, ai = false, shared = false, api = false }: { slug: string; version: number; html: string; title: string; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; fit?: boolean; ai?: boolean; shared?: boolean; api?: boolean }) {
+export function ToolSection({ slug, version, html, title, data, fonts, illustration, images, fill, fit, ai = false, shared = false, api = false, record = false }: { slug: string; version: number; html: string; title: string; data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; fit?: boolean; ai?: boolean; shared?: boolean; api?: boolean; record?: boolean }) {
   const askAi = useCallback((input: string) => askToolAi(slug, version, input), [slug, version]);
   const askShared = useCallback((op: ToolSharedOp) => askToolShared(slug, version, op), [slug, version]);
   const askApi = useCallback((call: ToolApiCall) => askToolApi(slug, version, call), [slug, version]);
+  const askRecord = useCallback((op: ToolRecordOp) => askToolRecord(slug, version, op), [slug, version]);
   // その場で AI・共有の保存を使うツールは、開いたときに Cookie を先に受け取っておく
-  useEffect(() => { if (ai || shared || api) void ensureVisitor(); }, [ai, shared, api]);
+  useEffect(() => { if (ai || shared || api || record) void ensureVisitor(); }, [ai, shared, api, record]);
   const onUse = useCallback(() => {
     record(slug, version, "use");
     gaEvent("tool_use", { lp_slug: slug, lp_version: version });
@@ -131,7 +152,7 @@ export function ToolSection({ slug, version, html, title, data, fonts, illustrat
     if (!value || isExcluded()) return;
     gaEvent("tool_error", { lp_slug: slug, lp_version: version, value });
   }, [slug, version]);
-  return <ToolFrame html={html} title={title} onUse={onUse} onDepth={onDepth} onError={onError} data={data} fonts={fonts} illustration={illustration} images={images} fill={fill} storeKey={slug} fit={fit} askAi={ai ? askAi : undefined} askShared={shared ? askShared : undefined} askApi={api ? askApi : undefined} />;
+  return <ToolFrame html={html} title={title} onUse={onUse} onDepth={onDepth} onError={onError} data={data} fonts={fonts} illustration={illustration} images={images} fill={fill} storeKey={slug} fit={fit} askAi={ai ? askAi : undefined} askShared={shared ? askShared : undefined} askApi={api ? askApi : undefined} askRecord={record ? askRecord : undefined} />;
 }
 
 // シェアのボタン（X とリンクのコピー）

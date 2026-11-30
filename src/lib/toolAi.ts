@@ -29,6 +29,12 @@ export function gateAllowed(kind: GateKind, p: Pick<ProjectRow, "needs" | "needs
 }
 export const aiAllowed = (p: Pick<ProjectRow, "needs" | "needs_done">) => gateAllowed("ai", p);
 export const sharedAllowed = (p: Pick<ProjectRow, "needs" | "needs_done">) => gateAllowed("shared", p);
+// URLで呼び出せる記録（提案箱 #134）を使ってよいか。決まりを添えない（数の配列の形は決まっている）ので、承認の仕組み（GATES）には入れず、
+// 人が「済み」にした、記録が要る案件かだけを見る。使うツールは全自動では公開しない（loop.ts の autoPublishBlocked）
+export function recordAllowed(p: Pick<ProjectRow, "needs" | "needs_done">): boolean {
+  if (!p.needs || p.needs_done !== 1) return false;
+  try { return needsOf(JSON.parse(p.needs)).some((n) => n.kind === "record"); } catch { return false; }
+}
 
 // 今のツールのコード（なければ null）
 export function toolHtmlOf(p: Pick<ProjectRow, "lp">): string | null {

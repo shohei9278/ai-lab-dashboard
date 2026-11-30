@@ -1,0 +1,115 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { db } from "../src/lib/db";
+import { staticToolIssues, toolRules } from "../src/lib/loop";
+import { withToolAi } from "../src/lib/publish";
+import { recordAllowed } from "../src/lib/toolAi";
+import { NEED_KINDS } from "../src/lib/needs";
+import { normalizeLp } from "../lp-site/src/lp/content";
+import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
+import { answerToolRecord, type ToolRecordDeps } from "../lp-site/src/lib/toolRecordServer";
+import { TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_LIVE, recordIdFromHash, relayToolRecord, toolRecordOpOf, toolRecordServerAnswerOf, toolRecordValuesOf, usesToolRecord, type ToolRecordAnswer, type ToolRecordOp } from "../lp-site/src/lp/toolRecord";
+
+// URLで呼び出せる記録（提案箱 #134）。Supabase は差し替えて確かめる
+
+const html = '<div></div><script>window.labRecord && window.labRecord.load()</script>';
+const recordNeeds = JSON.stringify([{ kind: "record", what: "家の寸法", why: "次の買い物で呼び出すため" }]);
+const ID = "AbCdEfGhIjKl_-12";
+
+function addProject(opts: { needs?: string | null; needsDone?: number } = {}): number {
+  return Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, needs, needs_done) VALUES ('t', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', ?, ?)")
+    .run(opts.needs ?? null, opts.needsDone ?? 0).lastInsertRowid);
+}
+const row = (id: number) => db().prepare("SELECT id, needs, needs_done FROM projects WHERE id = ?").get(id) as { id: number; needs: string | null; needs_done: number };
+
+test("数の配列の形: 1〜20個の数か null だけ（文・大きすぎる数・無限は受け付けない）", () => {
+  assert.deepEqual(toolRecordValuesOf([72.5, null, 0]), [72.5, null, 0]);
+  for (const bad of [[], "1", [1, "2"], [Infinity], [1_000_001], Array.from({ length: TOOL_RECORD_FIELDS_MAX + 1 }, () => 1), [{}], [true]]) {
+    assert.equal(toolRecordValuesOf(bad), null, JSON.stringify(bad));
+  }
+  assert.deepEqual(toolRecordOpOf({ op: "save", values: [1] }), { op: "save", values: [1] });
+  assert.deepEqual(toolRecordOpOf({ op: "load" }), { op: "load" });
+  assert.equal(toolRecordOpOf({ op: "save", values: ["幅"] }), null);
+  assert.equal(toolRecordOpOf({ op: "delete" }), null);
+});
+
+test("URL の番号: #k=16文字だけを読む", () => {
+  assert.equal(recordIdFromHash(`#k=${ID}`), ID);
+  for (const bad of ["", "#k=short", `#k=${ID}x`, `#x=${ID}`, `#k=${ID.slice(0, 15)}!`]) assert.equal(recordIdFromHash(bad), null, bad);
+});
+
+test("サーバーの答えの形: 決まった形のときだけ受け取り、ほかは failed", () => {
+  assert.deepEqual(toolRecordServerAnswerOf({ ok: true, op: "save", id: ID }, "save"), { id: ID });
+  assert.deepEqual(toolRecordServerAnswerOf({ ok: true, op: "load", id: ID, values: [1, null] }, "load"), { id: ID, values: [1, null] });
+  assert.equal(toolRecordServerAnswerOf({ ok: true, op: "load", id: ID, values: ["x"] }, "load"), "failed");
+  assert.equal(toolRecordServerAnswerOf({ ok: true, op: "save", id: "bad" }, "save"), "failed");
+  assert.equal(toolRecordServerAnswerOf({ ok: true, op: "load", id: ID, values: [1] }, "save"), "failed");
+  assert.equal(toolRecordServerAnswerOf({ ok: false, reason: "none" }, "load"), "none");
+  assert.equal(toolRecordServerAnswerOf({ ok: false, reason: "weird" }, "load"), "failed");
+  assert.equal(toolRecordServerAnswerOf(null, "load"), "failed");
+});
+
+test("ページの中継: 答えは頼みに付いてきた通り道でだけ返し、形が違えば invalid、中継しないときは unavailable", async () => {
+  const ask = (op: unknown, askRecord?: (op: ToolRecordOp) => Promise<ToolRecordAnswer>) => {
+    const ch = new MessageChannel();
+    const got = new Promise<unknown>((ok) => { ch.port1.onmessage = (e) => ok(e.data); });
+    relayToolRecord({ data: { __lab: "record", op }, ports: [ch.port2], source: {} }, askRecord, new WeakSet());
+    return got.finally(() => ch.port1.close());
+  };
+  assert.deepEqual(await ask({ op: "load" }), { ok: false, reason: "unavailable" });
+  assert.deepEqual(await ask({ op: "save", values: ["x"] }, async () => ({ ok: false, reason: "failed" })), { ok: false, reason: "invalid" });
+  assert.deepEqual(await ask({ op: "load" }, async () => ({ ok: true, op: "load", id: ID, values: [1] })), { ok: true, op: "load", id: ID, values: [1] });
+  assert.equal(relayToolRecord({ data: { __lab: "shared" }, ports: [], source: {} }, undefined, new WeakSet()), false);
+});
+
+test("サーバー: 保存は Cookie の番号があるときだけ、サーバーが作った番号で書く。読み出しは番号の形を見てから読み、断られたら理由を返す", async () => {
+  assert.equal(TOOL_RECORD_LIVE, true);
+  const saved: unknown[] = [];
+  const deps = (over: Partial<ToolRecordDeps> = {}): ToolRecordDeps => ({
+    live: true,
+    ip: { hash: "h", day: "2026-11-30" },
+    newId: () => ID,
+    save: async (r) => { saved.push(r); return "ok"; },
+    load: async (r) => (r.id === ID ? [80, null] : "none"),
+    ...over,
+  });
+  assert.deepEqual(await answerToolRecord({ slug: "p81", version: 2, op: { op: "save", values: [80, null] } }, "v-1", deps()), { ok: true, op: "save", id: ID });
+  assert.deepEqual(saved, [{ slug: "p81", version: 2, id: ID, values: [80, null], visitorId: "v-1", ipHash: "h", ipDay: "2026-11-30" }]);
+  // 本文に id を書いても、サーバーが作った番号を使う
+  saved.length = 0;
+  await answerToolRecord({ slug: "p81", version: 2, id: "ZZZZZZZZZZZZZZZZ", op: { op: "save", values: [1] } }, "v-1", deps());
+  assert.equal((saved[0] as { id: string }).id, ID);
+  assert.deepEqual(await answerToolRecord({ slug: "p81", version: 2, op: { op: "save", values: [1] } }, null, deps()), { ok: false, reason: "invalid" });
+  assert.deepEqual(await answerToolRecord({ slug: "p81", version: 2, op: { op: "save", values: [1] } }, "v-1", deps({ save: async () => "limit" })), { ok: false, reason: "limit" });
+  assert.deepEqual(await answerToolRecord({ slug: "p81", version: 2, op: { op: "save", values: [1] } }, "v-1", deps({ live: false })), { ok: false, reason: "unavailable" });
+  assert.deepEqual(await answerToolRecord({ slug: "p81", version: 2, id: ID, op: { op: "load" } }, null, deps()), { ok: true, op: "load", id: ID, values: [80, null] });
+  assert.deepEqual(await answerToolRecord({ slug: "p81", version: 2, id: "bad", op: { op: "load" } }, null, deps()), { ok: false, reason: "none" });
+  assert.deepEqual(await answerToolRecord({ slug: "P81!", version: 2, id: ID, op: { op: "load" } }, null, deps()), { ok: false, reason: "invalid" });
+});
+
+test("使ってよい案件: 記録が要る案件を人が「済み」にしたときだけ。公開の中身には、そのときツールが labRecord を使うときだけ印を入れる", () => {
+  assert.equal(NEED_KINDS.record.ready, true);
+  const ok = addProject({ needs: recordNeeds, needsDone: 1 });
+  const notDone = addProject({ needs: recordNeeds, needsDone: 0 });
+  const other = addProject({ needs: JSON.stringify([{ kind: "store", what: "投票", why: "" }]), needsDone: 1 });
+  assert.equal(recordAllowed(row(ok)), true);
+  assert.equal(recordAllowed(row(notDone)), false);
+  assert.equal(recordAllowed(row(other)), false);
+  assert.deepEqual(withToolAi(row(ok), { tool: { html } }).tool, { html, record: true });
+  assert.deepEqual(withToolAi(row(ok), { tool: { html: "<div></div>" } }).tool, { html: "<div></div>" });
+  // AI が書いた中身に紛れた印は外す
+  assert.deepEqual(withToolAi(row(notDone), { tool: { html, record: true } }).tool, { html });
+});
+
+test("機械のチェックと作るときの決まり: 許していない案件で labRecord を使うと止め、許した案件だけに決まりを渡す。公開サイトは印が true のときだけ読む", () => {
+  assert.equal(usesToolRecord(html), true);
+  assert.ok(staticToolIssues(html).some((i) => i.includes("window.labRecord")));
+  assert.ok(!staticToolIssues(html, false, { record: true }).some((i) => i.includes("window.labRecord")));
+  assert.ok(toolRules(null, false, null, false, false, null, true).includes("window.labRecord.save"));
+  assert.ok(!toolRules(null).includes("labRecord"));
+  const lp = { headline: "h", sub: "s", problem: "p", solution: "s", cta: "c" };
+  assert.equal(normalizeLp({ ...lp, tool: { html, shareText: "s", record: true } })?.tool?.record, true);
+  assert.equal(normalizeLp({ ...lp, tool: { html, shareText: "s", record: "yes" } })?.tool?.record, undefined);
+  assert.ok(wrapToolHtml(html).includes("window.labRecord="));
+});

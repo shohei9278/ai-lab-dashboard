@@ -23,10 +23,10 @@ export const PROTECTED: RegExp[] = [
   /^CLAUDE\.md$/, /^AGENTS\.md$/,
   // 公開サイトの守り（docs/design-idea-free.md の第1段。11/29 に運営者が決めた。新しい仕組みは、ほぼ必ずここに触れる）
   // ツールの枠と窓口（隔離・外への通信の制限・窓口の決まり）・ページの中継・公開サイトのサーバーの入口とその中身・プライバシーポリシー
-  /^lp-site\/src\/lp\/(toolHtml|ToolFrame|toolAi|toolShared|toolApi|toolStore|content)\.tsx?$/,
+  /^lp-site\/src\/lp\/(toolHtml|ToolFrame|toolAi|toolShared|toolApi|toolStore|toolRecord|content)\.tsx?$/,
   /^lp-site\/src\/app\/\[slug\]\/ToolSection\.tsx$/,
   /^lp-site\/src\/app\/api\//,
-  /^lp-site\/src\/lib\/(toolAiServer|toolSharedServer|toolApiServer|toolApiFetch|toolApiKeys|visitorCookie|ipMark|supabase)\.ts$/,
+  /^lp-site\/src\/lib\/(toolAiServer|toolSharedServer|toolRecordServer|toolApiServer|toolApiFetch|toolApiKeys|visitorCookie|ipMark|supabase)\.ts$/,
   /^lp-site\/src\/app\/privacy\//,
   /^lp-site\/(next\.config\.[a-z]+|vercel\.json)$/, // 公開サイトの応答のヘッダー（CSP など）
   /^supabase\//, // Supabase の SQL（表・関数・権限）
