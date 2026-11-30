@@ -74,7 +74,7 @@ export type TaskRow = {
 export const TASK_KIND_LABEL: Record<TaskKind, string> = { promo: "宣伝の投稿", plain: "普通の投稿", improve: "ページを直す" };
 
 // 計画を書くAI。3社で日ごとに交代し、どのAIの計画が目標に届いたかを比べる（使える候補のうち、担当した日が少ないものに任せる）
-export const PLAN_MODELS = ["claude-opus-5-5", "gpt-6.2-sol", "gemini-3.1-pro-preview"];
+export const PLAN_MODELS = ["claude-opus-5-5", "gpt-6.2-sol", "gemini-4-carbon"];
 
 function planModelFor(): string {
   const usable = PLAN_MODELS.filter((id) => hasKey(modelInfo(id).provider));

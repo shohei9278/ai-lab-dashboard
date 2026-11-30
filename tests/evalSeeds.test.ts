@@ -118,7 +118,7 @@ test("試験問題の候補: おすすめは公開前チェックとは別の会
     delete process.env.GEMINI_API_KEY;
     assert.equal(seedSuggestModel(), null, "Claude しかないなら付けない");
     process.env.GEMINI_API_KEY = "test-dummy";
-    assert.equal(seedSuggestModel(), "gemini-3.1-pro-preview");
+    assert.equal(seedSuggestModel(), "gemini-4-carbon");
   } finally {
     keys.forEach((k, i) => (before[i] === undefined ? delete process.env[k] : (process.env[k] = before[i])));
   }

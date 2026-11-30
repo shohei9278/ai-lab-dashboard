@@ -51,14 +51,14 @@ test("作業中の登録: 長い作業は、終わるまで「いまAIがやっ�
   assert.ok(!activityList().some((x) => x.key === "check-eval-9"));
   // 複数のAIを比べる作業は、その全員がその部屋にいる（PR #168 の ai-review の指摘）
   let fin!: () => void;
-  const run = withActivity({ key: "run-1", title: "AIの比べ（実行）", models: ["claude-opus-5-5", "gpt-6.2-sol", "gemini-3.1-pro-preview"], room: "dev", doing: "AIの比べ", projectId: null }, () => new Promise<void>((ok) => { fin = ok; }));
+  const run = withActivity({ key: "run-1", title: "AIの比べ（実行）", models: ["claude-opus-5-5", "gpt-6.2-sol", "gemini-4-carbon"], room: "dev", doing: "AIの比べ", projectId: null }, () => new Promise<void>((ok) => { fin = ok; }));
   assert.deepEqual(officeWorking().filter((x) => x.doing === "AIの比べ").map((x) => x.member).sort(), ["anthropic", "google", "openai"]);
   fin();
   await run;
 });
 
 test("オフィスのいまの作業: 進み具合の欄に名前が出ているAI（会議・アイデア出し）も、その部屋にいる。AIでない欄は数えない", () => {
-  liveStep("idea-test", "アイデア出し", "Gemini 3.1 Pro (preview)", "アイデアを考えています");
+  liveStep("idea-test", "アイデア出し", "Gemini 4 Carbon", "アイデアを考えています");
   liveStep("idea-test", "アイデア出し", "X の検索", "話題の投稿を確かめています");
   const ws = officeWorking().filter((x) => x.doing === "アイデア出し");
   assert.deepEqual(ws.map((x) => [x.member, x.room]), [["google", "meeting"]]);

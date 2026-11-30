@@ -1,0 +1,11 @@
+{
+  "day": "2026-11-30",
+  "kind": "direction",
+  "title": "Gemini の社員と、PR のレビューの Gemini を、gemini-3.1-pro-preview から gemini-4-carbon に切り替えた",
+  "happened": "Gemini の社員は gemini-3.1-pro-preview（プレビュー版）のままだった。AIの成績では、アイデア力（5.1点）・アイデアの採用率（62件中1件）・ページの文章・見た目のデザインの部門がどれも最下位で、PR のレビューでも「指摘なし」が続いていた。Google の料金ページには、新しい Gemini 4 が並んでいた。",
+  "noticed": "運営者が、Gemini がちょっと劣って見えるので変えようか悩んでいると言った。Claude Code が成績の数字と料金を見せ、運営者が、PR のレビューも一緒に gemini-4-carbon に切り替えると決めた。",
+  "decision": "Claude Code が、モデルの一覧・朝会の担当・ページの作り比べと採点・試験問題の候補・PR のレビューの Gemini を gemini-4-carbon（12/1 から入力 $4・出力 $20）にし、前のモデルは外したモデルとして残した。古い ID が設定や記録に残っていても代わりのモデルで呼び、過去の記録は古い名前のまま出す。",
+  "result": null,
+  "found_by": "human",
+  "commit_sha": null
+}
