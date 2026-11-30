@@ -17,7 +17,8 @@ export const MEETING_LABEL: Record<MeetingKind, string> = {
 };
 
 // adjusted: 採点者ごとの甘さ・辛さをならした点（定例会議。並べ方と採るかどうかはこちらで決める）
-export type MeetingItem = { who: string | null; title: string; text?: string; score?: number | null; adjusted?: number; won?: boolean; scores?: { who: string; score: number; reason?: string }[] };
+// candidateId: アイデア会議の案の番号（まだ案件になっていない案だけ。運営者が会議室から案件にするボタンに使う。loop.ts の adoptCandidate）
+export type MeetingItem = { who: string | null; title: string; text?: string; score?: number | null; adjusted?: number; won?: boolean; scores?: { who: string; score: number; reason?: string }[]; candidateId?: number };
 export type FollowUp = {
   split: NonNullable<AdhocContent["split"]>;
   dueAt: string; // 振り返る日（日本時間の YYYY-MM-DD）
@@ -117,6 +118,7 @@ function ideaMeetings(days: number): Meeting[] {
         who: c.author_model, title: `案${c.label}「${c.title}」`, text: [idea.target && `対象: ${idea.target}`, idea.problem && `困りごと: ${idea.problem}`].filter(Boolean).join(" / "),
         score: c.avg_score, won: !!c.selected,
         scores: scores.filter((s) => s.candidate_id === c.id).map((s) => ({ who: s.scorer_model, score: s.score, reason: s.reason ?? undefined })),
+        ...(c.selected ? {} : { candidateId: c.id }),
       };
     }).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     const won = list.filter((c) => c.selected).map((c) => `「${c.title}」`);

@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getSettings } from "../src/lib/db";
-import { AIMS, aimOfIdea, aimWeightsOf, aimsByDeficit, alignIdeaAims, allocateAims, dealAims, genresOf, isAim, pickByAims, problemLabel, type Aim } from "../src/lib/aims";
+import { AIMS, aimOfIdea, aimWeightsOf, aimsByDeficit, alignIdeaAims, allocateAims, dealAims, genresOf, isAim, pickByAims, problemLabel, type Aim, withPriorityAim } from "../src/lib/aims";
 
 const W = { spread: 4, useful: 3, return: 2, demand: 1 };
 
@@ -86,6 +86,13 @@ test("案件にする案の選び方: 足りないねらいの、点の高い案
   assert.deepEqual(pickByAims([c("a", "spread", 3), c("b", "useful", 4)], 1, W, {}, all, 5).map((x) => x.id), ["b"]);
   // 受け付けない案（じっくり案件の上限など）は飛ばして次へ
   assert.deepEqual(pickByAims(list, 1, W, {}, all, 5, (x) => x.id !== "s7").map((x) => x.id), ["s6"]);
+  // 朝会が優先するねらいを決めたら、1件目はそのねらいの最高点（配分では役に立つが先でも）。2件目からはいつもの配分（11/30 に運営者が決めた）
+  assert.deepEqual(pickByAims(list, 2, W, { spread: 5 }, all, 5, () => true, "spread").map((x) => x.id), ["s7", "u9"]);
+  // 優先するねらいに下限以上の案がない・受け付けられなければ、いつもの配分
+  assert.deepEqual(pickByAims(list, 1, W, { spread: 5 }, all, 5, () => true, "demand").map((x) => x.id), ["u9"]);
+  assert.deepEqual(pickByAims(list, 1, W, { spread: 5 }, all, 5, (x) => x.aim !== "spread", "spread").map((x) => x.id), ["u9"]);
+  // いま作れないねらい（allowed にない）は優先しない
+  assert.deepEqual(pickByAims(list, 1, W, { spread: 5 }, ["useful", "return"], 5, () => true, "spread").map((x) => x.id), ["u9"]);
   // 同じ点なら、まだ選んでいない作者の案を先にする
   assert.deepEqual(pickByAims([c("p", "spread", 7, "A"), c("q", "useful", 7, "A"), c("r", "useful", 7, "B")], 2, W, {}, all, 5).map((x) => x.id), ["p", "r"]);
 });
@@ -125,4 +132,18 @@ test("ねらい: アイデアの problem 欄は、ねらいごとに書かせた
   assert.equal(problemLabel("demand"), "困りごと");
   // ねらいのない前からある案件は、前のまま
   assert.equal(problemLabel(null), "困りごと");
+});
+
+test("優先するねらいは、出させる案にも各社1件ずつ入れる。足りなければ重みの小さいねらいの枠から回す", () => {
+  const aims = allocateAims(6, W, ["spread", "useful", "return", "demand"]);
+  const out = withPriorityAim(aims, "return", 3, W);
+  assert.equal(out.length, aims.length);
+  assert.equal(out.filter((a) => a === "return").length, 3);
+  assert.equal(out[0], "return");
+  // 回したのは重みの小さいほうから（需要を確かめるの枠が先に消える）
+  assert.equal(out.filter((a) => a === "demand").length, 0);
+  // 決めていなければ、そのまま
+  assert.deepEqual(withPriorityAim(aims, undefined, 3, W), aims);
+  // すでに足りていれば、並べ替えるだけ
+  assert.equal(withPriorityAim(aims, "spread", 1, W).filter((a) => a === "spread").length, aims.filter((a) => a === "spread").length);
 });

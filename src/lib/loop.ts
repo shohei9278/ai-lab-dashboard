@@ -9,7 +9,7 @@ import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
 import { NEED_KINDS, needsOf, needsWaiting, notReady, type Need } from "./needs";
 import { fixInstruction, pageOnlyIssues } from "./fixText";
-import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
+import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, withPriorityAim, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
 import { getWant, wantsText } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
 import { callClaude, callJson, callLong, claudeModelId, isObj, isStr } from "./ai";
@@ -31,7 +31,7 @@ import { aimBasis, aimJudgeLine, capacityBasis, judgeAim, judgeBasis, parseJudge
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
-import { planIdeaNote, planPausesNew } from "./plan";
+import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausesNew } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
@@ -3511,7 +3511,12 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   const base: Aim[] = opts.aim ? [opts.aim] : opts.deepOnly ? AIM_KEYS_TOOL : [...AIM_KEYS_ALL];
   const narrowed = base.filter((a) => !opts.exclude?.includes(a));
   const allowed: Aim[] = narrowed.length ? narrowed : base;
-  const dealt = dealAims(allocateAims(perModel * authors.length, weights, allowed), authors.length);
+  // 今日の朝会が、今のネックから決めた優先するねらい（plan.ts の planIdeaAim。11/30 に運営者が決めた）。運営者がねらいを選んだとき・見るだけのときは使わない
+  // 各社に少なくとも1件ずつ、そのねらいの案を出させ、案件にする1件目はそのねらいの点のいちばん高い案から選ぶ（aims.ts の pickByAims の first）
+  // いま作れないねらい（集客中の上限など）なら使わない
+  const priority = !practice && !opts.aim ? planIdeaAim() : null;
+  const firstAim = priority && allowed.includes(priority.aim) ? priority.aim : undefined;
+  const dealt = dealAims(withPriorityAim(allocateAims(perModel * authors.length, weights, allowed), firstAim, authors.length, weights), authors.length);
   // 実験枠（explore.ts）: 直近7日と合わせて出す案の1割（少なくとも1件）を、各社のねらいの最後の枠から実験枠に回す（見るだけ・じっくり案件だけのときは使わない）
   const exploreAims: Aim[][] = authors.map(() => []);
   // 運営者がその回のジャンルを選んだときも使わない（実験枠は、まだ作ったことのないジャンルを選ばせるので、選んだジャンルとぶつかる）
@@ -3743,8 +3748,18 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   const list = candidates.map((c) => ({ c, aim: aimOfIdea(c.idea), avg: c.avg, author: c.author, top: c.top }));
   const champSlot = !practice && !!opts.champion && keep >= 2;
   const { picked, champion } = champSlot
-    ? pickWithChampion(list, keep, weights, aimCounts, allowed, AIM_PICK_FLOOR, accept, gate.peek())
-    : { picked: pickByAims(list, keep, weights, aimCounts, allowed, AIM_PICK_FLOOR, accept), champion: null };
+    ? pickWithChampion(list, keep, weights, aimCounts, allowed, AIM_PICK_FLOOR, accept, gate.peek(), firstAim)
+    : { picked: pickByAims(list, keep, weights, aimCounts, allowed, AIM_PICK_FLOOR, accept, firstAim), champion: null };
+  // 優先するねらいで選んだか（経過に残す。選べなかったときも理由が分かるように）
+  if (priority && !practice && keep > 0) {
+    const label = AIMS[priority.aim].label;
+    const firstPick = picked[0]?.c;
+    // 優先で選んだのは、そのねらいの下限以上の案のときだけ（下限未満の案がふつうの選び方で選ばれたときは、優先で選んだと書かない。PR #267 の ai-review の指摘）
+    const used = !!firstAim && !!firstPick && aimOfIdea(firstPick.idea) === priority.aim && firstPick.avg >= AIM_PICK_FLOOR;
+    const text = `今日の朝会がネック「${BOTTLENECK_LABEL[priority.bottleneck].split("（")[0]}」から「${label}」を優先すると決めていた（${priority.why.slice(0, 120)}）。${!firstAim ? `「${label}」はいま作れないため（集客中の上限など）、いつもの配分で選びました` : used ? `1件目は「${label}」の点のいちばん高い案「${firstPick!.idea.title}」にしました` : `「${label}」の案が${AIM_PICK_FLOOR}点以上にないか、上限などで作れなかったため、いつもの配分で選びました`}`;
+    liveNote({ who: "システム", provider: null, kind: "優先するねらい", text, batch: batchId });
+    logEvent(null, "system", "idea-aim", text);
+  }
   if (champion) champion.c.pick = "champion";
   const kept = picked.map((x) => x.c);
   // どの枠で選んだかを残す（推し枠と平均で選んだ案の、どちらが当たるかを比べるため）
@@ -3776,23 +3791,43 @@ function proposeRevival(losers: Candidate[]) {
   });
 }
 
-// 敗者復活の案で、案件を作る（提案箱のボタンから。ふだんの作り方で作る）
+// 敗者復活の案で、案件を作る（提案箱のボタンから。ふだんの作り方で作る。作り方は adoptCandidate）
 export async function reviveIdea(requestId: number): Promise<number> {
   const r = db().prepare("SELECT * FROM plan_requests WHERE id = ? AND source = 'revival' AND status = 'open'").get(requestId) as { ref_id: number | null; title: string } | undefined;
   if (!r?.ref_id) throw new Error("敗者復活の提案が見つかりません");
-  const row = db().prepare("SELECT * FROM idea_candidates WHERE id = ?").get(r.ref_id) as { id: number; author_model: string; payload: string; avg_score: number | null; selected: number; explore: number } | undefined;
-  if (!row || row.selected) throw new Error("この案は、すでに案件になっています");
-  const idea = JSON.parse(row.payload) as Idea;
-  // 今ない仕組みが要る案は、仕組み待ちができるまで案件にしない（docs/design-idea-free.md の第3段）
-  if (missingDeclared(idea.missing, idea.missing_declared)) throw new Error("この案は今ない仕組みが要るため、仕組み待ちができるまで案件にできません");
-  const peer = db().prepare("SELECT AVG(score) AS a FROM idea_scores WHERE candidate_id = ? AND scorer_model != ?").get(row.id, row.author_model) as { a: number | null };
-  const conf = peer.a !== null ? { value: peer.a / 10, source: "他社のAIによる採点の平均" } : selfConfidence(idea);
-  const id = insertProject(idea, "", { ...nextMode(conf), confidence: conf.value }, "manual", row.author_model, row.explore >= 1); // 手で出した実験枠の案（explore = 2）も、実験枠の案件にする（PR #258 の ai-review の指摘）
-  db().prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(id, row.id);
-  db().prepare("UPDATE plan_requests SET status = 'done', note = ?, decided_at = datetime('now') WHERE id = ?").run(`案件 #${id} を作った`, requestId);
-  logEvent(id, "human", "select", `敗者復活: 提案箱から「${idea.title}」を案件にしました（平均 ${row.avg_score?.toFixed(1) ?? "—"}点）`);
-  void startProject(id).catch((e) => logEvent(id, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
-  return id;
+  return adoptCandidate(r.ref_id, "敗者復活: 提案箱から");
+}
+
+// 案件にならなかったアイデアの案を、人が選んで案件にする（敗者復活の提案・会議室のアイデア会議のボタン。11/30 に運営者が決めた）
+// 人が選んだので、ねらいの配分・「広がる」の上限・開発待ちの上限では止めない。今月の予算で新しい案件を休む段階のときだけ止める
+// 今ない仕組みが要る実験枠の案は、仕組み待ちの案件にする（仕組み待ちの上限は守る。missingWait.ts）
+export async function adoptCandidate(candidateId: number, via = "会議室のアイデア会議から"): Promise<number> {
+  if (!budgetState().creativeOk) throw new Error("今月の予算の残りが少なく、新しい案件を休む段階のため、案件にできません");
+  // 確かめ（すでに案件か・仕組み待ちの上限）から、印・案件の作成・ひも付け・敗者復活の済みまでを、書き込みの鍵を先に取った1つの書き込みにする
+  // （途中で止まって「案件がないのに、すでに案件」にならないように。別の処理と同時に押されても、上限を超えないように。PR #267 の ai-review の指摘）
+  // 作り始める（AIを呼ぶ）のは、書き込みが終わってから
+  const conn = db();
+  const made = conn.transaction(() => {
+    const row = conn.prepare("SELECT * FROM idea_candidates WHERE id = ? AND practice = 0").get(candidateId) as { id: number; author_model: string; payload: string; avg_score: number | null; selected: number; explore: number } | undefined;
+    if (!row) throw new Error("アイデアの案が見つかりません");
+    if (row.selected) throw new Error("この案は、すでに案件になっています");
+    const idea = JSON.parse(row.payload) as Idea;
+    const explore = row.explore >= 1; // 手で出した実験枠の案（explore = 2）も、実験枠の案件にする（PR #258 の ai-review の指摘）
+    if (missingDeclared(idea.missing, idea.missing_declared)) {
+      if (!explore || !missingOf(idea.missing).length) throw new Error("この案は今ない仕組みが要りますが、実験枠の案でないか、足りない仕組みの書き方が足りないため、案件にできません");
+      if (missingWaiting() >= MISSING_WAIT_MAX) throw new Error(`仕組み待ちの案件が${MISSING_WAIT_MAX}件あるため、今ない仕組みが要る案は、今は案件にできません`);
+    }
+    const peer = conn.prepare("SELECT AVG(score) AS a FROM idea_scores WHERE candidate_id = ? AND scorer_model != ?").get(row.id, row.author_model) as { a: number | null };
+    const conf = peer.a !== null ? { value: peer.a / 10, source: "他社のAIによる採点の平均" } : selfConfidence(idea);
+    const id = insertProject(idea, "", { ...nextMode(conf), confidence: conf.value }, "manual", row.author_model, explore);
+    conn.prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(id, row.id);
+    // 同じ案の敗者復活の提案が開いていれば、済みにする（提案箱からでも会議室からでも、作るのは1回）
+    conn.prepare("UPDATE plan_requests SET status = 'done', note = ?, decided_at = datetime('now') WHERE source = 'revival' AND ref_id = ? AND status = 'open'").run(`案件 #${id} を作った`, row.id);
+    logEvent(id, "human", "select", `${via}「${idea.title}」を案件にしました（平均 ${row.avg_score?.toFixed(1) ?? "—"}点）`);
+    return id;
+  }).immediate();
+  void startProject(made).catch((e) => logEvent(made, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+  return made;
 }
 
 // 採点の表に載せる、元になった声（実際にXで欲しいと言われているか）

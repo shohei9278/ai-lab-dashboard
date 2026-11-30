@@ -13,6 +13,7 @@ import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
 import { ANGLE_TYPES, badPostsText, classifyUntyped, isAngleType, postStatsText } from "./postStats";
 import { countByCurrent, hasKey, modelInfo } from "./models";
+import { isAim, type Aim } from "./aims";
 import { addProposal, addVoice } from "./voices";
 import { outsideText, recordVoiceEffects } from "./outside";
 import { addResearch, researchText, runResearch } from "./research";
@@ -60,6 +61,8 @@ export type PlanContent = {
   opinions?: PlanOpinion[];
   // 場所ごとの投稿の数と、その数にした理由（数はAIが成績から決める。運営者が決めた）
   post_mix?: string;
+  // 次のアイデア出しで優先するねらい（今のネックに効くもの）と理由。優先しないときは書かない（planIdeaAim。11/30 に運営者が決めた）
+  idea_aim?: { aim: Aim; why: string };
 };
 export type PlanOpinion = { modelId: string; text: string };
 export type PlanRow = { id: number; day: string; created_at: string; model_id: string; content: string; pause_new: number; idea_note: string | null };
@@ -215,6 +218,26 @@ export function postCountsText(tasks: Pick<TaskRow, "kind" | "platform">[]): str
   return [...by].map(([pl, c]) => `${AUTO_PLATFORMS[pl as AutoPlatform]?.label ?? pl} ${[c.promo ? `宣伝${c.promo}` : "", c.plain ? `普通${c.plain}` : ""].filter(Boolean).join("・")}`).join(" / ");
 }
 
+// 朝会の答えの、優先するねらい。ねらいが決めたもので、理由が空でない文字のときだけ受け付ける（ほかは優先しない。PR #267 の ai-review の指摘）
+export function ideaAimOf(v: unknown): { aim: Aim; why: string } | null {
+  if (!isObj(v) || !isAim(v.aim) || !isStr(v.why) || !v.why.trim()) return null;
+  return { aim: v.aim, why: v.why.trim().slice(0, 200) };
+}
+
+// 次のアイデア出しで優先するねらい（今日の朝会が、今のネックから決めたもの。なければ null）
+// アイデア出しの1件目を、このねらいの点のいちばん高い案から選ぶ（loop.ts の gatherAndScoreIdeas・aims.ts の pickByAims）
+export function planIdeaAim(): { aim: Aim; why: string; bottleneck: Bottleneck } | null {
+  const p = todayPlan();
+  if (!p) return null;
+  try {
+    const c = JSON.parse(p.content) as Partial<PlanContent>;
+    const a = ideaAimOf(c.idea_aim);
+    return a ? { ...a, bottleneck: c.bottleneck ?? "other" } : null;
+  } catch {
+    return null;
+  }
+}
+
 // アイデア出し・毎日の自動実行から読む
 export function planIdeaNote(): string {
   const p = todayPlan();
@@ -345,6 +368,7 @@ type PlanOut = PlanContent & {
   pause_new: boolean;
   post_mix?: unknown;
   idea_note: string;
+  idea_aim?: { aim?: unknown; why?: unknown } | null;
   requests?: { title: string; how: string; why: string }[];
   voice?: string;
   replies?: { id: number; reply: string }[];
@@ -456,6 +480,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - pause_new: ネックが「届かない」なのに新しい案件を増やしても届かない案件が増えるだけ、のようなときは true にして、今日は新しい案件づくりを休む
 - 当たりの兆し: 材料の「当たりの兆し」に案件があるときは、新しい案件づくりを休み（pause_new は自動で true になる）、その案件に集中する。宣伝は、跳ねた場所・切り口を残しつつ、別の切り口・場所も混ぜる（数はほかの投稿と同じく、成績と予算から決める。上の「上位3案件」の決まりより優先する）。ツールで「ページの自動改善: できる」なら、来た人が次も使いたくなる直し（機能を1つ足す・結果のあとに次の一手を出す・最初の画面を分かりやすくする）を improve で1件。同じ仕組みを別の対象者に向けた派生のアイデアは、次のアイデア出しに自動で渡すので、idea_note には書かなくてよい。数字が少ないので、review では「まだ偶然の可能性がある」ことも書く
 - idea_note: 次のアイデア出しに伝えたい、今の課題（例: 最初の利用者に届けやすい場所がはっきりした案を優先する）。なければ空
+- idea_aim: 次のアイデア出しで、どのねらいの案を優先して案件にするか（今のネックに効くもの）。aim は spread（広がる: 見た人が触ってシェアし、広げる）・useful（役に立つ: 困りごとの道具。検索などで来る）・return（また来てもらう）・demand（需要を確かめる: 事前登録LP）のどれか、why に理由（ネックと数字から）。選ぶと、次のアイデア出しの1件目は、そのねらいの点のいちばん高い案になる（2件目からは、いつもの配分）。新しい案より今の案件を直すほうが効くとき・決めにくいときは null
 - goals: 今日の目標の数字（visits = 全案件の訪問の合計、conversions = 登録・利用の合計）。直近の数字から、背伸びすれば届く値にする
 - prediction: 目標とは別に、この計画を実行したら、今日の訪問と登録・利用は実際にいくつになると思うか（願望ではなく予想。目標と同じでなくてよい）と、その理由。最近の計画の「予想→実測」のずれを見て、楽観・悲観に偏っていたら直す
 - review: 最近の計画の予定と目標が、実際どうだったか。効いた手・効かなかった手と、今日それをどう変えるか（最初の計画なら、今の状況のまとめ）。運営者に頼んだことをやってもらえた場合は、その前後で数字がどう変わったかも見る。朝会でほかの社員の意見が出ていれば、取り入れたもの・取り入れなかったものと理由も一言ずつ
@@ -475,7 +500,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 「効いた手の集計」で訪問・反応が多い組み合わせ（場所・時間帯・切り口の型）を多めに使う。ただし件数が少ないうちは決めつけず、まだ試していない組み合わせも毎日少し混ぜる（1日の投稿の3割くらい）
 - 宣伝先の配分（どの場所に、どの型の案件の宣伝を出すか）は、訪問の平均ではなく、「宣伝の投稿の成績（場所×案件の型）」の直近14日の利用数（事前登録LPなら登録数）と利用率で決める。直近14日で登録・利用が2件以上出た場所×型は、週の件数を決めずに増やしてよい（1成果あたりの費用と、増やしたあとの1投稿あたりの成果を見て決める。運営者が止めている場所は、材料に許しが書いてある分だけ）。件数が少ないので偶然の可能性も高く、決めつけない
 - 返信・フォロー・いいねなど、他人への働きかけの予定は入れない
-形式: {"bottleneck":"reach","evidence":"根拠の数字","certainty":"low|mid|high","review":"振り返り","focus":"今日の方針を1文で","goals":[{"metric":"visits","target":数,"why":"理由"}],"prediction":{"visits":数,"conversions":数,"why":"理由"},"post_mix":"場所ごとの投稿の数と理由","pause_new":false,"pause_reason":"休む理由（休まないなら空）","idea_note":"","requests":[{"title":"短い題","how":"具体的な手順","why":"根拠"}],"voice":"ひとこと","voice_effects":[],"research":{"question":"","why":"","how":"","project_id":null} または null,"replies":[{"id":提案の番号,"reply":"返事"}],"trials":[],"trial_results":[],"tasks":[{"time":"HH:MM","kind":"promo|plain|improve","platform":"x|threads|bluesky","project_id":番号,"type":"切り口の型","angle":"切り口・話題・直す内容","reason":"理由","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"lessons":[{"id":教訓の番号,"change":"その教訓を見て、この予定をどう変えたか"}]（教訓を見て変えたときだけ）}]}`,
+形式: {"bottleneck":"reach","evidence":"根拠の数字","certainty":"low|mid|high","review":"振り返り","focus":"今日の方針を1文で","goals":[{"metric":"visits","target":数,"why":"理由"}],"prediction":{"visits":数,"conversions":数,"why":"理由"},"post_mix":"場所ごとの投稿の数と理由","pause_new":false,"pause_reason":"休む理由（休まないなら空）","idea_note":"","idea_aim":{"aim":"spread","why":"理由"} または null,"requests":[{"title":"短い題","how":"具体的な手順","why":"根拠"}],"voice":"ひとこと","voice_effects":[],"research":{"question":"","why":"","how":"","project_id":null} または null,"replies":[{"id":提案の番号,"reply":"返事"}],"trials":[],"trial_results":[],"tasks":[{"time":"HH:MM","kind":"promo|plain|improve","platform":"x|threads|bluesky","project_id":番号,"type":"切り口の型","angle":"切り口・話題・直す内容","reason":"理由","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"lessons":[{"id":教訓の番号,"change":"その教訓を見て、この予定をどう変えたか"}]（教訓を見て変えたときだけ）}]}`,
       user: material + opinionsText(opinions),
       validate: isPlanOut,
     });
@@ -537,6 +562,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
       ? { visits: Math.max(0, Math.round(Number(out.prediction.visits))), conversions: Math.max(0, Math.round(Number(out.prediction.conversions) || 0)), why: String(out.prediction.why ?? "").slice(0, 200) }
       : undefined,
     ...(opinions.length ? { opinions } : {}),
+    ...(ideaAimOf(out.idea_aim) ? { idea_aim: ideaAimOf(out.idea_aim)! } : {}),
   };
   const conn = db();
   const id = conn.transaction(() => {
