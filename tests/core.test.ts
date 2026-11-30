@@ -918,7 +918,7 @@ test("朝会: 今のネックから、次のアイデア出しで優先するね
   await withKeys(KEY_ENV, () => createPlan({ force: true, ask: spread.ask }));
   assert.deepEqual(planIdeaAim(), { aim: "spread", why: "訪問が少ないので、見た人が広げる案", bottleneck: "reach" });
   assert.ok(spread.calls.find((c) => c.purpose === "毎日の計画"));
-  for (const bad of [null, { aim: "viral", why: "x" }, "spread"]) {
+  for (const bad of [null, { aim: "viral", why: "x" }, "spread", { aim: "spread", why: {} }, { aim: "spread", why: "  " }, { aim: "spread" }]) {
     const f = fakeAsk({ plan: { idea_aim: bad } });
     await withKeys(KEY_ENV, () => createPlan({ force: true, ask: f.ask }));
     assert.equal(planIdeaAim(), null, JSON.stringify(bad));

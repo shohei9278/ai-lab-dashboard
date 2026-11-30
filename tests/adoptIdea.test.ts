@@ -33,3 +33,19 @@ test("会議室の案を案件にする: 1回だけ作り、同じ案の敗者�
   await assert.rejects(adoptCandidate(999999), /見つかりません/);
   await new Promise((r) => setTimeout(r, 50)); // 作り始め（裏で失敗する）を待つ
 });
+
+test("会議室の案を案件にする: 作れなかったら、印も案件も残さず、もう一度押せる（PR #267 の ai-review の指摘）", async () => {
+  db().exec("DELETE FROM idea_candidates");
+  const c = cand("途中で止まる案");
+  // 案件の保存を失敗させる（書き込みの途中で止まったときと同じ形）
+  db().exec("CREATE TEMP TRIGGER fail_project BEFORE INSERT ON projects BEGIN SELECT RAISE(ABORT, 'テストの失敗'); END");
+  try {
+    await assert.rejects(adoptCandidate(c), /テストの失敗/);
+  } finally { db().exec("DROP TRIGGER fail_project"); }
+  const row = db().prepare("SELECT selected, project_id FROM idea_candidates WHERE id = ?").get(c) as { selected: number; project_id: number | null };
+  assert.deepEqual([row.selected, row.project_id], [0, null]);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM projects WHERE title = '途中で止まる案'").get() as { n: number }).n, 0);
+  const id = await adoptCandidate(c);
+  assert.equal(getProject(id)!.title, "途中で止まる案");
+  await new Promise((r) => setTimeout(r, 50));
+});

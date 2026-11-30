@@ -3754,7 +3754,8 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   if (priority && !practice && keep > 0) {
     const label = AIMS[priority.aim].label;
     const firstPick = picked[0]?.c;
-    const used = !!firstAim && !!firstPick && aimOfIdea(firstPick.idea) === priority.aim;
+    // 優先で選んだのは、そのねらいの下限以上の案のときだけ（下限未満の案がふつうの選び方で選ばれたときは、優先で選んだと書かない。PR #267 の ai-review の指摘）
+    const used = !!firstAim && !!firstPick && aimOfIdea(firstPick.idea) === priority.aim && firstPick.avg >= AIM_PICK_FLOOR;
     const text = `今日の朝会がネック「${BOTTLENECK_LABEL[priority.bottleneck].split("（")[0]}」から「${label}」を優先すると決めていた（${priority.why.slice(0, 120)}）。${!firstAim ? `「${label}」はいま作れないため（集客中の上限など）、いつもの配分で選びました` : used ? `1件目は「${label}」の点のいちばん高い案「${firstPick!.idea.title}」にしました` : `「${label}」の案が${AIM_PICK_FLOOR}点以上にないか、上限などで作れなかったため、いつもの配分で選びました`}`;
     liveNote({ who: "システム", provider: null, kind: "優先するねらい", text, batch: batchId });
     logEvent(null, "system", "idea-aim", text);
@@ -3801,33 +3802,32 @@ export async function reviveIdea(requestId: number): Promise<number> {
 // 人が選んだので、ねらいの配分・「広がる」の上限・開発待ちの上限では止めない。今月の予算で新しい案件を休む段階のときだけ止める
 // 今ない仕組みが要る実験枠の案は、仕組み待ちの案件にする（仕組み待ちの上限は守る。missingWait.ts）
 export async function adoptCandidate(candidateId: number, via = "会議室のアイデア会議から"): Promise<number> {
-  const row = db().prepare("SELECT * FROM idea_candidates WHERE id = ? AND practice = 0").get(candidateId) as { id: number; author_model: string; payload: string; avg_score: number | null; selected: number; explore: number } | undefined;
-  if (!row) throw new Error("アイデアの案が見つかりません");
-  if (row.selected) throw new Error("この案は、すでに案件になっています");
   if (!budgetState().creativeOk) throw new Error("今月の予算の残りが少なく、新しい案件を休む段階のため、案件にできません");
-  const idea = JSON.parse(row.payload) as Idea;
-  const explore = row.explore >= 1; // 手で出した実験枠の案（explore = 2）も、実験枠の案件にする（PR #258 の ai-review の指摘）
-  if (missingDeclared(idea.missing, idea.missing_declared)) {
-    if (!explore || !missingOf(idea.missing).length) throw new Error("この案は今ない仕組みが要りますが、実験枠の案でないか、足りない仕組みの書き方が足りないため、案件にできません");
-    if (missingWaiting() >= MISSING_WAIT_MAX) throw new Error(`仕組み待ちの案件が${MISSING_WAIT_MAX}件あるため、今ない仕組みが要る案は、今は案件にできません`);
-  }
-  // 2回押されても、案件を2つ作らない（先に印を付けてから作る。作れなかったら印を戻す）
-  if (!db().prepare("UPDATE idea_candidates SET selected = 1 WHERE id = ? AND selected = 0").run(row.id).changes) throw new Error("この案は、すでに案件になっています");
-  let id: number;
-  try {
-    const peer = db().prepare("SELECT AVG(score) AS a FROM idea_scores WHERE candidate_id = ? AND scorer_model != ?").get(row.id, row.author_model) as { a: number | null };
+  // 確かめ（すでに案件か・仕組み待ちの上限）から、印・案件の作成・ひも付け・敗者復活の済みまでを、書き込みの鍵を先に取った1つの書き込みにする
+  // （途中で止まって「案件がないのに、すでに案件」にならないように。別の処理と同時に押されても、上限を超えないように。PR #267 の ai-review の指摘）
+  // 作り始める（AIを呼ぶ）のは、書き込みが終わってから
+  const conn = db();
+  const made = conn.transaction(() => {
+    const row = conn.prepare("SELECT * FROM idea_candidates WHERE id = ? AND practice = 0").get(candidateId) as { id: number; author_model: string; payload: string; avg_score: number | null; selected: number; explore: number } | undefined;
+    if (!row) throw new Error("アイデアの案が見つかりません");
+    if (row.selected) throw new Error("この案は、すでに案件になっています");
+    const idea = JSON.parse(row.payload) as Idea;
+    const explore = row.explore >= 1; // 手で出した実験枠の案（explore = 2）も、実験枠の案件にする（PR #258 の ai-review の指摘）
+    if (missingDeclared(idea.missing, idea.missing_declared)) {
+      if (!explore || !missingOf(idea.missing).length) throw new Error("この案は今ない仕組みが要りますが、実験枠の案でないか、足りない仕組みの書き方が足りないため、案件にできません");
+      if (missingWaiting() >= MISSING_WAIT_MAX) throw new Error(`仕組み待ちの案件が${MISSING_WAIT_MAX}件あるため、今ない仕組みが要る案は、今は案件にできません`);
+    }
+    const peer = conn.prepare("SELECT AVG(score) AS a FROM idea_scores WHERE candidate_id = ? AND scorer_model != ?").get(row.id, row.author_model) as { a: number | null };
     const conf = peer.a !== null ? { value: peer.a / 10, source: "他社のAIによる採点の平均" } : selfConfidence(idea);
-    id = insertProject(idea, "", { ...nextMode(conf), confidence: conf.value }, "manual", row.author_model, explore);
-  } catch (e) {
-    db().prepare("UPDATE idea_candidates SET selected = 0 WHERE id = ?").run(row.id);
-    throw e;
-  }
-  db().prepare("UPDATE idea_candidates SET project_id = ? WHERE id = ?").run(id, row.id);
-  // 同じ案の敗者復活の提案が開いていれば、済みにする（提案箱からでも会議室からでも、作るのは1回）
-  db().prepare("UPDATE plan_requests SET status = 'done', note = ?, decided_at = datetime('now') WHERE source = 'revival' AND ref_id = ? AND status = 'open'").run(`案件 #${id} を作った`, row.id);
-  logEvent(id, "human", "select", `${via}「${idea.title}」を案件にしました（平均 ${row.avg_score?.toFixed(1) ?? "—"}点）`);
-  void startProject(id).catch((e) => logEvent(id, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
-  return id;
+    const id = insertProject(idea, "", { ...nextMode(conf), confidence: conf.value }, "manual", row.author_model, explore);
+    conn.prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(id, row.id);
+    // 同じ案の敗者復活の提案が開いていれば、済みにする（提案箱からでも会議室からでも、作るのは1回）
+    conn.prepare("UPDATE plan_requests SET status = 'done', note = ?, decided_at = datetime('now') WHERE source = 'revival' AND ref_id = ? AND status = 'open'").run(`案件 #${id} を作った`, row.id);
+    logEvent(id, "human", "select", `${via}「${idea.title}」を案件にしました（平均 ${row.avg_score?.toFixed(1) ?? "—"}点）`);
+    return id;
+  }).immediate();
+  void startProject(made).catch((e) => logEvent(made, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+  return made;
 }
 
 // 採点の表に載せる、元になった声（実際にXで欲しいと言われているか）

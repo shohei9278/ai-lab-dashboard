@@ -218,6 +218,12 @@ export function postCountsText(tasks: Pick<TaskRow, "kind" | "platform">[]): str
   return [...by].map(([pl, c]) => `${AUTO_PLATFORMS[pl as AutoPlatform]?.label ?? pl} ${[c.promo ? `宣伝${c.promo}` : "", c.plain ? `普通${c.plain}` : ""].filter(Boolean).join("・")}`).join(" / ");
 }
 
+// 朝会の答えの、優先するねらい。ねらいが決めたもので、理由が空でない文字のときだけ受け付ける（ほかは優先しない。PR #267 の ai-review の指摘）
+export function ideaAimOf(v: unknown): { aim: Aim; why: string } | null {
+  if (!isObj(v) || !isAim(v.aim) || !isStr(v.why) || !v.why.trim()) return null;
+  return { aim: v.aim, why: v.why.trim().slice(0, 200) };
+}
+
 // 次のアイデア出しで優先するねらい（今日の朝会が、今のネックから決めたもの。なければ null）
 // アイデア出しの1件目を、このねらいの点のいちばん高い案から選ぶ（loop.ts の gatherAndScoreIdeas・aims.ts の pickByAims）
 export function planIdeaAim(): { aim: Aim; why: string; bottleneck: Bottleneck } | null {
@@ -225,7 +231,8 @@ export function planIdeaAim(): { aim: Aim; why: string; bottleneck: Bottleneck }
   if (!p) return null;
   try {
     const c = JSON.parse(p.content) as Partial<PlanContent>;
-    return c.idea_aim && isAim(c.idea_aim.aim) ? { aim: c.idea_aim.aim, why: c.idea_aim.why ?? "", bottleneck: c.bottleneck ?? "other" } : null;
+    const a = ideaAimOf(c.idea_aim);
+    return a ? { ...a, bottleneck: c.bottleneck ?? "other" } : null;
   } catch {
     return null;
   }
@@ -555,7 +562,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
       ? { visits: Math.max(0, Math.round(Number(out.prediction.visits))), conversions: Math.max(0, Math.round(Number(out.prediction.conversions) || 0)), why: String(out.prediction.why ?? "").slice(0, 200) }
       : undefined,
     ...(opinions.length ? { opinions } : {}),
-    ...(isObj(out.idea_aim) && isAim(out.idea_aim.aim) ? { idea_aim: { aim: out.idea_aim.aim, why: String(out.idea_aim.why ?? "").slice(0, 200) } } : {}),
+    ...(ideaAimOf(out.idea_aim) ? { idea_aim: ideaAimOf(out.idea_aim)! } : {}),
   };
   const conn = db();
   const id = conn.transaction(() => {
