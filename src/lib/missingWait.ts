@@ -53,6 +53,7 @@ export function startMissingWait(projectId: number): { linked: number; created: 
     // 開いている同じ提案（出どころ missing）があれば、つなぐ
     const open = db().prepare("SELECT id FROM plan_requests WHERE source = 'missing' AND status = 'open' AND title = ? AND target = ? ORDER BY id DESC LIMIT 1").get(title, target) as { id: number } | undefined;
     let proposalId = open?.id ?? null;
+    let createdNow = false;
     if (proposalId) linked++;
     else {
       proposalId = addProposal({
@@ -60,11 +61,14 @@ export function startMissingWait(projectId: number): { linked: number; created: 
         how: `${m.how}（待っている案件: #${p.id}「${p.title.slice(0, 40)}」。${human ? `人の作業: ${m.human}。運営者が用意してから、仕組みの改善として頼む` : "作り方は docs/design-tool-limits.md・docs/design-idea-free.md に沿う（要るものの種類を足し、作るときの決まり・機械のチェック・人の許可も一緒に足す）"}）`,
         why: m.why,
       });
-      if (proposalId) created++;
+      if (proposalId) { created++; createdNow = true; }
     }
-    if (proposalId) {
+    if (proposalId && !markProposalHumanMerge(proposalId, `アイデアの実験枠の足りない仕組み（案件 #${p.id}）`)) {
       // 印を付けられなければ、つながない（人を通らずにマージされうる提案に、案件を待たせない）
-      if (!markProposalHumanMerge(proposalId, `アイデアの実験枠の足りない仕組み（案件 #${p.id}）`)) proposalId = null;
+      // ここで入れたばかりの提案は消す（印のない提案を提案箱に残さない。運営者が手で頼んでも人に回らなくなるため。PR #259 の ai-review の指摘）
+      if (createdNow) { db().prepare("DELETE FROM plan_requests WHERE id = ?").run(proposalId); created--; }
+      else linked--;
+      proposalId = null;
     }
     if (!proposalId) failed++;
     db().prepare("INSERT INTO missing_links (project_id, idx, what, proposal_id, human) VALUES (?, ?, ?, ?, ?)").run(p.id, idx, m.what, proposalId, human ? 1 : 0);

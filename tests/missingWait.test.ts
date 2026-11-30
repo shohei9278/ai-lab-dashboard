@@ -111,3 +111,14 @@ test("仕組み待ちの案も、「広がる」の残り枠を確かめてか�
   const branch = loop.slice(loop.indexOf("if (missingDeclared(c.idea.missing"), loop.indexOf("// 「広がる」は今回案件にしてよい件数まで"));
   assert.ok(branch.indexOf("spreadLeft <= 0") > 0 && branch.indexOf("spreadLeft <= 0") < branch.indexOf("spreadLeft--"));
 });
+
+test("印を付けられなかった提案は、入れたばかりなら提案箱から消し、案件とつながない（PR #259 の ai-review の指摘）", () => {
+  db().exec("DELETE FROM missing_links; DELETE FROM plan_requests");
+  db().exec("CREATE TEMP TRIGGER no_mark BEFORE UPDATE OF human_merge ON plan_requests BEGIN SELECT RAISE(IGNORE); END");
+  try {
+    const id = insertProject(idea("印の付かない案", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM plan_requests").get() as { n: number }).n, 0);
+    assert.deepEqual(missingLinksView(id).map((l) => l.proposalId), [null]);
+    assert.equal(missingHolds(getProject(id)!), true); // 作り始めない
+  } finally { db().exec("DROP TRIGGER no_mark"); }
+});
