@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { jstDateTime } from "./format";
 import { logEvent } from "./loop";
 import { funnelText } from "./funnel";
 import type { ProjectRow } from "./db";
@@ -97,7 +98,8 @@ export function outsideSummaries(): OutsideSummary[] {
 export function outsideText(projectId?: number): string {
   const voices = listExternalVoices({ projectId, limit: 40 });
   const titles = new Map((db().prepare("SELECT id, title FROM projects").all() as { id: number; title: string }[]).map((r) => [r.id, r.title]));
-  const lines = voices.map((v) => `- 【声${v.id}】${v.project_id ? `#${v.project_id} ${titles.get(v.project_id) ?? ""}・` : ""}${SOURCE_LABEL[v.source] ?? v.source}${v.choice ? `「${CHOICE_LABEL[v.choice] ?? v.choice}」` : ""}${v.text ? `: ${v.text.replace(/\n/g, " ")}` : ""}`);
+  // いつの声かを付ける（直したあとに古い声を読んで、直し済みの問題を出し直さないように。11/30 に運営者が直すと決めた）
+  const lines = voices.map((v) => `- 【声${v.id}】${jstDateTime(v.at).slice(0, 5)}・${v.project_id ? `#${v.project_id} ${titles.get(v.project_id) ?? ""}・` : ""}${SOURCE_LABEL[v.source] ?? v.source}${v.choice ? `「${CHOICE_LABEL[v.choice] ?? v.choice}」` : ""}${v.text ? `: ${v.text.replace(/\n/g, " ")}` : ""}`);
   const comments = (db().prepare(`SELECT c.project_id, c.text FROM sns_comments c ${projectId ? "WHERE c.project_id = ?" : ""} ORDER BY c.id DESC LIMIT 10`).all(...(projectId ? [projectId] : [])) as { project_id: number; text: string }[])
     .map((c) => `- #${c.project_id} SNSのコメント: ${c.text.slice(0, 100).replace(/\n/g, " ")}`);
   if (!lines.length && !comments.length) return "外の声（実際の人の反応）: まだない。AIどうしの解釈だけで判断していることを忘れない";
