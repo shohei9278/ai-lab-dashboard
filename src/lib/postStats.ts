@@ -224,3 +224,57 @@ export function badPostsText(kind?: "promo" | "plain"): string {
   if (!rows.length) return "";
   return `\n\n運営者が「出すべきでなかった」と判断した投稿（同じ書き方・同じ内容を避ける）:\n${rows.map((r) => `- 「${r.text.slice(0, 80).replace(/\n/g, " ")}」${r.human_note ? `→ 理由: ${r.human_note}` : ""}`).join("\n")}`;
 }
+
+// ---- 遊ぶツールの宣伝の、X と Threads の同じ条件での比べ（提案箱 #128） ----
+// 媒体ごとに出した案件・時間帯・切り口が違うと、媒体全体の数字の差は媒体の差とは言えない。
+// 同じ案件・同じ時間帯・同じ切り口の型で、X と Threads の両方に出した組だけを並べる（切り口の型が付いていない投稿は、同じ切り口か分からないので使わない）
+
+export type PairRow = { projectId: number; title: string; band: string; angle: string; x: { n: number; visits: number; uses: number }; threads: { n: number; visits: number; uses: number } };
+
+const bandOf = (at: string) => BANDS.find(([, a, b]) => { const h = jstHour(at); return h >= a && h < b; })?.[0] ?? "そのほかの時間";
+
+export function pairedPlayStats(): PairRow[] {
+  const rows = db().prepare(
+    `SELECT s.project_id AS projectId, p.title, p.kind, p.aim, s.platform, s.angle_type AS angleType, s.posted_at AS at, s.visits, s.conversions
+     FROM sns_posts s JOIN projects p ON p.id = s.project_id
+     WHERE s.status = 'posted' AND s.author = 'ai' AND s.post_url IS NOT NULL AND p.demo = 0 AND s.platform IN ('x', 'threads') AND s.angle_type IS NOT NULL AND s.posted_at IS NOT NULL`,
+  ).all() as { projectId: number; title: string; kind: string; aim: string | null; platform: "x" | "threads"; angleType: string; at: string; visits: number; conversions: number }[];
+  const m = new Map<string, PairRow>();
+  for (const r of rows) {
+    if (projectType(r) !== "play") continue;
+    const band = bandOf(r.at);
+    const k = `${r.projectId}|${band}|${r.angleType}`;
+    const row = m.get(k) ?? { projectId: r.projectId, title: r.title, band, angle: isAngleType(r.angleType) ? ANGLE_TYPES[r.angleType] : ANGLE_TYPES.other, x: { n: 0, visits: 0, uses: 0 }, threads: { n: 0, visits: 0, uses: 0 } };
+    const side = row[r.platform];
+    side.n++;
+    side.visits += r.visits ?? 0;
+    side.uses += r.conversions ?? 0;
+    m.set(k, row);
+  }
+  return [...m.values()].filter((r) => r.x.n && r.threads.n).sort((a, b) => b.x.n + b.threads.n - (a.x.n + a.threads.n) || a.projectId - b.projectId);
+}
+
+// 次に X と Threads の両方で宣伝する予定がある遊ぶツール（まだ出していない予定）。新しい枠は足さず、この予定を比べに使う
+function upcomingBoth(): string[] {
+  const rows = db().prepare(
+    `SELECT t.project_id AS projectId, p.title, p.kind, p.aim, GROUP_CONCAT(DISTINCT t.platform) AS platforms
+     FROM plan_tasks t JOIN projects p ON p.id = t.project_id
+     WHERE t.kind = 'promo' AND t.status = 'pending' AND t.platform IN ('x', 'threads') AND p.demo = 0
+     GROUP BY t.project_id`,
+  ).all() as { projectId: number; title: string; kind: string; aim: string | null; platforms: string }[];
+  return rows.filter((r) => projectType(r) === "play" && r.platforms.split(",").length === 2).map((r) => r.title);
+}
+
+const side = (s: PairRow["x"]) => `投稿${s.n}件・訪問${s.visits}人・利用${s.uses}件`;
+
+// 毎朝の計画と週の定例会議に渡す文
+export function pairedPlayText(): string {
+  const pairs = pairedPlayStats();
+  const next = upcomingBoth();
+  const body = pairs.length
+    ? pairs.map((r) => `- ${r.title}・${r.band}・${r.angle}: X ${side(r.x)} / Threads ${side(r.threads)}`).join("\n")
+    : "- 比較できず（同じ案件・時間帯・切り口の型で、X と Threads の両方に出した遊ぶツールの宣伝がまだない）";
+  return `遊ぶツールの宣伝の、X と Threads の同じ条件での比べ（同じ案件・同じ時間帯・同じ切り口の型の組だけ。切り口の型が付いていない投稿は使わない）:
+${body}
+${next.length ? `次に両方で出す予定があり、比べに使える案件: ${next.join("、")}（新しい投稿の枠は足さない。両方の投稿の時間帯と切り口をそろえると、比べられる組になる）\n` : ""}上の「宣伝の投稿の成績」の場所ごとの数字は、配信の実績として見る。${pairs.length ? "" : "同じ条件の比べがまだないので、"}X と Threads の差を、媒体そのものの差と書かない（出した案件・時間帯・切り口が違えば、その違いの差かもしれない）${pairs.length ? "。同じ条件の比べがある組だけで、媒体の差を言う（件数が少ないうちは偶然の可能性が高い）" : ""}`;
+}

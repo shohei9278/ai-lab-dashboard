@@ -3,7 +3,7 @@ import { db, getSettings, saveSettings } from "./db";
 import { logEvent } from "./loop";
 import { countByCurrent, currentModelId, hasKey, modelInfo } from "./models";
 import { PLAN_MODELS, type RequestRow } from "./plan";
-import { placeTypeStats, postStatsText } from "./postStats";
+import { pairedPlayText, placeTypeStats, postStatsText } from "./postStats";
 import { createReport, gather, jstStartUtc } from "./report";
 import { decisionsText, followUpOf, openDecisions, type WeeklyContent } from "./meetings";
 import type { AdhocContent } from "./adhoc";
@@ -68,7 +68,9 @@ ${researchText()}
 毎朝の計画（日替わりの担当）:
 ${plans.join("\n") || "（なし）"}
 
-${postStatsText() || "効いた手の集計: まだ投稿がない"}${xPlayReviewText()}
+${postStatsText() || "効いた手の集計: まだ投稿がない"}
+
+${pairedPlayText()}${xPlayReviewText()}
 
 ${exploreStatsText()}
 
