@@ -147,7 +147,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
         <AutoReviewCard id={p.id} review={p.human_review} note={p.human_review_note} at={p.human_review_at} url={publicUrl(p.id)} />
       )}
 
-      {p.missing && p.stage === "idea" ? <MissingWaitCard project={p} /> : null}
+      {p.missing && p.stage === "idea" ? <MissingWaitCard project={p} owner={owner} /> : null}
 
       <ProjectActions needs={p.needs && !p.needs_done ? needsOf(JSON.parse(p.needs)).map((n) => ({ label: NEED_KINDS[n.kind].label, what: n.what, why: n.why, ready: NEED_KINDS[n.kind].ready })) : null} apis={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsView(p) : []} apiDigest={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsDigest(p) : ""} apisApproved={apiNeedsApproved(p)} demo={!!p.demo} isTool={isTool} building={buildingNow(p.id)} resume={resumeNote(p)} deepNoData={!!p.deep && !!p.deep_need && !approvedDeepData(p.id)} missingWait={missingHolds(p)} id={p.id} convNoun={conv.noun} stage={p.stage} hasLp={!!lp} hasPending={approvals.length > 0} judgeMinVisits={basis.visits} publicUrl={p.public_slug ? publicUrl(p.id) ?? `(URL未設定)/${p.public_slug}` : null} />
 

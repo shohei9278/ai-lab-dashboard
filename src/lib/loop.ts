@@ -3691,8 +3691,14 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
       if (aim === "spread" && spreadLeft <= 0) {
         return skip("spread-skipped", `アイデア「${c.idea.title}」は「広がる」ですが、今回作ってよい件数を超えるため、案件にしません`);
       }
+      // じっくり案件の直近7日の上限も当てる（ツールを全部じっくり案件で作る設定のときは、ふつうの案と同じく使わない。PR #259 の ai-review の指摘・第4段）
+      const missingDeep = deepOf(c.idea, allDeep);
+      if (missingDeep && deepLeft <= 0) {
+        return skip("deep-skipped", `アイデア「${c.idea.title}」はじっくり案件ですが、直近7日の上限に達しているため、今回は案件にしません`);
+      }
       if (!dry) {
         if (aim === "spread") spreadLeft--;
+        if (missingDeep) deepLeft--;
         missingMade++;
       }
       return true;
