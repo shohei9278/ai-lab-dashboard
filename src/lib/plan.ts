@@ -278,7 +278,7 @@ export function spreadWaitText(live: ProjectRow[]): string {
   return `判定を待つ「広がる」の案件（判定の日時に、判定の起点からの遊んだ人${s.spreadHitPlays}人以上かシェア${s.spreadHitShares}件以上なら当たり。届かなければ集客お休み。試しが開いている間は、試しの判定日時まで待つ）:\n${lines.join("\n") || "（なし）"}`;
 }
 
-function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: HotProject[] = []): string {
+function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: HotProject[] = [], startedAt = Date.now()): string {
   const s = getSettings();
   const now = jstNow();
   const live = liveProjects();
@@ -324,7 +324,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     `最近のAIの宣伝の投稿と、そこからの訪問・成果:\n${recentPosts.join("\n") || "（なし）"}`,
     `最近の普通の投稿（リンクがないので、訪問の数は分からない。反応は投稿の翌日と3日後に取り込む）:\n${plains.join("\n") || "（なし）"}`,
     `最近の計画と結果:\n${past.join("\n") || "（まだなし。今日が最初の計画）"}`,
-    trialsText(due),
+    trialsText(due, startedAt), // 判定対象を選んだのと同じ時刻で、判定待ちの一覧を作る（PR #262 のレビューの指摘）
     spreadWaitText(live),
     `公開サイトの一覧から来た人（投稿のリンクとは別。累計）: ${(() => { const r = db().prepare("SELECT COALESCE(SUM(index_visits), 0) AS v, COALESCE(SUM(index_uses), 0) AS u FROM projects WHERE demo = 0").get() as { v: number; u: number }; return `訪問${r.v}人・登録/利用${r.u}人`; })()}`,
     postStatsText() || "効いた手の集計: まだ投稿がない",
@@ -427,7 +427,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   const hot = hotProjects();
   // 見つけた時点で記録する（朝会のAIが失敗しても、次のアイデア出しに派生の候補として渡るように。同じ日・同じ案件は1件だけ。PR #174 の ai-review の指摘）
   recordHot(hot, now.day);
-  const material = planMaterial(await weather(now.day).catch(() => []), due, hot);
+  const material = planMaterial(await weather(now.day).catch(() => []), due, hot, startedAt);
   // 朝会が見た数字を、普通の投稿の予定に残す（投稿までに数字が変わっても、朝会のときの正しい数字を書いた投稿を止めないため。PR #197 の ai-review の指摘）
   const numbersAtPlan = `朝会が見た数字（${now.day} ${now.hm} の時点）:\n${plainNumbersText()}`;
   const standup = { key: `standup-${Date.now()}`, title: `${now.day.slice(5).replace("-", "/")}の朝会` };
