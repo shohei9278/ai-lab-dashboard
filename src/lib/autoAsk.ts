@@ -30,8 +30,9 @@ export const HUMAN_WAIT_HOURS = 1;
 const FIX_WAIT = `-${FIX_WAIT_HOURS} hours`;
 const HUMAN_WAIT = `-${HUMAN_WAIT_HOURS} hours`;
 // 採点で頼むものの対象と点の条件（運営者の提案・見直しの守りの外で、5点以上。朝会の仮の点なら7点以上）。仕組みの詰まり（flowStats.ts）と共有する
+// アイデアの実験枠の足りない仕組みの提案（missing）も、採点されないので外す（運営者の提案と同じく1時間待って頼む。docs/design-idea-free.md の第3段）
 // ? には REVIEW_SCENE を渡す。scene が NULL の見直しの提案は、NOT (...) が NULL になり対象に入らない（集計もそれに合わせる。PR #254 のレビューの指摘）
-export const SCORED_ASKABLE_SQL = `source != 'human' AND NOT (source = 'review' AND scene = ?) AND score >= ${AUTO_MIN_SCORE} AND (score_provisional = 0 OR score >= ${GROWTH_MIN_SCORE})`;
+export const SCORED_ASKABLE_SQL = `source NOT IN ('human', 'missing') AND NOT (source = 'review' AND scene = ?) AND score >= ${AUTO_MIN_SCORE} AND (score_provisional = 0 OR score >= ${GROWTH_MIN_SCORE})`;
 
 type Row = { id: number; title: string; scene: string; score: number | null; source?: string; score_provisional?: number };
 export type AutoKind = "auto-fix" | "auto-growth" | "auto-box";
@@ -59,13 +60,15 @@ function askedLastDay(): string[] {
 function candidate(): { next: { row: Row; why: string; kind: AutoKind } | null; waiting: number } {
   const open = "target = 'system' AND status = 'open' AND ai_fix_at IS NULL";
   const fixes = db().prepare(`SELECT id, title, scene, score FROM plan_requests WHERE source = 'review' AND scene = ? AND ${open} AND created_at <= datetime('now', ?) ORDER BY repeats DESC, created_at, id`).all(REVIEW_SCENE, FIX_WAIT) as Row[];
-  const humans = db().prepare(`SELECT id, title, scene, score FROM plan_requests WHERE source = 'human' AND ${open} AND created_at <= datetime('now', ?) ORDER BY created_at, id`).all(HUMAN_WAIT) as Row[];
+  // 運営者が書いた提案と、アイデアの実験枠の足りない仕組みの提案（missing。採点されないので、運営者が書いたものと同じく1時間待って頼む。docs/design-idea-free.md の第3段）
+  // missing の提案は、人の承認が要る印（human_merge）があるものだけ頼む（印のないまま頼んで、PR が自動マージされないように。PR #259 の ai-review の指摘）
+  const humans = db().prepare(`SELECT id, title, scene, score, source FROM plan_requests WHERE (source = 'human' OR (source = 'missing' AND human_merge = 1)) AND ${open} AND created_at <= datetime('now', ?) ORDER BY created_at, id`).all(HUMAN_WAIT) as Row[];
   // 採点で決めるもの（見直しの攻め・AIの社員・会議など）。見直しの守りは、採点されても上の待ちで頼む
   // 朝会の仮の点（provisionalScore.ts）は、7点以上のものだけ頼む（重要そうなものを月曜を待たずに直す。5〜7点は、月曜の定例会議の正式な点を待つ。運営者が決めた）
   const scored = db().prepare(`SELECT id, title, scene, score, source, score_provisional FROM plan_requests WHERE ${open} AND ${SCORED_ASKABLE_SQL} ORDER BY score DESC, created_at, id`).all(REVIEW_SCENE) as Row[];
   const waiting = fixes.length + humans.length + scored.length;
   if (fixes[0]) return { next: { row: fixes[0], why: "自動: コードの見直しの守りの提案で、1日たっても見送られなかった", kind: "auto-fix" }, waiting };
-  if (humans[0]) return { next: { row: humans[0], why: "自動: 運営者が書いた提案で、1時間たっても見送られなかった", kind: "auto-box" }, waiting };
+  if (humans[0]) return { next: { row: humans[0], why: humans[0].source === "missing" ? "自動: アイデアの実験枠の、足りない仕組みの提案で、1時間たっても見送られなかった（PR は人に回る）" : "自動: 運営者が書いた提案で、1時間たっても見送られなかった", kind: "auto-box" }, waiting };
   const top = scored[0];
   if (!top) return { next: null, waiting };
   const growth = top.source === "review" && top.scene === GROWTH_SCENE;

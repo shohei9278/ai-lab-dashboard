@@ -6,13 +6,14 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 import type { ApiNeedView } from "@/lib/toolApiApproval";
 import { ToolApiApproval } from "./ToolApiApproval";
 
-export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMinVisits, publicUrl, isTool, building, demo, deepNoData = false, needs = null, apis = [], apiDigest = "", apisApproved = false, resume = null }: {
+export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMinVisits, publicUrl, isTool, building, demo, deepNoData = false, missingWait = false, needs = null, apis = [], apiDigest = "", apisApproved = false, resume = null }: {
   // 人の作業待ち（人が許す仕組みや、人が用意するものが要るじっくり案件）。要るものの一覧
   needs?: { label: string; what: string; why: string; ready: boolean }[] | null;
   apis?: ApiNeedView[]; // 人の作業待ちのうち、外部の API の決まり（承認と却下。ToolApiApproval）
   apiDigest?: string; // その決まり一式と鍵の登録の印（承認のときに送る）
   apisApproved?: boolean; // 承認の一式が、今の要るものの一式とぴったり同じか
   id: number; convNoun: string; stage: Stage; hasLp: boolean; hasPending: boolean; judgeMinVisits: number; isTool: boolean; demo: boolean;
+  missingWait?: boolean; // 仕組み待ち（今ない仕組みが要る案件。MissingWaitCard）。作り始めるボタンを出さず、見送るだけにする
   deepNoData?: boolean; // じっくり案件で、まだ承認したデータがない（止まっていたら、ツールではなくデータの下書きからやり直す）
   building: { what: string; since: number } | null; // AIが今作業中なら、その内容
   resume?: { stopped: string; then: string } | null; // 途中で止まったとき: 何が止まったかと、「やり直す」を押すと何が起きるか（サーバーの resumePlan。やり直しと同じ判定）
@@ -103,6 +104,15 @@ export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMi
     return (
       <div className="card p-4 text-sm text-ink-2">
         <span aria-hidden style={{ color: "var(--accent)" }}>◐</span> AIが{building.what}（{Math.max(1, Math.round((Date.now() - building.since) / 60000))}分前から）。終わると自動で次に進みます。ページを開き直すと最新の状態になります。
+      </div>
+    );
+  }
+
+  if (missingWait && stage === "idea" && !hasPending) {
+    return (
+      <div className="card space-y-2 p-4">
+        <p className="text-sm text-ink-2">仕組み待ちのあいだは、作り始めるボタンを出しません。やめるときは見送ってください。</p>
+        {!publicUrl && <div className="flex flex-wrap gap-2"><Abandon id={id} /></div>}
       </div>
     );
   }

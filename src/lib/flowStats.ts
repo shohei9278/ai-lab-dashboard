@@ -51,8 +51,8 @@ function items(now: number): Item[] {
     out.push({ stage, start, end, title: `${stage === "judge" ? `${JUDGE_KIND_LABEL[a.kind]}: ` : ""}#${a.pid ?? "?"} ${a.title ?? ""}`.trim() });
   }
   // askable: 採点で頼むものの対象と点の条件（autoAsk.ts の candidate() と同じ式）を、いま満たしているか（NULL になるものは満たさない）
-  const reqs = db().prepare(`SELECT title, target, source, scene, status, created_at, decided_at, ai_fix_at, CASE WHEN ${SCORED_ASKABLE_SQL} THEN 1 ELSE 0 END AS askable FROM plan_requests`).all(REVIEW_SCENE) as
-    { title: string; target: string; source: string; scene: string | null; status: string; created_at: string; decided_at: string | null; ai_fix_at: string | null; askable: number }[];
+  const reqs = db().prepare(`SELECT title, target, source, scene, status, created_at, decided_at, ai_fix_at, human_merge, CASE WHEN ${SCORED_ASKABLE_SQL} THEN 1 ELSE 0 END AS askable FROM plan_requests`).all(REVIEW_SCENE) as
+    { title: string; target: string; source: string; scene: string | null; status: string; created_at: string; decided_at: string | null; ai_fix_at: string | null; human_merge: number; askable: number }[];
   for (const r of reqs) {
     const created = ms(r.created_at);
     const decided = r.status === "open" ? null : ms(r.decided_at);
@@ -65,7 +65,9 @@ function items(now: number): Item[] {
     const asked = ms(r.ai_fix_at);
     const waitEnd = Number.isFinite(asked) ? asked : decided;
     // 見直しの守りは1日、運営者の提案は1時間、決まりで頼まずに待つ。そのあとが依頼待ち
-    const holdHours = r.source === "review" && r.scene === REVIEW_SCENE ? FIX_WAIT_HOURS : r.source === "human" ? HUMAN_WAIT_HOURS : null;
+    // アイデアの実験枠の足りない仕組みの提案（missing）は、人の承認が要る印があれば、運営者の提案と同じ1時間（autoAsk.ts の candidate() と同じ。印がなければ頼まないので、ずっと決まりの待ち）
+    const humanLike = r.source === "human" || (r.source === "missing" && r.human_merge === 1);
+    const holdHours = r.source === "review" && r.scene === REVIEW_SCENE ? FIX_WAIT_HOURS : humanLike ? HUMAN_WAIT_HOURS : null;
     if (holdHours !== null) {
       const holdEnd = created + holdHours * HOUR;
       // 待つ間がまだ終わっていなければ、決まりの待ちのまま（いま待っているものに数える）

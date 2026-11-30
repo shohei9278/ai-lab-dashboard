@@ -127,3 +127,15 @@ test("仕組みの詰まり: 直近7日の合計が前の7日の2倍以上で48�
   assert.equal(checkFlowJump(NOW), null);
   reset();
 });
+
+test("仕組みの詰まり: アイデアの実験枠の足りない仕組みの提案は、印があれば運営者の提案と同じく1時間が決まりの待ち（docs/design-idea-free.md の第3段）", () => {
+  reset();
+  request("足りない仕組み: 印あり", { target: "system", source: "missing", createdAgo: 3 });
+  request("足りない仕組み: 印なし", { target: "system", source: "missing", createdAgo: 3 });
+  db().prepare("UPDATE plan_requests SET human_merge = 1 WHERE title = '足りない仕組み: 印あり'").run();
+  const wait = row("boxWait");
+  assert.deepEqual(wait.oldest.map((o) => o.title), ["足りない仕組み: 印あり"]);
+  near(wait.hours, 2);
+  near(row("boxHold").hours, 1 + 3); // 印のないものは頼まないので、ずっと決まりの待ち
+  assert.equal(autoAskStatus().waiting, wait.waiting);
+});
