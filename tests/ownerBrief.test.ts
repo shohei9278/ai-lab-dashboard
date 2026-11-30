@@ -78,8 +78,11 @@ test("企画のツールはいつもじっくり案件にし、事前登録LPは
   await new Promise((r) => setTimeout(r, 50));
 });
 
-test("企画を整える AI の費用は、AI の案の成果1件あたりの費用に入れない（PR #270 の ai-review の指摘）", () => {
-  const before = headline().aiJpy;
+test("企画を整える AI の費用は、AI の費用の累計には入れ、AI の案の成果1件あたりの費用には入れない（PR #270 の ai-review の指摘）", () => {
+  const before = headline();
   db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES ('運営者の企画の整え', 'claude-opus-5-5', 1, 1, 5)").run();
-  assert.equal(headline().aiJpy, before);
+  const after = headline();
+  assert.ok(after.aiJpy > before.aiJpy);
+  assert.equal(after.aiCalls, before.aiCalls + 1);
+  assert.equal(after.aiIdeaJpy, before.aiIdeaJpy);
 });

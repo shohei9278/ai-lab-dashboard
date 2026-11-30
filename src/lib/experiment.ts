@@ -133,8 +133,9 @@ export function headline() {
   const visits = totals.reduce((n, t) => n + t.visits, 0);
   const conversions = totals.reduce((n, t) => n + t.signups, 0);
   const active = projects.reduce((a, p, i) => (p.stage === "hold" ? a : { visits: a.visits + totals[i].visits, conv: a.conv + totals[i].signups }), { visits: 0, conv: 0 });
-  // AI の費用も、運営者の企画の案件の分は除く（成果1件あたりの費用を、AI の案だけで出すため）
-  const allCost = (db().prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s, COUNT(*) AS n FROM ai_calls WHERE error IS NULL AND purpose != ? AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE idea_model = ?))`).get(BRIEF_DRAFT_PURPOSE, OWNER_IDEA) as { s: number; n: number });
+  // AI の費用の累計は、全部の呼び出し（実際に使った額）。成果1件あたりの費用だけは、運営者の企画の案件と、企画を整える分を除いて出す（PR #270 の ai-review の指摘）
+  const allCost = (db().prepare("SELECT COALESCE(SUM(cost_usd), 0) AS s, COUNT(*) AS n FROM ai_calls WHERE error IS NULL").get() as { s: number; n: number });
+  const ideaCost = (db().prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM ai_calls WHERE error IS NULL AND purpose != ? AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE idea_model = ?))`).get(BRIEF_DRAFT_PURPOSE, OWNER_IDEA) as { s: number });
   const ownerTotals = owners.map((p) => projectTotals(p.id));
   const auto = autoPublishStats();
   const blocked = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'auto-blocked'").get() as { n: number }).n;
@@ -145,7 +146,8 @@ export function headline() {
     projects: projects.length, published, visits, conversions,
     rate: active.visits ? active.conv / active.visits : null, // 保留中の案件は割合に入れない
     aiJpy: allCost.s * s.usdJpy, aiCalls: allCost.n,
-    perConversionJpy: conversions ? (allCost.s * s.usdJpy) / conversions : null,
+    aiIdeaJpy: ideaCost.s * s.usdJpy, // AI の案の分の費用（運営者の企画の案件と、企画を整える分を除く）
+    perConversionJpy: conversions ? (ideaCost.s * s.usdJpy) / conversions : null,
     auto, blocked, aiDecisions, humanActs, posts,
     continued: projects.filter((p) => p.stage === "continued" || p.growth_phase).length,
     killed: projects.filter((p) => p.stage === "killed").length,
