@@ -29,6 +29,10 @@ test("人の作業が要るかは、「なし」などのときだけ要らな�
   assert.equal(needsHumanWork({ human: "ないけれど、審査が要るかもしれない" }), true);
   assert.equal(needsHumanWork({ human: "なしで済むかは不明" }), true);
   assert.equal(needsHumanWork({ human: "Supabase に表を足す" }), true);
+  // 「ただし」や、運営者の手の作業が書いてあるものも、運営者に回す（PR #265 の ai-review の指摘）
+  assert.equal(needsHumanWork({ human: "なし。ただし運営者が管理画面で設定を変更する" }), true);
+  assert.equal(needsHumanWork({ human: "なし（マージのあと Supabase で SQL を流す）" }), true);
+  assert.equal(needsHumanWork({ human: "なし（Railway の変数を1つ足す）" }), true);
 });
 
 test("実験枠の案で足りない仕組みがあれば、仕組み待ちにし、提案箱に入れて人の承認が要る印を付ける", () => {
