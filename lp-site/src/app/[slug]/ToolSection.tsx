@@ -109,7 +109,7 @@ async function askToolApi(slug: string, version: number, call: ToolApiCall): Pro
 
 // URLで呼び出せる記録を使えるツール（人が許したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-record。toolRecord.ts）
 // - 番号は URL の # のあと（#k=番号）に置く（サーバー・アクセス解析・参照元に送られない）。load は今の URL の番号を読む。番号がなければ、サーバーに頼まずに none
-// - save で番号を受け取ったら、ページの URL を #k=番号 にする（そのままブックマーク・共有できる）。呼び出す URL を枠に返す（ツールが表示・コピーする）
+// - save で番号を受け取ったら、ページの URL を #k=番号 にする（そのままブックマーク・共有できる。保存を始めたページがまだ出ているときだけ）。呼び出す URL を枠に返す（ツールが表示・コピーする）
 // - 保存は Cookie が要る（1日の回数をブラウザごとに数える）。読み出しは要らない（送ってもらった家族が初めて開いたときも読める）
 async function askToolRecord(slug: string, version: number, op: ToolRecordOp): Promise<ToolRecordAnswer> {
   if (op.op === "load") {
@@ -118,10 +118,13 @@ async function askToolRecord(slug: string, version: number, op: ToolRecordOp): P
     const r = toolRecordServerAnswerOf(await relay("/api/tool-record", { slug, version, id, op }, TOOL_RECORD_WAIT_MS - 2_000, false), "load");
     return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "load", id: r.id, values: r.values ?? [] };
   }
+  // 保存を始めたページの URL を先に覚えておく（答えを待つ間にサイト内で別のページへ移っても、移った先の URL を書き換えない。PR #269 の ai-review の指摘）
+  const page = `${window.location.origin}${window.location.pathname}${window.location.search}`;
   const r = toolRecordServerAnswerOf(await relay("/api/tool-record", { slug, version, op }, TOOL_RECORD_WAIT_MS - 2_000), "save");
   if (typeof r === "string") return { ok: false, reason: r };
-  const url = `${window.location.origin}${window.location.pathname}${window.location.search}#k=${r.id}`;
-  try { window.history.replaceState(window.history.state, "", url); } catch { /* URL を変えられなくても、番号と URL は返す */ }
+  const url = `${page}#k=${r.id}`;
+  const still = `${window.location.origin}${window.location.pathname}${window.location.search}` === page;
+  if (still) { try { window.history.replaceState(window.history.state, "", url); } catch { /* URL を変えられなくても、番号と URL は返す */ } }
   return { ok: true, op: "save", id: r.id, url };
 }
 

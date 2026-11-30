@@ -6,6 +6,7 @@ import { staticToolIssues, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
 import { recordAllowed } from "../src/lib/toolAi";
 import { NEED_KINDS } from "../src/lib/needs";
+import { launch } from "../src/lib/freePage";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { answerToolRecord, type ToolRecordDeps } from "../lp-site/src/lib/toolRecordServer";
@@ -112,4 +113,39 @@ test("機械のチェックと作るときの決まり: 許していない案件
   assert.equal(normalizeLp({ ...lp, tool: { html, shareText: "s", record: true } })?.tool?.record, true);
   assert.equal(normalizeLp({ ...lp, tool: { html, shareText: "s", record: "yes" } })?.tool?.record, undefined);
   assert.ok(wrapToolHtml(html).includes("window.labRecord="));
+});
+
+// ページ（ToolFrame）の代わり: 記録の頼みに通り道で答え、ready-ask には ping を返す
+const PARENT = `window.got = []; addEventListener("message", function (e) {
+  var d = e.data || {}, f = document.getElementById("f").contentWindow;
+  if (e.source !== f) return;
+  if (d.__lab === "record" && e.ports[0]) { e.ports[0].postMessage({ ok: true, op: "load", id: "${ID}", values: [80, null] }); e.ports[0].close(); }
+  if (d.__lab === "ready-ask") f.postMessage({ __lab: "ping" }, "*");
+  if (d.__lab === "got") window.got.push(d.a);
+});`;
+// 窓口（BRIDGE）はツールの後ろに置くので、ツールは読み込みが終わってから呼ぶ（labStore と同じ）
+const startLoad = '<script>addEventListener("DOMContentLoaded", function () { window.labRecord.load().then(function (a) { parent.postMessage({ __lab: "got", a: a }, "*"); }); });</script>';
+
+test("起動時の load(): ページが受け取れるようになる前に頼んでも、預かって ping のあとに送るので、値が戻る（PR #269 の ai-review の指摘）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    const want = [{ ok: true, op: "load", id: ID, values: [80, null] }];
+    // ① 枠が先に読み込まれて load() を頼み、ページはあとから受け取り口を付けて ping を送る（ToolFrame の useEffect が遅れたとき）
+    await page.setContent(`<iframe id="f" sandbox="allow-scripts"></iframe>`);
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(startLoad));
+    await page.waitForTimeout(500);
+    await page.evaluate(`${PARENT} document.getElementById("f").contentWindow.postMessage({ __lab: "ping" }, "*");`);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await page.evaluate("window.got"), want);
+    // ② ページが先に受け取り口を付け、最初の ping は枠が読み込まれる前で届かなかった（枠の ready-ask にページが ping を返す）
+    await page.setContent(`<iframe id="f" sandbox="allow-scripts"></iframe>`);
+    await page.evaluate(PARENT);
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(startLoad));
+    await page.waitForTimeout(500);
+    assert.deepEqual(await page.evaluate("window.got"), want);
+  } finally {
+    await browser.close();
+  }
 });
