@@ -1,5 +1,5 @@
 import { db, getSettings, type ProjectRow } from "./db";
-import { END_REASON_LABEL, autoPublishStats, designAuthorStats, getProject, ideaAuthorStats, projectTotals, shadowScores } from "./loop";
+import { BRIEF_DRAFT_PURPOSE, END_REASON_LABEL, autoPublishStats, designAuthorStats, getProject, ideaAuthorStats, projectTotals, shadowScores } from "./loop";
 import { costEfficiency } from "./cost";
 import { OWNER_IDEA, isOwnerIdea, modelInfo } from "./models";
 import { runStats } from "./stats";
@@ -134,7 +134,7 @@ export function headline() {
   const conversions = totals.reduce((n, t) => n + t.signups, 0);
   const active = projects.reduce((a, p, i) => (p.stage === "hold" ? a : { visits: a.visits + totals[i].visits, conv: a.conv + totals[i].signups }), { visits: 0, conv: 0 });
   // AI の費用も、運営者の企画の案件の分は除く（成果1件あたりの費用を、AI の案だけで出すため）
-  const allCost = (db().prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s, COUNT(*) AS n FROM ai_calls WHERE error IS NULL AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE idea_model = ?))`).get(OWNER_IDEA) as { s: number; n: number });
+  const allCost = (db().prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s, COUNT(*) AS n FROM ai_calls WHERE error IS NULL AND purpose != ? AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE idea_model = ?))`).get(BRIEF_DRAFT_PURPOSE, OWNER_IDEA) as { s: number; n: number });
   const ownerTotals = owners.map((p) => projectTotals(p.id));
   const auto = autoPublishStats();
   const blocked = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'auto-blocked'").get() as { n: number }).n;

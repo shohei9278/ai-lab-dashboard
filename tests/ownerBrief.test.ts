@@ -58,3 +58,28 @@ test("集計: 運営者の企画の案件は「AIが作った案件」に入れ�
   assert.equal(after.owner.projects - before.owner.projects, 1);
   assert.equal(after.owner.published - before.owner.published, 1);
 });
+
+test("企画のツールはいつもじっくり案件にし、事前登録LPは要るもの・今ない仕組みを持たない。原文は書いたとおりに残す（PR #270 の ai-review の指摘）", async () => {
+  db().exec("DELETE FROM missing_links");
+  const raw = "  インデントのある企画\\n    - ルールA\\n";
+  const tool = await createFromBrief(raw, "useful", { ...draft, title: "じっくりにする企画", needs: [{ kind: "ai", what: "短い文を返す", why: "結果の一言" }] });
+  const t = getProject(tool)!;
+  assert.equal(t.deep, 1);
+  assert.ok(t.deep_plan);
+  assert.ok(t.needs?.includes("短い文を返す"));
+  assert.equal(t.brief, raw); // 前後の空白も、書いたとおり
+  const lp = await createFromBrief(BRIEF, "demand", { ...draft, title: "LPの企画", needs: [{ kind: "ai", what: "x", why: "y" }], missing: [{ what: "メール", why: "w", how: "h", human: "なし" }] });
+  const l = getProject(lp)!;
+  assert.equal(l.kind, "lp");
+  assert.equal(l.needs, null);
+  assert.equal(l.missing, null);
+  // 長さは書いたとおりの文で数える（前後の空白も入れる）
+  await assert.rejects(createFromBrief(" ".repeat(10) + "あ".repeat(2995), "spread", draft), /3,000文字/);
+  await new Promise((r) => setTimeout(r, 50));
+});
+
+test("企画を整える AI の費用は、AI の案の成果1件あたりの費用に入れない（PR #270 の ai-review の指摘）", () => {
+  const before = headline().aiJpy;
+  db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES ('運営者の企画の整え', 'claude-opus-5-5', 1, 1, 5)").run();
+  assert.equal(headline().aiJpy, before);
+});

@@ -8,7 +8,8 @@ import { AIMS, AIM_KEYS, problemLabel, type Aim } from "@/lib/aims";
 // 1. 企画を書いて「整える」（AI を1回呼ぶ）→ 2. 整えた案を確かめて「この内容で案件にする」
 // アイデア出し（3社が考え直して採点する）は通さないので、企画の中身は変わらない。原文は案件に残し、作るときにも渡す
 const MAX = 3000;
-type Draft = { idea: Record<string, unknown> & { title: string; target: string; problem: string; solution: string; hypothesis: string }; concerns: string[] };
+// brief・aim: この案を整えたときの原文とねらい（案件にするときは、これを送る。整えたあとに書き換えた原文と取り違えないように。PR #270 の ai-review の指摘）
+type Draft = { idea: Record<string, unknown> & { title: string; target: string; problem: string; solution: string; hypothesis: string }; concerns: string[]; brief: string; aim: Aim };
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
 
@@ -27,10 +28,13 @@ export function BriefForm() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const shaped = async () => {
+    // 送ったときの原文とねらいを控える（整えている間は書き換えられないが、念のため、返ってきた案にひも付ける）
+    const sent = { brief, aim };
     setBusy("AIが企画を案件の形に整えています…（1分ほど）");
     setError(null);
     try {
-      setDraft((await post({ action: "brief-draft", brief, aim })) as unknown as Draft);
+      const out = (await post({ action: "brief-draft", ...sent })) as unknown as Omit<Draft, "brief" | "aim">;
+      setDraft({ ...out, ...sent });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -42,7 +46,7 @@ export function BriefForm() {
     setBusy("案件を作っています…");
     setError(null);
     try {
-      const out = await post({ action: "brief-create", brief, aim, draft: draft.idea });
+      const out = await post({ action: "brief-create", brief: draft.brief, aim: draft.aim, draft: draft.idea });
       router.push(`/projects/${out.projectId}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -64,6 +68,7 @@ export function BriefForm() {
           value={brief}
           maxLength={MAX}
           rows={8}
+          disabled={!!busy}
           onChange={(e) => { setBrief(e.target.value); setDraft(null); }}
           placeholder="例: 名前は「〇〇」。入力は△△の3つ。ルールは…。結果は…の5種類で、それぞれ…と出す。画面は…の順"
           className="w-full rounded-lg border border-line bg-surface p-2"
@@ -71,7 +76,7 @@ export function BriefForm() {
       </label>
       <label className="flex flex-wrap items-center gap-2 text-sm">
         <span>ねらい</span>
-        <select value={aim} onChange={(e) => { setAim(e.target.value as Aim); setDraft(null); }} className="rounded-lg border border-line bg-surface px-2 py-1">
+        <select value={aim} disabled={!!busy} onChange={(e) => { setAim(e.target.value as Aim); setDraft(null); }} className="rounded-lg border border-line bg-surface px-2 py-1">
           {AIM_KEYS.map((a) => <option key={a} value={a}>{AIMS[a].label}（{AIMS[a].kind === "tool" ? "動くツール" : "事前登録LP"}）</option>)}
         </select>
       </label>
@@ -84,7 +89,7 @@ export function BriefForm() {
         <div className="space-y-2 rounded-lg border border-line p-3 text-sm">
           <p className="text-xs text-ink-2">整えた案（企画の原文は、このほかにそのまま残します）</p>
           <dl className="space-y-1">
-            {([["サービス名", idea.title], ["誰向け", idea.target], [problemLabel(aim), idea.problem], ["何ができるか", idea.solution], ["仮説", idea.hypothesis], ["届け方", str(idea.channel)], ["最初の1週間", str(idea.first_test)], ["作り込む所", str(idea.deep)]] as [string, string][])
+            {([["サービス名", idea.title], ["誰向け", idea.target], [problemLabel(draft!.aim), idea.problem], ["何ができるか", idea.solution], ["仮説", idea.hypothesis], ["届け方", str(idea.channel)], ["最初の1週間", str(idea.first_test)], ["作り込む所", str(idea.deep)]] as [string, string][])
               .filter(([, v]) => v)
               .map(([k, v]) => <div key={k}><dt className="inline text-ink-2">{k}: </dt><dd className="inline whitespace-pre-wrap">{v}</dd></div>)}
           </dl>
