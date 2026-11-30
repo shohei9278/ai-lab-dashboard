@@ -221,3 +221,18 @@ test("試し（提案箱 #105）: 「広がる」の判定の日時より後に�
   assert.equal(n, 2);
   assert.deepEqual(openTrials().map((t) => t.project_id), [b, c]);
 });
+
+test("試し: 朝会のAIのあとに入った試し（08:03・48時間）も、2日後の 08:00 の朝会で判定する。余裕より先の試しは待つ（提案箱 #121）", () => {
+  db().exec("DELETE FROM plan_trials");
+  const a = live("数分"), b = live("まだ先");
+  const created = Date.parse("2026-11-27T23:03:00Z"); // 11/28 08:03（日本時間）
+  addTrials(1, [{ project_id: a, question: "数分遅れ", change: "c", judge_after_hours: 48, min_visits: 5, branches: BR }, { project_id: b, question: "余裕より先", change: "c", judge_after_hours: 49, min_visits: 5, branches: BR }], { live: new Set([a, b]), model: "claude-opus-5-5", tasks: promo(a, b), focusNeed: null, now: created });
+  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 30, 1, 'real')").run(a, jstDay(new Date(created)));
+  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 30, 1, 'real')").run(b, jstDay(new Date(created)));
+  const morning = Date.parse("2026-11-29T23:00:00Z"); // 11/30 08:00
+  const due = settleDueTrials(morning);
+  assert.deepEqual(due.map((t) => t.project_id), [a]);
+  const text = trialsText(due, morning);
+  assert.match(text, /判定日時が来ていない試し[^]*余裕より先/);
+  assert.doesNotMatch(text.split("判定日時が来ていない試し")[1], /数分遅れ/);
+});
