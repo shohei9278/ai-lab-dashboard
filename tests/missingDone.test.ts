@@ -4,7 +4,7 @@ import { test } from "node:test";
 import fs from "node:fs";
 import { db } from "../src/lib/db";
 import { getProject, insertProject, type Idea } from "../src/lib/loop";
-import { advanceMissing, markMissingWorkDone, missingHolds, missingLinksView, missingPrepTitle, missingTitle, missingWaitersByProposal, readMissingPr } from "../src/lib/missingWait";
+import { advanceMissing, markMissingWorkDone, missingBuildTitle, missingHolds, missingLinksView, missingPrepTitle, missingTitle, missingWaitersByProposal, readMissingPr } from "../src/lib/missingWait";
 import { NEEDS_WAIT_SQL, needsOf } from "../src/lib/needs";
 import { mergeSimilarOpen } from "../src/lib/voices";
 
@@ -31,6 +31,8 @@ test("PR の説明文から、要るものの種類と、マージのあとの�
   assert.deepEqual(readMissingPr("要るものの種類: camera\n\n## マージのあとに運営者の作業が要ること\n- Supabase で SQL を流す\n\n## 確かめたこと\n- x"), { kind: "camera", work: true });
   assert.deepEqual(readMissingPr("## マージのあとに運営者の作業が要ること\nなし\n\n## 確かめたこと\n- x"), { kind: "", work: false });
   assert.deepEqual(readMissingPr("## マージのあとに運営者の作業が要ること\n- なし。\n"), { kind: "", work: false });
+  // 作業の節の「なし」のすぐあとに種類の行を書いても、作業ありとしない（PR #261 の ai-review の指摘）
+  assert.deepEqual(readMissingPr("## マージのあとに運営者の作業が要ること\nなし\n\n要るものの種類: store\n"), { kind: "store", work: false });
 });
 
 test("運営者が用意して、仕組みの PR がマージされ、作業も終えたら、足りない仕組みを要るものに置き換えて人の作業待ちに移す", async () => {
@@ -126,4 +128,58 @@ test("仕組み待ちの案にも、じっくり案件の直近7日の上限を�
   const loop = fs.readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   const branch = loop.slice(loop.indexOf("if (missingDeclared(c.idea.missing"), loop.indexOf("// 「広がる」は今回案件にしてよい件数まで"));
   assert.ok(branch.indexOf("deepLeft <= 0") > 0 && branch.indexOf("deepLeft <= 0") < branch.indexOf("deepLeft--"));
+});
+
+test("読めない PR があっても、同じ回のほかの PR は読む（PR #261 の ai-review の指摘）", async () => {
+  reset();
+  const a = insertProject(idea("読めない PR を待つ", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+  const b = insertProject(idea("読める PR を待つ", [mail]), "", choice, "manual", "claude-opus-5-5", true);
+  db().prepare("UPDATE plan_requests SET target = 'system' WHERE title = ?").run(missingPrepTitle(mail)); // 用意済みで作る提案になったものと同じ形
+  merge((db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingTitle(camera)) as { id: number }).id, 601);
+  merge((db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingPrepTitle(mail)) as { id: number }).id, 602);
+  await advanceMissing(github({ 602: "要るものの種類: store" }), true); // 601 は 404
+  assert.equal(missingLinksView(a)[0].pr, null);
+  assert.equal(missingLinksView(b)[0].done, true);
+  assert.ok(getProject(b)!.missing_done_at);
+});
+
+test("第3段の運営者への頼み（作る提案と同じ題）を「やった」にしても、作る提案を別の題で入れてつなぐ。入れられなければ、次の回に入れ直す（PR #261 の ai-review の指摘）", async () => {
+  reset();
+  db().exec("DELETE FROM events WHERE kind = 'missing-prepared-error'");
+  const id = insertProject(idea("第3段の頼み", [mail]), "", choice, "manual", "claude-opus-5-5", true);
+  const prep = (db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingPrepTitle(mail)) as { id: number }).id;
+  db().prepare("UPDATE plan_requests SET title = ?, status = 'done', decided_at = datetime('now') WHERE id = ?").run(missingTitle(mail), prep); // 第3段の題
+  // 作る提案の題が、最近見送られている（入れられない）
+  const blocked = Number(db().prepare("INSERT INTO plan_requests (title, how, why, source, target, status, decided_at) VALUES (?, 'h', 'w', 'missing', 'system', 'declined', datetime('now'))").run(missingBuildTitle(mail)).lastInsertRowid);
+  await advanceMissing(github({}), true);
+  await advanceMissing(github({}), true);
+  assert.deepEqual(missingLinksView(id).map((l) => [l.proposalId, l.prepared, l.prepareError]), [[prep, false, true]]);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'missing-prepared-error'").get() as { n: number }).n, 1); // 記録は1回だけ
+  // 見送りが消えると、次の回に入れ直してつなぐ
+  db().prepare("DELETE FROM plan_requests WHERE id = ?").run(blocked);
+  await advanceMissing(github({}), true);
+  const build = db().prepare("SELECT id, target, human_merge FROM plan_requests WHERE title = ?").get(missingBuildTitle(mail)) as { id: number; target: string; human_merge: number };
+  assert.deepEqual([build.target, build.human_merge], ["system", 1]);
+  assert.deepEqual(missingLinksView(id).map((l) => [l.proposalId, l.prepared, l.prepareError]), [[build.id, true, false]]);
+});
+
+test("14日を過ぎた・見送った案件では「作業を終えた」を受け付けず、見回りも見送りを先にする（PR #261 の ai-review の指摘）", async () => {
+  reset();
+  const late = insertProject(idea("期限すぎ", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+  merge((db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingTitle(camera)) as { id: number }).id, 701);
+  await advanceMissing(github({ 701: "要るものの種類: store\n\n## マージのあとに運営者の作業が要ること\n- SQL を流す" }), true);
+  db().prepare("UPDATE projects SET missing_since = datetime('now', '-15 days') WHERE id = ?").run(late);
+  assert.throws(() => markMissingWorkDone(late, 0), /期限/);
+  assert.equal(getProject(late)!.missing_done_at, null);
+  await advanceMissing(github({}), true);
+  assert.equal(getProject(late)!.stage, "rejected");
+  assert.throws(() => markMissingWorkDone(late, 0), /期限|仕組み待ちの案件ではない/);
+  // 最後の仕組みがそろったのが期限の後なら、人の作業待ちに移さずに見送る
+  reset();
+  const edge = insertProject(idea("ぎりぎり", [camera]), "", choice, "manual", "claude-opus-5-5", true);
+  merge((db().prepare("SELECT id FROM plan_requests WHERE title = ?").get(missingTitle(camera)) as { id: number }).id, 702);
+  db().prepare("UPDATE projects SET missing_since = datetime('now', '-15 days') WHERE id = ?").run(edge);
+  await advanceMissing(github({ 702: "要るものの種類: store" }), true);
+  assert.equal(getProject(edge)!.stage, "rejected");
+  assert.equal(getProject(edge)!.missing_done_at, null);
 });

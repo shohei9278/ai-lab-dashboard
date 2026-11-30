@@ -168,6 +168,8 @@ export default async function ProposalsPage() {
                 <span className="ml-1">{r.title}</span>
                 <span className="ml-2 text-xs text-muted">{r.source === "human" ? "あなたの提案" : r.target === "system" ? "仕組み" : "あなたへ"}・{sourceLabel(r)}{r.score !== null ? `・${r.score.toFixed(1)}点${r.score_provisional ? "（仮）" : ""}` : ""}</span>
                 {r.note && <span className="ml-2 text-xs text-ink-2">（{r.note}）</span>}
+                {/* マージ済みでも、マージのあとの作業や新しい版を待っている案件があれば出す（PR #261 の ai-review の指摘） */}
+                {(waiters.get(r.id) ?? []).length > 0 && <span className="ml-2 text-xs text-ink-2">待っている案件: {waiters.get(r.id)!.map((w, i) => <span key={w.id}>{i ? "・" : ""}<Link href={`/projects/${w.id}`} className="underline">#{w.id} {w.title}</Link></span>)}</span>}
               </li>
             ))}
           </ShowMore>

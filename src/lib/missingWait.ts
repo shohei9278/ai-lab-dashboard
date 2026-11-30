@@ -26,6 +26,8 @@ export const needsHumanWork = (m: MissingNeed) => !NO_HUMAN.test(m.human.trim())
 export const missingTitle = (m: Pick<MissingNeed, "what">) => `足りない仕組み: ${m.what}`.slice(0, 80);
 // 人の作業が要るものの、運営者への頼みの題（作る提案と題を分ける。同じ題だと、やったあと7日は作る提案を入れられないため）
 export const missingPrepTitle = (m: Pick<MissingNeed, "what">) => `足りない仕組みの用意: ${m.what}`.slice(0, 80);
+// 第3段で作った運営者への頼みは、作る提案と同じ題（missingTitle）だった。その用意のあとに入れる作る提案は、この題にする（同じ題だと、やったあと7日は入れられないため。PR #261 の ai-review の指摘）
+export const missingBuildTitle = (m: Pick<MissingNeed, "what">) => `足りない仕組みを作る: ${m.what}`.slice(0, 80);
 export const MISSING_EXPIRE_DAYS = 14;
 
 // 案件の足りない仕組み（なければ空）
@@ -91,10 +93,10 @@ export function startMissingWait(projectId: number): { linked: number; created: 
 }
 
 // 案件の画面に出すもの
-export type MissingLinkView = { idx: number; what: string; human: boolean; prepared: boolean; proposalId: number | null; proposalStatus: string | null; proposalTarget: string | null; pr: number | null; work: boolean; done: boolean };
+export type MissingLinkView = { idx: number; what: string; human: boolean; prepared: boolean; prepareError: boolean; proposalId: number | null; proposalStatus: string | null; proposalTarget: string | null; pr: number | null; work: boolean; done: boolean };
 export function missingLinksView(projectId: number): MissingLinkView[] {
-  return (db().prepare(`SELECT l.idx, l.what, l.human, l.prepared_at, l.proposal_id, l.done_at, l.pr, l.work, r.status, r.target FROM missing_links l LEFT JOIN plan_requests r ON r.id = l.proposal_id WHERE l.project_id = ? ORDER BY l.idx`).all(projectId) as { idx: number; what: string; human: number; prepared_at: string | null; proposal_id: number | null; done_at: string | null; pr: number | null; work: number; status: string | null; target: string | null }[])
-    .map((r) => ({ idx: r.idx, what: r.what, human: r.human === 1, prepared: !!r.prepared_at, proposalId: r.proposal_id, proposalStatus: r.status, proposalTarget: r.target, pr: r.pr, work: r.work === 1, done: !!r.done_at }));
+  return (db().prepare(`SELECT l.idx, l.what, l.human, l.prepared_at, l.prepare_error_at, l.proposal_id, l.done_at, l.pr, l.work, r.status, r.target FROM missing_links l LEFT JOIN plan_requests r ON r.id = l.proposal_id WHERE l.project_id = ? ORDER BY l.idx`).all(projectId) as { idx: number; what: string; human: number; prepared_at: string | null; prepare_error_at: string | null; proposal_id: number | null; done_at: string | null; pr: number | null; work: number; status: string | null; target: string | null }[])
+    .map((r) => ({ idx: r.idx, what: r.what, human: r.human === 1, prepared: !!r.prepared_at, prepareError: !!r.prepare_error_at && !r.prepared_at, proposalId: r.proposal_id, proposalStatus: r.status, proposalTarget: r.target, pr: r.pr, work: r.work === 1, done: !!r.done_at }));
 }
 
 // 14日の見送りまでの残りの日数（数え始めていなければ null）
@@ -122,21 +124,23 @@ export function readMissingPr(body: string | null | undefined): { kind: string; 
   const kind = k && k[1] !== "なし" ? k[1] : "";
   // 「## マージのあとに運営者の作業が要ること」の節に、「なし」以外の中身があるか
   const sec = /^##\s*マージのあとに運営者の作業が要ること\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(text);
-  const content = (sec?.[1] ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/^[\s\-*・]*(なし|無し|特になし|ない)[。.]?\s*$/gm, "").trim();
+  // 種類の行は、作業の中身から外す（「なし」のすぐあとに種類の行を書いても、作業ありとしない。PR #261 の ai-review の指摘）
+  const content = (sec?.[1] ?? "").replace(/<!--[\s\S]*?-->/g, "").replace(/^\s*要るものの種類\s*[:：].*$/gm, "").replace(/^[\s\-*・]*(なし|無し|特になし|ない)[。.]?\s*$/gm, "").trim();
   return { kind, work: !!content };
 }
 
-type LinkRow = { project_id: number; idx: number; what: string; proposal_id: number | null; human: number; done_at: string | null; pr: number | null; need_kind: string | null; work: number; merged_seen_at: string | null; prepared_at: string | null };
+type LinkRow = { project_id: number; idx: number; what: string; proposal_id: number | null; human: number; done_at: string | null; pr: number | null; need_kind: string | null; work: number; merged_seen_at: string | null; prepared_at: string | null; prepare_error_at: string | null };
 
 // 運営者への頼みが「やった」になったものに、作る提案（仕組みの改善）を入れ直してつなぐ。開いている同じ提案があれば、それにつなぐ
+// 入れられなかったら、つながずに、次の回にもう一度試す（記録は最初の1回だけ。PR #261 の ai-review の指摘）
 function promotePrepared(): number {
   const rows = db().prepare(`SELECT l.*, r.status FROM missing_links l JOIN plan_requests r ON r.id = l.proposal_id WHERE l.done_at IS NULL AND l.prepared_at IS NULL AND r.target = 'human' AND r.status = 'done'`).all() as (LinkRow & { status: string })[];
   let n = 0;
   for (const l of rows) {
     db().transaction(() => {
-      const title = missingTitle(l);
+      const prep = db().prepare("SELECT title, how, why FROM plan_requests WHERE id = ?").get(l.proposal_id) as { title: string; how: string; why: string };
+      const title = prep.title === missingTitle(l) ? missingBuildTitle(l) : missingTitle(l);
       const open = db().prepare("SELECT id FROM plan_requests WHERE source = 'missing' AND status = 'open' AND target = 'system' AND title = ? ORDER BY id DESC LIMIT 1").get(title) as { id: number } | undefined;
-      const prep = db().prepare("SELECT how, why FROM plan_requests WHERE id = ?").get(l.proposal_id) as { how: string; why: string };
       let id = open?.id ?? addProposal({ title, target: "system", source: "missing", projectId: l.project_id, scene: "アイデアの実験枠", exact: true, how: `${prep.how}（運営者が用意した: 提案箱 #${l.proposal_id}）`.slice(0, 600), why: prep.why });
       const createdNow = !open && !!id;
       if (id && !markProposalHumanMerge(id, `アイデアの実験枠の足りない仕組み（案件 #${l.project_id}・運営者が用意した）`)) {
@@ -144,8 +148,10 @@ function promotePrepared(): number {
         id = null;
       }
       if (!id) {
-        logEvent(l.project_id, "system", "missing-prepared-error", `運営者が「${l.what}」を用意しましたが、作る提案を提案箱に入れられませんでした（同じ題の提案が最近見送られたなど）。提案箱で確かめてください`);
-        db().prepare("UPDATE missing_links SET prepared_at = datetime('now') WHERE project_id = ? AND idx = ?").run(l.project_id, l.idx);
+        if (!l.prepare_error_at) {
+          logEvent(l.project_id, "system", "missing-prepared-error", `運営者が「${l.what}」を用意しましたが、作る提案を提案箱に入れられませんでした（同じ題の提案が最近見送られたなど）。1時間ごとに入れ直します。提案箱で確かめてください`);
+          db().prepare("UPDATE missing_links SET prepare_error_at = datetime('now') WHERE project_id = ? AND idx = ?").run(l.project_id, l.idx);
+        }
         return;
       }
       db().prepare("UPDATE missing_links SET prepared_at = datetime('now'), proposal_id = ? WHERE project_id = ? AND idx = ?").run(id, l.project_id, l.idx);
@@ -161,21 +167,32 @@ async function readMerged(fetchImpl: Fetch): Promise<number> {
   const rows = db().prepare(`SELECT l.*, r.ai_fix_pr FROM missing_links l JOIN plan_requests r ON r.id = l.proposal_id WHERE l.done_at IS NULL AND l.pr IS NULL AND r.target = 'system' AND r.ai_fix_pr_state = 'merged' AND r.ai_fix_pr IS NOT NULL`).all() as (LinkRow & { ai_fix_pr: number })[];
   const repo = REPO_URL.replace("https://github.com/", "");
   const bodies = new Map<number, { kind: string; work: boolean }>();
+  // 読めなかった PR は、その回は飛ばして、ほかの PR を読む（1件の失敗で、ほかの案件まで止めない。次の回に読み直す。PR #261 の ai-review の指摘）
+  const failed = new Set<number>();
+  let n = 0;
   for (const l of rows) {
+    if (failed.has(l.ai_fix_pr)) continue;
     let pr = bodies.get(l.ai_fix_pr);
     if (!pr) {
-      const res = await fetchImpl(`https://api.github.com/repos/${repo}/pulls/${l.ai_fix_pr}`, {
-        headers: { Accept: "application/vnd.github+json", "User-Agent": "ai-lab-dashboard", ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!res.ok) throw new Error(`GitHub から PR #${l.ai_fix_pr} を読めませんでした（${res.status}）`);
-      pr = readMissingPr(((await res.json()) as { body?: string | null }).body);
+      try {
+        const res = await fetchImpl(`https://api.github.com/repos/${repo}/pulls/${l.ai_fix_pr}`, {
+          headers: { Accept: "application/vnd.github+json", "User-Agent": "ai-lab-dashboard", ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        pr = readMissingPr(((await res.json()) as { body?: string | null }).body);
+      } catch (e) {
+        failed.add(l.ai_fix_pr);
+        logEvent(l.project_id, "system", "missing-sync-error", `足りない仕組みの PR #${l.ai_fix_pr} を読めませんでした（${e instanceof Error ? e.message : String(e)}）。次の回に読み直します`.slice(0, 300));
+        continue;
+      }
       bodies.set(l.ai_fix_pr, pr);
     }
     db().prepare("UPDATE missing_links SET pr = ?, need_kind = ?, work = ?, merged_seen_at = datetime('now') WHERE project_id = ? AND idx = ?").run(l.ai_fix_pr, pr.kind, pr.work ? 1 : 0, l.project_id, l.idx);
     logEvent(l.project_id, "system", "missing-merged", `「${l.what}」の仕組みの PR #${l.ai_fix_pr} がマージされました（要るものの種類: ${pr.kind || "書いていない"}${pr.work ? "・マージのあとに運営者の作業が要る。終えたら案件の画面で「作業を終えた」にしてください" : ""}）`);
+    n++;
   }
-  return rows.length;
+  return n;
 }
 
 // マージを見つけたもので、運営者の作業がないものを、できたにする。種類が今のコードにないとき（新しい版がまだ出ていない）は、1日待ってから「そのほか」にする
@@ -197,6 +214,9 @@ function settleMerged(): number {
 export function markMissingWorkDone(projectId: number, idx: number) {
   const l = db().prepare("SELECT * FROM missing_links WHERE project_id = ? AND idx = ?").get(projectId, idx) as LinkRow | undefined;
   if (!l || l.done_at || !l.pr || !l.work) throw new Error("マージのあとの作業を待っている、足りない仕組みではありません");
+  // 期限の内の仕組み待ちだけ受け付ける（見送ったあとの古い画面や、14日を過ぎたあとに押されても、人の作業待ちに移さない。PR #261 の ai-review の指摘）
+  const p = db().prepare(`SELECT 1 FROM projects p WHERE p.id = ? AND ${MISSING_WAIT_SQL} AND p.missing_done_at IS NULL AND (p.missing_since IS NULL OR p.missing_since > datetime('now', ?))`).get(projectId, `-${MISSING_EXPIRE_DAYS} days`);
+  if (!p) throw new Error(`仕組み待ちの案件ではないか、${MISSING_EXPIRE_DAYS}日の期限を過ぎています`);
   db().prepare("UPDATE missing_links SET work = 0 WHERE project_id = ? AND idx = ?").run(projectId, idx);
   logEvent(projectId, "human", "missing-work-done", `「${l.what}」の仕組み（PR #${l.pr}）の、マージのあとの作業を終えました`);
   settleMerged();
@@ -241,11 +261,11 @@ const gAdvance = globalThis as unknown as { __aiLabMissingAdvance?: number };
 export async function advanceMissing(fetchImpl: Fetch = fetch, force = false): Promise<{ prepared: number; merged: number; done: number; ready: number; expired: number }> {
   if (!force && gAdvance.__aiLabMissingAdvance && Date.now() - gAdvance.__aiLabMissingAdvance < 3_600_000) return { prepared: 0, merged: 0, done: 0, ready: 0, expired: 0 };
   gAdvance.__aiLabMissingAdvance = Date.now();
+  // 期限の見送りを先にする（14日を過ぎてからそろったものを、人の作業待ちに移さない。「作業を終えた」と同じ判断。PR #261 の ai-review の指摘）
+  const expired = expireWaiting();
   const prepared = promotePrepared();
-  // PR を読めなくても、ほかは進める（読めなかった分は、次の回に読む）
-  const merged = await readMerged(fetchImpl).catch((e) => { logEvent(null, "system", "missing-sync-error", `足りない仕組みの PR を読めませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)); return 0; });
+  const merged = await readMerged(fetchImpl);
   const done = settleMerged();
   const ready = moveReady();
-  const expired = expireWaiting();
   return { prepared, merged, done, ready, expired };
 }

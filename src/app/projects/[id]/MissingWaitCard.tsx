@@ -11,11 +11,12 @@ function state(l: MissingLinkView) {
   if (l.pr && l.work) return <>PR #{l.pr} はマージ済み。マージのあとの運営者の作業待ち</>;
   if (l.pr) return <>PR #{l.pr} はマージ済み（新しい版が出るのを待っています）</>;
   if (!l.proposalId) return <>提案を作れなかった（提案箱で確かめてください）</>;
+  if (l.human && l.proposalTarget === "human" && l.prepareError) return <>用意済み・作る提案を提案箱に入れられませんでした（1時間ごとに入れ直します。{proposal(l)}）</>;
   if (l.human && l.proposalTarget === "human") return <>運営者の用意待ち・{proposal(l)}</>;
   return <>{l.human && l.prepared ? "用意済み・" : ""}{proposal(l)}</>;
 }
 
-export function MissingWaitCard({ project, owner }: { project: Pick<ProjectRow, "id" | "missing" | "missing_since" | "missing_done_at">; owner: boolean }) {
+export function MissingWaitCard({ project, owner }: { project: Pick<ProjectRow, "id" | "missing" | "missing_since" | "missing_done_at" | "stage">; owner: boolean }) {
   const links = missingLinksView(project.id);
   // 提案箱とのつながりが1件もないとき（保存の途中で止まったなど）も、作り始めずに止めているので、足りない仕組みと、そのことを出す（PR #259 の ai-review の指摘）
   const unlinked = links.length ? [] : projectMissing(project);
@@ -27,7 +28,7 @@ export function MissingWaitCard({ project, owner }: { project: Pick<ProjectRow, 
       <h2 className="font-bold">{ready ? "足りなかった仕組み" : "仕組み待ち"}</h2>
       <p className="text-sm text-ink-2">
         {ready
-          ? "アイデアの実験枠の案で、今の仕組みになかったものが、全部できました。その仕組みを「作るのに要るもの」に置き換えて、人の作業待ちに移しています。"
+          ? `アイデアの実験枠の案で、今の仕組みになかったものが、全部できました。その仕組みを「作るのに要るもの」に置き換えて、人の作業待ちに${project.stage === "idea" ? "移しています" : "移しました"}。`
           : <>アイデアの実験枠の案で、今の仕組みにないものが要るため、作り始める前に止めています。足りない仕組みは提案箱の提案で作り、その提案から作られた PR は、自動ではマージされず、運営者に回ります。足りない仕組みが全部できるまで、作り始めません。{MISSING_EXPIRE_DAYS}日たっても全部できなければ見送ります{left !== null ? `（あと${left}日）` : ""}。</>}
       </p>
       {unlinked.length ? (
