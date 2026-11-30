@@ -21,8 +21,18 @@ import type { Fetch } from "./routine";
 // - 仕組みが全部できないまま14日たった案件は、見送る（数え始めるのは、第4段が入ってから）
 
 export const MISSING_WAIT_MAX = 3;
-const NO_HUMAN = /^(なし|無し|特になし|不要|ない)[。.]?$/;
-export const needsHumanWork = (m: MissingNeed) => !NO_HUMAN.test(m.human.trim());
+// 人の作業が要るか。「なし」だけでなく、「なし（サーバーの窓口を作る作業だけ）」のように、なしのあとに説明が続く書き方も、なしと読む
+// （案件 #81 で、AI がこう書いた提案が運営者への頼みに回り、ルーティンに頼まれなかった。11/30 に運営者が直すと決めた）
+// ただし、説明に人の作業らしい言葉（契約・鍵・審査・お金など）や、「ただし」・運営者の手の作業（管理画面・変数・SQL など）が書いてあれば、
+// 人の作業が要るとみなす（頼み忘れより、運営者に回るほうを選ぶ。PR #265 の ai-review の指摘）
+const NONE_HEAD = /^(?:なし|無し|特になし|特に無し|不要|ない)(?=$|[。．.、，,\s（(：:「『\-－—―])/;
+const HUMAN_HINT = /契約|鍵|キー|審査|申請|申込|申し込|購入|支払|費用|お金|料金|課金|アカウント|署名|ただし|但し|運営者|人が|人の手|手で|手作業|管理画面|設定を変|変数|環境変数|SQL|Supabase|Vercel|Railway|GitHub/i;
+export function needsHumanWork(m: Pick<MissingNeed, "human">): boolean {
+  const h = m.human.trim();
+  const head = NONE_HEAD.exec(h);
+  if (!head) return true;
+  return HUMAN_HINT.test(h.slice(head[0].length));
+}
 export const missingTitle = (m: Pick<MissingNeed, "what">) => `足りない仕組み: ${m.what}`.slice(0, 80);
 // 人の作業が要るものの、運営者への頼みの題（作る提案と題を分ける。同じ題だと、やったあと7日は作る提案を入れられないため）
 export const missingPrepTitle = (m: Pick<MissingNeed, "what">) => `足りない仕組みの用意: ${m.what}`.slice(0, 80);

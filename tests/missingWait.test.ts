@@ -20,6 +20,19 @@ test("人の作業が要るかは、「なし」などのときだけ要らな�
   assert.equal(needsHumanWork(camera), false);
   assert.equal(needsHumanWork({ ...camera, human: "不要。" }), false);
   assert.equal(needsHumanWork(mail), true);
+  // 「なし」のあとに説明が続いても、なしと読む（案件 #81 で AI が書いた形）
+  assert.equal(needsHumanWork({ human: "なし（サーバーの窓口と保存期間の決まりを作る作業だけ）" }), false);
+  assert.equal(needsHumanWork({ human: "なし。コードの変更だけで済む" }), false);
+  assert.equal(needsHumanWork({ human: "特になし、ルーティンが作れる" }), false);
+  // 説明に人の作業らしい言葉があれば、人の作業が要るとみなす。「なし」で始まらない書き方も要る
+  assert.equal(needsHumanWork({ human: "なし（ただし外部サービスの契約と鍵が要る）" }), true);
+  assert.equal(needsHumanWork({ human: "ないけれど、審査が要るかもしれない" }), true);
+  assert.equal(needsHumanWork({ human: "なしで済むかは不明" }), true);
+  assert.equal(needsHumanWork({ human: "Supabase に表を足す" }), true);
+  // 「ただし」や、運営者の手の作業が書いてあるものも、運営者に回す（PR #265 の ai-review の指摘）
+  assert.equal(needsHumanWork({ human: "なし。ただし運営者が管理画面で設定を変更する" }), true);
+  assert.equal(needsHumanWork({ human: "なし（マージのあと Supabase で SQL を流す）" }), true);
+  assert.equal(needsHumanWork({ human: "なし（Railway の変数を1つ足す）" }), true);
 });
 
 test("実験枠の案で足りない仕組みがあれば、仕組み待ちにし、提案箱に入れて人の承認が要る印を付ける", () => {
