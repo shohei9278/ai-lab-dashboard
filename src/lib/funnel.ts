@@ -175,8 +175,9 @@ export function spreadPlayNote(p: ProjectRow): string {
   const two = d.results.find((x) => x.mark === 2)?.visitors ?? 0;
   // 結果まで行った割合は、1回を数え始めたあとの人（resultBase）に対して。その記録がない版では未計測と書く（PR #260 のレビューの指摘）
   const reached = one ? `結果まで行った${one.visitors}人（1回を数え始めたあとの${d.resultBase}人の${pc(one.visitors, d.resultBase)}）` : "結果まで行った人は未計測（1回を数え始める前の版）";
-  // 2回以上の割合は遊び始めた人に対して。遊び始めた人が0人なら、割合は出せないと書く
-  const repeat = d.users ? `遊び始めた${d.users}人のうち、2回以上結果を出した${two}人（${pc(two, d.users)}）` : `2回以上結果を出した${two}人（遊び始めた人が0人のため、割合は出せない）`;
+  // 2回以上は人数だけ書く。結果は操作しなくても数えるので、2回以上の人は遊び始めた人（操作した人）の一部とは限らず、
+  // 集計（区切りごとの人数）からは両方を記録した人の重なりを取れない。割合にすると100%を超えることがある（PR #260 のレビューの指摘）
+  const repeat = `2回以上結果を出した${two}人（遊び始めた${d.users}人とは別に数えるので、割合は出さない）`;
   return `（今の版の遊びの深さ: ${reached}・${repeat}）`;
 }
 

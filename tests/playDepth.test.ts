@@ -263,7 +263,20 @@ test("「広がる」の判定の記録: 結果まで行った割合は、1回�
   put("0", "results", 20);
   const note = spreadPlayNote(p());
   assert.match(note, /結果まで行った10人（1回を数え始めたあとの20人の50%）/);
-  assert.match(note, /遊び始めた100人のうち、2回以上結果を出した7人（7%）/);
+  assert.match(note, /2回以上結果を出した7人（遊び始めた100人とは別に数えるので、割合は出さない）/);
+  assert.doesNotMatch(note, /7%/);
+});
+
+test("「広がる」の判定の記録: 操作した人としていない人が混じっても、2回以上結果を出した人の割合を遊び始めた人に対して出さない（PR #260 のレビューの指摘）", () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, lp_version) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 1)").run().lastInsertRowid);
+  const p = () => db().prepare("SELECT * FROM projects WHERE id = ?").get(id) as Parameters<typeof spreadPlayNote>[0];
+  const put = (detail: string, name: string, visitors: number) => db().prepare("INSERT INTO lp_funnel (project_id, version, name, detail, visitors) VALUES (?, 1, ?, ?, ?)").run(id, name, detail, visitors);
+  // 操作せずに2回以上結果を出した3人と、結果を出さずに操作した1人
+  put("0", "results", 4); put("1", "results", 3); put("2", "results", 3); put("0", "play_time", 1);
+  const note = spreadPlayNote(p());
+  assert.match(note, /2回以上結果を出した3人（遊び始めた1人とは別に数えるので、割合は出さない）/);
+  assert.doesNotMatch(note, /300%|のうち、2回以上/);
+  assert.match(note, /結果まで行った3人（1回を数え始めたあとの4人の75%）/);
 });
 
 test("「広がる」の判定の記録: 操作より先に結果が届き、遊び始めた人が0人でも、結果まで行った割合を書く（PR #260 のレビューの指摘）", () => {
@@ -274,6 +287,6 @@ test("「広がる」の判定の記録: 操作より先に結果が届き、遊
   put("0", "results", 8); put("1", "results", 8); put("2", "results", 3);
   const note = spreadPlayNote(p());
   assert.match(note, /結果まで行った8人（1回を数え始めたあとの8人の100%）/);
-  assert.match(note, /2回以上結果を出した3人（遊び始めた人が0人のため、割合は出せない）/);
+  assert.match(note, /2回以上結果を出した3人（遊び始めた0人とは別に数えるので、割合は出さない）/);
   assert.doesNotMatch(note, /NaN|Infinity/);
 });
