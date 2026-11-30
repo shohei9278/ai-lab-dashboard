@@ -79,9 +79,14 @@ export function getModel(id: string): ModelDef {
 }
 
 // 表示用。一覧から外したモデルの過去の結果も表示できるようにする
+// 運営者が企画を書いて作った案件の「アイデアを出した人」（projects.idea_model）。AI の成績・アイデアの集計には入れず、別に数える（11/30 に運営者が決めた。ownerBrief.ts）
+export const OWNER_IDEA = "owner";
+export const isOwnerIdea = (id: string | null | undefined) => id === OWNER_IDEA;
+
 export function modelInfo(id: string): Pick<ModelDef, "id" | "label" | "provider" | "tier"> {
   const m = MODELS.find((x) => x.id === id);
   if (m) return m;
+  if (id === OWNER_IDEA) return { id, label: "運営者の企画", provider: "anthropic", tier: "top" };
   const old = retiredOf(id);
   if (old) return { id, label: `${old.label}（旧）`, provider: old.provider, tier: "top" };
   if (id === "gpt-image-2") return { id, label: "GPT Image 2（画像）", provider: "openai", tier: "top" };

@@ -20,7 +20,7 @@ import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResu
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
 import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gatesApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
-import { MODELS, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
+import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 import { seasonalContext } from "./season";
 import { trendsText } from "./trends";
@@ -307,6 +307,11 @@ function nextMode(confidence: { value: number | null; source: string }): ModeCho
   return { mode: (c.a ?? 0) < (c.m ?? 0) ? "auto" : "manual", why: "交互に割り当て" };
 }
 
+// 運営者の企画（あれば）。作るとき（設計書・ツール・紹介ページ・チェック）に原文のまま渡し、この決めごとから外れないようにする（ownerBrief。11/30 に運営者が決めた）
+export const briefText = (p: Pick<ProjectRow, "brief">) => p.brief?.trim()
+  ? `\n\n運営者の企画（原文。ルール・出す結果・画面の流れ・名前など、ここに書かれた決めごとは変えない・削らない。書かれていない所だけ、上の案件の内容に合わせて決める）:\n${p.brief}`
+  : "";
+
 const selfConfidence = (idea: Idea) => ({
   value: typeof idea.confidence === "number" ? Math.max(0, Math.min(1, idea.confidence)) : null,
   source: "アイデアを出したAIの自己申告",
@@ -415,7 +420,8 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
 }
 
 // explore: 実験枠の案か（explore.ts）。採点するAIに伝わらないように、Idea には入れず別に渡す
-export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { confidence: number | null }, origin: ProjectRow["origin"], ideaModel: string, explore = false): number {
+// opts.brief: 運営者が書いた企画（運営者の企画から作るとき。ownerBrief.ts）。今ない仕組み（missing）も、実験枠と同じく受け付ける
+export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { confidence: number | null }, origin: ProjectRow["origin"], ideaModel: string, explore = false, opts: { brief?: string } = {}): number {
   const conf = typeof idea.confidence === "number" ? Math.max(0, Math.min(1, idea.confidence)) : null;
   const { mode } = choice;
   // この案件だけ判断の基準を調整するとき（公開の前のここだけ。ねらいの基準の半分〜1.5倍。judgeBasis.ts）
@@ -428,8 +434,8 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
   const newId = Number(
     db()
       .prepare(
-        `INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, ai_confidence, stage, model_id, theme, mode, origin, idea_model, mode_confidence, kind, first_channel, first_test, want_id, deep, deep_need, deep_plan, aim, genre, needs, explore, judge_visits, judge_days, judge_reason, missing)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'idea', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, ai_confidence, stage, model_id, theme, mode, origin, idea_model, mode_confidence, kind, first_channel, first_test, want_id, deep, deep_need, deep_plan, aim, genre, needs, explore, judge_visits, judge_days, judge_reason, missing, brief)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'idea', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(idea.title, idea.target, idea.problem, idea.solution, idea.hypothesis, idea.reason, conf, getSettings().loopModel, theme || null, mode, origin, ideaModel, choice.confidence, idea.kind === "tool" ? "tool" : "lp",
         isStr(idea.channel) ? idea.channel.slice(0, 500) : null, isStr(idea.first_test) ? idea.first_test.slice(0, 500) : null,
@@ -439,7 +445,8 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
         deep && needsOf(idea.needs).length ? JSON.stringify(needsOf(idea.needs)) : null, explore ? 1 : 0,
         adjust?.visits ?? null, adjust?.days ?? null, adjust?.reason ?? null,
         // 実験枠の案で、今ない仕組みが要るとき: 足りない仕組み（あれば仕組み待ち。missingWait.ts）
-        explore && missingOf(idea.missing).length ? JSON.stringify(missingOf(idea.missing)) : null)
+        (explore || opts.brief) && missingOf(idea.missing).length ? JSON.stringify(missingOf(idea.missing)) : null,
+        opts.brief?.trim() ? opts.brief : null)
       .lastInsertRowid,
   );
   // 今ない仕組みが要る案は、仕組み待ちにして、足りない仕組みを提案箱に入れる（docs/design-idea-free.md の第3段）
@@ -448,7 +455,7 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
   })();
   // 鍵が要る外部の API は、ここで鍵の登録の番号（変数の名前）を決めておく（運営者が承認の前に変数を入れられるように。toolApiApproval.ts）
   registerApiKeys(id, apiNeedsOf(getProject(id)!));
-  logEvent(id, "ai", "idea", `アイデアを提案: ${idea.title}（${KIND_LABEL[idea.kind === "tool" ? "tool" : "lp"]}・${AIMS[aimOfIdea(idea)].label}${isStr(idea.genre) && idea.genre.trim() ? `・${idea.genre.trim().slice(0, 30)}` : ""}${deep && !all ? "・じっくり案件" : ""}${explore ? `・${EXPLORE_LABEL}` : ""}・${MODE_LABEL[mode]}モード${choice.why === "設定" ? "" : `・${choice.why}`}）`);
+  logEvent(id, opts.brief ? "human" : "ai", "idea", `${opts.brief ? "運営者の企画から案件を作成" : "アイデアを提案"}: ${idea.title}（${KIND_LABEL[idea.kind === "tool" ? "tool" : "lp"]}・${AIMS[aimOfIdea(idea)].label}${isStr(idea.genre) && idea.genre.trim() ? `・${idea.genre.trim().slice(0, 30)}` : ""}${deep && !all ? "・じっくり案件" : ""}${explore ? `・${EXPLORE_LABEL}` : ""}${opts.brief ? "・運営者の企画" : ""}・${MODE_LABEL[mode]}モード${choice.why === "設定" ? "" : `・${choice.why}`}）`);
   // 教訓を見て変えた案なら、その使い方を残す（案件になった案だけ。lessons.ts）
   // その回に渡した教訓の番号だけを受け付ける（実験枠は教訓を渡さないので受け付けない。PR #211 の ai-review の指摘）
   recordLessonUses(idea.lessons_used, { allowed: explore ? new Set() : new Set(activeLessons().map((l) => l.id)), scene: "アイデア出し", modelId: ideaModel, projectId: id, kind: "idea", refId: id });
@@ -938,7 +945,7 @@ async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | n
 ## 作り込むところ・やらないこと（時間をかける所と、今回は入れないもの）
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
 実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${ideaRule}`,
-    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}`,
+    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}`,
     validate: (v): v is { design: string; idea?: unknown } => isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined)),
   });
   // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
@@ -1185,7 +1192,7 @@ ${(Object.keys(DESIGN_OPTIONS) as (keyof typeof DESIGN_OPTIONS)[]).map((k) => `-
 - pains・features・faq・steps の数は中身に合わせて決める（pains 2〜4、features 2〜5、faq 0〜4、steps 2〜4）。いつも同じ数にそろえない。形式の例の数は、例にすぎない
 - beforeAfter: 使う前の状態と、使ったあとに目指す状態を各2〜3個（任意。効果を断言しない）${isTool ? "\n- shareText: X でシェアするときの文（60文字以内。ハッシュタグは1つまで。誇張しない）" : ""}
 形式: {"headline":"見出し","subheadline":"補足の一文","pains":["悩み","悩み","悩み"],"features":[{"title":"特徴","body":"説明","icon":"clock"}×3],"cta":"ボタンの文言","faq":[{"q":"質問","a":"回答"}×2],"design":{"theme":"trust","layout":"split","font":"gothic","pattern":"none","corners":"round","painStyle":"cards","featureStyle":"cards","order":["pains","features","steps","faq"],"badge":"ラベル"},"illustrationStyle":"soft3d","illustrationPrompt":"A single ... placed ...","preview":{"title":"画面の名前","kind":"list","columns":[],"rows":[["項目","状態"]]},"steps":[{"title":"手順","body":"説明"}×3],"beforeAfter":{"before":["今の状態"],"after":["目指す状態"]}${isTool ? ',"shareText":"シェアの文"' : ""}}`,
-    user: `サービス名: ${p.title}\n対象: ${p.target}\n課題: ${p.problem}\n解決策: ${p.solution}\n仮説: ${p.hypothesis}${prev}${toolExceptions ? `\n\nツールの中の、うまくいかないときや代わりの動きの文言（tool.html から取り出したもの）:\n${toolExceptions}\nよくある質問（faq）で、これらの場合にどうなるかに触れる。保存・センサー・カメラ・通知などが使えない環境があるなら、「残ります」「使えます」のように言い切らない` : ""}${isTool && toolSendsNote(p) ? `\n\n${toolSendsNote(p)}\nよくある質問（faq）や特徴で、「入力はどこにも送られません」「すべてブラウザの中だけで処理します」「何も保存しません」のように言い切らない（送るもの・残すものは、上のとおりに書く）` : ""}${toolCaveats ? `\n\nツールの画面に出る、結果は目安だと断る注意書き（tool.html から取り出したもの）:\n${toolCaveats}\nこの注意書きを、よくある質問（faq）か、使ったあと（beforeAfter.after）の近くに必ず入れる（faq に入れるなら、design.order に faq を入れる）。ツールの結果を、見出し・特徴・使う前後の比較で「〜になります」「ぴったり」「正確に」のように言い切らず、ツールの画面と同じく目安として書く` : ""}${instruction ? `\n\n今回の修正指示: ${instruction}` : ""}`,
+    user: `サービス名: ${p.title}\n対象: ${p.target}\n課題: ${p.problem}\n解決策: ${p.solution}${briefText(p)}\n仮説: ${p.hypothesis}${prev}${toolExceptions ? `\n\nツールの中の、うまくいかないときや代わりの動きの文言（tool.html から取り出したもの）:\n${toolExceptions}\nよくある質問（faq）で、これらの場合にどうなるかに触れる。保存・センサー・カメラ・通知などが使えない環境があるなら、「残ります」「使えます」のように言い切らない` : ""}${isTool && toolSendsNote(p) ? `\n\n${toolSendsNote(p)}\nよくある質問（faq）や特徴で、「入力はどこにも送られません」「すべてブラウザの中だけで処理します」「何も保存しません」のように言い切らない（送るもの・残すものは、上のとおりに書く）` : ""}${toolCaveats ? `\n\nツールの画面に出る、結果は目安だと断る注意書き（tool.html から取り出したもの）:\n${toolCaveats}\nこの注意書きを、よくある質問（faq）か、使ったあと（beforeAfter.after）の近くに必ず入れる（faq に入れるなら、design.order に faq を入れる）。ツールの結果を、見出し・特徴・使う前後の比較で「〜になります」「ぴったり」「正確に」のように言い切らず、ツールの画面と同じく目安として書く` : ""}${instruction ? `\n\n今回の修正指示: ${instruction}` : ""}`,
     validate: isLp,
   });
   // 知らない値や長すぎる文は落としてから保存する
@@ -1586,7 +1593,7 @@ export async function writeToolHtml(p: ProjectRow, instruction?: string, prevHtm
   const deep = deepContext(p);
   const system = `あなたは小さなWebツールを作るフロントエンドエンジニアです。紹介ページの中の枠に埋め込まれる、ツール本体を1つ書きます。
 ${toolRules(deep, shortToolPage(p.aim), p.genre)}`;
-  const user = `ツール名: ${p.title}\n対象: ${p.target}\n使う人の動機・困りごと: ${p.problem}\n何ができるツールか: ${p.solution}${deep ? deepText(p, deep) : ""}${prevHtml ? `\n\n今のツール:\n${prevHtml}` : viralHints("tool")}${instruction ? `\n\n今回の修正指示: ${instruction}` : ""}${prevHtml ? `\n\n出力: ${FULL_TOOL_RULE}` : ""}`;
+  const user = `ツール名: ${p.title}\n対象: ${p.target}\n使う人の動機・困りごと: ${p.problem}\n何ができるツールか: ${p.solution}${briefText(p)}${deep ? deepText(p, deep) : ""}${prevHtml ? `\n\n今のツール:\n${prevHtml}` : viralHints("tool")}${instruction ? `\n\n今回の修正指示: ${instruction}` : ""}${prevHtml ? `\n\n出力: ${FULL_TOOL_RULE}` : ""}`;
   // ツールのHTMLは長く、JSONに包むと出力の上限で途中で切れやすい。HTMLをそのまま最後まで受け取る
   const author = modelId ?? claudeModelId();
   if (author) {
@@ -1631,7 +1638,7 @@ async function reviewTool(p: ProjectRow, html: string, instruction?: string): Pr
 - 個人を特定できる情報を入力させている
 - 架空の統計を事実のように書いている、医療・法律・お金の助言をしている、誰かを傷つける・差別的な内容がある
 - 実在の人物・団体について、不正確そうなデータを使っている
-- 「${p.solution}」というツールの目的からずれている
+- 「${p.solution}」というツールの目的からずれている${p.brief?.trim() ? `\n- 運営者の企画（下の原文）に書かれた決めごと（ルール・出す結果・画面の流れ・名前など）と違う・抜けている。原文: ${p.brief.slice(0, BRIEF_MAX)}` : ""}
 - ツールの目的や今回の修正指示で、コードに書かない・利用者が自分で入れると決めた値（手数料率・料金など）を、初期値・プリセット・選択肢・入力例・便利な機能などの形でコードに書いている（「例で試す」のボタンで、例だと分かるように示した値をまとめて入れるのは問題にしない。ただし料金・手数料率など、使う人ごとに違い、間違えると損をする値を例のボタンで入れていたら問題にする）
 - canvas などで画像を作るとき、入力できる最大の文字数でも、本文とロゴ・ハッシュタグなどが重ならない作りになっていない（本文を描く範囲の下端が決まっていない）
 - 画像の座標で触れる場所（当たり範囲）を決めるツールで、画面の比率によって画像の切り出す範囲（object-fit: cover・背景の cover・canvas に cover で描くなど）が変わるのに、細長いスマホから横長の PC までのどの比率でも、当たり範囲が見える範囲の中に十分な大きさで入るようになっていない（比率ごとの見える範囲を計算していない・端に寄って切れる・小さすぎて押しにくい）
@@ -3828,6 +3835,69 @@ export async function adoptCandidate(candidateId: number, via = "会議室のア
   }).immediate();
   void startProject(made).catch((e) => logEvent(made, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
   return made;
+}
+
+// ---- 運営者の企画から案件を作る（11/30 に運営者が決めた） ----
+// 運営者が細かく決めた企画（ルール・出す結果・画面の流れなど）を、AI 1社（製品ループの担当）が案件の形に整え、運営者が確かめてから案件にする
+// アイデア出し（3社が考え直して採点する）は通さないので、企画の中身は変わらない。原文は案件に残し、作るとき（設計書・ツール・紹介ページ・チェック）にも渡す（briefText）
+// アイデアを出したのは運営者（idea_model = owner）として、AI の成績・アイデアの集計には入れず、別に数える
+export const BRIEF_MAX = 3000;
+// 企画を整える AI の呼び出しの用途（案件を作る前なので案件の番号が付かない。AI の案の費用から外すのに使う。experiment.ts の headline。PR #270 の ai-review の指摘）
+export const BRIEF_DRAFT_PURPOSE = "運営者の企画の整え";
+export type BriefDraft = { idea: Idea; concerns: string[] };
+const isBriefOut = (v: unknown): v is { idea: Idea; concerns?: unknown } => isObj(v) && isIdea(v.idea);
+
+export async function draftFromBrief(brief: string, aim: Aim, ask: <T>(o: Parameters<typeof callJson<T>>[0]) => Promise<T> = callJson): Promise<BriefDraft> {
+  // 空かどうかだけ空白を除いて見る。長さの確かめと AI に渡す文は、書いたとおりのもの（PR #270 の ai-review の指摘）
+  const text = brief;
+  if (!text.trim()) throw new Error("企画を書いてください");
+  if (text.length > BRIEF_MAX) throw new Error(`企画は${BRIEF_MAX.toLocaleString("en-US")}文字までです`);
+  if (!isAim(aim)) throw new Error("ねらいを選んでください");
+  const kind = AIMS[aim].kind;
+  const out = await ask({
+    purpose: BRIEF_DRAFT_PURPOSE,
+    system: `あなたは小さなプロダクトの企画を、決まった形の案件にまとめる係です。運営者が書いた企画を、案件の欄に整えます。
+守ること:
+- 企画に書かれた決めごと（ルール・出す結果・画面の流れ・名前・数字）は、変えない・削らない・足さない。言い換えて意味を変えない
+- 企画に書かれていない欄だけ、企画から言えることで埋める（誰向け・${problemLabel(aim)}・仮説・届け方・最初の1週間の確かめなど）
+- solution には、作る人が全体をつかめるように、企画の要点を書く（原文は別に、作る人にそのまま渡す）
+- ねらいは「${AIMS[aim].label}」（${AIMS[aim].short}）、形は ${kind === "tool" ? "動くツール（tool）" : "事前登録LP（lp）"}。${kind === "tool" ? "deep に、何を作り込むか（見せ方・演出・データの大きさなど）を書く" : ""}
+${kind === "tool" ? `- 作るのに、今ある仕組み（${Object.entries(NEED_KINDS).map(([k, v]) => `${k}: ${v.label}`).join("・")}）が要るときだけ needs に書く。今ない仕組み（ログイン・カメラの写真を AI に見せる・メールを送る など）が要るときだけ missing に書く（人の作業がなければ「なし」とだけ書く）` : "- 事前登録LPなので、needs・missing は書かない（作るのは紹介ページだけ）"}
+- 企画に、作れない・決まりに反しそうな所（実在の人物や作品・個人の情報を入れさせる・医療やお金の助言 など）があれば、企画は変えずに concerns に短く書く。なければ空の配列`,
+    user: `ねらい: ${AIMS[aim].label}\n\n運営者の企画（原文）:\n${text}\n\n形式: {"idea":{"title":"サービス名（企画に名前があればそのまま）","target":"誰向けか","problem":"${problemLabel(aim)}","solution":"何ができるか（企画の要点）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる場所と届け方","first_test":"最初の1週間の数値と判定の基準","reason":"この企画がねらいに効く理由","confidence":0から1の数値,"genre":"ジャンル（短い言葉）"${kind === "tool" ? ',"deep":"何を作り込むか"' : ""},"needs":[{"kind":"${Object.keys(NEED_KINDS).join("・")} のどれか","what":"何が要るか","why":"なぜ要るか"}],"missing":[{"what":"今ない仕組みで何が要るか","why":"ねらいにどう効くか","how":"どう作れば足りるか","human":"人の作業（なければ「なし」とだけ）"}]},"concerns":["気になる所"]}（needs・missing は要るときだけ）`,
+    validate: isBriefOut,
+  });
+  const idea = briefIdea({ ...out.idea, aim, kind } as Idea);
+  const concerns = Array.isArray(out.concerns) ? out.concerns.filter(isStr).map((c) => c.slice(0, 200)).slice(0, 5) : [];
+  return { idea: normalizeIdeaMissing(idea) as Idea, concerns };
+}
+
+// 運営者が確かめた整えた案で、案件を作る（運営者が決めたので、アイデアの承認は挟まない。ねらいの配分や上限では止めない。予算で新しい案件を休む段階だけ止める）
+// 企画の案の形をそろえる: ツールはいつもじっくり案件（ルーティンが企画どおりに作り込む。要るものもじっくり案件でしか残らないため）。
+// 事前登録LPは、ツールの仕組み（needs・missing）を持たない（PR #270 の ai-review の指摘）
+function briefIdea(idea: Idea): Idea {
+  if (AIMS[idea.aim ?? "spread"].kind === "tool" || idea.kind === "tool") return isDeepIdea(idea) ? idea : { ...idea, deep: "運営者の企画（原文）のとおりに作り込む" };
+  const rest = { ...idea };
+  delete rest.needs;
+  delete rest.missing;
+  delete rest.missing_declared;
+  return rest;
+}
+
+export async function createFromBrief(brief: string, aim: Aim, draft: unknown): Promise<number> {
+  const text = brief;
+  if (!text.trim() || text.length > BRIEF_MAX) throw new Error(`企画は1〜${BRIEF_MAX.toLocaleString("en-US")}文字で書いてください`);
+  if (!isAim(aim)) throw new Error("ねらいを選んでください");
+  if (!isIdea(draft)) throw new Error("整えた案の形が正しくありません。整え直してください");
+  if (!budgetState().creativeOk) throw new Error("今月の予算の残りが少なく、新しい案件を休む段階のため、案件にできません");
+  const idea = normalizeIdeaMissing(briefIdea({ ...draft, aim, kind: AIMS[aim].kind } as Idea)) as Idea;
+  if (missingDeclared(idea.missing, idea.missing_declared) && missingOf(idea.missing).length && missingWaiting() >= MISSING_WAIT_MAX) {
+    throw new Error(`仕組み待ちの案件が${MISSING_WAIT_MAX}件あるため、今ない仕組みが要る企画は、今は案件にできません`);
+  }
+  const conf = selfConfidence(idea);
+  const id = insertProject(idea, "", { ...nextMode(conf), confidence: conf.value }, "manual", OWNER_IDEA, false, { brief: text });
+  void startProject(id, { decided: true }).catch((e) => logEvent(id, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+  return id;
 }
 
 // 採点の表に載せる、元になった声（実際にXで欲しいと言われているか）
