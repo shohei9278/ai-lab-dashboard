@@ -4,6 +4,8 @@
 //   （1秒ごとの合図の回数では数えない。重いゲームで処理が止まったり、ブラウザが合図を間引いたりしても短くならないように。PR #123 の ai-review の指摘）
 // - 結果を出した回数: ツールが結果を知らせた回数（labShare と labResult が組で続けて来たら1回。同じ種類が続いたら別の回。quiet の途中の結果も数える）
 //   1回（結果まで行った）も数える。遊び始めた人のうち結果まで行かないのか、行っても繰り返さない・シェアしないのかを分けるため（提案箱 #127）
+//   1回を数える版の画面は、初めて触ったか結果を出したときに、結果を出した回数の 0回 として知らせる（結果まで行った割合の分母。
+//   1回を数える前の画面の人を分母に入れないように、画面の版で対象をそろえる。PR #260 のレビューの指摘）
 // - 出した結果の種類: labResult の番号の種類の数（集めるツールなら、どこまで集めたか）
 // それぞれ、決まった区切り（15秒・30秒…、1回・2回…、1種類・2種類…）を超えたときに1度だけ知らせる（公開サイトの記録は、人・区切りごとに1日1件）
 
@@ -25,7 +27,7 @@ export function depthValueOk(name: string, value: string): boolean {
   if (!/^\d+$/.test(value)) return false;
   const n = Number(value);
   if (name === "play_time") return n === 0 || (PLAY_TIME_MARKS as readonly number[]).includes(n);
-  if (name === "results") return (RESULT_MARKS as readonly number[]).includes(n);
+  if (name === "results") return n === 0 || (RESULT_MARKS as readonly number[]).includes(n);
   return n >= 1 && n <= RESULT_KINDS_MAX;
 }
 
@@ -40,10 +42,12 @@ export function playDepth(emit: (e: DepthEvent) => void) {
   const kinds = new Set<number>();
   let grav: [number, number, number] | null = null;
   let started = false;
+  let counted = false; // 結果を出した回数の 0回 を知らせたか
+  const count = () => { if (!counted) { counted = true; emit({ name: "results", value: 0 }); } };
   const touch = (now: number) => {
     if (now > lastActive + ACTIVE_WINDOW_MS) since = now;
     lastActive = now;
-    if (!started) { started = true; emit({ name: "play_time", value: 0 }); }
+    if (!started) { started = true; emit({ name: "play_time", value: 0 }); count(); }
   };
   return {
     // 枠の中で触った・押した
@@ -68,6 +72,7 @@ export function playDepth(emit: (e: DepthEvent) => void) {
     // 遊んだ時間は延ばさない（時間で勝手に結果を出すツールで、誰も触っていないのに数えないように。PR #123 の ai-review の指摘）
     // 1回にまとめるのは、違う種類の知らせが組で続けて来たときだけ（同じ種類が続いたら別の結果。まとめた知らせで時間を延ばさない。PR #123 の ai-review の指摘）
     result(now: number, kind: ResultKind, index?: number) {
+      count();
       if (last && !last.paired && last.kind !== kind && now - last.at <= SAME_RESULT_MS) last.paired = true;
       else {
         results++;
