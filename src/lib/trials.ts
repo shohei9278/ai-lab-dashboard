@@ -52,6 +52,11 @@ const branchesLine = (bs: TrialBranch[]) => bs.map((b, i) => `${i + 1}. ${b.if} 
 export const TRIAL_MAX_OPEN = 3; // 同時に試すのは3件まで（多いと、どれも数字が足りなくなる）
 export const TRIAL_MAX_NEW = 2; // 1回の朝会で始めるのは2件まで
 export const TRIAL_HOURS = { min: 24, max: 168 };
+// 判定日時の比べの余裕。試しは朝会のAIの呼び出しが終わったあと（始めて数分後）に入るので、hours が24の倍数だと、
+// 判定の朝の朝会は判定日時の数分前に動き、翌朝まで判定されなかった（提案箱 #121）。この分だけ先の試しも、判定日時が来たとみなす
+// （24時間の試しを23時間で判定しないよう、1時間より短くする）
+export const TRIAL_DUE_GRACE_MS = 30 * 60_000;
+const isWaiting = (t: Pick<TrialRow, "judge_at">, now: number) => ms(t.judge_at) > now + TRIAL_DUE_GRACE_MS;
 export const TRIAL_MIN_VISITS = { min: 5, max: 200, default: 20 };
 export const VERDICT_LABEL: Record<NonNullable<TrialRow["verdict"]>, string> = { win: "効いた", lose: "効かなかった", unclear: "はっきりしない" };
 export const METRIC_LABEL: Record<TrialMetric, string> = { visits: "訪問", conversions: "登録・利用" };
@@ -125,7 +130,7 @@ export function addTrials(planId: number, raw: unknown, opts: { live: Set<number
 export function settleDueTrials(now = Date.now()): TrialRow[] {
   const due: TrialRow[] = [];
   for (const t of openTrials()) {
-    if (ms(t.judge_at) > now) continue;
+    if (isWaiting(t, now)) continue;
     const s = trialStats(t);
     if (s.visits >= t.min_visits) {
       due.push(t);
@@ -183,7 +188,7 @@ export function trialsText(due: TrialRow[], now = Date.now()): string {
     const bs = trialBranches(t);
     return `【${t.id}】#${t.project_id} ${title(t.project_id)}: ${t.question}（変えたこと: ${t.change}・見る数字: ${METRIC_LABEL[t.metric]}・判定 ${jstDateTime(t.judge_at)}${t.extended ? "（延長済み）" : ""}・下限 訪問${t.min_visits}人）${bs.length ? `先に決めた次の手: ${branchesLine(bs)}。` : ""}今の数字: 訪問${s.visits}・登録/利用${s.conversions}${posts ? `／この間の投稿: ${posts}` : ""}`;
   };
-  const waiting = openTrials().filter((t) => ms(t.judge_at) > now);
+  const waiting = openTrials().filter((t) => isWaiting(t, now));
   const done = db().prepare("SELECT * FROM plan_trials WHERE status != 'open' ORDER BY id DESC LIMIT 5").all() as TrialRow[];
   return [
     `判定日時が来た試し（数字はそろっている。trial_results で、それぞれ win / lose / unclear と理由を必ず返す。先に決めた次の手があれば、どの条件に当たったかを branch で返し、その次の手を今日の tasks か trials に入れる）:\n${due.map(line).join("\n") || "（なし）"}`,

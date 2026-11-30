@@ -409,6 +409,7 @@ export function opinionsText(opinions: PlanOpinion[]): string {
 }
 
 export async function createPlan({ force = false, ask = callJson, weather = tokyoWeather }: { force?: boolean; ask?: Ask; weather?: (today: string) => Promise<DayWeather[]> } = {}): Promise<number> {
+  const startedAt = Date.now();
   const s = getSettings();
   const now = jstNow();
   const existing = planFor(now.day);
@@ -420,7 +421,8 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   // 朝会: 先にほかの社員の意見を聞き、担当はそれを読んでから計画を書く
   // 東京の天気（1日1回だけ読む。読めなければ省く）
   // 判定日時が来た試しを先に見る（下限に届かないものは保留して延ばし、残りは朝会のAIが結論を出す）
-  const due = settleDueTrials();
+  // 判定日時は朝会を始めた時刻から決める（試しを入れるのはAIの呼び出しのあとなので、その時刻から決めると、判定の朝の朝会より数分後になるため。提案箱 #121）
+  const due = settleDueTrials(startedAt);
   // 当たりの兆し（昨日、普段より跳ねた案件）。見つけたら、新しい案件づくりを休んでその案件に集中する
   const hot = hotProjects();
   // 見つけた時点で記録する（朝会のAIが失敗しても、次のアイデア出しに派生の候補として渡るように。同じ日・同じ案件は1件だけ。PR #174 の ai-review の指摘）
@@ -558,7 +560,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   // 試し（判定日時と見る数字・下限）と、判定日時が来た試しの結論
   applyTrialResults(out.trial_results, due, model);
   const focusNeed = out.pause_new !== true ? null : bottleneck === "reach" ? "promo" : bottleneck === "use" ? "improve" : null;
-  const trialsAdded = addTrials(id, out.trials, { live, model, tasks: tasks.map((t) => ({ kind: t.kind, project_id: t.kind === "plain" ? null : Number(t.project_id) })), focusNeed, spreadJudgeAt: spreadJudgeTimes(liveProjects()) });
+  const trialsAdded = addTrials(id, out.trials, { live, model, tasks: tasks.map((t) => ({ kind: t.kind, project_id: t.kind === "plain" ? null : Number(t.project_id) })), focusNeed, spreadJudgeAt: spreadJudgeTimes(liveProjects()), now: startedAt });
   // お願い（返事がまだのものと同じ題は入れない）
   const reqs = (Array.isArray(out.requests) ? out.requests : []).filter((r) => isObj(r) && isStr(r.title)).slice(0, 2)
     .filter((r) => addProposal({ title: r.title, how: String(r.how ?? ""), why: String(r.why ?? ""), target: "human", source: "plan", proposer: model, scene: "朝会", planId: id }));
