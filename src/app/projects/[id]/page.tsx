@@ -28,6 +28,8 @@ import { PageCheckCard } from "./PageCheckCard";
 import { PageCandidatesCard } from "./PageCandidatesCard";
 import { AutoReviewCard } from "./AutoReviewCard";
 import { EventLog } from "./EventLog";
+import { ProjectJourney } from "./ProjectJourney";
+import { projectJourney } from "@/lib/projectJourney";
 import { FunnelCard } from "./FunnelCard";
 import { getWant } from "@/lib/userWants";
 import { channelRows, funnel, funnelVersions } from "@/lib/funnel";
@@ -162,6 +164,9 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       {!owner && p.stage === "hold" && (
         <div className="card p-4 text-sm text-ink-2">集客なし（{p.hold_until ? `${p.hold_until}まで` : "再開日なし"}）。ページは公開したまま開けます。宣伝と判断を止めています。</div>
       )}
+
+      {/* 案件のあゆみ（誕生 → 公開 → 反応 → 直し → 結果 → 教訓。12/1 に運営者が決めた。projectJourney.ts） */}
+      <ProjectJourney steps={projectJourney(p, { author: authorHidden ? null : modelInfo(p.idea_model ?? p.model_id).label, convNoun: conv.noun })} />
 
       {/* 一番見たい数字を上に置く */}
       {t.rows.length > 0 && (
