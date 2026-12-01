@@ -27,7 +27,8 @@ const COLUMNS: { stages: Stage[]; title: string; who: string; id?: string }[] = 
 export default async function ProjectsPage() {
   const owner = await isOwner();
   const s = getSettings();
-  const projects = db().prepare("SELECT * FROM projects ORDER BY updated_at DESC").all() as ProjectRow[];
+  // 来訪者に見せない案件は、来訪者の一覧から外す（guestHidden.ts）
+  const projects = (db().prepare("SELECT * FROM projects ORDER BY updated_at DESC").all() as ProjectRow[]).filter((p) => owner || p.guest_hidden !== 1);
   // 承認待ち（人の判断待ちか、AIの作業中かを分けて出す。開発待ちがある案件は「作成」に並べる。projectStatus.ts）
   const pending = pendingByProject();
   const lastDaily = db().prepare("SELECT message FROM events WHERE kind = 'daily' ORDER BY id DESC LIMIT 1").get() as { message: string } | undefined;

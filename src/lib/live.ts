@@ -163,8 +163,9 @@ export function liveSnapshot({ guest = false } = {}) {
     `SELECT c.id, c.at, c.purpose, c.model_id, c.cost_usd, c.error, p.title FROM ai_calls c LEFT JOIN projects p ON p.id = c.project_id ORDER BY c.id DESC LIMIT 30`,
   ).all() as { id: number; at: string; purpose: string; model_id: string; cost_usd: number; error: string | null; title: string | null }[];
   const events = db().prepare(
-    `SELECT e.id, e.at, e.actor, e.kind, e.message, p.title FROM events e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.id DESC LIMIT 30`,
-  ).all() as { id: number; at: string; actor: string; kind: string; message: string; title: string | null }[];
+    `SELECT e.id, e.at, e.actor, e.kind, e.message, p.title FROM events e LEFT JOIN projects p ON p.id = e.project_id
+     WHERE ? = 0 OR COALESCE(p.guest_hidden, 0) <> 1 ORDER BY e.id DESC LIMIT 30`, // 来訪者には、見せない案件の出来事を出さない（guestHidden.ts）
+  ).all(guest ? 1 : 0) as { id: number; at: string; actor: string; kind: string; message: string; title: string | null }[];
   const today = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics WHERE day = date('now', 'localtime')").get() as { v: number; c: number };
   const total = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics").get() as { v: number; c: number };
   const costToday = (db().prepare("SELECT COALESCE(SUM(cost_usd), 0) AS s, COUNT(*) AS n FROM ai_calls WHERE at >= datetime('now', 'localtime', 'start of day', 'utc')").get() as { s: number; n: number });
