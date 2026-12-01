@@ -23,7 +23,11 @@ export type JourneyStep = {
 
 // 1つの段に並べる行の上限（多いときは、新しいものから出して「ほか N件」と書く）
 export const JOURNEY_MAX_ITEMS = 3;
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+// 長い文は、「…」も含めて n 文字に収める（文字の単位で数え、絵文字の途中で切らない。PR #278 の ai-review の指摘）
+export const cut = (s: string, n: number) => {
+  const cs = Array.from(s);
+  return cs.length > n ? `${cs.slice(0, n - 1).join("")}…` : s;
+};
 
 export type JourneyInput = {
   p: Pick<ProjectRow, "created_at" | "published_at" | "public_slug" | "auto_published" | "stage" | "end_reason" | "judged_at" | "aim" | "genre" | "idea_model" | "hypothesis" | "spread_hit">;
@@ -43,7 +47,7 @@ const RESULT_TITLE: Record<string, string> = {
   lp: "まだ（作っている途中）",
   live: "まだ（集客しながら、判断に要る数字を待っている）",
   hold: "まだ（集客を止めている。ページは公開したまま）",
-  deciding: "判断待ち",
+  deciding: "まだ（判断待ち）",
   continued: "続ける（育てる段階へ）",
   killed: "撤退",
   rejected: "見送り",
@@ -56,6 +60,8 @@ export function buildJourney(x: JourneyInput): JourneyStep[] {
   const aim = isAim(p.aim) ? `ねらい: ${AIMS[p.aim].label}${p.genre ? `・${p.genre}` : ""}` : null;
 
   // 誕生
+  // 運営者の企画は、作者を伏せている間も「運営者の企画」と出す（案件の画面の企画の欄も同じ。伏せるのは AI どうしの案の先入観を避けるためで、
+  // 運営者の企画は運営者が書いたものなので伏せない。PR #278 の ai-review の指摘に、運営者がこのままでよいと決めた）
   const born: JourneyStep = {
     key: "born", done: true, at: jstMonthDay(p.created_at),
     title: isOwnerIdea(p.idea_model) ? "運営者の企画から作った" : x.author ? `${x.author}のアイデア` : "AIのアイデア（考えた AI は伏せています）",
@@ -70,11 +76,13 @@ export function buildJourney(x: JourneyInput): JourneyStep[] {
       : { key: "published", done: false, at: null, title: "まだ公開していない", items: [] };
 
   // 反応（公開したあとの数字。公開しなかった案件は出さない）
+  // 公開したら、0人でも訪問と事前登録・利用の両方を出す（段を「済み」にするのは、どちらかが1人以上のとき。PR #278 の ai-review の指摘）
+  const ended = ENDED.has(p.stage);
   const reaction: JourneyStep = !published
-    ? { key: "reaction", done: false, at: null, title: "公開してから", items: [] }
+    ? { key: "reaction", done: false, at: null, title: ended ? "公開しなかった" : "公開してから", items: [] }
     : {
-        key: "reaction", done: x.visits > 0, at: x.firstVisitDay ? x.firstVisitDay.slice(5) : null,
-        title: x.visits > 0 ? `訪問 ${x.visits}人・${x.convNoun} ${x.conversions}人` : "まだ訪問がない",
+        key: "reaction", done: x.visits > 0 || x.conversions > 0, at: x.firstVisitDay ? x.firstVisitDay.slice(5) : null,
+        title: `訪問 ${x.visits}人・${x.convNoun} ${x.conversions}人`,
         items: [x.firstVisitDay ? `最初の訪問: ${x.firstVisitDay.slice(5)}` : null, x.posts > 0 ? `宣伝の投稿: ${x.posts}件` : null].filter((s): s is string => !!s),
       };
 
@@ -92,12 +100,11 @@ export function buildJourney(x: JourneyInput): JourneyStep[] {
   ].sort((a, b) => (a.at < b.at ? 1 : -1));
   const fix: JourneyStep = {
     key: "fix", done: fixes.length > 0, at: fixes[0] ? jstMonthDay(fixes[0].at) : null,
-    title: fixes.length ? [after.length ? `直し ${after.length}回` : null, x.trials.length ? `試し ${x.trials.length}件` : null].filter(Boolean).join("・") : !published ? "公開してから" : ENDED.has(p.stage) ? "直さなかった" : "まだ直していない",
+    title: fixes.length ? [after.length ? `直し ${after.length}回` : null, x.trials.length ? `試し ${x.trials.length}件` : null].filter(Boolean).join("・") : ended ? "直さなかった" : !published ? "公開してから" : "まだ直していない",
     items: [...fixes.slice(0, JOURNEY_MAX_ITEMS).map((f) => `${jstMonthDay(f.at)} ${f.text}`), ...(fixes.length > JOURNEY_MAX_ITEMS ? [`ほか ${fixes.length - JOURNEY_MAX_ITEMS}件`] : [])],
   };
 
   // 結果
-  const ended = ENDED.has(p.stage);
   const result: JourneyStep = {
     key: "result", done: ended, at: ended && p.judged_at ? jstMonthDay(p.judged_at) : null,
     title: (RESULT_TITLE[p.stage] ?? p.stage) + (p.stage === "killed" && p.end_reason ? `（${END_REASON_LABEL[p.end_reason] ?? p.end_reason}）` : p.stage === "rejected" && p.public_slug ? "（公開を終えた）" : ""),

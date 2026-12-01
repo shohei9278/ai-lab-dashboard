@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { JOURNEY_MAX_ITEMS, buildJourney, projectJourney, type JourneyInput } from "../src/lib/projectJourney";
+import { JOURNEY_MAX_ITEMS, buildJourney, cut, projectJourney, type JourneyInput } from "../src/lib/projectJourney";
 import { getProject } from "../src/lib/loop";
 
 // 案件のあゆみ（誕生 → 公開 → 反応 → 直し → 結果 → 教訓。12/1 に運営者が決めた）
@@ -34,6 +34,8 @@ test("あゆみ: アイデアの段階は、誕生だけが済み", () => {
 test("あゆみ: 作者を伏せるとき・運営者の企画のときの誕生", () => {
   assert.match(byKey(buildJourney(base({}, { author: null }))).born.title, /伏せています/);
   assert.equal(byKey(buildJourney(base({ idea_model: "owner" }))).born.title, "運営者の企画から作った");
+  // 運営者の企画は、作者を伏せている間も「運営者の企画」と出す（案件の画面の企画の欄と同じ。運営者がこのままでよいと決めた）
+  assert.equal(byKey(buildJourney(base({ idea_model: "owner" }, { author: null }))).born.title, "運営者の企画から作った");
 });
 
 test("あゆみ: 公開したあとの版と試しを、新しい順に直しに並べる（公開の前の版は入れない）", () => {
@@ -77,6 +79,8 @@ test("あゆみ: 直しと教訓は多ければ上限までにして、残りの
 test("あゆみ: 公開せずに見送った案件・終わって教訓がない案件", () => {
   const s = byKey(buildJourney(base({ stage: "rejected" })));
   assert.equal(s.published.title, "公開せずに見送った");
+  assert.equal(s.reaction.title, "公開しなかった");
+  assert.equal(s.fix.title, "直さなかった");
   assert.equal(s.result.title, "見送り");
   assert.equal(s.lesson.title, "この案件から残した教訓はない");
   assert.equal(byKey(buildJourney(base({ stage: "killed", published_at: "2026-11-21 00:00:00", public_slug: "x" }))).fix.title, "直さなかった");
@@ -95,4 +99,29 @@ test("あゆみ: 記録から組み立てる（投稿は投稿済みだけ・教
   assert.deepEqual(s.reaction.items, ["最初の訪問: 11-22", "宣伝の投稿: 1件"]);
   assert.equal(s.fix.title, "直し 1回");
   assert.deepEqual(s.lesson.items, ["使っている教訓"]);
+});
+
+test("あゆみ: 公開したら、0人でも訪問と利用の両方を出す（済みにするのは、どちらかが1人以上のとき）", () => {
+  const pub = { stage: "live" as const, published_at: "2026-11-21 00:00:00", public_slug: "x" };
+  const zero = byKey(buildJourney(base(pub))).reaction;
+  assert.equal(zero.title, "訪問 0人・使った人 0人");
+  assert.equal(zero.done, false);
+  const conv = byKey(buildJourney(base(pub, { conversions: 2 }))).reaction;
+  assert.equal(conv.title, "訪問 0人・使った人 2人");
+  assert.equal(conv.done, true);
+});
+
+test("あゆみ: 判断待ちも「まだ（…）」の形で出す", () => {
+  const s = byKey(buildJourney(base({ stage: "deciding", published_at: "2026-11-21 00:00:00", public_slug: "x" })));
+  assert.equal(s.result.title, "まだ（判断待ち）");
+  assert.equal(s.result.done, false);
+});
+
+test("あゆみ: 長い文は「…」も含めて上限の文字数に収め、絵文字の途中で切らない", () => {
+  assert.equal(cut("あ".repeat(90), 90), "あ".repeat(90));
+  const long = cut("あ".repeat(91), 90);
+  assert.equal(Array.from(long).length, 90);
+  assert.ok(long.endsWith("…"));
+  assert.equal(cut("😀😀😀😀", 3), "😀😀…");
+  assert.equal(cut("😀😀😀", 3), "😀😀😀");
 });
