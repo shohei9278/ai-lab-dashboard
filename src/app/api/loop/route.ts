@@ -11,6 +11,7 @@ import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
 import { makePlayVideo } from "@/lib/playVideo";
 import { addToolAsset, removeToolAsset } from "@/lib/toolAssets";
 import { startToolRoutine } from "@/lib/toolRoutine";
+import { setGuestHidden } from "@/lib/guestHidden";
 
 // 長くかかる操作（アイデア会議・毎日の自動実行・遊ぶ様子の動画）は、受け付けたらすぐ返し、裏で進める
 // 会議の前にXの検索も入るので、1回の通信で終わるまで待つと途中で切れ、画面に「通信に失敗しました」と出るため。進み具合はライブと経過で見る
@@ -112,6 +113,11 @@ export async function POST(req: Request) {
         if (typeof body.brief !== "string" || !isAim(body.aim)) return NextResponse.json({ error: "企画とねらいを入れてください" }, { status: 400 });
         return NextResponse.json({ projectId: await createFromBrief(body.brief, body.aim, body.draft) });
       }
+      case "guest-hide":
+        // 来訪者に見せない・見せる（guestHidden.ts。運営者だけ。来訪者の POST は入口で 403）
+        if (typeof body.hidden !== "boolean") throw new Error("hidden を true か false で指定してください");
+        setGuestHidden(requireProject(body).id, body.hidden);
+        return NextResponse.json({ ok: true });
       case "missing-work-done":
         // 仕組み待ち: 足りない仕組みの PR のマージのあとの運営者の作業（SQL・変数など）を終えた（missingWait.ts）
         markMissingWorkDone(requireProject(body).id, Number(body.idx));

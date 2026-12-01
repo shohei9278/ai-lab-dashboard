@@ -1,4 +1,6 @@
 import { HIDDEN, isOwner, maskEventsForGuest } from "@/lib/viewer";
+import { hiddenForGuest } from "@/lib/guestHidden";
+import { GuestHide } from "./GuestHide";
 import { CHOICE_LABEL, SOURCE_LABEL, listExternalVoices } from "@/lib/outside";
 import { AddOutsideVoice } from "@/app/outside/OutsideActions";
 import { listVoices } from "@/lib/voices";
@@ -57,6 +59,8 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
   const { id } = await params;
   const p = getProject(Number(id));
   if (!p) notFound();
+  // 来訪者に見せない案件は、来訪者には見つからないことにする（guestHidden.ts）
+  if (hiddenForGuest(p, await isOwner())) notFound();
   const s = getSettings();
   const want = p.want_id ? getWant(p.want_id) : undefined;
   const t = projectTotals(p.id);
@@ -119,6 +123,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           {p.origin === "daily" && <span className="rounded border border-line px-1.5 py-0.5 text-xs text-ink-2">毎日の自動実行で作成</span>}
           {p.demo ? <span className="rounded border border-line bg-surface-2 px-1.5 py-0.5 text-xs text-ink-2">デモ</span> : null}
         </div>
+        {owner && !p.demo && <GuestHide id={p.id} hidden={p.guest_hidden === 1} />}
         {/* 公開サイトの一覧のカテゴリ（動くツールの案件で、運営者だけ） */}
         {owner && p.kind === "tool" && !p.demo && (
           <SiteCategoryPicker

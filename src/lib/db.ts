@@ -867,6 +867,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_requests", "wait_notified_at", "TEXT"],
   ["plan_requests", "human_merge", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "brief", "TEXT"], // 運営者が書いた企画（あれば、運営者の企画から作った案件。idea_model は owner。作るときに、この決めごとから外れないよう渡す。ownerBrief.ts）
+  ["projects", "guest_hidden", "INTEGER NOT NULL DEFAULT 0"], // 1: 来訪者に見せない（運営者が案件の画面で決める。案件の画面・プレビュー・一覧・判断待ち・ライブの出来事から外す。guestHidden.ts）
   ["missing_links", "pr", "INTEGER"], // 仕組み待ち（missingWait.ts。docs/design-idea-free.md の第4段）: マージされた PR の番号
   ["missing_links", "need_kind", "TEXT"], // その PR が足した要るものの種類（PR の説明文の「要るものの種類: 〜」。書いていなければ空の文字）
   ["missing_links", "work", "INTEGER NOT NULL DEFAULT 0"], // 1: マージのあとに運営者の作業が要る（運営者が案件の画面で「作業を終えた」にするまで、できたにしない）
@@ -1315,6 +1316,7 @@ export type ProjectRow = {
   site_category_auto: string | null; // 公開するときに軽いAIが選んだカテゴリ（合うものがなければ none）
   genre: string | null;
   brief: string | null; // 運営者が書いた企画（ownerBrief.ts）
+  guest_hidden: number; // 1: 来訪者に見せない（guestHidden.ts）
   missing_since: string | null; missing_done_at: string | null; // 仕組み待ちを数え始めた日時・全部できて人の作業待ちに移した日時（missingWait.ts）
   missing: string | null; // 足りない仕組み（JSON。あれば仕組み待ち。missingWait.ts）
   explore: number; // 1 = アイデア出しの実験枠の案（explore.ts）

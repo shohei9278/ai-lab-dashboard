@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { hiddenForGuest } from "@/lib/guestHidden";
+import { isOwner } from "@/lib/viewer";
 import { getProject } from "@/lib/loop";
 import { versionLabel, versionList, versionLp } from "@/lib/versions";
 import { PreviewBody } from "../Preview";
@@ -12,6 +14,7 @@ export default async function ComparePage({ params, searchParams }: { params: Pr
   const q = await searchParams;
   const p = getProject(Number(id));
   if (!p?.lp) notFound();
+  if (hiddenForGuest(p, await isOwner())) notFound(); // 来訪者に見せない案件（guestHidden.ts）
   const versions = versionList(p.id);
   const pick = (raw: string | undefined, fallback: number) => (raw && versions.includes(Number(raw)) ? Number(raw) : fallback);
   const b = pick(q.b, p.lp_version);

@@ -54,12 +54,15 @@ function dataView(payload: string | null, owner: boolean): ApprovalView["data"] 
 export function pendingApprovals(projectId?: number, owner = false, which: "all" | "human" | "auto" = "all"): ApprovalView[] {
   const rows = db()
     .prepare(
-      `SELECT a.*, p.title, p.target, p.problem, p.solution, p.hypothesis, p.ai_confidence, p.demo, p.kind AS product_kind, p.lp_version, p.public_version, p.deep, p.aim
+      `SELECT a.*, p.title, p.target, p.problem, p.solution, p.hypothesis, p.ai_confidence, p.demo, p.kind AS product_kind, p.lp_version, p.public_version, p.deep, p.aim, p.guest_hidden
        FROM approvals a JOIN projects p ON p.id = a.project_id
        WHERE a.status = 'pending' ${projectId ? "AND a.project_id = ?" : ""}
        ORDER BY a.id`,
     )
-    .all(...(projectId ? [projectId] : [])).filter((r) => which === "all" || autoWork(r as ApprovalRow) === (which === "auto")) as (ApprovalRow & Pick<ProjectRow, "title" | "target" | "problem" | "solution" | "hypothesis" | "ai_confidence" | "demo" | "lp_version" | "public_version" | "deep" | "aim"> & { product_kind: ProjectRow["kind"] })[];
+    .all(...(projectId ? [projectId] : []))
+    // 来訪者に見せない案件の判断待ちは、来訪者には出さない（guestHidden.ts）
+    .filter((r) => owner || (r as { guest_hidden: number }).guest_hidden !== 1)
+    .filter((r) => which === "all" || autoWork(r as ApprovalRow) === (which === "auto")) as (ApprovalRow & Pick<ProjectRow, "title" | "target" | "problem" | "solution" | "hypothesis" | "ai_confidence" | "demo" | "lp_version" | "public_version" | "deep" | "aim"> & { product_kind: ProjectRow["kind"] })[];
   const s = getSettings();
   return rows.map((r) => {
     const d = r.kind === "decision" && r.payload ? (JSON.parse(r.payload) as Decision) : null;
