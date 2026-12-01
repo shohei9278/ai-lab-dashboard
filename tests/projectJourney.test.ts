@@ -46,7 +46,7 @@ test("あゆみ: 公開したあとの版と試しを、新しい順に直しに
         { version: 1, created_at: "2026-11-20 05:00:00", note: "最初の版", check_verdict: null },
         { version: 2, created_at: "2026-11-23 05:00:00", note: "ボタンを大きく", check_verdict: "better" },
       ],
-      trials: [{ created_at: "2026-11-24 00:00:00", question: "動画で紹介すると訪問が増えるか", status: "open", verdict: null, started_at: null }],
+      trials: [{ id: 1, created_at: "2026-11-24 00:00:00", question: "動画で紹介すると訪問が増えるか", status: "open", verdict: null, started_at: null }],
       visits: 30, conversions: 4, firstVisitDay: "2026-11-21", posts: 2,
     },
   )));
@@ -63,7 +63,7 @@ test("あゆみ: 公開したあとの版と試しを、新しい順に直しに
 
 test("あゆみ: 直しと教訓は多ければ上限までにして、残りの数を書く", () => {
   const versions = Array.from({ length: 5 }, (_, i) => ({ version: i + 2, created_at: `2026-11-2${i + 2} 00:00:00`, note: `直し${i + 2}`, check_verdict: null }));
-  const lessons = Array.from({ length: 4 }, (_, i) => ({ at: `2026-11-2${i} 00:00:00`, text: `教訓${i}` }));
+  const lessons = Array.from({ length: 4 }, (_, i) => ({ id: i + 1, at: `2026-11-2${i} 00:00:00`, text: `教訓${i}` }));
   const s = byKey(buildJourney(base({ stage: "killed", end_reason: "unreached", published_at: "2026-11-21 00:00:00", public_slug: "x", judged_at: "2026-11-29 00:00:00" }, { versions, lessons })));
   assert.equal(s.fix.items.length, JOURNEY_MAX_ITEMS + 1);
   assert.equal(s.fix.items[0], "11-26 第6版: 直し6");
@@ -124,4 +124,25 @@ test("あゆみ: 長い文は「…」も含めて上限の文字数に収め、
   assert.ok(long.endsWith("…"));
   assert.equal(cut("😀😀😀😀", 3), "😀😀…");
   assert.equal(cut("😀😀😀", 3), "😀😀😀");
+  // 国旗・肌の色付き・家族の絵文字は、見た目の1文字として数え、途中で切らない
+  assert.equal(cut("🇯🇵🇯🇵🇯🇵", 2), "🇯🇵…");
+  assert.equal(cut("👍🏽👍🏽👍🏽", 2), "👍🏽…");
+  assert.equal(cut("👨‍👩‍👧👨‍👩‍👧", 2), "👨‍👩‍👧👨‍👩‍👧");
+});
+
+test("あゆみ: ねらいがなくても、ジャンルがあれば出す", () => {
+  assert.deepEqual(byKey(buildJourney(base({ aim: null, genre: "診断", hypothesis: "" }))).born.items, ["ジャンル: 診断"]);
+  assert.deepEqual(byKey(buildJourney(base({ aim: null, genre: null, hypothesis: "" }))).born.items, []);
+});
+
+test("あゆみ: 時刻が同じ直しと教訓は、番号の大きいほうを先にする（読み込んだ順で変わらない）", () => {
+  const at = "2026-11-25 00:00:00";
+  const pub = { stage: "live" as const, published_at: "2026-11-21 00:00:00", public_slug: "x" };
+  const versions = [2, 3, 4, 5].map((v) => ({ version: v, created_at: at, note: `直し${v}`, check_verdict: null }));
+  const lessons = [1, 2, 3, 4].map((id) => ({ id, at, text: `教訓${id}` }));
+  for (const order of [(a: unknown[]) => a, (a: unknown[]) => [...a].reverse()]) {
+    const s = byKey(buildJourney(base(pub, { versions: order(versions) as typeof versions, lessons: order(lessons) as typeof lessons })));
+    assert.deepEqual(s.fix.items, ["11-25 第5版: 直し5", "11-25 第4版: 直し4", "11-25 第3版: 直し3", "ほか 1件"]);
+    assert.deepEqual(s.lesson.items, ["教訓4", "教訓3", "教訓2", "ほか 1件"]);
+  }
 });

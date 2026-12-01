@@ -23,9 +23,10 @@ export type JourneyStep = {
 
 // 1つの段に並べる行の上限（多いときは、新しいものから出して「ほか N件」と書く）
 export const JOURNEY_MAX_ITEMS = 3;
-// 長い文は、「…」も含めて n 文字に収める（文字の単位で数え、絵文字の途中で切らない。PR #278 の ai-review の指摘）
+// 長い文は、「…」も含めて n 文字に収める（見た目の1文字の単位で数え、国旗などの複数の文字でできた絵文字の途中でも切らない。PR #278 の ai-review の指摘）
+const graphemes = new Intl.Segmenter("ja", { granularity: "grapheme" });
 export const cut = (s: string, n: number) => {
-  const cs = Array.from(s);
+  const cs = Array.from(graphemes.segment(s), (g) => g.segment);
   return cs.length > n ? `${cs.slice(0, n - 1).join("")}…` : s;
 };
 
@@ -34,12 +35,12 @@ export type JourneyInput = {
   author: string | null; // アイデアを考えた AI の名前。伏せるときは null
   convNoun: string; // 事前登録 / 使った人
   versions: Pick<LpVersionRow, "version" | "created_at" | "note" | "check_verdict">[]; // 新しい順でも古い順でもよい
-  trials: Pick<TrialRow, "created_at" | "question" | "status" | "verdict" | "started_at">[];
+  trials: Pick<TrialRow, "id" | "created_at" | "question" | "status" | "verdict" | "started_at">[];
   visits: number;
   conversions: number;
   firstVisitDay: string | null; // 訪問が初めてあった日（YYYY-MM-DD）
   posts: number; // 投稿済みの宣伝の数
-  lessons: { at: string; text: string }[];
+  lessons: { id: number; at: string; text: string }[];
 };
 
 const RESULT_TITLE: Record<string, string> = {
@@ -53,11 +54,14 @@ const RESULT_TITLE: Record<string, string> = {
   rejected: "見送り",
 };
 const ENDED = new Set(["continued", "killed", "rejected"]);
+// 新しい順。時刻が同じなら番号の大きいほうを先にする（3件までに入るものが、読み込んだ順で変わらないように。PR #278 の ai-review の指摘）
+const newestFirst = (a: { at: string; n: number }, b: { at: string; n: number }) => (a.at === b.at ? b.n - a.n : a.at < b.at ? 1 : -1);
 
 export function buildJourney(x: JourneyInput): JourneyStep[] {
   const { p } = x;
   const published = !!(p.published_at || p.public_slug);
-  const aim = isAim(p.aim) ? `ねらい: ${AIMS[p.aim].label}${p.genre ? `・${p.genre}` : ""}` : null;
+  // ねらいとジャンルは別々に見る（ジャンルだけの案件もジャンルを出す。PR #278 の ai-review の指摘）
+  const aim = isAim(p.aim) ? `ねらい: ${AIMS[p.aim].label}${p.genre ? `・${p.genre}` : ""}` : p.genre ? `ジャンル: ${p.genre}` : null;
 
   // 誕生
   // 運営者の企画は、作者を伏せている間も「運営者の企画」と出す（案件の画面の企画の欄も同じ。伏せるのは AI どうしの案の先入観を避けるためで、
@@ -83,6 +87,7 @@ export function buildJourney(x: JourneyInput): JourneyStep[] {
     : {
         key: "reaction", done: x.visits > 0 || x.conversions > 0, at: x.firstVisitDay ? x.firstVisitDay.slice(5) : null,
         title: `訪問 ${x.visits}人・${x.convNoun} ${x.conversions}人`,
+        // 宣伝の投稿は、1件以上のときだけ出す（0件の行は足さない。行を増やさないため。PR #278 の ai-review の指摘は直さなかった）
         items: [x.firstVisitDay ? `最初の訪問: ${x.firstVisitDay.slice(5)}` : null, x.posts > 0 ? `宣伝の投稿: ${x.posts}件` : null].filter((s): s is string => !!s),
       };
 
@@ -90,14 +95,14 @@ export function buildJourney(x: JourneyInput): JourneyStep[] {
   const after = published && p.published_at ? x.versions.filter((v) => v.created_at > p.published_at!) : published ? x.versions.filter((v) => v.version > Math.min(...x.versions.map((w) => w.version))) : [];
   const fixes = [
     ...after.map((v) => ({
-      at: v.created_at,
+      at: v.created_at, n: v.version,
       text: `第${v.version}版${v.note ? `: ${cut(v.note, 60)}` : ""}${v.check_verdict && v.check_verdict in CHECK_VERDICT_LABEL ? `（${CHECK_VERDICT_LABEL[v.check_verdict as keyof typeof CHECK_VERDICT_LABEL]}）` : ""}`,
     })),
     ...x.trials.map((t) => ({
-      at: t.created_at,
+      at: t.created_at, n: t.id,
       text: `試し: ${cut(t.question, 60)}（${t.verdict ? TRIAL_VERDICT_LABEL[t.verdict] : t.status === "open" ? (t.started_at ? "判定待ち" : "開始待ち") : "判断できなかった"}）`,
     })),
-  ].sort((a, b) => (a.at < b.at ? 1 : -1));
+  ].sort(newestFirst);
   const fix: JourneyStep = {
     key: "fix", done: fixes.length > 0, at: fixes[0] ? jstMonthDay(fixes[0].at) : null,
     title: fixes.length ? [after.length ? `直し ${after.length}回` : null, x.trials.length ? `試し ${x.trials.length}件` : null].filter(Boolean).join("・") : ended ? "直さなかった" : !published ? "公開してから" : "まだ直していない",
@@ -112,7 +117,7 @@ export function buildJourney(x: JourneyInput): JourneyStep[] {
   };
 
   // 教訓（この案件から書かれ、今も使っているもの）
-  const lessons = [...x.lessons].sort((a, b) => (a.at < b.at ? 1 : -1));
+  const lessons = x.lessons.map((l) => ({ ...l, n: l.id })).sort(newestFirst);
   const lesson: JourneyStep = {
     key: "lesson", done: lessons.length > 0, at: lessons[0] ? jstMonthDay(lessons[0].at) : null,
     title: lessons.length ? `残した教訓 ${lessons.length}件` : ended ? "この案件から残した教訓はない" : "まだ（案件が終わると、AI の社員が書く）",
@@ -129,10 +134,10 @@ export function projectJourney(p: ProjectRow, opts: { author: string | null; con
   return buildJourney({
     p, author: opts.author, convNoun: opts.convNoun,
     versions: conn.prepare("SELECT version, created_at, note, check_verdict FROM lp_versions WHERE project_id = ?").all(p.id) as JourneyInput["versions"],
-    trials: conn.prepare("SELECT created_at, question, status, verdict, started_at FROM plan_trials WHERE project_id = ?").all(p.id) as JourneyInput["trials"],
+    trials: conn.prepare("SELECT id, created_at, question, status, verdict, started_at FROM plan_trials WHERE project_id = ?").all(p.id) as JourneyInput["trials"],
     visits: t.visits, conversions: t.signups,
     firstVisitDay: t.rows.find((r) => r.visits > 0)?.day ?? null,
     posts: (conn.prepare("SELECT COUNT(*) AS n FROM sns_posts WHERE project_id = ? AND status = 'posted'").get(p.id) as { n: number }).n,
-    lessons: conn.prepare("SELECT at, text FROM lessons WHERE project_id = ? AND active = 1").all(p.id) as JourneyInput["lessons"],
+    lessons: conn.prepare("SELECT id, at, text FROM lessons WHERE project_id = ? AND active = 1").all(p.id) as JourneyInput["lessons"],
   });
 }
