@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { decide, getProject, staticToolIssues, startDevUpload, toolRules } from "../src/lib/loop";
+import { decide, getProject, staticToolIssues, startDevUpload, toolGates, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
 import { aiDigest, approveGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gatesSnapshot, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
 import { takeAiScript, takeSharedScript } from "../lp-site/src/lp/htmlDom";
@@ -64,6 +64,16 @@ test("決まりの取り出し: lab-shared の script だけを除く。機械�
   assert.equal(usesToolShared(html), true);
   assert.ok(staticToolIssues(html).some((x) => x.includes("labShared")));
   assert.deepEqual(staticToolIssues(html, false, { shared: true }), []);
+});
+
+test("作ったツールのチェック: 人が「済み」にして許した仕組みは、チェックでも使ってよい（渡さないと、許した案件も止まり続けた。案件84）", () => {
+  const allowed = getProject(addProject({ needs: aiNeeds, needsDone: 1, html }))!;
+  assert.deepEqual({ ai: toolGates(allowed).ai, shared: toolGates(allowed).shared, record: toolGates(allowed).record }, { ai: true, shared: true, record: false });
+  assert.deepEqual(staticToolIssues(html, false, toolGates(allowed)), []);
+  const waiting = getProject(addProject({ needs: storeNeeds, needsDone: 0, html }))!;
+  assert.ok(staticToolIssues(html, false, toolGates(waiting)).some((x) => x.includes("labShared")));
+  const none = getProject(addProject({ needs: null, html }))!;
+  assert.ok(staticToolIssues(html, false, toolGates(none)).some((x) => x.includes("labShared")));
 });
 
 test("使ってよい案件と承認: 保存の場所が要る案件を人が「済み」にしたときだけ。承認はコードと決まり（AI の指示と一緒に）の組み合わせごと", () => {
