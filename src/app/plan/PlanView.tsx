@@ -6,6 +6,7 @@ import { AUTO_PLATFORMS, type AutoPlatform } from "@/lib/snsApi";
 import { BOTTLENECK_LABEL, GOAL_LABEL, TASK_KIND_LABEL, certaintyLabel, planProgress, type PlanRow, type TaskRow } from "@/lib/plan";
 import { CancelTask, ReviewPost } from "./PlanActions";
 import { modelInfo } from "@/lib/models";
+import { AIMS, isAim } from "@/lib/aims";
 import { openRequests } from "@/lib/plan";
 import { recentAiPosts, unreviewedPostCount } from "@/lib/postStats";
 import { postStats, type StatRow } from "@/lib/postStats";
@@ -62,6 +63,15 @@ export function PlanSummary({ plan }: { plan: PlanRow }) {
         <span className="text-xs text-muted">・計画の担当: <span style={{ color: `var(--series-${modelInfo(plan.model_id).provider})` }}>{modelInfo(plan.model_id).label}</span></span>
       </div>
       <p className="font-medium">{g.content.focus}</p>
+      {/* 次のアイデア出しで優先するねらい（朝会が今のネックから決めたもの。plan.ts の planIdeaAim。12/1 に運営者が画面に出すと決めた） */}
+      {g.content.idea_aim && isAim(g.content.idea_aim.aim) ? (
+        <p className="text-sm text-ink-2">
+          <span className="text-muted">次のアイデア出しで優先するねらい: </span><b>{AIMS[g.content.idea_aim.aim].label}</b>
+          <span className="text-xs text-muted">（各社が1件ずつ出し、1件目はこのねらいの点のいちばん高い案にする）　理由: {g.content.idea_aim.why}</span>
+        </p>
+      ) : (
+        <p className="text-xs text-muted">次のアイデア出しで優先するねらい: なし（いつもの配分で出す）</p>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <Meter label="今日の予定" value={g.done} max={g.total} sub="件 済み" />
         {g.goals.map((x) => <Meter key={x.metric} label={`目標: ${GOAL_LABEL[x.metric]}（全案件の合計）`} value={x.actual} max={x.target} sub="人" />)}
