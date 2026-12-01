@@ -2,7 +2,9 @@
 // - ツールの枠は外とつながないまま（CSP は変えない）。ライブラリは、決まった版をこのリポジトリに置き（libs/<名前>.ts。scripts/vendor-tool-libs.mts が npm から取る）、
 //   ツールが <script type="application/json" id="lab-libs">["matter"]</script> で名前を書いたときだけ、ページの側が枠の中のツールより前に埋め込む
 // - 埋め込むのは、使うツールのときだけ（ページを開くたびに全部を読み込まないよう、名前ごとに分けて読み込む）
-// - detect: ツールのコードがそのライブラリを使っているかの目安（lab-libs に書き忘れたのを、公開前のチェックで止めるため）。local: 同じ名前をツールが自分で作ったときの目安（あれば止めない）
+// - 使っているかの目安（lab-libs に書き忘れたのを、公開前のチェックで止めるため。PR #276 の ai-review の指摘で分けた）:
+//   globalRef: window.名前 で使っている（いつも使っているとみなす）。bare: 修飾なしの名前で使っている（前に . が付いた別のものの同じ名前は見ない）。
+//   local: 同じ名前をツールが自分で作った（あれば bare だけでは使っているとみなさない）。漏れても、公開前の自動テスト（ブラウザ）で「定義されていない」エラーとして見つかる
 // - sha256: 置いた中身の印。中身が変わったら、テスト（tests/toolLibs.test.ts）が止める（手で書き換えた・取り直して中身が変わったのを見落とさないため）
 // - 一覧にないライブラリは使えない。使いたかったものは、アイデアの lib_wish・ツールの lab-lib-wish に書いてもらい、多いものから運営者が足すかを決める（libWishes.ts）
 // 外部のライブラリを読み込まない（ダッシュボードと公開サイトの両方から読む）
@@ -12,15 +14,18 @@ export const TOOL_LIBS = {
     npm: "matter-js", version: "0.20.0", file: "build/matter.min.js", license: "MIT", global: "Matter",
     use: "2D の物理（積む・落とす・転がす・ぶつける）。window.Matter（Engine・Bodies・Composite・Runner など）。描画は自分の canvas に書くか Matter.Render を使う",
     sha256: "7fbf5a984d578e43dfe1fec61a822e22ebffda16222004cb16fc01359f84af6a",
-    detect: /\bMatter\s*\.\s*(Engine|Bodies|Body|Composite|World|Runner|Render|Events|Mouse|MouseConstraint|Constraint|Vector|Query)\b/,
+    globalRef: /\bwindow\s*\.\s*Matter\b/,
+    bare: /(?<![.\w$])Matter\s*(?:\.|;|,|\)|\}|$)/m,
+    local: /\b(?:var|let|const|function|class)\s+Matter\b/,
   },
   confetti: {
     npm: "canvas-confetti", version: "1.9.3", file: "dist/confetti.browser.js", license: "ISC", global: "confetti",
     use: "紙吹雪の演出。window.confetti。枠の中では作業用のスレッドを使えないので、confetti.create(自分の canvas, { resize: true, useWorker: false }) で作ったものを呼ぶ",
     sha256: "230474c8b50d1b767e47da028111c2a38991eb0b2d5ee61ea9a9ec31af65cf77",
-    detect: /\bwindow\s*\.\s*confetti\b|\bconfetti\s*\.\s*create\s*\(|\bconfetti\s*\(/,
-    // AI が自分で同じ名前の関数・変数を作ったときは、ライブラリを使っているとみなさない（PR #276 の ai-review の指摘）
-    local: /\bfunction\s+confetti\b|\b(?:var|let|const)\s+confetti\b|\bconfetti\s*=(?!=)/,
+    globalRef: /\bwindow\s*\.\s*confetti\b/,
+    bare: /(?<![.\w$])confetti\s*(?:\(|\.\s*create\b)/,
+    // AI が自分で同じ名前の関数・変数・メソッドを作ることがある（そのときの修飾なしの confetti(...) は、ライブラリとみなさない）
+    local: /\bfunction\s+confetti\b|\b(?:var|let|const)\s+confetti\b|(?<![.\w$])confetti\s*=(?!=)|(?<![.\w$])confetti\s*\([^)]*\)\s*\{|(?<![.\w$])confetti\s*:/,
   },
   noise: {
     npm: "simplex-noise", version: "2.4.0", file: "simplex-noise.js", license: "MIT", global: "SimplexNoise",
@@ -28,7 +33,9 @@ export const TOOL_LIBS = {
     notices: ["Includes Alea (seedable random number generator) by Johannes Baagøe, 2010, MIT License"],
     use: "なめらかな乱数（地形・雲・揺れ・模様）。new window.SimplexNoise(乱数の関数) で作り、noise2D(x, y)・noise3D(x, y, z) を呼ぶ",
     sha256: "42d19d8414cdb683f03d1866fbfe8c8a374bccd39d7d203f5c3e3e60e8ae9cfc",
-    detect: /\bSimplexNoise\b/,
+    globalRef: /\bwindow\s*\.\s*SimplexNoise\b/,
+    bare: /(?<![.\w$])SimplexNoise\b/,
+    local: /\b(?:var|let|const|function|class)\s+SimplexNoise\b/,
   },
 } as const;
 export type ToolLibName = keyof typeof TOOL_LIBS;

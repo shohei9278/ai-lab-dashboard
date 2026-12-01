@@ -68,6 +68,15 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   assert.ok(staticToolIssues("<script>confetti({ particleCount: 50 });</script>").some((x) => x.includes("ライブラリ（confetti）を使っているのに")));
   assert.deepEqual(staticToolIssues("<script>function confetti(n) { return n; } confetti(3);</script>"), []);
   assert.deepEqual(staticToolIssues(`<script>confetti({ particleCount: 50 });</script>${tag(["confetti"])}`), []);
+  // 書き忘れの目印（PR #276 の ai-review の指摘）: 分割代入・window.名前 も見つけ、別のものの同じ名前のメソッドや、画面の文の中の言葉では止めない
+  const missing = (h: string) => staticToolIssues(h).filter((x) => x.includes("lab-libs に書いていない"));
+  assert.equal(missing("<script>const { Engine, Bodies } = Matter;</script>").length, 1, "Matter の分割代入");
+  assert.equal(missing("<script>var e = window.Matter.Engine.create();</script>").length, 1, "window.Matter");
+  assert.equal(missing("<script>const confetti = window.confetti.create(c, { useWorker: false }); confetti();</script>").length, 1, "同じ名前の変数があっても window.confetti は使っている");
+  assert.equal(missing("<script>var n = new SimplexNoise();</script>").length, 1, "SimplexNoise");
+  assert.deepEqual(missing("<script>const effects = { confetti() {} }; effects.confetti();</script>"), [], "別のものの同じ名前のメソッド");
+  assert.deepEqual(missing("<h1>Dark Matter ガチャ</h1><script>var a = 1;</script>"), [], "画面の文の中の言葉");
+  assert.deepEqual(missing("<script>const Matter = { Engine: 1 }; Matter.Engine;</script>"), [], "自分で作った同じ名前");
   // コメントの中の名前では止めない
   assert.deepEqual(staticToolIssues("<script>/* Matter.Engine を使わずに書いた */ var a = 1;</script>"), []);
   const rules = toolRules(null);
