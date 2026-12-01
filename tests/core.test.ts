@@ -166,6 +166,28 @@ test("外部バックアップ: 日付つきの写しだけを数えて、古い
   assert.deepEqual(expiredOffsite(names, 3), []);
 });
 
+test("バックアップ: 置き場がいっぱいのエラーを見分ける（提案箱 #142）", async () => {
+  const { isDiskFull } = await import("../src/lib/backup");
+  assert.equal(isDiskFull(new Error("database or disk is full")), true);
+  assert.equal(isDiskFull(Object.assign(new Error("x"), { code: "SQLITE_FULL" })), true);
+  assert.equal(isDiskFull(Object.assign(new Error("write failed"), { code: "ENOSPC" })), true);
+  assert.equal(isDiskFull(new Error("database is locked")), false);
+});
+
+test("バックアップ: 書きかけの .tmp を残さず、その日の写しを1つ作る・同じ日は取り直さない（提案箱 #142）", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { dataDir } = await import("../src/lib/db");
+  const { backupList, maybeDailyBackup } = await import("../src/lib/backup");
+  const dir = dataDir("backups");
+  for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { force: true });
+  const file = await maybeDailyBackup();
+  assert.ok(file && /^ai-lab-\d{4}-\d{2}-\d{2}\.db$/.test(file));
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith(".tmp")), []);
+  assert.deepEqual(backupList().map((b) => b.file), [file]);
+  assert.equal(await maybeDailyBackup(), null);
+});
+
 test("育てられる案件の数: 直近7日の本物の訪問から出し、シミュレーションは数えない・最低2件", () => {
   // 基準は、ねらいの配分で重み付けした値（judgeBasis.ts）。ここでは件数と1日あたりの訪問だけを見る
   const cap = () => { const c = trafficCapacity(); return { perDay: c.perDay, projects: c.projects }; };

@@ -10,6 +10,7 @@ import { publishingConfigured, sb } from "./publish";
 // 戻すとき: Supabase の Storage（db-backups）から戻したい日の .gz を取り出して展開し、サーバーを止めて、データベースのファイルと置き換える
 
 const KEEP = 14;
+const MIN_KEEP = 3; // 置き場がいっぱいのときに、手元に残す写しの数（外の保存領域には OFFSITE_KEEP 件ある）
 const OFFSITE_KEEP = 30;
 const OFFSITE_BUCKET = "db-backups";
 const OFFSITE_NAME = /^ai-lab-\d{4}-\d{2}-\d{2}\.db\.gz$/;
@@ -24,12 +25,43 @@ export function backupList(): { file: string; bytes: number }[] {
     .map((f) => ({ file: f, bytes: fs.statSync(path.join(dir, f)).size }));
 }
 
+// 置き場がいっぱい（SQLite の「database or disk is full」・Node の ENOSPC）かどうか
+export function isDiskFull(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === "ENOSPC" || code === "SQLITE_FULL" || /disk is full|no space left/i.test(e instanceof Error ? e.message : String(e));
+}
+
+// 手元の写しを、新しいほうから keep 件だけ残して消す
+function pruneLocal(dir: string, keep: number) {
+  for (const old of backupList().slice(keep)) fs.rmSync(path.join(dir, old.file), { force: true });
+}
+
+// 写しは .tmp に書いてから名前を変える（途中で失敗した書きかけを、その日の写しと見なして外に送らないため。提案箱 #142）
+// 新しい写しを書く前に古い写しを消して、置き場を空けておく
+// それでも置き場がいっぱいで失敗したら、外に送った写しがあるときだけ、手元の写しを MIN_KEEP 件まで減らして1回だけやり直す
 export async function maybeDailyBackup(): Promise<string | null> {
   const dir = dataDir("backups");
   const file = `ai-lab-${jstDay()}.db`;
   if (fs.existsSync(path.join(dir, file))) return null;
-  await db().backup(path.join(dir, file));
-  for (const old of backupList().slice(KEEP)) fs.rmSync(path.join(dir, old.file), { force: true });
+  const tmp = path.join(dir, `${file}.tmp`);
+  const write = async () => {
+    fs.rmSync(tmp, { force: true }); // 前に落ちたときの書きかけが残っていれば消す
+    try {
+      await db().backup(tmp);
+      fs.renameSync(tmp, path.join(dir, file));
+    } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      throw e;
+    }
+  };
+  pruneLocal(dir, KEEP - 1);
+  try {
+    await write();
+  } catch (e) {
+    if (!isDiskFull(e) || !offsiteState() || backupList().length <= MIN_KEEP) throw e;
+    pruneLocal(dir, MIN_KEEP);
+    await write();
+  }
   return file;
 }
 
