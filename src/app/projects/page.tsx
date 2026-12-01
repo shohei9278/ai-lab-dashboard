@@ -13,6 +13,7 @@ import { DailyCard } from "@/components/DailyCard";
 import { isOwner } from "@/lib/viewer";
 import { NEEDS_STALE_DAYS, needsGroups, needsProjects } from "@/lib/needs";
 import { pendingByProject, resultNote, shownStage, waitStateOf } from "@/lib/projectStatus";
+import { planIdeaAim } from "@/lib/plan";
 
 export const dynamic = "force-dynamic";
 
@@ -97,7 +98,7 @@ export default async function ProjectsPage() {
             keep={s.dailyKeep}
             modeLabel={modeSetting}
           />
-          <IdeaForm authors={ideaAuthors().map((id) => getModel(id).label)} blocked={newProjectBlock()} allDeep={allToolsDeep()} />
+          <IdeaForm authors={ideaAuthors().map((id) => getModel(id).label)} blocked={newProjectBlock()} allDeep={allToolsDeep()} priority={(() => { const a = planIdeaAim(); return a ? { aim: a.aim, why: a.why } : null; })()} />
           {/* 運営者の企画から案件を作る（運営者だけ。11/30 に運営者が決めた） */}
           {owner && <BriefForm />}
         </div>

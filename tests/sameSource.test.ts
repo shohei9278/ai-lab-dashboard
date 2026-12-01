@@ -42,7 +42,7 @@ test("同じ元の声: 推し枠の事前選考でも、1つに絞る組の2件�
   const skipped: string[] = [];
   const dryCalls: string[] = [];
   const gate = sameSourceGate<X>((v) => want.get(v.id), new Map([[7, "one" as const]]), (v, dry) => { if (dry) dryCalls.push(v.id); return true; }, (v) => skipped.push(v.id));
-  const pick = (accept: (v: X) => boolean) => pickByAims([A, B, C], 2, { useful: 1, spread: 0, return: 0, demand: 0 }, {}, ["useful"], 0, accept).map((v) => v.id);
+  const pick = (accept: (v: X) => boolean) => pickByAims([A, B, C], 2, ["useful"], 0, accept).map((v) => v.id);
   // 2枠の事前選考: 同じ組の B を飛ばして C に進む（経過には残さない）
   assert.deepEqual(pick(gate.peek()), ["A", "C"]);
   assert.deepEqual(dryCalls, ["A", "C"]);

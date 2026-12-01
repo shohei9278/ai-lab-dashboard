@@ -204,7 +204,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
         <div className="space-y-2 border-t border-line pt-3">
           <h3 className="text-sm font-bold">ねらいの配分</h3>
           <p className="text-xs text-muted">
-            アイデアを出すときと、案件にする案を選ぶときの配分です（数の比。0 にしたねらいは出しません）。ねらいごとに、考える順番と採点の観点が変わります。手でアイデアを出すときは、ねらいを1つに絞ることもできます。
+            アイデアを出すときの配分です（数の比。0 にしたねらいは出しません）。案件にする案は、ねらいに関係なく点の高い順に選びます（朝会が優先するねらいを決めた日は、1件目だけそのねらいから）。ねらいごとに、考える順番と採点の観点が変わります。手でアイデアを出すときは、ねらいを1つに絞ることもできます。
           </p>
           <div className="grid gap-4 sm:grid-cols-4">
             {AIM_KEYS.map((a) => (

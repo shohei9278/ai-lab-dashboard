@@ -21,6 +21,7 @@ import { adhocRunning } from "@/lib/adhoc";
 import { members } from "@/lib/weekly";
 import { allToolsDeep, ideaAuthors, newProjectBlock } from "@/lib/loop";
 import { xConfigured } from "@/lib/xPost";
+import { planIdeaAim } from "@/lib/plan";
 
 export const dynamic = "force-dynamic";
 
@@ -129,6 +130,7 @@ export default async function Home() {
               ideaAuthors={ideaAuthors().map((id) => getModel(id).label)}
               ideaBlocked={newProjectBlock()}
               ideaAllDeep={allToolsDeep()}
+              ideaPriority={(() => { const a = planIdeaAim(); return a ? { aim: a.aim, why: a.why } : null; })()}
               viral={{ ready: xConfigured(), yen: Math.round(searchReads(s) * 0.005 * 150) }}
             />
           ) : undefined}

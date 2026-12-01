@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getSettings } from "../src/lib/db";
-import { AIMS, aimOfIdea, aimWeightsOf, aimsByDeficit, alignIdeaAims, allocateAims, dealAims, genresOf, isAim, pickByAims, problemLabel, type Aim, withPriorityAim } from "../src/lib/aims";
+import { AIMS, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, genresOf, isAim, pickByAims, problemLabel, type Aim, withPriorityAim } from "../src/lib/aims";
 
 const W = { spread: 4, useful: 3, return: 2, demand: 1 };
 
@@ -33,17 +33,6 @@ test("ねらい: 枠を配分どおりに割り振り、各社に交互に配る
   assert.deepEqual(allocateAims(0, W), []);
 });
 
-test("ねらい: 案件にするときは、配分に比べて足りないねらいから選ぶ", () => {
-  // まだ何もなければ、いちばん重いねらいから
-  assert.equal(aimsByDeficit(W, {})[0], "spread");
-  // 広がるが3件あれば、役に立つ → また来てもらう → 需要を確かめる → 広がる
-  assert.deepEqual(aimsByDeficit(W, { spread: 3 }), ["useful", "return", "demand", "spread"]);
-  // 絞ったねらいだけ
-  assert.deepEqual(aimsByDeficit(W, { spread: 5 }, ["spread"]), ["spread"]);
-  // 重みが 0 のねらいは選ばない
-  assert.ok(!aimsByDeficit({ ...W, demand: 0 }, { spread: 9, useful: 9, return: 9 }).includes("demand"));
-});
-
 test("ねらい: アイデアのねらいは形とそろえ、決めた値だけ受け付ける", () => {
   assert.equal(aimOfIdea({ aim: "spread", kind: "tool" }), "spread");
   assert.equal(aimOfIdea({ aim: "spread", kind: "lp" }), "demand");
@@ -72,29 +61,32 @@ test("ねらいとジャンルの設定: 配分は0〜10、ジャンルはそろ
   assert.equal(s.ideaGenres, "クイズ,手ざわり");
 });
 
-test("案件にする案の選び方: 足りないねらいの、点の高い案から。下限未満なら次のねらい、どれもなければ点の順", () => {
+test("案件にする案の選び方: ねらいの配分ではなく点の高い順。下限未満しかなければ点の順（12/2 に運営者が決めた）", () => {
   const c = (id: string, aim: Aim, avg: number, author = "x") => ({ id, aim, avg, author });
   const all: Aim[] = ["spread", "useful", "return", "demand"];
   const list = [c("u9", "useful", 9), c("s7", "spread", 7), c("s6", "spread", 6, "y"), c("r8", "return", 8), c("d4", "demand", 4)];
-  // まだ何もない → 広がるの最高点 → 次は役に立つ
-  assert.deepEqual(pickByAims(list, 2, W, {}, all, 5).map((x) => x.id), ["s7", "u9"]);
-  // 広がるがもう多い → 役に立つ → また来てもらう
-  assert.deepEqual(pickByAims(list, 2, W, { spread: 5 }, all, 5).map((x) => x.id), ["u9", "r8"]);
-  // 需要を確かめるが足りなくても、下限（5点）未満の案は選ばない
-  assert.ok(!pickByAims(list, 4, W, { spread: 9, useful: 9, return: 9 }, all, 5).slice(0, 3).some((x) => x.id === "d4"));
+  // 点の高い順（どのねらいが最近足りないかは見ない）
+  assert.deepEqual(pickByAims(list, 3, all, 5).map((x) => x.id), ["u9", "r8", "s7"]);
+  // 12/1 の #85 の回: 7.3点の3件があれば、ねらいが違っても6.3点の案より先に選ぶ
+  const dec1 = [c("mochi", "spread", 7.7, "claude"), c("oil", "useful", 7.3, "claude"), c("mirror", "useful", 7.3, "gemini"), c("cub", "demand", 7.3, "gemini"), c("chips", "spread", 6.3, "gpt"), c("sort", "return", 6.3, "gpt")];
+  assert.deepEqual(pickByAims(dec1, 2, all, 5).map((x) => x.id), ["mochi", "mirror"]);
+  // 下限（5点）未満の案は、下限以上の案があるうちは選ばない
+  assert.ok(!pickByAims(list, 4, all, 5).some((x) => x.id === "d4"));
+  // 作れないねらい（allowed にない）の案は、作れるねらいに下限以上の案があるうちは選ばない
+  assert.deepEqual(pickByAims(list, 2, ["spread", "return"], 5).map((x) => x.id), ["r8", "s7"]);
   // 下限以上の案がどのねらいにもなければ、点の順
-  assert.deepEqual(pickByAims([c("a", "spread", 3), c("b", "useful", 4)], 1, W, {}, all, 5).map((x) => x.id), ["b"]);
+  assert.deepEqual(pickByAims([c("a", "spread", 3), c("b", "useful", 4)], 1, all, 5).map((x) => x.id), ["b"]);
   // 受け付けない案（じっくり案件の上限など）は飛ばして次へ
-  assert.deepEqual(pickByAims(list, 1, W, {}, all, 5, (x) => x.id !== "s7").map((x) => x.id), ["s6"]);
-  // 朝会が優先するねらいを決めたら、1件目はそのねらいの最高点（配分では役に立つが先でも）。2件目からはいつもの配分（11/30 に運営者が決めた）
-  assert.deepEqual(pickByAims(list, 2, W, { spread: 5 }, all, 5, () => true, "spread").map((x) => x.id), ["s7", "u9"]);
-  // 優先するねらいに下限以上の案がない・受け付けられなければ、いつもの配分
-  assert.deepEqual(pickByAims(list, 1, W, { spread: 5 }, all, 5, () => true, "demand").map((x) => x.id), ["u9"]);
-  assert.deepEqual(pickByAims(list, 1, W, { spread: 5 }, all, 5, (x) => x.aim !== "spread", "spread").map((x) => x.id), ["u9"]);
+  assert.deepEqual(pickByAims(list, 1, all, 5, (x) => x.id !== "u9").map((x) => x.id), ["r8"]);
+  // 朝会が優先するねらいを決めたら、1件目はそのねらいの最高点。2件目からは点の高い順（11/30 に運営者が決めた）
+  assert.deepEqual(pickByAims(list, 2, all, 5, () => true, "spread").map((x) => x.id), ["s7", "u9"]);
+  // 優先するねらいに下限以上の案がない・受け付けられなければ、点の高い順
+  assert.deepEqual(pickByAims(list, 1, all, 5, () => true, "demand").map((x) => x.id), ["u9"]);
+  assert.deepEqual(pickByAims(list, 1, all, 5, (x) => x.aim !== "spread", "spread").map((x) => x.id), ["u9"]);
   // いま作れないねらい（allowed にない）は優先しない
-  assert.deepEqual(pickByAims(list, 1, W, { spread: 5 }, ["useful", "return"], 5, () => true, "spread").map((x) => x.id), ["u9"]);
+  assert.deepEqual(pickByAims(list, 1, ["useful", "return"], 5, () => true, "spread").map((x) => x.id), ["u9"]);
   // 同じ点なら、まだ選んでいない作者の案を先にする
-  assert.deepEqual(pickByAims([c("p", "spread", 7, "A"), c("q", "useful", 7, "A"), c("r", "useful", 7, "B")], 2, W, {}, all, 5).map((x) => x.id), ["p", "r"]);
+  assert.deepEqual(pickByAims([c("p", "spread", 7, "A"), c("q", "useful", 7, "A"), c("r", "useful", 7, "B")], 2, all, 5).map((x) => x.id), ["p", "r"]);
 });
 
 test("AIの答えのねらい（PR #84 の ai-review の指摘）: 頼んだねらいにない案は外し、形はねらいに合わせる", () => {

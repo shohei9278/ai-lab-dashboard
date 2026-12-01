@@ -8,7 +8,8 @@ import { AIMS, AIM_KEYS, GENRES, IDEA_MECHANISMS as MECHANISM_LABEL, IDEA_MECHAN
 // blocked: 新しい案件を作れない理由。あるときは、会議と採点だけ行い案件にしない（アイデアの質の確かめには使える）
 // allDeep: ツールを全部じっくり案件として作るとき（loop.ts の allToolsDeep）。「ふつう／じっくり案件だけ」の切り替えを出さない
 // （ふつうで出しても、ツールの案は全部じっくり案件になるので、切り替えの意味が分かりにくい。11/28 に運営者が言った）
-export function IdeaForm({ authors, blocked, allDeep = false }: { authors: string[]; blocked: string | null; allDeep?: boolean }) {
+// priority: 今日の朝会が今のネックから決めた、次のアイデア出しで優先するねらい（plan.ts の planIdeaAim）。おまかせのときに何が多くなるかを出す（12/2 に運営者が決めた）
+export function IdeaForm({ authors, blocked, allDeep = false, priority = null }: { authors: string[]; blocked: string | null; allDeep?: boolean; priority?: { aim: Aim; why: string } | null }) {
   const { run, busy, error } = useLoopAction();
   const [theme, setTheme] = useState("");
   const [count, setCount] = useState(3);
@@ -19,7 +20,8 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
   const deep = (deepPick || !!mechanism) && !allDeep;
   const deepLike = deep || (allDeep && !!mechanism);
   const n = deep || mechanism ? Math.min(count, 2) : count;
-  // ねらい: 空ならおまかせ（設定の配分どおり）。じっくり案件はツールだけなので、需要を確かめる（事前登録LP）は選べない
+  // ねらい: 空ならおまかせ（設定の配分で案を出し、点の高い順に案件にする。朝会が優先するねらいを決めた日は、そのねらいを多めに出し、1件目にする）。
+  // じっくり案件はツールだけなので、需要を確かめる（事前登録LP）は選べない
   const [aim, setAim] = useState<Aim | "">("");
   const aimNow = deepLike && aim && AIMS[aim].kind !== "tool" ? "" : aim;
   // ジャンル: 空なら設定の画面のジャンル（おまかせ）。選んだときは、この1回だけに使い、設定は変えない（11/27 に運営者が決めた）
@@ -88,7 +90,7 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
           className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
           aria-label="ねらい"
         >
-          <option value="">ねらい: おまかせ（配分どおり）</option>
+          <option value="">{priority ? `ねらい: おまかせ（今は「${AIMS[priority.aim].label}」を優先）` : "ねらい: おまかせ（優先なし）"}</option>
           {AIM_KEYS.filter((a) => !deepLike || AIMS[a].kind === "tool").map((a) => <option key={a} value={a}>ねらい: {AIMS[a].label}</option>)}
         </select>
         <select
@@ -145,6 +147,19 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
           アイデアを出す
         </ActionButton>
       </div>
+      {/* おまかせのときに、何が多くなるか（12/2 に運営者が決めた。案件にする案は、ねらいの配分ではなく点の高い順に選ぶ） */}
+      {!aimNow && (
+        <p className="text-xs text-ink-2">
+          {priority ? (
+            <>
+              おまかせでは、今日の朝会が今のネックから決めた<b>「{AIMS[priority.aim].label}」</b>を優先します。各社がこのねらいの案を少なくとも1件ずつ出し、案件にする1件目は、その中で点のいちばん高い案にします。2件目からは点の高い順です。
+              <span className="text-muted">　理由: {priority.why}</span>
+            </>
+          ) : (
+            "おまかせでは、今日は優先するねらいがありません（朝会が決めていない）。設定のねらいの配分で案を出し、点の高い順に案件にします。"
+          )}
+        </p>
+      )}
       {accepted && !busy && (
         <p className="text-sm text-ink-2" role="status">
           受け付けました。3社のアイデア会議は裏で進みます（その日まだなら、先にXの話題の投稿も検索するので、数分かかることがあります）。進み具合はホームのライブで見られ、{blocked ? "今回は案件にしません（会議の記録には残ります）" : "終わると案件の一覧に出ます"}。

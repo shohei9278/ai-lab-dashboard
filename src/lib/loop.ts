@@ -3529,7 +3529,7 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
 type Candidate = { id: number; label: string; author: string; idea: Idea; explore: boolean; avg: number; peerAvg: number | null; top: number | null; pick?: "champion" };
 const AIM_KEYS_ALL: readonly Aim[] = AIM_KEYS;
 const AIM_KEYS_TOOL: Aim[] = AIM_KEYS.filter((a) => AIMS[a].kind === "tool");
-// ねらいの配分を守るために、点の低い案を案件にしない下限（平凡な案は5点前後）。下回るなら配分より点数を優先する
+// 案件にする案の点の下限（平凡な案は5点前後）。作れるねらいにこの点以上の案がなければ、ねらいに関係なく点の高い順（aims.ts の pickByAims）
 const AIM_PICK_FLOOR = 5;
 
 function modelLabel(id: string) {
@@ -3713,11 +3713,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   let needsMade = 0;
   // 今回案件にする、仕組み待ちになる案の数（missingWait.ts）
   let missingMade = 0;
-  // ねらいの配分を守る: 最近30日の案件を数え、配分に比べていちばん足りないねらいから、点の高い案を選ぶ（pickByAims）
-  const aimCounts: Partial<Record<Aim, number>> = {};
-  for (const r of db().prepare("SELECT aim, COUNT(*) AS n FROM projects WHERE demo = 0 AND aim IS NOT NULL AND created_at >= datetime('now', '-30 days') GROUP BY aim").all() as { aim: string; n: number }[]) {
-    if (isAim(r.aim)) aimCounts[r.aim] = r.n;
-  }
+  // 案件にする案は、点の高い順に選ぶ（ねらいの配分では選ばない。12/2 に運営者が決めた。aims.ts の pickByAims）
   let spreadLeft = practice ? Infinity : opts.spreadRoom ?? Infinity;
   // 同じ元の声の組の決め（過半数が「作り分ける」なら組のすべて、ほかは1つに絞る）。絞る組は、点の高い順で先に選ばれた1件だけを案件にする
   const sameDecided = new Map<number, SameSourceChoice>(groups.map((g) => [g.wantId, decideSameSource(sameVotes.get(g.wantId) ?? [])]));
@@ -3801,15 +3797,15 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   const list = candidates.map((c) => ({ c, aim: aimOfIdea(c.idea), avg: c.avg, author: c.author, top: c.top }));
   const champSlot = !practice && !!opts.champion && keep >= 2;
   const { picked, champion } = champSlot
-    ? pickWithChampion(list, keep, weights, aimCounts, allowed, AIM_PICK_FLOOR, accept, gate.peek(), firstAim)
-    : { picked: pickByAims(list, keep, weights, aimCounts, allowed, AIM_PICK_FLOOR, accept, firstAim), champion: null };
+    ? pickWithChampion(list, keep, allowed, AIM_PICK_FLOOR, accept, gate.peek(), firstAim)
+    : { picked: pickByAims(list, keep, allowed, AIM_PICK_FLOOR, accept, firstAim), champion: null };
   // 優先するねらいで選んだか（経過に残す。選べなかったときも理由が分かるように）
   if (priority && !practice && keep > 0) {
     const label = AIMS[priority.aim].label;
     const firstPick = picked[0]?.c;
     // 優先で選んだのは、そのねらいの下限以上の案のときだけ（下限未満の案がふつうの選び方で選ばれたときは、優先で選んだと書かない。PR #267 の ai-review の指摘）
     const used = !!firstAim && !!firstPick && aimOfIdea(firstPick.idea) === priority.aim && firstPick.avg >= AIM_PICK_FLOOR;
-    const text = `今日の朝会がネック「${BOTTLENECK_LABEL[priority.bottleneck].split("（")[0]}」から「${label}」を優先すると決めていた（${priority.why.slice(0, 120)}）。${!firstAim ? `「${label}」はいま作れないため（集客中の上限など）、いつもの配分で選びました` : used ? `1件目は「${label}」の点のいちばん高い案「${firstPick!.idea.title}」にしました` : `「${label}」の案が${AIM_PICK_FLOOR}点以上にないか、上限などで作れなかったため、いつもの配分で選びました`}`;
+    const text = `今日の朝会がネック「${BOTTLENECK_LABEL[priority.bottleneck].split("（")[0]}」から「${label}」を優先すると決めていた（${priority.why.slice(0, 120)}）。${!firstAim ? `「${label}」はいま作れないため（集客中の上限など）、点の高い順で選びました` : used ? `1件目は「${label}」の点のいちばん高い案「${firstPick!.idea.title}」にしました` : `「${label}」の案が${AIM_PICK_FLOOR}点以上にないか、上限などで作れなかったため、点の高い順で選びました`}`;
     liveNote({ who: "システム", provider: null, kind: "優先するねらい", text, batch: batchId });
     logEvent(null, "system", "idea-aim", text);
   }

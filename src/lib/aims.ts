@@ -91,28 +91,18 @@ export function dealAims(aims: Aim[], authors: number): Aim[][] {
   return out;
 }
 
-// 次に案件にするねらい: 配分に比べて、最近の案件でいちばん足りていないもの（同じなら重みの大きいもの）
-// counts は、最近の案件と、今回すでに残した案のねらいごとの数
-export function aimsByDeficit(weights: AimWeights, counts: Partial<Record<Aim, number>>, allowed: readonly Aim[] = AIM_KEYS): Aim[] {
-  const usable = allowed.filter((a) => (weights[a] ?? 0) > 0);
-  const list = usable.length ? usable : [...allowed];
-  const sum = list.reduce((t, a) => t + Math.max(0, weights[a] ?? 0), 0) || list.length;
-  const n = list.reduce((t, a) => t + (counts[a] ?? 0), 0);
-  const share = (a: Aim) => (usable.length ? Math.max(0, weights[a]) / sum : 1 / list.length);
-  return [...list].sort((p, q) => share(q) * (n + 1) - (counts[q] ?? 0) - (share(p) * (n + 1) - (counts[p] ?? 0)) || (weights[q] ?? 0) - (weights[p] ?? 0));
-}
-
-// 採点した案から、keep 件を案件にする
-// 枠ごとに、配分に比べていちばん足りないねらいから、そのねらいで点のいちばん高い案を選ぶ（点が floor 未満の案しかなければ、次に足りないねらいへ。
-// どのねらいにもなければ、ねらいに関係なく点の高い順）。同じ点なら、まだ選んでいない作者の案を先にする
-// accept が false を返した案（じっくり案件の上限など）は、案件にせずに次へ。counts は最近の案件の数（選んだ分を足していく）
-// first: 1件目だけ、配分より先に、このねらいの点のいちばん高い案から選ぶ（朝会が今のネックから決めた、優先するねらい。plan.ts の planIdeaAim。11/30 に運営者が決めた）
-//   このねらいに floor 以上の案がない・どれも accept で外れたときは、ふだんどおり配分で選ぶ
+// 採点した案から、keep 件を案件にする（12/2 に運営者が、ねらいの配分で選ぶのをやめると決めた）
+// - 点の高い順に選ぶ（作ってよいねらい（allowed）で、点が floor 以上の案から。なければ、ねらいに関係なく点の高い順）。同じ点なら、まだ選んでいない作者の案を先にする
+//   前は、直近30日の案件を数え、配分に比べていちばん足りないねらいの案を先に選んでいた。足りないねらいの案は1回に1件ほどしか出ないので、
+//   その1件が下限以上ならほぼ必ず選ばれ、点の高い案が外れていた（12/1 の #85 は6.3点で選ばれ、7.3点の3件が外れた）
+// - accept が false を返した案（じっくり案件の上限など）は、案件にせずに次へ
+// - first: 1件目だけ、このねらいの点のいちばん高い案から選ぶ（朝会が今のネックから決めた、優先するねらい。plan.ts の planIdeaAim。11/30 に運営者が決めた）
+//   このねらいに floor 以上の案がない・どれも accept で外れたときは、点の高い順で選ぶ
+// - ねらいの重み（設定の配分）は、案を出す枠の配り方（allocateAims）にだけ使う
 export function pickByAims<T extends { aim: Aim; avg: number; author: string }>(
-  list: T[], keep: number, weights: AimWeights, counts: Partial<Record<Aim, number>>, allowed: readonly Aim[], floor: number, accept: (x: T) => boolean = () => true, first?: Aim,
+  list: T[], keep: number, allowed: readonly Aim[], floor: number, accept: (x: T) => boolean = () => true, first?: Aim,
 ): T[] {
   const kept: T[] = [];
-  const n = { ...counts };
   const rest = [...list].sort((a, b) => b.avg - a.avg);
   const bestOf = (xs: T[]) => {
     const top = xs[0].avg;
@@ -120,21 +110,12 @@ export function pickByAims<T extends { aim: Aim; avg: number; author: string }>(
     return tied.find((x) => !kept.some((k) => k.author === x.author)) ?? tied[0];
   };
   while (kept.length < keep && rest.length) {
-    let pick: T | undefined;
     const firstOf = !kept.length && first && allowed.includes(first) ? rest.filter((x) => x.aim === first && x.avg >= floor) : [];
-    if (firstOf.length) pick = bestOf(firstOf);
-    else for (const aim of aimsByDeficit(weights, n, allowed)) {
-      const of = rest.filter((x) => x.aim === aim && x.avg >= floor);
-      if (of.length) {
-        pick = bestOf(of);
-        break;
-      }
-    }
-    pick ??= bestOf(rest);
+    const ok = rest.filter((x) => allowed.includes(x.aim) && x.avg >= floor);
+    const pick = bestOf(firstOf.length ? firstOf : ok.length ? ok : rest);
     rest.splice(rest.indexOf(pick), 1);
     if (!accept(pick)) continue;
     kept.push(pick);
-    n[pick.aim] = (n[pick.aim] ?? 0) + 1;
   }
   return kept;
 }
@@ -154,21 +135,18 @@ export function pickChampion<T extends { top: number | null; avg: number }>(rest
 // 推し枠つきで keep 件（2件以上）を選ぶ。keep - 1 件は今までどおり平均点で選び、最後の1件を推し枠にする
 // 推し枠の候補からは、平均点なら最後の1件に選ばれる案を外す（今までと同じ案を推し枠と数えないように。PR #123 の ai-review の指摘）
 // 推し枠の候補は、作ってよいねらい（allowed）で、平均点が下限（floor）以上の案だけ（今までの選ぶ決まりを通す。PR #123 の ai-review の指摘）
-// ねらいの配分（足りないねらいを先にする並べ替え）は当てない（推し枠は、わざと平均点の順から外して選ぶ枠のため。運営者が決めた）
 // peek: accept と同じ条件を、件数を減らさずに確かめる。推し枠に当てはまる案がなければ、平均点の案を選ぶ
 export function pickWithChampion<T extends { aim: Aim; avg: number; author: string; top: number | null }>(
-  list: T[], keep: number, weights: AimWeights, counts: Partial<Record<Aim, number>>, allowed: readonly Aim[], floor: number,
+  list: T[], keep: number, allowed: readonly Aim[], floor: number,
   accept: (x: T) => boolean, peek: (x: T) => boolean, first?: Aim,
 ): { picked: T[]; champion: T | null } {
-  if (keep < 2) return { picked: pickByAims(list, keep, weights, counts, allowed, floor, accept, first), champion: null };
-  const base = pickByAims(list, keep - 1, weights, counts, allowed, floor, accept, first);
+  if (keep < 2) return { picked: pickByAims(list, keep, allowed, floor, accept, first), champion: null };
+  const base = pickByAims(list, keep - 1, allowed, floor, accept, first);
   const rest = list.filter((x) => !base.includes(x));
-  const n = { ...counts };
-  for (const b of base) n[b.aim] = (n[b.aim] ?? 0) + 1;
-  const next = pickByAims(rest, 1, weights, n, allowed, floor, peek)[0];
+  const next = pickByAims(rest, 1, allowed, floor, peek)[0];
   const champion = pickChampion(rest.filter((x) => x !== next && allowed.includes(x.aim) && x.avg >= floor), accept);
   if (champion) return { picked: [...base, champion], champion };
-  return { picked: [...base, ...pickByAims(rest, 1, weights, n, allowed, floor, accept)], champion: null };
+  return { picked: [...base, ...pickByAims(rest, 1, allowed, floor, accept)], champion: null };
 }
 
 // AIの答えのねらいを、頼んだねらいとそろえる

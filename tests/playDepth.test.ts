@@ -5,7 +5,7 @@ import { launch } from "../src/lib/freePage";
 import { db } from "../src/lib/db";
 import { funnel, playDepth as depthOf, playText, spreadPlayNote } from "../src/lib/funnel";
 import { funnelPeople } from "../src/lib/publish";
-import { pickChampion, pickWithChampion, type AimWeights } from "../src/lib/aims";
+import { pickChampion, pickWithChampion } from "../src/lib/aims";
 import { scoreChecks, type HitRow } from "../src/lib/hits";
 import { depthValueOk, playDepth, type DepthEvent } from "../lp-site/src/lp/playDepth";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -180,25 +180,24 @@ test("推し枠: 平均で漏れた案のうち、作者ではない会社のAI�
 });
 
 test("推し枠: 平均点なら最後の1件に選ばれる案は、推し枠の候補から外す（PR #123 の ai-review の指摘）", () => {
-  const w: AimWeights = { spread: 1, useful: 0, return: 0, demand: 0 };
   const x = (name: string, avg: number, top: number | null) => ({ name, aim: "spread" as const, avg, author: name, top });
   const list = [x("a", 8, 8), x("b", 7, 10), x("c", 6, 9), x("d", 5, 6)];
   const peeked: string[] = [];
-  const r = pickWithChampion(list, 2, w, {}, ["spread"], 0, () => true, (c) => { peeked.push(c.name); return true; });
+  const r = pickWithChampion(list, 2, ["spread"], 0, () => true, (c) => { peeked.push(c.name); return true; });
   // b は平均点でも2件目に選ばれるので、推し枠にはせず、平均では漏れた c を推し枠にする
   assert.deepEqual(r.picked.map((c) => c.name), ["a", "c"]);
   assert.equal(r.champion?.name, "c");
   assert.deepEqual(peeked, ["b"]); // 平均点の案は、件数を減らさずに確かめるだけ
   // 推し枠に当てはまる案がなければ、平均点で選ぶ
-  const none = pickWithChampion([x("a", 8, 8), x("b", 7, 10), x("d", 5, 6)], 2, w, {}, ["spread"], 0, () => true, () => true);
+  const none = pickWithChampion([x("a", 8, 8), x("b", 7, 10), x("d", 5, 6)], 2, ["spread"], 0, () => true, () => true);
   assert.deepEqual(none.picked.map((c) => c.name), ["a", "b"]);
   assert.equal(none.champion, null);
   // 作ってよいねらいでない案・平均点が下限より低い案は、推し枠にしない（ねらいの配分は当てない）
   const y = (name: string, aim: "spread" | "useful" | "demand", avg: number, top: number) => ({ name, aim, avg, author: name, top });
-  const ruled = pickWithChampion([y("a", "spread", 8, 8), y("b", "spread", 7, 7), y("c", "demand", 6, 10), y("d", "spread", 4, 10), y("e", "useful", 5, 9)], 2, w, {}, ["spread", "useful"], 5, () => true, () => true);
+  const ruled = pickWithChampion([y("a", "spread", 8, 8), y("b", "spread", 7, 7), y("c", "demand", 6, 10), y("d", "spread", 4, 10), y("e", "useful", 5, 9)], 2, ["spread", "useful"], 5, () => true, () => true);
   assert.equal(ruled.champion?.name, "e");
   // 1件だけ選ぶときは、推し枠を作らない
-  assert.deepEqual(pickWithChampion(list, 1, w, {}, ["spread"], 0, () => true, () => true).picked.map((c) => c.name), ["a"]);
+  assert.deepEqual(pickWithChampion(list, 1, ["spread"], 0, () => true, () => true).picked.map((c) => c.name), ["a"]);
 });
 
 test("採点の答え合わせ: 作者以外のAIが付けた点を、当たった案と当たらなかった案に分け、推し枠と平均の当たりを数える", () => {

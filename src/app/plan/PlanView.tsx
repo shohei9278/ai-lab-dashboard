@@ -70,7 +70,7 @@ export function PlanSummary({ plan }: { plan: PlanRow }) {
           <span className="text-xs text-muted">（おまかせでは、各社がこのねらいの案を少なくとも1件ずつ出し、案件にする1件目には、このねらいの点のいちばん高い案を選ぶ）　理由: {g.content.idea_aim.why}</span>
         </p>
       ) : (
-        <p className="text-xs text-muted">次のアイデア出しで優先するねらい: なし（いつもの配分で出す）</p>
+        <p className="text-xs text-muted">次のアイデア出しで優先するねらい: なし（設定の配分で出し、点の高い順に選ぶ）</p>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
         <Meter label="今日の予定" value={g.done} max={g.total} sub="件 済み" />
