@@ -1414,6 +1414,9 @@ export function stripBlockComments(s: string): string {
 
 // opts.api: 外部の API を使える案件で、承認した API の名前（なければ、window.labApi を使えない）
 // opts.record: URLで呼び出せる記録を使える案件か（なければ、window.labRecord を使えない）
+// その案件で、人が「済み」にして許した仕組み（staticToolIssues の opts）。作ったツールのチェックで使う
+export const toolGates = (p: Pick<ProjectRow, "id" | "needs" | "needs_done">) =>
+  ({ ai: aiAllowed(p), shared: sharedAllowed(p), api: apiAllowedSpecs(p)?.map((s) => s.name), record: recordAllowed(p) });
 export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[]; record?: boolean } = {}): string[] {
   const src = html.replace(/<link[^>]*\bhref\s*=\s*["']https:\/\/fonts\.googleapis\.com\/[^"']*["'][^>]*>/gi, "").replace(/@import\s+url\(\s*["']?https:\/\/fonts\.googleapis\.com\/[^)]*\)\s*;?/gi, "");
   const rules: [RegExp, string][] = [
@@ -1750,7 +1753,9 @@ async function buildTool(p: ProjectRow, shotName: string, instruction?: string, 
   const check = async (h: string): Promise<{ review: Review; test: ToolTest }> => {
     const [ai, test] = await Promise.all([reviewTool(p, h, instruction), testTool(h, shotName, { ...frame, short: shortToolPage(p.aim) })]);
     // Claude Code で作ったツールは、長さの上限をふつうのツールと同じ（80,000文字）にする（AIが1回で書くときだけ、じっくり案件はコードを短めにさせる）
-    const statics = staticToolIssues(h, !!deep && given === undefined);
+    // 人が「済み」にして許した仕組み（その場で AI・共有の保存・外部の API・URLで呼び出せる記録）は、この案件では使ってよい。
+    // 渡さないと、許した案件のツールも「許されていない」と止まり、直しても通らない（案件84 で見つかった）
+    const statics = staticToolIssues(h, !!deep && given === undefined, toolGates(p));
     const tests = testIssues(test);
     const issues = [...statics, ...ai.issues, ...tests];
     // 1回ごとに残す（ツールのチェックの止めた割合を AIの成績に出す。toolCheckStats.ts）
