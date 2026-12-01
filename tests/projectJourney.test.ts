@@ -146,3 +146,12 @@ test("あゆみ: 時刻が同じ直しと教訓は、番号の大きいほうを
     assert.deepEqual(s.lesson.items, ["教訓4", "教訓3", "教訓2", "ほか 1件"]);
   }
 });
+
+test("あゆみ: 公開日時の記録がない古い案件は、いちばん古い版より後の版を直しとして数える（版の並びによらない）", () => {
+  const old = { stage: "live" as const, published_at: null, public_slug: "x" };
+  const versions = [3, 1, 4, 2].map((v) => ({ version: v, created_at: `2026-11-2${v} 00:00:00`, note: `版${v}`, check_verdict: null }));
+  const s = byKey(buildJourney(base(old, { versions })));
+  assert.equal(s.fix.title, "直し 3回");
+  assert.deepEqual(s.fix.items, ["11-24 第4版: 版4", "11-23 第3版: 版3", "11-22 第2版: 版2"]);
+  assert.equal(byKey(buildJourney(base(old))).fix.title, "まだ直していない");
+});

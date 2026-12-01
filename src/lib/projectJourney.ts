@@ -92,7 +92,10 @@ export function buildJourney(x: JourneyInput): JourneyStep[] {
       };
 
   // 直し（公開したあとの版と、この案件の試し）
-  const after = published && p.published_at ? x.versions.filter((v) => v.created_at > p.published_at!) : published ? x.versions.filter((v) => v.version > Math.min(...x.versions.map((w) => w.version))) : [];
+  // 公開日時の記録がない古い案件は、いちばん古い版より後の版を直しとして数える（いちばん古い版の番号は1回だけ数える。PR #278 の ai-review の指摘）
+  const firstVersion = Math.min(...x.versions.map((w) => w.version));
+  const after = !published ? [] : p.published_at ? x.versions.filter((v) => v.created_at > p.published_at!) : x.versions.filter((v) => v.version > firstVersion);
+  // 版のメモと試しの問いは60文字までにする（あゆみを短く保つため。全文は、案件の画面の「版の履歴」と計画の画面にある。PR #278 の ai-review の指摘は直さなかった）
   const fixes = [
     ...after.map((v) => ({
       at: v.created_at, n: v.version,

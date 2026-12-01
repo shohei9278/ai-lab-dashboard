@@ -20,6 +20,8 @@ export function ProjectJourney({ steps }: { steps: JourneyStep[] }) {
             <div className={`min-w-0 flex-1 space-y-0.5 ${s.done ? "" : "text-muted"}`}>
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <span className="text-xs font-medium text-muted">{JOURNEY_LABEL[s.key]}</span>
+                {/* 済んだかどうかは点の塗りで見せているので、読み上げにも伝える（PR #278 の ai-review の指摘） */}
+                <span className="sr-only">（{s.done ? "済み" : "まだ"}）</span>
                 {s.at && <span className="num text-xs text-muted">{s.at}</span>}
               </div>
               <div className={`text-sm ${s.done ? "font-medium" : ""}`}>{s.title}</div>
