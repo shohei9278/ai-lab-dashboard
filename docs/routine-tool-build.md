@@ -28,6 +28,7 @@
    - 依頼文の決まりに「みんなで共有する保存を使える」とある案件だけ、`window.labShared`（pick・score・count）を使えます。選択肢とスコアの決まりは、ツールの最後に `<script type="application/json" id="lab-shared">` で添えます。直すときに `?file=tool` で読んだツールの最後に付いている lab-shared も、消さずに残して入れます。この環境では unavailable を返すので、みんなの数なしで動くことを確かめます
    - 依頼文の決まりに「URLで呼び出せる記録を使える」とある案件だけ、`window.labRecord`（save・load）を使えます。添える決まりはありません。この環境では unavailable（load は URL に番号がなければ none）を返すので、保存なしでもその場で使えることを確かめます
    - 依頼文の決まりに「人が承認した外部の API を使える」とある案件だけ、`window.labApi.call(名前, 引数)` を使えます。呼べる名前・引数・返る項目は、依頼文の決まりに書いてあるものだけです（API の決まりは運営者が承認したときに決まっているので、ツールには添えません）。名前は文字でそのまま書きます。この環境では unavailable を返すので、API なしで（決まった例の値で）動くことを確かめます。提供元の API をこの環境から直接呼んで試すこともしません
+   - 決まったライブラリ（依頼文の決まりの「決まったライブラリだけを使える」に書いた一覧）は、どの案件でも使えます。使うときは、ツールの最後に `<script type="application/json" id="lab-libs">["名前"]</script>` を添えます（書いた名前のライブラリだけを、ページが枠の中に埋め込みます。一覧は `lp-site/src/lp/toolLibs.ts` の `TOOL_LIBS`）。手元で確かめる `scripts/tool-preview.mts` も、同じように埋め込みます。一覧にないライブラリを `<script src>` で読み込んだり、コードに書き写したりはしません。一覧にないものが使いたかったときは、ツールの最後に `<script type="application/json" id="lab-lib-wish">` で名前と使いたかったことを添えます（運営者が次に足すかを決める材料になります）。直すときに `?file=tool` で読んだツールの最後に付いている lab-libs・lab-lib-wish も、消さずに残して入れます
 4. 確かめます
    - `npm ci` のあと、`npx tsx scripts/tool-preview.mts <ツールのHTML>` で、公開と同じ枠に入れたページ（`data/tool-preview/index.html`）を作れます（データは入りません）
    - ブラウザ（Playwright の Chromium）が使えるなら、スマホ幅（360px）で開いて、操作から結果まで動くかを確かめます。動画の台本を付けたら `npx tsx scripts/play-check.mts <ツールのHTML>` でも確かめます（ffmpeg が要ります）

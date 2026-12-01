@@ -45,6 +45,8 @@ import { deepAllowance, draftDeepData, parseUploadedData, sampleRows, type DeepR
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
 import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, redactShown, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
+import { TOOL_LIBS, TOOL_LIBS_MAX, TOOL_LIB_NAMES, toolLibNames } from "../../lp-site/src/lp/toolLibs";
+import { recordToolLibWishes } from "./libWishes";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
   db, getSettings, saveSettings,
@@ -73,6 +75,7 @@ export type Idea = {
   deep_data?: string; // じっくり案件で大きなデータが要るときだけ: 要るデータ（何の一覧で、1件ごとに何を持ち、何件くらいか・鮮度）
   // 使えたら良くなる外部の API（needs に書くほどではないもの。ツールでは使わない。何がどれだけ欲しがられたかを記録し、許すかを人が決める材料にする）
   api_wish?: { name: string; purpose: string; key: boolean; sends: string };
+  lib_wish?: { name: string; purpose: string }; // 使いたいライブラリ（ツールで使える一覧にないもの。libWishes.ts）
   needs?: Need[]; // じっくり案件で、作るのに要るもの（保存の場所・外部のAPI・その場でAIを呼ぶ など。要るものがあれば、人の作業待ちで止める。人が「済み」にしたら作り始める）
   // 実験枠の案で、今ない仕組みが要るとき: 足りない仕組み（explore.ts の missingOf でそろえる。docs/design-idea-free.md）。ふつうの枠では書かない
   missing?: unknown;
@@ -374,6 +377,7 @@ export async function askIdeas(theme: string, count: number, modelId?: string, a
 ${deepRule}
 - じっくり案件で大きなデータ（数百〜${TOOL_DATA_ROWS_MAX}件ほどの一覧。例: 全国の市町村ごとの特徴・数百の職業の特徴）が要るときだけ、deep_data に要るデータ（何の一覧で、1件ごとに何を持ち、何件くらいか）を書く。AIがデータを下書きし、人が確かめてから作る。deep_data には、データがどのくらいの頻度で変わるか（変わらない・年1回・毎月など）と、変わるときに誰がどう更新するかも書く（すぐ古くなるデータ（売り場・配信作品・価格など）は、更新の手立てがなければ出さない）。データが要らないじっくり案件は deep_data を書かない
 - 外部の API・サービスは、案の needs（api）に API の決まりを書いて、人が承認したときだけ使える（下の API の決まり）。API がないと成り立たない案と、本物のデータ（天気・祝日など）を使うことで明らかに良くなる案は、needs（api）を書く。needs に書くほどではないが使えたら良くなる API に気づいたときは、api_wish に書いてよい（API の名前・何に使うか・鍵（APIキー）が要るか・訪問者のどんな情報を送ることになるか。人が次に何を許すかの材料として記録する。api_wish だけの案の solution は、通信なしで作れる形にする）。思いつきで書かず、本当に効くものだけにする
+- ツールでは、決まったライブラリだけを使える（${TOOL_LIB_NAMES.map((n) => `${TOOL_LIBS[n].npm}: ${TOOL_LIBS[n].use.split("。")[0]}`).join(" / ")}）。一覧にないライブラリがあれば明らかに良くなる案では、lib_wish に書いてよい（ライブラリの名前と何に使うか。人が次に何を足すかの材料として記録する。lib_wish だけの案の solution は、一覧のライブラリか、ライブラリなしで作れる形にする）。思いつきで書かず、本当に効くものだけにする
 ${TOOL_API_IDEA_RULE}
 - 次の仕組みは、案の needs に書くと使える（じっくり案件にする。作り始める前に止めて、人が許してから作る。外部の API は人が決まりを承認してから）: ${Object.entries(NEED_KINDS).map(([k, v]) => `${k}（${v.label}: ${v.hint}）`).join(" / ")}。使うと、ねらい（広がる＝人に見せたくなる・役に立つ・また来たくなる）に明らかに効くときは、遠慮せずに needs に書く（例: 入れた言葉にその場で AI が一言返すから人に見せたくなる・みんなの投票の結果が見られるから明日も来たくなる・本物の天気を使うから役に立つ）。飾りとしては使わない（なくても同じように面白い・役立つなら書かない）。needs を書いた案の solution は、その仕組みがある前提で書いてよく、その仕組みが使えないときも遊べる・使える作りにする（「通信なし・保存なし」の決まりは、needs を書かない案だけのもの）
 アイデアごとに、ねらい（aim）を1つ決める。ねらいは、何をもって当たりとするかを決める。形（kind）はねらいから決まる（demand は lp、ほかは tool）。
@@ -402,7 +406,7 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
 - 最初の利用者にどう届くかも、一緒に考える。広告は使わず、フォロワーがほぼいないSNSアカウント（X・Threads・Bluesky への自動投稿ができる）と、運営者の手作業でできる範囲で。「SNSで宣伝する」のような曖昧な書き方ではなく、その対象者がすでに集まっている具体的な場所（検索される言葉・ハッシュタグ・コミュニティ・時期の話題など）と、そこでの見せ方を書く。他人の投稿やQ&Aサイトの質問に、宣伝のための返信・回答をする案や、知らない人へのDM・個別の勧誘は出さない（スパム扱いされやすいため）
 - 自分の投稿だけ（フォロワーほぼ0では、ほとんど表示されない）にせず、運営者が手でできる直接の接点を最低1つ、数つきで channel に入れる（first_test には書かない）。例: 対象の人が集まるコミュニティ・グループの管理者に、紹介してよいか相談する（2か所）/ 対象に当てはまる知人に使ってもらい、感想を聞く（3人）/ ルールで紹介が認められている場（自己紹介・成果物の共有の場など）に1回だけ載せる
 過去の教訓がある場合は必ず踏まえ、既にある案件と重複しないこと。教訓の確かさが「低」のものは仮説として扱い、それだけで題材や対象者を避けない。「最近出た案」と同じ題材・同じ困りごとの言い換えも出さない（別の対象者・別の困りごとを探す）。
-形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）","kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（運営者が手で行う直接の接点も、ここに数つきで書く）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"visits":判断に入る訪問,"days":訪問が少なくても判断する日数,"why":"この案件だけ基準を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"alternative":"代わりになる既存の無料サービスの名前と、それとの違い","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るとき・使うとねらいに明らかに効くときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store は、みんなの投票（決めた選択肢から選んだ人数）・スコアの順位・遊んだ人数を見せるとき（自由な文は保存できない。人が許すまで作り始めない）。api は、外のサービスのデータを呼ぶとき（下の API の決まりを api に書く。人が承認するまで作り始めず、却下されたら案件は終わる））","what":"何が要るか（短く）","why":"なぜ要るか","api":{API の決まり（kind が api のときだけ）}}],${explore ? `"missing":[{"what":"今ない仕組みで、何が要るか","why":"ねらいにどう効くか","how":"どう作れば足りるか（ページの窓口・公開サイトのサーバー・データの置き場など）","human":"人の作業（契約・鍵・審査・お金など。なければ「なし」とだけ書く）"}]（今ない仕組みが要るときだけ）,` : ""}"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"}}]}`,
+形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）","kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（運営者が手で行う直接の接点も、ここに数つきで書く）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"visits":判断に入る訪問,"days":訪問が少なくても判断する日数,"why":"この案件だけ基準を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"alternative":"代わりになる既存の無料サービスの名前と、それとの違い","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るとき・使うとねらいに明らかに効くときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store は、みんなの投票（決めた選択肢から選んだ人数）・スコアの順位・遊んだ人数を見せるとき（自由な文は保存できない。人が許すまで作り始めない）。api は、外のサービスのデータを呼ぶとき（下の API の決まりを api に書く。人が承認するまで作り始めず、却下されたら案件は終わる））","what":"何が要るか（短く）","why":"なぜ要るか","api":{API の決まり（kind が api のときだけ）}}],${explore ? `"missing":[{"what":"今ない仕組みで、何が要るか","why":"ねらいにどう効くか","how":"どう作れば足りるか（ページの窓口・公開サイトのサーバー・データの置き場など）","human":"人の作業（契約・鍵・審査・お金など。なければ「なし」とだけ書く）"}]（今ない仕組みが要るときだけ）,` : ""}"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"},"lib_wish":{"name":"使いたいライブラリの名前（一覧にないもので、あるときだけ）","purpose":"何に使うか"}}]}`,
     // 仮説の基準と、判断で使う目標がずれないように揃える
     user: `テーマ: ${theme ? `${theme}${SEASONAL_THEME_IDEA}` : "おまかせ"}\n件数: ${count}${aims.length ? `\n今回のねらい（この順に1件ずつ出す）: ${aims.map((a, i) => `${i + 1}件目=${a}（${AIMS[a].label}）`).join("、")}` : ""}\nジャンル: ${explore ? `これまで作ったジャンル（これ以外から選ぶ）: ${madeGenres().join("・") || "まだなし"}` : genres.length ? `運営者が選んだもの（合うものがなければ、ないジャンルを使ってよい）: ${genres.join("・")}` : `おまかせ（最近の案件のジャンル: ${recentGenres.join("・") || "まだなし"}。同じジャンルが続かないようにする）`}${explore ? `\n今回は${EXPLORE_LABEL}: まだ作ったことのないジャンルや形（遊び方・見た目・使う場面）を1つ選び、過去の成功に似せないこと。これまでの数字・効いた手・人気のジャンルは、わざと渡していない。題材や対象者も、既にある案件の言い換えにしない${EXPLORE_FREE_RULE}${exploreMissing.length ? `\n今回の各案（この順に）: ${exploreMissing.map((m, i) => `${i + 1}件目=${m ? "今ない仕組みを1つ以上使う案（missing に書く）" : "今ある仕組みで作れる案（missing は書かない）"}`).join("、")}` : ""}` : ""}${deepOnly ? "\n今回は運営者の依頼で、すべてをじっくり案件（kind は tool、deep に何を作り込むかを書く。大きなデータが要るときは deep_data も書く）で出すこと。ふつうの tool の制限では面白さが出ない題材を選ぶ" : ""}${mechanism ? `\n今回は運営者の依頼で、どの案も「${IDEA_MECHANISMS[mechanism]}」を使う案にすること。needs に kind が ${mechanism} のものを必ず書き${mechanism === "api" ? "、API の決まり（api）も添え" : ""}、その仕組みがねらいに明らかに効く使い方にする（飾りで使う案・使わない案は出さない。その仕組みが使えないときも遊べる・使える作りにする）` : ""}\n仮説の判定基準（形ごと。この基準を使うこと）:\n- lp: 訪問者の事前登録率 ${(s.targetSignupRate * 100).toFixed(1)}% 以上\n- tool: 訪問者のうち実際に使った人の割合 ${(s.targetUseRate * 100).toFixed(0)}% 以上（シェア数も参考にする）\n- 判断に入る基準（ねらいごと）: ${aimJudgeLine(s)}。この案件だけ違う時間がかかる理由（例: 週に1回しか使わない道具なので再訪に日がかかる）があれば、judge に書く（ねらいの基準の半分〜1.5倍まで。公開のあとは変えられない）。judge で変わるのは、判断に入る訪問と、訪問が少なくても判断する日数だけ。「広がる」では当たったあとの基準にだけ使い、最初の当たりの判定（公開から${s.spreadJudgeDays}日・遊んだ人${s.spreadHitPlays}人・シェア${s.spreadHitShares}件）は案件ごとには変えられない\n- spread は上の tool の基準に加えて、公開から${s.spreadJudgeDays}日の、遊んだ人の数とシェアの数も見る。return は、何日かあとにまた来た人がいるかも見る${explore ? "" : `\n\n参考のヒント（使わなくてよい。${theme ? "テーマ自体が季節や行事でなければ、" : ""}季節もの以外のアイデアも半分以上出すこと）\n時期のネタ:\n${seasonalContext(new Date(), s.trendNotes)}\n\n${trendsText() || "（いまの話題はまだ取得していません）"}\n\n過去の教訓（${LESSON_USE_RULE}。lessons_used に書く）:\n${lessons}${hitsText()}${hotIdeaHint()}`}\n\n既にある案件:\n${existing}\n\n最近出た案（選ばれなかったものも含む。同じ題材は出さない）:\n${recent}${explore ? "" : `${viralHints("idea")}${wantsText()}${planIdeaNote()}\n\n${outsideText()}（アイデア出しでは、実際の人が何に困ったか・何に反応したかを、題材や届け方の参考にする）\n${researchText()}`}`,
     validate: (v): v is { ideas: Idea[] } => isObj(v) && Array.isArray(v.ideas) && v.ideas.length > 0 && v.ideas.every(isIdea),
@@ -1443,6 +1447,12 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
       if (unknown.length) issues.push(`承認していない外部の API（${unknown.join("・")}）を呼んでいる（呼べるのは ${opts.api.join("・")}）`);
     }
   }
+  // 使うライブラリ（lab-libs）は、一覧にある名前を決まった書き方で書く。使っているのに書き忘れたものも止める（書かないと読み込まれず、動かない。toolLibs.ts）
+  const libs = toolLibNames(html);
+  if (libs.error) issues.push(libs.error);
+  if (libs.unknown.length) issues.push(`使えないライブラリ（${libs.unknown.join("・")}）を lab-libs に書いている（使えるのは ${TOOL_LIB_NAMES.join("・")}。使いたいものは lab-lib-wish に書く）`);
+  const missingLibs = TOOL_LIB_NAMES.filter((n) => !libs.names.includes(n) && TOOL_LIBS[n].detect.test(stripBlockComments(src)));
+  if (!libs.error && missingLibs.length) issues.push(`ライブラリ（${missingLibs.join("・")}）を使っているのに、lab-libs に書いていない（書かないと読み込まれない）`);
   const max = deep ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
   if (html.length > max) issues.push(`長すぎる（${html.length}文字。${max}文字以内${deep ? "。データは window.labData のまま使い、コードに書き写さない" : ""}）`);
   if (!/<script[\s>]/i.test(html)) issues.push("スクリプトがなく、ツールとして動かない");
@@ -1551,6 +1561,13 @@ ${list}
 // shared: みんなで共有する保存を使える案件か（人が許した案件だけ。toolAi.ts の sharedAllowed。ルーティンへの依頼文だけで渡す）
 // api: 外部の API を使える案件の、承認した API の決まり（toolApiApproval.ts の apiAllowedSpecs。ルーティンへの依頼文だけで渡す）
 // record: URLで呼び出せる記録を使える案件か（人が許した案件だけ。toolAi.ts の recordAllowed。ルーティンへの依頼文だけで渡す）
+// ツールで使える決まったライブラリ（toolLibs.ts。12/1 に運営者が決めた）。ページが枠の中に埋め込むので、外から読み込まない
+// 一覧にないものが使いたかったときは lab-lib-wish に書かせ、多いものから運営者が足すかを決める（libWishes.ts）
+export const TOOL_LIBS_RULE = `- 決まったライブラリだけを使える（外から読み込まない。ページが枠の中のツールより前に埋め込む）。使うときは、ツールの HTML の最後に <script type="application/json" id="lab-libs">["名前", …]</script> を1つ添える（${TOOL_LIBS_MAX}つまで）。使えるもの: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version}。${TOOL_LIBS[n].use}）`).join(" / ")}
+  - lab-libs に書いていないライブラリは読み込まれない。一覧にないライブラリを <script src> で読み込んだり、コードに書き写したりしない
+  - 一覧にないライブラリがあれば明らかに良くなったときは、ツールの HTML の最後に <script type="application/json" id="lab-lib-wish">[{"name":"ライブラリの名前","purpose":"何に使いたかったか"}]</script> を添える（3つまで。使えるようにするかは運営者が決める）。そのツールは、一覧のライブラリか、ライブラリなしで作る
+  - ライブラリなしで十分に作れるものに、無理に使わない`;
+
 export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false, shared = false, api: ToolApiSpec[] | null = null, record = false): string {
   return `守ること:
 - 1つのHTMLの断片だけを書く（<style> と <script> を含めてよい。<html><head><body> は書かない）
@@ -1559,6 +1576,7 @@ ${ASSET_RULE}
 - localStorage・sessionStorage・Cookie・IndexedDB・alert・confirm・prompt・window.open は使えない（エラーになる）。別のページを開くリンクも動かない
 - 次に開いたときにも残したいもの（見つけたもの・最高記録など）は、window.labStore で残せる。window.labStore && window.labStore.get() で前の値（なければ null）、window.labStore.set(値) で残す（どちらも Promise。値は JSON にできる形で${TOOL_STORE_MAX.toLocaleString("en-US")}文字まで。そのツール専用で、使う人のブラウザの中にだけ残る）。ないとき・残せないときも、その場では遊べる作りにする
 ${MOTION_RULE}
+${TOOL_LIBS_RULE}
 ${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}${record ? `${TOOL_RECORD_RULE}\n` : ""}${api?.length ? `${toolApiRule(api)}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
 - フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai || shared || record || api?.length ? `（例外は、${[ai ? "訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すとき" : "", shared ? "訪問者が選んだ・遊び終えたときに、選んだ番号とスコアの数だけを window.labShared に渡すとき" : "", record ? "訪問者が保存のボタンを押したときに、決めた項目の数だけを window.labRecord.save に渡すとき" : "", api?.length ? "訪問者が選んだ・押したときに、決まりの引数だけを window.labApi.call に渡すとき" : ""].filter(Boolean).join("と、")}だけ）` : ""}
 - 名前・メールアドレスなど個人を特定できる情報は入力させない
@@ -1652,7 +1670,7 @@ async function reviewTool(p: ProjectRow, html: string, instruction?: string): Pr
     projectId: p.id,
     system: `あなたはWebツールの公開前チェック担当です。コードを読んで、次の点に1つでも当てはまれば ok を false にし、issues に具体的に書きます。
 - 文法の誤りや、ボタンを押しても何も起きない・結果が出ないなど、動かない箇所がある
-- 外部への通信、外部ファイルの読み込み、保存領域・Cookie・alert・window.open を使っている（Google Fonts の読み込みと、window.labAssets のイラストを <img> で出すこと、window.labAssets.images の画像（人が入れた素材）を <img>・Image・canvas・WebGL で使うこと、window.labStore（ページが用意した記録の窓口）で記録を残すことは問題にしない）${toolGateNote(p)}${p.deep ? `（このツールはじっくり案件${p.deep_need ? "。先に置かれた window.labData を読むことも問題にしない。window.labData の中身をコードに書き写していたら問題にする）\n- 遊びのための見立てのデータを、事実のように見せている" : "）"}` : ""}
+- 外部への通信、外部ファイルの読み込み、保存領域・Cookie・alert・window.open を使っている（Google Fonts の読み込みと、window.labAssets のイラストを <img> で出すこと、window.labAssets.images の画像（人が入れた素材）を <img>・Image・canvas・WebGL で使うこと、window.labStore（ページが用意した記録の窓口）で記録を残すこと、lab-libs に書いた決まったライブラリ（ページが枠の中に埋め込む。${TOOL_LIB_NAMES.join("・")}）を使うこと・lab-lib-wish を添えることは問題にしない）${toolGateNote(p)}${p.deep ? `（このツールはじっくり案件${p.deep_need ? "。先に置かれた window.labData を読むことも問題にしない。window.labData の中身をコードに書き写していたら問題にする）\n- 遊びのための見立てのデータを、事実のように見せている" : "）"}` : ""}
 - 個人を特定できる情報を入力させている
 - 架空の統計を事実のように書いている、医療・法律・お金の助言をしている、誰かを傷つける・差別的な内容がある
 - 実在の人物・団体について、不正確そうなデータを使っている
@@ -1767,6 +1785,7 @@ async function buildTool(p: ProjectRow, shotName: string, instruction?: string, 
     // 人とここで確かめながら作ったものなので、AIは書き直さない。チェックで残った指摘は、公開の判断待ちに出す（直すなら、また開発待ちにする）
     const r0 = await check(given);
     if (!r0.review.ok) logEvent(p.id, "ai", "review", `Claude Code で作ったツールのチェックで指摘があります（公開の判断待ちに出します）: ${r0.review.issues.join(" / ").slice(0, 300)}`);
+    recordToolLibWishes(p.id, given); // 一覧にないけれど使いたかったライブラリ（lab-lib-wish。libWishes.ts）
     return { html: given, ...r0, model, rewrites: 0, deep: deep ? { ...(deep.data ? { data: deep.data.rows } : {}), fonts: true } : null };
   }
   let html = await write(instruction, prevHtml);
@@ -1816,6 +1835,7 @@ async function buildTool(p: ProjectRow, shotName: string, instruction?: string, 
       }
     }
   }
+  recordToolLibWishes(p.id, html); // 一覧にないけれど使いたかったライブラリ（lab-lib-wish。libWishes.ts）
   return { html, ...r, model, rewrites, deep: deep ? { ...(deep.data ? { data: deep.data.rows } : {}), fonts: true } : null };
 }
 

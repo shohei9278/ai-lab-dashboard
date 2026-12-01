@@ -1,0 +1,111 @@
+import "./setup";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { test } from "node:test";
+import { db } from "../src/lib/db";
+import { staticToolIssues, toolRules } from "../src/lib/loop";
+import { libWishSummary, recordToolLibWishes, toolLibWishes } from "../src/lib/libWishes";
+import { launch } from "../src/lib/freePage";
+import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
+import { TOOL_LIBS, TOOL_LIB_NAMES, libScripts, libsForHtml, loadToolLibs, toolLibNames } from "../lp-site/src/lp/toolLibs";
+
+// ツールで使えるライブラリ（toolLibs.ts。12/1 に運営者が決めた）: 決まった版を置き、ツールが lab-libs で書いたときだけ枠の中に埋め込む
+
+const tag = (v: unknown) => `<script type="application/json" id="lab-libs">${JSON.stringify(v)}</script>`;
+
+test("ライブラリの中身: 置いた中身が一覧の sha256 と同じで、1行（ツールの行の番号をずらさない）・枠のスクリプトを閉じる文字がない", async () => {
+  const libs = await loadToolLibs(TOOL_LIB_NAMES);
+  for (const n of TOOL_LIB_NAMES) {
+    const src = libs[n]!;
+    assert.equal(crypto.createHash("sha256").update(src).digest("hex"), TOOL_LIBS[n].sha256, `${n}: 中身が変わった（scripts/vendor-tool-libs.mts で取り直し、差分を読んでから sha256 を直す）`);
+    assert.ok(![...src].some((c) => [10, 13, 0x2028, 0x2029].includes(c.charCodeAt(0))), `${n}: 改行がある`);
+    assert.match(src, new RegExp(`^/\\*! ${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version} \\| Copyright`), `${n}: 先頭の著作権の表示`);
+  }
+  // 中身に </script があっても、埋め込んだ枠のスクリプトは閉じない
+  assert.equal(libScripts({ matter: "var s='</script>';" }), "<script>var s='<\\/script>';</script>");
+});
+
+test("lab-libs の読み方: 一覧の名前だけを使い、書き方が違うもの・多すぎるものはエラーにする", () => {
+  assert.deepEqual(toolLibNames("<p>x</p>"), { names: [], unknown: [], error: null });
+  assert.deepEqual(toolLibNames(`<p>x</p>${tag(["matter", " noise ", "matter"])}`), { names: ["matter", "noise"], unknown: [], error: null });
+  assert.deepEqual(toolLibNames(tag(["matter", "three"])), { names: ["matter"], unknown: ["three"], error: null });
+  assert.match(toolLibNames('<script type="application/json" id="lab-libs">matter</script>').error ?? "", /JSON/);
+  assert.match(toolLibNames(tag({ matter: true })).error ?? "", /配列/);
+  assert.match(toolLibNames(tag(["matter"]) + tag(["noise"])).error ?? "", /2つ以上/);
+  assert.match(toolLibNames('<script id="lab-libs">["matter"]</script>').error ?? "", /application\/json/);
+});
+
+test("枠の中身: 書いたライブラリだけを、ツールより前に1行で埋め込む（書かなければ何も埋め込まない）", async () => {
+  const html = `<div id="a"></div><script>window.ok = !!window.Matter;</script>${tag(["matter"])}`;
+  const doc = wrapToolHtml(html, { libs: await libsForHtml(html) });
+  const [head, body] = doc.split("<body>");
+  assert.ok(head.includes(TOOL_LIBS.matter.npm) && !head.includes(TOOL_LIBS.confetti.npm));
+  assert.ok(!head.includes("\n"), "ツールより前に改行がない（ツールの行の番号がずれない）");
+  assert.ok(body.startsWith('<div id="a">'));
+  assert.equal(await libsForHtml("<p>x</p>"), undefined);
+  assert.ok(!wrapToolHtml("<p>x</p>").includes(TOOL_LIBS.matter.npm));
+});
+
+test("公開前のチェック: 一覧にない名前・書き方の違い・書き忘れを止め、書いて使うものは止めない。作る決まりにも一覧を渡す", () => {
+  const code = '<canvas id="c"></canvas><script>var e = Matter.Engine.create();</script>';
+  assert.deepEqual(staticToolIssues(`${code}${tag(["matter"])}`), []);
+  assert.ok(staticToolIssues(code).some((x) => x.includes("lab-libs に書いていない")));
+  assert.ok(staticToolIssues(`${code}${tag(["matter", "three"])}`).some((x) => x.includes("使えないライブラリ（three）")));
+  assert.ok(staticToolIssues(`<script>1</script><script type="application/json" id="lab-libs">matter</script>`).some((x) => x.includes("JSON")));
+  // コメントの中の名前では止めない
+  assert.deepEqual(staticToolIssues("<script>/* Matter.Engine を使わずに書いた */ var a = 1;</script>"), []);
+  const rules = toolRules(null);
+  for (const n of TOOL_LIB_NAMES) assert.ok(rules.includes(`${n}（${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version}`), n);
+  assert.match(rules, /lab-lib-wish/);
+});
+
+test("使いたいライブラリ: ツールの lab-lib-wish（同じ案件・同じ名前は1件）とアイデアの lib_wish を名前ごとに数える", () => {
+  db().exec("DELETE FROM tool_lib_wishes; DELETE FROM idea_candidates");
+  const wish = (v: unknown) => `<script>1</script><script type="application/json" id="lab-lib-wish">${JSON.stringify(v)}</script>`;
+  assert.deepEqual(toolLibWishes(wish([{ name: "three.js", purpose: "3D の部屋" }, { name: "", purpose: "x" }])), [{ name: "three.js", purpose: "3D の部屋" }]);
+  assert.deepEqual(toolLibWishes(wish({ name: "Tone.js", purpose: "音" })), [{ name: "Tone.js", purpose: "音" }]);
+  assert.deepEqual(toolLibWishes("<script>1</script>"), []);
+  const p = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id) VALUES ('t', 't', 'p', 's', 'h', 'r', 'idea', 'claude')").run().lastInsertRowid);
+  assert.equal(recordToolLibWishes(p, wish([{ name: "three.js", purpose: "3D の部屋" }])), 1);
+  assert.equal(recordToolLibWishes(p, wish([{ name: "Three", purpose: "作り直し" }])), 0, "同じ案件・同じ名前（.js と大文字・小文字をそろえる）は数え直さない");
+  const idea = (title: string, lib_wish: unknown) => db().prepare("INSERT INTO idea_candidates (batch_id, label, author_model, title, payload) VALUES ('b', 'A', 'claude-opus-5-5', ?, ?)").run(title, JSON.stringify({ title, lib_wish }));
+  idea("立体の迷路", { name: "three", purpose: "立体の迷路" });
+  idea("物理のおもちゃ", { name: "matter-js", purpose: "積み木" });
+  idea("ない", null);
+  const sum = libWishSummary(30);
+  assert.deepEqual(sum.map((s) => [s.name, s.ideas, s.tools, s.available]), [["three", 1, 1, false], ["matter-js", 1, 0, true]]);
+  assert.deepEqual(sum[0].purposes, ["立体の迷路", "3D の部屋"]);
+});
+
+test("枠の中で動く: CSP を変えずに、埋め込んだ matter・confetti・noise が使える（外から読み込まない）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    const requests: string[] = [];
+    page.on("request", (r) => { if (!r.url().startsWith("about:") && !r.url().startsWith("data:")) requests.push(r.url()); });
+    const html = `<canvas id="c" width="200" height="200"></canvas><script>
+      var out = {};
+      try {
+        var engine = Matter.Engine.create();
+        var ball = Matter.Bodies.circle(100, 0, 10);
+        Matter.Composite.add(engine.world, [ball, Matter.Bodies.rectangle(100, 190, 200, 20, { isStatic: true })]);
+        for (var i = 0; i < 60; i++) Matter.Engine.update(engine, 1000 / 60);
+        out.fell = ball.position.y > 10;
+        var fire = confetti.create(document.getElementById("c"), { resize: false, useWorker: false });
+        fire({ particleCount: 5 });
+        out.confetti = typeof fire === "function";
+        var n = new SimplexNoise(function () { return 0.5; });
+        out.noise = typeof n.noise2D(0.3, 0.7) === "number";
+      } catch (e) { out.error = String(e); }
+      parent.postMessage({ result: out }, "*");
+    </script>${tag(["matter", "confetti", "noise"])}`;
+    await page.setContent('<iframe id="f" sandbox="allow-scripts"></iframe><script>addEventListener("message", function (e) { if (e.data && e.data.result) window.__result = e.data.result; });</script>');
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
+    await page.waitForFunction("!!window.__result", null, { timeout: 5000 });
+    assert.deepEqual(await page.evaluate("window.__result"), { fell: true, confetti: true, noise: true });
+    assert.deepEqual(requests, [], "外への読み込みがない");
+  } finally {
+    await browser.close();
+  }
+});

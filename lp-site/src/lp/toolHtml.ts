@@ -4,6 +4,7 @@ import { TOOL_AI_INPUT_MAX, TOOL_AI_WAIT_MS } from "./toolAi";
 import { TOOL_SHARED_WAIT_MS } from "./toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_WAIT_MS } from "./toolRecord";
 import { TOOL_API_RETURNS_MAX, TOOL_API_WAIT_MS } from "./toolApi";
+import { libScripts, type ToolLibName } from "./toolLibs";
 
 // ツール本体を、隔離された枠に入れるページの形にする。公開サイト・プレビュー・公開前の自動テストで同じものを使う
 // - CSP で外部への通信や外部ファイルの読み込みを止める
@@ -98,7 +99,9 @@ var AR=["unavailable","limit","invalid","failed"];window.labApi={call:function(n
 //   （:where で重みを 0 にするだけだと、ツールが @layer の中で決めた指定に負けない。PR #215 のレビューの指摘）
 //   html・body の余白も 0 にする（同じ無名の @layer。ツールが自分で余白を決めたときは、そちらを使う）。ブラウザの初めからの余白（上下8pxずつ）が残ると、
 //   中身を画面の高さ（100dvh）にしたツールが枠より16px高くなり、枠の中が上下にスクロールした（#73。運営者が原因を見つけた）
-export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean } = {}): string {
+// libs: ツールが lab-libs で書いた、使ってよいライブラリの中身（toolLibs.ts の loadToolLibs で読み込んだもの）。ツールより前に埋め込む（外から読み込まないので CSP は変えない）
+//   中身は1行なので、ツールの行の番号はずれない
+export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; libs?: Partial<Record<ToolLibName, string>> } = {}): string {
   const imgOrigin = originOf(opts.illustration);
   const images = toolImagesOf(opts.images, true);
   const imgOrigins = [...new Set([imgOrigin, ...Object.values(images ?? {}).map(originOf)].filter((o): o is string => !!o))];
@@ -107,6 +110,6 @@ export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boo
   // データの中の文字で </script> を閉じられないように、< と行区切りの文字を書き換える
   const data = opts.data ? `<script>window.labData=${JSON.stringify(opts.data).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")};</script>` : "";
   const assets = `<script>window.labAssets=${JSON.stringify({ ...(imgOrigin ? { illustration: opts.illustration } : {}), ...(images ? { images } : {}) }).replace(/</g, "\\u003c")};</script>`;
-  return `<!doctype html><html lang="ja"><head>${head}${ERROR_CATCH}${data}${assets}</head><body>${html}${BRIDGE}</body></html>`;
+  return `<!doctype html><html lang="ja"><head>${head}${ERROR_CATCH}${data}${assets}${libScripts(opts.libs)}</head><body>${html}${BRIDGE}</body></html>`;
 }
 

@@ -7,6 +7,7 @@ import { playDepth, type DepthEvent } from "./playDepth";
 import { fitScale } from "./inApp";
 import type { ToolImages } from "./content";
 import { wrapToolHtml } from "./toolHtml";
+import { loadToolLibs, toolLibNames, type ToolLibName } from "./toolLibs";
 import { relayToolAiAsk, type ToolAiAnswer } from "./toolAi";
 import { relayToolShared, type ToolSharedAnswer, type ToolSharedOp } from "./toolShared";
 import { relayToolApi, type ToolApiAnswer, type ToolApiCall } from "./toolApi";
@@ -51,8 +52,22 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   const store = useRef<StoreBackend | null>(null);
   // 動きのセンサーの窓口（許可・最初の知らせの確かめ・枠への中継は toolMotion.ts の motionGate）。ask: ボタンを出しているか
   const [ask, setAsk] = useState(false);
+  // ツールが lab-libs で書いたライブラリ（toolLibs.ts）。名前ごとに分けて読み込み、そろうまでは枠を作らない（ライブラリより先にツールが動かないように）
+  // 読み込めなかったときは、ライブラリなしで枠を作る（ツールの側でエラーになれば、いつものエラーの知らせで分かる）
+  const libKey = toolLibNames(html).names.join(",");
+  const [libs, setLibs] = useState<{ key: string; src: Partial<Record<ToolLibName, string>> } | null>(null);
+  useEffect(() => {
+    if (!libKey) return;
+    let live = true;
+    loadToolLibs(libKey.split(",") as ToolLibName[]).then(
+      (src) => { if (live) setLibs({ key: libKey, src }); },
+      () => { if (live) setLibs({ key: libKey, src: {} }); },
+    );
+    return () => { live = false; };
+  }, [libKey]);
+  const libsReady = !libKey || libs?.key === libKey;
   // 枠の中身（srcDoc）ごとに作り直す。中身が入れ替わったら、前のツールの許可・受け取り・待っている頼みを片付ける
-  const doc = wrapToolHtml(html, { data, fonts, illustration, images, fill });
+  const doc = libsReady ? wrapToolHtml(html, { data, fonts, illustration, images, fill, libs: libKey ? libs?.src : undefined }) : "";
   const gate = useRef<ReturnType<typeof motionGate> | null>(null);
   // 遊びの深さ（公開サイトで onDepth があるときだけ）。中身が入れ替わったら、測り直す
   const depthCb = useRef(onDepth);
@@ -156,6 +171,9 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
 
   return (
     <div ref={box} style={{ position: "relative", height: fill ? "100%" : undefined, overflow: scaled ? "hidden" : undefined }}>
+    {!libsReady ? (
+      <div style={{ width: "100%", height: fill ? "100%" : height, display: "grid", placeItems: "center", fontSize: 13, opacity: 0.6 }}>読み込んでいます…</div>
+    ) : (
     <iframe
       key={doc}
       ref={ref}
@@ -169,6 +187,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
           : { width: "100%", height: fill ? "100%" : height, border: 0, display: "block" }
       }
     />
+    )}
     {ask && (
       <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, padding: 16, background: "rgba(6,10,26,.62)", color: "#fff", textAlign: "center" }}>
         <button type="button" onClick={() => gate.current?.tap()} style={{ minHeight: 48, padding: "0 22px", borderRadius: 999, border: 0, background: "#fff", color: "#141a2a", fontSize: 15, fontWeight: 700 }}>

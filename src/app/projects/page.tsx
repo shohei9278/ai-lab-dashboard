@@ -8,6 +8,7 @@ import { getModel } from "@/lib/models";
 import { IdeaForm } from "@/components/IdeaForm";
 import { BriefForm } from "@/components/BriefForm";
 import { ApiWishes } from "@/components/ApiWishes";
+import { LibWishes } from "@/components/LibWishes";
 import { DailyCard } from "@/components/DailyCard";
 import { isOwner } from "@/lib/viewer";
 import { NEEDS_STALE_DAYS, needsGroups, needsProjects } from "@/lib/needs";
@@ -102,6 +103,7 @@ export default async function ProjectsPage() {
         </div>
         <NeedsQueue />
         <ApiWishes />
+        <LibWishes />
       </section>
     </div>
   );

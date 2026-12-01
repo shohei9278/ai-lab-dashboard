@@ -13,6 +13,7 @@ import { recordToMp4 } from "./videoRender";
 import { limitTags, tagHints, tagRule } from "./hashtags";
 import { wrapToolHtml } from "../../lp-site/src/lp/toolHtml";
 import type { ToolImages } from "../../lp-site/src/lp/content";
+import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 
 // 動くツールを遊ぶ様子の、縦長の短い動画（SNSに投稿するため）
 // AIが遊び方の台本（押すボタン・入れる値）を書き、本物のブラウザでツールを動かして録画する。録画のコマをAIが見て、伝わるかを確かめる
@@ -281,7 +282,9 @@ iframe{position:absolute;top:${TOP}px;left:0;width:${PHONE_W}px;height:${(1920 -
 addEventListener("message",function(e){var f=document.getElementById("f");if(!f||e.source!==f.contentWindow||!e.data||(e.data.__lab!=="ai-ask"&&e.data.__lab!=="shared"&&e.data.__lab!=="api")||!e.ports[0])return;e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()});
 </script>`);
     const frameEl = page.locator("#f");
-    await frameEl.evaluate((el, html) => { (el as HTMLIFrameElement).srcdoc = html; }, wrapToolHtml(toolHtml, opts));
+    // lab-libs で書いたライブラリも、公開サイトと同じく枠の中に埋め込む（toolLibs.ts）
+    const doc = wrapToolHtml(toolHtml, { ...opts, libs: await libsForHtml(toolHtml) });
+    await frameEl.evaluate((el, html) => { (el as HTMLIFrameElement).srcdoc = html; }, doc);
     await page.waitForTimeout(400);
     const frame = page.frames().find((f) => f.parentFrame());
     if (!frame) throw new Error("ツールの枠を開けませんでした");

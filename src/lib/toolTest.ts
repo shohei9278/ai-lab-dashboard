@@ -6,6 +6,7 @@ import { PLAY_MIN_HEIGHT } from "../../lp-site/src/lp/inApp";
 import type { ToolImages } from "../../lp-site/src/lp/content";
 import { dataDir } from "./db";
 import { launchBrowser } from "./browser";
+import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 
 // 動くツールを、公開する前に本物のブラウザ（スマホの画面幅）で動かして確かめる
 // - 開いたとき・操作したときにエラーが出ないか
@@ -58,7 +59,8 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(`エラー: ${e.message}`));
     page.on("console", (m) => { if (m.type() === "error") errors.push(`コンソール: ${m.text()}`); });
-    await page.setContent(wrapToolHtml(html, { data: opts.data, fonts: opts.fonts, images: opts.images }), { waitUntil: "load", timeout: 10_000 });
+    // lab-libs で書いたライブラリも、公開サイトと同じく枠の中に埋め込む（toolLibs.ts）
+    await page.setContent(wrapToolHtml(html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
     // 一覧のカードとシェア画像に使う、何も押す前の1画面（撮れなくてもテストは続ける）
     const firstShot = `${name.replace(/[^a-z0-9-]/gi, "_")}-first.png`;
@@ -167,7 +169,7 @@ async function motionCheck(ctx: BrowserContext, html: string, opts: { data?: unk
   try {
     // ツールより前に仕掛けを入れ、枠の仕組みが window.labMotion を置いた時点で、頼まれたかを覚えるものに替える
     // （読み込みのあとで替えると、読み込み中に頼むツールや、labMotion を変数に取っておくツールを見逃す。PR #125 の ai-review の指摘）
-    await page.setContent(wrapToolHtml(MOTION_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images }), { waitUntil: "load", timeout: 10_000 });
+    await page.setContent(wrapToolHtml(MOTION_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
     const asked = () => page.evaluate("!!window.__labMotionAsked") as Promise<boolean>;
     // 押したものは、そのときの画面の中身と組で覚える。画面の中身が変わったら、同じ名前のボタン（「次へ」など）もまた押せる（PR #125 の ai-review の指摘）
