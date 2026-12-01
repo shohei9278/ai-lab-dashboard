@@ -26,6 +26,7 @@ export type TrialRow = {
   final_visits: number | null; final_conversions: number | null;
   branches: string | null; matched_branch: number | null;
   started_at: string | null; // 変えたことが届いた（予定が済んだ）時刻（UTC）。空は開始待ち
+  legacy_clock: number; // 1: 前からある試し（入れた時刻から数えていたもの。started_at を足したときに付けた）
 };
 export type TrialBranch = { if: string; then: string };
 export const TRIAL_BRANCHES = { min: 2, max: 3 };
@@ -62,12 +63,13 @@ export const TRIAL_HOURS = { min: 24, max: 168 };
 // 判定の朝の朝会は判定日時の数分前に動き、翌朝まで判定されなかった（提案箱 #121）。この分だけ先の試しも、判定日時が来たとみなす
 // （24時間の試しを23時間で判定しないよう、1時間より短くする）
 export const TRIAL_DUE_GRACE_MS = 30 * 60_000;
-// 前からある試し（入れた時刻から数えていたもの。started_at が created_at と同じ）か。届いた時から数える新しい試しとは、始まりの日と判定の余裕を分ける（PR #275 の ai-review の指摘）
-const isLegacy = (t: Pick<TrialRow, "started_at" | "created_at">) => !!t.started_at && t.started_at === t.created_at;
+// 前からある試し（入れた時刻から数えていたもの）か。届いた時から数える新しい試しとは、始まりの日と判定の余裕を分ける（PR #275 の ai-review の指摘）
+// 時刻が同じかでは見分けない（新しい試しでも、入れた時刻と届いた時刻が同じ秒になりうるため）。started_at を足したときにだけ付けた印で見る
+const isLegacy = (t: Pick<TrialRow, "legacy_clock">) => t.legacy_clock === 1;
 // 判定日時がまだ来ていないか。余裕（TRIAL_DUE_GRACE_MS）は、判定日時が朝会の数分後になる前からある試しだけ。
 // 新しい試しは判定日時が日の終わり（0時）なので、余裕を付けると、夜の作り直しで最後の日がそろう前に判定してしまう
-const notYet = (t: Pick<TrialRow, "started_at" | "created_at">, judgeAt: string, now: number) => ms(judgeAt) > now + (isLegacy(t) ? TRIAL_DUE_GRACE_MS : 0);
-const isWaiting = (t: Pick<TrialRow, "judge_at" | "started_at" | "created_at">, now: number) => !t.started_at || notYet(t, t.judge_at, now);
+const notYet = (t: Pick<TrialRow, "legacy_clock">, judgeAt: string, now: number) => ms(judgeAt) > now + (isLegacy(t) ? TRIAL_DUE_GRACE_MS : 0);
+const isWaiting = (t: Pick<TrialRow, "judge_at" | "started_at" | "legacy_clock">, now: number) => !t.started_at || notYet(t, t.judge_at, now);
 export const TRIAL_MIN_VISITS = { min: 5, max: 200, default: 20 };
 export const VERDICT_LABEL: Record<NonNullable<TrialRow["verdict"]>, string> = { win: "効いた", lose: "効かなかった", unclear: "はっきりしない" };
 export const METRIC_LABEL: Record<TrialMetric, string> = { visits: "訪問", conversions: "登録・利用" };
@@ -100,13 +102,13 @@ export function trialStartDay(startedAt: string): string {
 }
 // 数える期間（日本時間の日付。両端を含む）。開始待ちは null。終わりの日は、判定日時の直前の日（判定日時を延ばせば、期間も延びる）
 // 前からある試しは、これまでどおり入れた日から数える（昼の区切りは、届いた時から数える新しい試しだけ）
-export function trialWindow(t: Pick<TrialRow, "started_at" | "judge_at" | "created_at">): { from: string; to: string } | null {
+export function trialWindow(t: Pick<TrialRow, "started_at" | "judge_at" | "legacy_clock">): { from: string; to: string } | null {
   if (!t.started_at) return null;
   return { from: isLegacy(t) ? jstDay(new Date(ms(t.started_at))) : trialStartDay(t.started_at), to: jstDay(new Date(ms(t.judge_at) - 1)) };
 }
 
 // 数える期間の中の数字（訪問・登録/利用）と、試しを入れてから判定日時までの宣伝の投稿ごとの数字。開始待ちは 0
-export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "started_at" | "judge_at">): { visits: number; conversions: number; posts: { platform: string; angle: string; visits: number; conversions: number }[] } {
+export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "started_at" | "judge_at" | "legacy_clock">): { visits: number; conversions: number; posts: { platform: string; angle: string; visits: number; conversions: number }[] } {
   const w = trialWindow(t);
   if (!w) return { visits: 0, conversions: 0, posts: [] };
   const m = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics WHERE project_id = ? AND day >= ? AND day <= ? AND source != 'simulated'").get(t.project_id, w.from, w.to) as { v: number; c: number };
@@ -126,7 +128,7 @@ export function startTrials(now = Date.now()): void {
     if (done) {
       const judge = utc(jstMidnight(addDays(trialStartDay(done), trialDays(t.hours))));
       db().prepare("UPDATE plan_trials SET started_at = ?, judge_at = ? WHERE id = ? AND started_at IS NULL").run(done, judge, t.id);
-      const w = trialWindow({ started_at: done, judge_at: judge, created_at: t.created_at })!;
+      const w = trialWindow({ started_at: done, judge_at: judge, legacy_clock: 0 })!;
       logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」の変更が届いたので、数え始めます（${w.from}〜${w.to}の数字で、${jstDateTime(judge)}に判定）`);
       continue;
     }
@@ -250,10 +252,12 @@ export function applyTrialResults(raw: unknown, due: TrialRow[], model: string):
 // 朝会の材料: 判定日時が来た試し（結論を出す）・まだの試し（結論を出さない）・最近終わった試し
 export function trialsText(due: TrialRow[], now = Date.now()): string {
   const title = (pid: number) => (db().prepare("SELECT title FROM projects WHERE id = ?").get(pid) as { title: string } | undefined)?.title ?? `#${pid}`;
+  const dueIds = new Set(due.map((d) => d.id));
   const line = (t: TrialRow) => {
     const s = trialStats(t);
-    // 投稿ごとの訪問・成果は、判定日時のあとも増える累計なので、期間が終わった試し（判定する試し）には渡さない。どの投稿をしたかだけを渡す（PR #275 の ai-review の指摘）
-    const ended = !!t.started_at && ms(t.judge_at) <= now;
+    // 投稿ごとの訪問・成果は、判定日時のあとも増える累計なので、判定に回した試しには渡さない。どの投稿をしたかだけを渡す（PR #275 の ai-review の指摘）
+    // 時刻ではなく判定に回したかで見る（前からある試しは、判定日時の少し前から判定に回すため）
+    const ended = dueIds.has(t.id);
     const posts = s.posts.map((p) => `${p.platform}「${p.angle.slice(0, 30)}」${ended ? "" : `訪問${p.visits}・成果${p.conversions}（今までの累計）`}`).join(" / ");
     const bs = trialBranches(t);
     return `【${t.id}】#${t.project_id} ${title(t.project_id)}: ${t.question}（変えたこと: ${t.change}・見る数字: ${METRIC_LABEL[t.metric]}・${t.started_at ? `数える日 ${trialWindow(t)!.from}〜${trialWindow(t)!.to}・判定 ${jstDateTime(t.judge_at)}${t.extended ? "（延長済み）" : ""}` : "開始待ち（変えることがまだ届いていない）"}・下限 訪問${t.min_visits}人）${bs.length ? `先に決めた次の手: ${branchesLine(bs)}。` : ""}今の数字: 訪問${s.visits}・登録/利用${s.conversions}${posts ? `／この間の投稿: ${posts}` : ""}`;

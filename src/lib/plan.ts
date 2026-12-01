@@ -768,8 +768,9 @@ export async function runPlanTasks(): Promise<void> {
   db().prepare("UPDATE plan_tasks SET status = ?, result = ?, result_url = ?, done_at = datetime('now') WHERE id = ?").run(r.status, r.result.slice(0, 600), r.url ?? null, t.id);
   // 教訓を見て変えた予定は、実際に行えたときだけ使い方を残す（ページの直しは公開した版、投稿はこの予定を、変えた先として番号で残す。lessons.ts）
   if (r.status === "done" && t.lessons) taskLessons(t, r.version ?? null);
-  // 宣伝の投稿・直しが済んだら、それを待っていた試しの時計を動かす（trials.ts）
-  if (r.status === "done" && (t.kind === "promo" || t.kind === "improve")) startTrials();
+  // 宣伝の投稿・直しが終わったら（済み・見送り・失敗・承認待ちのどれでも）、それを待っていた試しを見る（trials.ts）
+  // 届いていれば時計を動かし、ほかに待っている予定がなく届かずに終わっていれば閉じる（PR #275 の ai-review の指摘）
+  if (t.kind === "promo" || t.kind === "improve") startTrials();
   const label = `${t.at_time} ${TASK_KIND_LABEL[t.kind]}${t.platform ? `（${AUTO_PLATFORMS[t.platform as AutoPlatform]?.label ?? t.platform}）` : ""}`;
   logEvent(t.project_id, r.status === "failed" ? "system" : "ai", r.status === "failed" ? "plan-task-error" : "plan-task",
     `今日の計画の予定「${label}」: ${r.status === "done" ? "済み" : r.status === "held" ? `承認待ち・未公開（${r.result.slice(0, 120)}）` : r.status === "failed" ? `失敗（${r.result.slice(0, 120)}）` : `見送り（${r.result.slice(0, 120)}）`}`);

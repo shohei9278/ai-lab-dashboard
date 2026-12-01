@@ -73,7 +73,7 @@ export default async function PlanPage() {
             {trials.map((t) => {
               const st = t.status === "open" && t.started_at ? trialStats(t) : null; // 開始待ちは、まだ数えていないので数字を出さない
               const w = trialWindow(t);
-              const badge = t.status === "open" ? (!t.started_at ? "開始待ち" : t.extended ? "判断保留（延長中）" : "判定待ち") : t.verdict ? VERDICT_LABEL[t.verdict] : "判断できなかった";
+              const badge = t.status === "open" ? (!t.started_at ? "開始待ち" : t.extended ? "判断保留（延長中）" : "判定待ち") : t.verdict ? VERDICT_LABEL[t.verdict] : !t.started_at ? "始めずに終えた" : "判断できなかった";
               const branches = trialBranches(t);
               return (
                 <li key={t.id} className="rounded-lg bg-surface-2 p-3 text-sm">
@@ -85,8 +85,8 @@ export default async function PlanPage() {
                   <div className="mt-1 font-medium">{t.question}</div>
                   <div className="text-xs text-ink-2">変えたこと: {t.change}</div>
                   <div className="num mt-1 text-xs text-muted">
-                    見る数字: {METRIC_LABEL[t.metric]}・{w ? `数える日 ${w.from.slice(5)}〜${w.to.slice(5)}・判定 ${jstDateTime(t.judge_at)}` : "変えることが届いてから数え始める"}・下限 訪問{t.min_visits}人
-                    {st ? `・今 訪問${st.visits}・登録/利用${st.conversions}` : t.final_visits !== null ? `・判定のとき 訪問${t.final_visits}・登録/利用${t.final_conversions ?? 0}` : ""}
+                    見る数字: {METRIC_LABEL[t.metric]}・{w ? `数える日 ${w.from.slice(5)}〜${w.to.slice(5)}・判定 ${jstDateTime(t.judge_at)}` : t.status === "open" ? "変えることが届いてから数え始める" : "変えることが届かなかったので、数えずに終えた"}・下限 訪問{t.min_visits}人
+                    {st ? `・今 訪問${st.visits}・登録/利用${st.conversions}` : t.final_visits !== null && t.started_at ? `・判定のとき 訪問${t.final_visits}・登録/利用${t.final_conversions ?? 0}` : ""}
                   </div>
                   {branches.length > 0 && (
                     <div className="mt-2 text-xs">

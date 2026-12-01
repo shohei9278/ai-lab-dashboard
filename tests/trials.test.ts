@@ -370,9 +370,57 @@ test("試しの時計（PR #275 の ai-review の指摘）: 前からある試�
   db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
   const a = live("前からの試し");
   const created = "2026-11-28 06:00:00"; // 11/28 15:00（日本時間）
-  const id = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches, started_at) VALUES (1, ?, ?, 'q', 'c', 'visits', '2026-11-30 06:00:00', 48, 5, ?, ?)").run(a, created, JSON.stringify(BR), created).lastInsertRowid);
+  // started_at を足したときに、入れた時刻と前からある試しの印を入れたもの
+  const id = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches, started_at, legacy_clock) VALUES (1, ?, ?, 'q', 'c', 'visits', '2026-11-30 06:00:00', 48, 5, ?, ?, 1)").run(a, created, JSON.stringify(BR), created).lastInsertRowid);
   assert.deepEqual(trialWindow(row(id)), { from: DAY0, to: "2026-11-30" });
   visits(a, DAY0, 6);
-  // 判定日時（11/30 15:00）の数分前の朝会でも判定する（前からある試しの余裕）
-  assert.deepEqual(settleDueTrials(Date.parse("2026-11-30T05:50:00Z")).map((t) => t.id), [id]);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', 'trial-post-legacy', 't', 'posted', ?, 77, 7, 'ai', '前からの投稿')").run(a, "2026-11-28 07:00:00");
+  // 判定日時（11/30 15:00）の数分前の朝会でも判定する（前からある試しの余裕）。判定に回したので、投稿ごとの累計は渡さない
+  const at = Date.parse("2026-11-30T05:50:00Z");
+  const due = settleDueTrials(at);
+  assert.deepEqual(due.map((t) => t.id), [id]);
+  const text = trialsText(due, at);
+  assert.match(text, /x「前からの投稿」/);
+  assert.doesNotMatch(text, /訪問77/);
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 新しい試しは、入れた時刻と届いた時刻が同じ秒でも、前からある試しとは見なさない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("同じ秒");
+  const at = Date.parse("2026-11-28T06:00:00Z"); // 11/28 15:00（日本時間）
+  addTrials(1, [{ project_id: a, question: "同じ秒", change: "c", judge_after_hours: 24, min_visits: 1, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: at });
+  deliver(1, a, at);
+  startTrials(at);
+  const t = openTrials()[0];
+  assert.equal(t.started_at, t.created_at);
+  assert.equal(t.legacy_clock, 0);
+  // 午後に届いたので翌日から数え、0時（12/1 0時ではなく 11/30 0時）を過ぎるまで判定しない
+  assert.deepEqual(trialWindow(t), { from: "2026-11-29", to: "2026-11-29" });
+  visits(a, "2026-11-29", 6); // 下限は5人（決まりの範囲の端）
+  assert.deepEqual(settleDueTrials(Date.parse("2026-11-29T14:45:00Z")), []);
+  assert.equal(settleDueTrials(Date.parse("2026-11-29T15:00:00Z")).length, 1);
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 投稿・直しが見送りで終わったら、その場で試しを見て、ほかに待つ予定がなければ閉じる", async () => {
+  const { runPlanTasks } = await import("../src/lib/plan");
+  const { saveSettings, getSettings } = await import("../src/lib/db");
+  const before = { dailyPlan: getSettings().dailyPlan, killSwitch: getSettings().killSwitch };
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const today = jstDay();
+  const old = db().prepare("SELECT id FROM daily_plans WHERE day = ?").get(today) as { id: number } | undefined;
+  const planId = old?.id ?? Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', ?)").run(today, JSON.stringify({ goals: [], focus: "", bottleneck: "other" })).lastInsertRowid);
+  // 人が保留にした案件: 予定は AI を呼ばずに見送りになる
+  const a = live("保留にした");
+  db().prepare("UPDATE projects SET stage = 'hold' WHERE id = ?").run(a);
+  addTrials(planId, [{ project_id: a, question: "見送りで終わる", change: "c", branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null });
+  db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '00:00', 'improve', ?, 'pending')").run(planId, a);
+  saveSettings({ dailyPlan: true, killSwitch: false });
+  try {
+    await runPlanTasks();
+  } finally {
+    saveSettings(before);
+  }
+  const t = db().prepare("SELECT * FROM plan_trials WHERE project_id = ?").get(a) as TrialRow;
+  assert.equal(t.status, "expired");
+  assert.match(t.result ?? "", /届かなかった/);
 });
