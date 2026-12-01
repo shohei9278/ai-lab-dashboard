@@ -13,6 +13,7 @@ const KEEP = 14;
 const MIN_KEEP = 3; // 置き場がいっぱいのときに、手元に残す写しの数（外の保存領域には OFFSITE_KEEP 件ある）
 const OFFSITE_KEEP = 30;
 const OFFSITE_BUCKET = "db-backups";
+const TMP_NAME = /^ai-lab-\d{4}-\d{2}-\d{2}\.db\.tmp$/;
 const OFFSITE_NAME = /^ai-lab-\d{4}-\d{2}-\d{2}\.db\.gz$/;
 const RETRY_MS = 3_600_000; // 失敗したら1時間おきにやり直す
 
@@ -37,28 +38,38 @@ function pruneLocal(dir: string, keep: number) {
 }
 
 // 写しは .tmp に書いてから名前を変える（途中で失敗した書きかけを、その日の写しと見なして外に送らないため。提案箱 #142）
-// 新しい写しを書く前に古い写しを消して、置き場を空けておく
+// 書く前に、日付にかかわらず残っている書きかけ（前に落ちたとき）と古い写しを消して、置き場を空けておく
 // それでも置き場がいっぱいで失敗したら、外に送った写しがあるときだけ、手元の写しを MIN_KEEP 件まで減らして1回だけやり直す
-export async function maybeDailyBackup(): Promise<string | null> {
+// 同じプロセスの中で重ねて呼ばれても、1つずつ動かす（同じ .tmp を取り合わないため）
+// backupTo は、テストで書き込みの失敗を起こすためのもの
+let running: Promise<string | null> = Promise.resolve(null);
+
+export function maybeDailyBackup(backupTo: (dest: string) => Promise<unknown> = (dest) => db().backup(dest)): Promise<string | null> {
+  const next = running.catch(() => null).then(() => dailyBackup(backupTo));
+  running = next;
+  return next;
+}
+
+async function dailyBackup(backupTo: (dest: string) => Promise<unknown>): Promise<string | null> {
   const dir = dataDir("backups");
   const file = `ai-lab-${jstDay()}.db`;
   if (fs.existsSync(path.join(dir, file))) return null;
   const tmp = path.join(dir, `${file}.tmp`);
   const write = async () => {
-    fs.rmSync(tmp, { force: true }); // 前に落ちたときの書きかけが残っていれば消す
     try {
-      await db().backup(tmp);
+      await backupTo(tmp);
       fs.renameSync(tmp, path.join(dir, file));
     } catch (e) {
       fs.rmSync(tmp, { force: true });
       throw e;
     }
   };
+  for (const f of fs.readdirSync(dir).filter((f) => TMP_NAME.test(f))) fs.rmSync(path.join(dir, f), { force: true });
   pruneLocal(dir, KEEP - 1);
   try {
     await write();
   } catch (e) {
-    if (!isDiskFull(e) || !offsiteState() || backupList().length <= MIN_KEEP) throw e;
+    if (!isDiskFull(e) || !offsiteState()) throw e;
     pruneLocal(dir, MIN_KEEP);
     await write();
   }
