@@ -9,6 +9,11 @@ import { jstDay } from "./sns";
 // - 判定日時が来るまでは結論を出さない（朝会の材料でも「まだ判断しない」と渡す）
 // - 判定日時に訪問が下限に届いていなければ、判断を保留して1回だけ延ばす。延ばしても届かなければ「判断できなかった」で閉じる
 // - focus: 新しい案件づくりを休んで、すでに利用が出た公開中の案件の紹介の仕方を変えて比べるもの（既存のツールの集客の実験）
+// - 時計は「変更が届いた時」から動かす（運営者が決めた。12/1）: 試しは朝会が計画を保存した時に入るが、変えること（同じ朝会の、同じ案件の宣伝の投稿か直し）が
+//   実際に済んだ時刻を started_at に残し、そこから数え始める。届くまでは「開始待ち」で、判定もしない。その朝会の予定がどれも届かずに終わったら、始めずに閉じる
+//   数える日: 訪問・登録/利用は日ごとの集計なので、届いたのが昼より前ならその日から、昼以降なら翌日から、hours を日に切り上げた日数分（trialWindow）。
+//   判定日時は、数える最後の日が終わった時（日本時間の0時）にする。翌朝の朝会が、そろった日の数字だけで判定する。延ばすときは同じ日数を足す
+//   判定の数字は、この期間の中だけで数える（判定が遅れても、期間のあとの流入は入れない）
 // - branches: 始めるときに、結果ごとの次の手（「訪問があり遊ぶところまで進めば、同じ見せ方を別の題材でも試す」など）を2〜3個決めて残す（運営者が決めた）。
 //   判定の朝は、どの条件に当たったか（matched_branch）を選ばせ、その次の手を今日の予定に入れさせる。
 //   結果を見てから、もっともらしい理由を付けて方針を変える余地を減らし、AIが何を根拠に方針を変えたかを、あとから追えるようにするため
@@ -20,6 +25,7 @@ export type TrialRow = {
   verdict: "win" | "lose" | "unclear" | null; result: string | null; decided_at: string | null; decided_by: string | null;
   final_visits: number | null; final_conversions: number | null;
   branches: string | null; matched_branch: number | null;
+  started_at: string | null; // 変えたことが届いた（予定が済んだ）時刻（UTC）。空は開始待ち
 };
 export type TrialBranch = { if: string; then: string };
 export const TRIAL_BRANCHES = { min: 2, max: 3 };
@@ -56,7 +62,7 @@ export const TRIAL_HOURS = { min: 24, max: 168 };
 // 判定の朝の朝会は判定日時の数分前に動き、翌朝まで判定されなかった（提案箱 #121）。この分だけ先の試しも、判定日時が来たとみなす
 // （24時間の試しを23時間で判定しないよう、1時間より短くする）
 export const TRIAL_DUE_GRACE_MS = 30 * 60_000;
-const isWaiting = (t: Pick<TrialRow, "judge_at">, now: number) => ms(t.judge_at) > now + TRIAL_DUE_GRACE_MS;
+const isWaiting = (t: Pick<TrialRow, "judge_at" | "started_at">, now: number) => !t.started_at || ms(t.judge_at) > now + TRIAL_DUE_GRACE_MS;
 export const TRIAL_MIN_VISITS = { min: 5, max: 200, default: 20 };
 export const VERDICT_LABEL: Record<NonNullable<TrialRow["verdict"]>, string> = { win: "効いた", lose: "効かなかった", unclear: "はっきりしない" };
 export const METRIC_LABEL: Record<TrialMetric, string> = { visits: "訪問", conversions: "登録・利用" };
@@ -75,13 +81,55 @@ export function listTrials(limit = 20): (TrialRow & { title: string })[] {
   return db().prepare("SELECT t.*, p.title FROM plan_trials t JOIN projects p ON p.id = t.project_id ORDER BY (t.status = 'open') DESC, t.id DESC LIMIT ?").all(limit) as (TrialRow & { title: string })[];
 }
 
-// 試しを始めてからの数字（訪問・登録/利用は日ごとの集計なので、始めた日の分も入る）と、そのあいだの宣伝の投稿ごとの数字
-export function trialStats(t: Pick<TrialRow, "project_id" | "created_at">): { visits: number; conversions: number; posts: { platform: string; angle: string; visits: number; conversions: number }[] } {
-  const from = jstDay(new Date(ms(t.created_at)));
-  const m = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics WHERE project_id = ? AND day >= ? AND source != 'simulated'").get(t.project_id, from) as { v: number; c: number };
-  const posts = db().prepare("SELECT platform, COALESCE(angle, substr(text, 1, 30)) AS angle, COALESCE(visits, 0) AS visits, COALESCE(conversions, 0) AS conversions FROM sns_posts WHERE project_id = ? AND status = 'posted' AND posted_at >= ? ORDER BY id")
-    .all(t.project_id, t.created_at) as { platform: string; angle: string; visits: number; conversions: number }[];
+const DAY_MS = 86_400_000;
+// 日本時間のその日の0時（UTC のミリ秒）と、n 日あとの日付
+const jstMidnight = (day: string) => Date.parse(`${day}T00:00:00+09:00`);
+const addDays = (day: string, n: number) => jstDay(new Date(jstMidnight(day) + n * DAY_MS));
+// 数える日数（hours を日に切り上げる。24時間なら1日・48時間なら2日）
+export const trialDays = (hours: number) => Math.max(1, Math.ceil(hours / 24));
+// 数え始める日: 届いたのが昼より前ならその日、昼以降なら翌日（日ごとの集計なので、届く前の時間が半日より多く入らないように）
+export function trialStartDay(startedAt: string): string {
+  const at = ms(startedAt);
+  const day = jstDay(new Date(at));
+  return new Date(at + 9 * 3_600_000).getUTCHours() < 12 ? day : addDays(day, 1);
+}
+// 数える期間（日本時間の日付。両端を含む）。開始待ちは null。終わりの日は、判定日時の直前の日（判定日時を延ばせば、期間も延びる）
+export function trialWindow(t: Pick<TrialRow, "started_at" | "judge_at">): { from: string; to: string } | null {
+  if (!t.started_at) return null;
+  return { from: trialStartDay(t.started_at), to: jstDay(new Date(ms(t.judge_at) - 1)) };
+}
+
+// 数える期間の中の数字（訪問・登録/利用）と、試しを入れてから判定日時までの宣伝の投稿ごとの数字。開始待ちは 0
+export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "started_at" | "judge_at">): { visits: number; conversions: number; posts: { platform: string; angle: string; visits: number; conversions: number }[] } {
+  const w = trialWindow(t);
+  if (!w) return { visits: 0, conversions: 0, posts: [] };
+  const m = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics WHERE project_id = ? AND day >= ? AND day <= ? AND source != 'simulated'").get(t.project_id, w.from, w.to) as { v: number; c: number };
+  const posts = db().prepare("SELECT platform, COALESCE(angle, substr(text, 1, 30)) AS angle, COALESCE(visits, 0) AS visits, COALESCE(conversions, 0) AS conversions FROM sns_posts WHERE project_id = ? AND status = 'posted' AND posted_at >= ? AND posted_at < ? ORDER BY id")
+    .all(t.project_id, t.created_at, t.judge_at) as { platform: string; angle: string; visits: number; conversions: number }[];
   return { visits: m.v, conversions: m.c, posts };
+}
+
+// 開始待ちの試しを見る。同じ朝会の、同じ案件の宣伝の投稿か直しが済んでいれば、いちばん早く済んだ時刻から数え始める（判定日時もここで決める）
+// 済んだものがなく、まだ実行を待っている予定もなければ（見送り・失敗・承認待ちで止まった・取りやめ）、始めずに閉じる
+// 前の日までの予定は、まだ pending でも次の朝会で見送りになるので、待っているものに数えない
+export function startTrials(now = Date.now()): void {
+  const today = jstDay(new Date(now));
+  for (const t of openTrials()) {
+    if (t.started_at) continue;
+    const done = (db().prepare("SELECT MIN(done_at) AS at FROM plan_tasks WHERE plan_id = ? AND project_id = ? AND kind IN ('promo', 'improve') AND status = 'done' AND done_at IS NOT NULL").get(t.plan_id, t.project_id) as { at: string | null }).at;
+    if (done) {
+      const judge = utc(jstMidnight(addDays(trialStartDay(done), trialDays(t.hours))));
+      db().prepare("UPDATE plan_trials SET started_at = ?, judge_at = ? WHERE id = ? AND started_at IS NULL").run(done, judge, t.id);
+      const w = trialWindow({ started_at: done, judge_at: judge })!;
+      logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」の変更が届いたので、数え始めます（${w.from}〜${w.to}の数字で、${jstDateTime(judge)}に判定）`);
+      continue;
+    }
+    const waiting = db().prepare("SELECT 1 FROM plan_tasks k JOIN daily_plans d ON d.id = k.plan_id WHERE k.plan_id = ? AND k.project_id = ? AND k.kind IN ('promo', 'improve') AND (k.status = 'running' OR (k.status = 'pending' AND d.day >= ?))").get(t.plan_id, t.project_id, today);
+    if (waiting) continue;
+    db().prepare("UPDATE plan_trials SET status = 'expired', result = ?, decided_at = datetime('now'), final_visits = 0, final_conversions = 0 WHERE id = ? AND status = 'open'")
+      .run("変えること（宣伝の投稿・直し）が届かなかった（見送り・失敗・承認待ちのまま）ので、始めずに閉じた", t.id);
+    logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」は、変えること（宣伝の投稿・直し）が届かなかったので、始めずに閉じました`);
+  }
 }
 
 // 朝会が出した試しを入れる（決まりに合わないものは入れない）。入れた件数を返す
@@ -118,7 +166,7 @@ export function addTrials(planId: number, raw: unknown, opts: { live: Set<number
     const used = (db().prepare("SELECT COALESCE(SUM(signups), 0) AS c FROM metrics WHERE project_id = ? AND source != 'simulated'").get(pid) as { c: number }).c;
     const focus = t.focus === true && opts.focusNeed !== null && kinds.has(opts.focusNeed) && used > 0 ? 1 : 0;
     ins.run(planId, pid, utc(now), question.slice(0, 200), change.slice(0, 300), metric, utc(now + hours * 3_600_000), hours, minVisits, focus, JSON.stringify(branches));
-    logEvent(pid, "ai", "trial", `試しを始めました（${modelInfo(opts.model).label}）: ${question.slice(0, 80)}。${hours}時間後に${METRIC_LABEL[metric]}で判断します（訪問${minVisits}人に届かなければ保留）${focus ? "。新しい案件を休んで、この案件の集客を試します" : ""}`);
+    logEvent(pid, "ai", "trial", `試しを始めました（${modelInfo(opts.model).label}）: ${question.slice(0, 80)}。変えること（宣伝の投稿・直し）が届いてから${trialDays(hours)}日分の${METRIC_LABEL[metric]}で判断します（訪問${minVisits}人に届かなければ保留）${focus ? "。新しい案件を休んで、この案件の集客を試します" : ""}`);
     room--;
     n++;
   }
@@ -128,6 +176,7 @@ export function addTrials(planId: number, raw: unknown, opts: { live: Set<number
 // 判定日時が来た試しを見る。訪問が下限に届いていなければ、1回だけ延ばす（届かなければ「判断できなかった」で閉じる）
 // 残ったもの（判定日時が来て、数字がそろったもの）を返す。朝会のAIが結論を出す
 export function settleDueTrials(now = Date.now()): TrialRow[] {
+  startTrials(now);
   const due: TrialRow[] = [];
   for (const t of openTrials()) {
     if (isWaiting(t, now)) continue;
@@ -136,7 +185,8 @@ export function settleDueTrials(now = Date.now()): TrialRow[] {
       due.push(t);
       continue;
     }
-    const next = utc(ms(t.judge_at) + t.hours * 3_600_000);
+    // 延ばすのは、同じ日数分（数える期間も同じだけ延びる）
+    const next = utc(ms(t.judge_at) + trialDays(t.hours) * DAY_MS);
     // 延ばした先がもう過ぎている（朝会が止まっていたなど）なら、延ばした分の数字はもう入っているので、ここで閉じる（PR #172 の ai-review の指摘）
     if (!t.extended && ms(next) > now) {
       db().prepare("UPDATE plan_trials SET judge_at = ?, extended = 1 WHERE id = ?").run(next, t.id);
@@ -186,7 +236,7 @@ export function trialsText(due: TrialRow[], now = Date.now()): string {
     const s = trialStats(t);
     const posts = s.posts.map((p) => `${p.platform}「${p.angle.slice(0, 30)}」訪問${p.visits}・成果${p.conversions}`).join(" / ");
     const bs = trialBranches(t);
-    return `【${t.id}】#${t.project_id} ${title(t.project_id)}: ${t.question}（変えたこと: ${t.change}・見る数字: ${METRIC_LABEL[t.metric]}・判定 ${jstDateTime(t.judge_at)}${t.extended ? "（延長済み）" : ""}・下限 訪問${t.min_visits}人）${bs.length ? `先に決めた次の手: ${branchesLine(bs)}。` : ""}今の数字: 訪問${s.visits}・登録/利用${s.conversions}${posts ? `／この間の投稿: ${posts}` : ""}`;
+    return `【${t.id}】#${t.project_id} ${title(t.project_id)}: ${t.question}（変えたこと: ${t.change}・見る数字: ${METRIC_LABEL[t.metric]}・${t.started_at ? `数える日 ${trialWindow(t)!.from}〜${trialWindow(t)!.to}・判定 ${jstDateTime(t.judge_at)}${t.extended ? "（延長済み）" : ""}` : "開始待ち（変えることがまだ届いていない）"}・下限 訪問${t.min_visits}人）${bs.length ? `先に決めた次の手: ${branchesLine(bs)}。` : ""}今の数字: 訪問${s.visits}・登録/利用${s.conversions}${posts ? `／この間の投稿: ${posts}` : ""}`;
   };
   const waiting = openTrials().filter((t) => isWaiting(t, now));
   const done = db().prepare("SELECT * FROM plan_trials WHERE status != 'open' ORDER BY id DESC LIMIT 5").all() as TrialRow[];
