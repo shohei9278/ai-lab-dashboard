@@ -27,6 +27,19 @@ test("見せない印: 運営者が付け外しでき、経過に残る。来訪
   assert.throws(() => setGuestHidden(999999, true), /見つかりません/);
 });
 
+test("経過の書き込みが失敗したら、印も戻す（同じトランザクション。PR #273 の ai-review の指摘）", () => {
+  const id = add("経過が書けない案件");
+  db().exec("CREATE TRIGGER fail_guest_hide BEFORE INSERT ON events WHEN NEW.kind = 'guest-hide' BEGIN SELECT RAISE(ABORT, '書けない'); END");
+  try {
+    assert.throws(() => setGuestHidden(id, true), /書けない/);
+    assert.equal(getProject(id)!.guest_hidden, 0);
+  } finally {
+    db().exec("DROP TRIGGER fail_guest_hide");
+  }
+  setGuestHidden(id, true); // 書けるようになれば、押し直しで変わり、経過も残る
+  assert.equal(getProject(id)!.guest_hidden, 1);
+});
+
 test("判断待ちとライブの出来事: 来訪者には見せない案件のものを出さない。運営者には出す", () => {
   const hidden = add("隠す案件");
   const shown = add("見せる案件");

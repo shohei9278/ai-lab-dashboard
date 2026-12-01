@@ -7,10 +7,13 @@ import { getProject, logEvent } from "./loop";
 
 export const hiddenForGuest = (p: Pick<ProjectRow, "guest_hidden">, owner: boolean) => !owner && p.guest_hidden === 1;
 
+// 今の値の確かめ・印の更新・経過の記録を、1つのトランザクションで行う（経過の書き込みが失敗したら、印も戻す。PR #273 の ai-review の指摘）
 export function setGuestHidden(projectId: number, hidden: boolean) {
-  const p = getProject(projectId);
-  if (!p) throw new Error("案件が見つかりません");
-  if ((p.guest_hidden === 1) === hidden) return;
-  db().prepare("UPDATE projects SET guest_hidden = ? WHERE id = ?").run(hidden ? 1 : 0, projectId);
-  logEvent(projectId, "human", "guest-hide", hidden ? "来訪者に見せないようにしました（運営者の画面には残ります）" : "来訪者にも見せるようにしました");
+  db().transaction(() => {
+    const p = getProject(projectId);
+    if (!p) throw new Error("案件が見つかりません");
+    if ((p.guest_hidden === 1) === hidden) return;
+    db().prepare("UPDATE projects SET guest_hidden = ? WHERE id = ?").run(hidden ? 1 : 0, projectId);
+    logEvent(projectId, "human", "guest-hide", hidden ? "来訪者に見せないようにしました（運営者の画面には残ります）" : "来訪者にも見せるようにしました");
+  }).immediate();
 }

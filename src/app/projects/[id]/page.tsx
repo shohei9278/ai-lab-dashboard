@@ -123,7 +123,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           {p.origin === "daily" && <span className="rounded border border-line px-1.5 py-0.5 text-xs text-ink-2">毎日の自動実行で作成</span>}
           {p.demo ? <span className="rounded border border-line bg-surface-2 px-1.5 py-0.5 text-xs text-ink-2">デモ</span> : null}
         </div>
-        {owner && !p.demo && <GuestHide id={p.id} hidden={p.guest_hidden === 1} />}
+        {owner && <GuestHide id={p.id} hidden={p.guest_hidden === 1} />}
         {/* 公開サイトの一覧のカテゴリ（動くツールの案件で、運営者だけ） */}
         {owner && p.kind === "tool" && !p.demo && (
           <SiteCategoryPicker
