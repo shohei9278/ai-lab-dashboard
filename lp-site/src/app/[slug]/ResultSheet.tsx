@@ -65,8 +65,9 @@ export function ResultSheet({ slug, version, shareText, results, others, menu }:
         aria-hidden={!open}
         inert={!open}
         // 閉じている間は、下にずらすだけでなく見えなくもする（invisible）。X の iPhone のアプリの中では、画面の下の端が X の帯の後ろまで続き、
-        // ずらしただけの欄の上の端が帯のすき間からのぞいていた（運営者がスクリーンショットで見つけた）。visibility も一緒に動かすので、閉じる動きは終わるまで見える
-        className={`fixed inset-x-0 bottom-0 z-40 transition-[transform,visibility] duration-300 ${open ? "visible translate-y-0" : "invisible pointer-events-none translate-y-full"}`}
+        // ずらしただけの欄の上の端が帯のすき間からのぞいていた（運営者がスクリーンショットで見つけた）。visibility も一緒に動かすので、閉じる動きは終わるまで見える。
+        // Tailwind v4 の translate-y-* は transform ではなく translate を動かすので、translate も動かす対象に入れる（PR #274 の ai-review の指摘）
+        className={`fixed inset-x-0 bottom-0 z-40 transition-[transform,translate,visibility] duration-300 ${open ? "visible translate-y-0" : "invisible pointer-events-none translate-y-full"}`}
       >
         <div className="mx-auto max-h-[85dvh] max-w-3xl overflow-y-auto rounded-t-2xl border border-b-0 border-[color:var(--border)] bg-[color:var(--bg)] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-8px_30px_rgba(0,0,0,0.18)]">
           <div className="flex items-center justify-between gap-3">
