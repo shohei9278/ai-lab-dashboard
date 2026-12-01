@@ -166,6 +166,92 @@ test("外部バックアップ: 日付つきの写しだけを数えて、古い
   assert.deepEqual(expiredOffsite(names, 3), []);
 });
 
+test("バックアップ: 置き場がいっぱいのエラーを見分ける（提案箱 #142）", async () => {
+  const { isDiskFull } = await import("../src/lib/backup");
+  assert.equal(isDiskFull(new Error("database or disk is full")), true);
+  assert.equal(isDiskFull(Object.assign(new Error("x"), { code: "SQLITE_FULL" })), true);
+  assert.equal(isDiskFull(Object.assign(new Error("write failed"), { code: "ENOSPC" })), true);
+  assert.equal(isDiskFull(new Error("database is locked")), false);
+});
+
+test("バックアップ: 書きかけの .tmp を残さず、その日の写しを1つ作る・同じ日は取り直さない（提案箱 #142）", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { dataDir } = await import("../src/lib/db");
+  const { backupList, maybeDailyBackup } = await import("../src/lib/backup");
+  const dir = dataDir("backups");
+  for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { force: true });
+  const file = await maybeDailyBackup();
+  assert.ok(file && /^ai-lab-\d{4}-\d{2}-\d{2}\.db$/.test(file));
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith(".tmp")), []);
+  assert.deepEqual(backupList().map((b) => b.file), [file]);
+  assert.equal(await maybeDailyBackup(), null);
+});
+
+test("バックアップ: 置き場がいっぱいなら、外に送った写しがあるときだけ手元を3件まで減らして1回やり直す（提案箱 #142）", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { dataDir } = await import("../src/lib/db");
+  const { backupList, maybeDailyBackup } = await import("../src/lib/backup");
+  const dir = dataDir("backups");
+  const full = () => Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+  const reset = (offsite: boolean) => {
+    for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { force: true });
+    for (let i = 1; i <= 20; i++) fs.writeFileSync(path.join(dir, `ai-lab-2020-01-${String(i).padStart(2, "0")}.db`), "x");
+    fs.writeFileSync(path.join(dir, "ai-lab-2019-12-31.db.tmp"), "書きかけ"); // 前の日に落ちたときの書きかけ
+    if (offsite) fs.writeFileSync(path.join(dir, "offsite.json"), JSON.stringify({ file: "ai-lab-2020-01-20.db.gz", at: "", bytes: 1 }));
+  };
+  const tmps = () => fs.readdirSync(dir).filter((f) => f.endsWith(".tmp"));
+
+  // 外に送った記録がない: 書く前に13件まで減らすだけで、やり直さずに失敗する
+  reset(false);
+  let calls = 0;
+  await assert.rejects(maybeDailyBackup(async (dest) => { calls++; fs.writeFileSync(dest, "途中"); throw full(); }), /disk is full/);
+  assert.equal(calls, 1);
+  assert.equal(backupList().length, 13);
+  assert.deepEqual(tmps(), []);
+
+  // 外に送った記録がある: 3件まで減らして1回だけやり直す
+  reset(true);
+  calls = 0;
+  const file = await maybeDailyBackup(async (dest) => { calls++; if (calls === 1) throw full(); fs.writeFileSync(dest, "ok"); });
+  assert.equal(calls, 2);
+  assert.deepEqual(backupList().map((b) => b.file), [file, "ai-lab-2020-01-20.db", "ai-lab-2020-01-19.db", "ai-lab-2020-01-18.db"]);
+  assert.deepEqual(tmps(), []);
+
+  // やり直しも失敗したら、それ以上はやらず、書きかけも残さない
+  reset(true);
+  calls = 0;
+  await assert.rejects(maybeDailyBackup(async (dest) => { calls++; fs.writeFileSync(dest, "途中"); throw full(); }), /disk is full/);
+  assert.equal(calls, 2);
+  assert.deepEqual(tmps(), []);
+
+  // ほかのエラーでは消さない・やり直さない
+  reset(true);
+  calls = 0;
+  await assert.rejects(maybeDailyBackup(async () => { calls++; throw new Error("database is locked"); }), /locked/);
+  assert.equal(calls, 1);
+  assert.equal(backupList().length, 13);
+  for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { force: true });
+});
+
+test("バックアップ: 重ねて呼ばれても1つずつ動き、その日の写しは1つだけ（提案箱 #142）", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { dataDir } = await import("../src/lib/db");
+  const { backupList, maybeDailyBackup } = await import("../src/lib/backup");
+  const dir = dataDir("backups");
+  for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { force: true });
+  let calls = 0;
+  const slow = async (dest: string) => { calls++; await new Promise((r) => setTimeout(r, 20)); fs.writeFileSync(dest, "ok"); };
+  const [a, b] = await Promise.all([maybeDailyBackup(slow), maybeDailyBackup(slow)]);
+  assert.equal(calls, 1);
+  assert.ok(a);
+  assert.equal(b, null);
+  assert.equal(backupList().length, 1);
+  for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { force: true });
+});
+
 test("育てられる案件の数: 直近7日の本物の訪問から出し、シミュレーションは数えない・最低2件", () => {
   // 基準は、ねらいの配分で重み付けした値（judgeBasis.ts）。ここでは件数と1日あたりの訪問だけを見る
   const cap = () => { const c = trafficCapacity(); return { perDay: c.perDay, projects: c.projects }; };
