@@ -6,6 +6,7 @@ import path from "node:path";
 import { takePlayScript } from "../lp-site/src/lp/htmlDom";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { parseArgs } from "./toolImageArgs.mts";
+import { libsForHtml } from "../lp-site/src/lp/toolLibs";
 
 const { positional, images } = parseArgs(process.argv.slice(2));
 const [file] = positional;
@@ -17,5 +18,5 @@ const play = takePlayScript(fs.readFileSync(file, "utf8"));
 if (play.error) throw new Error(play.error);
 const out = path.resolve("data/tool-preview");
 fs.mkdirSync(out, { recursive: true });
-fs.writeFileSync(path.join(out, "index.html"), wrapToolHtml(play.html.trim(), { fonts: true, images }));
+fs.writeFileSync(path.join(out, "index.html"), wrapToolHtml(play.html.trim(), { fonts: true, images, libs: await libsForHtml(play.html) }));
 console.log(`手元で開くページ: ${path.join(out, "index.html")}${images ? `（画像 ${Object.keys(images).join("・")}）` : ""}`);

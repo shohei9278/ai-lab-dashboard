@@ -1,0 +1,104 @@
+// ツールで使ってよいライブラリ（12/1 に運営者が決めた。作れる遊びの幅を広げるため）
+// - ツールの枠は外とつながないまま（CSP は変えない）。ライブラリは、決まった版をこのリポジトリに置き（libs/<名前>.ts。scripts/vendor-tool-libs.mts が npm から取る）、
+//   ツールが <script type="application/json" id="lab-libs">["matter"]</script> で名前を書いたときだけ、ページの側が枠の中のツールより前に埋め込む
+// - 埋め込むのは、使うツールのときだけ（ページを開くたびに全部を読み込まないよう、名前ごとに分けて読み込む）
+// - 使っているかの目安（lab-libs に書き忘れたのを、公開前のチェックで止めるため。PR #276 の ai-review の指摘で分けた）:
+//   globalRef: window.名前 で使っている（いつも使っているとみなす）。bare: 修飾なしの名前で使っている（前に . が付いた別のものの同じ名前は見ない）。
+//   local: 同じ名前をツールが自分で作った（あれば bare だけでは使っているとみなさない）。漏れても、公開前の自動テスト（ブラウザ）で「定義されていない」エラーとして見つかる
+// - sha256: 置いた中身の印。中身が変わったら、テスト（tests/toolLibs.test.ts）が止める（手で書き換えた・取り直して中身が変わったのを見落とさないため）
+// - 一覧にないライブラリは使えない。使いたかったものは、アイデアの lib_wish・ツールの lab-lib-wish に書いてもらい、多いものから運営者が足すかを決める（libWishes.ts）
+// 外部のライブラリを読み込まない（ダッシュボードと公開サイトの両方から読む）
+
+export const TOOL_LIBS = {
+  matter: {
+    npm: "matter-js", version: "0.20.0", file: "build/matter.min.js", license: "MIT", global: "Matter",
+    use: "2D の物理（積む・落とす・転がす・ぶつける）。window.Matter（Engine・Bodies・Composite・Runner など）。描画は自分の canvas に書くか Matter.Render を使う",
+    sha256: "7fbf5a984d578e43dfe1fec61a822e22ebffda16222004cb16fc01359f84af6a",
+    globalRef: /\bwindow\s*\.\s*Matter\b/,
+    bare: /(?<![.\w$])Matter\s*(?:\.|;|,|\)|\}|$)/m,
+    local: /\b(?:var|let|const|function|class)\s+Matter\b/,
+  },
+  confetti: {
+    npm: "canvas-confetti", version: "1.9.3", file: "dist/confetti.browser.js", license: "ISC", global: "confetti",
+    use: "紙吹雪の演出。window.confetti。枠の中では作業用のスレッドを使えないので、confetti.create(自分の canvas, { resize: true, useWorker: false }) で作ったものを呼ぶ",
+    sha256: "230474c8b50d1b767e47da028111c2a38991eb0b2d5ee61ea9a9ec31af65cf77",
+    globalRef: /\bwindow\s*\.\s*confetti\b/,
+    bare: /(?<![.\w$])confetti\s*(?:\(|\.\s*create\b)/,
+    // AI が自分で同じ名前の関数・変数・メソッドを作ることがある（そのときの修飾なしの confetti(...) は、ライブラリとみなさない）
+    local: /\bfunction\s+confetti\b|\b(?:var|let|const)\s+confetti\b|(?<![.\w$])confetti\s*=(?!=)|(?<![.\w$])confetti\s*\([^)]*\)\s*\{|(?<![.\w$])confetti\s*:/,
+  },
+  noise: {
+    npm: "simplex-noise", version: "2.4.0", file: "simplex-noise.js", license: "MIT", global: "SimplexNoise",
+    // 中に含まれる乱数の作り方（Alea）の作者の表示（simplex-noise.js の中のコメントにある。PR #276 の ai-review の指摘）
+    notices: ["Includes Alea (seedable random number generator) by Johannes Baagøe, 2010, MIT License"],
+    use: "なめらかな乱数（地形・雲・揺れ・模様）。new window.SimplexNoise(乱数の関数) で作り、noise2D(x, y)・noise3D(x, y, z) を呼ぶ",
+    sha256: "42d19d8414cdb683f03d1866fbfe8c8a374bccd39d7d203f5c3e3e60e8ae9cfc",
+    globalRef: /\bwindow\s*\.\s*SimplexNoise\b/,
+    bare: /(?<![.\w$])SimplexNoise\b/,
+    local: /\b(?:var|let|const|function|class)\s+SimplexNoise\b/,
+  },
+} as const;
+export type ToolLibName = keyof typeof TOOL_LIBS;
+export const TOOL_LIB_NAMES = Object.keys(TOOL_LIBS) as ToolLibName[];
+export const isToolLibName = (v: unknown): v is ToolLibName => typeof v === "string" && Object.hasOwn(TOOL_LIBS, v);
+// 1つのツールで使えるライブラリの数（埋め込む量を抑える）
+export const TOOL_LIBS_MAX = 3;
+
+// HTML の中の、id がその名前の <script> を探す（HTML のコメントの中は見ない。属性は名前で区切って読み、data-id などを id と見なさない。PR #276 の ai-review の指摘）
+// 返すのは、type 属性（小文字。なければ空）と中身
+const SCRIPT_TAG = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+const ATTR = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+export function scriptsById(html: string, id: string): { type: string; body: string }[] {
+  const out: { type: string; body: string }[] = [];
+  for (const m of html.replace(/<!--[\s\S]*?-->/g, "").matchAll(SCRIPT_TAG)) {
+    const attrs = new Map<string, string>();
+    for (const a of m[1].matchAll(ATTR)) if (!attrs.has(a[1].toLowerCase())) attrs.set(a[1].toLowerCase(), a[2] ?? a[3] ?? a[4] ?? "");
+    if (attrs.get("id") === id) out.push({ type: (attrs.get("type") ?? "").trim().toLowerCase(), body: m[2] });
+  }
+  return out;
+}
+
+// ツールが書いたライブラリの名前を読む（<script type="application/json" id="lab-libs">[名前, …]</script>。1つだけ）
+// names: 使えるもの（重ならない・書いた順）。unknown: 一覧にない名前。error: 書き方が違う（読めない・配列でない・2つある・多すぎる）
+export function toolLibNames(html: string): { names: ToolLibName[]; unknown: string[]; error: string | null } {
+  const found = scriptsById(html, "lab-libs");
+  if (!found.length) return { names: [], unknown: [], error: null };
+  if (found.length > 1) return { names: [], unknown: [], error: "使うライブラリ（lab-libs）が2つ以上書かれている（1つにまとめる）" };
+  if (found[0].type !== "application/json") return { names: [], unknown: [], error: "使うライブラリ（lab-libs）は <script type=\"application/json\"> で書く" };
+  let v: unknown;
+  try { v = JSON.parse(found[0].body); } catch { return { names: [], unknown: [], error: "使うライブラリ（lab-libs）が JSON として読めない" }; }
+  if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) return { names: [], unknown: [], error: "使うライブラリ（lab-libs）は名前の配列で書く（例: [\"matter\"]）" };
+  // 上限は、書いた数そのもので見る（重なりを除いたあとで見ると、4つ書いても通るため。PR #276 の ai-review の指摘）
+  if (v.length > TOOL_LIBS_MAX) return { names: [], unknown: [], error: `使うライブラリは${TOOL_LIBS_MAX}つまで` };
+  const uniq = [...new Set(v.map((x) => x.trim()))];
+  const names = uniq.filter(isToolLibName);
+  const unknown = uniq.filter((x) => !isToolLibName(x));
+  return { names, unknown, error: null };
+}
+
+// ライブラリの中身を読み込む（名前ごとに分けて読み込むので、使わないツールのページには入らない）
+const LOADERS: Record<ToolLibName, () => Promise<{ default: string }>> = {
+  matter: () => import("./libs/matter"),
+  confetti: () => import("./libs/confetti"),
+  noise: () => import("./libs/noise"),
+};
+export async function loadToolLibs(names: readonly ToolLibName[]): Promise<Partial<Record<ToolLibName, string>>> {
+  const out: Partial<Record<ToolLibName, string>> = {};
+  for (const n of names) out[n] = (await LOADERS[n]()).default;
+  return out;
+}
+// ツールの HTML に書かれたライブラリを読み込む（書き方が違う・一覧にない名前は読み込まない。チェックは staticToolIssues が止める）
+export async function libsForHtml(html: string): Promise<Partial<Record<ToolLibName, string>> | undefined> {
+  const { names } = toolLibNames(html);
+  return names.length ? loadToolLibs(names) : undefined;
+}
+
+// 枠の中に埋め込む <script>（中身は1行。先頭に名前・版・著作権・ライセンスのコメントが付いている）
+// 改行を足さない（枠の中のエラーの行の番号を、ツールの HTML の行と合わせているため。toolHtml.ts）
+// ライブラリの中の </script で枠のスクリプトが閉じないように書き換える（JS としては同じ意味）
+export function libScripts(libs: Partial<Record<ToolLibName, string>> | undefined): string {
+  if (!libs) return "";
+  return TOOL_LIB_NAMES.filter((n) => typeof libs[n] === "string")
+    .map((n) => `<script>${libs[n]!.replace(/<\/script/gi, "<\\/script")}</script>`)
+    .join("");
+}

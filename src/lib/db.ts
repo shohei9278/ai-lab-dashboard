@@ -630,6 +630,16 @@ CREATE TABLE IF NOT EXISTS check_evals (
 );
 -- ツールのチェックの記録（運営者が決めた）: 1回ごとに、AIのチェックが止めたか・指摘・自動テストと決まりの指摘の数を残す。
 -- 公開前チェックのテスト（check_evals）は紹介ページのチェックだけを測っていて、項目が増え続けるツールのチェックの止めすぎを見られなかった（toolCheckStats.ts）
+-- ツールを作った AI が「一覧にないけれど使いたかった」と書いたライブラリ（lab-lib-wish。libWishes.ts）。同じ案件・同じ名前は1件だけ
+CREATE TABLE IF NOT EXISTS tool_lib_wishes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL, -- そろえた名前（小文字・空白を1つに）
+  label TEXT NOT NULL, -- 書かれたままの名前
+  purpose TEXT NOT NULL DEFAULT '',
+  UNIQUE (project_id, name)
+);
 CREATE TABLE IF NOT EXISTS tool_checks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at TEXT NOT NULL DEFAULT (datetime('now')),
