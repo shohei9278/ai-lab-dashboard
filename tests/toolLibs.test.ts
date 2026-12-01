@@ -19,8 +19,13 @@ test("ライブラリの中身: 置いた中身が一覧の sha256 と同じで�
     const src = libs[n]!;
     assert.equal(crypto.createHash("sha256").update(src).digest("hex"), TOOL_LIBS[n].sha256, `${n}: 中身が変わった（scripts/vendor-tool-libs.mts で取り直し、差分を読んでから sha256 を直す）`);
     assert.ok(![...src].some((c) => [10, 13, 0x2028, 0x2029].includes(c.charCodeAt(0))), `${n}: 改行がある`);
-    assert.match(src, new RegExp(`^/\\*! ${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version} \\| Copyright`), `${n}: 先頭の著作権の表示`);
+    // 先頭の1行のコメントに、著作権の表示と許諾文（ライセンスの全文）を残す（PR #276 の ai-review の指摘）
+    const banner = src.slice(0, src.indexOf("*/"));
+    assert.ok(banner.startsWith(`/*! ${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version} | `), `${n}: 先頭の表示`);
+    assert.match(banner, /Copyright/, `${n}: 著作権の表示`);
+    assert.match(banner, /Permission (is hereby granted|to use, copy, modify)/, `${n}: 許諾文`);
   }
+  assert.match((libs.noise ?? "").slice(0, (libs.noise ?? "").indexOf("*/")), /Alea[^|]*Johannes Baag/, "中に含まれる Alea の作者の表示");
   // 中身に </script があっても、埋め込んだ枠のスクリプトは閉じない
   assert.equal(libScripts({ matter: "var s='</script>';" }), "<script>var s='<\\/script>';</script>");
 });
@@ -33,6 +38,13 @@ test("lab-libs の読み方: 一覧の名前だけを使い、書き方が違う
   assert.match(toolLibNames(tag({ matter: true })).error ?? "", /配列/);
   assert.match(toolLibNames(tag(["matter"]) + tag(["noise"])).error ?? "", /2つ以上/);
   assert.match(toolLibNames('<script id="lab-libs">["matter"]</script>').error ?? "", /application\/json/);
+  // 書いた数そのもので3つまで（重なりを除く前に見る。PR #276 の ai-review の指摘）
+  assert.match(toolLibNames(tag(["matter", "confetti", "noise", "matter"])).error ?? "", /3つまで/);
+  // HTML のコメントの中の書き方の例は数えない。data-id・data-type は id・type と見なさない（PR #276 の ai-review の指摘）
+  assert.deepEqual(toolLibNames(`<!-- 例: ${tag(["noise"])} -->${tag(["matter"])}`), { names: ["matter"], unknown: [], error: null });
+  assert.deepEqual(toolLibNames('<script type="application/json" data-id="lab-libs">["matter"]</script>'), { names: [], unknown: [], error: null });
+  assert.match(toolLibNames('<script data-type="application/json" id="lab-libs">["matter"]</script>').error ?? "", /application\/json/);
+  assert.deepEqual(toolLibNames(`<script type='application/json' id=lab-libs>["noise"]</script>`).names, ["noise"]);
 });
 
 test("枠の中身: 書いたライブラリだけを、ツールより前に1行で埋め込む（書かなければ何も埋め込まない）", async () => {
@@ -52,6 +64,10 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   assert.ok(staticToolIssues(code).some((x) => x.includes("lab-libs に書いていない")));
   assert.ok(staticToolIssues(`${code}${tag(["matter", "three"])}`).some((x) => x.includes("使えないライブラリ（three）")));
   assert.ok(staticToolIssues(`<script>1</script><script type="application/json" id="lab-libs">matter</script>`).some((x) => x.includes("JSON")));
+  // 紙吹雪を confetti(...) だけで呼んでも、書き忘れを止める。自分で同じ名前の関数を作ったときは止めない（PR #276 の ai-review の指摘）
+  assert.ok(staticToolIssues("<script>confetti({ particleCount: 50 });</script>").some((x) => x.includes("ライブラリ（confetti）を使っているのに")));
+  assert.deepEqual(staticToolIssues("<script>function confetti(n) { return n; } confetti(3);</script>"), []);
+  assert.deepEqual(staticToolIssues(`<script>confetti({ particleCount: 50 });</script>${tag(["confetti"])}`), []);
   // コメントの中の名前では止めない
   assert.deepEqual(staticToolIssues("<script>/* Matter.Engine を使わずに書いた */ var a = 1;</script>"), []);
   const rules = toolRules(null);

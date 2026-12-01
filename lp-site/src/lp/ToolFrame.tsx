@@ -53,21 +53,23 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   // 動きのセンサーの窓口（許可・最初の知らせの確かめ・枠への中継は toolMotion.ts の motionGate）。ask: ボタンを出しているか
   const [ask, setAsk] = useState(false);
   // ツールが lab-libs で書いたライブラリ（toolLibs.ts）。名前ごとに分けて読み込み、そろうまでは枠を作らない（ライブラリより先にツールが動かないように）
-  // 読み込めなかったときは、ライブラリなしで枠を作る（ツールの側でエラーになれば、いつものエラーの知らせで分かる）
+  // 読み込めなかったときも枠を作らず、読み込めなかったことと、ページを読み込み直すボタンを出す（ライブラリなしで動かすと、遊ぶ途中で止まるため。PR #276 の ai-review の指摘）
+  // 同じページのまま読み込み直すと、失敗した読み込みを覚えていて、また失敗することがあるので、ページごと読み込み直す
   const libKey = toolLibNames(html).names.join(",");
-  const [libs, setLibs] = useState<{ key: string; src: Partial<Record<ToolLibName, string>> } | null>(null);
+  const [libs, setLibs] = useState<{ key: string; src: Partial<Record<ToolLibName, string>> } | { key: string; failed: true } | null>(null);
   useEffect(() => {
     if (!libKey) return;
     let live = true;
     loadToolLibs(libKey.split(",") as ToolLibName[]).then(
       (src) => { if (live) setLibs({ key: libKey, src }); },
-      () => { if (live) setLibs({ key: libKey, src: {} }); },
+      () => { if (live) setLibs({ key: libKey, failed: true }); },
     );
     return () => { live = false; };
   }, [libKey]);
-  const libsReady = !libKey || libs?.key === libKey;
+  const libsFailed = !!libKey && libs?.key === libKey && "failed" in libs;
+  const libsReady = !libKey || (libs?.key === libKey && "src" in libs);
   // 枠の中身（srcDoc）ごとに作り直す。中身が入れ替わったら、前のツールの許可・受け取り・待っている頼みを片付ける
-  const doc = libsReady ? wrapToolHtml(html, { data, fonts, illustration, images, fill, libs: libKey ? libs?.src : undefined }) : "";
+  const doc = libsReady ? wrapToolHtml(html, { data, fonts, illustration, images, fill, libs: libs && "src" in libs ? libs.src : undefined }) : "";
   const gate = useRef<ReturnType<typeof motionGate> | null>(null);
   // 遊びの深さ（公開サイトで onDepth があるときだけ）。中身が入れ替わったら、測り直す
   const depthCb = useRef(onDepth);
@@ -171,7 +173,14 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
 
   return (
     <div ref={box} style={{ position: "relative", height: fill ? "100%" : undefined, overflow: scaled ? "hidden" : undefined }}>
-    {!libsReady ? (
+    {libsFailed ? (
+      <div role="alert" style={{ width: "100%", height: fill ? "100%" : height, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, fontSize: 13, textAlign: "center", padding: 16 }}>
+        <p style={{ margin: 0 }}>遊ぶのに要る部品を読み込めませんでした。通信のよい所で、もう一度お試しください。</p>
+        <button type="button" data-demo-ok onClick={() => window.location.reload()} style={{ minHeight: 40, padding: "0 18px", borderRadius: 999, border: "1px solid currentColor", background: "transparent", color: "inherit", fontSize: 13, fontWeight: 700 }}>
+          読み込み直す
+        </button>
+      </div>
+    ) : !libsReady ? (
       <div style={{ width: "100%", height: fill ? "100%" : height, display: "grid", placeItems: "center", fontSize: 13, opacity: 0.6 }}>読み込んでいます…</div>
     ) : (
     <iframe

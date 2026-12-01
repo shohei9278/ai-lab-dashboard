@@ -2,7 +2,7 @@
 // - ツールの枠は外とつながないまま（CSP は変えない）。ライブラリは、決まった版をこのリポジトリに置き（libs/<名前>.ts。scripts/vendor-tool-libs.mts が npm から取る）、
 //   ツールが <script type="application/json" id="lab-libs">["matter"]</script> で名前を書いたときだけ、ページの側が枠の中のツールより前に埋め込む
 // - 埋め込むのは、使うツールのときだけ（ページを開くたびに全部を読み込まないよう、名前ごとに分けて読み込む）
-// - detect: ツールのコードがそのライブラリを使っているかの目安（lab-libs に書き忘れたのを、公開前のチェックで止めるため）
+// - detect: ツールのコードがそのライブラリを使っているかの目安（lab-libs に書き忘れたのを、公開前のチェックで止めるため）。local: 同じ名前をツールが自分で作ったときの目安（あれば止めない）
 // - sha256: 置いた中身の印。中身が変わったら、テスト（tests/toolLibs.test.ts）が止める（手で書き換えた・取り直して中身が変わったのを見落とさないため）
 // - 一覧にないライブラリは使えない。使いたかったものは、アイデアの lib_wish・ツールの lab-lib-wish に書いてもらい、多いものから運営者が足すかを決める（libWishes.ts）
 // 外部のライブラリを読み込まない（ダッシュボードと公開サイトの両方から読む）
@@ -11,19 +11,23 @@ export const TOOL_LIBS = {
   matter: {
     npm: "matter-js", version: "0.20.0", file: "build/matter.min.js", license: "MIT", global: "Matter",
     use: "2D の物理（積む・落とす・転がす・ぶつける）。window.Matter（Engine・Bodies・Composite・Runner など）。描画は自分の canvas に書くか Matter.Render を使う",
-    sha256: "de9fecc65191785a65fd69fcc4abdcf2eab3ca5d70e2ccb90613ceaed81baee1",
+    sha256: "7fbf5a984d578e43dfe1fec61a822e22ebffda16222004cb16fc01359f84af6a",
     detect: /\bMatter\s*\.\s*(Engine|Bodies|Body|Composite|World|Runner|Render|Events|Mouse|MouseConstraint|Constraint|Vector|Query)\b/,
   },
   confetti: {
     npm: "canvas-confetti", version: "1.9.3", file: "dist/confetti.browser.js", license: "ISC", global: "confetti",
     use: "紙吹雪の演出。window.confetti。枠の中では作業用のスレッドを使えないので、confetti.create(自分の canvas, { resize: true, useWorker: false }) で作ったものを呼ぶ",
-    sha256: "eba517b593a5ef91122e9a33b35d61a65ea56ddc47eea80c3621e98bbf551ae9",
-    detect: /\bwindow\s*\.\s*confetti\b|\bconfetti\s*\.\s*create\s*\(/,
+    sha256: "230474c8b50d1b767e47da028111c2a38991eb0b2d5ee61ea9a9ec31af65cf77",
+    detect: /\bwindow\s*\.\s*confetti\b|\bconfetti\s*\.\s*create\s*\(|\bconfetti\s*\(/,
+    // AI が自分で同じ名前の関数・変数を作ったときは、ライブラリを使っているとみなさない（PR #276 の ai-review の指摘）
+    local: /\bfunction\s+confetti\b|\b(?:var|let|const)\s+confetti\b|\bconfetti\s*=(?!=)/,
   },
   noise: {
     npm: "simplex-noise", version: "2.4.0", file: "simplex-noise.js", license: "MIT", global: "SimplexNoise",
+    // 中に含まれる乱数の作り方（Alea）の作者の表示（simplex-noise.js の中のコメントにある。PR #276 の ai-review の指摘）
+    notices: ["Includes Alea (seedable random number generator) by Johannes Baagøe, 2010, MIT License"],
     use: "なめらかな乱数（地形・雲・揺れ・模様）。new window.SimplexNoise(乱数の関数) で作り、noise2D(x, y)・noise3D(x, y, z) を呼ぶ",
-    sha256: "803fb46571116009af19e1434b0d46c50ca23e8ea4fb2b508644742e9797d2b4",
+    sha256: "42d19d8414cdb683f03d1866fbfe8c8a374bccd39d7d203f5c3e3e60e8ae9cfc",
     detect: /\bSimplexNoise\b/,
   },
 } as const;
@@ -33,21 +37,35 @@ export const isToolLibName = (v: unknown): v is ToolLibName => typeof v === "str
 // 1つのツールで使えるライブラリの数（埋め込む量を抑える）
 export const TOOL_LIBS_MAX = 3;
 
+// HTML の中の、id がその名前の <script> を探す（HTML のコメントの中は見ない。属性は名前で区切って読み、data-id などを id と見なさない。PR #276 の ai-review の指摘）
+// 返すのは、type 属性（小文字。なければ空）と中身
+const SCRIPT_TAG = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+const ATTR = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+export function scriptsById(html: string, id: string): { type: string; body: string }[] {
+  const out: { type: string; body: string }[] = [];
+  for (const m of html.replace(/<!--[\s\S]*?-->/g, "").matchAll(SCRIPT_TAG)) {
+    const attrs = new Map<string, string>();
+    for (const a of m[1].matchAll(ATTR)) if (!attrs.has(a[1].toLowerCase())) attrs.set(a[1].toLowerCase(), a[2] ?? a[3] ?? a[4] ?? "");
+    if (attrs.get("id") === id) out.push({ type: (attrs.get("type") ?? "").trim().toLowerCase(), body: m[2] });
+  }
+  return out;
+}
+
 // ツールが書いたライブラリの名前を読む（<script type="application/json" id="lab-libs">[名前, …]</script>。1つだけ）
 // names: 使えるもの（重ならない・書いた順）。unknown: 一覧にない名前。error: 書き方が違う（読めない・配列でない・2つある・多すぎる）
-const LIBS_TAG = /<script\b[^>]*\bid\s*=\s*["']lab-libs["'][^>]*>([\s\S]*?)<\/script\s*>/gi;
 export function toolLibNames(html: string): { names: ToolLibName[]; unknown: string[]; error: string | null } {
-  const found = [...html.matchAll(LIBS_TAG)];
+  const found = scriptsById(html, "lab-libs");
   if (!found.length) return { names: [], unknown: [], error: null };
   if (found.length > 1) return { names: [], unknown: [], error: "使うライブラリ（lab-libs）が2つ以上書かれている（1つにまとめる）" };
-  if (!/\btype\s*=\s*["']application\/json["']/i.test(found[0][0])) return { names: [], unknown: [], error: "使うライブラリ（lab-libs）は <script type=\"application/json\"> で書く" };
+  if (found[0].type !== "application/json") return { names: [], unknown: [], error: "使うライブラリ（lab-libs）は <script type=\"application/json\"> で書く" };
   let v: unknown;
-  try { v = JSON.parse(found[0][1]); } catch { return { names: [], unknown: [], error: "使うライブラリ（lab-libs）が JSON として読めない" }; }
+  try { v = JSON.parse(found[0].body); } catch { return { names: [], unknown: [], error: "使うライブラリ（lab-libs）が JSON として読めない" }; }
   if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) return { names: [], unknown: [], error: "使うライブラリ（lab-libs）は名前の配列で書く（例: [\"matter\"]）" };
+  // 上限は、書いた数そのもので見る（重なりを除いたあとで見ると、4つ書いても通るため。PR #276 の ai-review の指摘）
+  if (v.length > TOOL_LIBS_MAX) return { names: [], unknown: [], error: `使うライブラリは${TOOL_LIBS_MAX}つまで` };
   const uniq = [...new Set(v.map((x) => x.trim()))];
   const names = uniq.filter(isToolLibName);
   const unknown = uniq.filter((x) => !isToolLibName(x));
-  if (names.length > TOOL_LIBS_MAX) return { names: [], unknown, error: `使うライブラリは${TOOL_LIBS_MAX}つまで` };
   return { names, unknown, error: null };
 }
 

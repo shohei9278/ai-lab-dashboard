@@ -1451,7 +1451,11 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
   const libs = toolLibNames(html);
   if (libs.error) issues.push(libs.error);
   if (libs.unknown.length) issues.push(`使えないライブラリ（${libs.unknown.join("・")}）を lab-libs に書いている（使えるのは ${TOOL_LIB_NAMES.join("・")}。使いたいものは lab-lib-wish に書く）`);
-  const missingLibs = TOOL_LIB_NAMES.filter((n) => !libs.names.includes(n) && TOOL_LIBS[n].detect.test(stripBlockComments(src)));
+  const code = stripBlockComments(src);
+  const missingLibs = TOOL_LIB_NAMES.filter((n) => {
+    const lib: { detect: RegExp; local?: RegExp } = TOOL_LIBS[n];
+    return !libs.names.includes(n) && lib.detect.test(code) && !lib.local?.test(code);
+  });
   if (!libs.error && missingLibs.length) issues.push(`ライブラリ（${missingLibs.join("・")}）を使っているのに、lab-libs に書いていない（書かないと読み込まれない）`);
   const max = deep ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
   if (html.length > max) issues.push(`長すぎる（${html.length}文字。${max}文字以内${deep ? "。データは window.labData のまま使い、コードに書き写さない" : ""}）`);

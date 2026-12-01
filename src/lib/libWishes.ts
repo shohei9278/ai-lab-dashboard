@@ -1,6 +1,6 @@
 import { isObj, isStr } from "./ai";
 import { db } from "./db";
-import { TOOL_LIBS, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
+import { TOOL_LIBS, TOOL_LIB_NAMES, scriptsById } from "../../lp-site/src/lp/toolLibs";
 
 // 使いたいライブラリ（12/1 に運営者が決めた）: ツールで使えるのは決まったライブラリだけ（toolLibs.ts）。
 // 一覧にないけれど使いたかったものを、アイデアの lib_wish と、ツールを作った AI の lab-lib-wish から集めて数え、
@@ -21,12 +21,11 @@ export function libWishOf(v: unknown): LibWish | null {
 }
 
 // ツールの HTML の <script type="application/json" id="lab-lib-wish">[{"name","purpose"}, …]</script> を読む（3つまで。読めなければ空）
-const WISH_TAG = /<script\b[^>]*\bid\s*=\s*["']lab-lib-wish["'][^>]*>([\s\S]*?)<\/script\s*>/i;
 export function toolLibWishes(html: string): LibWish[] {
-  const m = WISH_TAG.exec(html);
-  if (!m) return [];
+  const m = scriptsById(html, "lab-lib-wish")[0];
+  if (!m || m.type !== "application/json") return [];
   let v: unknown;
-  try { v = JSON.parse(m[1]); } catch { return []; }
+  try { v = JSON.parse(m.body); } catch { return []; }
   return (Array.isArray(v) ? v : [v]).map(libWishOf).filter((w): w is LibWish => !!w).slice(0, 3);
 }
 
