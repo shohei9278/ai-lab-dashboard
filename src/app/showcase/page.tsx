@@ -401,6 +401,7 @@ function ProjectCard({ p, url }: { p: ShowcaseProject; url: string | null }) {
         <p className="flex flex-wrap items-center gap-x-2 text-[10px] text-muted sm:text-xs">
           <span>{STAGE_LABEL[p.stage]}</span>
           {p.author && <span className="flex items-center gap-1"><span className="inline-block h-2 w-2 rounded-full" style={{ background: COLOR[p.author] }} />{p.authorLabel}の案</span>}
+          {p.owner && <span>{p.authorLabel}</span>}
         </p>
         <p className="num mt-auto flex items-center gap-1 pt-1 text-xs text-ink-2">
           <Icon name="user" className="h-3 w-3 text-muted" />{reachText(p.kind, p.visits, p.conversions)}

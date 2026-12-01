@@ -1,6 +1,6 @@
 import { db, getSettings, type ProjectRow } from "./db";
 import { CONV, ideaAuthorStats, projectTotals } from "./loop";
-import { modelInfo } from "./models";
+import { isOwnerIdea, modelInfo } from "./models";
 import { aimJudgeLine, judgeBasis, judgedByVisits } from "./judgeBasis";
 import { MEMBERS, type Member } from "./officeShared";
 
@@ -40,14 +40,16 @@ export function showcaseShotFile(projectId: number): string | null {
   return p ? projectShot(p) : null;
 }
 
-export type ShowcaseProject = { id: number; title: string; kind: ProjectRow["kind"]; stage: ProjectRow["stage"]; author: Member | null; authorLabel: string; visits: number; conversions: number; shot: string | null; published: boolean };
+// 運営者の企画から作った案件は、AI の色の丸を付けず（author = null）、「運営者の企画」と書く（owner = true）
+export type ShowcaseProject = { id: number; title: string; kind: ProjectRow["kind"]; stage: ProjectRow["stage"]; author: Member | null; authorLabel: string; owner: boolean; visits: number; conversions: number; shot: string | null; published: boolean };
 
 export function showcaseProjects(): ShowcaseProject[] {
   return showcaseProjectRows().map((p) => {
     const t = projectTotals(p.id);
+    const owner = isOwnerIdea(p.idea_model);
     const m = modelInfo(p.idea_model ?? p.model_id);
-    const author = m.provider === "anthropic" || m.provider === "openai" || m.provider === "google" ? m.provider : null;
-    return { id: p.id, title: p.title, kind: p.kind, stage: p.stage, author, authorLabel: m.label, visits: t.visits, conversions: t.signups, shot: projectShot(p) ? `/api/showcase/shot/${p.id}?v=${p.public_version}` : null, published: p.public_version !== null };
+    const author = !owner && (m.provider === "anthropic" || m.provider === "openai" || m.provider === "google") ? m.provider : null;
+    return { id: p.id, title: p.title, kind: p.kind, stage: p.stage, author, authorLabel: owner ? "運営者の企画" : m.label, owner, visits: t.visits, conversions: t.signups, shot: projectShot(p) ? `/api/showcase/shot/${p.id}?v=${p.public_version}` : null, published: p.public_version !== null };
   });
 }
 
