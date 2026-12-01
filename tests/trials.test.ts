@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { addTrials, applyTrialResults, openTrials, parseBranches, settleDueTrials, trialBranches, trialStats, trialsText, type TrialRow } from "../src/lib/trials";
+import { addTrials, applyTrialResults, openTrials, parseBranches, settleDueTrials, startTrials, trialBranches, trialStartDay, trialStats, trialsText, trialWindow, type TrialRow } from "../src/lib/trials";
 import { jstDay } from "../src/lib/sns";
 
 // 試し: 朝会が決める「何を変えて、いつ・何の数字で判断するか」（運営者が決めた）
@@ -18,6 +18,17 @@ const row = (id: number) => db().prepare("SELECT * FROM plan_trials WHERE id = ?
 const H = 3_600_000;
 // 結果ごとの次の手（始める前に決める。ない試しは入らない）
 const BR = [{ if: "登録・利用が3以上", then: "同じ見せ方を別の題材でも試す" }, { if: "登録・利用が0〜2", then: "最初の画面に使い方の例を出す" }];
+// 決まった時刻（11/28 08:03 日本時間）。時計を「変更が届いた時」から動かすので、時刻で結果が変わらないように決めておく
+const S = Date.parse("2026-11-27T23:03:00Z");
+const DAY0 = "2026-11-28";
+const utcText = (t: number) => new Date(t).toISOString().replace("T", " ").slice(0, 19);
+// 朝会の予定（宣伝の投稿・直し）が済んだ（変えたことが届いた）ことにする
+const deliver = (planId: number, projectId: number, at: number, opts: { kind?: string; status?: string; day?: string } = {}) => {
+  db().prepare("INSERT OR IGNORE INTO daily_plans (id, day, model_id, content) VALUES (?, ?, 'test', ?)").run(planId, opts.day ?? `test-${planId}`, JSON.stringify({ goals: [], focus: "", bottleneck: "other" }));
+  return db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status, done_at) VALUES (?, '09:00', ?, ?, ?, ?)")
+    .run(planId, opts.kind ?? "promo", projectId, opts.status ?? "done", (opts.status ?? "done") === "done" ? utcText(at) : null);
+};
+const visits = (projectId: number, day: string, v: number, c = 0) => db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, ?, ?, 'real')").run(projectId, day, v, c);
 
 test("試し: 判定日時・見る数字・下限を決まりの範囲にそろえて入れ、同時に3件まで・1回に2件まで・同じ案件には重ねない", () => {
   db().exec("DELETE FROM plan_trials");
@@ -66,16 +77,17 @@ test("試し: 既存の案件の集客の実験（focus）は、登録・利用�
 });
 
 test("試し: 判定日時の前は結論を出させず、下限に届かなければ1回だけ延ばし、それでも届かなければ判断できなかったとして閉じる", () => {
-  db().exec("DELETE FROM plan_trials");
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
   const a = live("少ない");
-  const start = Date.now();
+  const start = S;
   addTrials(1, [{ project_id: a, question: "切り口を変える", change: "使い方の例を見せる", judge_after_hours: 24, min_visits: 10, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: start });
+  deliver(1, a, start + H);
   const id = openTrials()[0].id;
-  // 判定日時の前: 結論を出す対象にしない。材料でも「まだ結論を出さない」に並ぶ
-  assert.deepEqual(settleDueTrials(start + 23 * H), []);
-  assert.match(trialsText([], start + 23 * H), /判定日時が来ていない試し[^]*切り口を変える/);
-  // 判定日時: 訪問が下限に届かないので、保留して延ばす
-  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 4, 0, 'real')").run(a, jstDay());
+  // 判定日時（数える日 11/28 が終わる 11/29 0時）の前: 結論を出す対象にしない。材料でも「まだ結論を出さない」に並ぶ
+  assert.deepEqual(settleDueTrials(start + 10 * H), []);
+  assert.match(trialsText([], start + 10 * H), /判定日時が来ていない試し[^]*切り口を変える[^]*数える日 2026-11-28〜2026-11-28/);
+  // 判定日時: 訪問が下限に届かないので、保留して延ばす（同じ日数＝1日）
+  visits(a, DAY0, 4);
   assert.deepEqual(settleDueTrials(start + 25 * H), []);
   assert.equal(row(id).extended, 1);
   assert.equal(row(id).status, "open");
@@ -84,19 +96,24 @@ test("試し: 判定日時の前は結論を出させず、下限に届かなけ
   assert.deepEqual([row(id).status, row(id).verdict], ["expired", null]);
   assert.equal(row(id).final_visits, 4);
   // 朝会が止まっていて、延ばした先ももう過ぎているときは、その場で閉じる（PR #172 の ai-review の指摘）
-  db().exec("DELETE FROM plan_trials");
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
   addTrials(1, [{ project_id: a, question: "遅れた", change: "c", judge_after_hours: 24, min_visits: 10, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: start });
+  deliver(1, a, start + H);
   const late = openTrials()[0].id;
   assert.deepEqual(settleDueTrials(start + 60 * H), []);
-  assert.deepEqual([row(late).status, row(late).extended], ["expired", 0]);
+  // 延ばした期間で数え直しても届かないので、閉じる（延ばしたことは残る。PR #275 の ai-review の指摘）
+  assert.deepEqual([row(late).status, row(late).extended], ["expired", 1]);
 });
 
 test("試し: 数字がそろったら朝会のAIに結論を出させ、判定日時が来た試しの結論だけを入れる", () => {
-  db().exec("DELETE FROM plan_trials");
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
   const a = live("足りた"), b = live("まだ");
-  const start = Date.now();
+  const start = S;
   addTrials(1, [{ project_id: a, question: "動画で紹介", change: "短い動画", judge_after_hours: 24, min_visits: 5, branches: BR }, { project_id: b, question: "まだの試し", change: "c", judge_after_hours: 72, branches: BR }], { live: new Set([a, b]), model: "claude-opus-5-5", tasks: promo(a, b), focusNeed: null, now: start });
-  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 12, 3, 'real')").run(a, jstDay());
+  deliver(1, a, start + H);
+  deliver(1, b, start + H);
+  startTrials(start + 2 * H);
+  visits(a, DAY0, 12, 3);
   assert.equal(trialStats(openTrials()[0]).visits, 12);
   const due = settleDueTrials(start + 25 * H);
   assert.deepEqual(due.map((t) => t.project_id), [a]);
@@ -106,19 +123,22 @@ test("試し: 数字がそろったら朝会のAIに結論を出させ、判定�
   assert.equal(applyTrialResults([{ id: tb.id, verdict: "win", result: "早すぎる" }, { id: 9999, verdict: "win", result: "x" }, { id: ta.id, verdict: "great", result: "x" }, { id: ta.id, verdict: "win", result: "動画の投稿から12訪問・3利用" }], due, "gpt-6.2-sol"), 1);
   assert.deepEqual([row(ta.id).status, row(ta.id).verdict, row(ta.id).decided_by], ["decided", "win", "gpt-6.2-sol"]);
   // 判定したときの数字を残す（終わったあとの流入を足さない。PR #172 の ai-review の指摘）
-  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 50, 5, 'real')").run(a, jstDay());
+  visits(a, DAY0, 50, 5);
   assert.deepEqual([row(ta.id).final_visits, row(ta.id).final_conversions], [12, 3]);
   assert.equal(row(tb.id).status, "open");
 });
 
 test("朝会: 判定日時が来た試しを材料に渡して結論を入れさせ、新しい試しを入れる", async () => {
   const { createPlan } = await import("../src/lib/plan");
-  db().exec("DELETE FROM plan_trials; DELETE FROM daily_plans");
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks; DELETE FROM daily_plans");
   const a = live("朝会で決着", 2);
   // 直し（improve）を予定に入れられる案件（自動で任せる事前登録のページ）
   db().prepare("UPDATE projects SET kind = 'lp', mode = 'auto' WHERE id = ?").run(a);
-  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 25, 2, 'real')").run(a, jstDay());
-  addTrials(1, [{ project_id: a, question: "比べる", change: "c", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: Date.now() - 30 * H });
+  // 2日あまり前に入れて届いた試し（届いたのが午後でも、判定日時は届いてから36時間以内に来る）
+  const sent = Date.now() - 50 * H;
+  addTrials(9001, [{ project_id: a, question: "比べる", change: "c", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: sent - H });
+  deliver(9001, a, sent);
+  visits(a, trialStartDay(utcText(sent)), 25, 2);
   const due = openTrials()[0];
   let planUser = "";
   const ask = async <T,>(o: { purpose: string; user: string; validate: (v: unknown) => v is T }): Promise<T> => {
@@ -166,8 +186,9 @@ test("試し: 結果ごとの次の手を始める前に決め（ない試しは
   // 4件以上も、黙って3件に切らずに入れない
   assert.equal(parseBranches([{ if: "a", then: "b" }, { if: "c", then: "d" }, { if: "e", then: "f" }, { if: "g", then: "h" }]), null);
   assert.deepEqual(parseBranches([{ if: " a ", then: "b" }, { if: "c", then: " d " }, { if: "e", then: "f" }]), [{ if: "a", then: "b" }, { if: "c", then: "d" }, { if: "e", then: "f" }]);
+  db().exec("DELETE FROM plan_tasks");
   const a = live("次の手なし"), b = live("次の手あり"), c = live("当たらない"), d = live("番号の外");
-  const start = Date.now();
+  const start = S;
   const n = addTrials(1, [
     { project_id: a, question: "次の手を決めていない", change: "c", judge_after_hours: 24, min_visits: 5 },
     { project_id: b, question: "次の手を決めた", change: "c", judge_after_hours: 24, min_visits: 5, branches: BR },
@@ -176,7 +197,10 @@ test("試し: 結果ごとの次の手を始める前に決め（ない試しは
   const tb = openTrials()[0];
   assert.deepEqual([tb.project_id, trialBranches(tb)], [b, BR]);
   addTrials(2, [{ project_id: c, question: "q", change: "c", judge_after_hours: 24, min_visits: 5, branches: BR }, { project_id: d, question: "q", change: "c", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([c, d]), model: "claude-opus-5-5", tasks: promo(c, d), focusNeed: null, now: start });
-  for (const p of [b, c, d]) db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 10, 1, 'real')").run(p, jstDay());
+  deliver(1, b, start + H);
+  deliver(2, c, start + H);
+  deliver(2, d, start + H);
+  for (const p of [b, c, d]) visits(p, DAY0, 10, 1);
   const due = settleDueTrials(start + 25 * H);
   assert.equal(due.length, 3);
   // 判定の材料に、先に決めた次の手を出す
@@ -196,8 +220,9 @@ test("試し: 結果ごとの次の手を始める前に決め（ない試しは
   // 1回の朝会で始めるのは2件までなので、2回に分けて入れる
   for (const [plan, ps] of [[3, more.slice(0, 2)], [4, more.slice(2)]] as const) {
     addTrials(plan, ps.map((p) => ({ project_id: p, question: "q", change: "c", judge_after_hours: 24, min_visits: 5, branches: BR })), { live: new Set(more), model: "claude-opus-5-5", tasks: promo(...more), focusNeed: null, now: start });
+    for (const p of ps) deliver(plan, p, start + H);
   }
-  for (const p of more) db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 10, 0, 'real')").run(p, jstDay());
+  for (const p of more) visits(p, DAY0, 10, 0);
   const due2 = settleDueTrials(start + 25 * H);
   const id2 = (p: number) => due2.find((t) => t.project_id === p)!.id;
   assert.equal(applyTrialResults([
@@ -222,17 +247,202 @@ test("試し（提案箱 #105）: 「広がる」の判定の日時より後に�
   assert.deepEqual(openTrials().map((t) => t.project_id), [b, c]);
 });
 
-test("試し: 朝会のAIのあとに入った試し（08:03・48時間）も、2日後の 08:00 の朝会で判定する。余裕より先の試しは待つ（提案箱 #121）", () => {
-  db().exec("DELETE FROM plan_trials");
+test("試し: 朝会のAIのあとに入って朝に届いた試し（08:03・48時間）は、2日分を数えて2日後の 08:00 の朝会で判定する。3日分の試しは待つ（提案箱 #121）", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
   const a = live("数分"), b = live("まだ先");
   const created = Date.parse("2026-11-27T23:03:00Z"); // 11/28 08:03（日本時間）
   addTrials(1, [{ project_id: a, question: "数分遅れ", change: "c", judge_after_hours: 48, min_visits: 5, branches: BR }, { project_id: b, question: "余裕より先", change: "c", judge_after_hours: 49, min_visits: 5, branches: BR }], { live: new Set([a, b]), model: "claude-opus-5-5", tasks: promo(a, b), focusNeed: null, now: created });
-  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 30, 1, 'real')").run(a, jstDay(new Date(created)));
-  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 30, 1, 'real')").run(b, jstDay(new Date(created)));
+  deliver(1, a, created);
+  deliver(1, b, created);
+  visits(a, jstDay(new Date(created)), 30, 1);
+  visits(b, jstDay(new Date(created)), 30, 1);
   const morning = Date.parse("2026-11-29T23:00:00Z"); // 11/30 08:00
   const due = settleDueTrials(morning);
   assert.deepEqual(due.map((t) => t.project_id), [a]);
   const text = trialsText(due, morning);
   assert.match(text, /判定日時が来ていない試し[^]*余裕より先/);
   assert.doesNotMatch(text.split("判定日時が来ていない試し")[1], /数分遅れ/);
+});
+
+test("試しの時計（運営者が決めた。12/1）: 変えたことが届くまでは開始待ちで数えず、届いた時から決まった日数だけを数える。期間の前後の訪問は入れない", () => {
+  // この試し専用の計画（11/28 の朝会）を使う（前のテストの行に頼らない。PR #275 の ai-review の指摘）
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks; DELETE FROM daily_plans WHERE id = 41");
+  const a = live("届くまで待つ");
+  addTrials(41, [{ project_id: a, question: "夜の投稿", change: "夜に投稿する", judge_after_hours: 48, min_visits: 5, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  const id = openTrials()[0].id;
+  // 予定はまだ実行を待っている（今日の予定）: 開始待ち。数えず、判定もしない
+  deliver(41, a, 0, { status: "pending", day: DAY0 });
+  visits(a, DAY0, 40, 4); // 届く前の訪問
+  startTrials(S + H);
+  assert.equal(row(id).started_at, null);
+  assert.deepEqual(trialStats(row(id)).visits, 0);
+  assert.deepEqual(settleDueTrials(S + 2 * H), [], "届いていない試しは判定しない");
+  assert.equal(row(id).status, "open");
+  assert.match(trialsText([], S + 2 * H), /夜の投稿[^]*開始待ち/);
+  // 朝会の材料でも、まだ数えていないことを0と分けて渡す（PR #275 の ai-review の指摘）
+  assert.match(trialsText([], S + 2 * H), /夜の投稿[^]*今の数字: まだ数えていない（0ではない）/);
+  assert.doesNotMatch(trialsText([], S + 2 * H).split("夜の投稿")[1], /訪問0・登録\/利用0/);
+  // 午後（15:00）に届いた: 翌日から2日分（11/29・11/30）を数え、12/1 0時に判定する
+  db().exec("DELETE FROM plan_tasks");
+  const at = Date.parse("2026-11-28T06:00:00Z"); // 11/28 15:00（日本時間）
+  deliver(41, a, at);
+  startTrials(at + H);
+  const t = row(id);
+  assert.equal(t.started_at, utcText(at));
+  assert.deepEqual(trialWindow(t), { from: "2026-11-29", to: "2026-11-30" });
+  assert.equal(t.judge_at, "2026-11-30 15:00:00");
+  visits(a, "2026-11-29", 6, 1);
+  visits(a, "2026-11-30", 7, 1);
+  visits(a, "2026-12-01", 100, 10); // 期間のあと
+  assert.deepEqual([trialStats(t).visits, trialStats(t).conversions], [13, 2]);
+  // 判定は、期間が終わった日の朝会（12/1 08:00）。期間のあとの訪問は入れずに、判定のときの数字を残す
+  const due = settleDueTrials(Date.parse("2026-11-30T23:00:00Z"));
+  assert.deepEqual(due.map((x) => x.id), [id]);
+  applyTrialResults([{ id, verdict: "win", result: "13訪問・2利用" }], due, "claude-opus-5-5");
+  assert.deepEqual([row(id).final_visits, row(id).final_conversions], [13, 2]);
+});
+
+test("試しの時計: 午前に届いたらその日から数える。延ばすときは同じ日数を足す", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("午前に届く");
+  addTrials(1, [{ project_id: a, question: "朝の投稿", change: "c", judge_after_hours: 30, min_visits: 50, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  deliver(1, a, S + H); // 11/28 09:03
+  startTrials(S + 2 * H);
+  const id = openTrials()[0].id;
+  // 30時間は2日に切り上げる（11/28・11/29）
+  assert.deepEqual(trialWindow(row(id)), { from: DAY0, to: "2026-11-29" });
+  visits(a, DAY0, 10);
+  // 下限（50）に届かないので、同じ2日を延ばす（11/30・12/1 まで）
+  assert.deepEqual(settleDueTrials(Date.parse("2026-11-29T23:00:00Z")), []);
+  assert.equal(row(id).extended, 1);
+  assert.deepEqual(trialWindow(row(id)), { from: DAY0, to: "2026-12-01" });
+});
+
+test("試しの時計: その朝会の投稿・直しがどれも届かずに終わったら（見送り・失敗・承認待ち）、始めずに閉じる。前の日の待ちの予定は、待っているものに数えない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks; DELETE FROM daily_plans WHERE id IN (31, 32, 41)");
+  const a = live("見送られた"), b = live("承認待ち"), c = live("前の日の待ち");
+  addTrials(31, [{ project_id: a, question: "qa", change: "c", branches: BR }, { project_id: b, question: "qb", change: "c", branches: BR }], { live: new Set([a, b]), model: "claude-opus-5-5", tasks: promo(a, b), focusNeed: null, now: S });
+  addTrials(32, [{ project_id: c, question: "qc", change: "c", branches: BR }], { live: new Set([c]), model: "claude-opus-5-5", tasks: promo(c), focusNeed: null, now: S });
+  deliver(31, a, 0, { status: "skipped", day: DAY0 });
+  deliver(31, b, 0, { kind: "improve", status: "held", day: DAY0 });
+  deliver(32, c, 0, { status: "pending", day: "2026-11-27" });
+  startTrials(S + H);
+  const byProject = (p: number) => db().prepare("SELECT * FROM plan_trials WHERE project_id = ?").get(p) as TrialRow;
+  for (const p of [a, b, c]) {
+    assert.equal(byProject(p).status, "expired", String(p));
+    assert.match(byProject(p).result ?? "", /届かなかった/);
+    assert.equal(byProject(p).started_at, null);
+  }
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 朝会が遅れて延ばした期間も終わっていたら、延ばした期間で数え直して判定に回す", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("延長で届く");
+  addTrials(1, [{ project_id: a, question: "遅れた朝会", change: "c", judge_after_hours: 24, min_visits: 10, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  deliver(1, a, S + H); // 11/28 から1日分、11/29 0時に判定
+  visits(a, DAY0, 4);
+  visits(a, "2026-11-29", 10); // 延ばした日
+  // 朝会が 11/30 の夜まで止まっていた: 延ばした先（11/30 0時）も過ぎているので、延ばした期間（11/28〜11/29）で数え直す
+  const due = settleDueTrials(Date.parse("2026-11-30T12:00:00Z"));
+  assert.equal(due.length, 1);
+  assert.deepEqual(trialWindow(due[0]), { from: DAY0, to: "2026-11-29" });
+  assert.equal(trialStats(due[0]).visits, 14);
+  assert.equal(row(due[0].id).extended, 1);
+  assert.equal(applyTrialResults([{ id: due[0].id, verdict: "unclear", result: "14訪問" }], due, "claude-opus-5-5"), 1);
+  assert.equal(row(due[0].id).final_visits, 14);
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 新しい試しは判定日時（0時）を過ぎるまで判定しない。期間が終わった試しには、投稿ごとの累計の数字を渡さない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("夜の作り直し");
+  addTrials(1, [{ project_id: a, question: "0時まで待つ", change: "c", judge_after_hours: 24, min_visits: 1, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  deliver(1, a, S + H);
+  visits(a, DAY0, 5);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', 'trial-post-1', 't', 'posted', ?, 99, 9, 'ai', '短い動画')").run(a, utcText(S + H));
+  // 11/28 23:45（日本時間）: 最後の日がまだ終わっていないので、余裕があっても判定しない
+  assert.deepEqual(settleDueTrials(Date.parse("2026-11-28T14:45:00Z")), []);
+  assert.match(trialsText([], Date.parse("2026-11-28T14:45:00Z")), /短い動画」訪問99・成果9（今までの累計）/);
+  const due = settleDueTrials(Date.parse("2026-11-28T23:00:00Z"));
+  assert.equal(due.length, 1);
+  const text = trialsText(due, Date.parse("2026-11-28T23:00:00Z"));
+  assert.match(text, /この間の投稿: x「短い動画」/);
+  assert.doesNotMatch(text, /訪問99/);
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 前からある試し（入れた時刻から数えていたもの）は、午後に入れても入れた日から数え、判定の余裕も残す", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("前からの試し");
+  const created = "2026-11-28 06:00:00"; // 11/28 15:00（日本時間）
+  // started_at を足したときに、入れた時刻と前からある試しの印を入れたもの
+  const id = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches, started_at, legacy_clock) VALUES (1, ?, ?, 'q', 'c', 'visits', '2026-11-30 06:00:00', 48, 5, ?, ?, 1)").run(a, created, JSON.stringify(BR), created).lastInsertRowid);
+  assert.deepEqual(trialWindow(row(id)), { from: DAY0, to: "2026-11-30" });
+  visits(a, DAY0, 6);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', 'trial-post-legacy', 't', 'posted', ?, 77, 7, 'ai', '前からの投稿')").run(a, "2026-11-28 07:00:00");
+  // 判定日時（11/30 15:00）の数分前の朝会でも判定する（前からある試しの余裕）。判定に回したので、投稿ごとの累計は渡さない
+  const at = Date.parse("2026-11-30T05:50:00Z");
+  const due = settleDueTrials(at);
+  assert.deepEqual(due.map((t) => t.id), [id]);
+  const text = trialsText(due, at);
+  assert.match(text, /x「前からの投稿」/);
+  assert.doesNotMatch(text, /訪問77/);
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 新しい試しは、入れた時刻と届いた時刻が同じ秒でも、前からある試しとは見なさない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("同じ秒");
+  const at = Date.parse("2026-11-28T06:00:00Z"); // 11/28 15:00（日本時間）
+  addTrials(1, [{ project_id: a, question: "同じ秒", change: "c", judge_after_hours: 24, min_visits: 1, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: at });
+  deliver(1, a, at);
+  startTrials(at);
+  const t = openTrials()[0];
+  assert.equal(t.started_at, t.created_at);
+  assert.equal(t.legacy_clock, 0);
+  // 午後に届いたので翌日から数え、0時（12/1 0時ではなく 11/30 0時）を過ぎるまで判定しない
+  assert.deepEqual(trialWindow(t), { from: "2026-11-29", to: "2026-11-29" });
+  visits(a, "2026-11-29", 6); // 下限は5人（決まりの範囲の端）
+  assert.deepEqual(settleDueTrials(Date.parse("2026-11-29T14:45:00Z")), []);
+  assert.equal(settleDueTrials(Date.parse("2026-11-29T15:00:00Z")).length, 1);
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 投稿・直しが見送りで終わったら、その場で試しを見て、ほかに待つ予定がなければ閉じる", async () => {
+  const { runPlanTasks } = await import("../src/lib/plan");
+  const { saveSettings, getSettings } = await import("../src/lib/db");
+  const before = { dailyPlan: getSettings().dailyPlan, killSwitch: getSettings().killSwitch };
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const today = jstDay();
+  const old = db().prepare("SELECT id FROM daily_plans WHERE day = ?").get(today) as { id: number } | undefined;
+  const planId = old?.id ?? Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', ?)").run(today, JSON.stringify({ goals: [], focus: "", bottleneck: "other" })).lastInsertRowid);
+  // 人が保留にした案件: 予定は AI を呼ばずに見送りになる
+  const a = live("保留にした");
+  db().prepare("UPDATE projects SET stage = 'hold' WHERE id = ?").run(a);
+  addTrials(planId, [{ project_id: a, question: "見送りで終わる", change: "c", branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null });
+  db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '00:00', 'improve', ?, 'pending')").run(planId, a);
+  saveSettings({ dailyPlan: true, killSwitch: false });
+  try {
+    await runPlanTasks();
+  } finally {
+    saveSettings(before);
+  }
+  const t = db().prepare("SELECT * FROM plan_trials WHERE project_id = ?").get(a) as TrialRow;
+  assert.equal(t.status, "expired");
+  assert.match(t.result ?? "", /届かなかった/);
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 列を足すときに、今ある試しを入れた時刻から数える前からある試しにする。もう一度動かしても変わらない", async () => {
+  const { default: Database } = await import("better-sqlite3");
+  const { SCHEMA, addColumns } = await import("../src/lib/db");
+  const conn = new Database(":memory:");
+  conn.exec(SCHEMA);
+  // 前の形（started_at・legacy_clock がない）の試し
+  conn.prepare("INSERT INTO projects (id, title, target, problem, solution, hypothesis, ai_reason, stage, model_id) VALUES (1, 't', 't', 'p', 's', 'h', 'r', 'live', 'claude')").run();
+  conn.prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits) VALUES (1, 1, '2026-11-28 06:00:00', 'q', 'c', 'visits', '2026-11-30 06:00:00', 48, 5)").run();
+  addColumns(conn);
+  const r = () => conn.prepare("SELECT started_at, legacy_clock FROM plan_trials").get();
+  assert.deepEqual(r(), { started_at: "2026-11-28 06:00:00", legacy_clock: 1 });
+  addColumns(conn);
+  assert.deepEqual(r(), { started_at: "2026-11-28 06:00:00", legacy_clock: 1 });
+  // 新しく入る試しは、開始待ち・新しい決まり
+  conn.prepare("INSERT INTO plan_trials (plan_id, project_id, question, change, metric, judge_at, hours, min_visits) VALUES (2, 1, 'q2', 'c', 'visits', '2026-12-01 06:00:00', 24, 5)").run();
+  assert.deepEqual(conn.prepare("SELECT started_at, legacy_clock FROM plan_trials WHERE question = 'q2'").get(), { started_at: null, legacy_clock: 0 });
+  conn.close();
 });
