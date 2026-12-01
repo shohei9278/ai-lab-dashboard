@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { JOURNEY_MAX_ITEMS, buildJourney, cut, projectJourney, type JourneyInput } from "../src/lib/projectJourney";
+import { JOURNEY_MAX_ITEMS, buildJourney, cut, versionNote, projectJourney, type JourneyInput } from "../src/lib/projectJourney";
 import { getProject } from "../src/lib/loop";
 
 // 案件のあゆみ（誕生 → 公開 → 反応 → 直し → 結果 → 教訓。12/1 に運営者が決めた）
@@ -154,4 +154,20 @@ test("あゆみ: 公開日時の記録がない古い案件は、いちばん古
   assert.equal(s.fix.title, "直し 3回");
   assert.deepEqual(s.fix.items, ["11-24 第4版: 版4", "11-23 第3版: 版3", "11-22 第2版: 版2"]);
   assert.equal(byKey(buildJourney(base(old))).fix.title, "まだ直していない");
+});
+
+test("あゆみ: 版のメモの頭の言葉は、括弧の短い印にして中身に文字数を使う", () => {
+  assert.deepEqual(versionNote("自動改善: ボタンを大きくする"), { body: "ボタンを大きくする", by: "AI が自動で" });
+  assert.deepEqual(versionNote("あなたの指示: 色を変えて"), { body: "色を変えて", by: "運営者の指示" });
+  assert.deepEqual(versionNote("指示: 見出しを短く"), { body: "見出しを短く", by: null });
+  assert.deepEqual(versionNote("最初の版"), { body: "最初の版", by: null });
+  const pub = { stage: "live" as const, published_at: "2026-11-21 00:00:00", public_slug: "x" };
+  const versions = [
+    { version: 2, created_at: "2026-11-22 00:00:00", note: "自動改善: " + "あ".repeat(70), check_verdict: "better" },
+    { version: 3, created_at: "2026-11-23 00:00:00", note: "あなたの指示: 色を変えて", check_verdict: null },
+  ];
+  const items = byKey(buildJourney(base(pub, { versions }))).fix.items;
+  assert.equal(items[0], "11-23 第3版: 色を変えて（運営者の指示）");
+  assert.equal(items[1], `11-22 第2版: ${"あ".repeat(59)}…（AI が自動で・良くなった）`);
+  assert.ok(!items.join("").includes("あなた"));
 });
