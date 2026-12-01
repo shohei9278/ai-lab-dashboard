@@ -279,6 +279,9 @@ test("試しの時計（運営者が決めた。12/1）: 変えたことが届�
   assert.deepEqual(settleDueTrials(S + 2 * H), [], "届いていない試しは判定しない");
   assert.equal(row(id).status, "open");
   assert.match(trialsText([], S + 2 * H), /夜の投稿[^]*開始待ち/);
+  // 朝会の材料でも、まだ数えていないことを0と分けて渡す（PR #275 の ai-review の指摘）
+  assert.match(trialsText([], S + 2 * H), /夜の投稿[^]*今の数字: まだ数えていない（0ではない）/);
+  assert.doesNotMatch(trialsText([], S + 2 * H).split("夜の投稿")[1], /訪問0・登録\/利用0/);
   // 午後（15:00）に届いた: 翌日から2日分（11/29・11/30）を数え、12/1 0時に判定する
   db().exec("DELETE FROM plan_tasks");
   const at = Date.parse("2026-11-28T06:00:00Z"); // 11/28 15:00（日本時間）
@@ -423,4 +426,23 @@ test("試しの時計（PR #275 の ai-review の指摘）: 投稿・直しが�
   const t = db().prepare("SELECT * FROM plan_trials WHERE project_id = ?").get(a) as TrialRow;
   assert.equal(t.status, "expired");
   assert.match(t.result ?? "", /届かなかった/);
+});
+
+test("試しの時計（PR #275 の ai-review の指摘）: 列を足すときに、今ある試しを入れた時刻から数える前からある試しにする。もう一度動かしても変わらない", async () => {
+  const { default: Database } = await import("better-sqlite3");
+  const { SCHEMA, addColumns } = await import("../src/lib/db");
+  const conn = new Database(":memory:");
+  conn.exec(SCHEMA);
+  // 前の形（started_at・legacy_clock がない）の試し
+  conn.prepare("INSERT INTO projects (id, title, target, problem, solution, hypothesis, ai_reason, stage, model_id) VALUES (1, 't', 't', 'p', 's', 'h', 'r', 'live', 'claude')").run();
+  conn.prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits) VALUES (1, 1, '2026-11-28 06:00:00', 'q', 'c', 'visits', '2026-11-30 06:00:00', 48, 5)").run();
+  addColumns(conn);
+  const r = () => conn.prepare("SELECT started_at, legacy_clock FROM plan_trials").get();
+  assert.deepEqual(r(), { started_at: "2026-11-28 06:00:00", legacy_clock: 1 });
+  addColumns(conn);
+  assert.deepEqual(r(), { started_at: "2026-11-28 06:00:00", legacy_clock: 1 });
+  // 新しく入る試しは、開始待ち・新しい決まり
+  conn.prepare("INSERT INTO plan_trials (plan_id, project_id, question, change, metric, judge_at, hours, min_visits) VALUES (2, 1, 'q2', 'c', 'visits', '2026-12-01 06:00:00', 24, 5)").run();
+  assert.deepEqual(conn.prepare("SELECT started_at, legacy_clock FROM plan_trials WHERE question = 'q2'").get(), { started_at: null, legacy_clock: 0 });
+  conn.close();
 });

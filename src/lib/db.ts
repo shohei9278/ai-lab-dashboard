@@ -12,7 +12,7 @@ export function dataDir(...parts: string[]): string {
   return dir;
 }
 
-const SCHEMA = `
+export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -958,7 +958,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
 ];
 
-function addColumns(conn: Database.Database) {
+export function addColumns(conn: Database.Database) {
   // 提案箱は、計画のない提案（定例会議）も入るので plan_id を空にできるようにした。空の表のときだけ作り直す
   const pr = conn.prepare("PRAGMA table_info(plan_requests)").all() as { name: string; notnull: number }[];
   if (pr.find((c) => c.name === "plan_id")?.notnull && !(conn.prepare("SELECT COUNT(*) AS n FROM plan_requests").get() as { n: number }).n) {
@@ -969,11 +969,14 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
   for (const [table, column, def] of EXTRA_COLUMNS) {
     const cols = conn.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
     if (!cols.some((c) => c.name === column)) {
-      conn.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
-      // 前に頼んだことのある開発待ちは、1回頼んだとして数える（頼み直しを1回だけにするため）
-      if (table === "approvals" && column === "routine_tries") conn.exec("UPDATE approvals SET routine_tries = 1 WHERE routine_at IS NOT NULL");
-      // 前からある試しは、入れた時刻から数えていた（開始待ちにしない）
-      if (table === "plan_trials" && column === "started_at") conn.exec("UPDATE plan_trials SET started_at = created_at, legacy_clock = 1");
+      // 列を足すのと、今ある行への書き込みを1つのトランザクションにする（あいだで止まると、次の起動では列があるので書き込まれないため。PR #275 の ai-review の指摘）
+      conn.transaction(() => {
+        conn.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+        // 前に頼んだことのある開発待ちは、1回頼んだとして数える（頼み直しを1回だけにするため）
+        if (table === "approvals" && column === "routine_tries") conn.exec("UPDATE approvals SET routine_tries = 1 WHERE routine_at IS NOT NULL");
+        // 前からある試しは、入れた時刻から数えていた（開始待ちにしない）
+        if (table === "plan_trials" && column === "started_at") conn.exec("UPDATE plan_trials SET started_at = created_at, legacy_clock = 1");
+      })();
     }
   }
 }
