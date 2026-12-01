@@ -62,7 +62,12 @@ export const TRIAL_HOURS = { min: 24, max: 168 };
 // 判定の朝の朝会は判定日時の数分前に動き、翌朝まで判定されなかった（提案箱 #121）。この分だけ先の試しも、判定日時が来たとみなす
 // （24時間の試しを23時間で判定しないよう、1時間より短くする）
 export const TRIAL_DUE_GRACE_MS = 30 * 60_000;
-const isWaiting = (t: Pick<TrialRow, "judge_at" | "started_at">, now: number) => !t.started_at || ms(t.judge_at) > now + TRIAL_DUE_GRACE_MS;
+// 前からある試し（入れた時刻から数えていたもの。started_at が created_at と同じ）か。届いた時から数える新しい試しとは、始まりの日と判定の余裕を分ける（PR #275 の ai-review の指摘）
+const isLegacy = (t: Pick<TrialRow, "started_at" | "created_at">) => !!t.started_at && t.started_at === t.created_at;
+// 判定日時がまだ来ていないか。余裕（TRIAL_DUE_GRACE_MS）は、判定日時が朝会の数分後になる前からある試しだけ。
+// 新しい試しは判定日時が日の終わり（0時）なので、余裕を付けると、夜の作り直しで最後の日がそろう前に判定してしまう
+const notYet = (t: Pick<TrialRow, "started_at" | "created_at">, judgeAt: string, now: number) => ms(judgeAt) > now + (isLegacy(t) ? TRIAL_DUE_GRACE_MS : 0);
+const isWaiting = (t: Pick<TrialRow, "judge_at" | "started_at" | "created_at">, now: number) => !t.started_at || notYet(t, t.judge_at, now);
 export const TRIAL_MIN_VISITS = { min: 5, max: 200, default: 20 };
 export const VERDICT_LABEL: Record<NonNullable<TrialRow["verdict"]>, string> = { win: "効いた", lose: "効かなかった", unclear: "はっきりしない" };
 export const METRIC_LABEL: Record<TrialMetric, string> = { visits: "訪問", conversions: "登録・利用" };
@@ -94,9 +99,10 @@ export function trialStartDay(startedAt: string): string {
   return new Date(at + 9 * 3_600_000).getUTCHours() < 12 ? day : addDays(day, 1);
 }
 // 数える期間（日本時間の日付。両端を含む）。開始待ちは null。終わりの日は、判定日時の直前の日（判定日時を延ばせば、期間も延びる）
-export function trialWindow(t: Pick<TrialRow, "started_at" | "judge_at">): { from: string; to: string } | null {
+// 前からある試しは、これまでどおり入れた日から数える（昼の区切りは、届いた時から数える新しい試しだけ）
+export function trialWindow(t: Pick<TrialRow, "started_at" | "judge_at" | "created_at">): { from: string; to: string } | null {
   if (!t.started_at) return null;
-  return { from: trialStartDay(t.started_at), to: jstDay(new Date(ms(t.judge_at) - 1)) };
+  return { from: isLegacy(t) ? jstDay(new Date(ms(t.started_at))) : trialStartDay(t.started_at), to: jstDay(new Date(ms(t.judge_at) - 1)) };
 }
 
 // 数える期間の中の数字（訪問・登録/利用）と、試しを入れてから判定日時までの宣伝の投稿ごとの数字。開始待ちは 0
@@ -120,7 +126,7 @@ export function startTrials(now = Date.now()): void {
     if (done) {
       const judge = utc(jstMidnight(addDays(trialStartDay(done), trialDays(t.hours))));
       db().prepare("UPDATE plan_trials SET started_at = ?, judge_at = ? WHERE id = ? AND started_at IS NULL").run(done, judge, t.id);
-      const w = trialWindow({ started_at: done, judge_at: judge })!;
+      const w = trialWindow({ started_at: done, judge_at: judge, created_at: t.created_at })!;
       logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」の変更が届いたので、数え始めます（${w.from}〜${w.to}の数字で、${jstDateTime(judge)}に判定）`);
       continue;
     }
@@ -180,18 +186,30 @@ export function settleDueTrials(now = Date.now()): TrialRow[] {
   const due: TrialRow[] = [];
   for (const t of openTrials()) {
     if (isWaiting(t, now)) continue;
-    const s = trialStats(t);
+    let s = trialStats(t);
     if (s.visits >= t.min_visits) {
       due.push(t);
       continue;
     }
-    // 延ばすのは、同じ日数分（数える期間も同じだけ延びる）
-    const next = utc(ms(t.judge_at) + trialDays(t.hours) * DAY_MS);
-    // 延ばした先がもう過ぎている（朝会が止まっていたなど）なら、延ばした分の数字はもう入っているので、ここで閉じる（PR #172 の ai-review の指摘）
-    if (!t.extended && ms(next) > now) {
+    // 延ばすのは1回だけ、同じ日数分（数える期間も同じだけ延びる）
+    if (!t.extended) {
+      const next = utc(ms(t.judge_at) + trialDays(t.hours) * DAY_MS);
       db().prepare("UPDATE plan_trials SET judge_at = ?, extended = 1 WHERE id = ?").run(next, t.id);
-      logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」は、訪問が${s.visits}人で下限（${t.min_visits}人）に届かないので、判断を保留して${jstDateTime(next)}まで延ばしました`);
-    } else {
+      if (notYet(t, next, now)) {
+        logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」は、訪問が${s.visits}人で下限（${t.min_visits}人）に届かないので、判断を保留して${jstDateTime(next)}まで延ばしました`);
+        continue;
+      }
+      // 延ばした先ももう過ぎている（朝会が止まっていたなど）: 延ばした期間で数え直し、届いていれば判定に回す（期間で区切って数えるので、
+      // 延ばした分は数え直さないと入らない。PR #275 の ai-review の指摘）。届いていなければ、下で閉じる
+      const ext = { ...t, judge_at: next, extended: 1 };
+      s = trialStats(ext);
+      if (s.visits >= t.min_visits) {
+        logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」は、下限に届かなかったので延ばしました。延ばした期間ももう終わっているので、数え直して判定に回します（訪問${s.visits}人）`);
+        due.push(ext);
+        continue;
+      }
+    }
+    {
       db().prepare("UPDATE plan_trials SET status = 'expired', result = ?, decided_at = datetime('now'), final_visits = ?, final_conversions = ? WHERE id = ?")
         .run(`延ばしても訪問が${s.visits}人で、下限（${t.min_visits}人）に届かなかったので、判断できなかった`, s.visits, s.conversions, t.id);
       logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」は、延ばしても訪問が下限に届かなかったので、判断せずに閉じました（訪問${s.visits}人）`);
@@ -234,7 +252,9 @@ export function trialsText(due: TrialRow[], now = Date.now()): string {
   const title = (pid: number) => (db().prepare("SELECT title FROM projects WHERE id = ?").get(pid) as { title: string } | undefined)?.title ?? `#${pid}`;
   const line = (t: TrialRow) => {
     const s = trialStats(t);
-    const posts = s.posts.map((p) => `${p.platform}「${p.angle.slice(0, 30)}」訪問${p.visits}・成果${p.conversions}`).join(" / ");
+    // 投稿ごとの訪問・成果は、判定日時のあとも増える累計なので、期間が終わった試し（判定する試し）には渡さない。どの投稿をしたかだけを渡す（PR #275 の ai-review の指摘）
+    const ended = !!t.started_at && ms(t.judge_at) <= now;
+    const posts = s.posts.map((p) => `${p.platform}「${p.angle.slice(0, 30)}」${ended ? "" : `訪問${p.visits}・成果${p.conversions}（今までの累計）`}`).join(" / ");
     const bs = trialBranches(t);
     return `【${t.id}】#${t.project_id} ${title(t.project_id)}: ${t.question}（変えたこと: ${t.change}・見る数字: ${METRIC_LABEL[t.metric]}・${t.started_at ? `数える日 ${trialWindow(t)!.from}〜${trialWindow(t)!.to}・判定 ${jstDateTime(t.judge_at)}${t.extended ? "（延長済み）" : ""}` : "開始待ち（変えることがまだ届いていない）"}・下限 訪問${t.min_visits}人）${bs.length ? `先に決めた次の手: ${branchesLine(bs)}。` : ""}今の数字: 訪問${s.visits}・登録/利用${s.conversions}${posts ? `／この間の投稿: ${posts}` : ""}`;
   };
