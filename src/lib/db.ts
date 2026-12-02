@@ -916,6 +916,9 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["lessons", "certainty", "TEXT"], // 確かさ: low（データ不足・保留）/ mid / high
   ["projects", "growth_focus_at", "TEXT"], // 集客の方針を最後に見直した日時（見直す前後の数字を分けるため）
   ["projects", "published_at", "TEXT"], // 最初に公開した日時
+  ["projects", "publish_at", "TEXT"], // 予約した公開の時刻（UTC）。この時刻まで「作成」のまま待ち、見回りが公開する（publishSchedule.ts。12/2 に運営者が決めた）
+  ["projects", "publish_at_by", "TEXT"], // 予約した人: human（運営者が承認するときに決めた）/ ai（全自動の公開で AI が決めた）
+  ["projects", "publish_at_reason", "TEXT"], // AI が時刻を決めた理由
   ["projects", "judged_at", "TEXT"], // 最後にAIが判断した日時
   ["interventions", "result", "TEXT"], // 修正後の結果
   ["interventions", "found_by", "TEXT"], // 問題を見つけたのは誰か（カンマ区切り）
@@ -1093,6 +1096,7 @@ export type Settings = {
   playVideoOnPublish: boolean;
   fullAuto: boolean; // 自動モードの案件は、公開・撤退も人の承認なしで行う（人はあとから見て印を付ける）
   autoPublishPerWeek: number; // 人の承認なしで新しく公開してよい件数（直近7日）
+  autoPublishTiming: boolean; // 全自動で初めて公開するとき、公開する時刻（8〜22時・48時間以内）を AI に決めさせる。オフならすぐ公開（12/2 に運営者が決めた）
   autoPost: boolean; // 集客中の案件を、AIが X に自動で投稿する（X のAPIキーが必要）
   autoPostPerDay: number; // 自動投稿の上限（直近24時間）
   judgeAfterDays: number; // 訪問が少なくても、公開（または前の判断）からこの日数がたったらAIに判断させる
@@ -1160,6 +1164,7 @@ const DEFAULTS: Settings = {
   playVideoOnPublish: false,
   fullAuto: false,
   autoPublishPerWeek: 3,
+  autoPublishTiming: true,
   autoPost: false,
   autoPostPerDay: 2,
   judgeAfterDays: 7,
@@ -1223,7 +1228,7 @@ const DEFAULTS: Settings = {
 };
 
 const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
-const BOOL_KEYS = new Set(["autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
+const BOOL_KEYS = new Set(["autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {
   const rows = db().prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
@@ -1318,6 +1323,9 @@ export type ProjectRow = {
   first_test: string | null;
   want_id: number | null;
   published_at: string | null;
+  publish_at: string | null; // 予約した公開の時刻（UTC）
+  publish_at_by: string | null;
+  publish_at_reason: string | null;
   judged_at: string | null;
   index_visits: number;
   index_uses: number;

@@ -6,6 +6,7 @@ import {
 } from "@/lib/loop";
 import { markMissingWorkDone } from "@/lib/missingWait";
 import { createFromBrief, draftFromBrief } from "@/lib/loop";
+import { cancelScheduledPublish, publishScheduledNow } from "@/lib/loop";
 import { signupEmails } from "@/lib/publish";
 import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
 import { makePlayVideo } from "@/lib/playVideo";
@@ -63,7 +64,7 @@ export async function POST(req: Request) {
       case "decide": {
         const action = body.decision as ApprovalAction;
         if (!["approve", "reject", "revise"].includes(action)) throw new Error("操作が不正です");
-        await decide(Number(body.approvalId), action, typeof body.comment === "string" ? body.comment.slice(0, 500) : undefined, { aiDigest: typeof body.aiDigest === "string" ? body.aiDigest.slice(0, 100) : undefined });
+        await decide(Number(body.approvalId), action, typeof body.comment === "string" ? body.comment.slice(0, 500) : undefined, { aiDigest: typeof body.aiDigest === "string" ? body.aiDigest.slice(0, 100) : undefined, publishAt: typeof body.publishAt === "string" ? body.publishAt.slice(0, 20) : undefined });
         return NextResponse.json({ ok: true });
       }
       case "initial":
@@ -168,6 +169,13 @@ export async function POST(req: Request) {
       // 外部の API の承認・却下・鍵の確かめ（docs/design-tool-limits.md の ②。toolApiApproval.ts）
       case "api-keys":
         return NextResponse.json({ ok: true, present: await checkToolApiKeys(requireProject(body).id) });
+      // 予約公開（publishSchedule.ts。12/2 に運営者が決めた）: 今すぐ公開・予約の取り消し（公開の承認待ちに戻す）
+      case "publish-now":
+        await publishScheduledNow(requireProject(body).id);
+        return NextResponse.json({ ok: true });
+      case "publish-cancel":
+        cancelScheduledPublish(requireProject(body).id);
+        return NextResponse.json({ ok: true });
       case "api-approve":
         await approveToolApis(requireProject(body).id, typeof body.digest === "string" ? body.digest : "");
         return NextResponse.json({ ok: true });

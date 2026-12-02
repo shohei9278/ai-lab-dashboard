@@ -8,6 +8,7 @@ import { AUTO_PLATFORMS, autoPlatforms, postAllowed, xWeightedLength, type AutoP
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
 import { unsupportedNumbers } from "./numberCheck";
+import { inPublishHours } from "./publishSchedule";
 
 // SNSへの投稿。画面からXの投稿画面を開いて、あなたが投稿することもできる。
 // 設定で「自動で投稿」をオンにし、X・Threads・Bluesky のキーを入れると、AIが下書きして自動で投稿する（毎日の計画、または計画がない日は maybeAutoPost）。
@@ -204,11 +205,17 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
   return postProject(p, platform);
 }
 
-// 公開した直後に、無料の場所（Threads・Bluesky）へ、時間帯や1日の上限を待たずに1件投稿する
+// 公開した直後に、無料の場所（Threads・Bluesky）へ、1日の上限を待たずに1件投稿する
 // 自動投稿がオンのときだけ。失敗したら、ふだんの自動投稿の順番（まだ投稿していない案件が先）で、あとから投稿される
-export async function postOnPublish(projectId: number): Promise<void> {
+// 投稿してよい時間（日本時間の8〜22時）の外に公開したときは、その場では投稿しない。翌朝のふだんの自動投稿が、まだ投稿していない案件を先に選ぶ
+// （#85 が 23:58 に公開され、夜中に宣伝が出ていた。提案箱 #143。12/2 に運営者が決めた）
+export async function postOnPublish(projectId: number, now = Date.now()): Promise<void> {
   const s = getSettings();
   if (!s.autoPost || s.killSwitch) return;
+  if (!inPublishHours(now)) {
+    logEvent(projectId, "system", "sns-auto", "投稿してよい時間（8〜22時）の外に公開したので、宣伝は次の朝のふだんの自動投稿で出します");
+    return;
+  }
   const p = getProject(projectId);
   if (!p?.public_slug || !publicUrl(p.id) || p.human_review === "bad" || p.sns_paused) return;
   for (const platform of autoPlatforms()) {

@@ -28,6 +28,8 @@ import { PageCheckCard } from "./PageCheckCard";
 import { PageCandidatesCard } from "./PageCandidatesCard";
 import { AutoReviewCard } from "./AutoReviewCard";
 import { EventLog } from "./EventLog";
+import { ScheduledPublishCard } from "./ScheduledPublishCard";
+import { fromDbTime, jstLabel } from "@/lib/publishSchedule";
 import { ProjectJourney } from "./ProjectJourney";
 import { projectJourney } from "@/lib/projectJourney";
 import { FunnelCard } from "./FunnelCard";
@@ -153,6 +155,11 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       {!owner && journey}
 
       {approvals.map((a) => <ApprovalCard key={a.id} a={a} />)}
+
+      {/* 公開の予約（予約した時刻まで「作成」のまま待つ。publishSchedule.ts） */}
+      {p.stage === "lp" && p.publish_at && (
+        <ScheduledPublishCard id={p.id} at={jstLabel(fromDbTime(p.publish_at))} by={p.publish_at_by} reason={p.publish_at_reason} owner={owner} />
+      )}
 
       {/* AIだけで公開して、まだ確認していないものは、運営者がすることなので上に出す（確認したあとは、下の元の場所に結果を出す） */}
       {!!p.auto_published && !p.human_review && (

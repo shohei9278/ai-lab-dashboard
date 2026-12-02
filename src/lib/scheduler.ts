@@ -1,6 +1,6 @@
 import { getSettings } from "./db";
 import { autopilotTick } from "./autopilot";
-import { logEvent, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { logEvent, publishScheduledDue, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { maybeWeeklyMeeting } from "./weekly";
 import { maybeRefreshTrends } from "./trends";
@@ -91,6 +91,8 @@ async function tickNow() {
   if (publishingConfigured()) {
     await retryFailedPublishing().catch((e) => logEvent(null, "system", "publish-retry-error", `公開・受付終了のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   }
+  // 公開を予約した案件を、時刻になったら公開する（publishSchedule.ts。12/2 に運営者が決めた）
+  await publishScheduledDue().catch((e) => logEvent(null, "system", "publish-scheduled-error", `予約した公開でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 世の中の話題は、アイデア出しより先に取っておく
   try {
     await maybeRefreshTrends();
