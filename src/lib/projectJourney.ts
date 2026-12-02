@@ -54,6 +54,13 @@ const RESULT_TITLE: Record<string, string> = {
   rejected: "見送り",
 };
 const ENDED = new Set(["continued", "killed", "rejected"]);
+// 版のメモの頭の言葉（loop.ts の prepareLp・自動改善が付ける）を、括弧の短い印に置き換える
+// （60文字のうちの何文字かを頭の言葉に使い、中身が切れていたため。12/1 に運営者が直すと決めた。「あなたの指示」は来訪者にも見せるので「運営者の指示」と書く）
+const NOTE_PREFIXES: [prefix: string, by: string | null][] = [["自動改善: ", "AI が自動で"], ["あなたの指示: ", "運営者の指示"], ["指示: ", null]];
+export function versionNote(note: string): { body: string; by: string | null } {
+  for (const [prefix, by] of NOTE_PREFIXES) if (note.startsWith(prefix)) return { body: note.slice(prefix.length).trim(), by };
+  return { body: note, by: null };
+}
 // 新しい順。時刻が同じなら番号の大きいほうを先にする（3件までに入るものが、読み込んだ順で変わらないように。PR #278 の ai-review の指摘）
 const newestFirst = (a: { at: string; n: number }, b: { at: string; n: number }) => (a.at === b.at ? b.n - a.n : a.at < b.at ? 1 : -1);
 
@@ -99,7 +106,12 @@ export function buildJourney(x: JourneyInput): JourneyStep[] {
   const fixes = [
     ...after.map((v) => ({
       at: v.created_at, n: v.version,
-      text: `第${v.version}版${v.note ? `: ${cut(v.note, 60)}` : ""}${v.check_verdict && v.check_verdict in CHECK_VERDICT_LABEL ? `（${CHECK_VERDICT_LABEL[v.check_verdict as keyof typeof CHECK_VERDICT_LABEL]}）` : ""}`,
+      text: (() => {
+        const n = v.note ? versionNote(v.note) : null;
+        const verdict = v.check_verdict && v.check_verdict in CHECK_VERDICT_LABEL ? CHECK_VERDICT_LABEL[v.check_verdict as keyof typeof CHECK_VERDICT_LABEL] : null;
+        const tags = [n?.by, verdict].filter(Boolean);
+        return `第${v.version}版${n?.body ? `: ${cut(n.body, 60)}` : ""}${tags.length ? `（${tags.join("・")}）` : ""}`;
+      })(),
     })),
     ...x.trials.map((t) => ({
       at: t.created_at, n: t.id,

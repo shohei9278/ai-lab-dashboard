@@ -108,6 +108,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
   });
   // 毎回承認モードで、あなたが最初に承認するまでは、アイデアの作者を伏せる（先入観にならないように）。自動で進む案件は伏せない
   const authorHidden = !p.demo && p.mode === "manual" && !db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status != 'pending'").get(p.id);
+  const journey = <ProjectJourney steps={projectJourney(p, { author: authorHidden ? null : modelInfo(p.idea_model ?? p.model_id).label, convNoun: conv.noun })} />;
 
   return (
     <div className="space-y-6">
@@ -147,6 +148,10 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
         </ol>
       </div>
 
+      {/* 案件のあゆみ（誕生 → 公開 → 反応 → 直し → 結果 → 教訓。12/1 に運営者が決めた。projectJourney.ts）
+          来訪者の画面では、いちばん上に出す（初めて見る人が、まず流れをつかめるように。12/1 に運営者が決めた） */}
+      {!owner && journey}
+
       {approvals.map((a) => <ApprovalCard key={a.id} a={a} />)}
 
       {/* AIだけで公開して、まだ確認していないものは、運営者がすることなので上に出す（確認したあとは、下の元の場所に結果を出す） */}
@@ -165,8 +170,8 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
         <div className="card p-4 text-sm text-ink-2">集客なし（{p.hold_until ? `${p.hold_until}まで` : "再開日なし"}）。ページは公開したまま開けます。宣伝と判断を止めています。</div>
       )}
 
-      {/* 案件のあゆみ（誕生 → 公開 → 反応 → 直し → 結果 → 教訓。12/1 に運営者が決めた。projectJourney.ts） */}
-      <ProjectJourney steps={projectJourney(p, { author: authorHidden ? null : modelInfo(p.idea_model ?? p.model_id).label, convNoun: conv.noun })} />
+      {/* 案件のあゆみ（運営者の画面の置き場所。運営者がすること（承認・確認）を先に見せるため、ここに置く） */}
+      {owner && journey}
 
       {/* 一番見たい数字を上に置く */}
       {t.rows.length > 0 && (
