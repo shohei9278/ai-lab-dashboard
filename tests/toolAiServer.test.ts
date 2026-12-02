@@ -230,10 +230,14 @@ test("絵文字の片割れ: 訪問者の入力は置き換えてから送り、
   assert.equal(sliceText("あいう👍", 5), "あいう👍");
   assert.equal(sliceText("あい", 5), "あい");
 
-  const f = fakeDeps({ results: [{ text: "たろちゃん🎉🎉".padStart(40, "あ") + "おまけ", inputTokens: 300, outputTokens: 10, refused: false }, { text: "OK", inputTokens: 200, outputTokens: 1, refused: false }] });
+  // 答えの上限（40文字）が、40文字目と41文字目の🎉の真ん中に来る答え。🎉を丸ごと除いた39文字を、チェックに送り、訪問者に返す（PR #286 の ai-review の指摘）
+  const kept = "あ".repeat(39);
+  assert.equal(spec.outputMax, 40);
+  const f = fakeDeps({ results: [{ text: `${kept}🎉おまけ`, inputTokens: 300, outputTokens: 10, refused: false }, { text: "OK", inputTokens: 200, outputTokens: 1, refused: false }] });
   const r = await answerToolAi({ ...body, input: "たろう\uD83D" }, f.deps);
-  assert.equal(r.ok, true);
+  assert.deepEqual(r, { ok: true, text: kept });
   assert.equal(f.calls[0].user, "たろう\uFFFD");
+  assert.equal(f.calls[1].user, kept);
   for (const c of f.calls) {
     assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(c.system + c.user), false);
   }
