@@ -162,7 +162,8 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       )}
 
       {/* AIだけで公開して、まだ確認していないものは、運営者がすることなので上に出す（確認したあとは、下の元の場所に結果を出す） */}
-      {!!p.auto_published && !p.human_review && (
+      {/* AI が公開を予約しただけ（まだ公開していない）のときは、公開後の確認カードを出さない（PR #285 の ai-review の指摘） */}
+      {!!p.auto_published && !p.human_review && !(p.stage === "lp" && p.publish_at) && (
         <AutoReviewCard id={p.id} review={p.human_review} note={p.human_review_note} at={p.human_review_at} url={publicUrl(p.id)} />
       )}
 

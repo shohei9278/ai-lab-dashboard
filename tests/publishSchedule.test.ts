@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, parseJstTime } from "../src/lib/publishSchedule";
-import { cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
+import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
 import { postOnPublish } from "../src/lib/sns";
 
 // 予約公開（12/2 に運営者が決めた）と、公開した直後の宣伝を8〜22時に限る（提案箱 #143）
@@ -124,4 +124,31 @@ test("公開した直後の宣伝: 8〜22時の外なら、その場では投稿
   await postOnPublish(id, jst("2026-12-01 23:58"));
   const ev = db().prepare("SELECT message FROM events WHERE project_id = ? ORDER BY id DESC LIMIT 1").get(id) as { message: string } | undefined;
   assert.match(ev?.message ?? "", /8〜22時/);
+});
+
+test("予約した案件: 見回りの途中でも、緊急停止なら公開しない。AI が予約しただけの案件は、全自動で公開した数に入れない（PR #285 の ai-review の指摘）", async () => {
+  const id = addProject("緊急停止");
+  schedulePublish(id, jst("2026-12-02 19:00"), "ai", "r");
+  db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(id);
+  const before = autoPublishStats().published;
+  saveSettings({ killSwitch: true });
+  assert.equal(await publishScheduledDue(jst("2026-12-02 20:00")), 0);
+  assert.equal(getProject(id)!.stage, "lp");
+  saveSettings({ killSwitch: false });
+  assert.equal(await publishScheduledDue(jst("2026-12-02 20:00")), 1);
+  assert.equal(autoPublishStats().published, before + 1); // 公開したら数える
+});
+
+test("予約の取り消しと、承認での予約は、承認待ち・予約のどちらかが必ず残る", async () => {
+  const id = addProject("取り消しの書き込み");
+  schedulePublish(id, jst("2026-12-03 19:00"), "human", null);
+  cancelScheduledPublish(id);
+  const pending = db().prepare("SELECT id FROM approvals WHERE project_id = ? AND kind = 'publish' AND status = 'pending'").get(id) as { id: number };
+  assert.ok(pending);
+  assert.equal(getProject(id)!.publish_at, null);
+  const future = new Date(Date.now() + 2 * 86_400_000);
+  const at = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" }).format(future) + " 10:00";
+  await decide(pending.id, "approve", undefined, { publishAt: at });
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(pending.id) as { status: string }).status, "approved");
+  assert.ok(getProject(id)!.publish_at);
 });

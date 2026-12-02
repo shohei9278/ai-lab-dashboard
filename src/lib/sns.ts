@@ -223,9 +223,10 @@ export async function postOnPublish(projectId: number, nowMs?: number): Promise<
     if (AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo")) continue;
     if (db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = ? AND status = 'posted'").get(p.id, platform)) continue;
     // 1件ずつ、出す直前にも時間を確かめる（前の投稿に時間がかかって22時を過ぎたら、残りは翌朝のふだんの自動投稿に任せる。PR #285 の ai-review の指摘）
+    // 下書きを書いたあと、実際に送る直前にも確かめる（postProject の beforeSend）
     if (!inPublishHours(now())) break;
     try {
-      await postProject(p, platform);
+      await postProject(p, platform, undefined, () => inPublishHours(now()));
     } catch (e) {
       logEvent(p.id, "system", "sns-auto-error", `${AUTO_PLATFORMS[platform].label}への公開時の投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
     }
@@ -267,7 +268,9 @@ export function postQuota(platform: string): { used: number; cap: number; planne
   return { used: recentAutoPosts(platform).n, cap: getSettings().autoPostPerDay, planned: false };
 }
 
-async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string): Promise<string | null> {
+// beforeSend: 投稿を送る直前に確かめる条件（公開したときの宣伝は、下書きを書いている間に22時を過ぎたら送らない。PR #285 の ai-review の指摘）。
+// false なら送らずに null（下書きは残し、翌朝のふだんの自動投稿が使う）
+async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string, beforeSend?: () => boolean): Promise<string | null> {
   const def = AUTO_PLATFORMS[platform];
   const apiId = `${platform}-api`;
   // 切り口の指定があれば新しく書かせる。なければ、まだ投稿していないAIの下書きを使い、なければ1件書かせる
@@ -293,6 +296,10 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string)
   }
   const record = (cost: number, error: string | null) =>
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, ?, 0, 0, ?, ?)").run(p.id, `${def.label}への自動投稿`, apiId, cost, error);
+  if (beforeSend && !beforeSend()) {
+    logEvent(p.id, "system", "sns-auto", `投稿してよい時間（8〜22時）を過ぎたので、${def.label}への公開時の宣伝は送らず、翌朝のふだんの自動投稿に任せます`);
+    return null;
+  }
   let posted: { url: string };
   try {
     posted = await def.post(draft.text, link);

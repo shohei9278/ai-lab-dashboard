@@ -135,7 +135,8 @@ function ProjectCard({ p, pending, target, owner }: { p: ProjectRow; pending: Ap
       {/* 人の判断が要るものと、AIが自動で進めている作業（ルーティンが作る・直す開発待ち）を分ける */}
       {wait?.kind === "human" && <div className="text-xs font-medium text-accent">● {owner ? "あなたの判断待ち" : "運営者の判断待ち"}</div>}
       {wait?.kind === "ai" && <div className="text-xs text-ink-2">● AIが作業中（{wait.working ? "Claude Code が作っています" : "Claude Code が作る順番を待っています"}）</div>}
-      {!!p.auto_published && (p.human_review
+      {/* AI が公開を予約しただけの案件（まだ公開していない）は出さない（予約公開。PR #285 の ai-review の指摘） */}
+      {!!p.auto_published && !(p.stage === "lp" && p.publish_at) && (p.human_review
         ? <div className="text-xs text-muted">AIだけで公開（確認済み）</div>
         : <div className="text-xs font-medium text-accent">● {owner ? "AIだけで公開（あとから確認してください）" : "AIだけで公開（運営者の確認待ち）"}</div>)}
       {result && <div className="text-xs font-medium" style={{ color: result.c }}>{result.i} {STAGE_LABEL[p.stage]}{note ? `（${note}）` : ""}</div>}
