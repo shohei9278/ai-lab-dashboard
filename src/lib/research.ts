@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { jstDate } from "./format";
 import { saveTrace } from "./traces";
+import { wellFormed } from "./wellFormed";
 import { db, getSettings, monthSpendUsd } from "./db";
 import { logEvent } from "./loop";
 import { isObj, isStr } from "./ai";
@@ -62,9 +63,10 @@ export async function runResearch(id: number): Promise<void> {
   const title = r.project_id ? (db().prepare("SELECT title, target, solution, lp FROM projects WHERE id = ?").get(r.project_id) as { title: string; target: string; solution: string; lp: string | null } | undefined) : undefined;
   const lp = title?.lp ? (JSON.parse(title.lp) as { headline?: string; features?: { title: string; body: string }[] }) : null;
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+  // 送る文の絵文字の片割れは、送る前に置き換える（Claude の API が頼みを断るため。wellFormed.ts）
   const messages: Anthropic.MessageParam[] = [{
     role: "user",
-    content: `次の問いについて、Webの公開情報を調べてください。
+    content: wellFormed(`次の問いについて、Webの公開情報を調べてください。
 問い: ${r.question}
 この問いが分かると変わる判断: ${r.why ?? ""}
 調べ方の案: ${r.how ?? ""}
@@ -82,7 +84,7 @@ ${title ? `問いの中の「#${r.project_id}」は自社のサービス「${tit
 - 調べても分からないことは、推測で埋めずに「分からない」とする
 
 最後に、次の形のJSONだけを書いて終える（前置き・コードブロックなし）:
-{"status":"answered または unknown","summary":"分かったことのまとめ（2〜4文）","findings":[{"point":"分かったこと1つ","url":"出典のURL","title":"出典のページ名"}],"unknown":"調べても分からなかったこと（なければ空）"}`,
+{"status":"answered または unknown","summary":"分かったことのまとめ（2〜4文）","findings":[{"point":"分かったこと1つ","url":"出典のURL","title":"出典のページ名"}],"unknown":"調べても分からなかったこと（なければ空）"}`, { purpose: "調べもの", projectId: r.project_id }),
   }];
   const client = new Anthropic({ timeout: 10 * 60 * 1000, maxRetries: 1 });
   const model = getModel(modelId);

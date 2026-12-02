@@ -5,6 +5,7 @@ import { gemini } from "./gemini";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { GuardError } from "./ai";
 import { hasKey } from "./models";
+import { wellFormed } from "./wellFormed";
 import { publishingConfigured, uploadImage } from "./publish";
 import { THEMES, type IllustrationStyle, type Lp } from "../../lp-site/src/lp/content";
 
@@ -53,7 +54,9 @@ export function buildPrompt(lp: Lp, title: string): string {
   ].join(" ");
 }
 
-async function draw(model: ImageModel, prompt: string): Promise<{ bytes: Buffer; type: string }> {
+async function draw(model: ImageModel, raw: string): Promise<{ bytes: Buffer; type: string }> {
+  // 送る文の絵文字の片割れは、送る前に置き換える（wellFormed.ts）
+  const prompt = wellFormed(raw, { purpose: "イラスト" });
   if (MODELS[model].provider === "openai") {
     // シェア画像の部品でも読めるよう JPEG にする
     const r = await new OpenAI().images.generate({ model, prompt, size: "1536x1024", quality: "high", output_format: "jpeg", output_compression: 85, n: 1 });
