@@ -30,6 +30,10 @@ test("予約公開の時刻: 運営者が決めた時刻は、過ぎていない
   assert.ok("error" in checkHumanPublishAt("2026-12-02 11:00", now));
   assert.ok("error" in checkHumanPublishAt("2026-12-30 19:00", now));
   assert.ok("error" in checkHumanPublishAt("19時", now));
+  // 少しでも過ぎた時刻・文字でない値・うしろに余計な文字がある値は断る（PR #285 の ai-review の指摘）
+  assert.ok("error" in checkHumanPublishAt("2026-12-02 12:00", now + 30_000)); // 30秒過ぎた
+  assert.ok("error" in checkHumanPublishAt(1733130000000, now));
+  assert.ok("error" in checkHumanPublishAt("2026-12-02 19:00 あした", now));
 });
 
 test("予約公開の時刻: AI が決めた時刻は、8〜22時・48時間以内に合わせる", () => {
@@ -39,6 +43,8 @@ test("予約公開の時刻: AI が決めた時刻は、8〜22時・48時間以�
   assert.equal(fitAiPublishAt("2026-12-02 23:30", now).at, jst("2026-12-03 08:00")); // 時間外 → 次の朝
   assert.equal(fitAiPublishAt("2026-12-06 19:00", now).at, now); // 48時間より先 → 次に投稿してよい時刻（今）
   assert.equal(fitAiPublishAt("よさそうな時間", now).at, now);
+  // 次の朝に合わせた結果が48時間より先なら、今から見て次に投稿してよい時刻（PR #285 の ai-review の指摘）
+  assert.equal(fitAiPublishAt("2026-12-04 22:30", jst("2026-12-02 23:00")).at, jst("2026-12-03 08:00"));
   const night = jst("2026-12-01 23:58");
   assert.equal(fitAiPublishAt("now", night).at, jst("2026-12-02 08:00")); // 夜中の「今すぐ」は次の朝
 });
@@ -73,6 +79,15 @@ test("予約した案件: 時刻までは「作成」のまま待ち（止まっ
   assert.equal(p.publish_at_by, null);
 });
 
+test("予約した案件: 見回りが読んだあとに予約が入れ直されたら、公開しない（PR #285 の ai-review の指摘）", async () => {
+  const id = addProject("入れ直した予約");
+  schedulePublish(id, jst("2026-12-03 19:00"), "human", null);
+  // 見回りが読んだのは前の時刻（19:00 より前の予約）。今の予約と違うので、何も変えずに false
+  assert.equal(await publishScheduledNow(id, "予約した時刻になったので", "2026-12-02 09:00:00"), false);
+  assert.equal(getProject(id)!.stage, "lp");
+  assert.ok(getProject(id)!.publish_at);
+});
+
 test("予約した案件: 今すぐ公開・予約の取り消し（公開の承認待ちに戻す）", async () => {
   const a = addProject("今すぐ公開");
   schedulePublish(a, jst("2026-12-03 19:00"), "human", null);
@@ -92,6 +107,7 @@ test("公開の承認: 時刻を決めたら予約し、読めない時刻なら
   const id = addProject("承認で予約");
   const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'このツールを公開する', 'r', '{}')").run(id).lastInsertRowid);
   await assert.rejects(decide(ap, "approve", undefined, { publishAt: "あした" }), /読めません/);
+  await assert.rejects(decide(ap, "approve", undefined, { publishAt: 1733130000000 }), /読めません/); // 文字でない値は、未指定として公開しない
   assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
   const future = new Date(Date.now() + 3 * 86_400_000);
   const at = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" }).format(future) + " 19:00";

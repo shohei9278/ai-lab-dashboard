@@ -156,9 +156,9 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
 
       {approvals.map((a) => <ApprovalCard key={a.id} a={a} />)}
 
-      {/* 公開の予約（予約した時刻まで「作成」のまま待つ。publishSchedule.ts） */}
+      {/* 公開の予約（予約した時刻まで「作成」のまま待つ。publishSchedule.ts）。AI が決めた理由は、来訪者に届くデータにも入れない（AIの出力のため。PR #285 の ai-review の指摘） */}
       {p.stage === "lp" && p.publish_at && (
-        <ScheduledPublishCard id={p.id} at={jstLabel(fromDbTime(p.publish_at))} by={p.publish_at_by} reason={p.publish_at_reason} owner={owner} />
+        <ScheduledPublishCard id={p.id} at={jstLabel(fromDbTime(p.publish_at))} by={p.publish_at_by} reason={owner ? p.publish_at_reason : null} owner={owner} />
       )}
 
       {/* AIだけで公開して、まだ確認していないものは、運営者がすることなので上に出す（確認したあとは、下の元の場所に結果を出す） */}

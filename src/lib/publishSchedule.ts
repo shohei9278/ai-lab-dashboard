@@ -49,9 +49,13 @@ export const jstLabel = (ms: number) => {
 
 // 運営者が承認するときに決めた時刻を確かめる。予約する時刻（ms）か、すぐ公開（"now"）か、理由つきの誤り
 export function checkHumanPublishAt(v: unknown, now = Date.now()): { at: number } | { now: true } | { error: string } {
+  // 文字以外・長すぎる値は、切らずに断る（切ると、うしろに余計な文字がある値が通るため。PR #285 の ai-review の指摘）
+  if (typeof v !== "string" || v.length > 20) return { error: "公開の時刻が読めません（日本時間の 2026-12-03 19:00 の形）" };
   const at = parseJstTime(v);
   if (at === null) return { error: "公開の時刻が読めません（日本時間の 2026-12-03 19:00 の形）" };
-  if (at <= now + PUBLISH_NOW_WITHIN_MS) return at < now - 60_000 ? { error: "公開の時刻が過ぎています" } : { now: true };
+  // 過ぎた時刻は、少しでも断る（承認待ちのまま残す。PR #285 の ai-review の指摘）
+  if (at < now) return { error: "公開の時刻が過ぎています" };
+  if (at <= now + PUBLISH_NOW_WITHIN_MS) return { now: true };
   if (at > now + HUMAN_PUBLISH_MAX_DAYS * 86_400_000) return { error: `公開の時刻は${HUMAN_PUBLISH_MAX_DAYS}日以内にしてください` };
   return { at };
 }
@@ -65,6 +69,12 @@ export function fitAiPublishAt(when: unknown, now = Date.now()): { at: number; a
   if (at === null) return { at: fallback, adjusted: "時刻が読めなかったので、次に投稿してよい時刻にした" };
   if (at < now) return { at: fallback, adjusted: "過ぎた時刻だったので、次に投稿してよい時刻にした" };
   if (at > now + AI_PUBLISH_MAX_HOURS * 3_600_000) return { at: fallback, adjusted: `${AI_PUBLISH_MAX_HOURS}時間より先だったので、次に投稿してよい時刻にした` };
-  if (!inPublishHours(at)) return { at: nextPublishWindow(at), adjusted: "投稿してよい時間（8〜22時）の外だったので、次の朝8時にした" };
+  if (!inPublishHours(at)) {
+    // 次の朝に合わせた結果が48時間より先になるなら、今から見て次に投稿してよい時刻にする（PR #285 の ai-review の指摘）
+    const morning = nextPublishWindow(at);
+    return morning <= now + AI_PUBLISH_MAX_HOURS * 3_600_000
+      ? { at: morning, adjusted: "投稿してよい時間（8〜22時）の外だったので、次の朝8時にした" }
+      : { at: fallback, adjusted: `投稿してよい時間の外で、次の朝だと${AI_PUBLISH_MAX_HOURS}時間より先になるので、次に投稿してよい時刻にした` };
+  }
   return { at, adjusted: null };
 }

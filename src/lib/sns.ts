@@ -209,10 +209,11 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
 // 自動投稿がオンのときだけ。失敗したら、ふだんの自動投稿の順番（まだ投稿していない案件が先）で、あとから投稿される
 // 投稿してよい時間（日本時間の8〜22時）の外に公開したときは、その場では投稿しない。翌朝のふだんの自動投稿が、まだ投稿していない案件を先に選ぶ
 // （#85 が 23:58 に公開され、夜中に宣伝が出ていた。提案箱 #143。12/2 に運営者が決めた）
-export async function postOnPublish(projectId: number, now = Date.now()): Promise<void> {
+export async function postOnPublish(projectId: number, nowMs?: number): Promise<void> {
   const s = getSettings();
   if (!s.autoPost || s.killSwitch) return;
-  if (!inPublishHours(now)) {
+  const now = () => nowMs ?? Date.now();
+  if (!inPublishHours(now())) {
     logEvent(projectId, "system", "sns-auto", "投稿してよい時間（8〜22時）の外に公開したので、宣伝は次の朝のふだんの自動投稿で出します");
     return;
   }
@@ -221,6 +222,8 @@ export async function postOnPublish(projectId: number, now = Date.now()): Promis
   for (const platform of autoPlatforms()) {
     if (AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo")) continue;
     if (db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = ? AND status = 'posted'").get(p.id, platform)) continue;
+    // 1件ずつ、出す直前にも時間を確かめる（前の投稿に時間がかかって22時を過ぎたら、残りは翌朝のふだんの自動投稿に任せる。PR #285 の ai-review の指摘）
+    if (!inPublishHours(now())) break;
     try {
       await postProject(p, platform);
     } catch (e) {
