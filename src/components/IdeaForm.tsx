@@ -153,9 +153,12 @@ export function IdeaForm({ authors, blocked, allDeep = false, priority = null }:
       {/* おまかせのときに、何が多くなるか（12/2 に運営者が決めた。案件にする案は、ねらいの配分ではなく点の高い順に選ぶ） */}
       {!aimNow && (
         <p className="text-xs text-ink-2">
-          {priorityNow ? (
+          {/* 案件を作れない間は、会議と採点だけなので、案件の選び方は書かない（PR #281 の ai-review の指摘） */}
+          {blocked ? (
+            `今は案件を作れないので、おまかせでも案を出して採点するだけです（案件にはしません）。${priorityNow ? `案は、今日の朝会が決めた「${AIMS[priorityNow.aim].label}」を各社が少なくとも1件ずつ出します。` : ""}`
+          ) : priorityNow ? (
             <>
-              おまかせでは、今日の朝会が今のネックから決めた<b>「{AIMS[priorityNow.aim].label}」</b>を優先します。各社がこのねらいの案を少なくとも1件ずつ出し、案件にする1件目は、その中で点のいちばん高い案にします。2件目からは点の高い順です。
+              おまかせでは、今日の朝会が今のネックから決めた<b>「{AIMS[priorityNow.aim].label}」</b>を優先します。各社がこのねらいの案を少なくとも1件ずつ出し、このねらいに5点以上で選べる案があれば、案件にする1件目はその中で点のいちばん高い案にします（なければ、ふつうの点の高い順）。2件目からは点の高い順です。
               <span className="text-muted">　理由: {priorityNow.why}</span>
             </>
           ) : priority ? (

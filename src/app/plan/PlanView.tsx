@@ -67,7 +67,7 @@ export function PlanSummary({ plan }: { plan: PlanRow }) {
       {g.content.idea_aim && isAim(g.content.idea_aim.aim) ? (
         <p className="text-sm text-ink-2">
           <span className="text-muted">次のアイデア出しで優先するねらい: </span><b>{AIMS[g.content.idea_aim.aim].label}</b>
-          <span className="text-xs text-muted">（おまかせでは、各社がこのねらいの案を少なくとも1件ずつ出し、案件にする1件目には、このねらいの点のいちばん高い案を選ぶ）　理由: {g.content.idea_aim.why}</span>
+          <span className="text-xs text-muted">（おまかせでは、各社がこのねらいの案を少なくとも1件ずつ出し、このねらいに5点以上で選べる案があれば、案件にする1件目にはその中で点のいちばん高い案を選ぶ）　理由: {g.content.idea_aim.why}</span>
         </p>
       ) : (
         <p className="text-xs text-muted">次のアイデア出しで優先するねらい: なし（設定の配分で出し、点の高い順に選ぶ）</p>
