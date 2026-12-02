@@ -289,4 +289,5 @@ test("早めの判断: AI には、日数での判断と同じく、最初の届
   const p = getProject(id)!;
   for (const t of ["early", "slow"] as const) assert.match(judgePrompt(p, t).system, /最初の届け方をまだやっていない（または見送った）なら、需要の問題ではなく届け方の問題として扱い/);
   assert.match(judgePrompt(p, "early").system, /早めに判断する/);
+  assert.match(judgePrompt(p, "early").system, /公開（または前回の判断・集客の再開）から/); // 起点には再開も入る（PR #287 の ai-review の指摘）
 });
