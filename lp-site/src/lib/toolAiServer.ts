@@ -64,13 +64,29 @@ export function parseToolAiRequest(body: unknown): { slug: string; version: numb
 
 const costOf = (r: Pick<ModelResult, "inputTokens" | "outputTokens">) => tokensCostJpy(r.inputTokens, r.outputTokens);
 
+// 絵文字の片割れ（対になっていないサロゲート）を U+FFFD に置き換える。Claude の API は、片割れが1つでも入った頼みを断る
+// （ダッシュボードでは 12/2 に「ページを直す」がこれで失敗し、送る直前に置き換えるようにした（src/lib/wellFormed.ts）。公開サイトにも入れる。運営者が決めた）
+// 対の文字はそのまま。公開サイトの target（ES2017）では toWellFormed や後読みが使えないので、対か1つかで分けて置き換える
+const SURROGATE = /[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g;
+export function wellFormedText(text: string): string {
+  return text.replace(SURROGATE, (m) => (m.length === 2 ? m : "\uFFFD"));
+}
+// n 文字（UTF-16 の長さ）以内に切る。絵文字などの2つの部品でできた文字の途中では切らない（切ると片割れが残り、チェックの呼び出しが断られる）
+export function sliceText(text: string, n: number): string {
+  if (text.length <= n) return text;
+  const end = Math.max(0, n);
+  const splits = end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end] ?? "");
+  return text.slice(0, splits ? end - 1 : end);
+}
+
 export async function answerToolAi(body: unknown, deps: ToolAiDeps): Promise<ToolAiAnswer> {
   const req = parseToolAiRequest(body);
   if (!req) return { ok: false, reason: "invalid" };
   if (!deps.live) return { ok: false, reason: "unavailable" };
   const spec = await deps.spec(req.slug, req.version);
   if (!spec) return { ok: false, reason: "unavailable" };
-  const input = req.input.trim();
+  // 訪問者の入力の片割れは、置き換えてから送る（長さは変わらない）
+  const input = wellFormedText(req.input.trim());
   if (!input || req.input.length > TOOL_AI_INPUT_MAX || input.length > spec.inputMax) return { ok: false, reason: "invalid" };
   // 接続元が分からないときは、みんなで1つの枠を使う（数えずに通すことはしない）
   const ip = deps.ip ?? { hash: "unknown", day: jstDay() };
@@ -80,9 +96,10 @@ export async function answerToolAi(body: unknown, deps: ToolAiDeps): Promise<Too
 
   let spent = 0;
   try {
-    const answer = await deps.call({ system: `${ANSWER_SYSTEM}\n\n# このツールでの答え方\n${spec.instruction}`, user: input, maxTokens: answerMaxTokens(spec.outputMax) });
+    const answer = await deps.call({ system: wellFormedText(`${ANSWER_SYSTEM}\n\n# このツールでの答え方\n${spec.instruction}`), user: input, maxTokens: answerMaxTokens(spec.outputMax) });
     spent += costOf(answer);
-    const text = answer.text.trim().slice(0, spec.outputMax);
+    // 答えを切るときは、絵文字の途中で切らない（切った文をそのままチェックに送るため）
+    const text = wellFormedText(sliceText(answer.text.trim(), spec.outputMax));
     if (answer.refused || !text) {
       await deps.settle(id, spent);
       return { ok: false, reason: "failed" };
