@@ -6,6 +6,7 @@ import { gemini } from "./gemini";
 import { callModel } from "./providers";
 import { saveTrace } from "./traces";
 import { withExternalRule } from "./untrusted";
+import { wellFormed, wellFormedParts } from "./wellFormed";
 
 export class GuardError extends Error {}
 
@@ -51,10 +52,13 @@ async function callJsonRaw<T>(opts: JsonOpts<T>): Promise<T> {
   const model = getModel(opts.modelId ?? s.loopModel);
   if (!hasKey(model.provider)) throw new GuardError(`${model.label} のAPIキーがありません`);
 
-  const system = `${withExternalRule(opts.system, opts.user)}\n\n出力はJSONのみ。前置きやコードブロックは付けないこと。`;
+  // 送る文の絵文字の片割れは、送る前に置き換える（Claude の API が頼みを断るため。wellFormed.ts）
+  const where = { purpose: opts.purpose, projectId: opts.projectId };
+  const user = wellFormed(opts.user, where);
+  const system = wellFormed(`${withExternalRule(opts.system, opts.user)}\n\n出力はJSONのみ。前置きやコードブロックは付けないこと。`, where);
   // 形式が崩れたときは1回だけやり直す
   for (let attempt = 0; attempt < 2; attempt++) {
-    const r = await callModel(model, { system, user: opts.user }, null);
+    const r = await callModel(model, { system, user }, null);
     const cost = costUsd(model, r.inputTokens, r.outputTokens);
     const parsed = r.error ? null : parseJson(r.text);
     const ok = parsed !== null && opts.validate(parsed);
@@ -104,8 +108,9 @@ async function callClaudeRaw(opts: ClaudeOpts): Promise<string> {
       max_tokens: opts.maxTokens,
       thinking: { type: "adaptive" },
       ...(opts.effort ? { output_config: { effort: opts.effort } } : {}),
-      system: withExternalRule(opts.system, JSON.stringify(opts.content)),
-      messages: [{ role: "user", content: opts.content }],
+      // 送る文の絵文字の片割れは、送る前に置き換える（wellFormed.ts）
+      system: wellFormed(withExternalRule(opts.system, JSON.stringify(opts.content)), { purpose: opts.purpose, projectId: opts.projectId }),
+      messages: [{ role: "user", content: wellFormedParts(opts.content, { purpose: opts.purpose, projectId: opts.projectId }) }],
     }).finalMessage();
     const text = msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
     const error = msg.stop_reason === "refusal" ? "refusal" : msg.stop_reason === "max_tokens" ? `出力が長すぎて途中で切れました（本文${text.length}文字の時点。残りは考える処理に使用）` : null;
@@ -142,7 +147,7 @@ async function callLongRaw(opts: LongOpts): Promise<string> {
   if (model.provider === "google") {
     try {
       const res = await gemini(15 * 60 * 1000).models.generateContent({
-        model: model.id, contents: opts.user, config: { systemInstruction: withExternalRule(opts.system, opts.user), maxOutputTokens: opts.maxTokens },
+        model: model.id, contents: wellFormed(opts.user, opts), config: { systemInstruction: wellFormed(withExternalRule(opts.system, opts.user), opts), maxOutputTokens: opts.maxTokens },
       });
       const u = res.usageMetadata;
       const reason = res.candidates?.[0]?.finishReason;
@@ -161,7 +166,7 @@ async function callLongRaw(opts: LongOpts): Promise<string> {
   try {
     // 出力が長いので、待ち時間の上限を長めにとる
     const res = await new OpenAI({ timeout: 15 * 60 * 1000, maxRetries: 1 }).responses.create({
-      model: model.id, instructions: withExternalRule(opts.system, opts.user), input: opts.user, max_output_tokens: opts.maxTokens,
+      model: model.id, instructions: wellFormed(withExternalRule(opts.system, opts.user), opts), input: wellFormed(opts.user, opts), max_output_tokens: opts.maxTokens,
     });
     const inTok = res.usage?.input_tokens ?? 0;
     const outTok = res.usage?.output_tokens ?? 0;
@@ -196,10 +201,10 @@ async function callVisionRaw(opts: VisionOpts): Promise<string> {
   try {
     if (model.provider === "openai") {
       const res = await new OpenAI({ timeout: 6 * 60 * 1000, maxRetries: 1 }).responses.create({
-        model: model.id, instructions: opts.system, max_output_tokens: opts.maxTokens,
+        model: model.id, instructions: wellFormed(opts.system, opts), max_output_tokens: opts.maxTokens,
         input: [{
           role: "user",
-          content: opts.content.map((c) => c.type === "text"
+          content: wellFormedParts(opts.content, opts).map((c) => c.type === "text"
             ? { type: "input_text" as const, text: c.text }
             : { type: "input_image" as const, image_url: `data:${c.source.media_type};base64,${c.source.data}`, detail: "auto" as const }),
         }],
@@ -212,8 +217,8 @@ async function callVisionRaw(opts: VisionOpts): Promise<string> {
     }
     const res = await gemini(6 * 60 * 1000).models.generateContent({
       model: model.id,
-      contents: [{ role: "user", parts: opts.content.map((c) => (c.type === "text" ? { text: c.text } : { inlineData: { mimeType: c.source.media_type, data: c.source.data } })) }],
-      config: { systemInstruction: opts.system, maxOutputTokens: opts.maxTokens },
+      contents: [{ role: "user", parts: wellFormedParts(opts.content, opts).map((c) => (c.type === "text" ? { text: c.text } : { inlineData: { mimeType: c.source.media_type, data: c.source.data } })) }],
+      config: { systemInstruction: wellFormed(opts.system, opts), maxOutputTokens: opts.maxTokens },
     });
     const u = res.usageMetadata;
     const error = res.candidates?.[0]?.finishReason === "MAX_TOKENS" ? "出力が長すぎて途中で切れました" : null;

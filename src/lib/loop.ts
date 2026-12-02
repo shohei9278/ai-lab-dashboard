@@ -1,3 +1,4 @@
+import { sliceText } from "./wellFormed";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -1292,9 +1293,10 @@ export function toolFactsForReview(html: string, max = 3000): ToolFacts {
     caps[i] = Math.min(lines[i].length, Math.floor(left / (order.length - k)));
     left -= caps[i];
   });
-  const fitted = lines.map((l, i) => (l.length <= caps[i] ? l : caps[i] > TOOL_FACTS_CUT.length ? `${l.slice(0, caps[i] - TOOL_FACTS_CUT.length)}${TOOL_FACTS_CUT}` : ""));
+  // 切るときは、絵文字の途中で切らない（片割れが残ると、Claude の API が頼みを断る。12/2 の #79 の LP のチェック。wellFormed.ts の sliceText）
+  const fitted = lines.map((l, i) => (l.length <= caps[i] ? l : caps[i] > TOOL_FACTS_CUT.length ? `${sliceText(l, caps[i] - TOOL_FACTS_CUT.length)}${TOOL_FACTS_CUT}` : ""));
   // 枠がとても小さく、区分ごとに分けると入らないときは、全体を頭から切る
-  return { text: fitted.every(Boolean) ? fitted.join("\n") : `${out.slice(0, Math.max(0, max - TOOL_FACTS_CUT.length))}${TOOL_FACTS_CUT}`, cut: true };
+  return { text: fitted.every(Boolean) ? fitted.join("\n") : `${sliceText(out, Math.max(0, max - TOOL_FACTS_CUT.length))}${TOOL_FACTS_CUT}`, cut: true };
 }
 
 // 文字数の上限（maxlength）を、HTML の負でない整数の読み方で読む（頭の空白は飛ばし、数字の後ろは無視する）。

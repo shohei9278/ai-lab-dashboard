@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { gemini } from "./gemini";
+import { wellFormed } from "./wellFormed";
 import type { ModelDef } from "./models";
 import type { Dataset, Item } from "./tasks";
 
@@ -18,6 +19,9 @@ export async function callModel(
   mock: { ds: Dataset; item: Item; rep: number } | null,
 ): Promise<CallResult> {
   if (mock) return mockCall(model, prompt, mock.ds, mock.item, mock.rep);
+  // 送る文の絵文字の片割れは、送る前に置き換える（Claude の API が頼みを断るため。wellFormed.ts。callJson からの分は、もう置き換えてある）
+  const where = { purpose: `モデルの呼び出し（${model.id}）` };
+  prompt = { system: wellFormed(prompt.system, where), user: wellFormed(prompt.user, where) };
   for (let attempt = 0; ; attempt++) {
     const started = Date.now();
     try {
