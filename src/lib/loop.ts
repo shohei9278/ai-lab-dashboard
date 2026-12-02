@@ -2312,6 +2312,9 @@ export type JudgeTrigger = "visits" | "budget" | "slow" | "spread" | "early";
 
 const daysSinceUtc = (utc: string | null) => (utc ? (Date.now() - Date.parse(utc.replace(" ", "T") + "Z")) / 86_400_000 : 0);
 
+// 日数での判断と早めの判断で、同じ文を使う（早めの判断にも入れる。PR #287 の ai-review の指摘）
+const FIRST_CHANNEL_NOTE = "最初の届け方をまだやっていない（または見送った）なら、需要の問題ではなく届け方の問題として扱い、それを理由に書くこと。";
+
 export function judgePrompt(p: ProjectRow, trigger: JudgeTrigger = "visits") {
   const s = getSettings();
   const cur = projectTotals(p.id, p.lp_version);
@@ -2351,11 +2354,11 @@ export function judgePrompt(p: ProjectRow, trigger: JudgeTrigger = "visits") {
 - collect: 今のまま、もう少し集客してから判断する
 - kill: 需要が見込めないので撤退する`;
   const slowNote = trigger === "slow"
-    ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。最初の届け方をまだやっていない（または見送った）なら、需要の問題ではなく届け方の問題として扱い、それを理由に書くこと。${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
+    ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。${FIRST_CHANNEL_NOTE}${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
     : "";
   // 反応のない案件の早めの判断（judgeBasis.ts の earlyJudgeDays。12/2 に運営者が決めた）
   const earlyNote = trigger === "early"
-    ? `\n今回は、公開（または前回の判断）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
+    ? `\n今回は、公開（または前回の判断）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。${FIRST_CHANNEL_NOTE}${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
     : "";
   const spreadNote = trigger === "spread"
     ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`

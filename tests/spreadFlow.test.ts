@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { aimBlocks, asksFirstChannel, createGate, earlyJudgeDue, getProject, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
+import { aimBlocks, asksFirstChannel, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
   Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, published_at, created_at)
@@ -273,4 +273,20 @@ test("反応のない案件の早めの判断: 広がる以外は、日数の目
   assert.equal(earlyJudgeDue(q, rows, since, 10, now + 5 * 86_400_000), false);
   db().prepare("UPDATE plan_requests SET status = 'done', decided_at = datetime('now') WHERE id = ?").run(req);
   assert.equal(earlyJudgeDue(q, rows, since, 10, now + 5 * 86_400_000), true);
+});
+
+test("広がる: 訪問が下限（20人）に届いていて、遊んだ人もシェアも0なら、外れとして数える（訪問が十分あって誰も遊ばなかったため。PR #287 の ai-review の指摘）", async () => {
+  const id = add({ publishedDaysAgo: 4 });
+  metrics(id, 20, 0, 0);
+  assert.equal(await maybeAutoJudge(id), true);
+  const p = getProject(id)!;
+  assert.equal(p.stage, "hold");
+  assert.equal(p.spread_hit, 0);
+});
+
+test("早めの判断: AI には、日数での判断と同じく、最初の届け方をやっていない・見送ったなら届け方の問題として扱うと伝える（PR #287 の ai-review の指摘）", () => {
+  const id = add({ aim: "useful", publishedDaysAgo: 6 });
+  const p = getProject(id)!;
+  for (const t of ["early", "slow"] as const) assert.match(judgePrompt(p, t).system, /最初の届け方をまだやっていない（または見送った）なら、需要の問題ではなく届け方の問題として扱い/);
+  assert.match(judgePrompt(p, "early").system, /早めに判断する/);
 });
