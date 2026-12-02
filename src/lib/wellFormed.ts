@@ -28,8 +28,11 @@ export function wellFormedParts<T extends { type: string }>(parts: T[], where: W
 
 // 文を n 文字（UTF-16 の長さ）以内に切る。絵文字などの2つの部品でできた文字の途中では切らない（片割れを残さない）
 // （LPのチェックに渡すツールの中身を、「おめでとうございます🎉」のあとの絵文字の途中で切り、Claude の API に断られた。12/2）
+// 戻すのは、切り目で本当に1文字を割るとき（直前が前半・直後が後半）だけ。元から片割れだった文字は消さずに残し、
+// 送る直前の置き換え（wellFormed）に任せて経過に残す（入り口を探す記録が漏れないように。PR #283 の ai-review の指摘）
 export function sliceText(text: string, n: number): string {
   if (text.length <= n) return text;
-  const cut = text.slice(0, Math.max(0, n));
-  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+  const end = Math.max(0, n);
+  const splits = end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end] ?? "");
+  return text.slice(0, splits ? end - 1 : end);
 }

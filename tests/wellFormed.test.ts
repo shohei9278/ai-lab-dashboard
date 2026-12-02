@@ -12,6 +12,9 @@ test("文を切る: 絵文字の途中では切らない", () => {
   assert.equal(sliceText("おめでとう🎉🎊", 7), "おめでとう🎉");
   assert.equal(sliceText("短い", 10), "短い");
   assert.ok(sliceText("👍".repeat(50), 33).isWellFormed());
+  // 元から片割れだった文字は、切り目の直前にあっても消さない（送る直前の置き換えに任せて、経過に残す）
+  assert.equal(sliceText("a\uD800b", 2), "a\uD800");
+  assert.equal(sliceText("a\uD800\uDFFFb", 2), "a");
 });
 
 test("AIに送る文: 片割れを置き換え、どの呼び出しで見つけたかを経過に残す（中身は残さない）", () => {
