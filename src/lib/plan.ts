@@ -55,6 +55,8 @@ export type PlanContent = {
   focus: string; // 今日の方針を1文で
   goals: { metric: GoalMetric; target: number; why: string }[];
   pause_reason: string;
+  // 当たりの兆しで休むと決めたか（朝会がその案件に集中する日。毎日の自動実行は、この日は「広がる」も作らない。PR #289 の ai-review の指摘）
+  pause_hot?: boolean;
   // 目標とは別の「実際にこうなると思う」予想（控えめな目標を立てるAIが有利にならないよう、実測と並べて答え合わせする）
   prediction?: { visits: number; conversions: number; why: string };
   // 朝会で、担当より先に出たほかの社員の意見（今いちばんのネックと、今日やるべきこと）
@@ -243,6 +245,15 @@ export function planIdeaNote(): string {
   const p = todayPlan();
   return p?.idea_note ? `\n\n今の課題（今日の計画で、全案件を振り返ってAIが決めたもの。踏まえて考えること）: ${p.idea_note}` : "";
 }
+// 今日の朝会が、当たりの兆しで新しい案件づくりを休むと決めたか（朝会の時点の判断を使う。自動実行の時点で兆しが消えていても、朝会の方針のまま）
+// 印のない前の計画は、休む理由が当たりの兆しから始まるかで見る
+export function planPausedForHot(): boolean {
+  const p = todayPlan();
+  if (!p?.pause_new) return false;
+  const c = JSON.parse(p.content) as PlanContent;
+  return c.pause_hot ?? (c.pause_reason ?? "").startsWith("当たりの兆し（");
+}
+
 export function planPausesNew(): string | null {
   const p = todayPlan();
   if (!p?.pause_new) return null;
@@ -558,6 +569,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     goals: out.goals.filter((g) => isObj(g) && (g.metric === "visits" || g.metric === "conversions") && Number(g.target) > 0)
       .slice(0, 2).map((g) => ({ metric: g.metric, target: Math.round(Number(g.target)), why: String(g.why ?? "").slice(0, 200) })),
     pause_reason: out.pause_new ? String(out.pause_reason ?? "").slice(0, 400) : "",
+    ...(hot.length ? { pause_hot: true } : {}),
     ...(isStr(out.post_mix) && out.post_mix.trim() ? { post_mix: out.post_mix.trim().slice(0, 400) } : {}),
     prediction: isObj(out.prediction) && Number.isFinite(Number(out.prediction.visits))
       ? { visits: Math.max(0, Math.round(Number(out.prediction.visits))), conversions: Math.max(0, Math.round(Number(out.prediction.conversions) || 0)), why: String(out.prediction.why ?? "").slice(0, 200) }

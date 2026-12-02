@@ -7,7 +7,7 @@ import { searchBeforeIdeas, viralHints } from "./viralPosts";
 import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
 import { autoWork, heldToRoutine, toolRoutineConfigured } from "./toolRoutine";
 import { hitsText } from "./hits";
-import { hotIdeaHint, hotProjects } from "./hot";
+import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
 import { NEED_KINDS, needsOf, needsWaiting, notReady, type Need } from "./needs";
 import { fixInstruction, pageOnlyIssues } from "./fixText";
@@ -34,7 +34,7 @@ import { aimBasis, aimJudgeLine, capacityBasis, earlyJudgeDays, judgeAim, judgeB
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
-import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausesNew } from "./plan";
+import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
@@ -3611,7 +3611,8 @@ const gDaily = globalThis as unknown as { __aiLabDailyRunning?: boolean };
 
 // 朝会が「新しい案件づくりを休む」と決めた日の、毎日の自動実行の扱い
 // 「広がる」はほかと別の枠で数えるので、設定（spreadOnPause）がオンなら、ほかのねらいだけを休んで「広がる」は作る（12/2 に運営者が決めた）
-// 当たりの兆しがある日（朝会がその案件に集中する日）・「広がる」を出せない日（枠・1日の上限・配分が0）は、今までどおりすべて休む
+// 朝会が当たりの兆しで休むと決めた日（その案件に集中する日。plan.ts の planPausedForHot）・「広がる」を出せない日（枠・1日の上限・「広がる」の配分だけが0）は、今までどおりすべて休む
+// 配分がすべて0は「どのねらいも同じ重さ」の意味（ふだんの日と同じ）なので、「広がる」も作る
 export function pausedDaily(paused: string, o: { spreadOnPause: boolean; blocks: Partial<Record<Aim, string>>; used: readonly Aim[]; hot: boolean }):
   { skip: string } | { blocks: Partial<Record<Aim, string>> } {
   const skip = { skip: `今日の計画で、新しい案件づくりを休むと決めたため休みました（${paused}）` };
@@ -3651,7 +3652,7 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     if ((used.length ? used : AIM_KEYS).every((a) => blocks[a])) return skip(`${[...new Set(Object.values(blocks))].join("。")}ため、アイデア出しを休みました`);
     const paused = planPausesNew();
     if (paused) {
-      const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot: hotProjects().length > 0 });
+      const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot: planPausedForHot() });
       if ("skip" in r) return skip(r.skip);
       Object.assign(blocks, r.blocks);
     }

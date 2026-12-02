@@ -2,6 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
+import { planPausedForHot } from "../src/lib/plan";
 import { aimBlocks, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
@@ -307,6 +308,23 @@ test("朝会が新しい案件を休む日: 設定がオンなら「広がる」
     assert.ok("skip" in x, JSON.stringify(o));
     assert.match(x.skip, /今日の計画で、新しい案件づくりを休むと決めたため休みました（届かない）/);
   }
-  // 配分を決めていない（すべて0）なら、「広がる」も出せるので作る
+  // 配分がすべて0は「どのねらいも同じ重さ」の意味（ふだんの日と同じ）なので、「広がる」も作る。「広がる」の配分だけが0なら休む（上の used: ["useful"]）
   assert.ok("blocks" in pausedDaily("届かない", { ...base, used: [] }));
+});
+
+test("当たりの兆しで休む日: 毎日の自動実行の時点の数字ではなく、朝会が当たりの兆しで休むと決めたかを見る（PR #289 の ai-review の指摘）", () => {
+  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+  const put = (pauseNew: number, content: object) => {
+    db().prepare("DELETE FROM daily_plans WHERE day = ?").run(day);
+    db().prepare("INSERT INTO daily_plans (day, model_id, content, pause_new) VALUES (?, 'claude', ?, ?)").run(day, JSON.stringify(content), pauseNew);
+  };
+  put(1, { pause_reason: "当たりの兆し（#5 x: 昨日跳ねた）。新しい案件づくりを休み、この案件に集中する", pause_hot: true });
+  assert.equal(planPausedForHot(), true);
+  put(1, { pause_reason: "当たりの兆し（#5 x: 昨日跳ねた）。新しい案件づくりを休み、この案件に集中する" }); // 印のない前の計画
+  assert.equal(planPausedForHot(), true);
+  put(1, { pause_reason: "ネックは「届かない」" });
+  assert.equal(planPausedForHot(), false);
+  put(0, { pause_reason: "", pause_hot: true });
+  assert.equal(planPausedForHot(), false);
+  db().prepare("DELETE FROM daily_plans WHERE day = ?").run(day);
 });
