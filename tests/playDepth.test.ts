@@ -289,3 +289,15 @@ test("「広がる」の判定の記録: 操作より先に結果が届き、遊
   assert.match(note, /2回以上結果を出した3人（遊び始めた0人とは別に数えるので、割合は出さない）/);
   assert.doesNotMatch(note, /NaN|Infinity/);
 });
+
+test("推し枠: 最後の1枠も、同じ点ならまだ選んでいない作者の案を先にする（PR #281 の ai-review の指摘）", () => {
+  const x = (name: string, author: string, avg: number, top: number | null) => ({ name, aim: "spread" as const, avg, author, top });
+  // A の8点を選んだあと、A と B の7点が残る。推し枠に当たる案はない → 最後は B
+  const none = pickWithChampion([x("a8", "A", 8, 7), x("a7", "A", 7, 7), x("b7", "B", 7, 7)], 2, ["spread"], 0, () => true, () => true);
+  assert.deepEqual(none.picked.map((c) => c.name), ["a8", "b7"]);
+  assert.equal(none.champion, null);
+  // 推し枠の候補からは、平均点なら最後に選ばれる B の7点を外し、A の7点（他社が9点）を推し枠にする
+  const champ = pickWithChampion([x("a8", "A", 8, 7), x("a7", "A", 7, 9), x("b7", "B", 7, 9)], 2, ["spread"], 0, () => true, () => true);
+  assert.deepEqual(champ.picked.map((c) => c.name), ["a8", "a7"]);
+  assert.equal(champ.champion?.name, "a7");
+});

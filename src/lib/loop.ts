@@ -513,6 +513,13 @@ export function spreadMadeToday(): number {
 
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
 // 「広がる」は、同時に集客中の上限と、毎日の自動アイデア出しのときだけ1日の上限を見る（人が頼んだときは1日の上限で止めない）。ほかのねらいは、集客中の上限
+// 手でアイデアを出すときに、おまかせで優先するねらい（今日の朝会が決めたもの）。いま作れないねらい（集客中の上限など）なら null
+// アイデア出し（gatherAndScoreIdeas）が手で出すときに外すねらい（aimBlocks）と同じ判定を使う。フォームの表示に使う（PR #281 の ai-review の指摘）
+export function ideaPriorityNow(): { aim: Aim; why: string } | null {
+  const a = planIdeaAim();
+  return a && !Object.hasOwn(aimBlocks(), a.aim) ? { aim: a.aim, why: a.why } : null;
+}
+
 export function aimBlocks({ daily = false } = {}): Partial<Record<Aim, string>> {
   const s = autoSettings(); // 「広がる」の1日の数は、予算の自動運転で絞ることがある
   const c = liveCounts();

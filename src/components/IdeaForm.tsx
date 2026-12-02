@@ -24,6 +24,9 @@ export function IdeaForm({ authors, blocked, allDeep = false, priority = null }:
   // じっくり案件はツールだけなので、需要を確かめる（事前登録LP）は選べない
   const [aim, setAim] = useState<Aim | "">("");
   const aimNow = deepLike && aim && AIMS[aim].kind !== "tool" ? "" : aim;
+  // おまかせで実際に優先するねらい: じっくり案件だけ・使う仕組みを選んだときはツールのねらいだけなので、需要を確かめる（事前登録LP）は優先しない
+  // （いま作れないねらいは、ページの側で外してから渡している。loop.ts の ideaPriorityNow。PR #281 の ai-review の指摘）
+  const priorityNow = priority && (!deepLike || AIMS[priority.aim].kind === "tool") ? priority : null;
   // ジャンル: 空なら設定の画面のジャンル（おまかせ）。選んだときは、この1回だけに使い、設定は変えない（11/27 に運営者が決めた）
   const [genre, setGenre] = useState("");
   // 枠: おまかせ（全体の1割になるように実験枠を混ぜる）か、実験枠だけ（その回の案を全部、実験枠で出す。ジャンルは実験枠が選ぶので使わない。docs/design-idea-free.md の 5）
@@ -90,7 +93,7 @@ export function IdeaForm({ authors, blocked, allDeep = false, priority = null }:
           className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
           aria-label="ねらい"
         >
-          <option value="">{priority ? `ねらい: おまかせ（今は「${AIMS[priority.aim].label}」を優先）` : "ねらい: おまかせ（優先なし）"}</option>
+          <option value="">{priorityNow ? `ねらい: おまかせ（今は「${AIMS[priorityNow.aim].label}」を優先）` : "ねらい: おまかせ（優先なし）"}</option>
           {AIM_KEYS.filter((a) => !deepLike || AIMS[a].kind === "tool").map((a) => <option key={a} value={a}>ねらい: {AIMS[a].label}</option>)}
         </select>
         <select
@@ -150,13 +153,15 @@ export function IdeaForm({ authors, blocked, allDeep = false, priority = null }:
       {/* おまかせのときに、何が多くなるか（12/2 に運営者が決めた。案件にする案は、ねらいの配分ではなく点の高い順に選ぶ） */}
       {!aimNow && (
         <p className="text-xs text-ink-2">
-          {priority ? (
+          {priorityNow ? (
             <>
-              おまかせでは、今日の朝会が今のネックから決めた<b>「{AIMS[priority.aim].label}」</b>を優先します。各社がこのねらいの案を少なくとも1件ずつ出し、案件にする1件目は、その中で点のいちばん高い案にします。2件目からは点の高い順です。
-              <span className="text-muted">　理由: {priority.why}</span>
+              おまかせでは、今日の朝会が今のネックから決めた<b>「{AIMS[priorityNow.aim].label}」</b>を優先します。各社がこのねらいの案を少なくとも1件ずつ出し、案件にする1件目は、その中で点のいちばん高い案にします。2件目からは点の高い順です。
+              <span className="text-muted">　理由: {priorityNow.why}</span>
             </>
+          ) : priority ? (
+            `今日の朝会は「${AIMS[priority.aim].label}」を優先すると決めていますが、じっくり案件はツールだけなので作れません。優先せず、点の高い順に案件にします。`
           ) : (
-            "おまかせでは、今日は優先するねらいがありません（朝会が決めていない）。設定のねらいの配分で案を出し、点の高い順に案件にします。"
+            "おまかせでは、今日は優先するねらいがありません（朝会が決めていないか、今は作れないねらい）。設定のねらいの配分で案を出し、点の高い順に案件にします。"
           )}
         </p>
       )}

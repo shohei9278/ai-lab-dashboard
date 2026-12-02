@@ -99,15 +99,16 @@ export function dealAims(aims: Aim[], authors: number): Aim[][] {
 // - first: 1件目だけ、このねらいの点のいちばん高い案から選ぶ（朝会が今のネックから決めた、優先するねらい。plan.ts の planIdeaAim。11/30 に運営者が決めた）
 //   このねらいに floor 以上の案がない・どれも accept で外れたときは、点の高い順で選ぶ
 // - ねらいの重み（設定の配分）は、案を出す枠の配り方（allocateAims）にだけ使う
+// - taken: この前にすでに選んだ案の作者（推し枠の回で、最後の1枠を選び直すときに渡す。同じ点のとき、選んでいない作者を先にするため。PR #281 の ai-review の指摘）
 export function pickByAims<T extends { aim: Aim; avg: number; author: string }>(
-  list: T[], keep: number, allowed: readonly Aim[], floor: number, accept: (x: T) => boolean = () => true, first?: Aim,
+  list: T[], keep: number, allowed: readonly Aim[], floor: number, accept: (x: T) => boolean = () => true, first?: Aim, taken: readonly string[] = [],
 ): T[] {
   const kept: T[] = [];
   const rest = [...list].sort((a, b) => b.avg - a.avg);
   const bestOf = (xs: T[]) => {
     const top = xs[0].avg;
     const tied = xs.filter((x) => Math.abs(x.avg - top) < 1e-9);
-    return tied.find((x) => !kept.some((k) => k.author === x.author)) ?? tied[0];
+    return tied.find((x) => !taken.includes(x.author) && !kept.some((k) => k.author === x.author)) ?? tied[0];
   };
   while (kept.length < keep && rest.length) {
     const firstOf = !kept.length && first && allowed.includes(first) ? rest.filter((x) => x.aim === first && x.avg >= floor) : [];
@@ -143,10 +144,11 @@ export function pickWithChampion<T extends { aim: Aim; avg: number; author: stri
   if (keep < 2) return { picked: pickByAims(list, keep, allowed, floor, accept, first), champion: null };
   const base = pickByAims(list, keep - 1, allowed, floor, accept, first);
   const rest = list.filter((x) => !base.includes(x));
-  const next = pickByAims(rest, 1, allowed, floor, peek)[0];
+  const authors = base.map((b) => b.author);
+  const next = pickByAims(rest, 1, allowed, floor, peek, undefined, authors)[0];
   const champion = pickChampion(rest.filter((x) => x !== next && allowed.includes(x.aim) && x.avg >= floor), accept);
   if (champion) return { picked: [...base, champion], champion };
-  return { picked: [...base, ...pickByAims(rest, 1, allowed, floor, accept)], champion: null };
+  return { picked: [...base, ...pickByAims(rest, 1, allowed, floor, accept, undefined, authors)], champion: null };
 }
 
 // AIの答えのねらいを、頼んだねらいとそろえる
