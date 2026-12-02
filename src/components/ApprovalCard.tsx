@@ -79,7 +79,10 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const publishAtJst = scheduling && publishAt ? toJst(publishAt) : undefined;
   const k = KIND[a.kind];
 
+  // 時刻を決めて公開するのに、時刻が日本時間に直せないときは、承認を送らない（時刻なしで送ると、すぐ公開になるため。PR #285 の ai-review の指摘）
+  const badTime = scheduling && !publishAtJst;
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
+    decision === "approve" && badTime ? undefined :
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
     run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? publishAtJst : undefined });
 
@@ -219,6 +222,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
               className="rounded-lg border border-line bg-surface px-2 py-1 text-sm"
             />
           )}
+          {scheduling && publishAt && !publishAtJst && <span className="w-full text-xs" style={{ color: "var(--critical)" }} role="alert">時刻が読めません。選び直してください</span>}
           {scheduling && <span className="w-full text-xs text-muted">時刻まで「作成」のまま待ち、時刻になったら公開して、Threads・Bluesky に宣伝を1件ずつ出します（宣伝は8〜22時だけ）。14日以内で選べます。</span>}
         </div>
       )}
@@ -234,7 +238,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         ) : (
           <>
             {!(a.kind === "data" && !a.data?.id) && a.kind !== "dev" && (
-              <ActionButton variant="primary" disabled={!!busy || (scheduling && !publishAt)} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : k.busy)}>
+              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : k.busy)}>
                 ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : k.approve}
               </ActionButton>
             )}

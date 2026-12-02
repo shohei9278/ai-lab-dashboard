@@ -2254,7 +2254,8 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）
   const blocked = opts.auto ? autoPublishBlocked(p, review) : "対象外";
   if (!blocked) {
-    db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(projectId);
+    // 全自動で公開した印は、予約か公開と同じ書き込みで付ける（AI に時刻を聞く間に止まって、予約も公開もしていないのに印だけ残らないように。PR #285 の ai-review の指摘）
+    const markAuto = () => db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(projectId);
     // 初めて公開するときは、公開する時刻を AI に決めさせて予約する（設定。オフならすぐ。改善した版の差し替えはいつもすぐ。12/2 に運営者が決めた）
     if (!p.public_slug && getSettings().autoPublishTiming) {
       const when = await decidePublishTime(getProject(projectId)!);
@@ -2265,13 +2266,13 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
         const at = when.at > nowMs ? when.at : nextPublishWindow(nowMs);
         if (at !== when.at) when.reason = `${when.reason}。決まったときには投稿してよい時間を過ぎていたので、次の朝8時にした`;
         when.at = at;
-        schedulePublish(projectId, when.at, "ai", when.reason);
+        db().transaction(() => { markAuto(); schedulePublish(projectId, when.at, "ai", when.reason); })();
         logEvent(projectId, "system", "auto-publish", `全自動のため、人の承認なしで公開を予約しました（AIのチェック: 問題なし）。${jstLabel(when.at)}に公開します（${when.reason}）`);
         return;
       }
       logEvent(projectId, "system", "publish-time", `公開の時刻: AI がすぐ公開すると決めました（${when.reason}）`);
     }
-    setStage(projectId, "live");
+    db().transaction(() => { markAuto(); setStage(projectId, "live"); })();
     logEvent(projectId, "system", "auto-publish", `全自動のため、人の承認なしで公開しました（AIのチェック: 問題なし）`);
     await announcePublish(projectId);
     return;
@@ -2927,7 +2928,10 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   // 公開の時刻は、承認リクエストの状態を変える前に確かめる（読めない・過ぎた時刻なら、何も変えずに断る）
   let publishAt: number | null = null;
   if (a.kind === "publish" && action === "approve" && opts.publishAt !== undefined) {
-    if (getProject(a.project_id)?.public_slug) throw new Error("公開中の差し替えは、予約できません（すぐ差し替えます）");
+    const target = getProject(a.project_id);
+    if (target?.public_slug) throw new Error("公開中の差し替えは、予約できません（すぐ差し替えます）");
+    // デモの案件は見回りが公開しないので、予約しない（画面でも出していない。PR #285 の ai-review の指摘）
+    if (target?.demo) throw new Error("デモの案件は、公開を予約できません");
     const at = checkHumanPublishAt(opts.publishAt);
     if ("error" in at) throw new Error(at.error);
     if ("at" in at) publishAt = at.at;
@@ -3173,6 +3177,8 @@ export function cancelScheduledPublish(projectId: number) {
   // 予約を消すのと公開の承認待ちを作るのを1つの書き込みにする（途中で止まって、予約も承認待ちもない案件が残らないように。PR #285 の ai-review の指摘）
   db().transaction(() => {
     clearSchedule(projectId);
+    // AI が予約したものを取り消したら、全自動で公開した印も外す（まだ公開していないので、公開した数・あとからの確認に入れない。PR #285 の ai-review の指摘）
+    if (p.publish_at_by === "ai") db().prepare("UPDATE projects SET auto_published = 0 WHERE id = ?").run(projectId);
     addApproval(projectId, "publish", p.kind === "tool" ? "このツールを公開する" : "このLPを公開して集客を始める", "公開の予約を取り消しました。公開するなら、承認するときに今すぐか時刻を決めてください。", {});
   })();
   logEvent(projectId, "human", "publish-scheduled", "公開の予約を取り消し、公開の承認待ちに戻しました");

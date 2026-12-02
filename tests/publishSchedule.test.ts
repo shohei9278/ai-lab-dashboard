@@ -152,3 +152,20 @@ test("予約の取り消しと、承認での予約は、承認待ち・予約�
   assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(pending.id) as { status: string }).status, "approved");
   assert.ok(getProject(id)!.publish_at);
 });
+
+test("AI が予約した案件を取り消したら、全自動で公開した印を外す。デモの案件は予約できない（PR #285 の ai-review の指摘）", async () => {
+  const id = addProject("AIの予約を取り消す");
+  schedulePublish(id, jst("2026-12-03 19:00"), "ai", "r");
+  db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(id);
+  cancelScheduledPublish(id);
+  assert.equal(getProject(id)!.auto_published, 0);
+
+  const demo = addProject("デモの案件");
+  db().prepare("UPDATE projects SET demo = 1 WHERE id = ?").run(demo);
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'このツールを公開する', 'r', '{}')").run(demo).lastInsertRowid);
+  const future = new Date(Date.now() + 3 * 86_400_000);
+  const at = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" }).format(future) + " 19:00";
+  await assert.rejects(decide(ap, "approve", undefined, { publishAt: at }), /デモの案件/);
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
+  assert.equal(getProject(demo)!.publish_at, null);
+});
