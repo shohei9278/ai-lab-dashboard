@@ -170,3 +170,12 @@ test("コードの見直し: 同じ趣旨の提案ですでにあり入らなか
   assert.equal(r.added.length, 0);
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'review-urgent'").get() as { n: number }).n, 0);
 });
+
+test("概要ページの見直しの説明は、毎日1回で、入れる数を codeReview.ts の定数から出す（提案箱 #137。週2回・8件のまま残っていた）", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/app/showcase/page.tsx", import.meta.url), "utf8");
+  assert.ok(src.includes("毎日1回のコードの見直し"));
+  assert.ok(!src.includes("週2回のコードの見直し"));
+  assert.ok(src.includes("入れるのは1回に{REVIEW_MAX}件まで（攻めは{GROWTH_MAX}件まで"));
+  assert.match(src, /import \{[^}]*\bGROWTH_MAX\b[^}]*\bREVIEW_MAX\b[^}]*\} from "@\/lib\/codeReview"/);
+});

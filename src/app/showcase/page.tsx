@@ -15,6 +15,7 @@ import { showcaseOfficeSnapshot } from "@/lib/office";
 import { showcaseNumbers } from "@/lib/showcaseNumbers";
 import { memberMaker, memberProfiles, reachText, showcaseLearnings, showcaseProjects, showcaseRoutineStats, type MemberProfile, type ShowcaseProject } from "@/lib/showcase";
 import { checkEvalOverview } from "@/lib/checkEval";
+import { GROWTH_MAX, REVIEW_MAX } from "@/lib/codeReview";
 import { OfficeView } from "@/app/office/OfficeView";
 import { ROBOT_CSS, Robot } from "@/app/office/Robot";
 import { Icon } from "@/app/office/Icons";
@@ -34,7 +35,7 @@ const STACK: [string, string][] = [
   ["AI", "Anthropic・OpenAI・Google の各SDK（Claude・GPT・Gemini）"],
   ["公開サイト", "Next.js を Vercel に。登録とページ内の動きは Supabase に送り、5分ごとに取り込む"],
   ["自動化", "Playwright（公開前の画面撮影・ツールの自動テスト）、Threads・Bluesky・X の API"],
-  ["クラウドの開発", "Claude Code のルーティン（ダッシュボードから API で起動。改善の PR・案件のツールづくり・週2回のコードの見直し）"],
+  ["クラウドの開発", "Claude Code のルーティン（ダッシュボードから API で起動。改善の PR・案件のツールづくり・毎日1回のコードの見直し）"],
   ["運用", "Railway（Docker）・GitHub Actions"],
 ];
 // 自分で直して、自分で作る流れ（クラウドの Claude Code に頼むところ）
@@ -184,7 +185,7 @@ export default async function Showcase() {
             <ul className="list-disc space-y-1 pl-5 text-ink-2">
               <li>ルーティンは役割ごとに分け、リポジトリを直すほうは本番に触れられない。ツールを作るほうは、合言葉で、ツールを読む・入れる入口にだけ入れる</li>
               <li>ルーティンが作った PR は、CI が通り、GPT と Gemini のどちらも直すべき指摘なしのときだけ自動でマージする。指摘はルーティンに3回まで直させ、🔴 が残れば人に回す。🟡 だけが残ったら GPT と Gemini が協議し、1件でも「直すべき」とされたら人に回す。来訪者の入口・予算と緊急停止・合言葉・CI・自動マージの仕組み自体に触れる PR は、レビューと直しまでは自動で進め、マージは人が決める</li>
-              <li>コードを見直すほうは、提案箱に入れるだけでコードは直さない。入れるのは1回に8件まで（攻めは3件まで）、専用の合言葉で、その入口にだけ入れる。自動で頼むのは一度に1件だけで、終わったら次を頼む（全部で1日10件まで）</li>
+              <li>コードを見直すほうは、提案箱に入れるだけでコードは直さない。入れるのは1回に{REVIEW_MAX}件まで（攻めは{GROWTH_MAX}件まで。20時間のあいだで数える）、専用の合言葉で、その入口にだけ入れる。自動で頼むのは一度に1件だけで、終わったら次を頼む（全部で1日10件まで）</li>
               <li>ツールを作るルーティンに頼む数は、同時に何件・1日に何件まで、と運営者が設定で決める（サブスクの使用量で動くため）。提案箱の改善を自動で頼むのは、一度に1件・全部で1日10件まで</li>
               <li>チェックで止まったツールを Claude Code に直させるのは、同じ案件で7日に1回だけ。それでも直らなければ人の判断に回す</li>
               <li>ルーティンが作業中の間は「作業中」に出し、本番に新しい版を出すのを待つ（取り込みの途中で入れ替わって止まったことから決めた）</li>
