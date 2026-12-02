@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { IdeaForm } from "@/components/IdeaForm";
 import { MeetingForm } from "../meetings/MeetingForm";
+import type { Aim } from "@/lib/aims";
 
 // ホームのライブの欄に置く、運営者の指示のボタン。押すと、上のオフィスとライブにそのまま動きが流れる
 // 長くならないよう、選んだものの入力欄だけを開く（それぞれの画面にある入力欄と同じものを使う）
@@ -12,11 +13,12 @@ type Props = {
   ideaAuthors: string[];
   ideaBlocked: string | null;
   ideaAllDeep: boolean; // ツールを全部じっくり案件として作るか（loop.ts の allToolsDeep）
+  ideaPriority: { aim: Aim; why: string } | null; // 今日の朝会が決めた、優先するねらい（plan.ts の planIdeaAim）
   viral: { ready: boolean; yen: number };
 };
 type Pick = "meeting" | "idea" | "viral" | null;
 
-export function OwnerActions({ meeting, ideaAuthors, ideaBlocked, ideaAllDeep, viral }: Props) {
+export function OwnerActions({ meeting, ideaAuthors, ideaBlocked, ideaAllDeep, ideaPriority, viral }: Props) {
   const [open, setOpen] = useState<Pick>(null);
   const tab = (k: Exclude<Pick, null>, label: string) => (
     <button
@@ -37,7 +39,7 @@ export function OwnerActions({ meeting, ideaAuthors, ideaBlocked, ideaAllDeep, v
         {tab("viral", "話題の投稿を集める")}
       </div>
       {open === "meeting" && <MeetingForm members={meeting.members} running={meeting.running} />}
-      {open === "idea" && <IdeaForm authors={ideaAuthors} blocked={ideaBlocked} allDeep={ideaAllDeep} />}
+      {open === "idea" && <IdeaForm authors={ideaAuthors} blocked={ideaBlocked} allDeep={ideaAllDeep} priority={ideaPriority} />}
       {open === "viral" && <ViralSearch {...viral} />}
     </div>
   );

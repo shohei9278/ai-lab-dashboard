@@ -8,7 +8,8 @@ import { AIMS, AIM_KEYS, GENRES, IDEA_MECHANISMS as MECHANISM_LABEL, IDEA_MECHAN
 // blocked: 新しい案件を作れない理由。あるときは、会議と採点だけ行い案件にしない（アイデアの質の確かめには使える）
 // allDeep: ツールを全部じっくり案件として作るとき（loop.ts の allToolsDeep）。「ふつう／じっくり案件だけ」の切り替えを出さない
 // （ふつうで出しても、ツールの案は全部じっくり案件になるので、切り替えの意味が分かりにくい。11/28 に運営者が言った）
-export function IdeaForm({ authors, blocked, allDeep = false }: { authors: string[]; blocked: string | null; allDeep?: boolean }) {
+// priority: 今日の朝会が今のネックから決めた、次のアイデア出しで優先するねらい（plan.ts の planIdeaAim）。おまかせのときに何が多くなるかを出す（12/2 に運営者が決めた）
+export function IdeaForm({ authors, blocked, allDeep = false, priority = null }: { authors: string[]; blocked: string | null; allDeep?: boolean; priority?: { aim: Aim; why: string } | null }) {
   const { run, busy, error } = useLoopAction();
   const [theme, setTheme] = useState("");
   const [count, setCount] = useState(3);
@@ -19,9 +20,13 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
   const deep = (deepPick || !!mechanism) && !allDeep;
   const deepLike = deep || (allDeep && !!mechanism);
   const n = deep || mechanism ? Math.min(count, 2) : count;
-  // ねらい: 空ならおまかせ（設定の配分どおり）。じっくり案件はツールだけなので、需要を確かめる（事前登録LP）は選べない
+  // ねらい: 空ならおまかせ（設定の配分で案を出し、点の高い順に案件にする。朝会が優先するねらいを決めた日は、そのねらいを多めに出し、1件目にする）。
+  // じっくり案件はツールだけなので、需要を確かめる（事前登録LP）は選べない
   const [aim, setAim] = useState<Aim | "">("");
   const aimNow = deepLike && aim && AIMS[aim].kind !== "tool" ? "" : aim;
+  // おまかせで実際に優先するねらい: じっくり案件だけ・使う仕組みを選んだときはツールのねらいだけなので、需要を確かめる（事前登録LP）は優先しない
+  // （いま作れないねらいは、ページの側で外してから渡している。loop.ts の ideaPriorityNow。PR #281 の ai-review の指摘）
+  const priorityNow = priority && (!deepLike || AIMS[priority.aim].kind === "tool") ? priority : null;
   // ジャンル: 空なら設定の画面のジャンル（おまかせ）。選んだときは、この1回だけに使い、設定は変えない（11/27 に運営者が決めた）
   const [genre, setGenre] = useState("");
   // 枠: おまかせ（全体の1割になるように実験枠を混ぜる）か、実験枠だけ（その回の案を全部、実験枠で出す。ジャンルは実験枠が選ぶので使わない。docs/design-idea-free.md の 5）
@@ -88,7 +93,7 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
           className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
           aria-label="ねらい"
         >
-          <option value="">ねらい: おまかせ（配分どおり）</option>
+          <option value="">{priorityNow ? `ねらい: おまかせ（今は「${AIMS[priorityNow.aim].label}」を優先）` : "ねらい: おまかせ（優先なし）"}</option>
           {AIM_KEYS.filter((a) => !deepLike || AIMS[a].kind === "tool").map((a) => <option key={a} value={a}>ねらい: {AIMS[a].label}</option>)}
         </select>
         <select
@@ -145,6 +150,24 @@ export function IdeaForm({ authors, blocked, allDeep = false }: { authors: strin
           アイデアを出す
         </ActionButton>
       </div>
+      {/* おまかせのときに、何が多くなるか（12/2 に運営者が決めた。案件にする案は、ねらいの配分ではなく点の高い順に選ぶ） */}
+      {!aimNow && (
+        <p className="text-xs text-ink-2">
+          {/* 案件を作れない間は、会議と採点だけなので、案件の選び方は書かない（PR #281 の ai-review の指摘） */}
+          {blocked ? (
+            `今は案件を作れないので、おまかせでも案を出して採点するだけです（案件にはしません）。${priorityNow ? `案は、今日の朝会が決めた「${AIMS[priorityNow.aim].label}」を各社が少なくとも1件ずつ出します。` : ""}`
+          ) : priorityNow ? (
+            <>
+              おまかせでは、今日の朝会が今のネックから決めた<b>「{AIMS[priorityNow.aim].label}」</b>を優先します。各社がこのねらいの案を少なくとも1件ずつ出し、このねらいに5点以上で選べる案があれば、案件にする1件目はその中で点のいちばん高い案にします（なければ、ふつうの点の高い順）。2件目からは点の高い順です。
+              <span className="text-muted">　理由: {priorityNow.why}</span>
+            </>
+          ) : priority ? (
+            `今日の朝会は「${AIMS[priority.aim].label}」を優先すると決めていますが、じっくり案件はツールだけなので作れません。優先せず、点の高い順に案件にします。`
+          ) : (
+            "おまかせでは、今日は優先するねらいがありません（朝会が決めていないか、今は作れないねらい）。設定のねらいの配分で案を出し、点の高い順に案件にします。"
+          )}
+        </p>
+      )}
       {accepted && !busy && (
         <p className="text-sm text-ink-2" role="status">
           受け付けました。3社のアイデア会議は裏で進みます（その日まだなら、先にXの話題の投稿も検索するので、数分かかることがあります）。進み具合はホームのライブで見られ、{blocked ? "今回は案件にしません（会議の記録には残ります）" : "終わると案件の一覧に出ます"}。

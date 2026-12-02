@@ -3,7 +3,7 @@ import { PageIntro } from "@/components/PageIntro";
 import { ShowMore } from "@/components/ShowMore";
 import { db, getSettings, type ApprovalRow, type ProjectRow, type Stage } from "@/lib/db";
 import { pct } from "@/lib/format";
-import { CONV, MODE_LABEL, STAGE_LABEL, allToolsDeep, ideaAuthors, newProjectBlock, projectTotals, targetRate } from "@/lib/loop";
+import { CONV, MODE_LABEL, STAGE_LABEL, allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock, projectTotals, targetRate } from "@/lib/loop";
 import { getModel } from "@/lib/models";
 import { IdeaForm } from "@/components/IdeaForm";
 import { BriefForm } from "@/components/BriefForm";
@@ -97,7 +97,7 @@ export default async function ProjectsPage() {
             keep={s.dailyKeep}
             modeLabel={modeSetting}
           />
-          <IdeaForm authors={ideaAuthors().map((id) => getModel(id).label)} blocked={newProjectBlock()} allDeep={allToolsDeep()} />
+          <IdeaForm authors={ideaAuthors().map((id) => getModel(id).label)} blocked={newProjectBlock()} allDeep={allToolsDeep()} priority={ideaPriorityNow()} />
           {/* 運営者の企画から案件を作る（運営者だけ。11/30 に運営者が決めた） */}
           {owner && <BriefForm />}
         </div>

@@ -19,7 +19,7 @@ import { liveSnapshot } from "@/lib/live";
 import { OwnerActions } from "./office/OwnerActions";
 import { adhocRunning } from "@/lib/adhoc";
 import { members } from "@/lib/weekly";
-import { allToolsDeep, ideaAuthors, newProjectBlock } from "@/lib/loop";
+import { allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock } from "@/lib/loop";
 import { xConfigured } from "@/lib/xPost";
 
 export const dynamic = "force-dynamic";
@@ -129,6 +129,7 @@ export default async function Home() {
               ideaAuthors={ideaAuthors().map((id) => getModel(id).label)}
               ideaBlocked={newProjectBlock()}
               ideaAllDeep={allToolsDeep()}
+              ideaPriority={ideaPriorityNow()}
               viral={{ ready: xConfigured(), yen: Math.round(searchReads(s) * 0.005 * 150) }}
             />
           ) : undefined}
