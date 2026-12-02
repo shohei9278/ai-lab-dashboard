@@ -114,6 +114,15 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <input type="number" min={0} {...num("autoPublishPerWeek")} className={input} />
           </Field>
         )}
+        {v.fullAuto && (
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={v.autoPublishTiming} onChange={(e) => set("autoPublishTiming", e.target.checked)} />
+            <span>
+              全自動で初めて公開するときは、公開する時刻を AI に決めさせる
+              <span className="block text-xs text-muted">チェックを通ったあと、軽い AI が、時間帯ごとの投稿の成績と対象読者から、8〜22時の間で48時間以内の時刻を決めて予約します（1回1円未満）。決めた時刻と理由は経過に残り、案件の画面で「今すぐ公開」「予約を取り消す」ができます。オフにすると、今までどおりすぐ公開します。改善した版の差し替えは、いつもすぐです。</span>
+            </span>
+          </label>
+        )}
         <Field label="自動モードで、承認なしにLPを改善してよい回数" note="これを超えたら人の判断に回します。改善は1回に1か所だけ、対象読者と仮説は変えません。">
           <input type="number" min={0} {...num("maxAutoImprove")} className={input} />
         </Field>

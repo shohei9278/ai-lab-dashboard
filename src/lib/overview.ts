@@ -81,7 +81,7 @@ export function waitingItems(): WaitItem[] {
     items.push({ key: `c${p.id}`, projectId: p.id, title: `${p.title}（${c.n}件）`, demo: !!p.demo, kind: "comment", stage: p.stage, since: c.since, daysWaiting: daysSince(c.since), daysLeft: null });
   }
   // 全自動で公開したもので、まだあなたが見ていないもの（止まってはいないが、あとから確認してほしい）
-  const unreviewed = db().prepare("SELECT * FROM projects WHERE auto_published = 1 AND human_review IS NULL AND stage NOT IN ('rejected')").all() as ProjectRow[];
+  const unreviewed = db().prepare("SELECT * FROM projects WHERE auto_published = 1 AND human_review IS NULL AND stage NOT IN ('rejected') AND NOT (stage = 'lp' AND publish_at IS NOT NULL)").all() as ProjectRow[];
   for (const p of unreviewed) {
     items.push({ key: `r${p.id}`, projectId: p.id, title: p.title, demo: !!p.demo, kind: "review", stage: p.stage, since: p.updated_at, daysWaiting: daysSince(p.updated_at), daysLeft: null });
   }
