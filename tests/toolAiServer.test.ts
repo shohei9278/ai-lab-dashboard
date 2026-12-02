@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch } from "../src/lib/freePage";
-import { answerToolAi, checkPassed, jstDay, ModelCallError, parseToolAiRequest, type ModelCall, type ModelResult, type ToolAiDeps } from "../lp-site/src/lib/toolAiServer";
+import { answerToolAi, checkPassed, jstDay, ModelCallError, parseToolAiRequest, sliceText, wellFormedText, type ModelCall, type ModelResult, type ToolAiDeps } from "../lp-site/src/lib/toolAiServer";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_JPY_PER_USD, TOOL_AI_LIVE, maxCostJpy, relayToolAiAsk, tokensCostJpy, toolAiAnswerOf, type ToolAiAnswer } from "../lp-site/src/lp/toolAi";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 
@@ -220,4 +220,21 @@ test("ページの中継（ToolFrame と同じ関数）: 答えは頼みに付�
   assert.deepEqual(await other.got, { ok: true, text: "さぶちゃん" });
   release();
   assert.deepEqual(await first.got, { ok: true, text: "たろちゃん" });
+});
+
+test("絵文字の片割れ: 訪問者の入力は置き換えてから送り、答えは絵文字の途中で切らずにチェックへ送る（12/2 に運営者が決めた）", async () => {
+  assert.equal(wellFormedText("たろう👍"), "たろう👍");
+  assert.equal(wellFormedText("たろう\uD83D"), "たろう\uFFFD");
+  assert.equal(wellFormedText("\uDC4Dたろう"), "\uFFFDたろう");
+  assert.equal(sliceText("あいう👍", 4), "あいう");
+  assert.equal(sliceText("あいう👍", 5), "あいう👍");
+  assert.equal(sliceText("あい", 5), "あい");
+
+  const f = fakeDeps({ results: [{ text: "たろちゃん🎉🎉".padStart(40, "あ") + "おまけ", inputTokens: 300, outputTokens: 10, refused: false }, { text: "OK", inputTokens: 200, outputTokens: 1, refused: false }] });
+  const r = await answerToolAi({ ...body, input: "たろう\uD83D" }, f.deps);
+  assert.equal(r.ok, true);
+  assert.equal(f.calls[0].user, "たろう\uFFFD");
+  for (const c of f.calls) {
+    assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(c.system + c.user), false);
+  }
 });
