@@ -82,9 +82,14 @@ export function aimJudgeLine(s: JudgeSettings & Pick<Settings, "spreadJudgeDays"
   return AIM_KEYS.map((a) => {
     const b = aimBasis(a, s);
     if (a === "spread") return `${AIMS[a].label} 公開から${s.spreadJudgeDays}日で遊んだ人${s.spreadHitPlays}人かシェア${s.spreadHitShares}件（当たったあとは 訪問${b.visits}人か${b.days}日）`;
-    return `${AIMS[a].label} 訪問${b.visits}人か${b.days}日`;
+    return `${AIMS[a].label} 訪問${b.visits}人か${b.days}日（${a === "demand" ? "登録" : "利用"}が0なら${earlyJudgeDays(b.days)}日）`;
   }).join(" / ");
 }
+
+// 反応のない案件は、日数の目安の半分で早めに判断する（12/2 に運営者が決めた。広がる以外・育てる段階の前だけ。loop.ts の maybeAutoJudge）
+// 利用（登録）が1件でもあれば、今までどおり目安まで待つ。最初の届け方（運営者の手作業）がまだの案件は、早めに判断しない
+export const EARLY_JUDGE_RATIO = 0.5;
+export const earlyJudgeDays = (days: number) => Math.max(1, Math.ceil(days * EARLY_JUDGE_RATIO));
 
 // 訪問の基準で判断する案件か（育てる段階の前の「広がる」は、遊んだ人とシェアで判定するので、訪問の基準では数えない）
 export const judgedByVisits = (p: Pick<ProjectRow, "aim" | "growth_phase">) => !(p.aim === "spread" && !p.growth_phase);

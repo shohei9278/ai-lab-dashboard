@@ -30,7 +30,7 @@ test("判断の基準: ねらいごとの値がなければ一括の値。ねら
   assert.equal(judgeBasis(row({ aim: "return" }), s).days, 14);
   assert.equal(judgeBasis(row({ aim: null, kind: "lp" }), s).visits, 150);
   assert.equal(judgeBasis(row({ aim: null, kind: "tool" }), s).visits, 100);
-  assert.match(aimJudgeLine(s), /広がる 公開から3日で遊んだ人20人かシェア3件（当たったあとは 訪問100人か7日） \/ 役に立つ 訪問100人か7日 \/ また来てもらう 訪問60人か14日 \/ 需要を確かめる 訪問150人か7日/);
+  assert.match(aimJudgeLine(s), /広がる 公開から3日で遊んだ人20人かシェア3件（当たったあとは 訪問100人か7日） \/ 役に立つ 訪問100人か7日（利用が0なら4日） \/ また来てもらう 訪問60人か14日（利用が0なら7日） \/ 需要を確かめる 訪問150人か7日（登録が0なら4日）/);
   // 案件ごとに調整した値があれば、それを使う
   const adj = judgeBasis(row({ aim: "return", judge_visits: 40, judge_days: 21, judge_reason: "週に1回しか使わない" }), s);
   assert.deepEqual([adj.visits, adj.days, adj.adjusted, adj.reason], [40, 21, true, "週に1回しか使わない"]);
