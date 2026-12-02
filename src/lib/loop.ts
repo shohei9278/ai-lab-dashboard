@@ -30,7 +30,7 @@ import { trendsText } from "./trends";
 import { withIllustration } from "./illustration";
 import { buildPage, judgePages, pageTexts, type PageCheck } from "./freePage";
 import { funnelText, spreadPlayNote } from "./funnel";
-import { aimBasis, aimJudgeLine, capacityBasis, judgeAim, judgeBasis, parseJudgeAdjust } from "./judgeBasis";
+import { aimBasis, aimJudgeLine, capacityBasis, earlyJudgeDays, judgeAim, judgeBasis, parseJudgeAdjust } from "./judgeBasis";
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
@@ -2308,9 +2308,12 @@ function budgetRule(s: ReturnType<typeof getSettings>): string {
 
 // 判断のきっかけ: visits = 訪問が十分たまった / budget = 広告費の線を越えた / slow = 日数がたったのに訪問が少ない
 // spread = ねらいが「広がる」の案件が、決めた日数で当たりの基準を超えた（当たらなかった案件は判断せずに集客をお休みにする）
-export type JudgeTrigger = "visits" | "budget" | "slow" | "spread";
+export type JudgeTrigger = "visits" | "budget" | "slow" | "spread" | "early";
 
 const daysSinceUtc = (utc: string | null) => (utc ? (Date.now() - Date.parse(utc.replace(" ", "T") + "Z")) / 86_400_000 : 0);
+
+// 日数での判断と早めの判断で、同じ文を使う（早めの判断にも入れる。PR #287 の ai-review の指摘）
+const FIRST_CHANNEL_NOTE = "最初の届け方をまだやっていない（または見送った）なら、需要の問題ではなく届け方の問題として扱い、それを理由に書くこと。";
 
 export function judgePrompt(p: ProjectRow, trigger: JudgeTrigger = "visits") {
   const s = getSettings();
@@ -2351,7 +2354,11 @@ export function judgePrompt(p: ProjectRow, trigger: JudgeTrigger = "visits") {
 - collect: 今のまま、もう少し集客してから判断する
 - kill: 需要が見込めないので撤退する`;
   const slowNote = trigger === "slow"
-    ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。最初の届け方をまだやっていない（または見送った）なら、需要の問題ではなく届け方の問題として扱い、それを理由に書くこと。${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
+    ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。${FIRST_CHANNEL_NOTE}${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
+    : "";
+  // 反応のない案件の早めの判断（judgeBasis.ts の earlyJudgeDays。12/2 に運営者が決めた）
+  const earlyNote = trigger === "early"
+    ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。${FIRST_CHANNEL_NOTE}${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
     : "";
   const spreadNote = trigger === "spread"
     ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`
@@ -2367,7 +2374,7 @@ improve は「今すぐ変える」場合だけに使う。「もう少し様子
 「遊びの深さ」があれば、書き添えた「見方」（案件のねらいごとの、良い結果の見方）に沿って読むこと。役に立つツールでは、短い時間で終わるのを悪い結果とみなさない。
 improve の場合、next_action には「どこを、どう変えるか」を1か所だけ、条件を付けずに具体的に書くこと（一度に複数を変えると、何が効いたか分からなくなるため）。
 improve の場合は、${checkRule(p.kind)}。材料の「ページの直しの答え合わせ」に結果があれば、予想が当たったかを次の判断に活かす。
-rethink の場合、next_action には「どこで（具体的な場所・ハッシュタグ・検索される言葉）、誰に、どんな切り口で届けるか」を具体的に書くこと。これまでの届け方と同じことは書かない。自動で投稿できるのは X・Threads・Bluesky の自分の投稿だけで、それ以外の場所は運営者の手作業になるので、自分の投稿の切り口を中心にする。他人の投稿やQ&Aサイトに宣伝のための返信・回答をする案は出さない。${slowNote}
+rethink の場合、next_action には「どこで（具体的な場所・ハッシュタグ・検索される言葉）、誰に、どんな切り口で届けるか」を具体的に書くこと。これまでの届け方と同じことは書かない。自動で投稿できるのは X・Threads・Bluesky の自分の投稿だけで、それ以外の場所は運営者の手作業になるので、自分の投稿の切り口を中心にする。他人の投稿やQ&Aサイトに宣伝のための返信・回答をする案は出さない。${slowNote}${earlyNote}
 外の声（実際の人の反応）があれば、数字と同じかそれ以上に重く見る。外の声や調べたことを根拠に判断や next_action を変えたら、voice_effects に声の番号（voice_ids）・調べものの番号（research_ids）と、何をどう変えたかを書く（なければ空の配列）。
 形式: {"decision":"${growing ? "improve|rethink|collect|kill" : "continue|improve|collect|rethink|kill"}","reason":"判断理由（数字を引用）","confidence":0から1,"next_action":"次にやること","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"voice_effects":[{"voice_ids":[声の番号],"research_ids":[調べものの番号],"change":"何をどう変えたか"}]}`,
     user: `サービス: ${p.title}（対象: ${p.target}）
@@ -3322,6 +3329,20 @@ export async function syncAndJudge() {
   return { ...r, judged };
 }
 
+// 起点（UTC の "YYYY-MM-DD HH:MM:SS"）の日（日本時間）からの利用（登録）の数。起点の日の分も入れる（少なく見て早めに判断しないほうに倒す）
+export function usesSince(rows: Pick<MetricRow, "day" | "signups">[], since: string): number {
+  const day = new Date(Date.parse(`${since.replace(" ", "T")}Z`) + 9 * 3_600_000).toISOString().slice(0, 10);
+  return rows.filter((r) => r.day >= day).reduce((n, r) => n + r.signups, 0);
+}
+
+// 反応のない案件を、日数の目安（days）の半分で早めに判断するか（広がる以外・育てる段階の前・起点からの利用が0・最初の届け方を待っていない）
+export function earlyJudgeDue(p: ProjectRow, rows: Pick<MetricRow, "day" | "signups">[], since: string | undefined, days: number, now = Date.now()): boolean {
+  if (p.aim === "spread" || p.growth_phase || !since) return false;
+  if ((now - Date.parse(`${since.replace(" ", "T")}Z`)) / 86_400_000 < earlyJudgeDays(days)) return false;
+  if (usesSince(rows, since) > 0) return false;
+  return !(asksFirstChannel(p) && firstChannelState(p.id)?.status === "open");
+}
+
 export async function maybeAutoJudge(projectId: number) {
   const p = getProject(projectId)!;
   const pending = db().prepare("SELECT COUNT(*) AS n FROM approvals WHERE project_id = ? AND status = 'pending'").get(projectId) as { n: number };
@@ -3349,6 +3370,11 @@ export async function maybeAutoJudge(projectId: number) {
     const days = s.spreadJudgeDays * (spreadExtended(p) ? 2 : 1);
     if (visits < s.spreadMinVisits) {
       db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
+      // 遊んだ人もシェアも0なら、延ばさずにお休みにする（反応のあるものだけ様子を見る。12/2 に運営者が決めた）
+      if (!spreadExtended(p) && r.plays === 0 && r.shares === 0) {
+        restSpread(projectId, `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人0人・シェア0件で、反応がなかった（訪問が${s.spreadMinVisits}人未満なので外れとは数えない）`, spreadPlayNote(p));
+        return true;
+      }
       if (!spreadExtended(p)) {
         db().prepare("UPDATE projects SET spread_extended = ? WHERE id = ?").run(spreadSince(p), projectId);
         logEvent(projectId, "system", "spread-extend", `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件。訪問が${s.spreadMinVisits}人に届かず判断できないので、外れとせず、判定を${s.spreadJudgeDays}日延ばしました${spreadPlayNote(p)}`);
@@ -3374,11 +3400,15 @@ export async function maybeAutoJudge(projectId: number) {
   // 保留から戻したばかりの案件は、戻した日から数える
   const since = [p.judged_at ?? publishedAt, p.resumed_at].filter((x): x is string => !!x).sort().at(-1);
   const slow = !!since && daysSinceUtc(since) >= basis.days;
+  // 反応のない案件は、日数の目安の半分で早めに判断する（広がる以外・育てる段階の前だけ。12/2 に運営者が決めた。judgeBasis.ts の earlyJudgeDays）
+  // 起点（公開・前回の判断・再開）の日からの利用（登録）が1件でもあれば、今までどおり目安まで待つ（利用率が良いものは様子を見る）
+  // 最初の届け方（運営者の手作業）がまだの案件は、早めに判断しない（届け方の問題を需要の問題と取り違えないように）
+  const early = !slow && earlyJudgeDue(p, all.rows, since, basis.days);
   // 日数で判断する2日前に、企画で決めた最初の届け方がまだなら、運営者に1回だけ知らせる
   // （やらないまま判断すると、届け方の問題を需要の問題と取り違えるため）
   if (since && !slow && !enoughVisits && !budgetHit && daysSinceUtc(since) >= basis.days - 2) remindFirstChannel(p);
-  if (!enoughVisits && !budgetHit && !slow) return false;
-  await judge(projectId, enoughVisits ? "visits" : budgetHit ? "budget" : "slow");
+  if (!enoughVisits && !budgetHit && !slow && !early) return false;
+  await judge(projectId, enoughVisits ? "visits" : budgetHit ? "budget" : slow ? "slow" : "early");
   return true;
 }
 

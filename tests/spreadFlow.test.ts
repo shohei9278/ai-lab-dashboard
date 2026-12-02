@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { aimBlocks, asksFirstChannel, createGate, getProject, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
+import { aimBlocks, asksFirstChannel, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
   Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, published_at, created_at)
@@ -235,4 +235,59 @@ test("広がる（PR #228 のレビューの指摘）: 前回の判定の結果�
     assert.equal(p.stage, "hold");
     assert.equal(p.spread_hit, null);
   }
+});
+
+test("広がる: 判定の日に遊んだ人もシェアも0なら、延ばさずにお休み（外れには数えない。12/2 に運営者が決めた）", async () => {
+  const id = add({ publishedDaysAgo: 4 });
+  metrics(id, 12, 0, 0);
+  assert.equal(await maybeAutoJudge(id), true);
+  const p = getProject(id)!;
+  assert.equal(p.stage, "hold");
+  assert.equal(p.spread_hit, null);
+  assert.match(p.hold_reason ?? "", /遊んだ人0人・シェア0件で、反応がなかった/);
+  assert.equal(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'spread-extend'").get(id), undefined);
+});
+
+test("反応のない案件の早めの判断: 広がる以外は、日数の目安の半分で利用が0なら判断する。利用があれば・最初の届け方を待っていれば・広がる・育てる段階なら待つ（12/2 に運営者が決めた）", () => {
+  const id = add({ aim: "useful", publishedDaysAgo: 6 });
+  const p = getProject(id)!;
+  const since = p.published_at!;
+  const now = Date.parse(`${since.replace(" ", "T")}Z`);
+  const day = (d: number) => new Date(now + 9 * 3_600_000 + d * 86_400_000).toISOString().slice(0, 10);
+  const rows = [{ day: day(0), signups: 0 }, { day: day(3), signups: 0 }];
+  // 目安10日の半分（5日）より前は待つ。5日たったら判断する
+  assert.equal(earlyJudgeDue(p, rows, since, 10, now + 4.9 * 86_400_000), false);
+  assert.equal(earlyJudgeDue(p, rows, since, 10, now + 5 * 86_400_000), true);
+  // 起点の日からの利用が1件でもあれば待つ（起点より前の利用は数えない）
+  assert.equal(earlyJudgeDue(p, [...rows, { day: day(2), signups: 1 }], since, 10, now + 5 * 86_400_000), false);
+  assert.equal(earlyJudgeDue(p, [...rows, { day: day(-3), signups: 4 }], since, 10, now + 5 * 86_400_000), true);
+  // 広がる・育てる段階・起点がないなら、早めには判断しない
+  assert.equal(earlyJudgeDue({ ...p, aim: "spread" }, rows, since, 10, now + 9 * 86_400_000), false);
+  assert.equal(earlyJudgeDue({ ...p, growth_phase: 1 }, rows, since, 10, now + 9 * 86_400_000), false);
+  assert.equal(earlyJudgeDue(p, rows, undefined, 10, now + 9 * 86_400_000), false);
+  // 企画で決めた最初の届け方が、まだ（提案箱で開いたまま）なら待つ。やったら判断する
+  db().prepare("UPDATE projects SET first_channel = 'X の #個人開発' WHERE id = ?").run(id);
+  const req = Number(db().prepare("INSERT INTO plan_requests (project_id, target, source, scene, title, why, status) VALUES (?, 'human', 'plan', '公開', '「t」を、対象の人がいる場所に届ける', 'w', 'open')").run(id).lastInsertRowid);
+  const q = getProject(id)!;
+  assert.equal(asksFirstChannel(q), true);
+  assert.equal(earlyJudgeDue(q, rows, since, 10, now + 5 * 86_400_000), false);
+  db().prepare("UPDATE plan_requests SET status = 'done', decided_at = datetime('now') WHERE id = ?").run(req);
+  assert.equal(earlyJudgeDue(q, rows, since, 10, now + 5 * 86_400_000), true);
+});
+
+test("広がる: 訪問が下限（20人）に届いていて、遊んだ人もシェアも0なら、外れとして数える（訪問が十分あって誰も遊ばなかったため。PR #287 の ai-review の指摘）", async () => {
+  const id = add({ publishedDaysAgo: 4 });
+  metrics(id, 20, 0, 0);
+  assert.equal(await maybeAutoJudge(id), true);
+  const p = getProject(id)!;
+  assert.equal(p.stage, "hold");
+  assert.equal(p.spread_hit, 0);
+});
+
+test("早めの判断: AI には、日数での判断と同じく、最初の届け方をやっていない・見送ったなら届け方の問題として扱うと伝える（PR #287 の ai-review の指摘）", () => {
+  const id = add({ aim: "useful", publishedDaysAgo: 6 });
+  const p = getProject(id)!;
+  for (const t of ["early", "slow"] as const) assert.match(judgePrompt(p, t).system, /最初の届け方をまだやっていない（または見送った）なら、需要の問題ではなく届け方の問題として扱い/);
+  assert.match(judgePrompt(p, "early").system, /早めに判断する/);
+  assert.match(judgePrompt(p, "early").system, /公開（または前回の判断・集客の再開）から/); // 起点には再開も入る（PR #287 の ai-review の指摘）
 });
