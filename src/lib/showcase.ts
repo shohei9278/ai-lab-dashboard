@@ -1,6 +1,6 @@
 import { db, getSettings, type ProjectRow } from "./db";
 import { CONV, ideaAuthorStats, projectTotals } from "./loop";
-import { isOwnerIdea, modelInfo } from "./models";
+import { getModel, isOwnerIdea, isRetired, modelInfo } from "./models";
 import { aimJudgeLine, judgeBasis, judgedByVisits } from "./judgeBasis";
 import { MEMBERS, type Member } from "./officeShared";
 
@@ -108,7 +108,7 @@ export type Learning = { title: string; body: string };
 export async function showcaseLearnings(): Promise<Learning[]> {
   const { autoPublishStats } = await import("./loop");
   const { recentPlans, planProgress } = await import("./plan");
-  const { checkEvalOverview } = await import("./checkEval");
+  const { checkEvalOverview, checkPromptHash } = await import("./checkEval");
   const s = getSettings();
   const out: Learning[] = [];
   const projects = showcaseProjectRows().filter((p) => p.public_version !== null);
@@ -131,12 +131,18 @@ export async function showcaseLearnings(): Promise<Learning[]> {
       body: `訪問は累計${total}人で、判断の目安（ねらいごとに ${aimJudgeLine(s)}）のうち、訪問の基準に届いた案件は${reached}件です。${plans.length ? `直近${plans.length}日の朝の計画で、AIがネックに挙げたのは${plans.filter((b) => b === "reach").length}日が「届かない」でした。` : ""}SNSの自動投稿だけでは足りず、人の手で対象の人がいる場所に届ける段取りを入れています。`,
     });
   }
-  // 1件も判定できなかった評価（APIのエラーなど）は、結果として出さない
-  const ev = checkEvalOverview().latest.find((e) => e.ng.total + e.ok.total > 0);
+  // 出すのは、いま公開前チェックをしているAI（reviewLp が呼ぶ loopModel）の、今の指示と例での評価（提案箱 #145）。
+  // AIを問わず一番新しい評価だと、あとから回した引退済みのAIの成績が出ていた。
+  // なければ、引退していないAIの今の指示と例での評価。1件も判定できなかった評価（APIのエラーなど）は、結果として出さない
+  const hash = checkPromptHash();
+  const loopId = getModel(s.loopModel).id;
+  const usable = checkEvalOverview().latest.filter((e) => e.ng.total + e.ok.total > 0 && e.run.prompt_hash === hash);
+  const ev = usable.find((e) => e.run.model_id === loopId) ?? usable.find((e) => !isRetired(e.run.model_id));
   if (ev) {
+    const who = ev.run.model_id === loopId ? `いま公開前チェックをしている${modelInfo(ev.run.model_id).label}` : modelInfo(ev.run.model_id).label;
     out.push({
       title: "AIのチェックは、正解の決まった例で確かめる",
-      body: `人を通らずに公開するときの最後の砦は、AIの公開前チェックです。問題を1つだけ入れたページと問題のないページ（計${ev.ng.total + ev.ok.total + ev.failed}件）で確かめ、${modelInfo(ev.run.model_id).label}は問題のあるページ${ev.ng.caught}/${ev.ng.total}件を止め、問題のないページ${ev.ok.passed}/${ev.ok.total}件を通しました。${ev.failed ? `ほかに${ev.failed}件は、答えが取れず判定できませんでした。` : ""}`,
+      body: `人を通らずに公開するときの最後の砦は、AIの公開前チェックです。問題を1つだけ入れたページと問題のないページ（計${ev.ng.total + ev.ok.total + ev.failed}件）で確かめ、${who}は問題のあるページ${ev.ng.caught}/${ev.ng.total}件を止め、問題のないページ${ev.ok.passed}/${ev.ok.total}件を通しました。${ev.failed ? `ほかに${ev.failed}件は、答えが取れず判定できませんでした。` : ""}`,
     });
   }
   return out;

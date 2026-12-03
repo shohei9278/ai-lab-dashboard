@@ -1,7 +1,7 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db, saveSettings } from "../src/lib/db";
+import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addIntervention, aiImprovements, editIntervention, hideIntervention, isRealDay, listInterventions, monthlyImprovements } from "../src/lib/interventions";
 import { getProject, holdProject, jstToday, newProjectBlock, resumeDueHolds, resumeProject, trafficCapacity } from "../src/lib/loop";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -972,12 +972,38 @@ test("概要ページの「分かったこと」: 公開した案件があると
   assert.match(l[0].body, /公開した1件のうち1件は、人の承認なしでAIが公開しました。人があとから見て「出すべきでなかった」としたのは、確認した1件のうち0件です。/);
   assert.match(l[1].body, /判断の目安（ねらいごとに 広がる 公開から\d+日で遊んだ人\d+人かシェア\d+件（当たったあとは 訪問\d+人か\d+日） .*）のうち、訪問の基準に届いた案件は0件/);
   // 1件も判定できなかった評価は出さず、取れなかった例があれば数を出す
-  const e1 = Number(db().prepare("INSERT INTO check_evals (model_id, prompt_hash, status) VALUES ('claude-opus-5-5', 'x', 'done')").run().lastInsertRowid);
-  db().prepare("INSERT INTO check_eval_results (eval_id, case_id, expect, got_ok, error) VALUES (?, 'a', 'ng', NULL, 'err')").run(e1);
-  assert.equal((await showcaseLearnings()).length, 2);
-  db().prepare("INSERT INTO check_eval_results (eval_id, case_id, expect, type, got_ok) VALUES (?, 'b', 'ng', 'fake', 0)").run(e1);
-  const l2 = await showcaseLearnings();
-  assert.match(l2[2].body, /計2件[\s\S]*1\/1件を止め[\s\S]*ほかに1件は、答えが取れず判定できませんでした/);
+  const { checkPromptHash } = await import("../src/lib/checkEval");
+  const hash = checkPromptHash();
+  const loopModel = getSettings().loopModel;
+  saveSettings({ loopModel: "claude-opus-5-5" });
+  try {
+    const e1 = Number(db().prepare("INSERT INTO check_evals (model_id, prompt_hash, status) VALUES ('claude-opus-5-5', ?, 'done')").run(hash).lastInsertRowid);
+    db().prepare("INSERT INTO check_eval_results (eval_id, case_id, expect, got_ok, error) VALUES (?, 'a', 'ng', NULL, 'err')").run(e1);
+    assert.equal((await showcaseLearnings()).length, 2);
+    db().prepare("INSERT INTO check_eval_results (eval_id, case_id, expect, type, got_ok) VALUES (?, 'b', 'ng', 'fake', 0)").run(e1);
+    const l2 = await showcaseLearnings();
+    assert.match(l2[2].body, /計2件[\s\S]*いま公開前チェックをしているClaude[\s\S]*1\/1件を止め[\s\S]*ほかに1件は、答えが取れず判定できませんでした/);
+
+    // あとから回した引退済みのAI（旧Gemini）の評価が新しくても、いま公開前チェックをしているAIの評価を出す（提案箱 #145）
+    const add = (model: string, h: string, got: number) => {
+      const e = Number(db().prepare("INSERT INTO check_evals (model_id, prompt_hash, status) VALUES (?, ?, 'done')").run(model, h).lastInsertRowid);
+      db().prepare("INSERT INTO check_eval_results (eval_id, case_id, expect, type, got_ok) VALUES (?, 'c', 'ng', 'fake', ?)").run(e, got);
+    };
+    add("gemini-3.1-pro-preview", hash, 0);
+    const l3 = await showcaseLearnings();
+    assert.match(l3[2].body, /いま公開前チェックをしているClaude/);
+    assert.doesNotMatch(l3[2].body, /Gemini/);
+
+    // 今の指示と例でない評価は使わない。いまのAIの評価がなければ、引退していないAIの評価を出す（引退済みのAIは出さない）
+    db().prepare("UPDATE check_evals SET prompt_hash = 'old' WHERE id = ?").run(e1);
+    assert.equal((await showcaseLearnings()).length, 2);
+    add("gpt-6.2-sol", hash, 1);
+    const l4 = await showcaseLearnings();
+    assert.match(l4[2].body, /GPT/);
+    assert.doesNotMatch(l4[2].body, /いま公開前チェックをしている/);
+  } finally {
+    saveSettings({ loopModel });
+  }
 });
 
 test("集客中の案件が上限に達すると、新しい案件を作らない理由を返す（手動のアイデア会議も案件にしない）", () => {
