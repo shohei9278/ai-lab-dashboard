@@ -1,5 +1,6 @@
 // ツールで使ってよいライブラリを、決まった版で npm から取り、lp-site/src/lp/libs/<名前>.ts に置く（toolLibs.ts の TOOL_LIBS）
 // 使い方: npx tsx scripts/vendor-tool-libs.mts
+// - CommonJS の版しかないもの（three.js）は、TOOL_LIBS の wrap: "cjs" で、関数で包んで window.<global> に置く
 // - 取るのは TOOL_LIBS に書いた版・ファイルだけ。置いたあと、中身の sha256 を出すので、TOOL_LIBS の sha256 と同じかを見る（テストでも確かめる）
 // - 版を上げるときは、TOOL_LIBS の version を変えてから動かし、出た sha256 を TOOL_LIBS に書き、差分（ライセンスの欄も）を読んでから入れる
 // - 中身は esbuild で1行に縮める（枠の中のエラーの行の番号は、ツールの HTML の行と合わせているので、前に埋め込むライブラリで行を増やさない。toolHtml.ts）
@@ -23,7 +24,9 @@ for (const [name, lib] of Object.entries(TOOL_LIBS)) {
   try {
     const tgz = execFileSync("npm", ["pack", "--silent", `${lib.npm}@${lib.version}`], { cwd: tmp, encoding: "utf8" }).trim().split("\n").at(-1)!;
     execFileSync("tar", ["-xzf", tgz, "-C", tmp], { cwd: tmp });
-    const raw = fs.readFileSync(path.join(tmp, "package", lib.file), "utf8");
+    // CommonJS の版（exports.名前 = …）は、関数で包んで window.<global> に置く（wrap: "cjs"。three.js は npm の版に UMD がもうないため）
+    const file = fs.readFileSync(path.join(tmp, "package", lib.file), "utf8");
+    const raw = "wrap" in lib && lib.wrap === "cjs" ? `(function(){var exports={};\n${file}\n;window[${JSON.stringify(lib.global)}]=exports;})();` : file;
     const license = fs.readFileSync(path.join(tmp, "package", "LICENSE"), "utf8").trim();
     const oneLine = (s: string) => s.replace(/\*\//g, "* /").replace(/\s+/g, " ").trim();
     const notices: readonly string[] = "notices" in lib ? lib.notices : [];

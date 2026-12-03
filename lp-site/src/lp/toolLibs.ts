@@ -37,6 +37,17 @@ export const TOOL_LIBS = {
     bare: /(?<![.\w$])SimplexNoise\b/,
     local: /\b(?:var|let|const|function|class)\s+SimplexNoise\b/,
   },
+  // 3D（12/3 に運営者が決めた。12/1 に「重いので、3D の案が出たときに足す」としていたもの）。重いので、使うツールのページにだけ埋め込む
+  // npm の版には、window.THREE を作るファイル（UMD）がもうないので、CommonJS の版（build/three.cjs）を包んで window.THREE にする（wrap: "cjs"。scripts/vendor-tool-libs.mts）
+  // 3D の物理は入れない（物が転がる・倒れるが要る案が続けば、使いたいライブラリの集計を見て足すかを決める）
+  three: {
+    npm: "three", version: "0.170.0", file: "build/three.cjs", license: "MIT", global: "THREE", wrap: "cjs",
+    use: "3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない。重い（約70万文字）ので、3D が遊びの中心のときだけ使う",
+    sha256: "f8cef3faa6f8436285294d8ca064e162fc11412a4001b0db0473f1a50760a20d",
+    globalRef: /\bwindow\s*\.\s*THREE\b/,
+    bare: /(?<![.\w$])THREE\s*\./,
+    local: /\b(?:var|let|const|function|class)\s+THREE\b/,
+  },
 } as const;
 export type ToolLibName = keyof typeof TOOL_LIBS;
 export const TOOL_LIB_NAMES = Object.keys(TOOL_LIBS) as ToolLibName[];
@@ -81,6 +92,7 @@ const LOADERS: Record<ToolLibName, () => Promise<{ default: string }>> = {
   matter: () => import("./libs/matter"),
   confetti: () => import("./libs/confetti"),
   noise: () => import("./libs/noise"),
+  three: () => import("./libs/three"),
 };
 export async function loadToolLibs(names: readonly ToolLibName[]): Promise<Partial<Record<ToolLibName, string>>> {
   const out: Partial<Record<ToolLibName, string>> = {};
