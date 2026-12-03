@@ -68,7 +68,7 @@ export function IdeaForm({ authors, blocked, allDeep = false, priority = null }:
         )}
         {mechanism && (
           <p className="mt-1 text-xs text-ink-2">
-            どの案も「{MECHANISM_LABEL[mechanism]}」を使う、じっくり案件で出させます（使わない案は捨てます）。{mechanism === "api" ? "案件は人の作業待ちで止まるので、API の決まりを読んで承認してから「済み」にすると作り始めます。" : "案件は止まらずに作り始め、公開の前に、何を保存するか・AIへの指示などを人が確かめます。"}自動のアイデア出しには効きません。
+            どの案も「{MECHANISM_LABEL[mechanism]}」を使う、じっくり案件で出させます（使わない案は捨てます）。{mechanism === "api" ? "案件は人の作業待ちで止まるので、API の決まりを読んで承認してから「済み」にすると作り始めます。" : "要るものが保存の場所・その場でAI・URLで呼び出せる記録だけなら、案件は止まらずに作り始め、公開の前に、何を保存するか・AIへの指示などを人が確かめます（外部のAPI・素材なども要る案は、人の作業待ちで止まります）。"}自動のアイデア出しには効きません。
           </p>
         )}
         {exploreOnly && (

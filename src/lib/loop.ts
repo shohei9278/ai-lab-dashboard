@@ -3969,9 +3969,11 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
     }
     // 要るもの（人が許す仕組み・人が用意するもの）がある案は、人の作業待ちに止めるだけなので、週の上限や開発待ちには数えず、人の作業待ちの上限で見る（人が頼んだときは止めない）
     // もう使える仕組みだけが要る案は止めずに作るので、人の作業待ちではなく、じっくり案件の上限（週の上限・開発待ち）で見る（needs.ts の needsToWait）
-    if (needsToWait(needs).length) {
+    const waitFor = needsToWait(needs);
+    if (waitFor.length) {
       if (!practice && !opts.deepOnly && needsWaiting() + needsMade >= getSettings().needsWaitMax) {
-        return skip("needs-skipped", `アイデア「${c.idea.title}」は、人の許可や用意が要るもの（${needs.map((n) => NEED_KINDS[n.kind].label).join("・")}）がありますが、人の作業待ちが${getSettings().needsWaitMax}件以上になるため、今回は案件にしません`);
+        // 並べるのは、待つ理由になる要るものだけ（止めずに作れる仕組みは並べない。PR #300 の ai-review の指摘）
+        return skip("needs-skipped", `アイデア「${c.idea.title}」は、人の許可や用意が要るもの（${waitFor.map((n) => NEED_KINDS[n.kind].label).join("・")}）がありますが、人の作業待ちが${getSettings().needsWaitMax}件以上になるため、今回は案件にしません`);
       }
       if (!dry) {
         if (aim === "spread") spreadLeft--;
