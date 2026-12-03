@@ -10,7 +10,7 @@ import { notFound } from "next/navigation";
 import { db, getSettings, type EventRow } from "@/lib/db";
 import { isOwnerIdea, modelInfo } from "@/lib/models";
 import type { PageJudge } from "@/lib/freePage";
-import { CONV, KIND_LABEL, MODE_LABEL, STAGE_LABEL, END_REASON_LABEL, approvedDeepData, buildingNow, jstToday, getProject, resumeNote, lpCandidates, pageCandidates, pageCandidateLabel, lpVersions, projectTotals, targetRate, type Lp, type Review } from "@/lib/loop";
+import { CONV, KIND_LABEL, MODE_LABEL, STAGE_LABEL, END_REASON_LABEL, approvedDeepData, buildingNow, isStuck, jstToday, getProject, resumeNote, lpCandidates, pageCandidates, pageCandidateLabel, lpVersions, projectTotals, targetRate, type Lp, type Review } from "@/lib/loop";
 import { resultNote, shownStage } from "@/lib/projectStatus";
 import { LpCandidates } from "@/components/LpCandidates";
 import { THEMES } from "../../../../lp-site/src/lp/content";
@@ -169,7 +169,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
 
       {p.missing && (p.stage === "idea" || p.missing_done_at) ? <MissingWaitCard project={p} owner={owner} /> : null}
 
-      <ProjectActions needs={p.needs && !p.needs_done ? needsOf(JSON.parse(p.needs)).map((n) => ({ label: NEED_KINDS[n.kind].label, what: n.what, why: n.why, ready: NEED_KINDS[n.kind].ready })) : null} apis={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsView(p) : []} apiDigest={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsDigest(p) : ""} apisApproved={apiNeedsApproved(p)} demo={!!p.demo} isTool={isTool} building={buildingNow(p.id)} resume={resumeNote(p)} deepNoData={!!p.deep && !!p.deep_need && !approvedDeepData(p.id)} missingWait={missingHolds(p)} id={p.id} convNoun={conv.noun} stage={p.stage} hasLp={!!lp} hasPending={approvals.length > 0} judgeMinVisits={basis.visits} publicUrl={p.public_slug ? publicUrl(p.id) ?? `(URL未設定)/${p.public_slug}` : null} />
+      <ProjectActions needs={p.needs && !p.needs_done ? needsOf(JSON.parse(p.needs)).map((n) => ({ label: NEED_KINDS[n.kind].label, what: n.what, why: n.why, ready: NEED_KINDS[n.kind].ready })) : null} apis={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsView(p) : []} apiDigest={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsDigest(p) : ""} apisApproved={apiNeedsApproved(p)} demo={!!p.demo} isTool={isTool} building={buildingNow(p.id)} stuck={isStuck(p)} resume={resumeNote(p)} deepNoData={!!p.deep && !!p.deep_need && !approvedDeepData(p.id)} missingWait={missingHolds(p)} id={p.id} convNoun={conv.noun} stage={p.stage} hasLp={!!lp} hasPending={approvals.length > 0} judgeMinVisits={basis.visits} publicUrl={p.public_slug ? publicUrl(p.id) ?? `(URL未設定)/${p.public_slug}` : null} />
 
       {owner && !p.demo && ["live", "hold"].includes(p.stage) && (
         <HoldPanel id={p.id} held={p.stage === "hold"} reason={p.hold_reason} until={p.hold_until} today={jstToday()} blocked={approvals.length > 0 || !!buildingNow(p.id)} />
