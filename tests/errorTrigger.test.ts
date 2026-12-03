@@ -21,6 +21,8 @@ test("一時的な失敗の見分け: 時間切れ・混雑・5xx・つながら
   assert.equal(transientError("失敗（AIの呼び出しに失敗しました: 400 The request body is not valid JSON: unexpected end of hex escape at line 1 column 503）"), false);
   assert.equal(transientError("ページを作れませんでした（500件のうち3件が長すぎる）"), false);
   for (const m of ["status 503", "HTTP/1.1 502 Bad Gateway", "失敗（503 …）"]) assert.equal(transientError(m), true, m);
+  // 最初の状態の番号が 400 なら、文の中に「: 503」があっても一時的と見ない（PR #290 の ai-review の指摘）
+  assert.equal(transientError("失敗（AIの呼び出しに失敗しました: 400 The request body is not valid JSON: unexpected token at offset: 503）"), false);
 });
 
 test("予定が止まる種類の失敗は、1回で提案箱に入れる。同じ失敗・同じ種類は重ねて入れない", () => {
@@ -78,4 +80,19 @@ test("1回の決まりと3回の決まりで、同じ種類の提案を重ねな
   addEvent("lp-error", "失敗（400 d）");
   run();
   assert.deepEqual(proposals().map((x) => x.title), ["「lp-error」のエラーが続いている", "「lp-error」の失敗を調べる"]);
+});
+
+test("提案に入ったかは記録の番号で見る: 提案を入れたのと同じ秒に起きた別の失敗も、提案を閉じたあとに拾う（PR #290 の ai-review の指摘）", () => {
+  reset();
+  addEvent("idea-error", "失敗（400 a）");
+  run();
+  assert.equal(proposals().length, 1);
+  const created = (db().prepare("SELECT created_at FROM plan_requests WHERE source = 'error'").get() as { created_at: string }).created_at;
+  const later = addEvent("idea-error", "失敗（400 b）");
+  db().prepare("UPDATE events SET at = ? WHERE id = ?").run(created, later); // 提案を入れたのと同じ秒
+  db().prepare("UPDATE plan_requests SET status = 'done', decided_at = datetime('now', '-8 days') WHERE source = 'error'").run();
+  run();
+  const p = proposals();
+  assert.equal(p.length, 2);
+  assert.equal(p[1].ref_id, later);
 });
