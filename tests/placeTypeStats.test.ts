@@ -46,8 +46,9 @@ test("宣伝の成績を、場所×案件の型ごとに、訪問・登録・利
   // アイデア出しにも、同じ集計と使い方を渡す（12/3 に運営者が決めた）
   const idea = postStatsIdeaText();
   assert.ok(idea.includes(text));
-  assert.match(idea, /使い方: 案の channel（最初の利用者がいる場所と届け方）/);
+  assert.match(idea, /案の channel（最初の利用者がいる場所と届け方）と、どの場所・時間帯・切り口で広げるかを決めるときは/);
   assert.match(idea, /成果は、ツールなら利用、事前登録LPなら登録で見る/); // PR #299 の ai-review の指摘
+  assert.match(idea, /上の参考のヒントとは別。使わなくてよいものではない/); // ヒントの外に置く（PR #299 の ai-review の指摘）
 });
 
 test("アイデア出しに渡す宣伝の成績: 投稿がまだなければ何も渡さない", () => {
