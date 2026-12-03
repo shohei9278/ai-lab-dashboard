@@ -76,12 +76,17 @@ test("当たりの記録: ねらい・ジャンルごとに、遊んだ人・シ
   const groups = hitGroups(rows);
   const gacha = groups.find((g) => g.genre === "ガチャ・診断")!;
   assert.deepEqual([gacha.count, gacha.judged, gacha.hits, gacha.plays, gacha.shares], [2, 2, 1, 43, 5]);
+  assert.equal(gacha.visits, 86); // 試しのデータは訪問 = 遊んだ人の2倍
   // 当たりの多い順
   assert.equal(groups[0].genre, "ガチャ・診断");
 
   const text = hitsText();
   assert.match(text, /広がる・ガチャ・診断: 2件（判定済み2件のうち当たり1件）/);
   assert.match(text, /3割以上は、まだ試していないジャンル/);
+  // 訪問と利用率も渡す（届いていないのか・届いても遊ばれないのかを見分けるため。12/3 に運営者が決めた）
+  assert.match(text, /広がる・ガチャ・診断: 2件（判定済み2件のうち当たり1件）\/ 訪問 計86人・遊んだ・使った人 計43人（利用率 50%）/);
+  assert.match(text, /手ざわり: 1件（判定済み0件のうち当たり0件）\/ 訪問 計0人・遊んだ・使った人 計0人（利用率 —）/);
+  assert.match(text, /利用率だけを追わない/);
 });
 
 test("フォロワー数の記録: 直近14日は、記録の件数ではなく日付で絞る（PR #88 の ai-review の指摘）", () => {

@@ -5,7 +5,7 @@ import { X_READ_COST_USD, xConfigured, xMyFollowers } from "./xPost";
 
 // 当たりから学ぶ
 // - 運営のアカウントのフォロワー数を1日1回記録する（どの案件の公開のあとに増えたかを、だいたい見る）
-// - ねらい・ジャンルごとに、遊んだ人・シェア・当たり・フォロワーの増えをまとめ、次のアイデア出しに渡す
+// - ねらい・ジャンルごとに、訪問・遊んだ人（と利用率）・シェア・当たり・フォロワーの増えをまとめ、次のアイデア出しに渡す
 
 // ---- フォロワー数 ----
 
@@ -42,7 +42,7 @@ const jstDayOf = (utc: string) => new Date(Date.parse(utc.replace(" ", "T") + "Z
 
 export type HitRow = {
   id: number; title: string; aim: Aim; genre: string | null; publishedDay: string;
-  plays: number; shares: number;
+  visits: number; plays: number; shares: number;
   hit: boolean | null; // 当たったか（「広がる」は3日の判定、ほかは「続ける」で育てる段階に入ったか。まだ分からなければ null）
   followersGain: number | null; // 公開の日から3日後までのフォロワーの増え（ほかの案件の公開と重なることもあるので、だいたい）
 };
@@ -67,13 +67,13 @@ export function hitRows(days = 90): HitRow[] {
       : r.growth_phase || r.stage === "continued" ? true : r.stage === "killed" ? false : null;
     return {
       id: r.id, title: r.title, aim: r.aim as Aim, genre: r.genre, publishedDay: day,
-      plays: t.signups, shares: t.rows.reduce((n, x) => n + (x.shares ?? 0), 0),
+      visits: t.visits, plays: t.signups, shares: t.rows.reduce((n, x) => n + (x.shares ?? 0), 0),
       hit, followersGain: before !== null && after !== null ? after - before : null,
     };
   });
 }
 
-export type HitGroup = { aim: Aim; genre: string; count: number; judged: number; hits: number; plays: number; shares: number; gain: number | null; gainCount: number };
+export type HitGroup = { aim: Aim; genre: string; count: number; judged: number; hits: number; visits: number; plays: number; shares: number; gain: number | null; gainCount: number };
 
 // ねらい・ジャンルごとにまとめる（当たりの多い順、同じなら件数の多い順）
 export function hitGroups(rows: HitRow[] = hitRows()): HitGroup[] {
@@ -81,10 +81,11 @@ export function hitGroups(rows: HitRow[] = hitRows()): HitGroup[] {
   for (const r of rows) {
     const genre = r.genre?.trim() || "（ジャンルなし）";
     const key = `${r.aim}\u0000${genre}`;
-    const g = map.get(key) ?? { aim: r.aim, genre, count: 0, judged: 0, hits: 0, plays: 0, shares: 0, gain: null, gainCount: 0 };
+    const g = map.get(key) ?? { aim: r.aim, genre, count: 0, judged: 0, hits: 0, visits: 0, plays: 0, shares: 0, gain: null, gainCount: 0 };
     g.count++;
     if (r.hit !== null) g.judged++;
     if (r.hit) g.hits++;
+    g.visits += r.visits;
     g.plays += r.plays;
     g.shares += r.shares;
     if (r.followersGain !== null) {
@@ -131,13 +132,16 @@ export function scoreChecks(rows: HitRow[] = hitRows()): { scorers: ScorerCheck[
 }
 
 // アイデア出しに渡す文（成績があるときだけ）。当たったジャンルは少し多めに、ただし新しいジャンルを試す分は必ず残す
+// 利用率（遊んだ・使った人 ÷ 訪問）。訪問がなければ「—」（アイデア出しに、届いていないのか・届いても遊ばれないのかを見分けてもらうため。12/3 に運営者が決めた）
+const useRate = (g: Pick<HitGroup, "visits" | "plays">) => (g.visits > 0 ? `${Math.round((g.plays / g.visits) * 100)}%` : "—");
+
 export function hitsText(): string {
   const groups = hitGroups();
   if (!groups.length) return "";
   // すべての組を渡す（抜けると、試して当たらなかったジャンルを「まだ試していない」と取り違えるため）
   const lines = groups.map((g) =>
-    `- ${AIMS[g.aim].label}・${g.genre}: ${g.count}件（判定済み${g.judged}件のうち当たり${g.hits}件）/ 遊んだ・使った人 計${g.plays}人 / シェア 計${g.shares}件${g.gainCount ? ` / 公開から3日のフォロワーの増え 計${g.gain}人（${g.gainCount}件分。ほかの公開と重なるので、だいたい）` : ""}`);
-  return `\n\n最近の成績（ねらい・ジャンルごと。公開から90日。件数が少ないうちは偶然の差が大きいので、言い切らない）:\n${lines.join("\n")}\n使い方: 当たったジャンル・切り口は少し多めに出してよいが、広がる・また来てもらう の案のうち3割以上は、まだ試していないジャンルにする（当たりの型に寄りすぎると飽きられ、新しい当たりも見つからない）。当たらなかったジャンルは、切り口を変えるか、別のジャンルにする`;
+    `- ${AIMS[g.aim].label}・${g.genre}: ${g.count}件（判定済み${g.judged}件のうち当たり${g.hits}件）/ 訪問 計${g.visits}人・遊んだ・使った人 計${g.plays}人（利用率 ${useRate(g)}）/ シェア 計${g.shares}件${g.gainCount ? ` / 公開から3日のフォロワーの増え 計${g.gain}人（${g.gainCount}件分。ほかの公開と重なるので、だいたい）` : ""}`);
+  return `\n\n最近の成績（ねらい・ジャンルごと。公開から90日。件数が少ないうちは偶然の差が大きいので、言い切らない）:\n${lines.join("\n")}\n使い方: 当たったジャンル・切り口は少し多めに出してよいが、広がる・また来てもらう の案のうち3割以上は、まだ試していないジャンルにする（当たりの型に寄りすぎると飽きられ、新しい当たりも見つからない）。当たらなかったジャンルは、切り口を変えるか、別のジャンルにする。利用率（遊んだ・使った人 ÷ 訪問）が高いのに訪問が少ないジャンルは、来た人を逃さない形として活かし、届け方を工夫する。訪問はあるのに利用率が低いジャンルは、何をするものかが1秒で伝わる入口に直す。利用率だけを追わない（1回押せば使ったことになる軽さだけで選ばない。当たりは遊んだ人とシェアで決まる）`;
 }
 
 // 毎日の見回りから呼ぶ（失敗は経過に残すだけ）
