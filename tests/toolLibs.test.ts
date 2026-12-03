@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
+import { IDEA_LIBS_RULE, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
 import { libWishSummary, recordToolLibWishes, toolLibWishes } from "../src/lib/libWishes";
 import { launch } from "../src/lib/freePage";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -193,4 +193,15 @@ test("ツールのチェックの AI に、枠が hidden を必ず効かせる�
   assert.match(sys, /:where\(\) や要素名だけで指定したものは、!important でも hidden が勝つ/); // PR #298 の ai-review の指摘
   // 伝えている中身が、実際の枠と同じであること（枠の作りが変わったら、ここも直す）
   assert.ok(wrapToolHtml("<p>x</p>").includes("[hidden]{display:none!important}"));
+});
+
+test("アイデア出しに、ライブラリを勧める書き方で、向いている遊びと一緒に渡す（12/3 に運営者が決めた）", () => {
+  const rule = IDEA_LIBS_RULE();
+  assert.match(rule, /遠慮せずに使う前提で考え、solution に、どのライブラリを何にどう使うかを書く/);
+  assert.match(rule, /ライブラリなしで十分に作れる案には、無理に使わない/);
+  for (const n of TOOL_LIB_NAMES) {
+    assert.ok(TOOL_LIBS[n].idea.length > 0, n);
+    assert.ok(rule.includes(`${TOOL_LIBS[n].npm}（`) && rule.includes(TOOL_LIBS[n].idea), n);
+  }
+  assert.doesNotMatch(rule, /決まったライブラリだけを使える（/); // 止める向きの書き出しにしない
 });
