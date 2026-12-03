@@ -324,6 +324,9 @@ test("当たりの兆しで休む日: 毎日の自動実行の時点の数字で
   assert.equal(planPausedForHot(), true);
   put(1, { pause_reason: "ネックは「届かない」" });
   assert.equal(planPausedForHot(), false);
+  // 新しい計画は印を必ず残すので、印が false なら、休む理由の書き出しが同じでも当たりの兆しと見ない（PR #289 の ai-review の指摘）
+  put(1, { pause_reason: "当たりの兆し（とAIが書いた）", pause_hot: false });
+  assert.equal(planPausedForHot(), false);
   put(0, { pause_reason: "", pause_hot: true });
   assert.equal(planPausedForHot(), false);
   db().prepare("DELETE FROM daily_plans WHERE day = ?").run(day);

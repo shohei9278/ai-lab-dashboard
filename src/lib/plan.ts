@@ -569,7 +569,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     goals: out.goals.filter((g) => isObj(g) && (g.metric === "visits" || g.metric === "conversions") && Number(g.target) > 0)
       .slice(0, 2).map((g) => ({ metric: g.metric, target: Math.round(Number(g.target)), why: String(g.why ?? "").slice(0, 200) })),
     pause_reason: out.pause_new ? String(out.pause_reason ?? "").slice(0, 400) : "",
-    ...(hot.length ? { pause_hot: true } : {}),
+    pause_hot: hot.length > 0, // 新しい計画には、兆しがない日も印を残す（前の計画だけを、休む理由の書き出しで見分ける。PR #289 の ai-review の指摘）
     ...(isStr(out.post_mix) && out.post_mix.trim() ? { post_mix: out.post_mix.trim().slice(0, 400) } : {}),
     prediction: isObj(out.prediction) && Number.isFinite(Number(out.prediction.visits))
       ? { visits: Math.max(0, Math.round(Number(out.prediction.visits))), conversions: Math.max(0, Math.round(Number(out.prediction.conversions) || 0)), why: String(out.prediction.why ?? "").slice(0, 200) }
