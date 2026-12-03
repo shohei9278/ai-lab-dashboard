@@ -35,3 +35,26 @@ export function trackTiming(webdriver: boolean, visibility: string): "skip" | "n
   if (webdriver) return "skip";
   return visibility === "visible" ? "now" : "wait";
 }
+
+type VisDoc = {
+  visibilityState: string;
+  addEventListener(type: "visibilitychange", fn: () => void): void;
+  removeEventListener(type: "visibilitychange", fn: () => void): void;
+};
+
+// 画面に出たときに1回だけ start を動かす（訪問の送信と、部分の閲覧・スクロールの計測をまとめて始める。
+// 一度も画面に出ずに閉じたページは、どれも送らない。PR #303 のレビューの指摘）。返す関数で、待つのをやめ、始めた計測を止める
+export function startWhenVisible(doc: VisDoc, start: () => () => void): () => void {
+  let stop: (() => void) | null = null;
+  const onVisible = () => {
+    if (doc.visibilityState !== "visible" || stop) return;
+    doc.removeEventListener("visibilitychange", onVisible);
+    stop = start();
+  };
+  if (doc.visibilityState === "visible") stop = start();
+  else doc.addEventListener("visibilitychange", onVisible);
+  return () => {
+    doc.removeEventListener("visibilitychange", onVisible);
+    stop?.();
+  };
+}

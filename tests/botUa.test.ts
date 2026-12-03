@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isBotUa, trackTiming, uaKind } from "../lp-site/src/lp/botUa";
+import { isBotUa, startWhenVisible, trackTiming, uaKind } from "../lp-site/src/lp/botUa";
 
 // 人の端末の名乗り（ふつうのブラウザ・SNS のアプリの中のブラウザ）
 const HUMAN = {
@@ -54,4 +54,47 @@ test("自動で動かすブラウザは訪問を送らず、画面に出てい�
   assert.equal(trackTiming(false, "hidden"), "wait");
   assert.equal(trackTiming(false, "prerender"), "wait");
   assert.equal(trackTiming(false, "visible"), "now");
+});
+
+// 画面に出たときだけ、訪問と行動の計測をまとめて始める（PR #303 のレビューの指摘）
+function fakeDoc(state: string) {
+  const fns = new Set<() => void>();
+  return {
+    visibilityState: state,
+    addEventListener: (_: "visibilitychange", fn: () => void) => void fns.add(fn),
+    removeEventListener: (_: "visibilitychange", fn: () => void) => void fns.delete(fn),
+    fire(next: string) { this.visibilityState = next; for (const fn of [...fns]) fn(); },
+    listeners: () => fns.size,
+  };
+}
+
+test("非表示で開いてそのまま閉じたページは、訪問も行動の計測も始めない", () => {
+  const doc = fakeDoc("hidden");
+  let started = 0;
+  const cleanup = startWhenVisible(doc, () => { started++; return () => {}; });
+  doc.fire("hidden");
+  cleanup();
+  assert.equal(started, 0);
+  assert.equal(doc.listeners(), 0);
+});
+
+test("非表示で開いて後から表示したら、そのときに1回だけ始め、閉じたら止める", () => {
+  const doc = fakeDoc("prerender");
+  let started = 0, stopped = 0;
+  const cleanup = startWhenVisible(doc, () => { started++; return () => { stopped++; }; });
+  assert.equal(started, 0);
+  doc.fire("visible");
+  doc.fire("hidden");
+  doc.fire("visible");
+  assert.equal(started, 1);
+  cleanup();
+  assert.equal(stopped, 1);
+});
+
+test("表示されて開いたページは、すぐに始める", () => {
+  const doc = fakeDoc("visible");
+  let started = 0;
+  startWhenVisible(doc, () => { started++; return () => {}; });
+  assert.equal(started, 1);
+  assert.equal(doc.listeners(), 0);
 });
