@@ -46,7 +46,8 @@ export const TOOL_LIBS = {
   // 3D の物理は入れない（物が転がる・倒れるが要る案が続けば、使いたいライブラリの集計を見て足すかを決める）
   three: {
     npm: "three", version: "0.170.0", file: "build/three.cjs", license: "MIT", global: "THREE", wrap: "cjs",
-    idea: "立体・光・影で見せる遊び（回して眺める・奥へ進む・立体の物を作る など）",
+    // 作る側の決まり（use の最後の「3D が遊びの中心のときだけ」）と同じ基準をアイデア出しにも渡す（PR #302 の ai-review の指摘）
+    idea: "立体・光・影で見せる遊び（回して眺める・奥へ進む・立体の物を作る など）。3D が遊びの中心のときだけ（2D の遊びの一部だけを立体にする案には使わない）",
     use: "3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない。重い（約70万文字）ので、3D が遊びの中心のときだけ使う",
     sha256: "648a309420df7db82bcaecddbc3e4382e51ae4edf95354d723c36447b777e4ef",
     globalRef: /\bwindow\s*\.\s*THREE\b/,
