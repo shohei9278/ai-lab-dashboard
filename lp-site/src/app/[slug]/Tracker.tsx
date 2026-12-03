@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { gaEvent } from "@/lib/ga";
+import { trackTiming } from "@/lp/botUa";
 import { inAppOf, rememberedInApp } from "@/lp/inApp";
 import { isExcluded, visitorId } from "./visitor";
 
@@ -19,8 +20,10 @@ function inAppNow(): string {
 
 export function Tracker({ slug, version, scroll = true }: { slug: string; version: number; scroll?: boolean }) {
   useEffect(() => {
-    if (isExcluded()) return;
-    fetch("/api/track", {
+    // 自動で動かすブラウザ（navigator.webdriver）は、運営者のブラウザと同じく何も数えない（提案箱 #154）
+    const timing = trackTiming(!!navigator.webdriver, document.visibilityState);
+    if (isExcluded() || timing === "skip") return;
+    const track = () => fetch("/api/track", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // ?s=… は、SNSの投稿ごとに付けた専用リンクの目印（どの投稿から来たかを数えるため）
@@ -28,6 +31,14 @@ export function Tracker({ slug, version, scroll = true }: { slug: string; versio
       body: JSON.stringify({ slug, version, visitorId: visitorId(), referrer: document.referrer.slice(0, 300), source: new URLSearchParams(location.search).get("s"), inapp: inAppNow() }),
       keepalive: true,
     }).catch(() => {});
+    // 画面に出ていない読み込み（裏で開いた・先読み・プレビューを作るための描画）は、画面に出るまで訪問を送らない（提案箱 #154）
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", onVisible);
+      track();
+    };
+    if (timing === "now") track();
+    else document.addEventListener("visibilitychange", onVisible);
 
     // 各部分（悩み・特徴・よくある質問・登録フォーム）が半分見えたら、1回だけ送る
     const seen = new Set<string>();
@@ -61,6 +72,7 @@ export function Tracker({ slug, version, scroll = true }: { slug: string; versio
     return () => {
       observer.disconnect();
       removeEventListener("scroll", onScroll);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [slug, version, scroll]);
   return null;

@@ -79,3 +79,18 @@ test("inapp 列だけがあるときも、目印なしの同じ日の再訪で�
   assert.equal(rows.length, 1);
   assert.equal(rows[0].inapp, "instagram");
 });
+
+test("ua_kind 列がないときは、列なしで記録し直す（提案箱 #154）", async () => {
+  const { store, rows } = fakeStore(["source", "inapp"], ["ua_kind", "source", "inapp"]);
+  const r = await recordView(store, row, "abcd", "", "ios-safari");
+  assert.equal(r.error, null);
+  assert.equal(rows.length, 1);
+  assert.equal("ua_kind" in rows[0], false);
+  assert.equal(rows[0].source, "abcd");
+});
+
+test("ua_kind 列があれば、名乗りの短い分類を入れる（提案箱 #154）", async () => {
+  const { store, rows } = fakeStore(["source", "inapp", "ua_kind"], ["ua_kind", "source", "inapp"]);
+  await recordView(store, row, null, null, "android-chrome");
+  assert.equal(rows[0].ua_kind, "android-chrome");
+});
