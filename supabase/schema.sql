@@ -103,6 +103,10 @@ alter table feedback enable row level security;
 -- どのアプリの中のブラウザで開いたか（x / instagram / line / other。アプリの外は ""、この列を足す前の訪問は空）
 alter table lp_views add column if not exists inapp text;
 
+-- ---- 追加（訪問の名乗りの短い分類。提案箱 #154）。ここから下だけを実行すればよい ----
+-- 「端末-ブラウザ」の短い分類（ios-safari・android-webview など）。名乗りの全文・IP は残さない。この列を足す前の訪問は空
+alter table lp_views add column if not exists ua_kind text;
+
 -- ---- 追加（その場で AI を呼ぶツール）。ここから下だけを実行すればよい ----
 -- 公開サイトのサーバー（/api/tool-ai）が、AI を呼ぶ前に1回分の最大の額を先に取っておき、終わったら実際の額で精算する
 -- 取るのと残りを確かめるのは reserve_tool_ai の1回の操作で行う（同時に呼ばれても上限を超えないよう、1つの鍵で順番にする）

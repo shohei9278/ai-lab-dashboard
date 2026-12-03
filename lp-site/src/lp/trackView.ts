@@ -12,10 +12,11 @@ export type ViewStore = {
 };
 
 // 任意の列（Supabase にあとから足す列）。足す前でも、その列なしで訪問は記録する
-const OPTIONAL = ["inapp", "source"] as const;
+// ua_kind は、名乗りの短い分類（lp/botUa.ts の uaKind。提案箱 #154）
+const OPTIONAL = ["inapp", "source", "ua_kind"] as const;
 
-export async function recordView(store: ViewStore, row: ViewKey & Record<string, unknown>, source: string | null, inapp: InApp | "" | null): Promise<Result> {
-  const extra: Record<string, unknown> = { ...(source ? { source } : {}), ...(inapp !== null ? { inapp } : {}) };
+export async function recordView(store: ViewStore, row: ViewKey & Record<string, unknown>, source: string | null, inapp: InApp | "" | null, uaKind?: string): Promise<Result> {
+  const extra: Record<string, unknown> = { ...(source ? { source } : {}), ...(inapp !== null ? { inapp } : {}), ...(uaKind ? { ua_kind: uaKind } : {}) };
   const dropped = new Set<string>();
   // 欠けた列のエラーは1つずつ、どの順で返ってきても返ってきた列を外して記録し直す。外せる列がなくなったら止める
   for (;;) {

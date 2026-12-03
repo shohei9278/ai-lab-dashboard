@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
 import { getLp, supabase } from "@/lib/supabase";
+import { isBotUa, uaKind } from "@/lp/botUa";
 import { trackedInApp } from "@/lp/inApp";
 import { recordView } from "@/lp/trackView";
 
 export async function POST(req: Request) {
+  // 人でない読み込み（クローラー・プレビューの取得・自動で動かすブラウザ）は記録せずに ok を返す（提案箱 #154）
+  const ua = req.headers.get("user-agent");
+  if (isBotUa(ua)) return NextResponse.json({ ok: true });
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const slug = String(body.slug ?? "");
   const visitorId = String(body.visitorId ?? "").slice(0, 64);
@@ -31,6 +35,7 @@ export async function POST(req: Request) {
     row,
     source,
     trackedInApp(body.inapp),
+    uaKind(ua ?? ""),
   );
   if (error) return NextResponse.json({ ok: false }, { status: 500 });
   return NextResponse.json({ ok: true });

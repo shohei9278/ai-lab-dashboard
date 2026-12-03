@@ -11,7 +11,7 @@ import { jstDay, postPromo, safetyQuota } from "./sns";
 import { viralHints } from "./viralPosts";
 import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
-import { ANGLE_TYPES, badPostsText, classifyUntyped, isAngleType, pairedPlayText, postStatsText } from "./postStats";
+import { ANGLE_TYPES, BOT_VISIT_NOTE, badPostsText, classifyUntyped, isAngleType, pairedPlayText, postStatsText } from "./postStats";
 import { countByCurrent, hasKey, modelInfo } from "./models";
 import { isAim, type Aim } from "./aims";
 import { addProposal, addVoice } from "./voices";
@@ -288,7 +288,7 @@ export function platformCostText(): string {
   const recent = rows("-14 days");
   const all = rows(null);
   if (!all.length) return "場所ごとの宣伝の投稿の成績: まだ投稿がない";
-  return `場所ごとの宣伝の投稿の成績（成果 = 投稿のリンクから来て、登録・利用した人）:\n- 直近14日: ${recent.map(line).join(" / ") || "なし"}\n- これまで: ${all.map(line).join(" / ")}`;
+  return `場所ごとの宣伝の投稿の成績（成果 = 投稿のリンクから来て、登録・利用した人）:\n- 直近14日: ${recent.map(line).join(" / ") || "なし"}\n- これまで: ${all.map(line).join(" / ")}\n${BOT_VISIT_NOTE}`;
 }
 
 // 判定を待つ「広がる」の案件ごとの、判定の日時（UTC のミリ秒）。試しを始めるかの決まりと、朝会の材料に使う（提案箱 #105）
