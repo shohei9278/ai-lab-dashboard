@@ -353,7 +353,7 @@ const SEASONAL_THEME_SCORE = "テーマ自体が季節や行事（例: 冬・ク
 
 // genreOnce: 運営者が手のアイデア出しで、その回だけ選んだジャンル（設定の画面のジャンルより優先する。設定は変えない。11/27 に運営者が決めた）
 // アイデア出しに渡す、ツールで使えるライブラリの勧め方（12/3 に運営者が決めた。止める向きの書き方だと、ほとんど使われなかった）
-export const IDEA_LIBS_RULE = () => `- ツールでは、決まったライブラリを使える。触って楽しい・見るからに嬉しい案で、使うと明らかに面白くなるときは、遠慮せずに使う前提で考え、solution に、どのライブラリを何にどう使うかを書く（作る担当がそれを読んで使う。12/3 に運営者が決めた）: ${TOOL_LIB_NAMES.map((n) => `${TOOL_LIBS[n].npm}（${TOOL_LIBS[n].use.split("。")[0]}。向いている遊び: ${TOOL_LIBS[n].idea}）`).join(" / ")}。ライブラリなしで十分に作れる案には、無理に使わない。一覧にないライブラリがあれば明らかに良くなる案では、lib_wish に書いてよい（ライブラリの名前と何に使うか。人が次に何を足すかの材料として記録する。lib_wish だけの案の solution は、一覧のライブラリか、ライブラリなしで作れる形にする）。思いつきで書かず、本当に効くものだけにする`;
+export const IDEA_LIBS_RULE = () => `- ツールでは、決まったライブラリを使える。触って楽しい・見るからに嬉しい案で、使うと明らかに面白くなるときは、遠慮せずに使う前提で考え、solution に、どのライブラリを何にどう使うかを書く（作る担当がそれを読んで使う。12/3 に運営者が決めた）: ${TOOL_LIB_NAMES.map((n) => `${TOOL_LIBS[n].npm}（${TOOL_LIBS[n].use.split("。")[0]}。向いている遊び: ${TOOL_LIBS[n].idea}）`).join(" / ")}。solution で使えるのは、この一覧のライブラリだけ（一覧にないライブラリを前提にした案は、作る担当がそのとおりに作れない。PR #302 の ai-review の指摘）。一覧にないものを使いたいときは、下の lib_wish に書く。ライブラリなしで十分に作れる案には、無理に使わない。一覧にないライブラリがあれば明らかに良くなる案では、lib_wish に書いてよい（ライブラリの名前と何に使うか。人が次に何を足すかの材料として記録する。lib_wish だけの案の solution は、一覧のライブラリか、ライブラリなしで作れる形にする）。思いつきで書かず、本当に効くものだけにする`;
 
 export async function askIdeas(theme: string, count: number, modelId?: string, alsoExisting: string[] = [], deepOnly = false, aims: Aim[] = [], explore = false, genreOnce?: string, mechanism?: IdeaMechanism, exploreMissing: boolean[] = []): Promise<Idea[]> {
   const s = getSettings();

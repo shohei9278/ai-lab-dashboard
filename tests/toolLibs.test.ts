@@ -199,6 +199,8 @@ test("アイデア出しに、ライブラリを勧める書き方で、向い�
   const rule = IDEA_LIBS_RULE();
   assert.match(rule, /遠慮せずに使う前提で考え、solution に、どのライブラリを何にどう使うかを書く/);
   assert.match(rule, /ライブラリなしで十分に作れる案には、無理に使わない/);
+  assert.match(rule, /solution で使えるのは、この一覧のライブラリだけ/); // 一覧の外は使えない（PR #302 の ai-review の指摘）
+  assert.match(rule, /一覧にないものを使いたいときは、下の lib_wish に書く/);
   for (const n of TOOL_LIB_NAMES) {
     assert.ok(TOOL_LIBS[n].idea.length > 0, n);
     assert.ok(rule.includes(`${TOOL_LIBS[n].npm}（`) && rule.includes(TOOL_LIBS[n].idea), n);
