@@ -215,7 +215,7 @@ test("採点の答え合わせ: 作者以外のAIが付けた点を、当たっ�
   score(c2, "claude", 4);
   score(c3, "claude", 9); // 当たりがまだ分からない案件は数えない
   score(c4, "claude", 1); // 仮テストは数えない
-  const row = (id: number, hit: boolean | null): HitRow => ({ id, title: "t", aim: "spread", genre: null, publishedDay: "2026-11-20", plays: 0, shares: 0, hit, followersGain: null });
+  const row = (id: number, hit: boolean | null): HitRow => ({ id, title: "t", aim: "spread", genre: null, publishedDay: "2026-11-20", visits: 0, plays: 0, shares: 0, hit, followersGain: null });
   const r = scoreChecks([row(p1, true), row(p2, false), row(p3, null)]);
   const claude = r.scorers.find((s) => s.model === "claude")!;
   assert.deepEqual(claude, { model: "claude", hitN: 1, hitAvg: 8, missN: 1, missAvg: 4 });
