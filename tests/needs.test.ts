@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings } from "../src/lib/db";
 import { deepAllowance } from "../src/lib/deep";
-import { devRequestText, getProject, markNeedsDone } from "../src/lib/loop";
+import { devRequestText, getProject, markNeedsDone, startProject } from "../src/lib/loop";
 import { NEED_KINDS } from "../src/lib/needs";
-import { needsGroups, needsOf, needsProjects, needsWaiting } from "../src/lib/needs";
+import { needsGroups, needsOf, needsProjects, needsToWait, needsWaiting } from "../src/lib/needs";
 import { waitingItems } from "../src/lib/overview";
 
 const add = (needs: unknown, extra: { stage?: string; needs_done?: number; demo?: number } = {}) => Number(db().prepare(
@@ -100,4 +100,26 @@ test("人の作業待ち（PR #91 の3回目の ai-review の指摘）: 「済�
   // まだ「済み」でない・要るものがない案件には入れない
   assert.doesNotMatch(devRequestText(add([{ kind: "asset", what: "x" }]), "d", null), /人が用意したもの/);
   assert.doesNotMatch(devRequestText(add(null), "d", null), /人が用意したもの/);
+});
+
+test("人の作業待ち（12/3 に運営者が決めた）: 保存の場所・その場で AI・URLで呼び出せる記録だけが要る案件は、止めずに作り始める。API・素材・そのほかは今までどおり止める", async () => {
+  assert.deepEqual(needsToWait([{ kind: "store", what: "s", why: "" }, { kind: "ai", what: "a", why: "" }, { kind: "record", what: "r", why: "" }]), []);
+  assert.deepEqual(needsToWait([{ kind: "store", what: "s", why: "" }, { kind: "asset", what: "効果音", why: "" }]).map((n) => n.kind), ["asset"]);
+  assert.deepEqual(needsToWait([{ kind: "api", what: "天気", why: "" }]).map((n) => n.kind), ["api"]);
+  assert.deepEqual(needsToWait([{ kind: "other", what: "x", why: "" }]).map((n) => n.kind), ["other"]);
+
+  // 保存の場所だけ: 済みにして作り始める（毎回承認のモードなので、ここではアイデアの承認に出て止まる。AI は呼ばない）
+  const auto = add([{ kind: "store", what: "クリアタイムの匿名の保存", why: "順位を見せる" }]);
+  db().prepare("UPDATE projects SET mode = 'manual' WHERE id = ?").run(auto);
+  await startProject(auto);
+  assert.equal(getProject(auto)!.needs_done, 1);
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'needs-auto'").get(auto));
+  assert.equal(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'needs-wait'").get(auto), undefined);
+  assert.ok(db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'idea' AND status = 'pending'").get(auto));
+
+  // 素材も要る: 今までどおり人の作業待ちで止める
+  const wait = add([{ kind: "store", what: "s", why: "" }, { kind: "asset", what: "効果音", why: "" }]);
+  await startProject(wait);
+  assert.equal(getProject(wait)!.needs_done, 0);
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'needs-wait'").get(wait));
 });

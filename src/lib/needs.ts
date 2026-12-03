@@ -2,6 +2,7 @@ import { db, getSettings } from "./db";
 import { toolApiSpecOf, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 
 // 人の作業待ち: 作るのに、人が許す仕組み（保存の場所・外部のAPI・その場でAIを呼ぶ など）や、人が用意するもの（素材など）が要るじっくり案件
+// （保存の場所・その場で AI・URLで呼び出せる記録だけが要るものは、12/3 から止めずに作る。AUTO_START_KINDS）
 // アイデアに「要るもの（needs）」を書かせ、選ばれたら案件にして、作り始める前に止める。人が用意したら（仕組みを作ったら）「済み」にして作り始める
 // 何が要る案件が、どれだけ溜まっているかが、次にどの仕組みを作るかを決める材料になる
 
@@ -21,6 +22,12 @@ export const NEED_KINDS = {
   asset: { label: "素材", hint: "画像・音・フォントなど、人が用意する素材", ready: true },
   other: { label: "そのほか", hint: "上にない、人の作業や仕組み", ready: true },
 } as const;
+// 人が用意するものがなく、もう使える仕組み（保存の場所・その場で AI・URLで呼び出せる記録）は、作る前に人の作業待ちで止めない（12/3 に運営者が決めた）
+// 何を保存するか・AI への指示などは、公開の前の承認で人が確かめる（toolAi.ts の決まりの承認・autoPublishBlocked）。止めていた頃は、人は「済み」を押すだけだった
+// 外部の API（決まりを人が承認してから作る）・素材・そのほか（人が用意する）は、今までどおり止める
+export const AUTO_START_KINDS: readonly NeedKind[] = ["store", "ai", "record"];
+// 作り始める前に人を待つ要るもの（これが空なら、止めずに作り始める）
+export const needsToWait = (needs: Need[]) => needs.filter((n) => !AUTO_START_KINDS.includes(n.kind) || !NEED_KINDS[n.kind].ready);
 // まだない仕組み（作るまで「済み」にできない）
 export const notReady = (needs: Need[]) => needs.filter((n) => !NEED_KINDS[n.kind].ready);
 export type NeedKind = keyof typeof NEED_KINDS;

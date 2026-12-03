@@ -10,7 +10,7 @@ import { hitsScoreText, hitsText } from "./hits";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
-import { NEED_KINDS, needsOf, needsWaiting, notReady, type Need } from "./needs";
+import { NEED_KINDS, needsOf, needsToWait, needsWaiting, notReady, type Need } from "./needs";
 import { fixInstruction, pageOnlyIssues } from "./fixText";
 import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, withPriorityAim, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
 import { getWant, wantsText } from "./userWants";
@@ -382,7 +382,7 @@ ${deepRule}
 - 外部の API・サービスは、案の needs（api）に API の決まりを書いて、人が承認したときだけ使える（下の API の決まり）。API がないと成り立たない案と、本物のデータ（天気・祝日など）を使うことで明らかに良くなる案は、needs（api）を書く。needs に書くほどではないが使えたら良くなる API に気づいたときは、api_wish に書いてよい（API の名前・何に使うか・鍵（APIキー）が要るか・訪問者のどんな情報を送ることになるか。人が次に何を許すかの材料として記録する。api_wish だけの案の solution は、通信なしで作れる形にする）。思いつきで書かず、本当に効くものだけにする
 - ツールでは、決まったライブラリだけを使える（${TOOL_LIB_NAMES.map((n) => `${TOOL_LIBS[n].npm}: ${TOOL_LIBS[n].use.split("。")[0]}`).join(" / ")}）。一覧にないライブラリがあれば明らかに良くなる案では、lib_wish に書いてよい（ライブラリの名前と何に使うか。人が次に何を足すかの材料として記録する。lib_wish だけの案の solution は、一覧のライブラリか、ライブラリなしで作れる形にする）。思いつきで書かず、本当に効くものだけにする
 ${TOOL_API_IDEA_RULE}
-- 次の仕組みは、案の needs に書くと使える（じっくり案件にする。作り始める前に止めて、人が許してから作る。外部の API は人が決まりを承認してから）: ${Object.entries(NEED_KINDS).map(([k, v]) => `${k}（${v.label}: ${v.hint}）`).join(" / ")}。使うと、ねらい（広がる＝人に見せたくなる・役に立つ・また来たくなる）に明らかに効くときは、遠慮せずに needs に書く（例: 入れた言葉にその場で AI が一言返すから人に見せたくなる・みんなの投票の結果が見られるから明日も来たくなる・本物の天気を使うから役に立つ）。飾りとしては使わない（なくても同じように面白い・役立つなら書かない）。needs を書いた案の solution は、その仕組みがある前提で書いてよく、その仕組みが使えないときも遊べる・使える作りにする（「通信なし・保存なし」の決まりは、needs を書かない案だけのもの）
+- 次の仕組みは、案の needs に書くと使える（じっくり案件にする。保存の場所・その場で AI・URLで呼び出せる記録は止めずに作り、公開の前に人が確かめる。外部の API・素材・そのほかは、作り始める前に止めて、人が許して（用意して）から作る。外部の API は人が決まりを承認してから）: ${Object.entries(NEED_KINDS).map(([k, v]) => `${k}（${v.label}: ${v.hint}）`).join(" / ")}。使うと、ねらい（広がる＝人に見せたくなる・役に立つ・また来たくなる）に明らかに効くときは、遠慮せずに needs に書く（例: 入れた言葉にその場で AI が一言返すから人に見せたくなる・みんなの投票の結果が見られるから明日も来たくなる・本物の天気を使うから役に立つ）。飾りとしては使わない（なくても同じように面白い・役立つなら書かない）。needs を書いた案の solution は、その仕組みがある前提で書いてよく、その仕組みが使えないときも遊べる・使える作りにする（「通信なし・保存なし」の決まりは、needs を書かない案だけのもの）
 アイデアごとに、ねらい（aim）を1つ決める。ねらいは、何をもって当たりとするかを決める。形（kind）はねらいから決まる（demand は lp、ほかは tool）。
 - spread（${AIMS.spread.label}）: tool。見た人が思わず触り、結果やオチを人に見せたくなり、作った人の次の作品も見たくなるもの。遊び・診断・ネタ・おもちゃ・なりきり・見て楽しむものなど、形は自由（役に立たなくてよい）。30秒ほどで遊べて、何をするものかが1秒で伝わるものにする
 - useful（${AIMS.useful.label}）: tool。困りごとを今すぐ解決する道具として、何度も使われるもの
@@ -479,7 +479,7 @@ function holdIfMissing(p: ProjectRow) {
   if (missingHolds(p)) throw new Error("仕組み待ちの案件は、足りない仕組みが全部できるまで作り始めません（足りない仕組みは提案箱にあります）");
 }
 
-async function startProject(id: number, opts: { decided?: boolean } = {}) {
+export async function startProject(id: number, opts: { decided?: boolean } = {}) {
   const p = getProject(id)!;
   // 仕組み待ち（今ない仕組みが要る案件）は、足りない仕組みが全部できるまで作り始めない（missingWait.ts。docs/design-idea-free.md の第3段）
   if (missingHolds(p)) {
@@ -488,6 +488,12 @@ async function startProject(id: number, opts: { decided?: boolean } = {}) {
   }
   // 人が許す仕組み（保存の場所・API・AIなど）や、人が用意するもの（素材など）が要るじっくり案件は、人が「済み」にするまで、作り始めない（人の作業待ち）
   const needs = p.deep && p.needs ? needsOf(JSON.parse(p.needs)) : [];
+  if (needs.length && !p.needs_done && !needsToWait(needs).length) {
+    // もう使える仕組みだけが要るときは、止めずに作り始める（公開の前に人が確かめる。needs.ts の AUTO_START_KINDS。12/3 に運営者が決めた）
+    db().prepare("UPDATE projects SET needs_done = 1, needs_done_at = datetime('now'), updated_at = datetime('now') WHERE id = ?").run(id);
+    logEvent(id, "system", "needs-auto", `作るのに要るもの（${needs.map((n) => `${NEED_KINDS[n.kind].label}: ${n.what}`).join(" / ")}）は、もう使える仕組みだけなので、人の作業待ちにせず作り始めます（何を保存するか・AIへの指示などは、公開の前に人が確かめます）`);
+    return startProject(id, opts);
+  }
   if (needs.length && !p.needs_done) {
     logEvent(id, "system", "needs-wait", `作るのに要るもの（${needs.map((n) => `${NEED_KINDS[n.kind].label}: ${n.what}`).join(" / ")}）があるため、人の作業待ちにしました。用意できたら、案件の画面で「済み」にすると作り始めます`);
     return;
@@ -3962,7 +3968,8 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
       return skip("spread-skipped", `アイデア「${c.idea.title}」は「広がる」ですが、今回作ってよい件数を超えるため、案件にしません`);
     }
     // 要るもの（人が許す仕組み・人が用意するもの）がある案は、人の作業待ちに止めるだけなので、週の上限や開発待ちには数えず、人の作業待ちの上限で見る（人が頼んだときは止めない）
-    if (needs.length) {
+    // もう使える仕組みだけが要る案は止めずに作るので、人の作業待ちではなく、じっくり案件の上限（週の上限・開発待ち）で見る（needs.ts の needsToWait）
+    if (needsToWait(needs).length) {
       if (!practice && !opts.deepOnly && needsWaiting() + needsMade >= getSettings().needsWaitMax) {
         return skip("needs-skipped", `アイデア「${c.idea.title}」は、人の許可や用意が要るもの（${needs.map((n) => NEED_KINDS[n.kind].label).join("・")}）がありますが、人の作業待ちが${getSettings().needsWaitMax}件以上になるため、今回は案件にしません`);
       }
