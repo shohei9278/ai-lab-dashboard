@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { staticToolIssues, toolRules } from "../src/lib/loop";
+import { staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
 import { libWishSummary, recordToolLibWishes, toolLibWishes } from "../src/lib/libWishes";
 import { launch } from "../src/lib/freePage";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -183,4 +183,13 @@ test("枠の中で動く: 埋め込んだ three.js（window.THREE）で立体を
   } finally {
     await browser.close();
   }
+});
+
+test("ツールのチェックの AI に、枠が hidden を必ず効かせることを伝える（提案箱 #152・#79 で、枠を知らずに「消えない」と止めた）", () => {
+  const p = { solution: "返信の文体から世代を当てる", brief: null } as unknown as Parameters<typeof toolReviewSystem>[0];
+  const sys = toolReviewSystem(p);
+  assert.match(sys, /\[hidden\]\{display:none!important\} を差し込む/);
+  assert.match(sys, /!important を付けた要素のときだけ hidden が効かない/);
+  // 伝えている中身が、実際の枠と同じであること（枠の作りが変わったら、ここも直す）
+  assert.ok(wrapToolHtml("<p>x</p>").includes("[hidden]{display:none!important}"));
 });

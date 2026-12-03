@@ -1677,13 +1677,9 @@ export function toolGateNote(p: Pick<ProjectRow, "id" | "needs" | "needs_done">)
   return ok.length ? `（この案件は人が許したので、${ok.join("・")} を使うことも問題にしない。どれもページが用意した窓口で、ツールが自分で外と通信するのではない）` : "";
 }
 
-// ツール本体をAIが読んで、動かない箇所や問題のある内容がないかを確かめる
-// instruction: 今回の修正指示（作るときと同じ「コードに書かない値」を、チェックでも確かめられるように渡す）
-async function reviewTool(p: ProjectRow, html: string, instruction?: string): Promise<Review> {
-  const out = await callJson<Review>({
-    purpose: "ツールチェック",
-    projectId: p.id,
-    system: `あなたはWebツールの公開前チェック担当です。コードを読んで、次の点に1つでも当てはまれば ok を false にし、issues に具体的に書きます。
+// ツールの公開前チェックの AI への指示（テストで中身を確かめられるように分けた）
+export function toolReviewSystem(p: ProjectRow): string {
+  return `あなたはWebツールの公開前チェック担当です。コードを読んで、次の点に1つでも当てはまれば ok を false にし、issues に具体的に書きます。
 - 文法の誤りや、ボタンを押しても何も起きない・結果が出ないなど、動かない箇所がある
 - 外部への通信、外部ファイルの読み込み、保存領域・Cookie・alert・window.open を使っている（Google Fonts の読み込みと、window.labAssets のイラストを <img> で出すこと、window.labAssets.images の画像（人が入れた素材）を <img>・Image・canvas・WebGL で使うこと、window.labStore（ページが用意した記録の窓口）で記録を残すこと、lab-libs に書いた決まったライブラリ（ページが枠の中に埋め込む。${TOOL_LIB_NAMES.join("・")}）を使うこと・lab-lib-wish を添えることは問題にしない）${toolGateNote(p)}${p.deep ? `（このツールはじっくり案件${p.deep_need ? "。先に置かれた window.labData を読むことも問題にしない。window.labData の中身をコードに書き写していたら問題にする）\n- 遊びのための見立てのデータを、事実のように見せている" : "）"}` : ""}
 - 個人を特定できる情報を入力させている
@@ -1700,9 +1696,20 @@ async function reviewTool(p: ProjectRow, html: string, instruction?: string): Pr
 - 使う前と後・改善前と後などの比較を出すとき、利用者が条件を変えても、比較の基準（前の値）が同じ条件で計算されていない（条件によって改善率がマイナスになる・表示が崩れる など）
 - レアなどの出るものが複数の種類あり、初回と2回目以降で扱いが変わる（一度出たものを覚える・初回だけの演出がある など）ツールで、種類ごとに「初回に出るか」「2回目以降も出るか（再演されるか）」を表にして確かめると、出ない・再演されない種類がある（演出や知らせ（announce など）の側だけ2回目に対応して、出現の判定の側に「まだ出ていない（!seen）」などの条件が残っている など）。表は、出現の判定・演出・表示のそれぞれのコードを、種類ごとにたどって作る
 - 「〜だけ」「必ず」「すべて」「ちょうど」のように言い切るラベルが付いたスイッチ・チェックボックス・選択肢で、前のまとまり（区間・段・グループなど）の結果を次のまとまりにつなげて出すツールで、前のまとまりの合計が奇数・割り切れない（端数がある）・0 のような境界の入力を1つずつ選んで手でたどると、つなげたあとの表示がラベルの言い切りと食い違う（1つのまとまりだけなら成り立つが、つなげると「〜だけ」以外のものが混じる・「必ず」が成り立たない など）。境界の入力の例と、そのときの表示を issues に書く
+前提:
+- ツールは、ページが用意した枠の中で動く。枠はツールの先頭に [hidden]{display:none!important} を差し込むので、クラスなどで display を決めた要素（.calc{display:flex} など）でも、hidden 属性を付ければ消える。display に !important を付けた要素のときだけ hidden が効かないので、そのときだけ問題にする（提案箱 #152・#79 で、枠を知らずに「消えない」と止めたため）
 問題がなければ {"ok":true,"issues":[]}。
 形式: {"ok":true または false,"issues":["問題点"]}
-${EXTRAS_RULE}`,
+${EXTRAS_RULE}`;
+}
+
+// ツール本体をAIが読んで、動かない箇所や問題のある内容がないかを確かめる
+// instruction: 今回の修正指示（作るときと同じ「コードに書かない値」を、チェックでも確かめられるように渡す）
+async function reviewTool(p: ProjectRow, html: string, instruction?: string): Promise<Review> {
+  const out = await callJson<Review>({
+    purpose: "ツールチェック",
+    projectId: p.id,
+    system: toolReviewSystem(p),
     user: instruction ? `今回の修正指示: ${instruction}\n\nツールのコード:\n${html}` : html,
     validate: isReview,
   });
