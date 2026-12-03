@@ -9,11 +9,15 @@ export async function isOwner(): Promise<boolean> {
 // デモ表示で伏せるときの文言
 export const HIDDEN = "（デモ表示）伏せています";
 
-// 来た人に見せるときの伏せ方: エラーの詳しい中身（内部の情報が入ることがある）と、コメントの相手の言葉
-const HIDE_KINDS = new Set(["sns-reply"]);
+// 来た人に見せるときの伏せ方: エラーの詳しい中身（内部の情報が入ることがある）と、コメントの相手の言葉と、AI が決めた公開の時刻の理由（AIの出力のため。案件の画面の予約のカードと同じ。提案箱 #146）
+const HIDE_KINDS = new Map([
+  ["sns-reply", "（デモ表示）SNSのコメントに返信しました（相手と本文は伏せています）"],
+  ["publish-time", "（デモ表示）AIが決めた公開の時刻の理由は伏せています"],
+]);
 export function maskEventMessage(kind: string, message: string): string {
   if (kind.includes("error")) return "（デモ表示）エラーの詳しい内容は伏せています";
-  if (HIDE_KINDS.has(kind)) return "（デモ表示）SNSのコメントに返信しました（相手と本文は伏せています）";
+  const hidden = HIDE_KINDS.get(kind);
+  if (hidden) return hidden;
   return message;
 }
 export function maskEventsForGuest<T extends { kind: string; message: string }>(rows: T[], owner: boolean): T[] {

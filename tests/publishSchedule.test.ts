@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, parseJstTime } from "../src/lib/publishSchedule";
-import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
+import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, logAutoPublishScheduled, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
+import { maskEventsForGuest } from "../src/lib/viewer";
 import { postOnPublish } from "../src/lib/sns";
 
 // 予約公開（12/2 に運営者が決めた）と、公開した直後の宣伝を8〜22時に限る（提案箱 #143）
@@ -168,4 +169,20 @@ test("AI が予約した案件を取り消したら、全自動で公開した�
   await assert.rejects(decide(ap, "approve", undefined, { publishAt: at }), /デモの案件/);
   assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
   assert.equal(getProject(demo)!.publish_at, null);
+});
+
+test("AI が公開を予約した経過: 理由は 'publish-time' に分け、来訪者には伏せる（提案箱 #146）", () => {
+  const id = addProject("理由を伏せる");
+  const reason = "通勤の帰りに見てもらうための理由";
+  logAutoPublishScheduled(id, jst("2026-12-02 19:00"), reason);
+  const rows = db().prepare("SELECT kind, message FROM events WHERE project_id = ? ORDER BY id").all(id) as { kind: string; message: string }[];
+  const auto = rows.find((e) => e.kind === "auto-publish")!;
+  const time = rows.find((e) => e.kind === "publish-time")!;
+  assert.ok(!auto.message.includes(reason)); // 来訪者に見せる経過に、AI の理由を入れない
+  assert.ok(time.message.includes(reason));
+  const guest = maskEventsForGuest(rows, false);
+  assert.ok(guest.every((e) => !e.message.includes(reason)));
+  assert.equal(guest.find((e) => e.kind === "publish-time")!.message, "（デモ表示）AIが決めた公開の時刻の理由は伏せています");
+  assert.equal(guest.find((e) => e.kind === "auto-publish")!.message, auto.message);
+  assert.ok(maskEventsForGuest(rows, true).find((e) => e.kind === "publish-time")!.message.includes(reason)); // 運営者には今のまま
 });
