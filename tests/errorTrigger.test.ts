@@ -17,6 +17,10 @@ const addProject = () => Number(db().prepare("INSERT INTO projects (title, targe
 test("一時的な失敗の見分け: 時間切れ・混雑・5xx・つながらない・実行中にサーバーが止まった。400 の作りの問題は一時的でない", () => {
   for (const m of ["AIの呼び出しに失敗しました: 529 overloaded", "Request timed out", "fetch failed", "429 rate limit", "失敗（実行中にサーバーが止まった）", "503 Service Unavailable"]) assert.equal(transientError(m), true, m);
   assert.equal(transientError("今日の計画の予定「09:30 ページを直す」: 失敗（AIの呼び出しに失敗しました: 400 The request body is not valid JSON: unexpected end of hex escape at line 1 column 10662）"), false);
+  // 文の中の3桁の数字（列の番号など）は、状態の番号と見ない（PR #290 の ai-review の指摘）
+  assert.equal(transientError("失敗（AIの呼び出しに失敗しました: 400 The request body is not valid JSON: unexpected end of hex escape at line 1 column 503）"), false);
+  assert.equal(transientError("ページを作れませんでした（500件のうち3件が長すぎる）"), false);
+  for (const m of ["status 503", "HTTP/1.1 502 Bad Gateway", "失敗（503 …）"]) assert.equal(transientError(m), true, m);
 });
 
 test("予定が止まる種類の失敗は、1回で提案箱に入れる。同じ失敗・同じ種類は重ねて入れない", () => {
@@ -45,4 +49,33 @@ test("一時的な失敗・対象でない種類は1回では入れない（3回
   addEvent("lp-error", "AIの呼び出しに失敗しました: 529 overloaded");
   run();
   assert.deepEqual(proposals().map((x) => x.title), ["「lp-error」のエラーが続いている"]);
+});
+
+test("1回の決まりと3回の決まりで、同じ種類の提案を重ねない。3回の決まりで入れたあと、3回を下回っても拾い直さない（PR #290 の ai-review の指摘）", () => {
+  reset();
+  // 1回の決まりで入れたあと、同じ種類が3回に達しても、別の題で重ねない
+  addEvent("plan-task-error", "失敗（400 a）");
+  run();
+  addEvent("plan-task-error", "失敗（400 b）");
+  addEvent("plan-task-error", "失敗（400 c）");
+  run();
+  assert.deepEqual(proposals().map((x) => x.title), ["「plan-task-error」の失敗を調べる"]);
+
+  reset();
+  // 3回の決まりで入れたあと、返事をして（済み）、古い記録が24時間から外れて3回を下回っても、残った失敗を1回の決まりで拾い直さない
+  const first = addEvent("lp-error", "失敗（400 a）");
+  addEvent("lp-error", "失敗（400 b）");
+  addEvent("lp-error", "失敗（400 c）");
+  run();
+  assert.deepEqual(proposals().map((x) => x.title), ["「lp-error」のエラーが続いている"]);
+  db().prepare("UPDATE plan_requests SET status = 'done', decided_at = datetime('now', '-8 days'), created_at = datetime('now', '-1 minute') WHERE source = 'error'").run();
+  db().prepare("UPDATE events SET at = datetime('now', '-2 days') WHERE id = ?").run(first);
+  db().prepare("UPDATE events SET at = datetime('now', '-2 minutes') WHERE id != ? AND kind = 'lp-error'").run(first);
+  run();
+  assert.equal(proposals().length, 1);
+  // 前の失敗がすべて24時間から外れたあとに起きた新しい失敗は、1回で入れる
+  db().prepare("UPDATE events SET at = datetime('now', '-2 days') WHERE kind = 'lp-error'").run();
+  addEvent("lp-error", "失敗（400 d）");
+  run();
+  assert.deepEqual(proposals().map((x) => x.title), ["「lp-error」のエラーが続いている", "「lp-error」の失敗を調べる"]);
 });

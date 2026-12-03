@@ -188,8 +188,19 @@ const gErr = globalThis as unknown as { __aiLabErrCheck?: number };
 // 1回で入れる失敗の種類: 朝会の予定・ページづくり・公開・アイデア出し
 export const ONE_SHOT_ERROR_KINDS = ["plan-task-error", "lp-error", "publish-error", "idea-error"] as const;
 // 一時的な失敗（時間切れ・混雑・相手のサーバーの不調・つながらない・実行中にサーバーが止まった）。やり直しで直ることが多いので、1回では入れない（3回の決まりで入る）
+// 429・5xx は、状態の番号が書かれる位置（文の始め・「: 529」「（503」・status 503・HTTP 503）だけを見る（「column 503」のような、文の中の数字と取り違えないように。PR #290 の ai-review の指摘）
+const TRANSIENT_STATUS = /(?:^|[:：(（]\s*|\bstatus\s*(?:code\s*)?[:=]?\s*|\bHTTP(?:\/[\d.]+)?\s+)(?:429|5\d\d)(?=[\s,.:;)）]|$)/i; // 番号のすぐあとが区切りのときだけ見る（「500件」のような数は見ない）
+const TRANSIENT_WORDS = /時間切れ|タイムアウト|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network|overloaded|rate.?limit|サーバーが止まった|混み合/i;
 export function transientError(message: string): boolean {
-  return /時間切れ|タイムアウト|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network|overloaded|rate.?limit|\b429\b|\b5\d\d\b|サーバーが止まった|混み合/i.test(message);
+  return TRANSIENT_STATUS.test(message) || TRANSIENT_WORDS.test(message);
+}
+
+// その種類のエラーの提案（3回の決まり「…のエラーが続いている」・1回の決まり「…の失敗を調べる」のどちらも）
+// open: 返事待ちのものだけ / since: その時刻より後に入れたもの（その時刻の失敗は、もう提案に入っている）
+function errorProposalFor(kind: string, o: { open?: boolean; since?: string }): boolean {
+  return !!db().prepare(
+    `SELECT 1 FROM plan_requests WHERE source = 'error' AND title LIKE ? ${o.open ? "AND status = 'open'" : ""} ${o.since ? "AND created_at >= ?" : ""} LIMIT 1`,
+  ).get(...[`「${kind}」%`, ...(o.since ? [o.since] : [])]);
 }
 export function proposeFromErrors() {
   if (gErr.__aiLabErrCheck && Date.now() - gErr.__aiLabErrCheck < 3_600_000) return;
@@ -198,20 +209,24 @@ export function proposeFromErrors() {
     `SELECT kind, COUNT(*) AS n, MAX(id) AS last FROM events WHERE kind LIKE '%error%' AND at >= datetime('now', '-1 day') GROUP BY kind HAVING COUNT(*) >= 3`,
   ).all() as { kind: string; n: number; last: number }[];
   for (const r of rows) {
+    // 1回の決まりで入れた同じ種類の提案が返事待ちなら、別の題で重ねない（PR #290 の ai-review の指摘）
+    if (errorProposalFor(r.kind, { open: true })) continue;
     const msg = (db().prepare("SELECT message, project_id FROM events WHERE id = ?").get(r.last) as { message: string; project_id: number | null });
     addProposal({
       title: `「${r.kind}」のエラーが続いている`, how: `最新のエラー: ${msg.message.slice(0, 300)}`, why: `直近24時間で${r.n}回起きている`,
-      target: "system", source: "error", scene: "エラーの見張り", projectId: msg.project_id,
+      target: "system", source: "error", scene: "エラーの見張り", projectId: msg.project_id, refId: r.last,
     });
   }
-  // 予定していた仕事が止まる種類の失敗は、1回で入れる（一時的な失敗・3回の決まりで入った種類・入れたことのある失敗は除く）
-  // 同じ種類で開いたままの提案があれば、題が同じなので addProposal が入れない（朝会が入れた同じ趣旨の提案とは、似た提案の見分けでまとまる）
+  // 予定していた仕事が止まる種類の失敗は、1回で入れる。次のものは除く（朝会が入れた同じ趣旨の提案とは、似た提案の見分けでまとまる）
+  // - 一時的な失敗・今回3回の決まりにかかった種類
+  // - 同じ種類のエラーの提案が返事待ち（どちらの決まりで入れたものでも）
+  // - その失敗より後に、同じ種類のエラーの提案を入れている（3回の決まりで入れたあと、古い記録が外れて3回を下回っても拾い直さない。PR #290 の ai-review の指摘）
   const singles = db().prepare(
     `SELECT id, kind, message, project_id, at FROM events WHERE kind IN (${ONE_SHOT_ERROR_KINDS.map(() => "?").join(",")}) AND at >= datetime('now', '-1 day') ORDER BY id`,
   ).all(...ONE_SHOT_ERROR_KINDS) as { id: number; kind: string; message: string; project_id: number | null; at: string }[];
   for (const e of singles) {
     if (rows.some((r) => r.kind === e.kind) || transientError(e.message)) continue;
-    if (db().prepare("SELECT 1 FROM plan_requests WHERE source = 'error' AND ref_id = ?").get(e.id)) continue;
+    if (errorProposalFor(e.kind, { open: true }) || errorProposalFor(e.kind, { since: e.at })) continue;
     addProposal({
       title: `「${e.kind}」の失敗を調べる`,
       how: `${e.at}（UTC）${e.project_id ? `・#${e.project_id}` : ""}の失敗: ${e.message.slice(0, 300)}。原因を確かめ、仕組みの問題なら直してほしい`,
