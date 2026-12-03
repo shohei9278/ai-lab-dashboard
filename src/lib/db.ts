@@ -590,6 +590,16 @@ CREATE TABLE IF NOT EXISTS lp_channels (
   data TEXT NOT NULL,
   PRIMARY KEY (project_id, version)
 );
+-- 日ごと・流入元ごとの訪問者と、その日に利用・登録した人（取り込むたびに案件ごとに作り直す。毎日の計画の材料。提案箱 #155）。host は「ほかのサイト」のサイト名（ほかは空）
+CREATE TABLE IF NOT EXISTS lp_channel_days (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  day TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  host TEXT NOT NULL DEFAULT '',
+  visitors INTEGER NOT NULL,
+  conv INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, day, channel, host)
+);
 -- ページの中での動き（公開サイトの lp_events から、取り込むたびに作り直す）。版ごと・イベントごとの人数
 CREATE TABLE IF NOT EXISTS lp_funnel (
   project_id INTEGER NOT NULL REFERENCES projects(id),

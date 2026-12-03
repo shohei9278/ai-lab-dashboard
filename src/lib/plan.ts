@@ -4,7 +4,7 @@ import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
 import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, spreadJudgeAtMs, spreadResult, trafficCapacity, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
-import { funnelText } from "./funnel";
+import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
 import { unsupportedNumbers } from "./numberCheck";
 import { jstDay, postPromo, safetyQuota } from "./sns";
@@ -348,6 +348,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     dayContextText(now.day, weather),
     `実験の累計: 案件${h.projects}件・公開${h.published}件・育てる段階${h.continued}件・撤退${h.killed}件 / 撤退の理由: ${ends.map((e) => `${e.label}${e.n}件`).join("・") || "まだなし"}`,
     `全案件の1日ごとの数字（直近7日）: ${daily}`,
+    channelDaysText(),
     outsideText(),
     researchText() || "調べたこと: まだない",
     `公開中の案件:\n${projectLines.join("\n") || "（なし）"}`,
@@ -495,7 +496,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - idea_aim: 次のアイデア出しで、どのねらいの案を優先して案件にするか（今のネックに効くもの）。aim は spread（広がる: 見た人が触ってシェアし、広げる）・useful（役に立つ: 困りごとの道具。検索などで来る）・return（また来てもらう）・demand（需要を確かめる: 事前登録LP）のどれか、why に理由（ネックと数字から）。選ぶと、次のアイデア出しでは各社がそのねらいの案を少なくとも1件ずつ出し、そのねらいに5点以上で選べる案があれば、1件目はその中で点のいちばん高い案になる（なければ、ふつうの点の高い順。2件目からは、ねらいに関係なく点の高い順。選ばなければ全部点の高い順）。新しい案件を休む日・今ある案件に集中する日も決める（その日に運営者が手でアイデアを出すことがあり、そのときに使う。12/2 に運営者が決めた）。null は、どのねらいが今のネックに効くか決めにくいときだけ
 - goals: 今日の目標の数字（visits = 全案件の訪問の合計、conversions = 登録・利用の合計）。直近の数字から、背伸びすれば届く値にする
 - prediction: 目標とは別に、この計画を実行したら、今日の訪問と登録・利用は実際にいくつになると思うか（願望ではなく予想。目標と同じでなくてよい）と、その理由。最近の計画の「予想→実測」のずれを見て、楽観・悲観に偏っていたら直す
-- review: 最近の計画の予定と目標が、実際どうだったか。効いた手・効かなかった手と、今日それをどう変えるか（最初の計画なら、今の状況のまとめ）。運営者に頼んだことをやってもらえた場合は、その前後で数字がどう変わったかも見る。朝会でほかの社員の意見が出ていれば、取り入れたもの・取り入れなかったものと理由も一言ずつ
+- review: 最近の計画の予定と目標が、実際どうだったか。効いた手・効かなかった手と、今日それをどう変えるか（最初の計画なら、今の状況のまとめ）。運営者に頼んだことをやってもらえた場合は、その前後で数字がどう変わったかも見る。材料の「昨日と一昨日の流入元」に、昨日の訪問が前の7日の平均の${SPIKE_RATIO}倍を超えたとあるときは、どの流入元で増えたかを、流入元の名前と人数で書く（投稿のリンク以外で増えたなら、それがどこか）。朝会でほかの社員の意見が出ていれば、取り入れたもの・取り入れなかったものと理由も一言ずつ
 - voice: 社員としてのひとこと（つぶやき程度、60文字以内）。感想・気づき・心配・ダメ出し・試したいことなど何でもよい。数字や出来事は材料にあるものだけを使い、体験談は作らない
 - research: 今の判断に効くのに分からないことがあれば、Webの公開情報で調べてもらう問いを1件だけ（例: 「#35 が使われない原因が分からない。類似の無料ツールを調べ、すでに無料でできることと、#35 に足りないことを確かめる」）。{"question":"分からないこと","why":"分かるとどの判断が変わるか","how":"どう調べるか","project_id":案件の番号（全体についてなら null）}。調べなくても決められる日・Webでは分からないこと（自社の利用者の気持ちなど）・最近調べたことと同じ問いは null。結果は翌朝の材料に出典つきで入る
 - voice_effects: 外の声（実際の人の反応）や調べたことを根拠に、今日の計画で何かを変えたときだけ。[{"voice_ids":[声の番号],"research_ids":[調べものの番号],"project_id":案件の番号,"change":"何をどう変えたか"}]。外の声はAIどうしの解釈より優先する

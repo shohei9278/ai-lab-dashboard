@@ -1,0 +1,55 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { db } from "../src/lib/db";
+import { channelDays } from "../src/lib/channels";
+import { channelDaysText } from "../src/lib/funnel";
+import { jstDay } from "../src/lib/sns";
+
+// 提案箱 #155: 毎日の計画に、昨日と一昨日の流入元の内訳（全案件の合計）を渡す
+
+const posts = new Map([["xpost123", "x"]]);
+
+test("日ごとの流入元: 1日ごとに、その日に最初に来た元で1人と数え、同じ日の利用・登録を数える（版はまたぐ）", () => {
+  const views = [
+    { day: "2026-12-02", version: 1, visitor_id: "a", source: "xpost123" },
+    { day: "2026-12-02", version: 2, visitor_id: "a", referrer: "https://www.google.com/" }, // 同じ日の2回目は数えない
+    { day: "2026-12-02", version: 2, visitor_id: "b", referrer: "https://www.google.co.jp/" },
+    { day: "2026-12-02", version: 2, visitor_id: "c", referrer: "https://blog.example.com/x?id=1" },
+    { day: "2026-12-03", version: 2, visitor_id: "a", referrer: "https://www.google.com/" }, // 別の日は、その日の元で数える
+  ];
+  const conv = [{ day: "2026-12-02", version: 2, visitor_id: "b" }, { day: "2026-12-03", version: 2, visitor_id: "c" }, { day: "2026-12-02", version: 2, visitor_id: null }];
+  const rows = channelDays(views, conv, posts).sort((x, y) => `${x.day}${x.channel}`.localeCompare(`${y.day}${y.channel}`));
+  assert.deepEqual(rows, [
+    { day: "2026-12-02", channel: "other", host: "blog.example.com", visitors: 1, conv: 0 },
+    { day: "2026-12-02", channel: "search", host: "", visitors: 1, conv: 1 },
+    { day: "2026-12-02", channel: "x", host: "", visitors: 1, conv: 0 },
+    { day: "2026-12-03", channel: "search", host: "", visitors: 1, conv: 0 },
+  ]);
+});
+
+test("計画の材料: 昨日と一昨日の流入元を全案件で合計し、ほかのサイトは上位3件まで。デモは除き、跳ねた日は書く", () => {
+  const now = Date.now();
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const add = (demo: number) => Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, demo) VALUES ('流入', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', ?)").run(demo).lastInsertRowid);
+  const a = add(0);
+  const b = add(0);
+  const demo = add(1);
+  const ins = db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, ?, ?, ?, ?)");
+  ins.run(a, day(1), "x", "", 3, 1);
+  ins.run(b, day(1), "x", "", 2, 0);
+  ins.run(a, day(1), "search", "", 10, 6);
+  ins.run(demo, day(1), "index", "", 50, 50);
+  for (const [h, n] of [["a.example", 5], ["b.example", 4], ["c.example", 3], ["d.example", 2], ["e.example", 1]] as const) ins.run(b, day(1), "other", h, n, 0);
+  const metric = db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, ?, 0, 'real')");
+  for (let back = 2; back <= 8; back++) metric.run(a, day(back), 2);
+  metric.run(a, day(1), 30);
+  const text = channelDaysText(now);
+  assert.match(text, new RegExp(`昨日（${day(1)}）: X 5人（利用・登録1） / 検索 10人（利用・登録6） / ほかのサイト（a.example） 5人（利用・登録0） / ほかのサイト（b.example） 4人（利用・登録0） / ほかのサイト（c.example） 3人（利用・登録0） / ほかのサイト（そのほか2件） 3人（利用・登録0）`));
+  assert.doesNotMatch(text, /公開サイトの一覧/);
+  assert.match(text, new RegExp(`一昨日（${day(2)}）: 記録なし`));
+  assert.match(text, /昨日の訪問30人は、その前の7日の平均2人の1.5倍を超えた/);
+  db().prepare("DELETE FROM metrics WHERE project_id = ? AND day = ?").run(a, day(1));
+  metric.run(a, day(1), 3);
+  assert.doesNotMatch(channelDaysText(now), /倍を超えた/);
+});
