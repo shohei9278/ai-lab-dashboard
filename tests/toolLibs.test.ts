@@ -189,7 +189,8 @@ test("ツールのチェックの AI に、枠が hidden を必ず効かせる�
   const p = { solution: "返信の文体から世代を当てる", brief: null } as unknown as Parameters<typeof toolReviewSystem>[0];
   const sys = toolReviewSystem(p);
   assert.match(sys, /\[hidden\]\{display:none!important\} を差し込む/);
-  assert.match(sys, /!important を付けた要素のときだけ hidden が効かない/);
+  assert.match(sys, /!important を付け、しかも詳細度が \[hidden\] と同じか高い/);
+  assert.match(sys, /:where\(\) や要素名だけで指定したものは、!important でも hidden が勝つ/); // PR #298 の ai-review の指摘
   // 伝えている中身が、実際の枠と同じであること（枠の作りが変わったら、ここも直す）
   assert.ok(wrapToolHtml("<p>x</p>").includes("[hidden]{display:none!important}"));
 });

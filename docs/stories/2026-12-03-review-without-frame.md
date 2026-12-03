@@ -23,7 +23,7 @@
 - 運営者が、チェックの AI に枠のことを伝える直しをすると決めた（改善の記録 `src/data/interventions/review-hidden-note.json`）。
 
 ## どうなったか
-- この PR で、ツールのチェックの AI への指示に「枠は [hidden]{display:none!important} を差し込むので、クラスで display を決めた要素でも hidden は効く。!important を付けたときだけ効かない」という前提を足した。
+- この PR で、ツールのチェックの AI への指示に「枠は [hidden]{display:none!important} を差し込むので、クラスで display を決めた要素でも hidden は効く。効かないのは、display に !important を付け、詳細度が [hidden] と同じか高い（クラス・id などで指定した）ときだけ」という前提を足した。最初は「!important を付けたときだけ効かない」と言い切っていたが、ai-review が「:where() のように詳細度が低ければ、!important でも hidden が勝つ」と指摘し、条件を詳しくした。
 - #79 の第3版は、運営者がプレビューで「集計中…」が消えるかを確かめてから、承認するか直させるかを決める。12/3 の時点では、まだ確かめていない。
 
 ## まだ分からないこと
