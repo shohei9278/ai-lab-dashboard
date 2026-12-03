@@ -6,7 +6,7 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 import type { ApiNeedView } from "@/lib/toolApiApproval";
 import { ToolApiApproval } from "./ToolApiApproval";
 
-export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMinVisits, publicUrl, isTool, building, demo, deepNoData = false, missingWait = false, needs = null, apis = [], apiDigest = "", apisApproved = false, resume = null }: {
+export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMinVisits, publicUrl, isTool, building, scheduled = false, demo, deepNoData = false, missingWait = false, needs = null, apis = [], apiDigest = "", apisApproved = false, resume = null }: {
   // 人の作業待ち（人が許す仕組みや、人が用意するものが要るじっくり案件）。要るものの一覧
   needs?: { label: string; what: string; why: string; ready: boolean }[] | null;
   apis?: ApiNeedView[]; // 人の作業待ちのうち、外部の API の決まり（承認と却下。ToolApiApproval）
@@ -16,6 +16,7 @@ export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMi
   missingWait?: boolean; // 仕組み待ち（今ない仕組みが要る案件。MissingWaitCard）。作り始めるボタンを出さず、見送るだけにする
   deepNoData?: boolean; // じっくり案件で、まだ承認したデータがない（止まっていたら、ツールではなくデータの下書きからやり直す）
   building: { what: string; since: number } | null; // AIが今作業中なら、その内容
+  scheduled?: boolean; // 公開を予約して、時刻まで「作成」のまま待っている（止まっているのではない。ScheduledPublishCard を出す。PR #285 で直し忘れていた）
   resume?: { stopped: string; then: string } | null; // 途中で止まったとき: 何が止まったかと、「やり直す」を押すと何が起きるか（サーバーの resumePlan。やり直しと同じ判定）
   publicUrl: string | null; // 実際に公開しているときだけ入る
 }) {
@@ -24,8 +25,8 @@ export function ProjectActions({ id, convNoun, stage, hasLp, hasPending, judgeMi
   const [signups, setSignups] = useState("");
   const [adSpend, setAdSpend] = useState("");
 
-  // 作成・修正の途中で止まったとき用（AIの呼び出しの失敗や、作業中のサーバーの立ち上げ直し。サーバー側の isStuck と同じ条件）
-  const stuck = !hasPending && !building && (stage === "idea" || stage === "lp");
+  // 作成・修正の途中で止まったとき用（AIの呼び出しの失敗や、作業中のサーバーの立ち上げ直し。サーバー側の isStuck と同じ条件。公開を予約して待っているものは止まっていない）
+  const stuck = !hasPending && !building && !scheduled && (stage === "idea" || stage === "lp");
   const thing = isTool ? "ツール" : "LP";
 
   // 実際に公開しているLPは、訪問と登録が自動で入る。人が入れるのは広告費だけ
