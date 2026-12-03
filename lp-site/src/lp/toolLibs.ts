@@ -7,11 +7,13 @@
 //   local: 同じ名前をツールが自分で作った（あれば bare だけでは使っているとみなさない）。漏れても、公開前の自動テスト（ブラウザ）で「定義されていない」エラーとして見つかる
 // - sha256: 置いた中身の印。中身が変わったら、テスト（tests/toolLibs.test.ts）が止める（手で書き換えた・取り直して中身が変わったのを見落とさないため）
 // - 一覧にないライブラリは使えない。使いたかったものは、アイデアの lib_wish・ツールの lab-lib-wish に書いてもらい、多いものから運営者が足すかを決める（libWishes.ts）
+// idea: アイデア出しの AI に、どんな遊びに向いているかを伝える一言（使うと面白くなる案で、solution に使い方を書いてもらうため。12/3 に運営者が決めた）
 // 外部のライブラリを読み込まない（ダッシュボードと公開サイトの両方から読む）
 
 export const TOOL_LIBS = {
   matter: {
     npm: "matter-js", version: "0.20.0", file: "build/matter.min.js", license: "MIT", global: "Matter",
+    idea: "物を積む・倒す・落とす・転がす・ぶつける遊び（本物の重さや跳ね返りで動く）",
     use: "2D の物理（積む・落とす・転がす・ぶつける）。window.Matter（Engine・Bodies・Composite・Runner など）。描画は自分の canvas に書くか Matter.Render を使う",
     sha256: "7fbf5a984d578e43dfe1fec61a822e22ebffda16222004cb16fc01359f84af6a",
     globalRef: /\bwindow\s*\.\s*Matter\b/,
@@ -20,6 +22,7 @@ export const TOOL_LIBS = {
   },
   confetti: {
     npm: "canvas-confetti", version: "1.9.3", file: "dist/confetti.browser.js", license: "ISC", global: "confetti",
+    idea: "当たり・クリア・結果が出た瞬間の演出",
     use: "紙吹雪の演出。window.confetti。枠の中では作業用のスレッドを使えないので、confetti.create(自分の canvas, { resize: true, useWorker: false }) で作ったものを呼ぶ",
     sha256: "230474c8b50d1b767e47da028111c2a38991eb0b2d5ee61ea9a9ec31af65cf77",
     globalRef: /\bwindow\s*\.\s*confetti\b/,
@@ -31,6 +34,7 @@ export const TOOL_LIBS = {
     npm: "simplex-noise", version: "2.4.0", file: "simplex-noise.js", license: "MIT", global: "SimplexNoise",
     // 中に含まれる乱数の作り方（Alea）の作者の表示（simplex-noise.js の中のコメントにある。PR #276 の ai-review の指摘）
     notices: ["Includes Alea (seedable random number generator) by Johannes Baagøe, 2010, MIT License"],
+    idea: "地形・雲・波・揺れ・模様などが、1回ずつ違う形で自然に動く遊び",
     use: "なめらかな乱数（地形・雲・揺れ・模様）。new window.SimplexNoise(乱数の関数) で作り、noise2D(x, y)・noise3D(x, y, z) を呼ぶ",
     sha256: "42d19d8414cdb683f03d1866fbfe8c8a374bccd39d7d203f5c3e3e60e8ae9cfc",
     globalRef: /\bwindow\s*\.\s*SimplexNoise\b/,
@@ -42,6 +46,8 @@ export const TOOL_LIBS = {
   // 3D の物理は入れない（物が転がる・倒れるが要る案が続けば、使いたいライブラリの集計を見て足すかを決める）
   three: {
     npm: "three", version: "0.170.0", file: "build/three.cjs", license: "MIT", global: "THREE", wrap: "cjs",
+    // 作る側の決まり（use の最後の「3D が遊びの中心のときだけ」）と同じ基準をアイデア出しにも渡す（PR #302 の ai-review の指摘）
+    idea: "立体・光・影で見せる遊び（回して眺める・奥へ進む・立体の物を作る など）。3D が遊びの中心のときだけ（2D の遊びの一部だけを立体にする案には使わない）",
     use: "3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない。重い（約70万文字）ので、3D が遊びの中心のときだけ使う",
     sha256: "648a309420df7db82bcaecddbc3e4382e51ae4edf95354d723c36447b777e4ef",
     globalRef: /\bwindow\s*\.\s*THREE\b/,
