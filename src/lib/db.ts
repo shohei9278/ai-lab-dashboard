@@ -773,6 +773,7 @@ export function db(): Database.Database {
   if (g.__aiLabSchema !== version) {
     g.__aiLabDb.exec(SCHEMA);
     addColumns(g.__aiLabDb);
+    splitAutoPublishReasons(g.__aiLabDb);
     g.__aiLabSchema = version;
   }
   return g.__aiLabDb;
@@ -992,6 +993,27 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
       })();
     }
   }
+}
+
+// 前の形の予約公開の経過（auto-publish の本文の最後に、AI が決めた時刻の理由が入っていた）を、今の形に直す
+// 理由は 'publish-time' の経過に分ける（来訪者には伏せ、運営者には残す。viewer.ts の maskEventMessage。提案箱 #146 の PR #295 のレビューの指摘）
+// 今の形の行は当てはまらないので、何度動いても同じ結果になる
+const OLD_AUTO_PUBLISH = /^(全自動のため、人の承認なしで公開を予約しました（AIのチェック: 問題なし）。(.+?)に公開します)（([\s\S]*)）$/;
+export function splitAutoPublishReasons(conn: Database.Database) {
+  const rows = conn.prepare("SELECT id, at, project_id, message FROM events WHERE kind = 'auto-publish' AND message LIKE '全自動のため、人の承認なしで公開を予約しました%）'").all() as { id: number; at: string; project_id: number | null; message: string }[];
+  const old = rows.flatMap((r) => {
+    const m = OLD_AUTO_PUBLISH.exec(r.message);
+    return m ? [{ ...r, head: m[1], label: m[2], reason: m[3] }] : [];
+  });
+  if (!old.length) return;
+  const update = conn.prepare("UPDATE events SET message = ? WHERE id = ?");
+  const insert = conn.prepare("INSERT INTO events (at, project_id, actor, kind, message) VALUES (?, ?, 'system', 'publish-time', ?)");
+  conn.transaction(() => {
+    for (const r of old) {
+      update.run(r.head, r.id);
+      insert.run(r.at, r.project_id, `公開の時刻: AI が${r.label}に公開すると決めました（${r.reason}）`);
+    }
+  })();
 }
 
 export type RunRow = {

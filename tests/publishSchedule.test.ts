@@ -1,9 +1,10 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db, saveSettings } from "../src/lib/db";
+import { db, saveSettings, splitAutoPublishReasons } from "../src/lib/db";
 import { checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, parseJstTime } from "../src/lib/publishSchedule";
-import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
+import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, logAutoPublishScheduled, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
+import { maskEventsForGuest } from "../src/lib/viewer";
 import { postOnPublish } from "../src/lib/sns";
 
 // 予約公開（12/2 に運営者が決めた）と、公開した直後の宣伝を8〜22時に限る（提案箱 #143）
@@ -168,4 +169,38 @@ test("AI が予約した案件を取り消したら、全自動で公開した�
   await assert.rejects(decide(ap, "approve", undefined, { publishAt: at }), /デモの案件/);
   assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
   assert.equal(getProject(demo)!.publish_at, null);
+});
+
+test("AI が公開を予約した経過: 理由は 'publish-time' に分け、来訪者には伏せる（提案箱 #146）", () => {
+  const id = addProject("理由を伏せる");
+  const reason = "通勤の帰りに見てもらうための理由";
+  logAutoPublishScheduled(id, jst("2026-12-02 19:00"), reason);
+  const rows = db().prepare("SELECT kind, message FROM events WHERE project_id = ? ORDER BY id").all(id) as { kind: string; message: string }[];
+  const auto = rows.find((e) => e.kind === "auto-publish")!;
+  const time = rows.find((e) => e.kind === "publish-time")!;
+  assert.ok(!auto.message.includes(reason)); // 来訪者に見せる経過に、AI の理由を入れない
+  assert.ok(time.message.includes(reason));
+  const guest = maskEventsForGuest(rows, false);
+  assert.ok(guest.every((e) => !e.message.includes(reason)));
+  assert.equal(guest.find((e) => e.kind === "publish-time")!.message, "（デモ表示）AIが決めた公開の時刻の理由は伏せています");
+  assert.equal(guest.find((e) => e.kind === "auto-publish")!.message, auto.message);
+  assert.ok(maskEventsForGuest(rows, true).find((e) => e.kind === "publish-time")!.message.includes(reason)); // 運営者には今のまま
+});
+
+test("前の形の予約公開の経過は、理由を 'publish-time' に分け直し、来訪者には伏せ、運営者には残す（PR #295 のレビューの指摘）", () => {
+  const id = addProject("前の形の経過");
+  const reason = "通勤の帰り（19時ごろ）に見てもらう。決まったときには投稿してよい時間を過ぎていたので、次の朝8時にした";
+  const head = "全自動のため、人の承認なしで公開を予約しました（AIのチェック: 問題なし）。12/2 19:00に公開します";
+  db().prepare("INSERT INTO events (at, project_id, actor, kind, message) VALUES ('2026-12-02 01:00:00', ?, 'system', 'auto-publish', ?)").run(id, `${head}（${reason}）`);
+  db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'system', 'auto-publish', ?)").run(id, "全自動のため、人の承認なしで公開しました（AIのチェック: 問題なし）");
+  splitAutoPublishReasons(db());
+  splitAutoPublishReasons(db()); // 2回動いても、経過が増えない
+  const rows = db().prepare("SELECT kind, message, at FROM events WHERE project_id = ? ORDER BY id").all(id) as { kind: string; message: string; at: string }[];
+  assert.deepEqual(rows.map((e) => e.kind), ["auto-publish", "auto-publish", "publish-time"]);
+  assert.equal(rows[0].message, head);
+  assert.equal(rows[1].message, "全自動のため、人の承認なしで公開しました（AIのチェック: 問題なし）"); // 理由のない経過は変えない
+  assert.equal(rows[2].message, `公開の時刻: AI が12/2 19:00に公開すると決めました（${reason}）`);
+  assert.equal(rows[2].at, "2026-12-02 01:00:00"); // 元の経過と同じ時刻
+  assert.ok(maskEventsForGuest(rows, false).every((e) => !e.message.includes(reason)));
+  assert.ok(maskEventsForGuest(rows, true).some((e) => e.message.includes(reason)));
 });

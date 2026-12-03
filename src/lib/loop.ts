@@ -2267,7 +2267,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
         if (at !== when.at) when.reason = `${when.reason}。決まったときには投稿してよい時間を過ぎていたので、次の朝8時にした`;
         when.at = at;
         db().transaction(() => { markAuto(); schedulePublish(projectId, when.at, "ai", when.reason); })();
-        logEvent(projectId, "system", "auto-publish", `全自動のため、人の承認なしで公開を予約しました（AIのチェック: 問題なし）。${jstLabel(when.at)}に公開します（${when.reason}）`);
+        logAutoPublishScheduled(projectId, when.at, when.reason);
         return;
       }
       logEvent(projectId, "system", "publish-time", `公開の時刻: AI がすぐ公開すると決めました（${when.reason}）`);
@@ -3136,6 +3136,11 @@ export async function addMetrics(projectId: number, rows: { day: string; visits:
 // ---- 予約公開（publishSchedule.ts。12/2 に運営者が決めた） ----
 
 // 公開を予約する（「作成」のまま、時刻まで待つ。途中で止まった案件とは見なさない）
+// AI が公開を予約したときの経過。AI が決めた理由は 'publish-time' の経過に分ける（来訪者には伏せる。viewer.ts の maskEventMessage。提案箱 #146）
+export function logAutoPublishScheduled(projectId: number, at: number, reason: string) {
+  logEvent(projectId, "system", "auto-publish", `全自動のため、人の承認なしで公開を予約しました（AIのチェック: 問題なし）。${jstLabel(at)}に公開します`);
+  logEvent(projectId, "system", "publish-time", `公開の時刻: AI が${jstLabel(at)}に公開すると決めました（${reason}）`);
+}
 export function schedulePublish(projectId: number, at: number, by: "human" | "ai", reason: string | null) {
   db().prepare("UPDATE projects SET publish_at = ?, publish_at_by = ?, publish_at_reason = ? WHERE id = ?").run(toDbTime(at), by, reason, projectId);
 }
