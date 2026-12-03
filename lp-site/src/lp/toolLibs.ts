@@ -43,9 +43,10 @@ export const TOOL_LIBS = {
   three: {
     npm: "three", version: "0.170.0", file: "build/three.cjs", license: "MIT", global: "THREE", wrap: "cjs",
     use: "3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない。重い（約70万文字）ので、3D が遊びの中心のときだけ使う",
-    sha256: "f8cef3faa6f8436285294d8ca064e162fc11412a4001b0db0473f1a50760a20d",
+    sha256: "648a309420df7db82bcaecddbc3e4382e51ae4edf95354d723c36447b777e4ef",
     globalRef: /\bwindow\s*\.\s*THREE\b/,
-    bare: /(?<![.\w$])THREE\s*\./,
+    // matter と同じく、分割代入（const { Scene } = THREE;）や別名（var T = THREE;）も見つける（PR #296 のレビューで見つけた）
+    bare: /(?<![.\w$])THREE\s*(?:\.|;|,|\)|\}|$)/m,
     local: /\b(?:var|let|const|function|class)\s+THREE\b/,
   },
 } as const;

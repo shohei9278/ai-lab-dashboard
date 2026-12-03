@@ -78,6 +78,9 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   assert.equal(missing("<script>var scene = new THREE.Scene();</script>").length, 1, "THREE（12/3 に足した）");
   assert.deepEqual(missing(`<script>var scene = new THREE.Scene();</script>${tag(["three"])}`), [], "three を書けば止めない");
   assert.deepEqual(missing("<h1>THREE TWO ONE</h1><script>var a = 1;</script>"), [], "画面の文の中の THREE");
+  // 分割代入・別名も見つける（PR #296 のレビューで見つけた）
+  assert.equal(missing("<script>const { Scene, Mesh } = THREE;</script>").length, 1, "THREE の分割代入");
+  assert.equal(missing("<script>var T = THREE; var s = new T.Scene();</script>").length, 1, "THREE の別名");
   assert.deepEqual(missing("<script>const effects = { confetti() {} }; effects.confetti();</script>"), [], "別のものの同じ名前のメソッド");
   assert.deepEqual(missing("<h1>Dark Matter ガチャ</h1><script>var a = 1;</script>"), [], "画面の文の中の言葉");
   assert.deepEqual(missing("<script>const Matter = { Engine: 1 }; Matter.Engine;</script>"), [], "自分で作った同じ名前");
@@ -150,6 +153,8 @@ test("枠の中で動く: 埋め込んだ three.js（window.THREE）で立体を
       var out = {};
       try {
         out.revision = THREE.REVISION;
+        // three.js を縮めるときに足された補助の変数は、関数の中に入っていて、ツールと同じ場所に出ていない（PR #296 のレビューで見つけた）
+        out.globals = Object.keys(window).filter(function (k) { return /^[A-Za-z_$][\w$]?$/.test(k); });
         var scene = new THREE.Scene();
         var camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
         camera.position.z = 3;
@@ -167,8 +172,9 @@ test("枠の中で動く: 埋め込んだ three.js（window.THREE）で立体を
     await page.setContent('<iframe id="f" sandbox="allow-scripts"></iframe><script>addEventListener("message", function (e) { if (e.data && e.data.result) window.__result = e.data.result; });</script>');
     await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
     await page.waitForFunction("!!window.__result", null, { timeout: 10000 });
-    const r = await page.evaluate("window.__result") as { revision?: string; mesh?: boolean; render?: true | string; error?: string };
+    const r = await page.evaluate("window.__result") as { revision?: string; mesh?: boolean; render?: true | string; error?: string; globals?: string[] };
     assert.equal(r.error, undefined);
+    assert.deepEqual(r.globals, [], "1〜2文字の名前が大域に出ていない");
     assert.equal(r.revision, "170");
     assert.equal(r.mesh, true);
     // 描くには WebGL が要る。テストのブラウザで WebGL が使えないときは、描くところだけ飛ばす（作る・組み立てるところまでは確かめる）
