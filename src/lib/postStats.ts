@@ -143,6 +143,13 @@ ${recent.map(fmtPlaceType).join("\n") || "- （直近14日の宣伝の投稿は�
 ${all.map(fmtPlaceType).join("\n")}`;
 }
 
+// アイデア出しに渡す文（12/3 に運営者が決めた。案の channel（最初の届け方）を、どこで何が効いたかを知ったうえで書いてもらうため）
+export function postStatsIdeaText(): string {
+  const t = postStatsText();
+  // 「参考のヒント（使わなくてよい）」の外に、別の節として置く（ヒントの中だと、使い方を書いても使わなくてよいと読めるため。PR #299 の ai-review の指摘）
+  return t ? `\n\n宣伝の${t}\n使い方（上の参考のヒントとは別。使わなくてよいものではない）: 案の channel（最初の利用者がいる場所と届け方）と、どの場所・時間帯・切り口で広げるかを決めるときは、対象者に合う場所かを見たうえで、この集計を使う。成果は、ツールなら利用、事前登録LPなら登録で見る（PR #299 の ai-review の指摘）。案と同じ型（遊ぶツール・役立つツール・事前登録LP）の行を優先し、成果が出た場所を選ぶ。訪問はあっても成果が出ていない場所だけに頼る案にしない` : "";
+}
+
 // 毎日の計画のAIに渡す文
 export function postStatsText(): string {
   const s = postStats();

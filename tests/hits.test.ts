@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { followerHistory, hitGroups, hitRows, hitsText, maybeRecordFollowers, useRate, type HitRow } from "../src/lib/hits";
+import { followerHistory, hitGroups, hitRows, hitsScoreText, hitsText, maybeRecordFollowers, useRate, type HitRow } from "../src/lib/hits";
 import { jstToday } from "../src/lib/loop";
 
 const X_ENV = { X_API_KEY: "k", X_API_SECRET: "s", X_ACCESS_TOKEN: "t", X_ACCESS_SECRET: "ts" };
@@ -89,6 +89,28 @@ test("当たりの記録: ねらい・ジャンルごとに、遊んだ人・シ
   assert.match(text, /利用率だけを追わない/);
   // 当たりの決まり方は、ねらいごとに書き分ける（PR #297 の ai-review の指摘）
   assert.match(text, /広がる では遊んだ人とシェア、ほかのねらいでは育てる段階に入ったか/);
+  // 採点の AI にも、同じ成績の行を渡す。使い方は採点向け（当たったジャンルだからと決めつけない。12/3 に運営者が決めた）
+  const score = hitsScoreText();
+  assert.match(score, /このラボの最近の成績/);
+  assert.match(score, /広がる・ガチャ・診断: 2件（判定済み2件のうち当たり1件）\/ 訪問 計86人/);
+  assert.match(score, /当たったジャンルだから高く、外れたジャンルだから低く、と決めつけない/);
+  assert.doesNotMatch(score, /3割以上は、まだ試していないジャンル/); // アイデア出し向けの使い方は入れない
+  assert.match(score, /需要を確かめる（事前登録LP）の案は、登録率で見て、利用率の見方は使わない/); // PR #299 の ai-review の指摘
+});
+
+test("需要を確かめる（事前登録LP）の行は、遊んだ・使った人と利用率ではなく、事前登録した人と登録率で出す（PR #299 の ai-review の指摘）", () => {
+  const row = (id: number, aim: "demand" | "useful", visits: number, plays: number): HitRow => ({ id, title: "t", aim, genre: "計算", publishedDay: "2026-11-20", visits, plays, shares: 0, hit: null, followersGain: null });
+  const add = (aim: string, signups: number) => {
+    const id = Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, genre, published_at) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', ?, ?, '登録率の確かめ', datetime('now', '-3 days'))`).run(aim === "demand" ? "lp" : "tool", aim).lastInsertRowid);
+    db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, date('now'), 20, ?, 0, 0, 'real', 1)").run(id, signups);
+  };
+  add("demand", 2);
+  add("useful", 5);
+  const text = hitsText();
+  assert.match(text, /需要を確かめる・登録率の確かめ: 1件（判定済み0件のうち当たり0件）\/ 訪問 計20人・事前登録した人 計2人（登録率 10%）/);
+  assert.match(text, /役に立つ・登録率の確かめ: 1件（判定済み0件のうち当たり0件）\/ 訪問 計20人・遊んだ・使った人 計5人（利用率 25%）/);
+  assert.match(text, /需要を確かめる（事前登録LP）の行は、登録率で見る/);
+  assert.equal(hitGroups([row(1, "demand", 10, 1)])[0].plays, 1);
 });
 
 test("利用率は、案件ごとの利用率の平均ではなく、ジャンルの合計どうしで出す（PR #297 の ai-review の指摘）", () => {
