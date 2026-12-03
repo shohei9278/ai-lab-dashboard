@@ -44,6 +44,7 @@ export async function POST(req: Request) {
   if (typeof body.playVideoOnPublish === "boolean") patch.playVideoOnPublish = body.playVideoOnPublish;
   if (typeof body.fullAuto === "boolean") patch.fullAuto = body.fullAuto;
   if (typeof body.autoPublishTiming === "boolean") patch.autoPublishTiming = body.autoPublishTiming;
+  if (typeof body.spreadOnPause === "boolean") patch.spreadOnPause = body.spreadOnPause;
   if (typeof body.toolRoutineAuto === "boolean") patch.toolRoutineAuto = body.toolRoutineAuto;
   if (typeof body.toolRoutineFixHeld === "boolean") patch.toolRoutineFixHeld = body.toolRoutineFixHeld;
   if (typeof body.toolRoutineNormal === "boolean") patch.toolRoutineNormal = body.toolRoutineNormal;

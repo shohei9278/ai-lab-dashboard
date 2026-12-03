@@ -55,6 +55,8 @@ export type PlanContent = {
   focus: string; // 今日の方針を1文で
   goals: { metric: GoalMetric; target: number; why: string }[];
   pause_reason: string;
+  // 当たりの兆しで休むと決めたか（朝会がその案件に集中する日。毎日の自動実行は、この日は「広がる」も作らない。PR #289 の ai-review の指摘）
+  pause_hot?: boolean;
   // 目標とは別の「実際にこうなると思う」予想（控えめな目標を立てるAIが有利にならないよう、実測と並べて答え合わせする）
   prediction?: { visits: number; conversions: number; why: string };
   // 朝会で、担当より先に出たほかの社員の意見（今いちばんのネックと、今日やるべきこと）
@@ -243,6 +245,15 @@ export function planIdeaNote(): string {
   const p = todayPlan();
   return p?.idea_note ? `\n\n今の課題（今日の計画で、全案件を振り返ってAIが決めたもの。踏まえて考えること）: ${p.idea_note}` : "";
 }
+// 今日の朝会が、当たりの兆しで新しい案件づくりを休むと決めたか（朝会の時点の判断を使う。自動実行の時点で兆しが消えていても、朝会の方針のまま）
+// 印のない前の計画は、休む理由が当たりの兆しから始まるかで見る
+export function planPausedForHot(): boolean {
+  const p = todayPlan();
+  if (!p?.pause_new) return false;
+  const c = JSON.parse(p.content) as PlanContent;
+  return c.pause_hot ?? (c.pause_reason ?? "").startsWith("当たりの兆し（");
+}
+
 export function planPausesNew(): string | null {
   const p = todayPlan();
   if (!p?.pause_new) return null;
@@ -478,7 +489,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 時刻は今より後で、投稿は${POST_START}〜${POST_END}時の間（"HH:MM"）。使える場所（自動で投稿できる場所）以外には予定を入れない
 - 安全装置（場所ごとの1日の投稿数）を超える予定は入れない。安全装置は異常を止めるための値で、目標ではない
 - 費用は、1訪問あたりではなく1成果あたりで比べる（お金のかかる場所でも、1成果あたりが安ければ増やしてよい）。今月の予算の残りは超えない
-- pause_new: ネックが「届かない」なのに新しい案件を増やしても届かない案件が増えるだけ、のようなときは true にして、今日は新しい案件づくりを休む
+- pause_new: ネックが「届かない」なのに新しい案件を増やしても届かない案件が増えるだけ、のようなときは true にして、今日は新しい案件づくりを休む${s.spreadOnPause ? "（「広がる」の案件はほかと別の枠で数えるので、休む日も枠が空いていれば作られる。休むのは「広がる」以外。当たりの兆しがある日は「広がる」も休む）" : ""}
 - 当たりの兆し: 材料の「当たりの兆し」に案件があるときは、新しい案件づくりを休み（pause_new は自動で true になる）、その案件に集中する。宣伝は、跳ねた場所・切り口を残しつつ、別の切り口・場所も混ぜる（数はほかの投稿と同じく、成績と予算から決める。上の「上位3案件」の決まりより優先する）。ツールで「ページの自動改善: できる」なら、来た人が次も使いたくなる直し（機能を1つ足す・結果のあとに次の一手を出す・最初の画面を分かりやすくする）を improve で1件。同じ仕組みを別の対象者に向けた派生のアイデアは、次のアイデア出しに自動で渡すので、idea_note には書かなくてよい。数字が少ないので、review では「まだ偶然の可能性がある」ことも書く
 - idea_note: 次のアイデア出しに伝えたい、今の課題（例: 最初の利用者に届けやすい場所がはっきりした案を優先する）。なければ空
 - idea_aim: 次のアイデア出しで、どのねらいの案を優先して案件にするか（今のネックに効くもの）。aim は spread（広がる: 見た人が触ってシェアし、広げる）・useful（役に立つ: 困りごとの道具。検索などで来る）・return（また来てもらう）・demand（需要を確かめる: 事前登録LP）のどれか、why に理由（ネックと数字から）。選ぶと、次のアイデア出しでは各社がそのねらいの案を少なくとも1件ずつ出し、そのねらいに5点以上で選べる案があれば、1件目はその中で点のいちばん高い案になる（なければ、ふつうの点の高い順。2件目からは、ねらいに関係なく点の高い順。選ばなければ全部点の高い順）。新しい案件を休む日・今ある案件に集中する日も決める（その日に運営者が手でアイデアを出すことがあり、そのときに使う。12/2 に運営者が決めた）。null は、どのねらいが今のネックに効くか決めにくいときだけ
@@ -558,6 +569,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     goals: out.goals.filter((g) => isObj(g) && (g.metric === "visits" || g.metric === "conversions") && Number(g.target) > 0)
       .slice(0, 2).map((g) => ({ metric: g.metric, target: Math.round(Number(g.target)), why: String(g.why ?? "").slice(0, 200) })),
     pause_reason: out.pause_new ? String(out.pause_reason ?? "").slice(0, 400) : "",
+    pause_hot: hot.length > 0, // 新しい計画には、兆しがない日も印を残す（前の計画だけを、休む理由の書き出しで見分ける。PR #289 の ai-review の指摘）
     ...(isStr(out.post_mix) && out.post_mix.trim() ? { post_mix: out.post_mix.trim().slice(0, 400) } : {}),
     prediction: isObj(out.prediction) && Number.isFinite(Number(out.prediction.visits))
       ? { visits: Math.max(0, Math.round(Number(out.prediction.visits))), conversions: Math.max(0, Math.round(Number(out.prediction.conversions) || 0)), why: String(out.prediction.why ?? "").slice(0, 200) }

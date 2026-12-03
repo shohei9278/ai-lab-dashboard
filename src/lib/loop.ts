@@ -34,7 +34,7 @@ import { aimBasis, aimJudgeLine, capacityBasis, earlyJudgeDays, judgeAim, judgeB
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
-import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausesNew } from "./plan";
+import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
@@ -3609,6 +3609,20 @@ export function trafficCapacity(): { perDay: number; projects: number; visits: n
 
 const gDaily = globalThis as unknown as { __aiLabDailyRunning?: boolean };
 
+// 朝会が「新しい案件づくりを休む」と決めた日の、毎日の自動実行の扱い
+// 「広がる」はほかと別の枠で数えるので、設定（spreadOnPause）がオンなら、ほかのねらいだけを休んで「広がる」は作る（12/2 に運営者が決めた）
+// 朝会が当たりの兆しで休むと決めた日（その案件に集中する日。plan.ts の planPausedForHot）・「広がる」を出せない日（枠・1日の上限・「広がる」の配分だけが0）は、今までどおりすべて休む
+// 配分がすべて0は「どのねらいも同じ重さ」の意味（ふだんの日と同じ）なので、「広がる」も作る
+export function pausedDaily(paused: string, o: { spreadOnPause: boolean; blocks: Partial<Record<Aim, string>>; used: readonly Aim[]; hot: boolean }):
+  { skip: string } | { blocks: Partial<Record<Aim, string>> } {
+  const skip = { skip: `今日の計画で、新しい案件づくりを休むと決めたため休みました（${paused}）` };
+  if (!o.spreadOnPause || o.hot || o.blocks.spread || (o.used.length > 0 && !o.used.includes("spread"))) return skip;
+  const why = `今日の計画で、新しい案件づくりを休むと決めたため（${paused}。「広がる」は別の枠で数えるので作る）`;
+  const blocks: Partial<Record<Aim, string>> = {};
+  for (const a of AIM_KEYS) if (a !== "spread") blocks[a] = o.blocks[a] ?? why;
+  return { blocks };
+}
+
 export async function runDaily({ force = false } = {}): Promise<DailyResult> {
   if (gDaily.__aiLabDailyRunning) return { ran: false, message: "すでに実行中です", projectIds: [] };
   gDaily.__aiLabDailyRunning = true;
@@ -3637,7 +3651,11 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     const used = AIM_KEYS.filter((a) => weights[a] > 0);
     if ((used.length ? used : AIM_KEYS).every((a) => blocks[a])) return skip(`${[...new Set(Object.values(blocks))].join("。")}ため、アイデア出しを休みました`);
     const paused = planPausesNew();
-    if (paused) return skip(`今日の計画で、新しい案件づくりを休むと決めたため休みました（${paused}）`);
+    if (paused) {
+      const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot: planPausedForHot() });
+      if ("skip" in r) return skip(r.skip);
+      Object.assign(blocks, r.blocks);
+    }
 
     // 月の予算のペースに合わせて、今日新しく作る案件の数を決める（1件ごとの作り方は変えない）
     const b = budgetState();

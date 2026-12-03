@@ -2,7 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { aimBlocks, asksFirstChannel, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
+import { planPausedForHot } from "../src/lib/plan";
+import { aimBlocks, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
   Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, published_at, created_at)
@@ -15,6 +16,7 @@ const reset = () => db().prepare("DELETE FROM projects").run();
 test("広がる: 初めの値は 同時に7件・1日1本・3日で判定・当たりは遊んだ人20人かシェア3件・判定に要る訪問は20人", () => {
   const s = getSettings();
   assert.deepEqual([s.spreadMaxLive, s.spreadPerDay, s.spreadJudgeDays, s.spreadHitPlays, s.spreadHitShares, s.maxLive, s.spreadMinVisits], [7, 1, 3, 20, 3, 2, 20]);
+  assert.equal(s.spreadOnPause, true); // 朝会が休む日も「広がる」は作る（12/2 に運営者が決めた）
 });
 
 test("広がる: 集客中の上限は、ほかのねらいと別に数える", () => {
@@ -290,4 +292,42 @@ test("早めの判断: AI には、日数での判断と同じく、最初の届
   for (const t of ["early", "slow"] as const) assert.match(judgePrompt(p, t).system, /最初の届け方をまだやっていない（または見送った）なら、需要の問題ではなく届け方の問題として扱い/);
   assert.match(judgePrompt(p, "early").system, /早めに判断する/);
   assert.match(judgePrompt(p, "early").system, /公開（または前回の判断・集客の再開）から/); // 起点には再開も入る（PR #287 の ai-review の指摘）
+});
+
+test("朝会が新しい案件を休む日: 設定がオンなら「広がる」以外だけを休み、「広がる」は作る。オフ・当たりの兆し・「広がる」を出せない日は、すべて休む（12/2 に運営者が決めた）", () => {
+  const base = { spreadOnPause: true, blocks: {}, used: ["spread", "useful", "return", "demand"] as const, hot: false };
+  const r = pausedDaily("届かない", base);
+  assert.ok("blocks" in r);
+  assert.equal(r.blocks.spread, undefined);
+  for (const a of ["useful", "return", "demand"] as const) assert.match(r.blocks[a] ?? "", /新しい案件づくりを休むと決めた/);
+  // 先に別の理由で止まっていたねらいは、その理由のまま
+  const r2 = pausedDaily("届かない", { ...base, blocks: { useful: "集客中が上限" } });
+  assert.ok("blocks" in r2 && r2.blocks.useful === "集客中が上限");
+  for (const o of [{ spreadOnPause: false }, { hot: true }, { blocks: { spread: "「広がる」の枠がいっぱい" } }, { used: ["useful"] as const }]) {
+    const x = pausedDaily("届かない", { ...base, ...o });
+    assert.ok("skip" in x, JSON.stringify(o));
+    assert.match(x.skip, /今日の計画で、新しい案件づくりを休むと決めたため休みました（届かない）/);
+  }
+  // 配分がすべて0は「どのねらいも同じ重さ」の意味（ふだんの日と同じ）なので、「広がる」も作る。「広がる」の配分だけが0なら休む（上の used: ["useful"]）
+  assert.ok("blocks" in pausedDaily("届かない", { ...base, used: [] }));
+});
+
+test("当たりの兆しで休む日: 毎日の自動実行の時点の数字ではなく、朝会が当たりの兆しで休むと決めたかを見る（PR #289 の ai-review の指摘）", () => {
+  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+  const put = (pauseNew: number, content: object) => {
+    db().prepare("DELETE FROM daily_plans WHERE day = ?").run(day);
+    db().prepare("INSERT INTO daily_plans (day, model_id, content, pause_new) VALUES (?, 'claude', ?, ?)").run(day, JSON.stringify(content), pauseNew);
+  };
+  put(1, { pause_reason: "当たりの兆し（#5 x: 昨日跳ねた）。新しい案件づくりを休み、この案件に集中する", pause_hot: true });
+  assert.equal(planPausedForHot(), true);
+  put(1, { pause_reason: "当たりの兆し（#5 x: 昨日跳ねた）。新しい案件づくりを休み、この案件に集中する" }); // 印のない前の計画
+  assert.equal(planPausedForHot(), true);
+  put(1, { pause_reason: "ネックは「届かない」" });
+  assert.equal(planPausedForHot(), false);
+  // 新しい計画は印を必ず残すので、印が false なら、休む理由の書き出しが同じでも当たりの兆しと見ない（PR #289 の ai-review の指摘）
+  put(1, { pause_reason: "当たりの兆し（とAIが書いた）", pause_hot: false });
+  assert.equal(planPausedForHot(), false);
+  put(0, { pause_reason: "", pause_hot: true });
+  assert.equal(planPausedForHot(), false);
+  db().prepare("DELETE FROM daily_plans WHERE day = ?").run(day);
 });

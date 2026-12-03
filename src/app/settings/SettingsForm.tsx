@@ -162,6 +162,13 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
           <Field label="集客中の上限（「広がる」以外）" note="これ以上あれば、その日は「広がる」以外のねらいを出しません。"><input type="number" min={1} {...num("maxLive")} className={input} /></Field>
           <Field label="「広がる」を同時に集客中にできる数" note="遊び・ネタの案件は、ほかと別に数えます。これ以上あれば「広がる」を出しません。"><input type="number" min={1} max={30} {...num("spreadMaxLive")} className={input} /></Field>
           <Field label="「広がる」を1日に作る数" note="毎日の自動アイデア出しで作る上限です（手で頼んだ分は数えますが、止めません）。0 で自動では作りません。"><input type="number" min={0} max={5} {...num("spreadPerDay")} className={input} /></Field>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={v.spreadOnPause} onChange={(e) => set("spreadOnPause", e.target.checked)} />
+            <span>
+              朝会が新しい案件を休む日も、「広がる」は作る
+              <span className="block text-xs text-muted">「広がる」はほかと別の枠で数えるので、朝会が「新しい案件づくりを休む」と決めた日も、枠が空いていれば上の数まで作ります（ほかのねらいは休みます）。当たりの兆しがある日は、その案件に集中するため作りません。</span>
+            </span>
+          </label>
           <Field label="「広がる」を判定するまでの日数" note="公開（または前回の判断・再開）からこの日数で、遊んだ人とシェアの数を見ます。"><input type="number" min={1} max={14} {...num("spreadJudgeDays")} className={input} /></Field>
           <Field label="「広がる」の当たり: 遊んだ人" note="これ以上か、シェアが下の数以上なら当たり（今の判断の流れで、続ける・育てるかを決めます）。どちらも届かなければ、承認なしで集客をお休みにします（ページは公開したまま遊べます）。"><input type="number" min={1} {...num("spreadHitPlays")} className={input} /></Field>
           <Field label="「広がる」の当たり: シェア"><input type="number" min={1} {...num("spreadHitShares")} className={input} /></Field>
