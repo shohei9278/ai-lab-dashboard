@@ -33,7 +33,8 @@ test("ライブラリの中身: 置いた中身が一覧の sha256 と同じで�
 test("lab-libs の読み方: 一覧の名前だけを使い、書き方が違うもの・多すぎるものはエラーにする", () => {
   assert.deepEqual(toolLibNames("<p>x</p>"), { names: [], unknown: [], error: null });
   assert.deepEqual(toolLibNames(`<p>x</p>${tag(["matter", " noise ", "matter"])}`), { names: ["matter", "noise"], unknown: [], error: null });
-  assert.deepEqual(toolLibNames(tag(["matter", "three"])), { names: ["matter"], unknown: ["three"], error: null });
+  assert.deepEqual(toolLibNames(tag(["matter", "babylon"])), { names: ["matter"], unknown: ["babylon"], error: null });
+  assert.deepEqual(toolLibNames(tag(["matter", "three"])), { names: ["matter", "three"], unknown: [], error: null }); // three は 12/3 に足した
   assert.match(toolLibNames('<script type="application/json" id="lab-libs">matter</script>').error ?? "", /JSON/);
   assert.match(toolLibNames(tag({ matter: true })).error ?? "", /配列/);
   assert.match(toolLibNames(tag(["matter"]) + tag(["noise"])).error ?? "", /2つ以上/);
@@ -62,7 +63,7 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   const code = '<canvas id="c"></canvas><script>var e = Matter.Engine.create();</script>';
   assert.deepEqual(staticToolIssues(`${code}${tag(["matter"])}`), []);
   assert.ok(staticToolIssues(code).some((x) => x.includes("lab-libs に書いていない")));
-  assert.ok(staticToolIssues(`${code}${tag(["matter", "three"])}`).some((x) => x.includes("使えないライブラリ（three）")));
+  assert.ok(staticToolIssues(`${code}${tag(["matter", "babylon"])}`).some((x) => x.includes("使えないライブラリ（babylon）")));
   assert.ok(staticToolIssues(`<script>1</script><script type="application/json" id="lab-libs">matter</script>`).some((x) => x.includes("JSON")));
   // 紙吹雪を confetti(...) だけで呼んでも、書き忘れを止める。自分で同じ名前の関数を作ったときは止めない（PR #276 の ai-review の指摘）
   assert.ok(staticToolIssues("<script>confetti({ particleCount: 50 });</script>").some((x) => x.includes("ライブラリ（confetti）を使っているのに")));
@@ -74,6 +75,12 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   assert.equal(missing("<script>var e = window.Matter.Engine.create();</script>").length, 1, "window.Matter");
   assert.equal(missing("<script>const confetti = window.confetti.create(c, { useWorker: false }); confetti();</script>").length, 1, "同じ名前の変数があっても window.confetti は使っている");
   assert.equal(missing("<script>var n = new SimplexNoise();</script>").length, 1, "SimplexNoise");
+  assert.equal(missing("<script>var scene = new THREE.Scene();</script>").length, 1, "THREE（12/3 に足した）");
+  assert.deepEqual(missing(`<script>var scene = new THREE.Scene();</script>${tag(["three"])}`), [], "three を書けば止めない");
+  assert.deepEqual(missing("<h1>THREE TWO ONE</h1><script>var a = 1;</script>"), [], "画面の文の中の THREE");
+  // 分割代入・別名も見つける（PR #296 のレビューで見つけた）
+  assert.equal(missing("<script>const { Scene, Mesh } = THREE;</script>").length, 1, "THREE の分割代入");
+  assert.equal(missing("<script>var T = THREE; var s = new T.Scene();</script>").length, 1, "THREE の別名");
   assert.deepEqual(missing("<script>const effects = { confetti() {} }; effects.confetti();</script>"), [], "別のものの同じ名前のメソッド");
   assert.deepEqual(missing("<h1>Dark Matter ガチャ</h1><script>var a = 1;</script>"), [], "画面の文の中の言葉");
   assert.deepEqual(missing("<script>const Matter = { Engine: 1 }; Matter.Engine;</script>"), [], "自分で作った同じ名前");
@@ -87,18 +94,18 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
 test("使いたいライブラリ: ツールの lab-lib-wish（同じ案件・同じ名前は1件）とアイデアの lib_wish を名前ごとに数える", () => {
   db().exec("DELETE FROM tool_lib_wishes; DELETE FROM idea_candidates");
   const wish = (v: unknown) => `<script>1</script><script type="application/json" id="lab-lib-wish">${JSON.stringify(v)}</script>`;
-  assert.deepEqual(toolLibWishes(wish([{ name: "three.js", purpose: "3D の部屋" }, { name: "", purpose: "x" }])), [{ name: "three.js", purpose: "3D の部屋" }]);
+  assert.deepEqual(toolLibWishes(wish([{ name: "babylon.js", purpose: "3D の部屋" }, { name: "", purpose: "x" }])), [{ name: "babylon.js", purpose: "3D の部屋" }]);
   assert.deepEqual(toolLibWishes(wish({ name: "Tone.js", purpose: "音" })), [{ name: "Tone.js", purpose: "音" }]);
   assert.deepEqual(toolLibWishes("<script>1</script>"), []);
   const p = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id) VALUES ('t', 't', 'p', 's', 'h', 'r', 'idea', 'claude')").run().lastInsertRowid);
-  assert.equal(recordToolLibWishes(p, wish([{ name: "three.js", purpose: "3D の部屋" }])), 1);
-  assert.equal(recordToolLibWishes(p, wish([{ name: "Three", purpose: "作り直し" }])), 0, "同じ案件・同じ名前（.js と大文字・小文字をそろえる）は数え直さない");
+  assert.equal(recordToolLibWishes(p, wish([{ name: "babylon.js", purpose: "3D の部屋" }])), 1);
+  assert.equal(recordToolLibWishes(p, wish([{ name: "Babylon", purpose: "作り直し" }])), 0, "同じ案件・同じ名前（.js と大文字・小文字をそろえる）は数え直さない");
   const idea = (title: string, lib_wish: unknown) => db().prepare("INSERT INTO idea_candidates (batch_id, label, author_model, title, payload) VALUES ('b', 'A', 'claude-opus-5-5', ?, ?)").run(title, JSON.stringify({ title, lib_wish }));
-  idea("立体の迷路", { name: "three", purpose: "立体の迷路" });
+  idea("立体の迷路", { name: "babylon", purpose: "立体の迷路" });
   idea("物理のおもちゃ", { name: "matter-js", purpose: "積み木" });
   idea("ない", null);
   const sum = libWishSummary(30);
-  assert.deepEqual(sum.map((s) => [s.name, s.ideas, s.tools, s.available]), [["three", 1, 1, false], ["matter-js", 1, 0, true]]);
+  assert.deepEqual(sum.map((s) => [s.name, s.ideas, s.tools, s.available]), [["babylon", 1, 1, false], ["matter-js", 1, 0, true]]);
   assert.deepEqual(sum[0].purposes, ["立体の迷路", "3D の部屋"]);
 });
 
@@ -129,6 +136,49 @@ test("枠の中で動く: CSP を変えずに、埋め込んだ matter・confett
     await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
     await page.waitForFunction("!!window.__result", null, { timeout: 5000 });
     assert.deepEqual(await page.evaluate("window.__result"), { fell: true, confetti: true, noise: true });
+    assert.deepEqual(requests, [], "外への読み込みがない");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("枠の中で動く: 埋め込んだ three.js（window.THREE）で立体を作って描ける（外から読み込まない。12/3 に足した）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    const requests: string[] = [];
+    page.on("request", (r) => { if (!r.url().startsWith("about:") && !r.url().startsWith("data:")) requests.push(r.url()); });
+    const html = `<canvas id="c" width="120" height="120"></canvas><script>
+      var out = {};
+      try {
+        out.revision = THREE.REVISION;
+        // three.js を縮めるときに足された補助の変数は、関数の中に入っていて、ツールと同じ場所に出ていない（PR #296 のレビューで見つけた）
+        out.globals = Object.keys(window).filter(function (k) { return /^[A-Za-z_$][\w$]?$/.test(k); });
+        var scene = new THREE.Scene();
+        var camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+        camera.position.z = 3;
+        var cube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0xd4a017 }));
+        scene.add(cube, new THREE.AmbientLight(0xffffff, 1));
+        out.mesh = scene.children.length === 2;
+        try {
+          var renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c") });
+          renderer.render(scene, camera);
+          out.render = true;
+        } catch (e) { out.render = "WebGL を使えない: " + String(e); }
+      } catch (e) { out.error = String(e); }
+      parent.postMessage({ result: out }, "*");
+    </script>${tag(["three"])}`;
+    await page.setContent('<iframe id="f" sandbox="allow-scripts"></iframe><script>addEventListener("message", function (e) { if (e.data && e.data.result) window.__result = e.data.result; });</script>');
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
+    await page.waitForFunction("!!window.__result", null, { timeout: 10000 });
+    const r = await page.evaluate("window.__result") as { revision?: string; mesh?: boolean; render?: true | string; error?: string; globals?: string[] };
+    assert.equal(r.error, undefined);
+    assert.deepEqual(r.globals, [], "1〜2文字の名前が大域に出ていない");
+    assert.equal(r.revision, "170");
+    assert.equal(r.mesh, true);
+    // 描くには WebGL が要る。テストのブラウザで WebGL が使えないときは、描くところだけ飛ばす（作る・組み立てるところまでは確かめる）
+    if (r.render !== true) t.diagnostic(String(r.render));
     assert.deepEqual(requests, [], "外への読み込みがない");
   } finally {
     await browser.close();
