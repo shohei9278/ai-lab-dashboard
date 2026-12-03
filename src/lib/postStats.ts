@@ -143,6 +143,12 @@ ${recent.map(fmtPlaceType).join("\n") || "- （直近14日の宣伝の投稿は�
 ${all.map(fmtPlaceType).join("\n")}`;
 }
 
+// アイデア出しに渡す文（12/3 に運営者が決めた。案の channel（最初の届け方）を、どこで何が効いたかを知ったうえで書いてもらうため）
+export function postStatsIdeaText(): string {
+  const t = postStatsText();
+  return t ? `\n\n宣伝の${t}\n使い方: 案の channel（最初の利用者がいる場所と届け方）と、どの場所・時間帯・切り口で広げるかを決めるときに使う。遊んだ・使った人（成果）が出た場所を優先し、訪問はあっても成果が出ていない場所だけに頼る案にしない` : "";
+}
+
 // 毎日の計画のAIに渡す文
 export function postStatsText(): string {
   const s = postStats();

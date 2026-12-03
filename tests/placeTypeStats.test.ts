@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
-import { pairedPlayStats, pairedPlayText, placeTypeStats, postStatsText } from "../src/lib/postStats";
+import { pairedPlayStats, pairedPlayText, placeTypeStats, postStatsIdeaText, postStatsText } from "../src/lib/postStats";
 import { postAllowed, xPlayPromoLeft } from "../src/lib/snsApi";
 import { xPlayReviewText } from "../src/lib/weekly";
 import { attributePosts } from "../src/lib/sns";
@@ -43,6 +43,15 @@ test("宣伝の成績を、場所×案件の型ごとに、訪問・登録・利
   assert.match(text, /直近14日:\n- X×遊ぶツール: 投稿2件・訪問2人（平均1.0人）・登録0・利用2・利用率100%・1件あたりの費用 約30円/);
   assert.match(text, /Threads×遊ぶツール: 投稿1件・訪問4人.*利用率0%・1件あたりの費用 0円（無料）/);
   assert.match(text, /Bluesky×事前登録LP: 投稿1件・訪問3人（平均3.0人）・登録1・利用0/);
+  // アイデア出しにも、同じ集計と使い方を渡す（12/3 に運営者が決めた）
+  const idea = postStatsIdeaText();
+  assert.ok(idea.includes(text));
+  assert.match(idea, /使い方: 案の channel（最初の利用者がいる場所と届け方）/);
+});
+
+test("アイデア出しに渡す宣伝の成績: 投稿がまだなければ何も渡さない", () => {
+  db().prepare("DELETE FROM sns_posts").run();
+  assert.equal(postStatsIdeaText(), "");
 });
 
 test("X の宣伝を止めていても、設定がオンなら遊ぶツールだけ直近7日で3件まで宣伝してよい", () => {

@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { followerHistory, hitGroups, hitRows, hitsText, maybeRecordFollowers, useRate, type HitRow } from "../src/lib/hits";
+import { followerHistory, hitGroups, hitRows, hitsScoreText, hitsText, maybeRecordFollowers, useRate, type HitRow } from "../src/lib/hits";
 import { jstToday } from "../src/lib/loop";
 
 const X_ENV = { X_API_KEY: "k", X_API_SECRET: "s", X_ACCESS_TOKEN: "t", X_ACCESS_SECRET: "ts" };
@@ -89,6 +89,12 @@ test("当たりの記録: ねらい・ジャンルごとに、遊んだ人・シ
   assert.match(text, /利用率だけを追わない/);
   // 当たりの決まり方は、ねらいごとに書き分ける（PR #297 の ai-review の指摘）
   assert.match(text, /広がる では遊んだ人とシェア、ほかのねらいでは育てる段階に入ったか/);
+  // 採点の AI にも、同じ成績の行を渡す。使い方は採点向け（当たったジャンルだからと決めつけない。12/3 に運営者が決めた）
+  const score = hitsScoreText();
+  assert.match(score, /このラボの最近の成績/);
+  assert.match(score, /広がる・ガチャ・診断: 2件（判定済み2件のうち当たり1件）\/ 訪問 計86人/);
+  assert.match(score, /当たったジャンルだから高く、外れたジャンルだから低く、と決めつけない/);
+  assert.doesNotMatch(score, /3割以上は、まだ試していないジャンル/); // アイデア出し向けの使い方は入れない
 });
 
 test("利用率は、案件ごとの利用率の平均ではなく、ジャンルの合計どうしで出す（PR #297 の ai-review の指摘）", () => {
