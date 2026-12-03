@@ -181,7 +181,30 @@ export function takeExtras(out: unknown, ctx: { modelId?: string | null; scene: 
 }
 
 // 同じ種類のエラーが24時間に3回以上起きたら、仕組みの改善として提案箱に入れる（AIは呼ばない。1時間に1回だけ見る）
+// 予定していた仕事が止まる種類の失敗は、一時的なものでなければ1回で入れる（12/3 に運営者が決めた。12/2 の #79 の「ページを直す」は、
+// 絵文字の片割れで Claude の API に断られた失敗（400）が1回だけで、3回の決まりでは入らず、翌朝の朝会が見つけて提案箱に入れた）
 const gErr = globalThis as unknown as { __aiLabErrCheck?: number };
+
+// 1回で入れる失敗の種類: 朝会の予定・ページづくり・公開・アイデア出し
+export const ONE_SHOT_ERROR_KINDS = ["plan-task-error", "lp-error", "publish-error", "idea-error"] as const;
+// 一時的な失敗（時間切れ・混雑・相手のサーバーの不調・つながらない・実行中にサーバーが止まった）。やり直しで直ることが多いので、1回では入れない（3回の決まりで入る）
+// 429・5xx は、状態の番号が書かれる位置（文の始め・「: 529」「（503」の直後・status 503・HTTP 503）にある最初の3桁を、本当の状態の番号として見る
+// （「column 503」や、400 の文の中の「offset: 503」のような数と取り違えないように。最初の番号が 400 なら、あとに 503 があっても一時的と見ない。PR #290 の ai-review の指摘）
+// 番号のすぐあとが区切りのときだけ見る（「500件」のような数は見ない）
+const STATUS_AT = /(?:^|[:：(（]\s*|\bstatus\s*(?:code\s*)?[:=]?\s*|\bHTTP(?:\/[\d.]+)?\s+)([1-5]\d\d)(?=[\s,.:;)）]|$)/i;
+const TRANSIENT_WORDS = /時間切れ|タイムアウト|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network|overloaded|rate.?limit|サーバーが止まった|混み合/i;
+export function transientError(message: string): boolean {
+  const status = message.match(STATUS_AT)?.[1];
+  return status === "429" || !!status?.startsWith("5") || TRANSIENT_WORDS.test(message);
+}
+
+// その種類のエラーの提案（3回の決まり「…のエラーが続いている」・1回の決まり「…の失敗を調べる」のどちらも）
+// open: 返事待ちのものだけ / coveredId: その番号の失敗まで入れたもの（提案の ref_id は、入れたときの最後の失敗の記録の番号。時刻ではなく番号で見るので、同じ秒の別の失敗を取りこぼさない。PR #290 の ai-review の指摘）
+function errorProposalFor(kind: string, o: { open?: boolean; coveredId?: number }): boolean {
+  return !!db().prepare(
+    `SELECT 1 FROM plan_requests WHERE source = 'error' AND title LIKE ? ${o.open ? "AND status = 'open'" : ""} ${o.coveredId !== undefined ? "AND ref_id >= ?" : ""} LIMIT 1`,
+  ).get(...[`「${kind}」%`, ...(o.coveredId !== undefined ? [o.coveredId] : [])]);
+}
 export function proposeFromErrors() {
   if (gErr.__aiLabErrCheck && Date.now() - gErr.__aiLabErrCheck < 3_600_000) return;
   gErr.__aiLabErrCheck = Date.now();
@@ -189,10 +212,29 @@ export function proposeFromErrors() {
     `SELECT kind, COUNT(*) AS n, MAX(id) AS last FROM events WHERE kind LIKE '%error%' AND at >= datetime('now', '-1 day') GROUP BY kind HAVING COUNT(*) >= 3`,
   ).all() as { kind: string; n: number; last: number }[];
   for (const r of rows) {
+    // 1回の決まりで入れた同じ種類の提案が返事待ちなら、別の題で重ねない（PR #290 の ai-review の指摘）
+    if (errorProposalFor(r.kind, { open: true })) continue;
     const msg = (db().prepare("SELECT message, project_id FROM events WHERE id = ?").get(r.last) as { message: string; project_id: number | null });
     addProposal({
       title: `「${r.kind}」のエラーが続いている`, how: `最新のエラー: ${msg.message.slice(0, 300)}`, why: `直近24時間で${r.n}回起きている`,
-      target: "system", source: "error", scene: "エラーの見張り", projectId: msg.project_id,
+      target: "system", source: "error", scene: "エラーの見張り", projectId: msg.project_id, refId: r.last,
+    });
+  }
+  // 予定していた仕事が止まる種類の失敗は、1回で入れる。次のものは除く（朝会が入れた同じ趣旨の提案とは、似た提案の見分けでまとまる）
+  // - 一時的な失敗・今回3回の決まりにかかった種類
+  // - 同じ種類のエラーの提案が返事待ち（どちらの決まりで入れたものでも）
+  // - その失敗まで入れた、同じ種類のエラーの提案がある（記録の番号で見る。3回の決まりで入れたあと、古い記録が外れて3回を下回っても拾い直さない。PR #290 の ai-review の指摘）
+  const singles = db().prepare(
+    `SELECT id, kind, message, project_id, at FROM events WHERE kind IN (${ONE_SHOT_ERROR_KINDS.map(() => "?").join(",")}) AND at >= datetime('now', '-1 day') ORDER BY id`,
+  ).all(...ONE_SHOT_ERROR_KINDS) as { id: number; kind: string; message: string; project_id: number | null; at: string }[];
+  for (const e of singles) {
+    if (rows.some((r) => r.kind === e.kind) || transientError(e.message)) continue;
+    if (errorProposalFor(e.kind, { open: true }) || errorProposalFor(e.kind, { coveredId: e.id })) continue;
+    addProposal({
+      title: `「${e.kind}」の失敗を調べる`,
+      how: `${e.at}（UTC）${e.project_id ? `・#${e.project_id}` : ""}の失敗: ${e.message.slice(0, 300)}。原因を確かめ、仕組みの問題なら直してほしい`,
+      why: "予定していた仕事が止まる種類の失敗で、時間切れ・混雑などの一時的なものではないため、1回で入れている",
+      target: "system", source: "error", scene: "エラーの見張り", projectId: e.project_id, refId: e.id,
     });
   }
 }
