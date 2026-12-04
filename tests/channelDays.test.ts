@@ -47,7 +47,8 @@ test("計画の材料: 昨日と一昨日の流入元を全案件で合計し、
   const text = channelDaysText(now);
   assert.match(text, new RegExp(`昨日（${day(1)}）: X 5人（利用・登録1） / 検索 10人（利用・登録6） / ほかのサイト（a.example） 5人（利用・登録0） / ほかのサイト（b.example） 4人（利用・登録0） / ほかのサイト（c.example） 3人（利用・登録0） / ほかのサイト（そのほか2件） 3人（利用・登録0）`));
   assert.doesNotMatch(text, /公開サイトの一覧/);
-  assert.match(text, new RegExp(`一昨日（${day(2)}）: 記録なし`));
+  // 一昨日は、案件Aに訪問があるのに流入元の記録がない
+  assert.match(text, new RegExp(`一昨日（${day(2)}）: 記録なし（訪問のあった案件1件の流入元の記録がない）`));
   assert.match(text, /昨日の訪問30件は、その前の7日の平均2件の1.5倍を超えた/);
   // 前の7日に流入元の記録がない（訪問はある）ので、差は比べられない
   assert.match(text, /1日平均との差（増えた順）: 比べられる流入元の記録がない（どの流入元で増えたかは特定できない）/);
@@ -100,9 +101,16 @@ test("計画の材料: 訪問のあった案件・日に流入元の記録が欠
   // 昨日、別の案件に訪問があるのに流入元の記録がない
   const b = add();
   metric.run(b, day(1), 5);
-  assert.match(channelDaysText(now), none);
+  const partial = channelDaysText(now);
+  assert.match(partial, none);
+  // 昨日の内訳も、案件Aの分だけを全案件の内訳として出さない
+  assert.match(partial, new RegExp(`- 昨日（${day(1)}）: 一部未集計（訪問のあった案件のうち1件は流入元の記録がない。以下は記録のある案件だけの合計で、全案件の内訳ではない）: 検索 10人（利用・登録0）\n`));
+  assert.match(partial, new RegExp(`- 一昨日（${day(2)}）: 検索 10人（利用・登録0）\n`));
   ins.run(b, day(1), "x", "", 5, 0);
-  assert.match(channelDaysText(now), /1日平均との差（増えた順）: X 昨日5人・平均0人（\+5） \/ 検索 昨日10人・平均10人（\+0）/);
+  const full = channelDaysText(now);
+  assert.match(full, /1日平均との差（増えた順）: X 昨日5人・平均0人（\+5） \/ 検索 昨日10人・平均10人（\+0）/);
+  assert.match(full, new RegExp(`- 昨日（${day(1)}）: X 5人（利用・登録0） / 検索 10人（利用・登録0）\n`));
+  assert.doesNotMatch(full, /一部未集計/);
 });
 
 test("計画の材料: 比べる欄でも、ほかのサイトのサイト名は上位3件まで。残りは昨日と平均をそれぞれ合算する", () => {

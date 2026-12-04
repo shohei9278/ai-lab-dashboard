@@ -236,14 +236,17 @@ export function channelDayLine(day: string): string {
   const rows = db().prepare(
     "SELECT d.channel, d.host, SUM(d.visitors) AS v, SUM(d.conv) AS c FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day = ? GROUP BY d.channel, d.host",
   ).all(day) as { channel: ChannelKey; host: string; v: number; c: number }[];
-  if (!rows.length) return "記録なし";
+  // 訪問のあった案件のうち、流入元の記録がない案件があれば、全案件の内訳ではないと書く（一部だけ取り込まれた日を、全案件の内訳として読ませないため）
+  const missing = missingChannelDays(day, day);
+  const note = missing ? `一部未集計（訪問のあった案件のうち${missing}件は流入元の記録がない。` : "";
+  if (!rows.length) return missing ? `記録なし（訪問のあった案件${missing}件の流入元の記録がない）` : "記録なし";
   const fmt = (label: string, v: number, c: number) => `${label} ${v}人（利用・登録${c}）`;
   const parts = CHANNEL_ORDER.flatMap((k) => rows.filter((r) => r.channel === k).map((r) => fmt(CHANNEL_LABEL[k], r.v, r.c)));
   const others = rows.filter((r) => r.channel === "other").sort((a, b) => b.v - a.v || a.host.localeCompare(b.host));
   for (const r of others.slice(0, OTHER_HOSTS)) parts.push(fmt(`ほかのサイト（${r.host}）`, r.v, r.c));
   const rest = others.slice(OTHER_HOSTS);
   if (rest.length) parts.push(fmt(`ほかのサイト（そのほか${rest.length}件）`, rest.reduce((n, r) => n + r.v, 0), rest.reduce((n, r) => n + r.c, 0)));
-  return parts.join(" / ");
+  return note ? `${note}以下は記録のある案件だけの合計で、全案件の内訳ではない）: ${parts.join(" / ")}` : parts.join(" / ");
 }
 
 // 昨日と、その前の7日の流入元ごとの1日平均との差（多く増えた順）。比べられる記録がなければ null
