@@ -6,8 +6,8 @@ import { wantsForIdeas, wantsText } from "../src/lib/userWants";
 import { getProject, ideaMaterials, insertProject, type Idea } from "../src/lib/loop";
 import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, viralIdeaText, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
-import { okUrl, privateAddress, publicHttpUrl, publicOnly, safeGet, safeLookup, shootPage } from "../src/lib/pageShot";
+import net, { type AddressInfo } from "node:net";
+import { okUrl, privateAddress, publicHttpUrl, publicOnly, safeGet, safeLookup, shootPage, startSafeProxy } from "../src/lib/pageShot";
 
 // shot: リンク先の画面を撮れたか（1）・撮れなかった（0）・撮る前の投稿（null）。既定は撮れた
 const add = (n: number, source: "manual" | "search", likes: number, opts: { status?: string; daysAgo?: number; shot?: 0 | 1 | null } = {}) =>
@@ -152,6 +152,9 @@ test("リンク先を開く（運営者が決めた）: 社内・手元のアド
   for (const ip of ["8.8.8.8", "172.32.0.1", "2001:4860:4860::8888", "::ffff:808:808"]) assert.equal(privateAddress(ip), false, ip);
   // IPv6 に IPv4 を埋め込んだ書き方は、16進でも中の IPv4 で判定する（URL を読むと 16進に直される。PR #312 の ai-review の指摘）
   for (const ip of ["::ffff:7f00:1", "::ffff:a00:1", "::ffff:0:a00:1", "64:ff9b::7f00:1", "2002:7f00:1::1", "::127.0.0.1", "::"]) assert.equal(privateAddress(ip), true, ip);
+  // 外に届くことになっている範囲だけを通す。文書用・検証用・特別用・古いサイトローカルは止める（PR #312 の ai-review の指摘）
+  for (const ip of ["fec0::1", "2001:db8::1", "2001::1", "3fff::1", "198.18.0.1", "198.19.255.1", "192.0.2.5", "192.0.0.8", "198.51.100.7", "203.0.113.9", "192.88.99.1"]) assert.equal(privateAddress(ip), true, ip);
+  for (const ip of ["2606:4700::1", "2a00:1450::1", "2002:808:808::1"]) assert.equal(privateAddress(ip), false, ip);
   assert.equal(new URL("http://[::ffff:127.0.0.1]/").hostname, "[::ffff:7f00:1]");
   for (const u of ["http://[::ffff:127.0.0.1]/", "http://[::ffff:7f00:1]:3000/", "http://[::ffff:10.0.0.1]/"]) assert.equal(await okUrl(u), false, u);
   assert.equal(publicHttpUrl("https://example.com/app"), true);
@@ -274,4 +277,34 @@ test("話題の投稿（運営者が決めた）: 案が借りた投稿の番号
   const none = getProject(insertProject({ ...idea, title: "借りない案", viral_used: [] } as Idea, "", { mode: "manual", why: "設定", confidence: null }, "manual", "claude-opus-5-5"))!;
   assert.equal(none.viral_refs, null);
   assert.equal(viralRefText(none), "");
+});
+
+test("ブラウザ用の中継（PR #312 の ai-review の指摘）: 閉じるときに、HTTPS の通り道の両側の接続も閉じる", async () => {
+  let upClosed = 0;
+  const target = net.createServer((sock) => { sock.on("close", () => upClosed++); });
+  await new Promise<void>((ok) => target.listen(0, "127.0.0.1", ok));
+  const tp = (target.address() as AddressInfo).port;
+  const proxy = await startSafeProxy((_a, port) => port === tp);
+  const client = net.connect(proxy.port, "127.0.0.1");
+  const got = await new Promise<string>((ok) => {
+    client.once("data", (d) => ok(d.toString()));
+    client.write(`CONNECT 127.0.0.1:${tp} HTTP/1.1\r\nHost: 127.0.0.1:${tp}\r\n\r\n`);
+  });
+  assert.match(got, /200 Connection Established/);
+  const clientClosed = new Promise<void>((ok) => client.on("close", () => ok()));
+  proxy.close();
+  await clientClosed;
+  await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal(upClosed, 1, "行き先への接続も閉じた");
+  // つないではいけない行き先への通り道は、403 で断る
+  const proxy2 = await startSafeProxy((_a, port) => port === tp);
+  const c2 = net.connect(proxy2.port, "127.0.0.1");
+  const denied = await new Promise<string>((ok) => {
+    c2.once("data", (d) => ok(d.toString()));
+    c2.write("CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n");
+  });
+  assert.match(denied, /403/);
+  c2.destroy();
+  proxy2.close();
+  target.close();
 });

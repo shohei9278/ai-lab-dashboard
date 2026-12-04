@@ -223,6 +223,11 @@ share のときは、hook に「シェア文の型」、visual に「シェア�
     why: String(v.why).slice(0, 300), takeaway: String(v.takeaway ?? "").slice(0, 200), angle: String(v.angle ?? "").slice(0, 200),
   };
   const useless = /参考にならない/.test(a.why);
+  // 撮り直しで「参考にならない」となったときは、前のまとめと状態をそのまま残し、撮れなかったとして扱う（前は使えていた投稿を外さない。PR #312 の ai-review の指摘）
+  if (opts.needShot && useless) {
+    db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
+    return;
+  }
   db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(a), shot ? 1 : 0, r.id);
 }
 

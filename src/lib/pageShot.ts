@@ -35,8 +35,11 @@ export function ipv6Words(ip: string): number[] | null {
 // IPv6 に IPv4 を埋め込んだ書き方（::ffff:7f00:1 のような16進も）は、取り出した IPv4 で判定する（PR #312 の ai-review の指摘）
 export function privateAddress(ip: string): boolean {
   if (net.isIPv4(ip)) {
-    const [a, b] = ip.split(".").map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
+    const [a, b, c] = ip.split(".").map(Number);
+    // 社内・手元・同じ線の中・共有（100.64/10）のほか、文書用・検証用・特別用の範囲も止める（PR #312 の ai-review の指摘）
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+      || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 192 && b === 88 && c === 99) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)
+      || a >= 224;
   }
   if (!net.isIPv6(ip)) return true;
   const w = ipv6Words(ip);
@@ -47,12 +50,14 @@ export function privateAddress(ip: string): boolean {
   if (zeros(5) && w[5] === 0xffff) return privateAddress(v4(w[6], w[7]));
   if (zeros(4) && w[4] === 0xffff && w[5] === 0) return privateAddress(v4(w[6], w[7]));
   if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every((x) => x === 0)) return privateAddress(v4(w[6], w[7]));
-  // ::/96（未指定・手元・古い IPv4 互換）はすべて社内扱い
-  if (zeros(6)) return true;
   const first = w[0];
-  // fc00::/7（社内）・fe80::/10（同じ線の中）・ff00::/8（同報）・2002::/16（6to4。中の IPv4 で見る）
-  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00) return true;
+  // 6to4（2002::/16）は、中の IPv4 で見る
   if (first === 0x2002) return privateAddress(v4(w[1], w[2]));
+  // 外に届くことになっている範囲（2000::/3）だけを通す（社内・同じ線の中・同報・古いサイトローカルなどは、ここで全部止まる。PR #312 の ai-review の指摘）
+  if ((first & 0xe000) !== 0x2000) return true;
+  // その中の特別な範囲: 2001::/23（Teredo などの特別用）・2001:db8::/32 と 3fff::/20（文書用）
+  if (first === 0x2001 && (w[1] < 0x200 || w[1] === 0xdb8)) return true;
+  if (first === 0x3fff && w[1] < 0x1000) return true;
   return false;
 }
 
@@ -201,7 +206,11 @@ export function startSafeProxy(allow: Allow = publicOnly): Promise<{ port: numbe
     up.on("error", () => { if (!res.headersSent) res.writeHead(403); res.end(); });
     req.pipe(up);
   });
-  server.on("connect", (req, socket, head) => {
+  // HTTPS の通り道（CONNECT）の両側の接続を覚えておく（HTTP のサーバーを閉じても、引き渡した接続は閉じないため。PR #312 の ai-review の指摘）
+  const tunnels = new Set<net.Socket>();
+  const track = (x: net.Socket) => { tunnels.add(x); x.on("close", () => tunnels.delete(x)); };
+  server.on("connect", (req, socket: net.Socket, head) => {
+    track(socket);
     const [host, p] = (req.url ?? "").split(/:(?=\d+$)/);
     const port = Number(p || 443);
     const h = (host ?? "").replace(/^\[|\]$/g, "");
@@ -214,13 +223,25 @@ export function startSafeProxy(allow: Allow = publicOnly): Promise<{ port: numbe
       up.pipe(socket);
       socket.pipe(up);
     });
+    track(up);
+    // 片側が切れたら、もう片側も閉じる（つなぐ途中でブラウザが切った場合も）
     up.on("error", fail);
+    up.on("close", () => socket.destroy());
     socket.on("error", () => up.destroy());
+    socket.on("close", () => up.destroy());
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
       const port = (server.address() as net.AddressInfo).port;
-      resolve({ port, close: () => { server.closeAllConnections?.(); server.close(); } });
+      resolve({
+        port,
+        close: () => {
+          for (const x of tunnels) x.destroy();
+          tunnels.clear();
+          server.closeAllConnections?.();
+          server.close();
+        },
+      });
     });
   });
 }
@@ -255,9 +276,10 @@ export async function shootPage(url: string, opts: { allow?: Allow; timeoutMs?: 
     over = true;
     clearTimeout(timer);
     // 時間切れのあとに起動し終えたブラウザ・中継も閉じる（待たない）
+    // 中継を先に閉じてから、ブラウザの終了を待つ（期限のあとに通信を続けさせない。PR #312 の ai-review の指摘）
     const close = async () => {
-      await (browser as Awaited<ReturnType<typeof launchBrowser>>)?.close().catch(() => {});
       (proxy as { close: () => void } | null)?.close();
+      await (browser as Awaited<ReturnType<typeof launchBrowser>>)?.close().catch(() => {});
     };
     void work.then(close);
     await close();
