@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { wantsForIdeas, wantsText } from "../src/lib/userWants";
-import { getProject, insertProject, type Idea } from "../src/lib/loop";
-import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
-import { okHost, privateAddress, publicHttpUrl, shootPage } from "../src/lib/pageShot";
+import { getProject, ideaMaterials, insertProject, type Idea } from "../src/lib/loop";
+import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, viralIdeaText, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { okUrl, privateAddress, publicHttpUrl, publicOnly, safeGet, safeLookup, shootPage } from "../src/lib/pageShot";
 
 // shot: リンク先の画面を撮れたか（1）・撮れなかった（0）・撮る前の投稿（null）。既定は撮れた
 const add = (n: number, source: "manual" | "search", likes: number, opts: { status?: string; daysAgo?: number; shot?: 0 | 1 | null } = {}) =>
@@ -61,20 +63,32 @@ test("話題の投稿（運営者が決めた）: アイデア出しには、ま
   assert.ok(usedOf().includes("g103") && usedOf().includes("g1"));
 });
 
-test("話題の投稿: 1回のアイデア出しでは、各社に同じ投稿を渡す（30分以内の印は、まだ渡していないとして数える）。次の回は残りを先に渡す", () => {
+test("話題の投稿: 次の回は、まだ渡していないものを先に渡す。見るだけのときは印を付けない。全部渡したことがあっても空にしない", () => {
   db().prepare("DELETE FROM viral_posts").run();
   for (let i = 1; i <= 20; i++) add(i, "search", 1000 + i);
-  const a = ideaViral(4).map((x) => x.genre);
-  const b = ideaViral(4).map((x) => x.genre);
-  assert.deepEqual(a, ["g20", "g19", "g18", "g17"]);
-  assert.deepEqual(b, a);
-  // 次の日の回: 前の回の4件は後ろに回る
-  for (const n of [20, 19, 18, 17]) used(n, 60 * 24);
+  assert.deepEqual(ideaViral(4, false).map((x) => x.genre), ["g20", "g19", "g18", "g17"]);
+  assert.deepEqual(usedOf(), [], "見るだけのときは印を付けない");
+  assert.deepEqual(ideaViral(4).map((x) => x.genre), ["g20", "g19", "g18", "g17"]);
+  // 次の回: 前の回の4件は後ろに回る
   assert.deepEqual(ideaViral(4).map((x) => x.genre), ["g16", "g15", "g14", "g13"]);
   // 全部渡したことがあっても、空にせず埋める（貼った投稿の新しい順 → いいね順）
   db().prepare("UPDATE viral_posts SET idea_used_at = datetime('now', '-1 day')").run();
   assert.deepEqual(ideaViral(3).map((x) => x.genre), ["g20", "g19", "g18"]);
-  assert.match(viralHints("idea"), /g20/);
+  assert.match(viralHints("idea"), /g/);
+});
+
+test("1回のアイデア出しの材料（PR #312 の ai-review の指摘）: はじめに一度だけ選び、声を渡すねらいがなければ声を選ばない", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  db().prepare("DELETE FROM user_wants").run();
+  for (let i = 1; i <= 3; i++) add(600 + i, "search", i);
+  want(601, 5);
+  const m = ideaMaterials(false);
+  assert.equal(m.viral.length, 3);
+  assert.deepEqual(m.wants, []);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM user_wants WHERE idea_used_at IS NOT NULL").get() as { n: number }).n, 0, "選ばなかった声に印を付けない");
+  // 同じ材料から作る文は、各社で同じ（同じ順番）
+  assert.equal(viralIdeaText(m.viral), viralIdeaText(m.viral));
+  assert.equal(ideaMaterials(true, false).wants.length, 1);
 });
 
 test("話題の投稿のリンク先: 本文の最初のリンク（X の投稿へのリンクは飛ばす）", () => {
@@ -106,7 +120,7 @@ const want = (n: number, likes: number, opts: { status?: string; daysAgo?: numbe
   Number(db().prepare("INSERT INTO user_wants (tweet_id, url, text, likes, status, problem, at) VALUES (?, ?, 't', ?, ?, ?, datetime('now', ?))")
     .run(`9000000000${String(n).padStart(5, "0")}`, `https://x.com/i/web/status/${n}`, likes, opts.status ?? "ok", `困りごと${n}`, `-${opts.daysAgo ?? 1} days`).lastInsertRowid);
 
-test("「欲しい」の声（運営者が決めた）: まだ渡していない声を先に、足りなければ渡したことのある声で埋める（どちらもいいね順）。1回のアイデア出しでは各社に同じ声", () => {
+test("「欲しい」の声（運営者が決めた）: まだ渡していない声を先に、足りなければ渡したことのある声で埋める（どちらもいいね順）", () => {
   db().prepare("DELETE FROM user_wants").run();
   const ids = new Map<number, number>();
   for (let i = 1; i <= 5; i++) ids.set(i, want(i, 100 + i));
@@ -114,8 +128,7 @@ test("「欲しい」の声（運営者が決めた）: まだ渡していない
   want(7, 999, { daysAgo: 61 });
   const a = wantsForIdeas(2).map((w) => w.problem);
   assert.deepEqual(a, ["困りごと5", "困りごと4"]);
-  assert.deepEqual(wantsForIdeas(2).map((w) => w.problem), a, "30分以内の印は、まだ渡していないとして数える");
-  db().prepare("UPDATE user_wants SET idea_used_at = datetime('now', '-1 day') WHERE idea_used_at IS NOT NULL").run();
+  assert.deepEqual(wantsForIdeas(2, false).map((w) => w.problem), ["困りごと3", "困りごと2"], "渡した声は後ろに回る（見るだけのときは印を付けない）");
   assert.deepEqual(wantsForIdeas(4).map((w) => w.problem), ["困りごと3", "困りごと2", "困りごと1", "困りごと5"]);
   // 案件になった声は渡さない
   db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, want_id) VALUES ('声から', 't', 'p', 's', 'h', 'r', 'live', 'claude', ?)").run(ids.get(3));
@@ -131,18 +144,67 @@ test("「欲しい」の声（運営者が決めた）: 役に立つ・需要を
   assert.match(wantsText([]), /困りごと1/);
 });
 
-test("リンク先の画面を撮る（運営者が決めた）: 社内・手元のアドレスには行かない（名前が指すアドレスも確かめる）", async () => {
+test("リンク先を開く（運営者が決めた）: 社内・手元のアドレスには行かない（名前が指すアドレスも、つなぐときに確かめる）", async () => {
   for (const ip of ["10.0.0.1", "127.0.0.1", "169.254.169.254", "172.16.5.1", "192.168.1.1", "100.64.0.1", "0.0.0.0", "::1", "fd12:3456::1", "fe80::1", "::ffff:10.0.0.1"]) assert.equal(privateAddress(ip), true, ip);
   for (const ip of ["8.8.8.8", "172.32.0.1", "2001:4860:4860::8888"]) assert.equal(privateAddress(ip), false, ip);
   assert.equal(publicHttpUrl("https://example.com/app"), true);
-  for (const u of ["http://localhost:3000", "http://ai-lab.railway.internal/", "http://10.1.2.3/", "http://[::1]/", "ftp://example.com/", "javascript:alert(1)", "http://intranet/", "こわれた"]) assert.equal(publicHttpUrl(u), false, u);
-  // 名前が社内のアドレスを指すときは行かない。引けない名前も行かない
-  assert.equal(await okHost("evil.example", async () => [{ address: "10.0.0.5" }]), false);
-  assert.equal(await okHost("mixed.example", async () => [{ address: "8.8.8.8" }, { address: "192.168.0.1" }]), false);
-  assert.equal(await okHost("good.example", async () => [{ address: "93.184.216.34" }]), true);
-  assert.equal(await okHost("none.example", async () => { throw new Error("ENOTFOUND"); }), false);
+  for (const u of ["http://localhost:3000", "http://ai-lab.railway.internal/", "ftp://example.com/", "javascript:alert(1)", "http://intranet/", "こわれた"]) assert.equal(publicHttpUrl(u), false, u);
+  for (const u of ["http://10.1.2.3/", "http://[::1]/", "http://127.0.0.1:9/"]) assert.equal(await okUrl(u), false, u);
+  // 名前が社内のアドレスを指すときはつながない。1つでも社内のアドレスがあればだめ。引けない名前もだめ
+  const lookupWith = (addrs: string[] | Error) => new Promise<{ err: NodeJS.ErrnoException | null; v: unknown }>((ok) =>
+    safeLookup(publicOnly, 443, ((_h: string, _o: unknown, cb: (e: Error | null, a: { address: string; family: number }[]) => void) => (addrs instanceof Error ? cb(addrs, []) : cb(null, addrs.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }))))) as never)("x.example", {}, (err: NodeJS.ErrnoException | null, v: unknown) => ok({ err, v })));
+  assert.equal((await lookupWith(["10.0.0.5"])).err?.code, "EBLOCKED");
+  assert.equal((await lookupWith(["8.8.8.8", "192.168.0.1"])).err?.code, "EBLOCKED");
+  assert.deepEqual(await lookupWith(["93.184.216.34"]), { err: null, v: "93.184.216.34" });
+  assert.ok((await lookupWith(new Error("ENOTFOUND"))).err);
   // 行けない所は、ブラウザを開かずに撮れなかったことにする
   assert.equal(await shootPage("http://127.0.0.1:9/"), null);
+});
+
+// 手元に2つのサーバーを立てる。A はつないでよい（外のページの代わり）、B は社内の代わり（つないではいけない）
+async function twoServers() {
+  const hitsB: string[] = [];
+  const b = http.createServer((req, res) => { hitsB.push(req.url ?? ""); res.writeHead(200, { "Content-Type": "image/png" }).end("x"); });
+  await new Promise<void>((ok) => b.listen(0, "127.0.0.1", ok));
+  const portB = (b.address() as AddressInfo).port;
+  const a = http.createServer((req, res) => {
+    if (req.url === "/redirect") return void res.writeHead(302, { Location: `http://127.0.0.1:${portB}/secret` }).end();
+    if (req.url === "/og") return void res.writeHead(200, { "Content-Type": "text/html" }).end(`<meta property="og:title" content="外のページ"><meta property="og:image" content="http://127.0.0.1:${portB}/og.png">`);
+    res.writeHead(200, { "Content-Type": "text/html" }).end(`<html><body style="background:#fff"><h1>ツール</h1><img src="http://127.0.0.1:${portB}/img.png"><script>fetch("http://127.0.0.1:${portB}/api").catch(()=>{})</script></body></html>`);
+  });
+  await new Promise<void>((ok) => a.listen(0, "127.0.0.1", ok));
+  const portA = (a.address() as AddressInfo).port;
+  const allow = (_addr: string, port: number) => port === portA;
+  return { portA, portB, hitsB, allow, close: () => { a.close(); b.close(); } };
+}
+
+test("リンク先を開く（PR #312 の ai-review の指摘）: サーバー側の読み取りは、リダイレクトの先が社内ならつながない", async () => {
+  const s = await twoServers();
+  try {
+    const ok = await safeGet(`http://127.0.0.1:${s.portA}/og`, { allow: s.allow });
+    assert.equal(ok?.status, 200);
+    assert.equal(await safeGet(`http://127.0.0.1:${s.portA}/redirect`, { allow: s.allow }), null);
+    assert.equal(await safeGet(`http://127.0.0.1:${s.portB}/og.png`, { allow: s.allow }), null, "ページが指定した OGP 画像の URL も確かめる");
+    assert.deepEqual(s.hitsB, []);
+  } finally {
+    s.close();
+  }
+});
+
+test("リンク先を開く（PR #312 の ai-review の指摘）: ブラウザは中継だけを通り、リダイレクト先・画像・スクリプトの読み込みも社内にはつながない", async () => {
+  const s = await twoServers();
+  try {
+    const shot = await shootPage(`http://127.0.0.1:${s.portA}/`, { allow: s.allow });
+    assert.ok(shot && shot.length > 1000, "つないでよいページは撮れる");
+    assert.equal(await shootPage(`http://127.0.0.1:${s.portA}/redirect`, { allow: s.allow }), null, "社内へのリダイレクトは撮らない");
+    assert.deepEqual(s.hitsB, [], "社内の代わりのサーバーには、1回もつながっていない");
+    // 全体の期限（起動から撮影まで）を過ぎたら、撮れなかったことにする
+    const t = Date.now();
+    assert.equal(await shootPage(`http://127.0.0.1:${s.portA}/`, { allow: s.allow, timeoutMs: 1 }), null);
+    assert.ok(Date.now() - t < 5000);
+  } finally {
+    s.close();
+  }
 });
 
 test("話題の投稿の撮り直し: 読み直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）", async () => {

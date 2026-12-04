@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { db, getSettings, monthSpendUsd, saveSettings } from "../src/lib/db";
 import { firstChannelMedia, postXOnPublish } from "../src/lib/sns";
-import { postAllowed, xWaitsForHand } from "../src/lib/snsApi";
+import { X_HAND_NOTE, postAllowed, xWaitsForHand } from "../src/lib/snsApi";
 import { postToX, uploadXImage, uploadXVideo } from "../src/lib/xPost";
 import { ensurePlayMedia, latestPlayMedia, playShotPath, playVideoPath } from "../src/lib/playVideo";
 import { asksFirstChannel, getProject } from "../src/lib/loop";
@@ -89,9 +89,9 @@ const addLive = (title: string, firstChannel: string, aim = "spread") => {
   db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'x', ?, '石を割ると、中から鉱物が出てきます', 'draft', 'ai')").run(id, `c${id}`);
   return id;
 };
-// 公開したときに提案箱へ入れる、最初の届け方のお願い（loop.ts の announcePublish と同じ形）
-const askHand = (id: number, status = "open") =>
-  db().prepare("INSERT INTO plan_requests (title, how, status, source, target, scene, project_id) VALUES (?, 'x', ?, 'plan', 'human', '公開', ?)").run(`「案件${id}」を、対象の人がいる場所に届ける`, status, id);
+// 公開したときに提案箱へ入れる、最初の届け方のお願い（loop.ts の announcePublish と同じ形）。hand: X に手で出すよう頼んだ印を入れるか
+const askHand = (id: number, status = "open", hand = true) =>
+  db().prepare("INSERT INTO plan_requests (title, how, status, source, target, scene, project_id) VALUES (?, ?, ?, 'plan', 'human', '公開', ?)").run(`「案件${id}」を、対象の人がいる場所に届ける`, `${hand ? `${X_HAND_NOTE}\n` : ""}Xで画像を添えて投稿する`, status, id);
 const posted = (pid: number) => (db().prepare("SELECT status FROM sns_posts WHERE project_id = ? AND platform = 'x'").get(pid) as { status: string }).status;
 const tweets = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/2/tweets"));
 const noon = Date.parse("2026-12-04T12:00:00+09:00");
@@ -111,10 +111,10 @@ test("最初の届け方に画像・動画がある案件は、運営者に頼�
   assert.equal(postAllowed("x", "plain", null), true);
   db().prepare("UPDATE plan_requests SET status = 'done' WHERE project_id = ?").run(id);
   assert.equal(xWaitsForHand(id), false, "済みにしたら始める");
-  // 届け方に画像・動画がなければ、お願いが返事待ちでも X は止めない
-  const plain = addLive("文だけ", "知人3人に個別リンクで試してもらう", "useful");
-  askHand(plain);
-  assert.equal(xWaitsForHand(plain), false);
+  // X に手で出すよう頼んでいない、前からある最初の届け方のお願いでは止めない（PR #312 の ai-review の指摘）
+  const old = addLive("前からのお願い", "完成見本の画像を添えて投稿する", "useful");
+  askHand(old, "open", false);
+  assert.equal(xWaitsForHand(old), false);
 });
 
 test("公開したときの X の宣伝: 運営者の手を待つ案件は出さずに記録を残す。それ以外は文とリンクだけで出す（画像・動画は自動で付けない）", async () => {

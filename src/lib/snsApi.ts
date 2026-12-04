@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { projectType } from "./aims";
 import { db, getSettings } from "./db";
-import { asksFirstChannel, firstChannelState, logEvent } from "./loop";
+import { logEvent } from "./loop";
 import { X_PLAIN_POST_COST_USD, X_POST_COST_USD, postToX, xConfigured } from "./xPost";
 
 // AIが自動で投稿できる場所（X・Threads・Bluesky）。キーは .env.local（サーバーでは環境変数）に入れる。手順は docs/SETUP-SNS.md
@@ -212,12 +212,14 @@ export function firstChannelMedia(text: string | null | undefined): "video" | "i
   return null;
 }
 
-// 最初の届け方に画像・動画がある案件で、運営者がまだ手で X に投稿していない（提案箱のお願いが返事待ち）か
+// 公開したときの最初の届け方のお願いに、画像・動画を付けて X に手で出すよう頼んだ印（この文が入ったお願いだけが、X の自動の宣伝を止める）
+export const X_HAND_NOTE = "X には、画像・動画を付けて手で投稿してください。済み・見送りにするまで、この案件の X の自動の宣伝は止めています";
+
+// 運営者に、画像・動画を付けて手で X に出すよう頼み、その返事を待っているか（提案箱のお願いが返事待ち）
 // その間は、X の自動の宣伝をしない（公開時・ふだんの自動投稿・毎日の計画のどれも。12/4 に運営者が決めた）。済み・見送りにしたら、自動の宣伝を始める
+// 前からある最初の届け方のお願い（X に手で出すとは頼んでいないもの）では止めない（PR #312 の ai-review の指摘）
 export function xWaitsForHand(projectId: number): boolean {
-  const p = db().prepare("SELECT first_channel, aim FROM projects WHERE id = ?").get(projectId) as { first_channel: string | null; aim: string | null } | undefined;
-  if (!p || !firstChannelMedia(p.first_channel) || !asksFirstChannel(p)) return false;
-  return firstChannelState(projectId)?.status === "open";
+  return !!db().prepare("SELECT 1 FROM plan_requests WHERE project_id = ? AND target = 'human' AND status = 'open' AND instr(COALESCE(how, ''), ?) > 0 LIMIT 1").get(projectId, X_HAND_NOTE);
 }
 
 export const X_PLAY_PROMO_PER_WEEK = 3;

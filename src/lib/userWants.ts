@@ -102,24 +102,28 @@ export async function searchWants(since: string): Promise<{ read: number; added:
 
 // アイデア出しに渡す声（まだ案件になっていないもの・直近60日）。まだ渡していない声を先に入れ、足りなければ渡したことのある声で埋める（どちらもいいねの多い順）
 // 選んだ声には、渡した時刻の印を付ける（いいね順の上位12件だけが渡り続け、残りの声が一度もアイデア出しに届いていなかったため。12/4 に運営者が決めた）
-// 1回のアイデア出しでは、各社に同じ声を渡す（各社の頼みは同時に作るので、30分以内に付けた印は、まだ渡していないとして数える）
-export function wantsForIdeas(limit = 12): UserWant[] {
+// 1回のアイデア出しでは、始めに一度だけ選び、各社に同じ声を同じ順番で渡す（loop.ts の ideaMaterials。PR #312 の ai-review の指摘）
+// mark: 渡した印を付けるか（見るだけのアイデア出しでは付けない）
+export function wantsForIdeas(limit = 12, mark = true): UserWant[] {
   const rows = db().prepare(
     `SELECT w.* FROM user_wants w WHERE w.status = 'ok' AND w.at >= datetime('now', '-60 days')
      AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.want_id = w.id)
-     ORDER BY COALESCE(w.idea_used_at < datetime('now', '-30 minutes'), 0), COALESCE(w.likes, 0) DESC, w.id DESC LIMIT ?`,
+     ORDER BY w.idea_used_at IS NOT NULL, COALESCE(w.likes, 0) DESC, w.id DESC LIMIT ?`,
   ).all(limit) as UserWant[];
-  if (rows.length) db().prepare("UPDATE user_wants SET idea_used_at = datetime('now') WHERE id IN (SELECT value FROM json_each(?))").run(JSON.stringify(rows.map((r) => r.id)));
+  if (mark && rows.length) db().prepare("UPDATE user_wants SET idea_used_at = datetime('now') WHERE id IN (SELECT value FROM json_each(?))").run(JSON.stringify(rows.map((r) => r.id)));
   return rows;
 }
 
 // 声を使うねらい（困りごと・欲しいものから作る案）。広がる・また来てもらうの回には渡さない（12/4 に運営者が決めた）
 export const WANT_AIMS = ["useful", "demand"] as const;
 
-// aims: その回に頼むねらい。空（ねらいを決めずに頼む回）なら渡す
-export function wantsText(aims: readonly string[] = []): string {
-  if (aims.length && !aims.some((a) => (WANT_AIMS as readonly string[]).includes(a))) return "";
-  const list = wantsForIdeas();
+// その回に頼むねらいで、声を渡すか（空＝ねらいを決めずに頼む回なら渡す）
+export const wantsAimed = (aims: readonly string[]) => !aims.length || aims.some((a) => (WANT_AIMS as readonly string[]).includes(a));
+
+// aims: その回に頼むねらい。picked: その回のはじめに選んだ声（なければここで選ぶ）
+export function wantsText(aims: readonly string[] = [], picked?: UserWant[]): string {
+  if (!wantsAimed(aims)) return "";
+  const list = picked ?? wantsForIdeas();
   if (!list.length) return "";
   return `\n\nXで見つけた「こういうの欲しい」の声（いいねは「自分も欲しい」人の数の目安。この困りごとから案を作ってよい。使うのは、ねらいが役に立つ（useful）か需要を確かめる（demand）の案だけ。広がる・また来てもらうの案には使わない。声から作ったときは want_id に声の番号を書く。投稿者への返信・メンション・引用を届け方にしない）:\n${external(list.map((w) => `- 声${w.id}（いいね${w.likes ?? 0}）: ${w.who ? `${w.who}が、` : ""}${w.problem}`).join("\n"))}`;
 }

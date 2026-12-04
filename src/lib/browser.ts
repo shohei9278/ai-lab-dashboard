@@ -1,4 +1,4 @@
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type LaunchOptions } from "playwright-core";
 
 // 画面の確認・ツールの自動テスト・遊ぶ様子の動画・デザインの参考の取り込みで使うブラウザを開く
 // 順番: Playwright に付いてくる Chromium（版が playwright-core と合っている）→ CHROMIUM_PATH → パソコンに入っている Google Chrome
@@ -11,11 +11,12 @@ import { chromium, type Browser } from "playwright-core";
 
 export type BrowserTry = { name: string; launch: () => Promise<Browser> };
 
-export function browserTries(env: NodeJS.ProcessEnv = process.env): BrowserTry[] {
+// extra: 起動のときに足す設定（話題の投稿のリンク先を撮るときの中継など。pageShot.ts）
+export function browserTries(env: NodeJS.ProcessEnv = process.env, extra: LaunchOptions = {}): BrowserTry[] {
   return [
-    { name: "Playwright の Chromium", launch: () => chromium.launch({ headless: true }) },
-    ...(env.CHROMIUM_PATH ? [{ name: "CHROMIUM_PATH", launch: () => chromium.launch({ executablePath: env.CHROMIUM_PATH, headless: true }) }] : []),
-    { name: "Google Chrome", launch: () => chromium.launch({ channel: "chrome", headless: true }) },
+    { name: "Playwright の Chromium", launch: () => chromium.launch({ ...extra, headless: true }) },
+    ...(env.CHROMIUM_PATH ? [{ name: "CHROMIUM_PATH", launch: () => chromium.launch({ ...extra, executablePath: env.CHROMIUM_PATH, headless: true }) }] : []),
+    { name: "Google Chrome", launch: () => chromium.launch({ ...extra, channel: "chrome", headless: true }) },
   ];
 }
 
@@ -36,6 +37,6 @@ export async function openFirst(tries: BrowserTry[], strict = false): Promise<Br
   return null;
 }
 
-export function launchBrowser(): Promise<Browser | null> {
-  return openFirst(browserTries(), process.env.AI_LAB_BROWSER_STRICT === "1");
+export function launchBrowser(extra: LaunchOptions = {}): Promise<Browser | null> {
+  return openFirst(browserTries(process.env, extra), process.env.AI_LAB_BROWSER_STRICT === "1");
 }
