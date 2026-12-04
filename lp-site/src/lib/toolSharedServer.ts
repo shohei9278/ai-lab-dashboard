@@ -47,13 +47,17 @@ export async function answerToolShared(body: unknown, deps: ToolSharedDeps): Pro
     const r = await deps.score({ ...base, value: op.value });
     return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "score", rank: r.rank, total: r.total, best: r.best };
   }
+  // 人数の表が、承認した設問の数・選択肢の数とそろっているときだけ渡す（欠けた表を正しい集計として見せない。PR #311 の ai-review の指摘）
+  const fitsPolls = (g: number[][]) => !!spec.polls && g.length === spec.polls.questions && g.every((row) => row.length === spec.polls!.choices);
   if (op.op === "answers") {
     const r = await deps.answers({ ...base, picks: op.picks });
-    return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "answers", counts: r.counts, mine: r.mine };
+    if (typeof r === "string") return { ok: false, reason: r };
+    return fitsPolls(r.counts) ? { ok: true, op: "answers", counts: r.counts, mine: r.mine } : { ok: false, reason: "failed" };
   }
   if (op.op === "tally") {
     const r = await deps.tally({ slug: b.slug, version: b.version });
-    return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "tally", counts: r };
+    if (typeof r === "string") return { ok: false, reason: r };
+    return fitsPolls(r) ? { ok: true, op: "tally", counts: r } : { ok: false, reason: "failed" };
   }
   const players = await deps.count({ slug: b.slug, version: b.version });
   return typeof players === "string" ? { ok: false, reason: players } : { ok: true, op: "count", players };

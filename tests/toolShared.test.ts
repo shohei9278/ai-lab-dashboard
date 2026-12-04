@@ -8,7 +8,7 @@ import { aiDigest, approveGateSpecs, currentGateDigest, gateSpecFor, gatesApprov
 import { takeAiScript, takeSharedScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { answerToolShared, type ToolSharedDeps } from "../lp-site/src/lib/toolSharedServer";
-import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_LIVE, TOOL_SHARED_POLL_QUESTIONS_MAX, relayToolShared, sharedOpFits, toolSharedAnswerOf, toolSharedOpOf, toolSharedSpecOf, usesToolShared, type ToolSharedAnswer, type ToolSharedOp } from "../lp-site/src/lp/toolShared";
+import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_LIVE, TOOL_SHARED_POLL_QUESTIONS_MAX, relayToolShared, sharedOpWrites, sharedOpFits, toolSharedAnswerOf, toolSharedOpOf, toolSharedSpecOf, usesToolShared, type ToolSharedAnswer, type ToolSharedOp } from "../lp-site/src/lp/toolShared";
 import { toolAiSpecOf } from "../lp-site/src/lp/toolAi";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { NEED_KINDS } from "../src/lib/needs";
@@ -317,9 +317,10 @@ test("設問ごとの答え（polls）: 枠の中の window.labShared に answer
     await page.setContent(wrapToolHtml("<p>x</p>"));
     const got = await page.evaluate(async () => {
       const s = (window as unknown as { labShared: { answers: (a: unknown) => Promise<unknown>; tally: () => Promise<unknown> } }).labShared;
-      return { bad: [await s.answers([]), await s.answers([1.5]), await s.answers("x")], ok: await s.answers([1, null]), tally: await s.tally() };
+      const sparse: unknown[] = []; sparse[1] = 1;
+      return { bad: [await s.answers([]), await s.answers([1.5]), await s.answers("x"), await s.answers([null, null]), await s.answers(Array(31).fill(0)), await s.answers([Infinity]), await s.answers(sparse), await s.answers([-1])], ok: await s.answers([1, null]), tally: await s.tally() };
     });
-    assert.deepEqual(got.bad, [{ ok: false, reason: "invalid" }, { ok: false, reason: "invalid" }, { ok: false, reason: "invalid" }]);
+    assert.deepEqual(got.bad, Array(8).fill({ ok: false, reason: "invalid" }), "全部 null・31問・無限大・穴の空いた配列・負の数も、ページに送らずに断る（PR #311 の ai-review の指摘）");
     // 枠の外（親のページがない）では、使えないと答える
     assert.deepEqual(got.ok, { ok: false, reason: "unavailable" });
     assert.deepEqual(got.tally, { ok: false, reason: "unavailable" });
@@ -331,4 +332,26 @@ test("設問ごとの答え（polls）: 枠の中の window.labShared に answer
 test("設問ごとの答え（polls）: 案件に要るものの「保存の場所」の説明に、できることとして書く（アイデア出し・設計の AI に伝えるため。12/4 に運営者が決めた）", () => {
   assert.match(NEED_KINDS.store.hint, /設問ごとの答えの人数（30問・12択まで）/);
   assert.match(NEED_KINDS.store.hint, /自由な文は保存できない/);
+});
+
+test("設問ごとの答え（polls）: 書き込む頼みかの判定・穴の空いた配列・承認した数とそろわない人数の表（PR #311 の ai-review の指摘）", async () => {
+  assert.deepEqual(["pick", "score", "answers", "count", "tally", "x"].map(sharedOpWrites), [true, true, true, false, false, false]);
+  const sparse: unknown[] = []; sparse[1] = 1;
+  assert.equal(toolSharedOpOf({ op: "answers", picks: sparse }), null, "穴の空いた配列は、番号が1つあっても通さない");
+  assert.equal(toolSharedOpOf({ op: "answers", picks: [Number.MAX_SAFE_INTEGER + 2] }), null);
+  const deps: ToolSharedDeps = {
+    live: true,
+    ip: { hash: "h", day: "2026-12-04" },
+    spec: async () => ({ polls: { questions: 2, choices: 3 } }),
+    pick: async () => "failed",
+    score: async () => "failed",
+    count: async () => 0,
+    answers: async (r) => ({ counts: [[1, 0, 0]], mine: r.picks }),
+    tally: async () => [[1, 0, 0], [0, 1]],
+  };
+  const body = (op: unknown) => ({ slug: "p89", version: 1, visitorId: "v-1", op });
+  assert.deepEqual(await answerToolShared(body({ op: "answers", picks: [0, 1] }), deps), { ok: false, reason: "failed" }, "設問の数が足りない表");
+  assert.deepEqual(await answerToolShared(body({ op: "tally" }), deps), { ok: false, reason: "failed" }, "行の長さがそろわない表");
+  const ok = await answerToolShared(body({ op: "tally" }), { ...deps, tally: async () => [[1, 0, 0], [0, 1, 0]] });
+  assert.equal(ok.ok && ok.op, "tally");
 });

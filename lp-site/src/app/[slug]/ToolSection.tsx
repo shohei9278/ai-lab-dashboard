@@ -9,7 +9,7 @@ import type { ToolImages } from "@/lp/content";
 import { lpButtonClass, lpButtonStyle } from "@/lp/LpView";
 import { isExcluded, visitorId } from "./visitor";
 import { TOOL_AI_WAIT_MS, toolAiAnswerOf, type ToolAiAnswer } from "@/lp/toolAi";
-import { TOOL_SHARED_WAIT_MS, toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
+import { TOOL_SHARED_WAIT_MS, sharedOpWrites, toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
 import { TOOL_API_WAIT_MS, toolApiAnswerOf, type ToolApiAnswer, type ToolApiCall } from "@/lp/toolApi";
 import { TOOL_RECORD_WAIT_MS, recordIdFromHash, recordSaveUrl, toolRecordServerAnswerOf, type ToolRecordAnswer, type ToolRecordOp } from "@/lp/toolRecord";
 
@@ -97,9 +97,11 @@ function record(slug: string, version: number, kind: "use" | "share") {
 // ツール本体。最初に操作されたときに「使った」と記録する
 // みんなで共有する保存を使えるツール（人が許して承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-shared）
 async function askToolShared(slug: string, version: number, op: ToolSharedOp): Promise<ToolSharedAnswer> {
-  // 番号に頼る書き込み（投票・スコア）は、Web Locks が使えないブラウザでは使えないことにする（タブをまたいで別の番号になりうるため）
-  if (op.op !== "count" && !hasLocks()) return { ok: false, reason: "unavailable" };
-  return toolSharedAnswerOf(await relay("/api/tool-shared", { slug, version, visitorId: visitorId(), op }, TOOL_SHARED_WAIT_MS - 2_000, op.op !== "count" && op.op !== "tally"), op.op);
+  // 番号に頼る書き込み（投票・スコア・設問ごとの答え）は、Web Locks が使えないブラウザでは使えないことにする（タブをまたいで別の番号になりうるため）
+  // 読むだけ（count・tally）は、Web Locks も Cookie も要らない（PR #311 の ai-review の指摘）
+  const writes = sharedOpWrites(op.op);
+  if (writes && !hasLocks()) return { ok: false, reason: "unavailable" };
+  return toolSharedAnswerOf(await relay("/api/tool-shared", { slug, version, visitorId: visitorId(), op }, TOOL_SHARED_WAIT_MS - 2_000, writes), op.op);
 }
 
 // 外部の API を使えるツール（人が承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-api）。回数をブラウザごとに数えるので、Cookie が要る

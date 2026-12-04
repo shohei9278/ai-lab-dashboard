@@ -82,14 +82,20 @@ export type ToolSharedAnswer =
 
 const nonNegInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
+// 書き込む頼みか（pick・score・answers）。count・tally は読むだけ（Cookie も Web Locks も要らない）
+// ページ（ToolSection.tsx）と公開サイトのサーバー（route.ts）で、同じ判定を使う（PR #311 の ai-review の指摘）
+export const sharedOpWrites = (op: unknown): boolean => op === "pick" || op === "score" || op === "answers";
+
 // 頼みの形を確かめる（だめなら null）。決まり（spec）に合うかは、別に確かめる（sharedOpFits）
 export function toolSharedOpOf(v: unknown): ToolSharedOp | null {
   if (!isObj(v)) return null;
   if (v.op === "pick" && nonNegInt(v.choice)) return { op: "pick", choice: v.choice };
   if (v.op === "score" && okNum(v.value)) return { op: "score", value: v.value };
   if (v.op === "count") return { op: "count" };
-  if (v.op === "answers" && Array.isArray(v.picks) && v.picks.length >= 1 && v.picks.length <= TOOL_SHARED_POLL_QUESTIONS_MAX && v.picks.every((x) => x === null || nonNegInt(x)) && v.picks.some((x) => x !== null)) {
-    return { op: "answers", picks: v.picks as (number | null)[] };
+  if (v.op === "answers" && Array.isArray(v.picks) && v.picks.length >= 1 && v.picks.length <= TOOL_SHARED_POLL_QUESTIONS_MAX) {
+    // 穴の空いた配列も見落とさないよう、添字で1つずつ確かめる（every・some は穴を飛ばす。PR #311 の ai-review の指摘）
+    const picks = Array.from(v.picks as unknown[]);
+    if (picks.every((x) => x === null || nonNegInt(x)) && picks.some((x) => x !== null)) return { op: "answers", picks: picks as (number | null)[] };
   }
   if (v.op === "tally") return { op: "tally" };
   return null;

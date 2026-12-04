@@ -464,7 +464,8 @@ begin
   if q < 1 or q > 30 or c < 2 or c > 12 then return jsonb_build_object('status', 'unavailable'); end if;
   -- 書き込みの回数を使う前に、形を確かめる（長さが同じ・どれも null か 0〜c-1 の整数・少なくとも1問は答えている）
   if p_picks is null or jsonb_typeof(p_picks) <> 'array' or jsonb_array_length(p_picks) <> q then return jsonb_build_object('status', 'invalid'); end if;
-  select count(*) filter (where not (jsonb_typeof(v) = 'null' or (jsonb_typeof(v) = 'number' and (v #>> '{}') ~ '^[0-9]+$' and (v #>> '{}')::integer < c))),
+  -- integer に変えずに numeric のまま比べる（とても大きな番号でも、変換のエラーで止まらずに invalid と答える。PR #311 の ai-review の指摘）
+  select count(*) filter (where not (jsonb_typeof(v) = 'null' or (jsonb_typeof(v) = 'number' and (v #>> '{}') ~ '^[0-9]+$' and (v #>> '{}')::numeric < c))),
          count(*) filter (where jsonb_typeof(v) = 'number')
     into bad, answered from jsonb_array_elements(p_picks) v;
   if bad > 0 or answered = 0 then return jsonb_build_object('status', 'invalid'); end if;
