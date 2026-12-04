@@ -212,7 +212,7 @@ CREATE TABLE IF NOT EXISTS sns_posts (
   status TEXT NOT NULL DEFAULT 'draft', -- draft / posted
   posted_at TEXT,
   post_url TEXT,
-  impressions INTEGER, -- 表示回数（Xのアナリティクスから手入力。任意）
+  impressions INTEGER, -- 表示回数（Xのアナリティクスから手入力。任意）。X の投稿は、翌日に反応を読むときに自動でも入れる（手入力があれば上書きしない。postReactions.ts）
   visits INTEGER NOT NULL DEFAULT 0,
   conversions INTEGER NOT NULL DEFAULT 0
 );

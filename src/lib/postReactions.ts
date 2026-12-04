@@ -8,7 +8,7 @@ import { X_READ_COST_USD, tweetMetrics, xConfigured } from "./xPost";
 // - Bluesky は無料の公開API。Threads は分析（insights）の権限があれば無料。X は1件読むごとに費用がかかるので、翌日の1回だけ
 
 type Target = { table: "sns_posts" | "plan_tasks"; id: number; platform: string; url: string; at: string; reactions_at: string | null };
-type Reaction = { likes: number; replies: number; reposts: number };
+type Reaction = { likes: number; replies: number; reposts: number; impressions?: number | null };
 
 const g = globalThis as unknown as { __aiLabReactionsAt?: number; __aiLabThreadsInsightsOff?: number };
 
@@ -25,6 +25,13 @@ function due(platform: string): Target[] {
 }
 
 function save(t: Target, r: Reaction) {
+  // X の宣伝の投稿は、表示回数も残す（案件の画面の「表示回数」の欄。12/4 に運営者が決めた）。翌日（20時間後）に読んだときの数
+  // 運営者が手で入れた数は上書きしない（COALESCE。読めなかったときも空のまま）
+  // 反応と同じ1回の UPDATE で保存する（別々だと、途中で止まったときに読んだ印だけが付き、表示回数が空のまま残って読み直されない。PR #308 の ai-review の指摘）
+  if (t.table === "sns_posts" && typeof r.impressions === "number") {
+    db().prepare("UPDATE sns_posts SET likes = ?, replies = ?, reposts = ?, impressions = COALESCE(impressions, ?), reactions_at = datetime('now') WHERE id = ?").run(r.likes, r.replies, r.reposts, r.impressions, t.id);
+    return;
+  }
   db().prepare(`UPDATE ${t.table} SET likes = ?, replies = ?, reposts = ?, reactions_at = datetime('now') WHERE id = ?`).run(r.likes, r.replies, r.reposts, t.id);
 }
 
