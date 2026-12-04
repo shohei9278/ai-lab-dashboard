@@ -20,7 +20,7 @@ import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, TH
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
-import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
+import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
 import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gatesApproved, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
@@ -1536,7 +1536,9 @@ const TOOL_SHARED_RULE = `- この案件は、みんなで共有する保存を�
   - window.labShared.pick(番号): 決めた選択肢から1つ選ぶ（1ブラウザ1票。選び直せる）→ { ok: true, op: "pick", counts: 選択肢ごとの人数の配列, mine: 自分の番号 }。番号は choices の並びの 0 から数える（最初の選択肢は pick(0)。counts も同じ並び）
   - window.labShared.score(数): スコアを入れる（1ブラウザの一番よい記録だけ残る）→ { ok: true, op: "score", rank: 何位, total: 何人中, best: 自分の一番よい記録 }
   - window.labShared.count(): これまでに遊んだ人数 → { ok: true, op: "count", players: 人数 }
-  - 選択肢とスコアの決まりは、ツールのコードに書かない。ツールの HTML の最後に <script type="application/json" id="lab-shared">{"choices":["選択肢の名前", …],"score":{"order":"desc（大きいほどよい）か asc（小さいほどよい）","min":受け付ける一番小さい数,"max":一番大きい数}}</script> を1つ添える（使うほうだけ書く。choices は2〜${TOOL_SHARED_CHOICES_MAX}個・1つ${TOOL_SHARED_CHOICE_LEN}文字まで・重ならない。入れるときに取り出し、人が公開の承認で確かめる）
+  - window.labShared.answers([番号, …]): 設問ごとに、決めた選択肢から1つずつ選んだ答えを、まとめて1回で送る（1ブラウザ1回分。答え直せる。飛ばした設問は null。少なくとも1問は答える）→ { ok: true, op: "answers", counts: 設問ごと・選択肢ごとの人数（counts[設問][番号]）, mine: 自分の答え }。配列の長さは polls の questions と同じ、番号は 0 から choices-1 まで。全部答え終えたときに1回だけ呼ぶ（設問ごとに呼ばない）
+  - window.labShared.tally(): 設問ごと・選択肢ごとの人数を読むだけ（書かない）→ { ok: true, op: "tally", counts }
+  - 選択肢・スコア・設問の決まりは、ツールのコードに書かない。ツールの HTML の最後に <script type="application/json" id="lab-shared">{"choices":["選択肢の名前", …],"score":{"order":"desc（大きいほどよい）か asc（小さいほどよい）","min":受け付ける一番小さい数,"max":一番大きい数},"polls":{"questions":設問の数,"choices":設問ごとの選択肢の数}}</script> を1つ添える（使うものだけ書く。choices は2〜${TOOL_SHARED_CHOICES_MAX}個・1つ${TOOL_SHARED_CHOICE_LEN}文字まで・重ならない。polls は設問1〜${TOOL_SHARED_POLL_QUESTIONS_MAX}問・どの設問も同じ選択肢の数で2〜${TOOL_SHARED_CHOICES_MAX}択。入れるときに取り出し、人が公開の承認で確かめる）
   - 保存できるのは、選んだ番号とスコアの数だけ。訪問者が書いた文・名前は保存できないし、送らない
   - 呼ぶのは、訪問者が選んだ・遊び終えたときだけ（自動で何度も呼ばない）。書き込みは1ブラウザ1日30回までなので、連打しても1回だけ呼ぶ
   - ok でないとき（とくに unavailable）も、みんなの数なしで遊べる作りにする（自分の結果だけ見せる など）。数が出るまでは「集計中」などと見せる

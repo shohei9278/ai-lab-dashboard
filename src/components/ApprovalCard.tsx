@@ -28,7 +28,7 @@ export type ApprovalView = {
   gates?: {
     digest: string;
     ai?: { instruction: string; inputMax: number; outputMax: number; approved: boolean };
-    shared?: { choices?: string[]; score?: { order: "desc" | "asc"; min: number; max: number }; approved: boolean };
+    shared?: { choices?: string[]; score?: { order: "desc" | "asc"; min: number; max: number }; polls?: { questions: number; choices: number }; approved: boolean };
   };
   conv: { noun: string; rate: string }; // 成果の呼び方（事前登録LPは登録、動くツールは利用）
   decision?: { confidence: number; nextAction: string };
@@ -169,6 +169,11 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
               {a.gates.shared.score && (
                 <p className="mt-2 text-xs text-ink-2">
                   スコアの順位をみんなに見せる（{a.gates.shared.score.order === "desc" ? "大きいほどよい" : "小さいほどよい"}・{a.gates.shared.score.min}〜{a.gates.shared.score.max}）
+                </p>
+              )}
+              {a.gates.shared.polls && (
+                <p className="mt-2 text-xs text-ink-2">
+                  設問ごとの答えの人数をみんなに見せる（{a.gates.shared.polls.questions}問・それぞれ{a.gates.shared.polls.choices}択。選んだ番号だけを保存します）
                 </p>
               )}
             </div>

@@ -17,6 +17,9 @@ export type ToolSharedDeps = {
   pick: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; choice: number }) => Promise<{ counts: number[]; mine: number } | ToolSharedReason>;
   score: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; value: number }) => Promise<{ rank: number; total: number; best: number } | ToolSharedReason>;
   count: (r: { slug: string; version: number }) => Promise<number | ToolSharedReason>;
+  // 設問ごとの答えをまとめて書き、設問ごと・選択肢ごとの人数を返す（1回の書き込みとして数える）。tally は読むだけ（12/4 に運営者が決めた）
+  answers: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; picks: (number | null)[] }) => Promise<{ counts: number[][]; mine: (number | null)[] } | ToolSharedReason>;
+  tally: (r: { slug: string; version: number }) => Promise<number[][] | ToolSharedReason>;
 };
 
 const VISITOR_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -43,6 +46,14 @@ export async function answerToolShared(body: unknown, deps: ToolSharedDeps): Pro
   if (op.op === "score") {
     const r = await deps.score({ ...base, value: op.value });
     return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "score", rank: r.rank, total: r.total, best: r.best };
+  }
+  if (op.op === "answers") {
+    const r = await deps.answers({ ...base, picks: op.picks });
+    return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "answers", counts: r.counts, mine: r.mine };
+  }
+  if (op.op === "tally") {
+    const r = await deps.tally({ slug: b.slug, version: b.version });
+    return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "tally", counts: r };
   }
   const players = await deps.count({ slug: b.slug, version: b.version });
   return typeof players === "string" ? { ok: false, reason: players } : { ok: true, op: "count", players };

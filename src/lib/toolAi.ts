@@ -16,7 +16,7 @@ type GateSpec = { ai: ToolAiSpec; shared: ToolSharedSpec };
 
 const GATES: { [K in GateKind]: { table: string; revs: string; need: NeedKind; ever: string; tag: string; parse: (v: unknown) => GateSpec[K] | string; out: (s: GateSpec[K]) => unknown } } = {
   ai: { table: "tool_ai_specs", revs: "tool_ai_spec_revs", need: "ai", ever: "ai_approved_ever", tag: "lab-ai", parse: toolAiSpecOf, out: (s) => ({ instruction: s.instruction, inputMax: s.inputMax, outputMax: s.outputMax }) },
-  shared: { table: "tool_shared_specs", revs: "tool_shared_spec_revs", need: "store", ever: "shared_approved_ever", tag: "lab-shared", parse: toolSharedSpecOf, out: (s) => ({ ...(s.choices ? { choices: s.choices } : {}), ...(s.score ? { score: s.score } : {}) }) },
+  shared: { table: "tool_shared_specs", revs: "tool_shared_spec_revs", need: "store", ever: "shared_approved_ever", tag: "lab-shared", parse: toolSharedSpecOf, out: (s) => ({ ...(s.choices ? { choices: s.choices } : {}), ...(s.score ? { score: s.score } : {}), ...(s.polls ? { polls: s.polls } : {}) }) },
 };
 const KINDS = Object.keys(GATES) as GateKind[];
 
@@ -99,7 +99,8 @@ export const aiEverApproved = gateEverApproved;
 // コードと、添えた決まり（AI・共有の保存）の組み合わせの印。運営者がカードで見たものと、承認するときの今のものが同じかを確かめる（views.ts・loop.ts の decide）
 export function gateDigest(html: string, specs: { ai: ToolAiSpec | null; shared: ToolSharedSpec | null }): string {
   const ai = specs.ai ? [specs.ai.instruction, specs.ai.inputMax, specs.ai.outputMax] : null;
-  const shared = specs.shared ? [specs.shared.choices ?? null, specs.shared.score ? [specs.shared.score.order, specs.shared.score.min, specs.shared.score.max] : null] : null;
+  // 設問ごとの答え（polls）は、あるときだけ足す（ない決まりの印は、前と同じに保つ。12/4 に足した）
+  const shared = specs.shared ? [specs.shared.choices ?? null, specs.shared.score ? [specs.shared.score.order, specs.shared.score.min, specs.shared.score.max] : null, ...(specs.shared.polls ? [[specs.shared.polls.questions, specs.shared.polls.choices]] : [])] : null;
   return crypto.createHash("sha256").update(`${hashOf(html)}\n${JSON.stringify([ai, shared])}`).digest("hex");
 }
 

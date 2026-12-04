@@ -99,7 +99,7 @@ function record(slug: string, version: number, kind: "use" | "share") {
 async function askToolShared(slug: string, version: number, op: ToolSharedOp): Promise<ToolSharedAnswer> {
   // 番号に頼る書き込み（投票・スコア）は、Web Locks が使えないブラウザでは使えないことにする（タブをまたいで別の番号になりうるため）
   if (op.op !== "count" && !hasLocks()) return { ok: false, reason: "unavailable" };
-  return toolSharedAnswerOf(await relay("/api/tool-shared", { slug, version, visitorId: visitorId(), op }, TOOL_SHARED_WAIT_MS - 2_000, op.op !== "count"), op.op);
+  return toolSharedAnswerOf(await relay("/api/tool-shared", { slug, version, visitorId: visitorId(), op }, TOOL_SHARED_WAIT_MS - 2_000, op.op !== "count" && op.op !== "tally"), op.op);
 }
 
 // 外部の API を使えるツール（人が承認したもの）の頼みを、公開サイトのサーバーに中継する（/api/tool-api）。回数をブラウザごとに数えるので、Cookie が要る

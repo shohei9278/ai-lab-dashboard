@@ -413,6 +413,92 @@ end $$;
 revoke all on function shared_players(text, integer) from public, anon, authenticated;
 grant execute on function shared_players(text, integer) to service_role;
 
+-- ---- 追加（設問ごとの答え。12/4 に運営者が決めた）。ここから shared_tally の grant までを実行すればよい（「追加（みんなで共有する保存）」のあと） ----
+-- 設問ごとに決めた選択肢から1つずつ選ぶ遊び（#89 の「ちょっと」は何分まで？ など）。1つのツールの1つの版で、1ブラウザ1回分（答え直せる）
+-- 保存するのは、設問ごとの選択肢の番号だけ（null は飛ばした設問）。決まり（設問の数・選択肢の数）は、人が公開の承認で確かめたもの（lps.content.tool.shared.polls）
+-- まとめて1回で送るので、書き込みの回数（1ブラウザ1日30回）は1回分だけ使う
+create table if not exists tool_shared_polls (
+  slug text not null references lps(slug),
+  version integer not null,
+  visitor_id text not null,
+  picks jsonb not null,                         -- 設問ごとの番号の配列（null は飛ばした設問）
+  updated_at timestamptz not null default now(),
+  primary key (slug, version, visitor_id)
+);
+alter table tool_shared_polls enable row level security;
+
+-- 設問ごと・選択肢ごとの人数（q 問 × c 択。答えのない所は 0）
+create or replace function shared_poll_counts(p_slug text, p_version integer, q integer, c integer) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(r.row order by r.qi), '[]'::jsonb) from (
+    select g.qi, jsonb_agg(coalesce(t.cnt, 0) order by g.ci) as row
+    from (select qi, ci from generate_series(0, q - 1) qi cross join generate_series(0, c - 1) ci) g
+    left join (
+      select (e.idx - 1)::integer as qi, (e.val #>> '{}')::integer as ci, count(*) as cnt
+      from tool_shared_polls p, jsonb_array_elements(p.picks) with ordinality as e(val, idx)
+      where p.slug = p_slug and p.version = p_version and jsonb_typeof(e.val) = 'number'
+      group by 1, 2
+    ) t on t.qi = g.qi and t.ci = g.ci
+    group by g.qi
+  ) r
+$$;
+revoke all on function shared_poll_counts(text, integer, integer, integer) from public, anon, authenticated;
+
+-- 答える。公開中の同じ版で、承認した設問の数と同じ長さ・選択肢の範囲の番号（か null）だけ。少なくとも1問は答えていること
+-- 答えは { status: ok, counts: 設問ごと・選択肢ごとの人数 } か { status: unavailable / invalid / stale / limit }
+create or replace function shared_answers(p_slug text, p_version integer, p_visitor text, p_ip text, p_ip_day date, p_picks jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  pl jsonb;
+  q integer;
+  c integer;
+  bad integer;
+  answered integer;
+  w text;
+begin
+  select content->'tool'->'shared'->'polls' into pl from lps
+  where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'polls') = 'object' for share;
+  if pl is null or coalesce(jsonb_typeof(pl->'questions'), '') <> 'number' or coalesce(jsonb_typeof(pl->'choices'), '') <> 'number' then return jsonb_build_object('status', 'unavailable'); end if;
+  q := (pl->>'questions')::integer;
+  c := (pl->>'choices')::integer;
+  if q < 1 or q > 30 or c < 2 or c > 12 then return jsonb_build_object('status', 'unavailable'); end if;
+  -- 書き込みの回数を使う前に、形を確かめる（長さが同じ・どれも null か 0〜c-1 の整数・少なくとも1問は答えている）
+  if p_picks is null or jsonb_typeof(p_picks) <> 'array' or jsonb_array_length(p_picks) <> q then return jsonb_build_object('status', 'invalid'); end if;
+  select count(*) filter (where not (jsonb_typeof(v) = 'null' or (jsonb_typeof(v) = 'number' and (v #>> '{}') ~ '^[0-9]+$' and (v #>> '{}')::integer < c))),
+         count(*) filter (where jsonb_typeof(v) = 'number')
+    into bad, answered from jsonb_array_elements(p_picks) v;
+  if bad > 0 or answered = 0 then return jsonb_build_object('status', 'invalid'); end if;
+  w := shared_write_ok(p_visitor, p_ip, p_ip_day);
+  if w <> 'ok' then return jsonb_build_object('status', w); end if;
+  insert into tool_shared_polls (slug, version, visitor_id, picks) values (p_slug, p_version, p_visitor, p_picks)
+  on conflict (slug, version, visitor_id) do update set picks = excluded.picks, updated_at = now();
+  return jsonb_build_object('status', 'ok', 'counts', shared_poll_counts(p_slug, p_version, q, c));
+end $$;
+revoke all on function shared_answers(text, integer, text, text, date, jsonb) from public, anon, authenticated;
+grant execute on function shared_answers(text, integer, text, text, date, jsonb) to service_role;
+
+-- 設問ごと・選択肢ごとの人数を読むだけ（書かない）。公開中の同じ版で、設問の決まりがあるツールだけ。止めるスイッチが入っていたら断る
+-- 答えは { status: ok, counts: … } か { status: unavailable }
+create or replace function shared_tally(p_slug text, p_version integer) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  pl jsonb;
+  q integer;
+  c integer;
+begin
+  select content->'tool'->'shared'->'polls' into pl from lps
+  where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'polls') = 'object' for share;
+  if pl is null or coalesce(jsonb_typeof(pl->'questions'), '') <> 'number' or coalesce(jsonb_typeof(pl->'choices'), '') <> 'number' then return jsonb_build_object('status', 'unavailable'); end if;
+  q := (pl->>'questions')::integer;
+  c := (pl->>'choices')::integer;
+  if q < 1 or q > 30 or c < 2 or c > 12 then return jsonb_build_object('status', 'unavailable'); end if;
+  perform 1 from tool_ai_settings where id = 1 and enabled for share;
+  if not found then return jsonb_build_object('status', 'unavailable'); end if;
+  return jsonb_build_object('status', 'ok', 'counts', shared_poll_counts(p_slug, p_version, q, c));
+end $$;
+revoke all on function shared_tally(text, integer) from public, anon, authenticated;
+grant execute on function shared_tally(text, integer) to service_role;
+
 -- 前の日（日本時間）までの接続元の印を消す（その場で AI と、みんなで共有する保存の両方）。ダッシュボードが5分ごとに呼ぶ
 -- 共有の保存の書き込みの記録は、回数を数え終えた前の日までのものを行ごと消す
 create or replace function purge_tool_ai_ip() returns void
