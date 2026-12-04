@@ -246,15 +246,67 @@ export function channelDayLine(day: string): string {
   return parts.join(" / ");
 }
 
+// 昨日と、その前の7日の流入元ごとの1日平均との差（多く増えた順）。比べられる記録がなければ null
+// 前の7日に流入元の記録が1件もなく、その7日の訪問も0でないときは、比べられないとする（取り込みの前の日など）
+const COMPARE_ROWS = 6;
+export function channelCompareLine(now = Date.now()): string | null {
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const q = db().prepare(
+    "SELECT d.channel, d.host, SUM(d.visitors) AS v FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day >= ? AND d.day <= ? GROUP BY d.channel, d.host",
+  );
+  const yRows = q.all(day(1), day(1)) as { channel: ChannelKey; host: string; v: number }[];
+  const bRows = q.all(day(8), day(2)) as { channel: ChannelKey; host: string; v: number }[];
+  if (!yRows.length) return null;
+  if (!bRows.length) {
+    const base = baseVisits(now);
+    if (!base.counted || base.visits > 0) return null;
+  }
+  const rows = new Map<string, { label: string; y: number; avg: number }>();
+  const row = (r: { channel: ChannelKey; host: string }) => {
+    const id = `${r.channel}|${r.host}`;
+    const cur = rows.get(id) ?? { label: r.channel === "other" ? `ほかのサイト（${r.host}）` : CHANNEL_LABEL[r.channel], y: 0, avg: 0 };
+    rows.set(id, cur);
+    return cur;
+  };
+  for (const r of yRows) row(r).y += r.v;
+  for (const r of bRows) row(r).avg += r.v / 7;
+  const round = (n: number) => Math.round(n * 10) / 10;
+  const sorted = [...rows.values()].sort((a, b) => b.y - b.avg - (a.y - a.avg) || a.label.localeCompare(b.label));
+  const fmt = (r: { label: string; y: number; avg: number }) => {
+    const d = round(r.y - r.avg);
+    return `${r.label} 昨日${r.y}人・平均${round(r.avg)}人（${d >= 0 ? "+" : ""}${d}）`;
+  };
+  const parts = sorted.slice(0, COMPARE_ROWS).map(fmt);
+  const rest = sorted.slice(COMPARE_ROWS);
+  if (rest.length) parts.push(fmt({ label: `そのほか${rest.length}件`, y: rest.reduce((n, r) => n + r.y, 0), avg: rest.reduce((n, r) => n + r.avg, 0) }));
+  return parts.join(" / ");
+}
+
+// 前の7日の訪問（本物の数字）。counted は、その7日に数字の行が1件でもあるか（取り込まれているか）
+function baseVisits(now: number): { counted: boolean; visits: number } {
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const r = db().prepare(
+    "SELECT COUNT(*) AS n, COALESCE(SUM(m.visits), 0) AS v FROM metrics m JOIN projects p ON p.id = m.project_id WHERE p.demo = 0 AND m.source != 'simulated' AND m.day >= ? AND m.day <= ?",
+  ).get(day(8), day(2)) as { n: number; v: number };
+  return { counted: r.n > 0, visits: r.v };
+}
+
 export function channelDaysText(now = Date.now()): string {
   const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
-  const sum = db().prepare("SELECT COALESCE(SUM(m.visits), 0) AS v FROM metrics m JOIN projects p ON p.id = m.project_id WHERE p.demo = 0 AND m.source != 'simulated' AND m.day >= ? AND m.day <= ?");
-  const y = (sum.get(day(1), day(1)) as { v: number }).v;
-  const base = (sum.get(day(8), day(2)) as { v: number }).v / 7;
-  const spike = base > 0 && y > base * SPIKE_RATIO
-    ? `\n→ 昨日の訪問${y}人は、その前の7日の平均${Math.round(base * 10) / 10}人の${SPIKE_RATIO}倍を超えた（どの流入元で増えたかを振り返りに書く）`
-    : "";
+  const y = (db().prepare("SELECT COALESCE(SUM(m.visits), 0) AS v FROM metrics m JOIN projects p ON p.id = m.project_id WHERE p.demo = 0 AND m.source != 'simulated' AND m.day = ?").get(day(1)) as { v: number }).v;
+  const base = baseVisits(now);
+  const avg = base.visits / 7;
+  // 前の7日が取り込まれていないときは比べない。取り込まれていて平均0なら、昨日に1件でもあれば増えたとする
+  const spike = !base.counted || y <= 0
+    ? ""
+    : avg === 0
+      ? `\n→ 昨日の訪問は、その前の7日の平均0件から${y}件に増えた（どの流入元で増えたかを振り返りに書く）`
+      : y > avg * SPIKE_RATIO
+        ? `\n→ 昨日の訪問${y}件は、その前の7日の平均${Math.round(avg * 10) / 10}件の${SPIKE_RATIO}倍を超えた（どの流入元で増えたかを振り返りに書く）`
+        : "";
+  const compare = channelCompareLine(now);
   return `昨日と一昨日の流入元（全案件の合計。1日ごとに、その日に最初に来た元で1人と数える。利用・登録は、その日に来て同じ日に利用・登録した人）:
 - 昨日（${day(1)}）: ${channelDayLine(day(1))}
-- 一昨日（${day(2)}）: ${channelDayLine(day(2))}${spike}`;
+- 一昨日（${day(2)}）: ${channelDayLine(day(2))}
+- 昨日と、その前の7日（${day(8)}〜${day(2)}）の流入元ごとの1日平均との差（増えた順）: ${compare ?? "比べられる流入元の記録がない（どの流入元で増えたかは特定できない）"}${spike}`;
 }

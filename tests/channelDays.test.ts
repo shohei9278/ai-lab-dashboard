@@ -48,8 +48,36 @@ test("計画の材料: 昨日と一昨日の流入元を全案件で合計し、
   assert.match(text, new RegExp(`昨日（${day(1)}）: X 5人（利用・登録1） / 検索 10人（利用・登録6） / ほかのサイト（a.example） 5人（利用・登録0） / ほかのサイト（b.example） 4人（利用・登録0） / ほかのサイト（c.example） 3人（利用・登録0） / ほかのサイト（そのほか2件） 3人（利用・登録0）`));
   assert.doesNotMatch(text, /公開サイトの一覧/);
   assert.match(text, new RegExp(`一昨日（${day(2)}）: 記録なし`));
-  assert.match(text, /昨日の訪問30人は、その前の7日の平均2人の1.5倍を超えた/);
+  assert.match(text, /昨日の訪問30件は、その前の7日の平均2件の1.5倍を超えた/);
+  // 前の7日に流入元の記録がない（訪問はある）ので、差は比べられない
+  assert.match(text, /1日平均との差（増えた順）: 比べられる流入元の記録がない（どの流入元で増えたかは特定できない）/);
   db().prepare("DELETE FROM metrics WHERE project_id = ? AND day = ?").run(a, day(1));
   metric.run(a, day(1), 3);
   assert.doesNotMatch(channelDaysText(now), /倍を超えた/);
+});
+
+test("計画の材料: 前の7日の流入元ごとの1日平均と昨日との差を、増えた順に出す", () => {
+  const now = Date.parse("2026-06-15T03:00:00Z");
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const a = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, demo) VALUES ('差', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 0)").run().lastInsertRowid);
+  const ins = db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, ?, ?, ?, ?)");
+  for (let back = 2; back <= 8; back++) ins.run(a, day(back), "x", "", 2, 0);
+  ins.run(a, day(1), "x", "", 1, 0);
+  ins.run(a, day(1), "search", "", 9, 0);
+  ins.run(a, day(1), "other", "blog.example", 4, 0);
+  assert.match(channelDaysText(now), /1日平均との差（増えた順）: 検索 昨日9人・平均0人（\+9） \/ ほかのサイト（blog\.example） 昨日4人・平均0人（\+4） \/ X 昨日1人・平均2人（-1）/);
+});
+
+test("計画の材料: 前の7日が集計済みで平均0件なら、昨日に訪問があれば増えたと書く。集計されていなければ書かない", () => {
+  const now = Date.parse("2026-05-15T03:00:00Z");
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const a = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, demo) VALUES ('零', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 0)").run().lastInsertRowid);
+  const metric = db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, ?, 0, 'real')");
+  metric.run(a, day(1), 4);
+  assert.doesNotMatch(channelDaysText(now), /増えた（|倍を超えた/);
+  metric.run(a, day(3), 0);
+  db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, 'search', '', 4, 0)").run(a, day(1));
+  const text = channelDaysText(now);
+  assert.match(text, /昨日の訪問は、その前の7日の平均0件から4件に増えた/);
+  assert.match(text, /1日平均との差（増えた順）: 検索 昨日4人・平均0人（\+4）/);
 });
