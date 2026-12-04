@@ -5,7 +5,7 @@ import { importSiteFeedback } from "./outside";
 import { createClient } from "@supabase/supabase-js";
 import { dataDir, db, getSettings, type ProjectRow } from "./db";
 import { attributePosts } from "./sns";
-import { channelStats, hostOf } from "./channels";
+import { channelDays, channelStats, hostOf } from "./channels";
 import { checkToolErrors } from "./funnel";
 import { autoRollback } from "./rollback";
 import { logEvent } from "./loop";
@@ -326,15 +326,20 @@ export function funnelPeople(events: { version: number; visitor_id: string; name
   return people;
 }
 
-// どこから来たかを、版ごと・流入元ごとに数えて保存する（来た元のページは、サイト名だけを残す）
+// どこから来たかを、版ごと・流入元ごとと、日ごと・流入元ごとに数えて保存する（来た元のページは、サイト名だけを残す）
 function syncChannels(p: ProjectRow, views: Row[], events: Row[], conv: Row[]) {
   const postPlatform = new Map((db().prepare("SELECT code, platform FROM sns_posts WHERE project_id = ? AND code IS NOT NULL").all(p.id) as { code: string; platform: string }[]).map((r) => [r.code, r.platform]));
-  const stats = channelStats(views, events, conv, postPlatform, p.kind === "tool", hostOf(getSettings().lpBaseUrl));
+  const siteHost = hostOf(getSettings().lpBaseUrl);
+  const stats = channelStats(views, events, conv, postPlatform, p.kind === "tool", siteHost);
+  const days = channelDays(views, conv, postPlatform, siteHost);
   const conn = db();
   conn.transaction(() => {
     conn.prepare("DELETE FROM lp_channels WHERE project_id = ?").run(p.id);
     const ins = conn.prepare("INSERT INTO lp_channels (project_id, version, data) VALUES (?, ?, ?)");
     for (const [version, rows] of stats) ins.run(p.id, version, JSON.stringify(rows));
+    conn.prepare("DELETE FROM lp_channel_days WHERE project_id = ?").run(p.id);
+    const insDay = conn.prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, ?, ?, ?, ?)");
+    for (const r of days) insDay.run(p.id, r.day, r.channel, r.host, r.visitors, r.conv);
   })();
 }
 

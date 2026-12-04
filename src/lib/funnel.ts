@@ -1,6 +1,7 @@
 import { db, type ProjectRow } from "./db";
 import { logEvent, projectTotals } from "./loop";
-import { channelSteps, maskChannels, type ChannelRow } from "./channels";
+import { CHANNEL_LABEL, channelSteps, maskChannels, type ChannelKey, type ChannelRow } from "./channels";
+import { jstDay } from "./sns";
 import { PLAY_TIME_MARKS, RESULT_MARKS, depthValueOk } from "../../lp-site/src/lp/playDepth";
 import { parseToolError } from "../../lp-site/src/lp/toolErrors";
 
@@ -223,4 +224,107 @@ export function channelRows(projectId: number, version: number, owner: boolean):
   const row = db().prepare("SELECT data FROM lp_channels WHERE project_id = ? AND version = ?").get(projectId, version) as { data: string } | undefined;
   const rows = row ? (JSON.parse(row.data) as ChannelRow[]) : [];
   return owner ? rows : maskChannels(rows);
+}
+
+// 昨日と一昨日の流入元（全案件の合計。提案箱 #155）。毎日の計画の材料
+// 跳ねた日に、どの流入元（検索・一覧・外のサイトなど）で増えたかを、AIが見分けられるようにする。ほかのサイトは、訪問者の多い上位3件までサイト名を出す
+export const SPIKE_RATIO = 1.5;
+const CHANNEL_ORDER: ChannelKey[] = ["x", "threads", "bluesky", "index", "home", "search", "meta", "site", "direct"];
+const OTHER_HOSTS = 3;
+
+export function channelDayLine(day: string): string {
+  const rows = db().prepare(
+    "SELECT d.channel, d.host, SUM(d.visitors) AS v, SUM(d.conv) AS c FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day = ? GROUP BY d.channel, d.host",
+  ).all(day) as { channel: ChannelKey; host: string; v: number; c: number }[];
+  // 訪問のあった案件のうち、流入元の記録がない案件があれば、全案件の内訳ではないと書く（一部だけ取り込まれた日を、全案件の内訳として読ませないため）
+  const missing = missingChannelDays(day, day);
+  const note = missing ? `一部未集計（訪問のあった案件のうち${missing}件は流入元の記録がない。` : "";
+  if (!rows.length) return missing ? `記録なし（訪問のあった案件${missing}件の流入元の記録がない）` : "記録なし";
+  const fmt = (label: string, v: number, c: number) => `${label} ${v}人（利用・登録${c}）`;
+  const parts = CHANNEL_ORDER.flatMap((k) => rows.filter((r) => r.channel === k).map((r) => fmt(CHANNEL_LABEL[k], r.v, r.c)));
+  const others = rows.filter((r) => r.channel === "other").sort((a, b) => b.v - a.v || a.host.localeCompare(b.host));
+  for (const r of others.slice(0, OTHER_HOSTS)) parts.push(fmt(`ほかのサイト（${r.host}）`, r.v, r.c));
+  const rest = others.slice(OTHER_HOSTS);
+  if (rest.length) parts.push(fmt(`ほかのサイト（そのほか${rest.length}件）`, rest.reduce((n, r) => n + r.v, 0), rest.reduce((n, r) => n + r.c, 0)));
+  return note ? `${note}以下は記録のある案件だけの合計で、全案件の内訳ではない）: ${parts.join(" / ")}` : parts.join(" / ");
+}
+
+// 昨日と、その前の7日の流入元ごとの1日平均との差（多く増えた順）。比べられる記録がなければ null
+// 訪問のあった案件・日（昨日と前の7日）に、1つでも流入元の記録がないときは、比べられないとする（取り込みの前の日・一部だけ取り込まれた日など。欠けた分を0人として比べないため）
+// ほかのサイトは、日ごとの内訳と同じく、サイト名を出すのは上位3件まで（残りは1行にまとめる）
+const COMPARE_ROWS = 6;
+type CompareRow = { label: string; y: number; avg: number };
+export function channelCompareLine(now = Date.now()): string | null {
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  if (missingChannelDays(day(8), day(1)) > 0) return null;
+  const q = db().prepare(
+    "SELECT d.channel, d.host, SUM(d.visitors) AS v FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day >= ? AND d.day <= ? GROUP BY d.channel, d.host",
+  );
+  const yRows = q.all(day(1), day(1)) as { channel: ChannelKey; host: string; v: number }[];
+  const bRows = q.all(day(8), day(2)) as { channel: ChannelKey; host: string; v: number }[];
+  if (!yRows.length) return null;
+  const rows = new Map<string, CompareRow & { other: boolean }>();
+  const row = (r: { channel: ChannelKey; host: string }) => {
+    const id = `${r.channel}|${r.host}`;
+    const cur = rows.get(id) ?? { label: r.channel === "other" ? `ほかのサイト（${r.host}）` : CHANNEL_LABEL[r.channel], y: 0, avg: 0, other: r.channel === "other" };
+    rows.set(id, cur);
+    return cur;
+  };
+  for (const r of yRows) row(r).y += r.v;
+  for (const r of bRows) row(r).avg += r.v / 7;
+  const byGain = (a: CompareRow, b: CompareRow) => b.y - b.avg - (a.y - a.avg) || a.label.localeCompare(b.label);
+  const sum = (label: string, rs: CompareRow[]): CompareRow => ({ label, y: rs.reduce((n, r) => n + r.y, 0), avg: rs.reduce((n, r) => n + r.avg, 0) });
+  const all = [...rows.values()];
+  const others = all.filter((r) => r.other).sort(byGain);
+  const restOthers = others.slice(OTHER_HOSTS);
+  const sorted: CompareRow[] = [...all.filter((r) => !r.other), ...others.slice(0, OTHER_HOSTS)];
+  if (restOthers.length) sorted.push(sum(`ほかのサイト（そのほか${restOthers.length}件）`, restOthers));
+  sorted.sort(byGain);
+  const round = (n: number) => Math.round(n * 10) / 10;
+  const fmt = (r: CompareRow) => {
+    const d = round(r.y - r.avg);
+    return `${r.label} 昨日${r.y}人・平均${round(r.avg)}人（${d >= 0 ? "+" : ""}${d}）`;
+  };
+  const parts = sorted.slice(0, COMPARE_ROWS).map(fmt);
+  const rest = sorted.slice(COMPARE_ROWS);
+  if (rest.length) parts.push(fmt(sum(`そのほか${rest.length}件`, rest)));
+  return parts.join(" / ");
+}
+
+// 期間の中で、訪問（本物の数字）があるのに流入元の記録がない案件・日の数
+function missingChannelDays(from: string, to: string): number {
+  return (db().prepare(
+    `SELECT COUNT(*) AS n FROM (SELECT m.project_id, m.day FROM metrics m JOIN projects p ON p.id = m.project_id
+       WHERE p.demo = 0 AND m.source != 'simulated' AND m.day >= ? AND m.day <= ? GROUP BY m.project_id, m.day HAVING SUM(m.visits) > 0) v
+     WHERE NOT EXISTS (SELECT 1 FROM lp_channel_days d WHERE d.project_id = v.project_id AND d.day = v.day)`,
+  ).get(from, to) as { n: number }).n;
+}
+
+// 前の7日の訪問（本物の数字）。counted は、その7日に数字の行が1件でもあるか（取り込まれているか）
+function baseVisits(now: number): { counted: boolean; visits: number } {
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const r = db().prepare(
+    "SELECT COUNT(*) AS n, COALESCE(SUM(m.visits), 0) AS v FROM metrics m JOIN projects p ON p.id = m.project_id WHERE p.demo = 0 AND m.source != 'simulated' AND m.day >= ? AND m.day <= ?",
+  ).get(day(8), day(2)) as { n: number; v: number };
+  return { counted: r.n > 0, visits: r.v };
+}
+
+export function channelDaysText(now = Date.now()): string {
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const y = (db().prepare("SELECT COALESCE(SUM(m.visits), 0) AS v FROM metrics m JOIN projects p ON p.id = m.project_id WHERE p.demo = 0 AND m.source != 'simulated' AND m.day = ?").get(day(1)) as { v: number }).v;
+  const base = baseVisits(now);
+  const avg = base.visits / 7;
+  // 前の7日が取り込まれていないときは比べない。取り込まれていて平均0なら、昨日に1件でもあれば増えたとする
+  const spike = !base.counted || y <= 0
+    ? ""
+    : avg === 0
+      ? `\n→ 昨日の訪問は、その前の7日の平均0件から${y}件に増えた（どの流入元で人数が増えたかを振り返りに書く）`
+      : y > avg * SPIKE_RATIO
+        ? `\n→ 昨日の訪問${y}件は、その前の7日の平均${Math.round(avg * 10) / 10}件の${SPIKE_RATIO}倍を超えた（どの流入元で人数が増えたかを振り返りに書く）`
+        : "";
+  const compare = channelCompareLine(now);
+  return `昨日と一昨日の流入元（全案件の合計。1日ごとに、その日に最初に来た元で1人と数える。利用・登録は、その日に来て同じ日に利用・登録した人。上の訪問の件数はページを開いた回数で、ここの人数（同じ人を1人と数える）とは別の数字）:
+- 昨日（${day(1)}）: ${channelDayLine(day(1))}
+- 一昨日（${day(2)}）: ${channelDayLine(day(2))}
+- 昨日と、その前の7日（${day(8)}〜${day(2)}）の流入元ごとの1日平均との差（増えた順）: ${compare ?? "比べられる流入元の記録がない（どの流入元で増えたかは特定できない）"}${spike}`;
 }
