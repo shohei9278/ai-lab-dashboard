@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { autoSettings } from "./autopilot";
 import fs from "node:fs";
 import path from "node:path";
@@ -104,6 +105,38 @@ export function parsePlayCheck(text: string): PlayCheck {
 }
 
 export const playVideoPath = (file: string): string | null => (/^play-\d+-\d+\.mp4$/.test(file) ? path.join(dataDir("videos"), file) : null);
+// 録画の最後の画面（遊んだ結果が出たところ）。動画と同じ名前の .jpg（X の宣伝に付ける画像。12/4 に運営者が決めた。AI で描いた絵ではなく、本物の画面を使う）
+export const playShotPath = (file: string): string | null => {
+  const v = playVideoPath(file);
+  return v ? v.replace(/\.mp4$/, ".jpg") : null;
+};
+const removePlayFiles = (file: string) => {
+  for (const f of [playVideoPath(file), playShotPath(file)]) if (f) fs.rmSync(f, { force: true });
+};
+
+// 公開中の版の、いちばん新しい遊ぶ様子の動画と、その最後の画面（ファイルが残っているものだけ。確かめで問題が残ったものは使わない）
+export function latestPlayMedia(projectId: number, version: number): { video: string; shot: string | null } | null {
+  const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY id DESC").all(projectId, version) as { file: string }[];
+  for (const r of rows) {
+    const video = playVideoPath(r.file);
+    if (!video || !fs.existsSync(video)) continue;
+    const shot = playShotPath(r.file);
+    return { video, shot: shot && fs.existsSync(shot) ? shot : null };
+  }
+  return null;
+}
+
+// X に上げる動画（X の推奨の 720×1280 に縮める。遊ぶ様子の録画は 1080×1920 で、X の動画の上限 1280×1024 を超えるため）
+export function xVideoFor(video: string): Buffer {
+  const out = path.join(dataDir("videos"), `x-${crypto.randomBytes(6).toString("hex")}.mp4`);
+  try {
+    const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-threads", "1", "-i", video, "-vf", "scale=720:1280,setsar=1,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", out], { encoding: "utf8" });
+    if (r.status !== 0 || !fs.existsSync(out)) throw new Error(`X 向けに動画を縮められませんでした: ${(r.stderr || r.error?.message || "").slice(0, 200)}`);
+    return fs.readFileSync(out);
+  } finally {
+    fs.rmSync(out, { force: true });
+  }
+}
 export const listPlayVideos = (projectId: number) => db().prepare("SELECT * FROM play_videos WHERE project_id = ? ORDER BY id DESC LIMIT 5").all(projectId) as PlayVideoRow[];
 
 // 台本の手順の書き方（AIが台本を書くときと、Claude Code に貼る依頼文で同じものを使う）
@@ -512,12 +545,15 @@ async function makeOnce(projectId: number, step: (status: string) => void = () =
       made.push(file);
       step(round === 0 ? "遊ぶ様子を録画しています" : "撮り直しています");
       const r = await renderPlay(script, tool.html, opts, p.title, playVideoPath(file)!);
+      // 最後の画面（遊んだ結果）を、動画と並べて残す（X の宣伝に付ける画像）
+      const last = r.shots.at(-1);
+      if (r.done > 0 && last) fs.writeFileSync(playShotPath(file)!, last);
       if (r.done > 0) step("録画したコマを確かめています");
       const notes = [...r.failed, ...(r.done === 0 ? ["台本の操作が1つもできなかった（押す所の文字やセレクタが、HTMLと合っていない）"] : [])];
       check = r.done === 0 ? { ok: false, issues: notes } : await checkPlay(p, script, r.shots);
       if (r.done > 0 && notes.length) check = { ...check, ok: false, issues: [...notes, ...check.issues] };
       if (check.ok || round === 1) break;
-      fs.rmSync(playVideoPath(file)!, { force: true });
+      removePlayFiles(file);
       // 1回目の確かめの指摘も経過に残す（最後の回の指摘しか残らず、撮り直しで何が変わったかを追えなかったため。#66 の動画）
       logEvent(p.id, "ai", "play-video", `遊ぶ様子の動画の1回目の確かめで問題があったため、撮り直します: ${check.issues.join(" / ").slice(0, 300)}`);
       // ツールを作った人が確かめた台本があるときは、撮り直しでも手順は変えない（AIは一言と投稿文の案だけを書き直す）
@@ -530,8 +566,20 @@ async function makeOnce(projectId: number, step: (status: string) => void = () =
     logEvent(p.id, "ai", "play-video", `遊ぶ様子の動画を作りました（第${p.lp_version}版。「${script.hook}」${check.ok ? "" : `。確かめで残った問題: ${check.issues.join(" / ").slice(0, 200)}`}）`);
     return id;
   } finally {
-    if (!saved) for (const f of made) fs.rmSync(playVideoPath(f)!, { force: true });
+    if (!saved) for (const f of made) removePlayFiles(f);
   }
+}
+
+// X の宣伝に付ける、公開中の版の遊ぶ様子の動画と最後の画面。なければ作る（作っている途中なら、終わるまで待つ）
+// 確かめで問題が残った動画は使わない（来た人に、伝わらない動画を見せないため）
+export async function ensurePlayMedia(projectId: number, version: number): Promise<{ video: string; shot: string | null }> {
+  const have = latestPlayMedia(projectId, version);
+  if (have) return have;
+  if (pending.has(projectId)) await (g.__aiLabPlayQueue ?? Promise.resolve()).catch(() => undefined);
+  else await makePlayVideo(projectId);
+  const got = latestPlayMedia(projectId, version);
+  if (!got) throw new Error("遊ぶ様子の動画を作りましたが、確かめで問題が残ったため使いません");
+  return got;
 }
 
 // 公開したときに、ねらいが「広がる」の案件は、裏で遊ぶ様子の動画を作っておく（投稿に使う。失敗しても公開は止めない）

@@ -9,6 +9,9 @@ import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
 import { unsupportedNumbers } from "./numberCheck";
 import { inPublishHours } from "./publishSchedule";
+import fs from "node:fs";
+import { X_MEDIA_COST_USD, uploadXImage, uploadXVideo } from "./xPost";
+import { ensurePlayMedia, xVideoFor } from "./playVideo";
 
 // SNSへの投稿。画面からXの投稿画面を開いて、あなたが投稿することもできる。
 // 設定で「自動で投稿」をオンにし、X・Threads・Bluesky のキーを入れると、AIが下書きして自動で投稿する（毎日の計画、または計画がない日は maybeAutoPost）。
@@ -205,7 +208,7 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
   return postProject(p, platform);
 }
 
-// 公開した直後に、無料の場所（Threads・Bluesky）へ、1日の上限を待たずに1件投稿する
+// 公開した直後に、無料の場所（Threads・Bluesky）へ、1日の上限を待たずに1件投稿する。X（有料）にも1件出す（postXOnPublish。12/4 に運営者が決めた）
 // 自動投稿がオンのときだけ。失敗したら、ふだんの自動投稿の順番（まだ投稿していない案件が先）で、あとから投稿される
 // 投稿してよい時間（日本時間の8〜22時）の外に公開したときは、その場では投稿しない。翌朝のふだんの自動投稿が、まだ投稿していない案件を先に選ぶ
 // （#85 が 23:58 に公開され、夜中に宣伝が出ていた。提案箱 #143。12/2 に運営者が決めた）
@@ -231,6 +234,64 @@ export async function postOnPublish(projectId: number, nowMs?: number): Promise<
       logEvent(p.id, "system", "sns-auto-error", `${AUTO_PLATFORMS[platform].label}への公開時の投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
     }
   }
+  await postXOnPublish(p, now);
+}
+
+// 公開したときの X の宣伝（有料。リンク付きは1件 $0.20。12/4 に運営者が決めた）
+// 企画で決めた最初の届け方に画像・動画とあれば、遊ぶ様子の録画の本物の画面・動画を付ける（AI で描いた絵は使わない。来た人が中身と食い違わないように）
+// 録画がまだなければ作ってから出すので、裏で進める（公開の処理は待たせない）。上げられなかったときは、文とリンクだけで出す
+export async function postXOnPublish(p: ProjectRow, now: () => number = Date.now, opts: { background?: boolean } = {}): Promise<void> {
+  const s = getSettings();
+  if (!autoPlatforms().includes("x") || !postAllowed("x", "promo", p.id)) return;
+  if (db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted'").get(p.id)) return;
+  if (monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) return;
+  const q = safetyQuota("x");
+  if (q.used >= q.cap) return;
+  const want = p.kind === "tool" ? firstChannelMedia(p.first_channel) : null;
+  const send = async () => {
+    let media: XMedia | undefined;
+    if (want) {
+      const got = await ensurePlayMedia(p.id, p.public_version ?? p.lp_version).catch((e) => {
+        logEvent(p.id, "system", "sns-media-error", `X の宣伝に付ける遊ぶ様子の録画を作れませんでした（文とリンクだけで出します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+        return null;
+      });
+      if (got) media = { kind: want, ...got };
+    }
+    // 下書きは、ほかの場所と同じ書き方（下書きのAIには、最初の届け方の文がそのまま渡っている）
+    try {
+      await postProject(p, "x", undefined, () => inPublishHours(now()), media);
+    } catch (e) {
+      logEvent(p.id, "system", "sns-auto-error", `Xへの公開時の投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+    }
+  };
+  // 録画を待つときは裏で進める（数分かかる）
+  if (want && opts.background !== false) {
+    void send();
+    return;
+  }
+  await send();
+}
+
+// 最初の届け方の文から、投稿に付けるもの（動画・画像）を読む。どちらも書いていなければ null（文とリンクだけ）
+export function firstChannelMedia(text: string | null | undefined): "video" | "image" | null {
+  if (!text) return null;
+  if (/動画|ムービー|録画|GIF|gif/.test(text)) return "video";
+  if (/画像|写真|スクショ|スクリーンショット|見本|画面/.test(text)) return "image";
+  return null;
+}
+
+type XMedia = { kind: "video" | "image"; video: string; shot: string | null };
+
+// X に画像・動画を上げる（上げられなければ空。投稿は文とリンクだけで続ける）
+async function uploadXMedia(p: ProjectRow, media: XMedia): Promise<string[]> {
+  try {
+    if (media.kind === "video") return [await uploadXVideo(xVideoFor(media.video))];
+    if (media.shot) return [await uploadXImage(fs.readFileSync(media.shot))];
+    logEvent(p.id, "system", "sns-media-error", "X の宣伝に付ける結果の画面がありません（録画の最後の画面を残す前の動画）。文とリンクだけで出します");
+  } catch (e) {
+    logEvent(p.id, "system", "sns-media-error", `X に${media.kind === "video" ? "動画" : "画像"}を上げられませんでした（文とリンクだけで出します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+  }
+  return [];
 }
 
 // 毎日の計画から呼ぶ: 決めた切り口で1件書いて投稿する。投稿のURLを返す（見送ったときは null）
@@ -270,7 +331,7 @@ export function postQuota(platform: string): { used: number; cap: number; planne
 
 // beforeSend: 投稿を送る直前に確かめる条件（公開したときの宣伝は、下書きを書いている間に22時を過ぎたら送らない。PR #285 の ai-review の指摘）。
 // false なら送らずに null（下書きは残し、翌朝のふだんの自動投稿が使う）
-async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string, beforeSend?: () => boolean): Promise<string | null> {
+async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string, beforeSend?: () => boolean, media?: XMedia): Promise<string | null> {
   const def = AUTO_PLATFORMS[platform];
   const apiId = `${platform}-api`;
   // 切り口の指定があれば新しく書かせる。なければ、まだ投稿していないAIの下書きを使い、なければ1件書かせる
@@ -300,18 +361,21 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     logEvent(p.id, "system", "sns-auto", `投稿してよい時間（8〜22時）を過ぎたので、${def.label}への公開時の宣伝は送らず、翌朝のふだんの自動投稿に任せます`);
     return null;
   }
+  // 付ける画像・動画（今は X だけ）。上げた数だけ費用がかかる
+  const mediaIds = media && platform === "x" ? await uploadXMedia(p, media) : [];
+  const mediaCost = mediaIds.length * X_MEDIA_COST_USD;
   let posted: { url: string };
   try {
-    posted = await def.post(draft.text, link);
+    posted = await def.post(draft.text, link, mediaIds);
   } catch (e) {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
-    record(0, msg);
+    record(mediaCost, msg);
     logEvent(p.id, "system", "sns-auto-error", msg);
     if (hint) throw new Error(msg);
     return null;
   }
   db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ? WHERE id = ?").run(posted.url, draft.id);
-  record(def.costUsd, null);
-  logEvent(p.id, "ai", "sns-post", `${def.label}に自動で投稿: ${draft.text.slice(0, 60)}… ${posted.url}`);
+  record(def.costUsd + mediaCost, null);
+  logEvent(p.id, "ai", "sns-post", `${def.label}に自動で投稿${mediaIds.length ? `（${media?.kind === "video" ? "遊ぶ様子の動画" : "遊んだ結果の画面"}を付けた）` : ""}: ${draft.text.slice(0, 60)}… ${posted.url}`);
   return posted.url;
 }

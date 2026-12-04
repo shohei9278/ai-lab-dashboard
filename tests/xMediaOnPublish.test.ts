@@ -1,0 +1,149 @@
+import "./setup";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { test } from "node:test";
+import { db, saveSettings } from "../src/lib/db";
+import { firstChannelMedia, postXOnPublish } from "../src/lib/sns";
+import { postToX, uploadXImage, uploadXVideo } from "../src/lib/xPost";
+import { latestPlayMedia, playShotPath, playVideoPath } from "../src/lib/playVideo";
+import { getProject } from "../src/lib/loop";
+
+// 公開したときの X の宣伝に、最初の届け方に合わせて、遊ぶ様子の録画の本物の画面・動画を付ける（12/4 に運営者が決めた）
+
+const X_ENV = ["X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_SECRET"];
+type Call = { url: string; method: string; auth: string; json?: Record<string, unknown>; form?: Record<string, string> };
+
+async function withX<T>(handler: (c: Call) => unknown, fn: (calls: Call[]) => Promise<T>): Promise<T> {
+  X_ENV.forEach((k) => { process.env[k] = "test-dummy"; });
+  const realFetch = globalThis.fetch;
+  const calls: Call[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const c: Call = { url: String(input), method: init?.method ?? "GET", auth: headers.Authorization ?? "" };
+    if (typeof init?.body === "string") c.json = JSON.parse(init.body) as Record<string, unknown>;
+    if (init?.body instanceof FormData) c.form = Object.fromEntries([...init.body.entries()].map(([k, v]) => [k, typeof v === "string" ? v : `blob:${(v as Blob).size}`]));
+    calls.push(c);
+    const body = handler(c);
+    return new Response(JSON.stringify(body ?? {}), { status: 200 });
+  }) as typeof fetch;
+  try {
+    return await fn(calls);
+  } finally {
+    globalThis.fetch = realFetch;
+    X_ENV.forEach((k) => { delete process.env[k]; });
+  }
+}
+
+test("最初の届け方の文から、付けるもの（動画・画像・なし）を読む", () => {
+  assert.equal(firstChannelMedia("夜に『結果・完成見本を見せる』切り口で投稿する（講評が書き込まれた現像写真画像を添えて）"), "image");
+  assert.equal(firstChannelMedia("最高レアの断面がゆっくり開く瞬間の6秒動画を添えて自動投稿する"), "video");
+  assert.equal(firstChannelMedia("動画と画像の両方"), "video");
+  assert.equal(firstChannelMedia("知人3人に個別リンクで試してもらう"), null);
+  assert.equal(firstChannelMedia(null), null);
+});
+
+test("X に画像を上げる: JSON で base64 と tweet_image だけを送り、data.id を返す。投稿には media_ids を付ける", async () => {
+  await withX((c) => (c.url.endsWith("/2/media/upload") ? { data: { id: "111" } } : { data: { id: "999" } }), async (calls) => {
+    assert.equal(await uploadXImage(Buffer.from("jpeg-bytes")), "111");
+    assert.deepEqual(calls[0].json, { media: Buffer.from("jpeg-bytes").toString("base64"), media_category: "tweet_image" });
+    assert.match(calls[0].auth, /^OAuth /);
+    await postToX("本文\nhttps://example.com/p1", ["111"]);
+    assert.deepEqual(calls[1].json, { text: "本文\nhttps://example.com/p1", media: { media_ids: ["111"] } });
+    // 付けないときは、今までどおり text だけ
+    await postToX("本文");
+    assert.deepEqual(calls[2].json, { text: "本文" });
+  });
+});
+
+test("X に動画を上げる: 始め・送る（4MBずつ）・終わり、X の処理が終わるまで様子を聞く", async () => {
+  let status = 0;
+  await withX((c) => {
+    if (c.url.endsWith("/initialize")) return { data: { id: "222" } };
+    if (c.url.endsWith("/finalize")) return { data: { id: "222", processing_info: { state: "pending", check_after_secs: 1 } } };
+    if (c.url.includes("command=STATUS")) return { data: { id: "222", processing_info: { state: ++status < 2 ? "in_progress" : "succeeded", check_after_secs: 1 } } };
+    return {};
+  }, async (calls) => {
+    const bytes = Buffer.alloc(9 * 1024 * 1024, 1); // 3回に分けて送る
+    const waited: number[] = [];
+    assert.equal(await uploadXVideo(bytes, { wait: async (ms) => { waited.push(ms); } }), "222");
+    assert.deepEqual(calls[0].json, { media_type: "video/mp4", total_bytes: bytes.length, media_category: "tweet_video" });
+    const appends = calls.filter((c) => c.url.endsWith("/222/append"));
+    assert.deepEqual(appends.map((c) => c.form?.segment_index), ["0", "1", "2"]);
+    assert.equal(appends[0].form?.media, `blob:${4 * 1024 * 1024}`);
+    assert.ok(calls.some((c) => c.url.endsWith("/222/finalize") && c.method === "POST"));
+    assert.equal(calls.filter((c) => c.url.includes("command=STATUS") && c.method === "GET").length, 2);
+    assert.deepEqual(waited, [1000, 1000]);
+  });
+  // X が処理に失敗したら、上げられなかったことにする
+  await withX((c) => (c.url.endsWith("/initialize") ? { data: { id: "333" } } : c.url.endsWith("/finalize") ? { data: { id: "333", processing_info: { state: "failed", error: { message: "bad video" } } } } : {}), async () => {
+    await assert.rejects(uploadXVideo(Buffer.alloc(10), { wait: async () => {} }), /処理できませんでした: bad video/);
+  });
+});
+
+test("公開したときの X の宣伝: 届け方が画像なら、録画の最後の画面を付けて出す。上げられなければ文とリンクだけで出す", async () => {
+  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000 });
+  const add = (title: string, firstChannel: string) => {
+    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug, first_channel) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread', 1, 1, ?, ?)").run(title, `t${Date.now()}${Math.random()}`.replace(".", ""), firstChannel).lastInsertRowid);
+    db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'x', ?, '石を割ると、中から鉱物が出てきます', 'draft', 'ai')").run(id, `c${id}`);
+    return id;
+  };
+  // 録画（確かめが通ったもの）と、その最後の画面
+  const id = add("画像つき", "結果・完成見本を見せる切り口で、現像写真画像を添えて投稿する");
+  const file = `play-${id}-${Date.now()}000001.mp4`;
+  fs.writeFileSync(playVideoPath(file)!, "mp4");
+  fs.writeFileSync(playShotPath(file)!, "jpeg-result");
+  db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, file);
+  assert.equal(latestPlayMedia(id, 1)?.shot, playShotPath(file));
+  const posted = (pid: number) => db().prepare("SELECT status, post_url FROM sns_posts WHERE project_id = ? AND platform = 'x'").get(pid) as { status: string; post_url: string | null };
+  const cost = (pid: number) => (db().prepare("SELECT cost_usd FROM ai_calls WHERE project_id = ? AND purpose = 'Xへの自動投稿' ORDER BY id DESC LIMIT 1").get(pid) as { cost_usd: number } | undefined)?.cost_usd;
+  const noon = Date.parse("2026-12-04T12:00:00+09:00");
+  const files = [file];
+  try {
+    await withX((c) => (c.url.endsWith("/2/media/upload") ? { data: { id: "img1" } } : { data: { id: "tw1" } }), async (calls) => {
+      await postXOnPublish(getProject(id)!, () => noon, { background: false });
+      assert.deepEqual(calls[0].json, { media: Buffer.from("jpeg-result").toString("base64"), media_category: "tweet_image" });
+      const tweet = calls.find((c) => c.url.endsWith("/2/tweets"))!;
+      assert.deepEqual((tweet.json?.media as { media_ids: string[] }).media_ids, ["img1"]);
+      assert.equal(posted(id).status, "posted");
+      assert.ok(Math.abs((cost(id) ?? 0) - 0.215) < 1e-9, "リンク付きの投稿 $0.20 と、画像1つ $0.015");
+      // もう出した案件には、2回目は出さない
+      await postXOnPublish(getProject(id)!, () => noon, { background: false });
+      assert.equal(calls.filter((c) => c.url.endsWith("/2/tweets")).length, 1);
+    });
+
+    // 画像を上げられないときは、文とリンクだけで出す
+    const id2 = add("上げられない", "完成見本の画像を添えて投稿する");
+    const file2 = `play-${id2}-${Date.now()}000002.mp4`;
+    files.push(file2);
+    fs.writeFileSync(playVideoPath(file2)!, "mp4");
+    fs.writeFileSync(playShotPath(file2)!, "jpeg");
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id2, file2);
+    await withX((c) => (c.url.endsWith("/2/media/upload") ? { errors: [{ message: "no" }] } : { data: { id: "tw2" } }), async (calls) => {
+      await postXOnPublish(getProject(id2)!, () => noon, { background: false });
+      const tweet = calls.find((c) => c.url.endsWith("/2/tweets"))!;
+      assert.equal(tweet.json?.media, undefined);
+      assert.equal(posted(id2).status, "posted");
+      assert.ok(Math.abs((cost(id2) ?? 0) - 0.2) < 1e-9);
+      assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'sns-media-error'").get(id2));
+    });
+
+    // 届け方に画像・動画がなければ、録画を作らずに文とリンクだけで出す
+    const id3 = add("文だけ", "知人3人に個別リンクで試してもらう");
+    await withX(() => ({ data: { id: "tw3" } }), async (calls) => {
+      await postXOnPublish(getProject(id3)!, () => noon);
+      assert.deepEqual(calls.map((c) => c.url), ["https://api.x.com/2/tweets"]);
+      assert.equal(posted(id3).status, "posted");
+    });
+
+    // 宣伝を止めている場所には出さない
+    saveSettings({ promoOff: "x" });
+    const id4 = add("止めている", "画像を添えて");
+    await withX(() => ({ data: { id: "tw4" } }), async (calls) => {
+      await postXOnPublish(getProject(id4)!, () => noon, { background: false });
+      assert.equal(calls.length, 0);
+    });
+  } finally {
+    saveSettings({ promoOff: "" });
+    for (const f of files) { fs.rmSync(playVideoPath(f)!, { force: true }); fs.rmSync(playShotPath(f)!, { force: true }); }
+  }
+});

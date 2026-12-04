@@ -3263,7 +3263,7 @@ async function announcePublish(projectId: number) {
           target: "human", source: "plan", scene: "公開", projectId,
         });
       }
-      // 無料の場所（Threads・Bluesky）には、公開したその場で1件投稿する（まだ投稿していない場所だけ）
+      // 無料の場所（Threads・Bluesky）には、公開したその場で1件投稿する（まだ投稿していない場所だけ）。X にも1件出す（最初の届け方に画像・動画とあれば、遊ぶ様子の録画を付けて裏で出す）
       const { postOnPublish } = await import("./sns");
       if (p.stage !== "hold") await postOnPublish(projectId); // 保留中は、ページを直しても宣伝はしない
       return;
