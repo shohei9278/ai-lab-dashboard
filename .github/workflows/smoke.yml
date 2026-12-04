@@ -53,13 +53,19 @@ jobs:
           head=$(gh api "repos/$REPO/commits/main" --jq .sha)
           at=$(gh api "repos/$REPO/commits/main" --jq .commit.committer.date)
           age=$(( $(date +%s) - $(date -d "$at" +%s) ))
-          # Railway のデプロイ記録で、最新の状態が success のものが今動いている版（入れ替わった版は inactive になる）
-          live=""
-          for id in $(gh api "repos/$REPO/deployments?per_page=15" --jq '.[] | select(.environment | contains("production")) | .id'); do
-            state=$(gh api "repos/$REPO/deployments/$id/statuses?per_page=1" --jq '.[0].state')
-            if [ "$state" = "success" ]; then live=$(gh api "repos/$REPO/deployments/$id" --jq .sha); break; fi
-          done
-          echo "本番 ${live:-不明} / main $head / ${age}秒前"
+          # 今動いている版は、本番の /api/live の version（Railway が渡すコミット番号）で見る
+          # （Railway の GitHub のデプロイ記録は「進行中」のまま止まることがあり、本番は新しい版なのに失敗し続けたため。12/4 に運営者が直すと決めた）
+          live=$(curl -fsS --max-time 40 "$DASHBOARD/api/live" | jq -r '.version // empty' || true)
+          src="本番の /api/live"
+          # version が出ていない（前の版の本番など）ときだけ、Railway のデプロイ記録で、最新の状態が success のものを見る（入れ替わった版は inactive になる）
+          if [ -z "$live" ]; then
+            src="Railway のデプロイ記録"
+            for id in $(gh api "repos/$REPO/deployments?per_page=15" --jq '.[] | select(.environment | contains("production")) | .id'); do
+              state=$(gh api "repos/$REPO/deployments/$id/statuses?per_page=1" --jq '.[0].state')
+              if [ "$state" = "success" ]; then live=$(gh api "repos/$REPO/deployments/$id" --jq .sha); break; fi
+            done
+          fi
+          echo "本番 ${live:-不明}（$src）/ main $head / ${age}秒前"
           if [ -z "$live" ]; then echo "動いている版が見つかりません"; exit 1; fi
           # CIで止めたコミットは本番に出ないのが正しいので、CIが通っているものだけを見る
           ok=$(gh api "repos/$REPO/actions/runs?head_sha=$head&event=push" --jq '[.workflow_runs[] | select(.name=="CI")][0].conclusion // ""')
