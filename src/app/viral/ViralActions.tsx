@@ -94,7 +94,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
       <label className="flex items-center gap-2 text-xs text-ink-2">
         検索する間隔
         <select value={every} disabled={!ready} onChange={(e) => { const v = Number(e.target.value); setEvery(v); void save({ viralEveryDays: v }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
-          {[1, 2, 3, 5, 7].map((x) => <option key={x} value={x}>{x === 1 ? "毎日" : `${x}日に1回`}</option>)}
+          {[1, 2, 3, 4, 5, 6, 7].map((x) => <option key={x} value={x}>{x === 1 ? "毎日" : `${x}日に1回`}</option>)}
         </select>
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">

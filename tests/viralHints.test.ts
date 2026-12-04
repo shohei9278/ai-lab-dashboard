@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { wantsForIdeas, wantsText } from "../src/lib/userWants";
-import { getProject, ideaMaterials, insertProject, type Idea } from "../src/lib/loop";
+import { getProject, ideaMaterials, insertProject, keepIdeaRefs, type Idea } from "../src/lib/loop";
 import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, viralIdeaText, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
 import http from "node:http";
 import net, { type AddressInfo } from "node:net";
@@ -308,4 +308,24 @@ test("ブラウザ用の中継（PR #312 の ai-review の指摘）: 閉じる�
   c2.destroy();
   proxy2.close();
   target.close();
+});
+
+test("案が書いた番号（PR #312 の ai-review の指摘）: この回に渡した投稿・声のものだけ残し、声は役に立つ・需要を確かめるの案だけ", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  db().prepare("DELETE FROM user_wants").run();
+  add(701, "manual", 1);
+  const w1 = want(701, 5);
+  const m = ideaMaterials(true, false);
+  const vid = m.viral[0].id;
+  const base = { genre: "g", title: "t", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5 };
+  const [useful, spread, other] = keepIdeaRefs([
+    { ...base, aim: "useful", kind: "tool", want_id: w1, viral_used: [vid, 999999] },
+    { ...base, aim: "spread", kind: "tool", want_id: w1, viral_used: [vid] },
+    { ...base, aim: "demand", kind: "lp", want_id: 999999, viral_used: [] },
+  ] as unknown as Idea[], m);
+  assert.deepEqual([useful.want_id, useful.viral_used], [w1, [vid]]);
+  assert.deepEqual([spread.want_id, spread.viral_used], [undefined, [vid]]);
+  assert.equal(other.want_id, undefined, "渡していない声の番号は残さない");
+  // 実験枠では、借りた投稿の番号を残さない
+  assert.deepEqual(keepIdeaRefs([{ ...base, aim: "spread", kind: "tool", viral_used: [vid] }] as unknown as Idea[], m, true)[0].viral_used, []);
 });

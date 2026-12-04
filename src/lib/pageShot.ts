@@ -235,8 +235,12 @@ export function startSafeProxy(allow: Allow = publicOnly): Promise<{ port: numbe
     socket.on("error", () => up.destroy());
     socket.on("close", () => up.destroy());
   });
-  return new Promise((resolve) => {
+  // 待ち受けに失敗したら、撮れなかったとして呼び出し元に返す（error を受けないと、プロセスごと落ちる。PR #312 の ai-review の指摘）
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      server.on("error", () => {});
       const port = (server.address() as net.AddressInfo).port;
       resolve({
         port,

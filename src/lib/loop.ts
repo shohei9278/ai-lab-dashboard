@@ -440,9 +440,19 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
   }
   // 「作り込むツールだけ」を頼んだときは、全部じっくりのときも、作り込む所を書いた tool の案だけを残す（書いていない案は頼みに沿っていないため。PR #231 の ai-review の指摘）
   // 借りた投稿の番号は、この回に渡した投稿のものだけを残す（書き違いの番号で、渡していない投稿のまとめが作る段階に渡らないように。PR #312 の ai-review の指摘）
+  return keepIdeaRefs(ideas.filter((x) => askedIdeaFits(x, deepOnly, mechanism)).slice(0, count), mats, explore);
+}
+
+// 案が書いた、借りた投稿の番号（viral_used）と元にした声の番号（want_id）を、この回に渡したものだけに絞る
+// 声の番号は、ねらいが役に立つ・需要を確かめるの案だけに残す（ほかのねらいの案が声を元にした案にならないように。PR #312 の ai-review の指摘）
+export function keepIdeaRefs(ideas: Idea[], mats: IdeaMaterials, explore = false): Idea[] {
   const presented = new Set(mats.viral.map((v) => v.id));
-  return ideas.filter((x) => askedIdeaFits(x, deepOnly, mechanism)).slice(0, count)
-    .map((x) => ({ ...x, viral_used: explore ? [] : viralUsedOf(x.viral_used, presented) }));
+  const wantIds = new Set(mats.wants.map((w) => w.id));
+  return ideas.map((x) => ({
+    ...x,
+    viral_used: explore ? [] : viralUsedOf(x.viral_used, presented),
+    want_id: typeof x.want_id === "number" && wantIds.has(x.want_id) && wantsAimed([aimOfIdea(x)]) ? x.want_id : undefined,
+  }));
 }
 
 // explore: 実験枠の案か（explore.ts）。採点するAIに伝わらないように、Idea には入れず別に渡す
