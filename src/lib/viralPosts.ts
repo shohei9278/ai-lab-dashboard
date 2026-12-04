@@ -24,6 +24,7 @@ export type ViralPost = {
   likes: number | null; reposts: number | null; bookmarks: number | null; views: number | null; images: number | null; analysis: string | null;
   // 1 = リンク先の画面を撮った（アイデア出しに渡す）/ 0 = 撮れなかった・リンクがない / 空 = まだ撮っていない。shot_by: 撮った所
   page_shot?: number | null; shot_by?: string | null;
+  idea_used_at?: string | null; // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない
 };
 
 // x.com / twitter.com の投稿のURLから、投稿の番号を取り出す

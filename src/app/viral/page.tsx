@@ -27,7 +27,10 @@ export default async function ViralPage() {
   // リンク先の画面を撮った投稿の数（撮った投稿だけがアイデア出しに渡る）
   const shotN = ok.filter((r) => r.page_shot === 1).length;
   const shotWait = ok.filter((r) => r.page_shot == null).length;
+  // アイデア出しに渡したことがある投稿・声の数（12/4 に運営者が決めた）
+  const usedN = ok.filter((r) => r.idea_used_at).length;
   const wants = listWants().map((w) => (owner ? w : { ...w, text: HIDDEN, url: "" }));
+  const wantsUsedN = wants.filter((w) => w.idea_used_at).length;
   return (
     <div className="space-y-6">
       <PageIntro title="話題の投稿">
@@ -61,21 +64,23 @@ export default async function ViralPage() {
 
       <section className="space-y-2">
         <h2 className="font-bold">「欲しい」の声（{wants.length}件）</h2>
+        {wants.length > 0 && <p className="text-xs text-muted">アイデア出しに渡したことがある声 {wantsUsedN}件（ねらいが「役に立つ」「需要を確かめる」の案を出すときに、まだ渡していない声から先に渡します）</p>}
         {wants.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">まだありません。次にアイデアを出す日の検索か「今すぐ検索する」で集まります。</div>
         ) : (
           <div className="card overflow-x-auto">
             <ShowMore as="table" initial={10} className="w-full text-sm" head={<thead className="text-left text-xs text-muted">
-                <tr><th className="px-3 py-2">困りごと・欲しいもの</th><th className="px-3 py-2">誰が</th><th className="px-3 py-2 text-right">いいね</th><th className="px-3 py-2">案件</th><th className="px-3 py-2" /></tr>
+                <tr><th className="px-3 py-2">困りごと・欲しいもの</th><th className="px-3 py-2">誰が</th><th className="px-3 py-2 text-right">いいね</th><th className="px-3 py-2">アイデア出し</th><th className="px-3 py-2">案件</th><th className="px-3 py-2" /></tr>
               </thead>}>
                 {wants.map((w) => (
                   <tr key={w.id} className="border-t border-line align-top">
-                    <td className="px-3 py-2">
+                    <td className="min-w-[14em] px-3 py-2">
                       {w.problem}
                       <details className="mt-1 text-xs text-muted"><summary className="cursor-pointer">元の投稿</summary><p className="mt-1 whitespace-pre-wrap">{w.text}</p></details>
                     </td>
-                    <td className="px-3 py-2 text-xs text-ink-2">{w.who}</td>
+                    <td className="min-w-[7em] px-3 py-2 text-xs text-ink-2">{w.who}</td>
                     <td className="num px-3 py-2 text-right">{num(w.likes)}</td>
+                    <td className="min-w-[6em] px-3 py-2 text-xs">{w.idea_used_at ? <span title="最後にアイデア出しに渡した日時">💡 {jstDateTime(w.idea_used_at)}</span> : <span className="text-muted">まだ</span>}</td>
                     <td className="px-3 py-2 text-xs">{w.project_id ? <Link href={`/projects/${w.project_id}`} className="text-accent underline">#{w.project_id} {w.project_title}</Link> : <span className="text-muted">まだ</span>}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-xs">
                       {w.url && <><a href={w.url} target="_blank" rel="noreferrer" className="text-accent underline">投稿 ↗</a>{" "}</>}
@@ -90,7 +95,7 @@ export default async function ViralPage() {
 
       <section className="space-y-2">
         <h2 className="font-bold">集めた投稿（{ok.length}件{waiting ? `・まとめ中 ${waiting}件` : ""}）</h2>
-        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件（アイデア出しに渡すのはこの投稿だけ）{shotWait ? `・まだ撮っていない ${shotWait}件（1日の上限の分ずつ撮ります）` : ""}</p>
+        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件（アイデア出しに渡すのはこの投稿だけ）{shotWait ? `・まだ撮っていない ${shotWait}件（1日の上限の分ずつ撮ります）` : ""}・アイデア出しに渡したことがある投稿 {usedN}件</p>
         {rows.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">まだありません。</div>
         ) : (
@@ -113,6 +118,7 @@ export default async function ViralPage() {
                   {r.images ? <span>画像 {r.images}枚</span> : null}
                 </div>
                 {r.status === "ok" && <ShotBadge shot={r.page_shot ?? null} />}
+                {r.status === "ok" && <IdeaUsed at={r.idea_used_at ?? null} />}
                 {r.status === "queued" && <p className="text-xs text-muted">AIがまとめています…</p>}
                 {r.status === "error" && <p className="text-xs" style={{ color: "var(--critical)" }}>{r.error}</p>}
                 {r.a && r.status === "ok" && (
@@ -143,4 +149,11 @@ function ShotBadge({ shot }: { shot: number | null }) {
     : shot === 0 ? ["画面は撮れなかった（リンクがない・開けなかった。アイデア出しには渡さない）", "var(--muted)"]
     : ["画面はまだ撮っていない（次の撮影で撮る）", "var(--muted)"];
   return <p className="text-xs font-medium" style={{ color }} data-shot={shot ?? "none"}>{label}</p>;
+}
+
+// アイデア出しに渡したことがあるかの印（最後に渡した日時。12/4 に運営者が決めた）
+function IdeaUsed({ at }: { at: string | null }) {
+  return at
+    ? <p className="text-xs text-ink-2" data-idea-used="yes">💡 アイデア出しに渡した（最後: {jstDateTime(at)}）</p>
+    : <p className="text-xs text-muted" data-idea-used="no">アイデア出しにはまだ渡していない</p>;
 }
