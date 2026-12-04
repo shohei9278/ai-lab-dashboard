@@ -3,12 +3,14 @@
 import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
 // LPの見出しの横に置く、AIが描いたイラスト
-export function IllustrationControls({ id, url, isPublic }: { id: number; url: string | null; isPublic: boolean }) {
+export function IllustrationControls({ id, url, isPublic, tool = false }: { id: number; url: string | null; isPublic: boolean; tool?: boolean }) {
   const { run, busy, error } = useLoopAction();
   return (
     <div className="space-y-2 border-t border-line pt-3">
       <div className="text-xs text-muted">
         AIが描いたイラスト{isPublic ? "（描き直す・外すと、公開中のページにもすぐ反映されます）" : ""}
+        {/* ツールの案件では自動で描かない（12/4 に運営者が決めた。illustration.ts の withIllustration） */}
+        {tool && !url && <span className="block">ツールの案件では、自動では描きません（ツールやページで使われていなかったため）。要るときだけ描いてください。</span>}
       </div>
       <div className="flex flex-wrap items-start gap-3">
         {url ? (

@@ -286,7 +286,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           </div>
           <div className="text-lg font-bold">{lp.headline}</div>
           <div className="text-sm text-ink-2">{lp.subheadline}</div>
-          {lp.design && <IllustrationControls id={p.id} url={lp.design.illustration?.url ?? null} isPublic={!!p.public_slug && p.public_version === p.lp_version} />}
+          {lp.design && <IllustrationControls id={p.id} url={lp.design.illustration?.url ?? null} isPublic={!!p.public_slug && p.public_version === p.lp_version} tool={p.kind === "tool"} />}
           {candidateViews.length > 1 && (
             <LpCandidates projectId={p.id} version={p.lp_version} items={candidateViews} canSwitch={publishPending && p.stage === "lp"} isTool={isTool} />
           )}
