@@ -79,6 +79,10 @@ export async function withIllustration(p: ProjectRow, lp: Lp, version: number, o
   const s = getSettings();
   if (!lp.design) return { lp, note: null };
   if (lp.design.illustration && !opts.force) return { lp, note: null };
+  // ツールの案件では自動では描かない（12/4 に運営者が決めた）。ツールの中やまわりのページで使ってよいことにしていたが、
+  // 公開中の #64・#78・#86・#87 はどれも使っておらず、リンクの画像もツールの画面の写真が優先されて、誰の目にも触れていなかった。
+  // 運営者が案件の画面で「イラストを描く」を押したとき（force）は描く。事前登録LPは今までどおり描く
+  if (p.kind === "tool" && !opts.force) return { lp, note: null };
   if (!autoSettings().illustrations && !opts.force) return { lp, note: null }; // 予算の自動運転で止めることがある
   const model = pickModel();
   if (!model) return { lp, note: "画像を描けるAIのキーがないため、イラストなし" };

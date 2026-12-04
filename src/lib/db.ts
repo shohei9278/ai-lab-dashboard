@@ -1123,7 +1123,7 @@ export type Settings = {
   operatorName: string; // 登録者に連絡するときの差出人（屋号）
   contactEmail: string; // 登録者に連絡するときの問い合わせ先
   snsAccount: string; // LP・ツールを紹介する X のアカウント（@なし）
-  illustrations: boolean; // LPの見出しの横に、AIが描いたイラストを置く
+  illustrations: boolean; // LPの見出しの横に、AIが描いたイラストを置く（ツールの案件では自動で描かない。12/4 に運営者が決めた）
   freePage: boolean; // 事前登録LPのページ全体と、新しく作るツールのまわりのページを、部品ではなくAIに自由にデザインさせる
   // ねらいが「広がる」の案件を初めて公開したときに、遊ぶ様子の動画を自動で作るか（運営者が、必要なときだけ作れればよいと決めた。最初はオフ。案件の画面のボタンからはいつでも作れる）
   playVideoOnPublish: boolean;

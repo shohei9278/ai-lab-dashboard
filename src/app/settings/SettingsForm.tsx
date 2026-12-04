@@ -258,7 +258,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
           <input type="checkbox" className="mt-1" checked={v.illustrations} onChange={(e) => set("illustrations", e.target.checked)} />
           <span>
             LPにAIが描いたイラストを入れる
-            <span className="block text-xs text-muted">最初の版を作るときに、見出しの横に置くイラストを画像生成AIで1枚描きます（1枚 約26円）。画風は案件の世界観に合わせてAIが選び、主役の物を1つ描きます。手・人物・画面・文字・ロゴは描かせません。公開する前にプレビューで確かめてください。</span>
+            <span className="block text-xs text-muted">最初の版を作るときに、見出しの横に置くイラストを画像生成AIで1枚描きます（1枚 約26円）。ツールの案件では描きません（ツールやページで使われていなかったため。案件の画面から手で描くことはできます）。画風は案件の世界観に合わせてAIが選び、主役の物を1つ描きます。手・人物・画面・文字・ロゴは描かせません。公開する前にプレビューで確かめてください。</span>
           </span>
         </label>
         <label className="flex items-start gap-2 text-sm">
