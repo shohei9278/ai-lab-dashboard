@@ -8,8 +8,11 @@ import { aiDigest, approveGateSpecs, currentGateDigest, gateSpecFor, gatesApprov
 import { takeAiScript, takeSharedScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { answerToolShared, type ToolSharedDeps } from "../lp-site/src/lib/toolSharedServer";
-import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_LIVE, relayToolShared, sharedOpFits, toolSharedAnswerOf, toolSharedOpOf, toolSharedSpecOf, usesToolShared, type ToolSharedAnswer, type ToolSharedOp } from "../lp-site/src/lp/toolShared";
+import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_LIVE, TOOL_SHARED_POLL_QUESTIONS_MAX, relayToolShared, sharedOpWrites, sharedOpFits, toolSharedAnswerOf, toolSharedOpOf, toolSharedSpecOf, usesToolShared, type ToolSharedAnswer, type ToolSharedOp } from "../lp-site/src/lp/toolShared";
 import { toolAiSpecOf } from "../lp-site/src/lp/toolAi";
+import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
+import { NEED_KINDS } from "../src/lib/needs";
+import { launch } from "../src/lib/freePage";
 
 // みんなで共有する保存（docs/design-tool-limits.md の ①）。Supabase は差し替えて確かめる
 
@@ -145,6 +148,8 @@ test("サーバー: 使えるようにしていないときは unavailable。公
     pick: async (r) => { calls.push(`pick:${r.choice}:${r.ipHash}@${r.ipDay}`); return { counts: [1, 2, 0], mine: r.choice }; },
     score: async (r) => { calls.push(`score:${r.value}`); return { rank: 1, total: 3, best: r.value }; },
     count: async () => 12,
+    answers: async (r) => { calls.push(`answers:${r.picks.join(",")}`); return { counts: [[1, 0], [0, 2]], mine: r.picks }; },
+    tally: async () => [[1, 0], [0, 2]],
     ...o,
   });
   const body = (op: unknown, extra: object = {}) => ({ slug: "p9", version: 2, visitorId: "v-1", op, ...extra });
@@ -250,4 +255,103 @@ test("公開の承認: すべて承認済みなら、印を送らなくても通
   db().prepare("UPDATE projects SET needs_done = 0 WHERE id = ?").run(id);
   await assert.rejects(decide(ap, "approve"), /承認できませんでした/);
   assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "pending");
+});
+
+test("設問ごとの答え（polls）: 決まり・頼み・答えの形を確かめる（12/4 に運営者が決めた。#89 のように設問ごとの答えをみんなと比べる遊び）", () => {
+  // 決まり: 設問の数は1〜30、選択肢の数は2〜12
+  assert.deepEqual(toolSharedSpecOf({ polls: { questions: 25, choices: 11 } }), { polls: { questions: 25, choices: 11 } });
+  assert.deepEqual(toolSharedSpecOf({ choices: ["a", "b"], polls: { questions: 3, choices: 2 } }), { choices: ["a", "b"], polls: { questions: 3, choices: 2 } });
+  for (const bad of [{ questions: 0, choices: 11 }, { questions: TOOL_SHARED_POLL_QUESTIONS_MAX + 1, choices: 11 }, { questions: 25, choices: 1 }, { questions: 25, choices: TOOL_SHARED_CHOICES_MAX + 1 }, { questions: 2.5, choices: 3 }, "x"]) {
+    assert.equal(typeof toolSharedSpecOf({ polls: bad }), "string", JSON.stringify(bad));
+  }
+  // 頼み: answers は番号か null（飛ばした設問）の配列で、少なくとも1つ答えている。tally は読むだけ
+  assert.deepEqual(toolSharedOpOf({ op: "answers", picks: [0, null, 10] }), { op: "answers", picks: [0, null, 10] });
+  assert.deepEqual(toolSharedOpOf({ op: "tally" }), { op: "tally" });
+  for (const bad of [[], [null, null], [1.5], [-1], ["1"], Array(31).fill(0)]) assert.equal(toolSharedOpOf({ op: "answers", picks: bad }), null, JSON.stringify(bad));
+  // 決まりに合うか: 設問の数がちょうど同じで、番号が選択肢の数より小さい
+  const spec = { polls: { questions: 3, choices: 11 } };
+  assert.equal(sharedOpFits({ op: "answers", picks: [0, null, 10] }, spec), true);
+  assert.equal(sharedOpFits({ op: "answers", picks: [0, 10] }, spec), false);
+  assert.equal(sharedOpFits({ op: "answers", picks: [0, 11, 1] }, spec), false);
+  assert.equal(sharedOpFits({ op: "tally" }, spec), true);
+  assert.equal(sharedOpFits({ op: "tally" }, { choices: ["a", "b"] }), false);
+  assert.equal(sharedOpFits({ op: "answers", picks: [0] }, { choices: ["a", "b"] }), false);
+  // 答え: 設問ごと・選択肢ごとの人数の形のときだけ受け取る
+  assert.deepEqual(toolSharedAnswerOf({ ok: true, op: "answers", counts: [[1, 0], [0, 2]], mine: [0, null] }, "answers"), { ok: true, op: "answers", counts: [[1, 0], [0, 2]], mine: [0, null] });
+  assert.deepEqual(toolSharedAnswerOf({ ok: true, op: "tally", counts: [[3, 1]] }, "tally"), { ok: true, op: "tally", counts: [[3, 1]] });
+  assert.deepEqual(toolSharedAnswerOf({ ok: true, op: "answers", counts: [[1, 0]], mine: [2] }, "answers"), { ok: false, reason: "failed" });
+  assert.deepEqual(toolSharedAnswerOf({ ok: true, op: "tally", counts: [[-1, 0]] }, "tally"), { ok: false, reason: "failed" });
+  assert.deepEqual(toolSharedAnswerOf({ ok: true, op: "tally", counts: [[1]] }, "tally"), { ok: false, reason: "failed" });
+});
+
+test("設問ごとの答え（polls）: サーバーは、公開中の版の決まりに合う頼みだけを書き、読むだけの tally は書かない", async () => {
+  const calls: string[] = [];
+  const deps: ToolSharedDeps = {
+    live: true,
+    ip: { hash: "h", day: "2026-12-04" },
+    spec: async (slug, version) => (slug === "p89" && version === 1 ? { polls: { questions: 2, choices: 11 } } : null),
+    pick: async () => "failed",
+    score: async () => "failed",
+    count: async () => 0,
+    answers: async (r) => { calls.push(`answers:${r.picks.join(",")}:${r.ipHash}`); return { counts: [[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]], mine: r.picks }; },
+    tally: async () => { calls.push("tally"); return [[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]; },
+  };
+  const body = (op: unknown, slug = "p89") => ({ slug, version: 1, visitorId: "v-1", op });
+  const a = await answerToolShared(body({ op: "answers", picks: [1, 10] }), deps);
+  assert.equal(a.ok && a.op, "answers");
+  assert.deepEqual(await answerToolShared(body({ op: "answers", picks: [1] }), deps), { ok: false, reason: "invalid" }, "設問の数が違う");
+  assert.deepEqual(await answerToolShared(body({ op: "answers", picks: [1, 11] }), deps), { ok: false, reason: "invalid" }, "選択肢の数を超える");
+  assert.deepEqual(await answerToolShared(body({ op: "tally" }, "p90"), deps), { ok: false, reason: "unavailable" }, "公開中の決まりがない");
+  const t = await answerToolShared(body({ op: "tally" }), deps);
+  assert.equal(t.ok && t.op, "tally");
+  assert.deepEqual(calls, ["answers:1,10:h", "tally"]);
+  // 断られたら理由を返す
+  assert.deepEqual(await answerToolShared(body({ op: "answers", picks: [1, 10] }), { ...deps, answers: async () => "limit" }), { ok: false, reason: "limit" });
+});
+
+test("設問ごとの答え（polls）: 枠の中の window.labShared に answers と tally がある。形が違えば invalid、ページがないときは unavailable（ブラウザがあるときだけ）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    await page.setContent(wrapToolHtml("<p>x</p>"));
+    const got = await page.evaluate(async () => {
+      const s = (window as unknown as { labShared: { answers: (a: unknown) => Promise<unknown>; tally: () => Promise<unknown> } }).labShared;
+      const sparse: unknown[] = []; sparse[1] = 1;
+      return { bad: [await s.answers([]), await s.answers([1.5]), await s.answers("x"), await s.answers([null, null]), await s.answers(Array(31).fill(0)), await s.answers([Infinity]), await s.answers(sparse), await s.answers([-1])], ok: await s.answers([1, null]), tally: await s.tally() };
+    });
+    assert.deepEqual(got.bad, Array(8).fill({ ok: false, reason: "invalid" }), "全部 null・31問・無限大・穴の空いた配列・負の数も、ページに送らずに断る（PR #311 の ai-review の指摘）");
+    // 枠の外（親のページがない）では、使えないと答える
+    assert.deepEqual(got.ok, { ok: false, reason: "unavailable" });
+    assert.deepEqual(got.tally, { ok: false, reason: "unavailable" });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("設問ごとの答え（polls）: 案件に要るものの「保存の場所」の説明に、できることとして書く（アイデア出し・設計の AI に伝えるため。12/4 に運営者が決めた）", () => {
+  assert.match(NEED_KINDS.store.hint, /設問ごとの答えの人数（30問・12択まで）/);
+  assert.match(NEED_KINDS.store.hint, /自由な文は保存できない/);
+});
+
+test("設問ごとの答え（polls）: 書き込む頼みかの判定・穴の空いた配列・承認した数とそろわない人数の表（PR #311 の ai-review の指摘）", async () => {
+  assert.deepEqual(["pick", "score", "answers", "count", "tally", "x"].map(sharedOpWrites), [true, true, true, false, false, false]);
+  const sparse: unknown[] = []; sparse[1] = 1;
+  assert.equal(toolSharedOpOf({ op: "answers", picks: sparse }), null, "穴の空いた配列は、番号が1つあっても通さない");
+  assert.equal(toolSharedOpOf({ op: "answers", picks: [Number.MAX_SAFE_INTEGER + 2] }), null);
+  const deps: ToolSharedDeps = {
+    live: true,
+    ip: { hash: "h", day: "2026-12-04" },
+    spec: async () => ({ polls: { questions: 2, choices: 3 } }),
+    pick: async () => "failed",
+    score: async () => "failed",
+    count: async () => 0,
+    answers: async (r) => ({ counts: [[1, 0, 0]], mine: r.picks }),
+    tally: async () => [[1, 0, 0], [0, 1]],
+  };
+  const body = (op: unknown) => ({ slug: "p89", version: 1, visitorId: "v-1", op });
+  assert.deepEqual(await answerToolShared(body({ op: "answers", picks: [0, 1] }), deps), { ok: false, reason: "failed" }, "設問の数が足りない表");
+  assert.deepEqual(await answerToolShared(body({ op: "tally" }), deps), { ok: false, reason: "failed" }, "行の長さがそろわない表");
+  const ok = await answerToolShared(body({ op: "tally" }), { ...deps, tally: async () => [[1, 0, 0], [0, 1, 0]] });
+  assert.equal(ok.ok && ok.op, "tally");
 });

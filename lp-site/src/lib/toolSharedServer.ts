@@ -17,6 +17,9 @@ export type ToolSharedDeps = {
   pick: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; choice: number }) => Promise<{ counts: number[]; mine: number } | ToolSharedReason>;
   score: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; value: number }) => Promise<{ rank: number; total: number; best: number } | ToolSharedReason>;
   count: (r: { slug: string; version: number }) => Promise<number | ToolSharedReason>;
+  // 設問ごとの答えをまとめて書き、設問ごと・選択肢ごとの人数を返す（1回の書き込みとして数える）。tally は読むだけ（12/4 に運営者が決めた）
+  answers: (r: { slug: string; version: number; visitorId: string; ipHash: string; ipDay: string; picks: (number | null)[] }) => Promise<{ counts: number[][]; mine: (number | null)[] } | ToolSharedReason>;
+  tally: (r: { slug: string; version: number }) => Promise<number[][] | ToolSharedReason>;
 };
 
 const VISITOR_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -43,6 +46,18 @@ export async function answerToolShared(body: unknown, deps: ToolSharedDeps): Pro
   if (op.op === "score") {
     const r = await deps.score({ ...base, value: op.value });
     return typeof r === "string" ? { ok: false, reason: r } : { ok: true, op: "score", rank: r.rank, total: r.total, best: r.best };
+  }
+  // 人数の表が、承認した設問の数・選択肢の数とそろっているときだけ渡す（欠けた表を正しい集計として見せない。PR #311 の ai-review の指摘）
+  const fitsPolls = (g: number[][]) => !!spec.polls && g.length === spec.polls.questions && g.every((row) => row.length === spec.polls!.choices);
+  if (op.op === "answers") {
+    const r = await deps.answers({ ...base, picks: op.picks });
+    if (typeof r === "string") return { ok: false, reason: r };
+    return fitsPolls(r.counts) ? { ok: true, op: "answers", counts: r.counts, mine: r.mine } : { ok: false, reason: "failed" };
+  }
+  if (op.op === "tally") {
+    const r = await deps.tally({ slug: b.slug, version: b.version });
+    if (typeof r === "string") return { ok: false, reason: r };
+    return fitsPolls(r) ? { ok: true, op: "tally", counts: r } : { ok: false, reason: "failed" };
   }
   const players = await deps.count({ slug: b.slug, version: b.version });
   return typeof players === "string" ? { ok: false, reason: players } : { ok: true, op: "count", players };
