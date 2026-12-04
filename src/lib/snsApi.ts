@@ -16,7 +16,8 @@ type Def = {
   fits: (text: string, link: string) => boolean; // 本文＋リンクが文字数の上限に収まるか
   bodyHint: string; // 下書きを書くAIに伝える長さの目安
   tagMax: number; // 宣伝の投稿に付けてよいハッシュタグの数（hashtags.ts）
-  post: (text: string, link: string) => Promise<{ url: string }>;
+  // mediaIds: 先に上げた画像・動画（今は X だけ。公開したときの宣伝に、遊ぶ様子の録画の本物の画面・動画を付ける）
+  post: (text: string, link: string, mediaIds?: string[]) => Promise<{ url: string }>;
   // リンクのない普通の投稿（宣伝ではない投稿）
   plainCostUsd: number;
   plainFits: (text: string) => boolean;
@@ -170,7 +171,7 @@ export const AUTO_PLATFORMS: Record<AutoPlatform, Def> = {
     label: "X", costUsd: X_POST_COST_USD, configured: xConfigured,
     fits: (text) => xWeightedLength(text) <= 280,
     bodyHint: "日本語で110文字以内", tagMax: 2,
-    post: (text, link) => postToX(`${text}\n${link}`),
+    post: (text, link, mediaIds) => postToX(`${text}\n${link}`, mediaIds),
     plainCostUsd: X_PLAIN_POST_COST_USD, plainFits: (text) => xWeightedLength(text, false) <= 280, plainHint: "日本語で130文字以内", plainTagMax: 1,
     postPlain: postToX,
   },

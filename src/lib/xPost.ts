@@ -39,17 +39,100 @@ function authHeader(method: string, url: string, query: Record<string, string> =
   return "OAuth " + Object.keys(oauth).sort().map((k) => `${enc(k)}="${enc(oauth[k])}"`).join(", ");
 }
 
-export async function postToX(text: string): Promise<{ id: string; url: string }> {
+// mediaIds: 先に uploadXImage・uploadXVideo で上げた画像・動画（画像は4枚・動画は1本まで）
+export async function postToX(text: string, mediaIds: string[] = []): Promise<{ id: string; url: string }> {
   if (!xConfigured()) throw new Error("X のAPIキーが設定されていません");
   const url = "https://api.x.com/2/tweets";
   const res = await fetch(url, {
     method: "POST",
     headers: { Authorization: authHeader("POST", url), "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(mediaIds.length ? { text, media: { media_ids: mediaIds } } : { text }),
   });
   const data = (await res.json().catch(() => ({}))) as { data?: { id?: string }; detail?: string; title?: string };
   if (!res.ok || !data.data?.id) throw new Error(`X への投稿に失敗（${res.status}）: ${(data.detail ?? data.title ?? "").slice(0, 200)}`);
   return { id: data.data.id, url: `https://x.com/i/web/status/${data.data.id}` };
+}
+
+// ---- 投稿に付ける画像・動画（12/4 に運営者が決めた。公開したときの X の宣伝に、遊ぶ様子の録画の画像や動画を付ける）----
+// X の料金表には載っていないが、上げた画像・動画1つごとに、リンクのない投稿と同じ額がかかる（X の開発者の掲示板で、X の担当者が答えた）
+export const X_MEDIA_COST_USD = 0.015;
+const MEDIA_URL = "https://api.x.com/2/media/upload";
+// 上げる問い合わせ1回あたりの期限（X が返事をしないまま止まると、文とリンクだけで出すこともできなくなるため。PR #310 の ai-review の指摘）
+const UPLOAD_TIMEOUT_MS = 60_000;
+type MediaRes = { data?: { id?: string; processing_info?: { state?: string; check_after_secs?: number; error?: { message?: string } } }; detail?: string; title?: string; errors?: { message?: string }[] };
+const mediaError = (what: string, status: number, d: MediaRes) => new Error(`X に${what}を上げられません（${status}）: ${(d.detail ?? d.title ?? d.errors?.[0]?.message ?? "").slice(0, 200)}`);
+
+// 画像（JPEG・PNG。5MB まで）を1回で上げる。返すのは投稿に付ける id
+export async function uploadXImage(bytes: Buffer): Promise<string> {
+  if (!xConfigured()) throw new Error("X のAPIキーが設定されていません");
+  if (bytes.length > 5 * 1024 * 1024) throw new Error("画像が大きすぎます（X は5MBまで）");
+  // 本文は JSON（画像は base64）。署名に本文は含めない。この入口は media と media_category だけを受け付ける（ほかの項目を付けると断られる）
+  const res = await fetch(MEDIA_URL, {
+    method: "POST",
+    headers: { Authorization: authHeader("POST", MEDIA_URL), "Content-Type": "application/json" },
+    body: JSON.stringify({ media: bytes.toString("base64"), media_category: "tweet_image" }),
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+  });
+  const d = (await res.json().catch(() => ({}))) as MediaRes;
+  if (!res.ok || !d.data?.id) throw mediaError("画像", res.status, d);
+  return d.data.id;
+}
+
+// 動画（MP4）を、始め・送る・終わりの3つの手順で上げ、X の側の処理が終わるまで待つ。返すのは投稿に付ける id
+// 動画は 720×1280 にしてから渡すこと（X の推奨。遊ぶ様子の録画は 1080×1920 なので、xVideoFor で縮める）
+export async function uploadXVideo(bytes: Buffer, opts: { wait?: (ms: number) => Promise<void>; maxWaitMs?: number } = {}): Promise<string> {
+  if (!xConfigured()) throw new Error("X のAPIキーが設定されていません");
+  const wait = opts.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const json = (url: string, body?: unknown) => fetch(url, {
+    method: "POST",
+    headers: { Authorization: authHeader("POST", url), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+  });
+  const init = await json(`${MEDIA_URL}/initialize`, { media_type: "video/mp4", total_bytes: bytes.length, media_category: "tweet_video" });
+  const i = (await init.json().catch(() => ({}))) as MediaRes;
+  const id = i.data?.id;
+  if (!init.ok || !id) throw mediaError("動画", init.status, i);
+  // 1回に送るのは4MBまで（X の上限は8MB。余裕をもたせる）。本文は multipart なので、署名に本文は含めない
+  const CHUNK = 4 * 1024 * 1024;
+  for (let n = 0, at = 0; at < bytes.length; n++, at += CHUNK) {
+    const url = `${MEDIA_URL}/${id}/append`;
+    const form = new FormData();
+    form.append("segment_index", String(n));
+    form.append("media", new Blob([new Uint8Array(bytes.subarray(at, at + CHUNK))], { type: "video/mp4" }), "chunk.mp4");
+    const res = await fetch(url, { method: "POST", headers: { Authorization: authHeader("POST", url) }, body: form, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
+    if (!res.ok) throw mediaError("動画", res.status, (await res.json().catch(() => ({}))) as MediaRes);
+  }
+  const fin = await json(`${MEDIA_URL}/${id}/finalize`);
+  const f = (await fin.json().catch(() => ({}))) as MediaRes;
+  // 答えが読めない・id がないときは、使えるか分からないので上げられなかったことにする（PR #310 の ai-review の指摘）
+  if (!fin.ok || f.data?.id !== id) throw mediaError("動画", fin.status, f);
+  // X の側で動画を処理している間は、言われた秒数だけ待って様子を聞く（最大2分。待つ時間も問い合わせも、残りの時間で打ち切る）
+  // 処理が要らないときは、終わりの答えに processing_info が付かない（そのまま使える）。様子を聞き始めたら、succeeded を見るまで使わない
+  // （答えが読めない・状態がないときは、期限まで聞き直す。PR #310 の ai-review の指摘）
+  let info = f.data?.processing_info;
+  const deadline = Date.now() + (opts.maxWaitMs ?? 120_000);
+  while (info?.state !== "succeeded") {
+    if (info?.state === "failed") throw new Error(`X が動画を処理できませんでした: ${(info.error?.message ?? "").slice(0, 200)}`);
+    if (!info && f.data?.processing_info === undefined) break;
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error("X の動画の処理が2分たっても終わりませんでした");
+    await wait(Math.min(left, Math.max(1, info?.check_after_secs ?? 2) * 1000));
+    const rest = deadline - Date.now();
+    if (rest <= 0) throw new Error("X の動画の処理が2分たっても終わりませんでした");
+    const q = { command: "STATUS", media_id: id };
+    const res = await fetch(`${MEDIA_URL}?${Object.entries(q).map(([k, v]) => `${enc(k)}=${enc(v)}`).join("&")}`, {
+      headers: { Authorization: authHeader("GET", MEDIA_URL, q) },
+      signal: AbortSignal.timeout(rest),
+    }).catch(() => null);
+    if (!res) continue; // 問い合わせが止まったときは、期限まで聞き直す
+    const st = (await res.json().catch(() => ({}))) as MediaRes;
+    if (!res.ok) throw mediaError("動画", res.status, st);
+    info = st.data?.processing_info ?? { state: "unknown" };
+    // 期限を過ぎてから届いた答えは使わない
+    if (info.state === "succeeded" && Date.now() > deadline) throw new Error("X の動画の処理が2分たっても終わりませんでした");
+  }
+  return id;
 }
 
 // 投稿を1件読むごとの費用（pay-per-use。2026年時点）

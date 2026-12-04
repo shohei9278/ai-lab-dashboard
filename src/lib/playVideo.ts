@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
-import { autoSettings } from "./autopilot";
+import { spawn } from "node:child_process";
+import { autoSettings, autopilotLevel } from "./autopilot";
 import fs from "node:fs";
 import path from "node:path";
 import type { Frame, Locator } from "playwright-core";
 import { callClaude, callJson, claudeModelId, isObj, isStr } from "./ai";
-import { dataDir, db, type ProjectRow } from "./db";
+import { dataDir, db, getSettings, type ProjectRow } from "./db";
 import { launch } from "./freePage";
 import { external } from "./untrusted";
 import { getProject, logEvent, withActivity } from "./loop";
@@ -104,6 +105,61 @@ export function parsePlayCheck(text: string): PlayCheck {
 }
 
 export const playVideoPath = (file: string): string | null => (/^play-\d+-\d+\.mp4$/.test(file) ? path.join(dataDir("videos"), file) : null);
+// 録画の最後の画面（遊んだ結果が出たところ）。動画と同じ名前の .jpg（X の宣伝に付ける画像。12/4 に運営者が決めた。AI で描いた絵ではなく、本物の画面を使う）
+export const playShotPath = (file: string): string | null => {
+  const v = playVideoPath(file);
+  return v ? v.replace(/\.mp4$/, ".jpg") : null;
+};
+const removePlayFiles = (file: string) => {
+  for (const f of [playVideoPath(file), playShotPath(file)]) if (f) fs.rmSync(f, { force: true });
+};
+
+// 公開中の版の、いちばん新しい遊ぶ様子の動画と、その最後の画面（ファイルが残っているものだけ。確かめで問題が残ったものは使わない）
+export function latestPlayMedia(projectId: number, version: number): { video: string; shot: string | null } | null {
+  const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY id DESC").all(projectId, version) as { file: string }[];
+  for (const r of rows) {
+    const video = playVideoPath(r.file);
+    if (!video || !fs.existsSync(video)) continue;
+    const shot = playShotPath(r.file);
+    return { video, shot: shot && fs.existsSync(shot) ? shot : null };
+  }
+  return null;
+}
+
+// ffmpeg を裏で動かす（同期で待つと、その間ほかのリクエストを受けられない。PR #310 の ai-review の指摘）。時間を超えたら止める
+function ffmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("ffmpeg", ["-y", "-loglevel", "error", "-threads", "1", ...args]);
+    let err = "";
+    child.stderr.on("data", (d: Buffer) => { err += d.toString(); });
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("ffmpeg が時間内に終わりませんでした")); }, timeoutMs);
+    child.on("error", (e) => { clearTimeout(timer); reject(e); });
+    child.on("close", (code) => { clearTimeout(timer); if (code === 0) resolve(); else reject(new Error(err.slice(0, 200) || `ffmpeg が失敗しました（${code}）`)); });
+  });
+}
+
+// X に上げる動画（X の推奨の 720×1280 に縮める。遊ぶ様子の録画は 1080×1920 で、X の動画の上限 1280×1024 を超えるため）
+export async function xVideoFor(video: string): Promise<Buffer> {
+  const out = path.join(dataDir("videos"), `x-${crypto.randomBytes(6).toString("hex")}.mp4`);
+  try {
+    await ffmpeg(["-i", video, "-vf", "scale=720:1280,setsar=1,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", out]);
+    if (!fs.existsSync(out)) throw new Error("X 向けに動画を縮められませんでした");
+    return fs.readFileSync(out);
+  } finally {
+    fs.rmSync(out, { force: true });
+  }
+}
+
+// 最後の画面を残す前に作った録画は、動画の終わりの1コマを結果の画面として取り出して残す（本物の画面のまま。PR #310 の ai-review の指摘）
+async function shotFromVideo(video: string, shot: string): Promise<boolean> {
+  try {
+    await ffmpeg(["-sseof", "-0.3", "-i", video, "-frames:v", "1", "-q:v", "3", shot], 30_000);
+    return fs.existsSync(shot);
+  } catch {
+    fs.rmSync(shot, { force: true });
+    return false;
+  }
+}
 export const listPlayVideos = (projectId: number) => db().prepare("SELECT * FROM play_videos WHERE project_id = ? ORDER BY id DESC LIMIT 5").all(projectId) as PlayVideoRow[];
 
 // 台本の手順の書き方（AIが台本を書くときと、Claude Code に貼る依頼文で同じものを使う）
@@ -512,12 +568,15 @@ async function makeOnce(projectId: number, step: (status: string) => void = () =
       made.push(file);
       step(round === 0 ? "遊ぶ様子を録画しています" : "撮り直しています");
       const r = await renderPlay(script, tool.html, opts, p.title, playVideoPath(file)!);
+      // 最後の画面（遊んだ結果）を、動画と並べて残す（X の宣伝に付ける画像）
+      const last = r.shots.at(-1);
+      if (r.done > 0 && last) fs.writeFileSync(playShotPath(file)!, last);
       if (r.done > 0) step("録画したコマを確かめています");
       const notes = [...r.failed, ...(r.done === 0 ? ["台本の操作が1つもできなかった（押す所の文字やセレクタが、HTMLと合っていない）"] : [])];
       check = r.done === 0 ? { ok: false, issues: notes } : await checkPlay(p, script, r.shots);
       if (r.done > 0 && notes.length) check = { ...check, ok: false, issues: [...notes, ...check.issues] };
       if (check.ok || round === 1) break;
-      fs.rmSync(playVideoPath(file)!, { force: true });
+      removePlayFiles(file);
       // 1回目の確かめの指摘も経過に残す（最後の回の指摘しか残らず、撮り直しで何が変わったかを追えなかったため。#66 の動画）
       logEvent(p.id, "ai", "play-video", `遊ぶ様子の動画の1回目の確かめで問題があったため、撮り直します: ${check.issues.join(" / ").slice(0, 300)}`);
       // ツールを作った人が確かめた台本があるときは、撮り直しでも手順は変えない（AIは一言と投稿文の案だけを書き直す）
@@ -530,8 +589,30 @@ async function makeOnce(projectId: number, step: (status: string) => void = () =
     logEvent(p.id, "ai", "play-video", `遊ぶ様子の動画を作りました（第${p.lp_version}版。「${script.hook}」${check.ok ? "" : `。確かめで残った問題: ${check.issues.join(" / ").slice(0, 200)}`}）`);
     return id;
   } finally {
-    if (!saved) for (const f of made) fs.rmSync(playVideoPath(f)!, { force: true });
+    if (!saved) for (const f of made) removePlayFiles(f);
   }
+}
+
+// X の宣伝に付ける、公開中の版の遊ぶ様子の動画と最後の画面。なければ作る（作っている途中なら、終わるまで待つ）
+// 確かめで問題が残った動画は使わない（来た人に、伝わらない動画を見せないため）
+// 設定の「公開したときに動画を自動で作る」がオフでも、届け方が画像・動画を求めているときは作る（12/4 に運営者が決めた）
+// 予算の自動運転が「節約」のときは、新しくは作らない（すでにある録画は使う）
+export async function ensurePlayMedia(projectId: number, version: number, need: "image" | "video"): Promise<{ video: string; shot: string | null }> {
+  let got = latestPlayMedia(projectId, version);
+  if (!got) {
+    const s = getSettings();
+    if (s.budgetAutopilot && autopilotLevel().level === "saving") throw new Error("予算の自動運転が「節約」のため、遊ぶ様子の録画は新しく作りません");
+    if (pending.has(projectId)) await (g.__aiLabPlayQueue ?? Promise.resolve()).catch(() => undefined);
+    else await makePlayVideo(projectId);
+    got = latestPlayMedia(projectId, version);
+    if (!got) throw new Error("遊ぶ様子の動画を作りましたが、確かめで問題が残ったため使いません");
+  }
+  // 画像が要るのに最後の画面がない（前に作った録画）ときは、動画の終わりから取り出す
+  if (need === "image" && !got.shot) {
+    const shot = got.video.replace(/\.mp4$/, ".jpg");
+    if (await shotFromVideo(got.video, shot)) got = { ...got, shot };
+  }
+  return got;
 }
 
 // 公開したときに、ねらいが「広がる」の案件は、裏で遊ぶ様子の動画を作っておく（投稿に使う。失敗しても公開は止めない）
