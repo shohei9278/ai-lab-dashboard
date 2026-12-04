@@ -2,10 +2,11 @@ import "./setup";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
 import { db, saveSettings } from "../src/lib/db";
 import { firstChannelMedia, postXOnPublish } from "../src/lib/sns";
 import { postToX, uploadXImage, uploadXVideo } from "../src/lib/xPost";
-import { latestPlayMedia, playShotPath, playVideoPath } from "../src/lib/playVideo";
+import { ensurePlayMedia, latestPlayMedia, playShotPath, playVideoPath } from "../src/lib/playVideo";
 import { getProject } from "../src/lib/loop";
 
 // 公開したときの X の宣伝に、最初の届け方に合わせて、遊ぶ様子の録画の本物の画面・動画を付ける（12/4 に運営者が決めた）
@@ -145,5 +146,99 @@ test("公開したときの X の宣伝: 届け方が画像なら、録画の最
   } finally {
     saveSettings({ promoOff: "" });
     for (const f of files) { fs.rmSync(playVideoPath(f)!, { force: true }); fs.rmSync(playShotPath(f)!, { force: true }); }
+  }
+});
+
+test("X の動画の処理待ち: 状態のない答えでは使わずに聞き直す。期限を過ぎたら上げられなかったことにする（PR #310 の ai-review の指摘）", async () => {
+  let n = 0;
+  await withX((c) => {
+    if (c.url.endsWith("/initialize")) return { data: { id: "444" } };
+    if (c.url.endsWith("/finalize")) return { data: { id: "444", processing_info: { state: "pending", check_after_secs: 1 } } };
+    if (c.url.includes("command=STATUS")) return ++n < 3 ? {} : { data: { processing_info: { state: "succeeded" } } };
+    return {};
+  }, async () => {
+    assert.equal(await uploadXVideo(Buffer.alloc(10), { wait: async () => {} }), "444");
+    assert.equal(n, 3, "状態のない答え2回では使わず、succeeded まで聞いた");
+  });
+  await withX((c) => (c.url.endsWith("/initialize") ? { data: { id: "555" } } : c.url.endsWith("/finalize") ? { data: { id: "555", processing_info: { state: "in_progress", check_after_secs: 5 } } } : { data: { processing_info: { state: "in_progress" } } }), async () => {
+    const waited: number[] = [];
+    await assert.rejects(uploadXVideo(Buffer.alloc(10), { maxWaitMs: 50, wait: async (ms) => { waited.push(ms); await new Promise((r) => setTimeout(r, ms)); } }), /終わりませんでした/);
+    assert.ok(waited.every((ms) => ms <= 50), "待つ時間は、期限までの残りに縮める");
+  });
+});
+
+test("公開時の X の宣伝: 画像を上げている間に宣伝を止めたら送らない。同じ案件を同時に2回は送らない（PR #310 の ai-review の指摘）", async () => {
+  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
+  const noon = Date.parse("2026-12-04T12:00:00+09:00");
+  const files: string[] = [];
+  const add = (title: string) => {
+    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug, first_channel) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread', 1, 1, ?, '完成見本の画像を添えて投稿する')").run(title, `u${Date.now()}${Math.random()}`.replace(".", "")).lastInsertRowid);
+    db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'x', ?, '石を割ると、中から鉱物が出てきます', 'draft', 'ai')").run(id, `d${id}`);
+    const file = `play-${id}-${Date.now()}000003.mp4`;
+    files.push(file);
+    fs.writeFileSync(playVideoPath(file)!, "mp4");
+    fs.writeFileSync(playShotPath(file)!, "jpeg");
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, file);
+    return id;
+  };
+  try {
+    // 上げている間に、運営者が X の宣伝を止めた
+    const id = add("途中で止めた");
+    await withX((c) => {
+      if (c.url.endsWith("/2/media/upload")) { saveSettings({ promoOff: "x" }); return { data: { id: "m1" } }; }
+      return { data: { id: "t1" } };
+    }, async (calls) => {
+      await postXOnPublish(getProject(id)!, () => noon, { background: false });
+      assert.equal(calls.filter((c) => c.url.endsWith("/2/tweets")).length, 0);
+      const st = db().prepare("SELECT status FROM sns_posts WHERE project_id = ? AND platform = 'x'").get(id) as { status: string };
+      assert.equal(st.status, "draft");
+      const cost = db().prepare("SELECT cost_usd, error FROM ai_calls WHERE project_id = ? AND purpose = 'Xへの画像・動画（投稿は見送り）'").get(id) as { cost_usd: number; error: string | null };
+      assert.ok(Math.abs(cost.cost_usd - 0.015) < 1e-9 && cost.error === null, "上げた分の費用は残し、失敗の記録にはしない");
+      assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'sns-auto' AND message LIKE '%X の宣伝を止めている%'").get(id));
+    });
+    saveSettings({ promoOff: "" });
+
+    // 同じ案件の公開時の宣伝が同時に2つ動いても、送るのは1回
+    const id2 = add("同時に2つ");
+    await withX((c) => (c.url.endsWith("/2/media/upload") ? { data: { id: "m2" } } : { data: { id: "t2" } }), async (calls) => {
+      await Promise.all([postXOnPublish(getProject(id2)!, () => noon, { background: false }), postXOnPublish(getProject(id2)!, () => noon, { background: false })]);
+      assert.equal(calls.filter((c) => c.url.endsWith("/2/tweets")).length, 1);
+    });
+
+    // 時刻が22時を過ぎていれば送らない
+    const id3 = add("夜");
+    await withX(() => ({ data: { id: "t3" } }), async (calls) => {
+      await postXOnPublish(getProject(id3)!, () => Date.parse("2026-12-04T22:30:00+09:00"), { background: false });
+      assert.equal(calls.length, 0);
+    });
+  } finally {
+    saveSettings({ promoOff: "" });
+    for (const f of files) { fs.rmSync(playVideoPath(f)!, { force: true }); fs.rmSync(playShotPath(f)!, { force: true }); }
+  }
+});
+
+test("録画の用意: 予算の自動運転が「節約」なら新しくは作らない。最後の画面がない前の録画は、動画の終わりから取り出す", async (t) => {
+  saveSettings({ budgetAutopilot: true, monthlyBudgetJpy: 100 });
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version) VALUES ('節約', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread', 1)").run().lastInsertRowid);
+  db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES (?, '試し', 'claude', 0, 0, 100)").run(id);
+  try {
+    await assert.rejects(ensurePlayMedia(id, 1, "image"), /節約/);
+  } finally {
+    db().prepare("DELETE FROM ai_calls WHERE project_id = ?").run(id);
+    saveSettings({ budgetAutopilot: false, monthlyBudgetJpy: 100000 });
+  }
+  if (spawnSync("ffmpeg", ["-version"]).status !== 0) return t.skip("ffmpeg がありません");
+  const file = `play-${id}-${Date.now()}000004.mp4`;
+  const video = playVideoPath(file)!;
+  spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30", "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", video]);
+  db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, file);
+  try {
+    assert.equal(latestPlayMedia(id, 1)?.shot, null);
+    const got = await ensurePlayMedia(id, 1, "image");
+    assert.equal(got.shot, playShotPath(file));
+    assert.ok(fs.statSync(got.shot!).size > 0);
+  } finally {
+    fs.rmSync(video, { force: true });
+    fs.rmSync(playShotPath(file)!, { force: true });
   }
 });

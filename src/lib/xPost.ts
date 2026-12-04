@@ -102,18 +102,26 @@ export async function uploadXVideo(bytes: Buffer, opts: { wait?: (ms: number) =>
   const fin = await json(`${MEDIA_URL}/${id}/finalize`);
   const f = (await fin.json().catch(() => ({}))) as MediaRes;
   if (!fin.ok) throw mediaError("動画", fin.status, f);
-  // X の側で動画を処理している間は、言われた秒数だけ待って様子を聞く（最大2分）
+  // X の側で動画を処理している間は、言われた秒数だけ待って様子を聞く（最大2分。待つ時間も問い合わせも、残りの時間で打ち切る）
+  // 処理が要らないときは、終わりの答えに processing_info が付かない（そのまま使える）。様子を聞き始めたら、succeeded を見るまで使わない
+  // （答えが読めない・状態がないときは、期限まで聞き直す。PR #310 の ai-review の指摘）
   let info = f.data?.processing_info;
   const deadline = Date.now() + (opts.maxWaitMs ?? 120_000);
-  while (info && info.state !== "succeeded") {
-    if (info.state === "failed") throw new Error(`X が動画を処理できませんでした: ${(info.error?.message ?? "").slice(0, 200)}`);
-    if (Date.now() > deadline) throw new Error("X の動画の処理が2分たっても終わりませんでした");
-    await wait(Math.max(1, info.check_after_secs ?? 2) * 1000);
+  while (info?.state !== "succeeded") {
+    if (info?.state === "failed") throw new Error(`X が動画を処理できませんでした: ${(info.error?.message ?? "").slice(0, 200)}`);
+    if (!info && f.data?.processing_info === undefined) break;
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error("X の動画の処理が2分たっても終わりませんでした");
+    await wait(Math.min(left, Math.max(1, info?.check_after_secs ?? 2) * 1000));
     const q = { command: "STATUS", media_id: id };
-    const res = await fetch(`${MEDIA_URL}?${Object.entries(q).map(([k, v]) => `${enc(k)}=${enc(v)}`).join("&")}`, { headers: { Authorization: authHeader("GET", MEDIA_URL, q) } });
-    const s = (await res.json().catch(() => ({}))) as MediaRes;
-    if (!res.ok) throw mediaError("動画", res.status, s);
-    info = s.data?.processing_info;
+    const res = await fetch(`${MEDIA_URL}?${Object.entries(q).map(([k, v]) => `${enc(k)}=${enc(v)}`).join("&")}`, {
+      headers: { Authorization: authHeader("GET", MEDIA_URL, q) },
+      signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
+    }).catch(() => null);
+    if (!res) continue; // 問い合わせが止まったときは、期限まで聞き直す
+    const st = (await res.json().catch(() => ({}))) as MediaRes;
+    if (!res.ok) throw mediaError("動画", res.status, st);
+    info = st.data?.processing_info ?? { state: "unknown" };
   }
   return id;
 }

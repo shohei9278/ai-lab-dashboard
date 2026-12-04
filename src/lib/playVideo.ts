@@ -1,11 +1,11 @@
 import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { autoSettings } from "./autopilot";
+import { spawn } from "node:child_process";
+import { autoSettings, autopilotLevel } from "./autopilot";
 import fs from "node:fs";
 import path from "node:path";
 import type { Frame, Locator } from "playwright-core";
 import { callClaude, callJson, claudeModelId, isObj, isStr } from "./ai";
-import { dataDir, db, type ProjectRow } from "./db";
+import { dataDir, db, getSettings, type ProjectRow } from "./db";
 import { launch } from "./freePage";
 import { external } from "./untrusted";
 import { getProject, logEvent, withActivity } from "./loop";
@@ -126,15 +126,38 @@ export function latestPlayMedia(projectId: number, version: number): { video: st
   return null;
 }
 
+// ffmpeg を裏で動かす（同期で待つと、その間ほかのリクエストを受けられない。PR #310 の ai-review の指摘）。時間を超えたら止める
+function ffmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("ffmpeg", ["-y", "-loglevel", "error", "-threads", "1", ...args]);
+    let err = "";
+    child.stderr.on("data", (d: Buffer) => { err += d.toString(); });
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("ffmpeg が時間内に終わりませんでした")); }, timeoutMs);
+    child.on("error", (e) => { clearTimeout(timer); reject(e); });
+    child.on("close", (code) => { clearTimeout(timer); if (code === 0) resolve(); else reject(new Error(err.slice(0, 200) || `ffmpeg が失敗しました（${code}）`)); });
+  });
+}
+
 // X に上げる動画（X の推奨の 720×1280 に縮める。遊ぶ様子の録画は 1080×1920 で、X の動画の上限 1280×1024 を超えるため）
-export function xVideoFor(video: string): Buffer {
+export async function xVideoFor(video: string): Promise<Buffer> {
   const out = path.join(dataDir("videos"), `x-${crypto.randomBytes(6).toString("hex")}.mp4`);
   try {
-    const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-threads", "1", "-i", video, "-vf", "scale=720:1280,setsar=1,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", out], { encoding: "utf8" });
-    if (r.status !== 0 || !fs.existsSync(out)) throw new Error(`X 向けに動画を縮められませんでした: ${(r.stderr || r.error?.message || "").slice(0, 200)}`);
+    await ffmpeg(["-i", video, "-vf", "scale=720:1280,setsar=1,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", out]);
+    if (!fs.existsSync(out)) throw new Error("X 向けに動画を縮められませんでした");
     return fs.readFileSync(out);
   } finally {
     fs.rmSync(out, { force: true });
+  }
+}
+
+// 最後の画面を残す前に作った録画は、動画の終わりの1コマを結果の画面として取り出して残す（本物の画面のまま。PR #310 の ai-review の指摘）
+async function shotFromVideo(video: string, shot: string): Promise<boolean> {
+  try {
+    await ffmpeg(["-sseof", "-0.3", "-i", video, "-frames:v", "1", "-q:v", "3", shot], 30_000);
+    return fs.existsSync(shot);
+  } catch {
+    fs.rmSync(shot, { force: true });
+    return false;
   }
 }
 export const listPlayVideos = (projectId: number) => db().prepare("SELECT * FROM play_videos WHERE project_id = ? ORDER BY id DESC LIMIT 5").all(projectId) as PlayVideoRow[];
@@ -572,13 +595,23 @@ async function makeOnce(projectId: number, step: (status: string) => void = () =
 
 // X の宣伝に付ける、公開中の版の遊ぶ様子の動画と最後の画面。なければ作る（作っている途中なら、終わるまで待つ）
 // 確かめで問題が残った動画は使わない（来た人に、伝わらない動画を見せないため）
-export async function ensurePlayMedia(projectId: number, version: number): Promise<{ video: string; shot: string | null }> {
-  const have = latestPlayMedia(projectId, version);
-  if (have) return have;
-  if (pending.has(projectId)) await (g.__aiLabPlayQueue ?? Promise.resolve()).catch(() => undefined);
-  else await makePlayVideo(projectId);
-  const got = latestPlayMedia(projectId, version);
-  if (!got) throw new Error("遊ぶ様子の動画を作りましたが、確かめで問題が残ったため使いません");
+// 設定の「公開したときに動画を自動で作る」がオフでも、届け方が画像・動画を求めているときは作る（12/4 に運営者が決めた）
+// 予算の自動運転が「節約」のときは、新しくは作らない（すでにある録画は使う）
+export async function ensurePlayMedia(projectId: number, version: number, need: "image" | "video"): Promise<{ video: string; shot: string | null }> {
+  let got = latestPlayMedia(projectId, version);
+  if (!got) {
+    const s = getSettings();
+    if (s.budgetAutopilot && autopilotLevel().level === "saving") throw new Error("予算の自動運転が「節約」のため、遊ぶ様子の録画は新しく作りません");
+    if (pending.has(projectId)) await (g.__aiLabPlayQueue ?? Promise.resolve()).catch(() => undefined);
+    else await makePlayVideo(projectId);
+    got = latestPlayMedia(projectId, version);
+    if (!got) throw new Error("遊ぶ様子の動画を作りましたが、確かめで問題が残ったため使いません");
+  }
+  // 画像が要るのに最後の画面がない（前に作った録画）ときは、動画の終わりから取り出す
+  if (need === "image" && !got.shot) {
+    const shot = got.video.replace(/\.mp4$/, ".jpg");
+    if (await shotFromVideo(got.video, shot)) got = { ...got, shot };
+  }
   return got;
 }
 
