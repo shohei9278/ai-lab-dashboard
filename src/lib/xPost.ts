@@ -87,18 +87,20 @@ export async function xMyFollowers(): Promise<number> {
   return n;
 }
 
-// 自分の投稿の反応（いいね・返信・リポスト）を読む。1件ごとに読む費用がかかる（X_READ_COST_USD）
-export async function tweetMetrics(ids: string[]): Promise<Map<string, { likes: number; replies: number; reposts: number }>> {
+// 自分の投稿の反応（いいね・返信・リポスト）と表示回数を読む。1件ごとに読む費用がかかる（X_READ_COST_USD）
+// 表示回数（impression_count）は、同じ読み取りで返ってくるので追加の費用はかからない。返ってこなければ null（12/4 に運営者が決めた）
+export async function tweetMetrics(ids: string[]): Promise<Map<string, { likes: number; replies: number; reposts: number; impressions: number | null }>> {
   if (!xConfigured()) throw new Error("X のAPIキーが設定されていません");
   const url = "https://api.x.com/2/tweets";
   const params: Record<string, string> = { ids: ids.slice(0, 100).join(","), "tweet.fields": "public_metrics" };
   const qs = Object.entries(params).map(([k, v]) => `${enc(k)}=${enc(v)}`).join("&");
   const res = await fetch(`${url}?${qs}`, { headers: { Authorization: authHeader("GET", url, params) } });
-  const data = (await res.json().catch(() => ({}))) as { data?: { id: string; public_metrics?: { like_count: number; reply_count: number; retweet_count: number; quote_count: number } }[]; detail?: string; title?: string };
+  const data = (await res.json().catch(() => ({}))) as { data?: { id: string; public_metrics?: { like_count: number; reply_count: number; retweet_count: number; quote_count: number; impression_count?: number } }[]; detail?: string; title?: string };
   if (!res.ok) throw new Error(`X の投稿の反応を読めません（${res.status}）: ${(data.detail ?? data.title ?? "").slice(0, 200)}`);
   return new Map((data.data ?? []).map((t) => [t.id, {
     likes: t.public_metrics?.like_count ?? 0, replies: t.public_metrics?.reply_count ?? 0,
     reposts: (t.public_metrics?.retweet_count ?? 0) + (t.public_metrics?.quote_count ?? 0),
+    impressions: typeof t.public_metrics?.impression_count === "number" ? t.public_metrics.impression_count : null,
   }]));
 }
 
