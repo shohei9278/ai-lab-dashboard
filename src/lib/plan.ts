@@ -13,7 +13,7 @@ import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
 import { ANGLE_TYPES, BOT_VISIT_NOTE, badPostsText, classifyUntyped, isAngleType, pairedPlayText, postStatsText } from "./postStats";
 import { countByCurrent, hasKey, modelInfo } from "./models";
-import { isAim, type Aim } from "./aims";
+import { AIMS, AIM_KEYS, isAim, type Aim } from "./aims";
 import { addProposal, addVoice } from "./voices";
 import { outsideText, recordVoiceEffects } from "./outside";
 import { addResearch, researchText, runResearch } from "./research";
@@ -432,7 +432,8 @@ export async function collectOpinions(chair: string, material: string, opts: { a
     system: `あなたは「AIが自動でプロダクトを作る実験」をしている会社の社員（AI）です。今は毎朝の朝会です。今日の計画は担当の${label(chair)}が書きます。担当が計画を書く前に、あなたの意見を短く伝えます。
 - 今いちばんのネック（届かない・使われない・広まらない・作るペース など）と、その根拠の数字
 - 今日やるべきこと（どの案件に・どの場所で・どう変えるか）
-3〜5文で書く。担当と違う見方があれば、遠慮せずに書く。
+- 次のアイデア出しで優先するねらい（${AIM_KEYS.map((a) => AIMS[a].label).join("・")}のどれか。決めにくければ「なし」）と、その理由を数字から1文で（ねらいは担当が決める。担当1社だけで決めないよう、ほかの社員の見方も伝える。12/4 に運営者が決めた）
+4〜6文で書く。担当と違う見方があれば、遠慮せずに書く。
 守ること: 材料にある数字・出来事だけを根拠にする（件数が少ないときは「まだ偶然の可能性が高い」と書く）。体験談は作らない。スパムになる案は出さない（広告や有料のサービスは、運営者に頼むこととしてなら出してよい）。SNSのコメントや外の声の本文は引用せず、要点だけを書く。人やアカウントの名前は書かない
 形式: {"opinion":"意見"}`,
     user: material,
@@ -455,7 +456,7 @@ export async function collectOpinions(chair: string, material: string, opts: { a
 // 担当に渡す、ほかの社員の意見
 export function opinionsText(opinions: PlanOpinion[]): string {
   if (!opinions.length) return "";
-  return `\n\n朝会での、ほかの社員の意見（あなたが計画を書く前に出たもの。取り入れるかはあなたが決める。review に、どの意見を取り入れ、どれを取り入れなかったかと、その理由を一言ずつ書く）:\n${opinions.map((o) => `- ${modelInfo(o.modelId).label}: ${o.text.replace(/\n/g, " ")}`).join("\n")}`;
+  return `\n\n朝会での、ほかの社員の意見（あなたが計画を書く前に出たもの。取り入れるかはあなたが決める。review に、どの意見を取り入れ、どれを取り入れなかったかと、その理由を一言ずつ書く。意見に書かれた優先するねらいと違う idea_aim を選ぶとき（null にするときも）は、その意見を取り入れなかった理由も review に書く）:\n${opinions.map((o) => `- ${modelInfo(o.modelId).label}: ${o.text.replace(/\n/g, " ")}`).join("\n")}`;
 }
 
 export async function createPlan({ force = false, ask = callJson, weather = tokyoWeather }: { force?: boolean; ask?: Ask; weather?: (today: string) => Promise<DayWeather[]> } = {}): Promise<number> {

@@ -592,10 +592,10 @@ test("概要ページの写真の読み出し口: 載せる案件の、公開し
 
 // 朝会のテスト用: AIを呼ばず、目的と担当ごとに仮の応答を返す。呼ばれた目的と社員を残す
 function fakeAsk(opts: { fail?: string[]; plan?: Record<string, unknown> } = {}) {
-  const calls: { purpose: string; modelId: string; user: string }[] = [];
+  const calls: { purpose: string; modelId: string; system: string; user: string }[] = [];
   const ask = async <T,>(o: { purpose: string; modelId?: string; system: string; user: string; validate: (v: unknown) => v is T }): Promise<T> => {
     const modelId = o.modelId ?? "";
-    calls.push({ purpose: o.purpose, modelId, user: o.user });
+    calls.push({ purpose: o.purpose, modelId, system: o.system, user: o.user });
     let v: unknown;
     if (o.purpose === "朝会（意見）") {
       if (opts.fail?.includes(modelId)) throw new Error("仮の失敗");
@@ -633,6 +633,9 @@ test("朝会: 担当以外の2社が先に意見を出し、担当はそれを�
   assert.equal(plan.length, 1);
   assert.equal(plan[0].modelId, chair);
   assert.ok(ops.every((c) => plan[0].user.includes(`意見テスト${c.modelId}`)));
+  // 意見では、次のアイデア出しで優先するねらいも聞く。担当は、意見と違うねらいを選ぶなら理由を書く（12/4 に運営者が決めた）
+  assert.ok(ops.every((c) => c.system.includes("次のアイデア出しで優先するねらい（広がる・役に立つ・また来てもらう・需要を確かめるのどれか")));
+  assert.ok(plan[0].user.includes("意見に書かれた優先するねらいと違う idea_aim を選ぶとき"));
   // 意見は計画と一緒に残す（アカウント名は伏せる）
   const content = JSON.parse(row.content) as PlanContent;
   assert.deepEqual(content.opinions?.map((o) => o.modelId).sort(), ops.map((c) => c.modelId).sort());
