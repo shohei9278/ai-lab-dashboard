@@ -9,13 +9,14 @@ import { TOOL_SHARED_LIVE, sharedOpWrites, type ToolSharedReason } from "@/lp/to
 // 書き込みと読み出しは Supabase の関数（shared_pick・shared_score・shared_players・shared_answers・shared_tally）が、止めるスイッチ・公開中の版・決まり・1日の回数を確かめて行う
 // 関数が断ったときは、その理由（上限・使えない・決まりに合わない）を、関数がない・予期しない失敗は failed と答える
 
-// 数が文字で来るときは、空でない10進の整数の表記だけを数にする（空文字が 0 人になるのを防ぐ。PR #311 の ai-review の指摘）
-const num = (v: unknown) => (typeof v === "string" ? (/^[0-9]+$/.test(v) ? Number(v) : NaN) : v);
+const num = (v: unknown) => (typeof v === "string" ? Number(v) : v);
+// 設問ごとの人数が文字で来るときは、空でない10進の整数の表記だけを数にする（空文字が 0 人になるのを防ぐ。スコアは小数や負の数もあるので num のまま。PR #311 の ai-review の指摘）
+const countOf = (v: unknown) => (typeof v === "string" ? (/^[0-9]+$/.test(v) ? Number(v) : NaN) : v);
 const nonNegInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 // 設問ごと・選択肢ごとの人数（Supabase の関数の答え。数が文字で来ることもあるので数にそろえる）。形が違えば null
 const gridOf = (v: unknown): number[][] | null => {
   if (!Array.isArray(v)) return null;
-  const g = v.map((r) => (Array.isArray(r) ? r.map(num) : null));
+  const g = v.map((r) => (Array.isArray(r) ? r.map(countOf) : null));
   return g.every((r) => r !== null && r.every(nonNegInt)) ? (g as number[][]) : null;
 };
 // Supabase の関数が断った理由を、枠に返す理由にする（stale: 印の日付が今日でない・知らない理由は failed）
