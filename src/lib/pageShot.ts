@@ -181,6 +181,8 @@ export async function safeGet(u: string, opts: { allow?: Allow; timeoutMs?: numb
 
 // ブラウザ用の中継。つなぐ直前に、実際のアドレスを確かめる（HTTPS は CONNECT、HTTP はそのまま中継する）
 export function startSafeProxy(allow: Allow = publicOnly): Promise<{ port: number; close: () => void }> {
+  // 中継している HTTP の行き先への頼みも覚えておき、ブラウザ側が切れたときや閉じるときに捨てる（PR #312 の ai-review の指摘）
+  const upstreams = new Set<http.ClientRequest>();
   const server = http.createServer((req, res) => {
     let target: URL;
     try {
@@ -203,7 +205,10 @@ export function startSafeProxy(allow: Allow = publicOnly): Promise<{ port: numbe
       res.writeHead(r.statusCode ?? 502, r.headers);
       r.pipe(res);
     });
+    upstreams.add(up);
+    up.on("close", () => upstreams.delete(up));
     up.on("error", () => { if (!res.headersSent) res.writeHead(403); res.end(); });
+    res.on("close", () => up.destroy());
     req.pipe(up);
   });
   // HTTPS の通り道（CONNECT）の両側の接続を覚えておく（HTTP のサーバーを閉じても、引き渡した接続は閉じないため。PR #312 の ai-review の指摘）
@@ -238,6 +243,8 @@ export function startSafeProxy(allow: Allow = publicOnly): Promise<{ port: numbe
         close: () => {
           for (const x of tunnels) x.destroy();
           tunnels.clear();
+          for (const x of upstreams) x.destroy();
+          upstreams.clear();
           server.closeAllConnections?.();
           server.close();
         },
@@ -276,12 +283,13 @@ export async function shootPage(url: string, opts: { allow?: Allow; timeoutMs?: 
     over = true;
     clearTimeout(timer);
     // 時間切れのあとに起動し終えたブラウザ・中継も閉じる（待たない）
-    // 中継を先に閉じてから、ブラウザの終了を待つ（期限のあとに通信を続けさせない。PR #312 の ai-review の指摘）
-    const close = async () => {
+    // 中継はすぐ閉じる（期限のあとに通信を続けさせない）。ブラウザの終了は待たずに裏で進め、呼び出し元には期限どおりに戻る（PR #312 の ai-review の指摘）
+    const close = () => {
       (proxy as { close: () => void } | null)?.close();
-      await (browser as Awaited<ReturnType<typeof launchBrowser>>)?.close().catch(() => {});
+      const b = browser as Awaited<ReturnType<typeof launchBrowser>>;
+      if (b) void Promise.race([b.close(), new Promise((ok) => setTimeout(ok, 10_000))]).catch(() => {});
     };
     void work.then(close);
-    await close();
+    close();
   }
 }

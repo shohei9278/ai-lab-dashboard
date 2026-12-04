@@ -140,6 +140,29 @@ async function linkMeta(link: string): Promise<LinkMeta | null> {
   return parseLinkMeta(res.body.toString("utf8").slice(0, 200_000), res.url);
 }
 
+// 投稿の添付画像を読む。形式（JPEG・PNG）を本文を読む前に確かめ、5MBを超えたら読むのをやめる（PR #312 の ai-review の指摘）
+async function readImage(x: Response): Promise<{ type: string; body: Buffer } | null> {
+  const type = x.headers.get("content-type") ?? "";
+  if (!x.ok || !/image\/(jpeg|png)/.test(type) || !x.body) {
+    await x.body?.cancel().catch(() => {});
+    return null;
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = x.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > 5_000_000) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return { type, body: Buffer.concat(chunks) };
+}
+
 // needShot: 撮り直しのとき。リンク先の画面を撮れなければ、AIでまとめ直さず、撮れなかった印だけを残す（前のまとめを上書きしない。PR #312 の ai-review の指摘）
 type AnalyzeOpts = { needShot?: boolean };
 
@@ -162,8 +185,9 @@ async function analyze(r: ViralPost, opts: AnalyzeOpts = {}) {
   }];
   // リンク先のページを開いて、最初の画面を撮って見せる（何のツールかを、投稿の文や画像からの推測でなく、実際の画面で確かめる。12/4 に運営者が決めた）
   // 撮れた投稿だけをアイデア出しに渡す（page_shot。ideaViral）。題名・説明の読み取りとは切り離す（読み取りを断るサイトでも、ブラウザでは開けることがある。PR #312 の ai-review の指摘）
+  // 本番の中のブラウザで開くのは、運営者が貼った投稿のリンクだけ（ブラウザはサンドボックスなしで動くので、自動の検索で拾った知らない人のリンクは開かない。PR #312 の ai-review の指摘を受けて運営者が決めた）
   const linkUrl = firstLinkOf(t.text ?? "");
-  const shot = linkUrl ? await shootPage(linkUrl).catch(() => null) : null;
+  const shot = linkUrl && r.source === "manual" ? await shootPage(linkUrl).catch(() => null) : null;
   if (opts.needShot && !shot) {
     db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
     return;
@@ -182,7 +206,7 @@ async function analyze(r: ViralPost, opts: AnalyzeOpts = {}) {
   for (const [i, u] of urls.entries()) {
     const fromPost = i < photos.length;
     const img = fromPost
-      ? await fetch(u, { signal: AbortSignal.timeout(20_000) }).then(async (x) => (x.ok ? { type: x.headers.get("content-type") ?? "", body: Buffer.from(await x.arrayBuffer()) } : null)).catch(() => null)
+      ? await fetch(u, { signal: AbortSignal.timeout(20_000) }).then((x) => readImage(x)).catch(() => null)
       : await safeGet(u, { maxBytes: 5_000_000 }).then((x) => (x && x.status >= 200 && x.status < 300 ? { type: x.type, body: x.body } : null)).catch(() => null);
     if (!img || !/image\/(jpeg|png)/.test(img.type)) continue;
     content.push({ type: "image", source: { type: "base64", media_type: img.type.includes("png") ? "image/png" : "image/jpeg", data: img.body.toString("base64") } });
@@ -397,13 +421,14 @@ export async function maybeScheduledSearch(now = Date.now()): Promise<void> {
   }
 }
 
-// 画面を撮る前に読んだ投稿（直近60日）を、少しずつ撮り直してまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
+// 画面を撮る前に読んだ、運営者が貼った投稿（直近60日）を、少しずつ撮り直してまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
 // 撮り直すまでは、アイデア出しには渡らない（page_shot が空）。まとめ直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）
 export async function backfillViralShots(n = 2): Promise<number> {
   if (aiPaused() || g.__aiLabViralShots) return 0;
   g.__aiLabViralShots = true;
   try {
-    const rows = db().prepare("SELECT * FROM viral_posts WHERE status = 'ok' AND page_shot IS NULL AND at >= datetime('now', '-60 days') ORDER BY id DESC LIMIT ?").all(n) as ViralPost[];
+    // 撮り直すのは、運営者が貼った投稿だけ（自動の検索で拾った投稿は、本番の中では開かない）
+    const rows = db().prepare("SELECT * FROM viral_posts WHERE status = 'ok' AND source = 'manual' AND page_shot IS NULL AND at >= datetime('now', '-60 days') ORDER BY id DESC LIMIT ?").all(n) as ViralPost[];
     let done = 0;
     for (const r of rows) {
       try {

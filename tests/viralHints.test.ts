@@ -232,8 +232,9 @@ test("リンク先を開く（PR #312 の ai-review の指摘）: ブラウザ�
 
 test("話題の投稿の撮り直し: 読み直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）", async () => {
   db().prepare("DELETE FROM viral_posts").run();
-  add(301, "search", 100, { shot: null });
-  add(302, "search", 100, { shot: null, daysAgo: 61 }); // 60日より前は撮り直さない
+  add(301, "manual", 100, { shot: null });
+  add(302, "manual", 100, { shot: null, daysAgo: 61 }); // 60日より前は撮り直さない
+  add(303, "search", 100, { shot: null }); // 自動の検索で拾った投稿は、本番の中のブラウザで開かないので撮り直さない
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify({ message: "NOT_FOUND" }), { status: 404 })) as typeof fetch;
   try {
@@ -242,7 +243,7 @@ test("話題の投稿の撮り直し: 読み直せなかった投稿は、前の
     globalThis.fetch = realFetch;
   }
   const rows = db().prepare("SELECT tweet_id, status, page_shot FROM viral_posts ORDER BY tweet_id").all() as { tweet_id: string; status: string; page_shot: number | null }[];
-  assert.deepEqual(rows.map((r) => [r.status, r.page_shot]), [["ok", 0], ["ok", null]]);
+  assert.deepEqual(rows.map((r) => [r.status, r.page_shot]), [["ok", 0], ["ok", null], ["ok", null]]);
 });
 
 test("話題の投稿（運営者が決めた）: アイデア出しには無理に使わせない。番号と運営者が選んだ印を付け、借りた案だけ番号を書かせる", () => {
