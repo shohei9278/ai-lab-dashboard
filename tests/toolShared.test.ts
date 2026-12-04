@@ -11,6 +11,7 @@ import { answerToolShared, type ToolSharedDeps } from "../lp-site/src/lib/toolSh
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_LIVE, TOOL_SHARED_POLL_QUESTIONS_MAX, relayToolShared, sharedOpFits, toolSharedAnswerOf, toolSharedOpOf, toolSharedSpecOf, usesToolShared, type ToolSharedAnswer, type ToolSharedOp } from "../lp-site/src/lp/toolShared";
 import { toolAiSpecOf } from "../lp-site/src/lp/toolAi";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
+import { NEED_KINDS } from "../src/lib/needs";
 import { launch } from "../src/lib/freePage";
 
 // みんなで共有する保存（docs/design-tool-limits.md の ①）。Supabase は差し替えて確かめる
@@ -325,4 +326,9 @@ test("設問ごとの答え（polls）: 枠の中の window.labShared に answer
   } finally {
     await browser.close();
   }
+});
+
+test("設問ごとの答え（polls）: 案件に要るものの「保存の場所」の説明に、できることとして書く（アイデア出し・設計の AI に伝えるため。12/4 に運営者が決めた）", () => {
+  assert.match(NEED_KINDS.store.hint, /設問ごとの答えの人数（30問・12択まで）/);
+  assert.match(NEED_KINDS.store.hint, /自由な文は保存できない/);
 });

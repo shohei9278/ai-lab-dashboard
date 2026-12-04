@@ -1,5 +1,6 @@
 import { db, getSettings } from "./db";
 import { toolApiSpecOf, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
+import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_POLL_QUESTIONS_MAX } from "../../lp-site/src/lp/toolShared";
 
 // 人の作業待ち: 作るのに、人が許す仕組み（保存の場所・外部のAPI・その場でAIを呼ぶ など）や、人が用意するもの（素材など）が要るじっくり案件
 // （保存の場所・その場で AI・URLで呼び出せる記録だけが要るものは、12/3 から止めずに作る。AUTO_START_KINDS）
@@ -11,7 +12,8 @@ import { toolApiSpecOf, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 // 仕組みを作るときに、ツールを作るときの決まり（toolRules・staticToolIssues）も一緒に変えて、ここを true にする
 export const NEED_KINDS = {
   // 自由な文は保存しない（選んだ番号とスコアの数だけ。運営者が決めた）
-  store: { label: "保存の場所", hint: "みんなの投票（選んだ人数）・スコアの順位・遊んだ人数を、ほかの人に見せる（自由な文は保存できない）", ready: true },
+  // 設問ごとの答えの人数（toolShared.ts の answers・tally）は 12/4 に足した。できることとして書く（できないことを強く書くと、比べる遊び自体を出さなくなるため。運営者が決めた）
+  store: { label: "保存の場所", hint: `みんなの投票（選んだ人数）・設問ごとの答えの人数（${TOOL_SHARED_POLL_QUESTIONS_MAX}問・${TOOL_SHARED_CHOICES_MAX}択まで）・スコアの順位・遊んだ人数を、ほかの人に見せる（自由な文は保存できない）`, ready: true },
   // 外部の API は、案件ごとに AI が API の決まり（api）を書き、運営者が承認したら作る（toolApi.ts・toolApiApproval.ts。11/29 に運営者が決めた）
   // 承認と却下（第1段）・ツールから呼ぶ中継（第2段）を作り、第3段（11/29）で ready を true にした。承認していない API は「済み」にできない（loop.ts の markNeedsDone）
   api: { label: "外部のAPI", hint: "天気・地図・祝日・翻訳など、外のサービスのデータを呼ぶ。api に API の決まりを書き、運営者が承認したら作る。却下されたら案件は終わる", ready: true },
