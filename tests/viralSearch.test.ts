@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { clampPerQuery, lagWindow, searchSince } from "../src/lib/xPost";
-import { VIRAL_MIN_LIKES, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, drainQueue, pickViral, searchAll, searchBeforeIdeas, searchReads, searchedToday } from "../src/lib/viralPosts";
+import { VIRAL_MIN_LIKES, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, drainQueue, maybeScheduledSearch, pickViral, searchAll, searchDue, searchReads } from "../src/lib/viralPosts";
 import { WANT_QUERIES } from "../src/lib/userWants";
 
 test("話題の投稿の検索: 読み始めは前回の検索のあと（7日より前・未来・なしなら、読める一番古いところ）", () => {
@@ -20,16 +20,21 @@ test("話題の投稿の検索: 読み始めは前回の検索のあと（7日�
   assert.equal(clampPerQuery(300), 100);
 });
 
-test("話題の投稿の検索: 今日（日本時間）すでに検索したか", () => {
-  // 日本時間 11/18 0:30 は、UTC では 11/17 15:30（今は日本時間 11/18 1:00）
-  const now = Date.parse("2026-11-17T16:00:00Z");
-  assert.equal(searchedToday("2026-11-17T15:30:00Z", "2026-11-18", now), true);
-  assert.equal(searchedToday("2026-11-17T14:59:00Z", "2026-11-18", now), false);
-  assert.equal(searchedToday("", "2026-11-18", now), false);
-  assert.equal(searchedToday("こわれた値", "2026-11-18", now), false);
-  // 未来の日時は「まだ」（PR #83 の ai-review の指摘）
-  assert.equal(searchedToday("2026-11-17T15:30:00Z", "2026-11-18", now), true);
-  assert.equal(searchedToday("2026-11-17T20:00:00Z", "2026-11-18", now), false);
+test("定期の検索（運営者が決めた）: 前回の日（日本時間）から決めた日数たった日の、朝6時以降にする", () => {
+  const at = (jst: string) => Date.parse(`${jst}+09:00`);
+  // 前回が 11/15 なら、3日ごとでは 11/18 の6時から
+  assert.equal(searchDue("2026-11-15T01:00:00Z", 3, at("2026-11-18T06:00:00")), true);
+  assert.equal(searchDue("2026-11-15T01:00:00Z", 3, at("2026-11-18T05:59:00")), false, "6時より前はしない");
+  assert.equal(searchDue("2026-11-15T01:00:00Z", 3, at("2026-11-17T23:00:00")), false, "2日ではまだ");
+  // 日本時間の日付で数える（UTC では 11/14 15:30 = 日本時間 11/15 0:30）
+  assert.equal(searchDue("2026-11-14T15:30:00Z", 3, at("2026-11-18T07:00:00")), true);
+  assert.equal(searchDue("2026-11-14T14:59:00Z", 3, at("2026-11-17T07:00:00")), true, "日本時間 11/14 なら 11/17 にする");
+  // 前回がない・壊れた値・未来の日時なら、6時を過ぎていればする（PR #83 の ai-review の指摘）
+  assert.equal(searchDue("", 3, at("2026-11-18T07:00:00")), true);
+  assert.equal(searchDue("こわれた値", 3, at("2026-11-18T07:00:00")), true);
+  assert.equal(searchDue("2026-11-20T00:00:00Z", 3, at("2026-11-18T07:00:00")), true);
+  // 同じ日の2回目はしない。日数が0以下でも1日1回まで
+  assert.equal(searchDue("2026-11-17T22:00:00Z", 0, at("2026-11-18T08:00:00")), false);
 });
 
 test("話題の投稿の検索（運営者の依頼で広げた）: 日本語11種類・英語3種類。1回に読む数は 検索の数 × 件数", () => {
@@ -85,7 +90,10 @@ test("話題の投稿の検索（運営者の依頼で広げた）: いいね20�
   assert.deepEqual(pickViral(found, new Set(), 10).map((x) => x.id), ["c", "e", "d", "b"]);
 });
 
-test("アイデア出しの前の検索: 今日まだなら検索1つにつき1回だけ、前回のあとの投稿を読む。同じ日の2回目は読まない", async () => {
+// 定期の検索を呼ぶ時刻: 今が朝7時（日本時間）より前なら、今日の7時にする（6時より前は検索しないため）
+const NOW = () => Math.max(Date.now(), Date.parse(`${new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date())}T07:00:00+09:00`));
+
+test("定期の検索: 検索の日なら検索1つにつき1回だけ、前回のあとの投稿を読む。同じ日の2回目は読まない", async () => {
   const calls: URL[] = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request) => {
@@ -94,7 +102,7 @@ test("アイデア出しの前の検索: 今日まだなら検索1つにつき1�
     return new Response(JSON.stringify({ data: [], meta: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
   // X のキーがないときは、何もしない
-  await searchBeforeIdeas();
+  await maybeScheduledSearch(NOW());
   assert.equal(calls.length, 0);
   Object.assign(process.env, { X_API_KEY: "k", X_API_SECRET: "s", X_ACCESS_TOKEN: "t", X_ACCESS_SECRET: "ts" });
   try {
@@ -102,11 +110,11 @@ test("アイデア出しの前の検索: 今日まだなら検索1つにつき1�
     // 話題の投稿で前回読み終えた所（前回の検索の2日前）
     const cursor = new Date(Date.parse(last) - 2 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
     // 検索しない設定のときは、何もしない
-    saveSettings({ viralSearch: false, lastViralSearch: last, viralCursor: cursor });
-    await searchBeforeIdeas();
+    saveSettings({ viralSearch: false, viralEveryDays: 1, lastViralSearch: last, viralCursor: cursor });
+    await maybeScheduledSearch(NOW());
     assert.equal(calls.length, 0);
     saveSettings({ viralSearch: true });
-    await searchBeforeIdeas();
+    await maybeScheduledSearch(NOW());
     // 話題の投稿 日本語11種類＋英語3種類 × 20件 と、「欲しい」の声 3種類 × 10件
     const viral = [...VIRAL_QUERIES, ...VIRAL_QUERIES_EN];
     assert.equal(calls.length, viral.length + WANT_QUERIES.length);
@@ -119,9 +127,9 @@ test("アイデア出しの前の検索: 今日まだなら検索1つにつき1�
     // 次に読み始める所は、今回の範囲の終わり
     assert.equal(getSettings().viralCursor, viralCalls[0].searchParams.get("end_time"));
     assert.ok(calls.slice(viral.length).every((u) => u.searchParams.get("start_time") === last.replace(/\.\d{3}Z$/, "Z") && !u.searchParams.get("end_time")));
-    assert.ok(searchedToday(getSettings().lastViralSearch));
+    assert.equal(searchDue(getSettings().lastViralSearch, 1, NOW()), false);
     // 同じ日の2回目は検索しない
-    await searchBeforeIdeas();
+    await maybeScheduledSearch(NOW());
     assert.equal(calls.length, VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length + WANT_QUERIES.length);
   } finally {
     globalThis.fetch = realFetch;
@@ -129,7 +137,7 @@ test("アイデア出しの前の検索: 今日まだなら検索1つにつき1�
   }
 });
 
-test("アイデア出しの前の検索: X の検索が失敗しても止めず、その日はもう検索しない", async () => {
+test("定期の検索: X の検索が失敗しても止めず、次の検索の日まではもう検索しない", async () => {
   let n = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async () => {
@@ -138,11 +146,11 @@ test("アイデア出しの前の検索: X の検索が失敗しても止めず�
   }) as typeof fetch;
   Object.assign(process.env, { X_API_KEY: "k", X_API_SECRET: "s", X_ACCESS_TOKEN: "t", X_ACCESS_SECRET: "ts" });
   try {
-    saveSettings({ viralSearch: true, lastViralSearch: new Date(Date.now() - 3 * 86_400_000).toISOString(), viralCursor: "" });
-    await searchBeforeIdeas();
+    saveSettings({ viralSearch: true, viralEveryDays: 3, lastViralSearch: new Date(Date.now() - 3 * 86_400_000).toISOString(), viralCursor: "" });
+    await maybeScheduledSearch(NOW());
     assert.equal(n, 1);
-    assert.ok(searchedToday(getSettings().lastViralSearch));
-    await searchBeforeIdeas();
+    assert.equal(searchDue(getSettings().lastViralSearch, 1, NOW()), false);
+    await maybeScheduledSearch(NOW());
     assert.equal(n, 1);
   } finally {
     globalThis.fetch = realFetch;
@@ -170,8 +178,8 @@ test("話題の投稿の検索（PR #83 の ai-review の指摘）: 途中で失
   }) as typeof fetch;
   Object.assign(process.env, X_ENV);
   try {
-    saveSettings({ viralSearch: true, lastViralSearch: new Date(Date.now() - 2 * 86_400_000).toISOString(), viralCursor: "" });
-    await searchBeforeIdeas();
+    saveSettings({ viralSearch: true, viralEveryDays: 1, lastViralSearch: new Date(Date.now() - 2 * 86_400_000).toISOString(), viralCursor: "" });
+    await maybeScheduledSearch(NOW());
     // 2種類目で止め、「欲しい」の声は読まない
     assert.equal(searches.length, 2);
     // 1種類目で読めた投稿は取り込まれている（まとめは本文を読めずに失敗で終わり、待ちのまま残らない）

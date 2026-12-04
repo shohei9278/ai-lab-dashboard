@@ -1,10 +1,11 @@
 import { GuardError, aiPaused, callClaude, callJson, isObj, isStr, type ClaudeContent } from "./ai";
 import { hasKey } from "./models";
 import { db, getSettings, saveSettings } from "./db";
-import { jstToday, logEvent } from "./loop";
+import { logEvent } from "./loop";
 import { X_READ_COST_USD, lagWindow, searchEach, searchSince, xConfigured, type XSearchPost } from "./xPost";
 import { WANT_QUERIES, searchWants } from "./userWants";
 import { external } from "./untrusted";
+import { safeGet, shootPage } from "./pageShot";
 
 // 話題の個人開発の投稿
 // あなたが貼ったURLと、アイデアを出す日の X の検索で拾った「伸びた投稿」を、AIが読んで「なぜ伸びたか」をまとめる。
@@ -49,7 +50,7 @@ export function deleteViral(id: number) {
 }
 
 type SearchResult = { read: number; added: number; wants: number; wantsError?: string };
-const g = globalThis as unknown as { __aiLabViralQueue?: boolean; __aiLabViralSearch?: Promise<SearchResult> };
+const g = globalThis as unknown as { __aiLabViralQueue?: boolean; __aiLabViralSearch?: Promise<SearchResult>; __aiLabViralShots?: boolean };
 
 async function processQueue() {
   if (g.__aiLabViralQueue) return;
@@ -83,24 +84,89 @@ type FxTweet = {
   media?: { photos?: { url: string }[]; videos?: unknown[] };
 };
 
-// 本文の中のリンク先のOGP画像（診断の結果カードなど）。画像として添付されていない投稿でも、タイムラインに出る見た目をAIに見せる
-async function ogImage(text: string): Promise<string | null> {
-  const link = text.match(/https?:\/\/[^\s]+/)?.[0];
-  if (!link) return null;
-  const res = await fetch(link, { headers: { "User-Agent": "Twitterbot/1.0" }, signal: AbortSignal.timeout(15_000), redirect: "follow" }).catch(() => null);
-  if (!res?.ok) return null;
-  if ((res.headers.get("content-type") ?? "").startsWith("image/")) return res.url || link;
-  const html = (await res.text().catch(() => "")).slice(0, 200_000);
-  const og = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ?? html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)?.[1];
-  if (!og) return null;
-  try {
-    return new URL(og.replace(/&amp;/g, "&"), res.url || link).toString();
-  } catch {
-    return null;
+// 本文の中のリンク先（作ったもののページ）の題名・説明・OGP画像
+// 投稿の本文が「作りました」とリンクだけのときも、何のアプリかを読み違えないように、AIに題名と説明を渡す（12/4 に運営者が決めた）
+// 画像は、添付のない投稿だけに使う（診断の結果カードなど、タイムラインに出る見た目をAIに見せる）
+export type LinkMeta = { url: string; title: string | null; description: string | null; image: string | null };
+
+// 本文の中の最初のリンク（X の投稿へのリンクは、引用などで作ったもののページではないので飛ばす）
+export function firstLinkOf(text: string): string | null {
+  for (const m of text.matchAll(/https?:\/\/[^\s]+/g)) {
+    let host = "";
+    try {
+      host = new URL(m[0]).hostname.replace(/^(www|mobile)\./, "");
+    } catch {
+      continue;
+    }
+    if (host === "x.com" || host === "twitter.com") continue;
+    return m[0];
   }
+  return null;
 }
 
-async function analyze(r: ViralPost) {
+// ページの HTML から、題名・説明・OGP画像を取り出す（属性の順番はどちらでもよい。長すぎる文は切る）
+export function parseLinkMeta(html: string, base: string): LinkMeta {
+  // content の値は、囲んだ引用符と同じ引用符で終わるまで（"It's" のように、中にもう一方の引用符があっても切らない。タグの外には出ない）
+  const meta = (key: string) => {
+    const v = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${key}["'][^>]+content=(["'])([^>]*?)\\1`, "i"))?.[2]
+      ?? html.match(new RegExp(`<meta[^>]+content=(["'])([^>]*?)\\1[^>]+(?:property|name)=["']${key}["']`, "i"))?.[2];
+    return v === undefined ? null : decode(v);
+  };
+  const clip = (v: string | null | undefined, n: number) => (v ? v.replace(/\s+/g, " ").trim().slice(0, n) || null : null);
+  const og = meta("og:image");
+  let image: string | null = null;
+  if (og) {
+    try {
+      image = new URL(og, base).toString();
+    } catch {
+      image = null;
+    }
+  }
+  return {
+    url: base,
+    title: clip(meta("og:title") ?? decode(html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? ""), 120),
+    description: clip(meta("og:description") ?? meta("description"), 300),
+    image,
+  };
+}
+
+const decode = (v: string) => v.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+
+// 社内・手元のアドレスには通信しない（知らない人の投稿のリンクなので。リダイレクトも1段ずつ確かめる。pageShot.ts の safeGet）
+async function linkMeta(link: string): Promise<LinkMeta | null> {
+  const res = await safeGet(link, { maxBytes: 500_000 });
+  if (!res || res.status < 200 || res.status >= 300) return null;
+  if (res.type.startsWith("image/")) return { url: res.url, title: null, description: null, image: res.url };
+  return parseLinkMeta(res.body.toString("utf8").slice(0, 200_000), res.url);
+}
+
+// 投稿の添付画像を読む。形式（JPEG・PNG）を本文を読む前に確かめ、5MBを超えたら読むのをやめる（PR #312 の ai-review の指摘）
+async function readImage(x: Response): Promise<{ type: string; body: Buffer } | null> {
+  const type = x.headers.get("content-type") ?? "";
+  if (!x.ok || !/image\/(jpeg|png)/.test(type) || !x.body) {
+    await x.body?.cancel().catch(() => {});
+    return null;
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = x.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > 5_000_000) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return { type, body: Buffer.concat(chunks) };
+}
+
+// needShot: 撮り直しのとき。リンク先の画面を撮れなければ、AIでまとめ直さず、撮れなかった印だけを残す（前のまとめを上書きしない。PR #312 の ai-review の指摘）
+type AnalyzeOpts = { needShot?: boolean };
+
+async function analyze(r: ViralPost, opts: AnalyzeOpts = {}) {
   const res = await fetch(`https://api.fxtwitter.com/status/${r.tweet_id}`, { headers: { "User-Agent": "ai-product-lab (viral reader)" }, signal: AbortSignal.timeout(20_000) });
   const data = (await res.json().catch(() => ({}))) as { tweet?: FxTweet; message?: string };
   const t = data.tweet;
@@ -117,19 +183,33 @@ async function analyze(r: ViralPost) {
     type: "text",
     text: `投稿者: ${t.author?.name ?? ""}（${author ?? ""}）\n本文: ${t.text ?? ""}\n反応: いいね ${t.likes ?? "?"}・リポスト ${t.retweets ?? "?"}・ブックマーク ${t.bookmarks ?? "?"}・表示 ${t.views ?? "?"}・返信 ${t.replies ?? "?"}\n画像 ${photos.length}枚${t.media?.videos?.length ? `・動画 ${t.media.videos.length}本` : ""}`,
   }];
-  const urls = photos.slice(0, 4).map((ph) => ph.url.replace(/name=\w+/, "name=small"));
-  if (!urls.length) {
-    const og = await ogImage(t.text ?? "");
-    if (og) {
-      urls.push(og);
-      content.push({ type: "text", text: "（画像の添付はなし。本文のリンク先が、タイムラインに出す画像（OGP）は次のとおり）" });
-    }
+  // リンク先のページを開いて、最初の画面を撮って見せる（何のツールかを、投稿の文や画像からの推測でなく、実際の画面で確かめる。12/4 に運営者が決めた）
+  // 撮れた投稿だけをアイデア出しに渡す（page_shot。ideaViral）。題名・説明の読み取りとは切り離す（読み取りを断るサイトでも、ブラウザでは開けることがある。PR #312 の ai-review の指摘）
+  // 本番の中のブラウザで開くのは、運営者が貼った投稿のリンクだけ（ブラウザはサンドボックスなしで動くので、自動の検索で拾った知らない人のリンクは開かない。PR #312 の ai-review の指摘を受けて運営者が決めた）
+  const linkUrl = firstLinkOf(t.text ?? "");
+  const shot = linkUrl && r.source === "manual" ? await shootPage(linkUrl).catch(() => null) : null;
+  if (opts.needShot && !shot) {
+    db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
+    return;
   }
-  for (const u of urls) {
-    const img = await fetch(u, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
-    const type = img?.headers.get("content-type") ?? "";
-    if (!img?.ok || !/image\/(jpeg|png)/.test(type)) continue;
-    content.push({ type: "image", source: { type: "base64", media_type: type.includes("png") ? "image/png" : "image/jpeg", data: Buffer.from(await img.arrayBuffer()).toString("base64") } });
+  const link = linkUrl ? await linkMeta(linkUrl).catch(() => null) : null;
+  if (link && (link.title || link.description)) {
+    content.push({ type: "text", text: `本文のリンク先のページ（${new URL(link.url).hostname}）の題名と説明:\n${external(`題名: ${link.title ?? "なし"}\n説明: ${link.description ?? "なし"}`)}` });
+  }
+  if (shot) content.push({ type: "text", text: "本文のリンク先のページを、スマホの幅で開いた最初の画面（実際の画面）:" }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: shot.toString("base64") } });
+  const urls = photos.slice(0, 4).map((ph) => ph.url.replace(/name=\w+/, "name=small"));
+  if (!urls.length && link?.image) {
+    urls.push(link.image);
+    content.push({ type: "text", text: "（画像の添付はなし。本文のリンク先が、タイムラインに出す画像（OGP）は次のとおり）" });
+  }
+  // 投稿の添付は X の画像の置き場から読む。リンク先の OGP 画像は、ページが指定した外の URL なので、社内・手元のアドレスには通信しない読み取りで読む（PR #312 の ai-review の指摘）
+  for (const [i, u] of urls.entries()) {
+    const fromPost = i < photos.length;
+    const img = fromPost
+      ? await fetch(u, { signal: AbortSignal.timeout(20_000) }).then((x) => readImage(x)).catch(() => null)
+      : await safeGet(u, { maxBytes: 5_000_000 }).then((x) => (x && x.status >= 200 && x.status < 300 ? { type: x.type, body: x.body } : null)).catch(() => null);
+    if (!img || !/image\/(jpeg|png)/.test(img.type)) continue;
+    content.push({ type: "image", source: { type: "base64", media_type: img.type.includes("png") ? "image/png" : "image/jpeg", data: img.body.toString("base64") } });
   }
   const out = await callClaude({
     purpose: "話題の投稿の分析",
@@ -141,7 +221,7 @@ async function analyze(r: ViralPost) {
 - share: 使った人・遊んだ人が、診断・ジェネレーター・計算ツール・ゲームなどの結果をシェアした投稿（自動で作られたシェア文やOGP画像を含む）。シェアされる仕組みとして参考にする
 - type: launch / share
 - aim: 何の参考になるか。useful（役に立つ。使われる道具として伸びた）/ spread（広がる。遊び・ネタ・結果の見せ合いで伸びた）/ return（また来てもらう。毎日・日替わり・続けて遊ぶ仕組み）/ earn（稼ぐ。収益化の話）のどれか1つ
-- app: どんなアプリ・ツールで、何ができるのか（1文。投稿から読み取れる範囲で）
+- app: どんなアプリ・ツールで、何ができるのか（1文。投稿と、リンク先のページの題名・説明・実際の画面から読み取れる範囲で。実際の画面があれば、それを優先する）
 - genre: 題材の分野（例: 旅行・暮らし / 家計 / 勉強 / 仕事効率化 / ゲーム・遊び / あるある・ネタ）
 - format: 作ったものの形（例: スマホアプリ / Webサービス / ブラウザゲーム / 診断 / ブラウザ拡張 / デジタル商品）
 - hook: 本文の言葉の型。具体的な題材を抜いた形で書く（例: 「もっと〇〇したくなる〇〇」と使ったあとの気持ちで言い切る、説明なしの一言）
@@ -167,7 +247,12 @@ share のときは、hook に「シェア文の型」、visual に「シェア�
     why: String(v.why).slice(0, 300), takeaway: String(v.takeaway ?? "").slice(0, 200), angle: String(v.angle ?? "").slice(0, 200),
   };
   const useless = /参考にならない/.test(a.why);
-  db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(a), r.id);
+  // 撮り直しで「参考にならない」となったときは、前のまとめと状態をそのまま残し、撮れなかったとして扱う（前は使えていた投稿を外さない。PR #312 の ai-review の指摘）
+  if (opts.needShot && useless) {
+    db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
+    return;
+  }
+  db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(a), shot ? 1 : 0, r.id);
 }
 
 // ---- アイデアを出す日の検索 ----
@@ -281,17 +366,26 @@ async function searchAllOnce(): Promise<SearchResult> {
       return { read: v.read, added: v.added, wants: 0, wantsError: msg };
     }
   } finally {
-    // 失敗しても、その日はもう検索しない（同じ失敗で費用をかけ続けないため。その日も手で押せる）
+    // 失敗しても、次の検索の日まではもう検索しない（同じ失敗で費用をかけ続けないため。手では押せる）
     saveSettings({ lastViralSearch: startedAt });
   }
 }
 
 // 日本時間の日付（YYYY-MM-DD）
 const jstDateOf = (iso: string) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(iso));
-// 今日（日本時間）すでに検索したか（未来の日時は、読み始めにも使わない壊れた値なので「まだ」とみなす）
-export function searchedToday(last: string, today = jstToday(), now = Date.now()): boolean {
+// 定期の検索をする日の間隔の既定と、検索する時刻（日本時間。朝9時の毎日の自動実行の3時間前。12/4 に運営者が決めた）
+export const VIRAL_SEARCH_HOUR = 6;
+
+// 定期の検索をする時か: 前回の検索の日（日本時間）から everyDays 日以上たった日の、VIRAL_SEARCH_HOUR 時以降
+// 前回がない・壊れた値・未来の日時なら、その日の時刻を過ぎていればする
+export function searchDue(last: string, everyDays: number, now = Date.now()): boolean {
+  const iso = new Date(now).toISOString();
+  const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo", hour: "numeric", hourCycle: "h23" }).format(new Date(now)));
+  if (hour < VIRAL_SEARCH_HOUR) return false;
   const t = Date.parse(last);
-  return !!last && Number.isFinite(t) && t <= now && jstDateOf(last) === today;
+  if (!last || !Number.isFinite(t) || t > now) return true;
+  const days = (Date.parse(jstDateOf(iso)) - Date.parse(jstDateOf(last))) / 86_400_000;
+  return days >= Math.max(1, everyDays);
 }
 
 // 取り込んだ投稿のまとめが終わるまで待つ（ほかで動いているまとめも待つ。長くても ms まで）
@@ -313,16 +407,41 @@ export async function drainQueue(ms: number) {
   }
 }
 
-// アイデアを出す前に呼ぶ: 今日（日本時間）まだ検索していなければ、話題の投稿と「欲しい」の声を検索し、まとめ終わるまで待つ
-// 検索しない設定・X のキーがない・止めているときは何もしない。失敗してもアイデア出しは止めない（前に取り込んだ分で進める）
-export async function searchBeforeIdeas(): Promise<void> {
+// 決まった日（前回から設定の日数ごと）の朝に、X で話題の投稿と「欲しい」の声を検索して取り込む（毎日の見回りから呼ぶ）
+// アイデア出しの前に必ず検索する形から、定期の検索に変えた（取り込んだ投稿は、リンク先の画面を撮ってからまとめるので時間がかかる。
+// アイデア出しは検索を待たず、そのときまでにまとめ終えた投稿を使う。検索の費用を抑えるため、毎日でなく日を空ける。12/4 に運営者が決めた）
+export async function maybeScheduledSearch(now = Date.now()): Promise<void> {
   const s = getSettings();
-  if (!s.viralSearch || s.killSwitch || !xConfigured() || searchedToday(s.lastViralSearch)) return;
+  if (!s.viralSearch || s.killSwitch || !xConfigured() || !searchDue(s.lastViralSearch, s.viralEveryDays, now)) return;
   try {
     await searchAll();
     await drainQueue(10 * 60_000);
   } catch (e) {
-    logEvent(null, "system", "viral-error", `アイデア出しの前の、Xで話題の投稿の検索でエラー（前に取り込んだ分で進めます）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+    logEvent(null, "system", "viral-error", `定期の、Xで話題の投稿の検索でエラー（次の検索の日に続けます）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+  }
+}
+
+// 画面を撮る前に読んだ、運営者が貼った投稿（直近60日）を、少しずつ撮り直してまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
+// 撮り直すまでは、アイデア出しには渡らない（page_shot が空）。まとめ直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）
+export async function backfillViralShots(n = 2): Promise<number> {
+  if (aiPaused() || g.__aiLabViralShots) return 0;
+  g.__aiLabViralShots = true;
+  try {
+    // 撮り直すのは、運営者が貼った投稿だけ（自動の検索で拾った投稿は、本番の中では開かない）
+    const rows = db().prepare("SELECT * FROM viral_posts WHERE status = 'ok' AND source = 'manual' AND page_shot IS NULL AND at >= datetime('now', '-60 days') ORDER BY id DESC LIMIT ?").all(n) as ViralPost[];
+    let done = 0;
+    for (const r of rows) {
+      try {
+        await analyze(r, { needShot: true });
+        done++;
+      } catch (e) {
+        db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
+        logEvent(null, "system", "viral-error", `話題の投稿の撮り直しができませんでした（前のまとめのまま残します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+      }
+    }
+    return done;
+  } finally {
+    g.__aiLabViralShots = false;
   }
 }
 
@@ -351,22 +470,85 @@ export async function backfillViralApps(): Promise<number> {
   return rows.length;
 }
 
-function recentOk(limit: number): ViralAnalysis[] {
-  return (db().prepare("SELECT analysis FROM viral_posts WHERE status = 'ok' AND at >= datetime('now', '-60 days') ORDER BY COALESCE(likes, 0) DESC LIMIT ?").all(limit) as { analysis: string }[])
-    .map((r) => JSON.parse(r.analysis) as ViralAnalysis);
+// 運営者が貼った投稿のうち、いいねの数と関係なく先に渡す数（新しい順。いいねが少なくても面白そうな投稿も貼るので、渡す8件すべてを使ってよい。12/4 に運営者が決めた）
+export const VIRAL_MANUAL_FIRST = 8;
+
+// 直近60日に読めた投稿。運営者が貼った投稿を新しい順に先に入れ、残りをいいねの多い順で埋める
+// （いいね順だけだと、運営者が参考になると貼った投稿も、自動の検索で拾った投稿に押し出されて渡らないことがあった。12/4 に運営者が決めた）
+export function recentOk(limit: number): ViralAnalysis[] {
+  const recent = "status = 'ok' AND at >= datetime('now', '-60 days')";
+  const manual = db().prepare(`SELECT id, analysis FROM viral_posts WHERE ${recent} AND source = 'manual' ORDER BY id DESC LIMIT ?`)
+    .all(Math.min(limit, VIRAL_MANUAL_FIRST)) as { id: number; analysis: string }[];
+  const rest = db().prepare(`SELECT id, analysis FROM viral_posts WHERE ${recent} AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`)
+    .all(JSON.stringify(manual.map((r) => r.id)), limit - manual.length) as { id: number; analysis: string }[];
+  return [...manual, ...rest].map((r) => JSON.parse(r.analysis) as ViralAnalysis);
+}
+
+// アイデア出しに渡す数（ほかの参考は recentOk の8件）
+export const VIRAL_IDEA_COUNT = 12;
+
+// アイデア出しに渡す投稿（直近60日に読めたもののうち、リンク先の実際の画面を撮れたものだけ）。まだ渡していない投稿を先に入れ、足りなければ渡したことのある投稿で埋める
+// 1. まだ渡していない、運営者が貼った投稿（新しい順） 2. まだ渡していない、自動の検索で拾った投稿（いいねの多い順）
+// 3. 渡したことのある、運営者が貼った投稿（新しい順） 4. 渡したことのある、自動の検索で拾った投稿（いいねの多い順）
+// 選んだ投稿には、渡した時刻の印を付ける（いいね順の上位だけが渡り続け、集めた投稿の多くがアイデア出しに届いていなかったため。12/4 に運営者が決めた）
+// 1回のアイデア出しでは、始めに一度だけ選び、各社に同じ投稿を同じ順番で渡す（loop.ts の ideaMaterials。PR #312 の ai-review の指摘）
+// mark: 渡した印を付けるか（見るだけのアイデア出しでは付けない）
+export type IdeaViral = ViralAnalysis & { id: number; manual: boolean };
+export function ideaViral(limit = VIRAL_IDEA_COUNT, mark = true): IdeaViral[] {
+  const rows = db().prepare(
+    `SELECT id, source, analysis FROM viral_posts WHERE status = 'ok' AND page_shot = 1 AND at >= datetime('now', '-60 days')
+     ORDER BY idea_used_at IS NOT NULL, source != 'manual',
+       CASE WHEN source = 'manual' THEN -id ELSE -COALESCE(likes, 0) END, id DESC
+     LIMIT ?`,
+  ).all(limit) as { id: number; source: string; analysis: string }[];
+  if (mark && rows.length) db().prepare("UPDATE viral_posts SET idea_used_at = datetime('now') WHERE id IN (SELECT value FROM json_each(?))").run(JSON.stringify(rows.map((r) => r.id)));
+  return rows.map((r) => ({ ...(JSON.parse(r.analysis) as ViralAnalysis), id: r.id, manual: r.source === "manual" }));
+}
+
+// 案が切り口を借りた投稿の番号（viral_used）のうち、読めた投稿の番号だけ（重なりを除いて、5件まで）
+// presented: その回のアイデア出しで実際に渡した投稿の番号。渡していない番号（書き違い）は残さない（PR #312 の ai-review の指摘）
+export function viralUsedOf(v: unknown, presented?: ReadonlySet<number>): number[] {
+  if (!Array.isArray(v)) return [];
+  const ids = [...new Set(v.filter((x): x is number => Number.isSafeInteger(x) && x > 0 && (!presented || presented.has(x))))].slice(0, 5);
+  if (!ids.length) return [];
+  const ok = new Set((db().prepare("SELECT id FROM viral_posts WHERE status = 'ok' AND id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids)) as { id: number }[]).map((r) => r.id));
+  return ids.filter((id) => ok.has(id));
+}
+
+// 案件を作るとき（設計書・ツール・紹介ページ）に渡す、アイデアを出したときに切り口を借りた投稿のまとめ（12/4 に運営者が決めた）
+// どの投稿を参考にしたかが残らず、あとの段階が元の切り口や実際の画面のまとめを知らなかったため。題材をまねさせない決まりは同じ
+export function viralRefText(p: { viral_refs?: string | null }): string {
+  let ids: unknown;
+  try {
+    ids = p.viral_refs ? JSON.parse(p.viral_refs) : [];
+  } catch {
+    ids = [];
+  }
+  const list = Array.isArray(ids) ? ids.filter((x): x is number => Number.isSafeInteger(x)) : [];
+  if (!list.length) return "";
+  const rows = db().prepare("SELECT id, analysis FROM viral_posts WHERE analysis IS NOT NULL AND id IN (SELECT value FROM json_each(?)) ORDER BY id").all(JSON.stringify(list)) as { id: number; analysis: string }[];
+  if (!rows.length) return "";
+  return `\n\nアイデアを出したときに切り口を借りた、Xで伸びた投稿のまとめ（参考。伸びた理由・切り口・見せ方だけを活かし、題材・名前・見た目・機能の組み合わせはまねしない）:\n${external(rows.map((r) => {
+    const a = JSON.parse(r.analysis) as ViralAnalysis;
+    return `- ${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}${a.visual ? ` / 見せ方: ${a.visual}` : ""}`;
+  }).join("\n"))}`;
+}
+
+// アイデア出しに渡す文（無理に参考にさせない: 参考にしてよい・合わなければ使わない。借りたときだけ番号を書く。12/4 に運営者が決めた）
+export function viralIdeaText(ideaList: IdeaViral[]): string {
+  if (!ideaList.length) return "";
+  return `\n\n最近Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど。参考にしてよいが、合わなければ使わない。何が受けたか・どんな気持ちに応えたか・使われる仕組みは、別の対象者や別の題材に応用してよい。ただし同じものを作らない。名前・見た目・機能の組み合わせをそのまま写さない。［運営者が選んだ］は、運営者が面白いと思って選んだ投稿で、合うときは重く見てよいが、合わなければ使わない。切り口を実際に借りた案だけ、viral_used に投稿の番号を書く。何も借りない案があってよい）:\n${external(ideaList.map((a) => `- 【投稿${a.id}】${a.manual ? "［運営者が選んだ］" : ""}${a.aim ? `［${VIRAL_AIMS[a.aim]}］` : ""}${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}`).join("\n"))}`;
 }
 
 export function viralHints(kind: "idea" | "sns" | "page" | "tool"): string {
-  const list = recentOk(8);
+  const list = kind === "idea" ? ideaViral() : recentOk(8);
   if (!list.length) return "";
   if (kind === "tool") {
     const shares = list.filter((a) => a.type === "share");
     if (!shares.length) return "";
     return `\n\n最近Xでよく伸びた「使った人が結果をシェアした投稿」から分かる、シェアされやすい結果の作り（参考。題材や文言はまねしない）:\n${external(shares.slice(0, 4).map((a) => `- シェア文の型: ${a.hook} / 見せ方: ${a.visual} / ${a.takeaway}`).join("\n"))}`;
   }
-  if (kind === "idea") {
-    return `\n\n最近Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど。参考にする。何が受けたか・どんな気持ちに応えたか・使われる仕組みは、別の対象者や別の題材に応用してよい。ただし同じものを作らない。名前・見た目・機能の組み合わせをそのまま写さない）:\n${external(list.map((a) => `- ${a.aim ? `［${VIRAL_AIMS[a.aim]}］` : ""}${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}`).join("\n"))}`;
-  }
+  if (kind === "idea") return viralIdeaText(list as IdeaViral[]);
   if (kind === "sns") {
     return `\n\n最近Xでよく伸びた個人開発の投稿の書き方（言葉の型と見せ方だけを参考にし、文をそのまま使わない）:\n${external(list.slice(0, 5).map((a) => `- 型: ${a.hook} / 伸びた理由: ${a.why}`).join("\n"))}`;
   }

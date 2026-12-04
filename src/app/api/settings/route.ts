@@ -113,6 +113,7 @@ export async function POST(req: Request) {
     ["autoPostPerDay", 1, 10],
     ["postSafetyPerDay", 1, 50],
     ["viralPerQuery", 10, 100],
+    ["viralEveryDays", 1, 7],
     ["viralLagDays", 0, 5],
     ["wantsPerQuery", 0, 100],
     ["judgeAfterDays", 1, 60],
