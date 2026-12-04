@@ -5,7 +5,8 @@ import { logEvent } from "./loop";
 import { X_READ_COST_USD, lagWindow, searchEach, searchSince, xConfigured, type XSearchPost } from "./xPost";
 import { WANT_QUERIES, searchWants } from "./userWants";
 import { external } from "./untrusted";
-import { safeGet, shootPage } from "./pageShot";
+import { safeGet } from "./pageShot";
+import { microlinkShot } from "./microlinkShot";
 
 // 話題の個人開発の投稿
 // あなたが貼ったURLと、アイデアを出す日の X の検索で拾った「伸びた投稿」を、AIが読んで「なぜ伸びたか」をまとめる。
@@ -21,6 +22,8 @@ export type ViralPost = {
   id: number; at: string; tweet_id: string; url: string; source: "manual" | "search"; status: "queued" | "ok" | "error"; error: string | null;
   author: string | null; text: string | null; posted_at: string | null;
   likes: number | null; reposts: number | null; bookmarks: number | null; views: number | null; images: number | null; analysis: string | null;
+  // 1 = リンク先の画面を撮った（アイデア出しに渡す）/ 0 = 撮れなかった・リンクがない / 空 = まだ撮っていない。shot_by: 撮った所
+  page_shot?: number | null; shot_by?: string | null;
 };
 
 // x.com / twitter.com の投稿のURLから、投稿の番号を取り出す
@@ -164,9 +167,10 @@ async function readImage(x: Response): Promise<{ type: string; body: Buffer } | 
 }
 
 // needShot: 撮り直しのとき。リンク先の画面を撮れなければ、AIでまとめ直さず、撮れなかった印だけを残す（前のまとめを上書きしない。PR #312 の ai-review の指摘）
+// 外のサービスの1日の上限に届いたときは "limit" を返す（撮り直しはそこでやめ、次の日に続ける）
 type AnalyzeOpts = { needShot?: boolean };
 
-async function analyze(r: ViralPost, opts: AnalyzeOpts = {}) {
+async function analyze(r: ViralPost, opts: AnalyzeOpts = {}): Promise<"limit" | void> {
   const res = await fetch(`https://api.fxtwitter.com/status/${r.tweet_id}`, { headers: { "User-Agent": "ai-product-lab (viral reader)" }, signal: AbortSignal.timeout(20_000) });
   const data = (await res.json().catch(() => ({}))) as { tweet?: FxTweet; message?: string };
   const t = data.tweet;
@@ -183,11 +187,13 @@ async function analyze(r: ViralPost, opts: AnalyzeOpts = {}) {
     type: "text",
     text: `投稿者: ${t.author?.name ?? ""}（${author ?? ""}）\n本文: ${t.text ?? ""}\n反応: いいね ${t.likes ?? "?"}・リポスト ${t.retweets ?? "?"}・ブックマーク ${t.bookmarks ?? "?"}・表示 ${t.views ?? "?"}・返信 ${t.replies ?? "?"}\n画像 ${photos.length}枚${t.media?.videos?.length ? `・動画 ${t.media.videos.length}本` : ""}`,
   }];
-  // リンク先のページを開いて、最初の画面を撮って見せる（何のツールかを、投稿の文や画像からの推測でなく、実際の画面で確かめる。12/4 に運営者が決めた）
-  // 撮れた投稿だけをアイデア出しに渡す（page_shot。ideaViral）。題名・説明の読み取りとは切り離す（読み取りを断るサイトでも、ブラウザでは開けることがある。PR #312 の ai-review の指摘）
-  // 本番の中のブラウザで開くのは、運営者が貼った投稿のリンクだけ（ブラウザはサンドボックスなしで動くので、自動の検索で拾った知らない人のリンクは開かない。PR #312 の ai-review の指摘を受けて運営者が決めた）
+  // リンク先の最初の画面を撮って見せる（何のツールかを、投稿の文や画像からの推測でなく、実際の画面で確かめる。12/4 に運営者が決めた）
+  // 撮れた投稿だけをアイデア出しに渡す（page_shot。ideaViral）。題名・説明の読み取りとは切り離す（読み取りを断るサイトでも、撮れることがある。PR #312 の ai-review の指摘）
+  // 撮るのは外の画面撮影サービス（microlinkShot.ts）。本番の中のブラウザでは、知らない人のリンクを開かない（運営者が貼った投稿も同じ。12/4 に運営者が決めた）
   const linkUrl = firstLinkOf(t.text ?? "");
-  const shot = linkUrl && r.source === "manual" ? await shootPage(linkUrl).catch(() => null) : null;
+  const got = linkUrl ? await microlinkShot(linkUrl).catch(() => ({ kind: "fail" as const, why: "撮る途中で失敗した" })) : null;
+  if (opts.needShot && got?.kind === "limit") return "limit";
+  const shot = got?.kind === "ok" ? got : null;
   if (opts.needShot && !shot) {
     db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
     return;
@@ -196,7 +202,7 @@ async function analyze(r: ViralPost, opts: AnalyzeOpts = {}) {
   if (link && (link.title || link.description)) {
     content.push({ type: "text", text: `本文のリンク先のページ（${new URL(link.url).hostname}）の題名と説明:\n${external(`題名: ${link.title ?? "なし"}\n説明: ${link.description ?? "なし"}`)}` });
   }
-  if (shot) content.push({ type: "text", text: "本文のリンク先のページを、スマホの幅で開いた最初の画面（実際の画面）:" }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: shot.toString("base64") } });
+  if (shot) content.push({ type: "text", text: "本文のリンク先のページを、スマホの幅で開いた最初の画面（実際の画面）:" }, { type: "image", source: { type: "base64", media_type: shot.type, data: shot.image.toString("base64") } });
   const urls = photos.slice(0, 4).map((ph) => ph.url.replace(/name=\w+/, "name=small"));
   if (!urls.length && link?.image) {
     urls.push(link.image);
@@ -252,7 +258,8 @@ share のときは、hook に「シェア文の型」、visual に「シェア�
     db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
     return;
   }
-  db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(a), shot ? 1 : 0, r.id);
+  // 外のサービスの上限で撮れなかったときは、撮れなかった印を付けない（空のまま。撮り直しが、次の日に撮る）
+  db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ?, shot_by = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(a), shot ? 1 : got?.kind === "limit" ? null : 0, shot ? "microlink" : null, r.id);
 }
 
 // ---- アイデアを出す日の検索 ----
@@ -421,18 +428,21 @@ export async function maybeScheduledSearch(now = Date.now()): Promise<void> {
   }
 }
 
-// 画面を撮る前に読んだ、運営者が貼った投稿（直近60日）を、少しずつ撮り直してまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
+// まだ画面を撮っていない投稿（直近60日）を、少しずつ撮ってまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
+// 運営者が貼った投稿を新しい順に先に、そのあと自動の検索で拾った投稿をいいねの多い順に。外のサービスの1日の上限に届いたら、その日はやめる
 // 撮り直すまでは、アイデア出しには渡らない（page_shot が空）。まとめ直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）
 export async function backfillViralShots(n = 2): Promise<number> {
   if (aiPaused() || g.__aiLabViralShots) return 0;
   g.__aiLabViralShots = true;
   try {
-    // 撮り直すのは、運営者が貼った投稿だけ（自動の検索で拾った投稿は、本番の中では開かない）
-    const rows = db().prepare("SELECT * FROM viral_posts WHERE status = 'ok' AND source = 'manual' AND page_shot IS NULL AND at >= datetime('now', '-60 days') ORDER BY id DESC LIMIT ?").all(n) as ViralPost[];
+    const rows = db().prepare(
+      `SELECT * FROM viral_posts WHERE status = 'ok' AND page_shot IS NULL AND at >= datetime('now', '-60 days')
+       ORDER BY source != 'manual', CASE WHEN source = 'manual' THEN -id ELSE -COALESCE(likes, 0) END, id DESC LIMIT ?`,
+    ).all(n) as ViralPost[];
     let done = 0;
     for (const r of rows) {
       try {
-        await analyze(r, { needShot: true });
+        if ((await analyze(r, { needShot: true })) === "limit") break;
         done++;
       } catch (e) {
         db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);

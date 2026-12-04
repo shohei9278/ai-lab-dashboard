@@ -6,8 +6,9 @@ import { wantsForIdeas, wantsText } from "../src/lib/userWants";
 import { getProject, ideaMaterials, insertProject, keepIdeaRefs, type Idea } from "../src/lib/loop";
 import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, viralIdeaText, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
 import http from "node:http";
-import net, { type AddressInfo } from "node:net";
-import { okUrl, privateAddress, publicHttpUrl, publicOnly, safeGet, safeLookup, shootPage, startSafeProxy } from "../src/lib/pageShot";
+import type { AddressInfo } from "node:net";
+import { okUrl, privateAddress, publicHttpUrl, publicOnly, safeGet, safeLookup } from "../src/lib/pageShot";
+import { MICROLINK_FREE_PER_DAY, microlinkShot, microlinkUsedToday } from "../src/lib/microlinkShot";
 
 // shot: リンク先の画面を撮れたか（1）・撮れなかった（0）・撮る前の投稿（null）。既定は撮れた
 const add = (n: number, source: "manual" | "search", likes: number, opts: { status?: string; daysAgo?: number; shot?: 0 | 1 | null } = {}) =>
@@ -167,8 +168,6 @@ test("リンク先を開く（運営者が決めた）: 社内・手元のアド
   assert.equal((await lookupWith(["8.8.8.8", "192.168.0.1"])).err?.code, "EBLOCKED");
   assert.deepEqual(await lookupWith(["93.184.216.34"]), { err: null, v: "93.184.216.34" });
   assert.ok((await lookupWith(new Error("ENOTFOUND"))).err);
-  // 行けない所は、ブラウザを開かずに撮れなかったことにする
-  assert.equal(await shootPage("http://127.0.0.1:9/"), null);
 });
 
 // 手元に2つのサーバーを立てる。A はつないでよい（外のページの代わり）、B は社内の代わり（つないではいけない）
@@ -214,27 +213,11 @@ test("リンク先を開く（PR #312 の ai-review の指摘）: サーバー�
   }
 });
 
-test("リンク先を開く（PR #312 の ai-review の指摘）: ブラウザは中継だけを通り、リダイレクト先・画像・スクリプトの読み込みも社内にはつながない", async () => {
-  const s = await twoServers();
-  try {
-    const shot = await shootPage(`http://127.0.0.1:${s.portA}/`, { allow: s.allow });
-    assert.ok(shot && shot.length > 1000, "つないでよいページは撮れる");
-    assert.equal(await shootPage(`http://127.0.0.1:${s.portA}/redirect`, { allow: s.allow }), null, "社内へのリダイレクトは撮らない");
-    assert.deepEqual(s.hitsB, [], "社内の代わりのサーバーには、1回もつながっていない");
-    // 全体の期限（起動から撮影まで）を過ぎたら、撮れなかったことにする
-    const t = Date.now();
-    assert.equal(await shootPage(`http://127.0.0.1:${s.portA}/`, { allow: s.allow, timeoutMs: 1 }), null);
-    assert.ok(Date.now() - t < 5000);
-  } finally {
-    s.close();
-  }
-});
-
 test("話題の投稿の撮り直し: 読み直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）", async () => {
   db().prepare("DELETE FROM viral_posts").run();
   add(301, "manual", 100, { shot: null });
   add(302, "manual", 100, { shot: null, daysAgo: 61 }); // 60日より前は撮り直さない
-  add(303, "search", 100, { shot: null }); // 自動の検索で拾った投稿は、本番の中のブラウザで開かないので撮り直さない
+  add(303, "search", 100, { shot: null }); // 自動の検索で拾った投稿も、外の画面撮影サービスで撮り直す（12/4 に運営者が決めた）
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify({ message: "NOT_FOUND" }), { status: 404 })) as typeof fetch;
   try {
@@ -243,7 +226,7 @@ test("話題の投稿の撮り直し: 読み直せなかった投稿は、前の
     globalThis.fetch = realFetch;
   }
   const rows = db().prepare("SELECT tweet_id, status, page_shot FROM viral_posts ORDER BY tweet_id").all() as { tweet_id: string; status: string; page_shot: number | null }[];
-  assert.deepEqual(rows.map((r) => [r.status, r.page_shot]), [["ok", 0], ["ok", null], ["ok", null]]);
+  assert.deepEqual(rows.map((r) => [r.status, r.page_shot]), [["ok", 0], ["ok", null], ["ok", 0]]);
 });
 
 test("話題の投稿（運営者が決めた）: アイデア出しには無理に使わせない。番号と運営者が選んだ印を付け、借りた案だけ番号を書かせる", () => {
@@ -280,36 +263,6 @@ test("話題の投稿（運営者が決めた）: 案が借りた投稿の番号
   assert.equal(viralRefText(none), "");
 });
 
-test("ブラウザ用の中継（PR #312 の ai-review の指摘）: 閉じるときに、HTTPS の通り道の両側の接続も閉じる", async () => {
-  let upClosed = 0;
-  const target = net.createServer((sock) => { sock.on("close", () => upClosed++); });
-  await new Promise<void>((ok) => target.listen(0, "127.0.0.1", ok));
-  const tp = (target.address() as AddressInfo).port;
-  const proxy = await startSafeProxy((_a, port) => port === tp);
-  const client = net.connect(proxy.port, "127.0.0.1");
-  const got = await new Promise<string>((ok) => {
-    client.once("data", (d) => ok(d.toString()));
-    client.write(`CONNECT 127.0.0.1:${tp} HTTP/1.1\r\nHost: 127.0.0.1:${tp}\r\n\r\n`);
-  });
-  assert.match(got, /200 Connection Established/);
-  const clientClosed = new Promise<void>((ok) => client.on("close", () => ok()));
-  proxy.close();
-  await clientClosed;
-  await new Promise((ok) => setTimeout(ok, 50));
-  assert.equal(upClosed, 1, "行き先への接続も閉じた");
-  // つないではいけない行き先への通り道は、403 で断る
-  const proxy2 = await startSafeProxy((_a, port) => port === tp);
-  const c2 = net.connect(proxy2.port, "127.0.0.1");
-  const denied = await new Promise<string>((ok) => {
-    c2.once("data", (d) => ok(d.toString()));
-    c2.write("CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n");
-  });
-  assert.match(denied, /403/);
-  c2.destroy();
-  proxy2.close();
-  target.close();
-});
-
 test("案が書いた番号（PR #312 の ai-review の指摘）: この回に渡した投稿・声のものだけ残し、声は役に立つ・需要を確かめるの案だけ", () => {
   db().prepare("DELETE FROM viral_posts").run();
   db().prepare("DELETE FROM user_wants").run();
@@ -328,4 +281,53 @@ test("案が書いた番号（PR #312 の ai-review の指摘）: この回に�
   assert.equal(other.want_id, undefined, "渡していない声の番号は残さない");
   // 実験枠では、借りた投稿の番号を残さない
   assert.deepEqual(keepIdeaRefs([{ ...base, aim: "spread", kind: "tool", viral_used: [vid] }] as unknown as Idea[], m, true)[0].viral_used, []);
+});
+
+test("外の画面撮影サービス（運営者が決めた）: Microlink で撮り、置き場の画像を読む。上限・混み合いは limit、社内の URL は送らない", async () => {
+  db().prepare("DELETE FROM ai_calls WHERE model_id = 'microlink'").run();
+  const realFetch = globalThis.fetch;
+  const calls: string[] = [];
+  let mode: "ok" | "429" | "bad" | "otherhost" = "ok";
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const u = String(input);
+    calls.push(u + (init?.headers && (init.headers as Record<string, string>)["x-api-key"] ? " key" : ""));
+    if (u.includes("microlink.io/?")) {
+      if (mode === "429") return new Response("{}", { status: 429 });
+      if (mode === "bad") return new Response(JSON.stringify({ status: "fail" }), { status: 200 });
+      return new Response(JSON.stringify({ status: "success", data: { screenshot: { url: mode === "otherhost" ? "https://evil.example/x.png" : "https://iad.microlink.io/abc.png" } } }), { status: 200 });
+    }
+    return new Response(Buffer.from("PNGDATA"), { status: 200, headers: { "content-type": "image/png" } });
+  }) as typeof fetch;
+  try {
+    const ok = await microlinkShot("https://example.com/app");
+    assert.equal(ok.kind, "ok");
+    assert.equal(ok.kind === "ok" && ok.image.toString(), "PNGDATA");
+    assert.equal(ok.kind === "ok" && ok.type, "image/png");
+    const q = new URL(calls[0]);
+    assert.equal(q.origin, "https://api.microlink.io");
+    assert.deepEqual([q.searchParams.get("url"), q.searchParams.get("screenshot"), q.searchParams.get("meta"), q.searchParams.get("viewport.width"), q.searchParams.get("viewport.isMobile")], ["https://example.com/app", "true", "false", "390", "true"]);
+    assert.equal(microlinkUsedToday(), 1, "呼んだ回数を数える");
+    // 鍵があれば有料の入口と鍵の見出しを使う
+    calls.length = 0;
+    assert.equal((await microlinkShot("https://example.com/b", { env: { MICROLINK_API_KEY: "k" } as unknown as NodeJS.ProcessEnv })).kind, "ok");
+    assert.match(calls[0], /^https:\/\/pro\.microlink\.io\/\?.* key$/);
+    mode = "otherhost";
+    assert.equal((await microlinkShot("https://example.com/c")).kind, "fail", "Microlink の置き場でない画像は読まない");
+    mode = "bad";
+    assert.equal((await microlinkShot("https://example.com/d")).kind, "fail");
+    mode = "429";
+    assert.equal((await microlinkShot("https://example.com/e")).kind, "limit", "混み合い・上限は limit（あとで撮り直す）");
+    // 社内・手元の URL は送らない
+    calls.length = 0;
+    assert.equal((await microlinkShot("http://localhost:3000/")).kind, "fail");
+    assert.equal(calls.length, 0);
+    // 1日の上限（鍵なし）に届いたら、呼ばずに limit
+    for (let i = microlinkUsedToday(); i < MICROLINK_FREE_PER_DAY; i++) db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES ('x', 'microlink', 0, 0, 0)").run();
+    calls.length = 0;
+    assert.equal((await microlinkShot("https://example.com/f")).kind, "limit");
+    assert.equal(calls.length, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    db().prepare("DELETE FROM ai_calls WHERE model_id = 'microlink'").run();
+  }
 });

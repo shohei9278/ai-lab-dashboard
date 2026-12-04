@@ -984,6 +984,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）
   ["viral_posts", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない投稿を先に渡す（viralPosts.ts の ideaViral）
   ["viral_posts", "page_shot", "INTEGER"], // 1 = 本文のリンク先の画面を撮って、まとめの AI に見せた / 0 = 撮れなかった・リンクがない / 空 = 撮る前に読んだ投稿（裏で撮り直す）。アイデア出しには 1 だけ渡す
+  ["viral_posts", "shot_by", "TEXT"], // 画面を撮った所（'microlink' = 外の画面撮影サービス）。この列を足すとき、前に本番の中で撮れなかった印（page_shot = 0）を空に戻し、外のサービスで撮り直す（12/4 に運営者が決めた）
 ];
 
 export function addColumns(conn: Database.Database) {
@@ -1004,6 +1005,8 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
         if (table === "approvals" && column === "routine_tries") conn.exec("UPDATE approvals SET routine_tries = 1 WHERE routine_at IS NOT NULL");
         // 前からある試しは、入れた時刻から数えていた（開始待ちにしない）
         if (table === "plan_trials" && column === "started_at") conn.exec("UPDATE plan_trials SET started_at = created_at, legacy_clock = 1");
+        // 本番の中のブラウザで撮れなかった・撮らなかった投稿（自動の検索の投稿など）を、外の画面撮影サービスで撮り直す
+        if (table === "viral_posts" && column === "shot_by") conn.exec("UPDATE viral_posts SET page_shot = NULL WHERE page_shot = 0");
       })();
     }
   }
