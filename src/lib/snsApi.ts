@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { projectType } from "./aims";
 import { db, getSettings } from "./db";
-import { logEvent } from "./loop";
+import { asksFirstChannel, firstChannelState, logEvent } from "./loop";
 import { X_PLAIN_POST_COST_USD, X_POST_COST_USD, postToX, xConfigured } from "./xPost";
 
 // AIが自動で投稿できる場所（X・Threads・Bluesky）。キーは .env.local（サーバーでは環境変数）に入れる。手順は docs/SETUP-SNS.md
@@ -198,9 +198,26 @@ export const AUTO_PLATFORMS: Record<AutoPlatform, Def> = {
 // X の宣伝を止めていても、設定の xPlayPromo がオンなら、遊ぶツールの案件に限って直近7日で X_PLAY_PROMO_PER_WEEK 件まで宣伝してよい（提案箱 #92）
 // 案件（projectId）を渡さないときは、その例外は使わない（計画のない日の決まった間隔の自動投稿は、止めたまま）
 export function postAllowed(platform: string, kind: "promo" | "plain", projectId?: number | null): boolean {
+  if (kind === "promo" && platform === "x" && projectId && xWaitsForHand(projectId)) return false;
   const s = getSettings();
   if (!(kind === "promo" ? s.promoOff : s.plainOff).split(",").map((x) => x.trim()).includes(platform)) return true;
   return kind === "promo" && platform === "x" && !!projectId && isPlayProject(projectId) && xPlayPromoLeft() > 0;
+}
+
+// 最初の届け方の文から、投稿に付けるもの（動画・画像）を読む。どちらも書いていなければ null（文とリンクだけ）
+export function firstChannelMedia(text: string | null | undefined): "video" | "image" | null {
+  if (!text) return null;
+  if (/動画|ムービー|録画|GIF|gif/.test(text)) return "video";
+  if (/画像|写真|スクショ|スクリーンショット|見本|画面/.test(text)) return "image";
+  return null;
+}
+
+// 最初の届け方に画像・動画がある案件で、運営者がまだ手で X に投稿していない（提案箱のお願いが返事待ち）か
+// その間は、X の自動の宣伝をしない（公開時・ふだんの自動投稿・毎日の計画のどれも。12/4 に運営者が決めた）。済み・見送りにしたら、自動の宣伝を始める
+export function xWaitsForHand(projectId: number): boolean {
+  const p = db().prepare("SELECT first_channel, aim FROM projects WHERE id = ?").get(projectId) as { first_channel: string | null; aim: string | null } | undefined;
+  if (!p || !firstChannelMedia(p.first_channel) || !asksFirstChannel(p)) return false;
+  return firstChannelState(projectId)?.status === "open";
 }
 
 export const X_PLAY_PROMO_PER_WEEK = 3;

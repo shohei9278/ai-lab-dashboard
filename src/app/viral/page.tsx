@@ -4,7 +4,7 @@ import { PageIntro } from "@/components/PageIntro";
 import { GrowthTabs } from "@/components/LabTabs";
 import { getSettings } from "@/lib/db";
 import { jstDateTime } from "@/lib/format";
-import { VIRAL_MIN_LIKES, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, listViral } from "@/lib/viralPosts";
+import { VIRAL_MANUAL_FIRST, VIRAL_MIN_LIKES, VIRAL_SEARCH_HOUR, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, listViral } from "@/lib/viralPosts";
 import { xConfigured } from "@/lib/xPost";
 import { WANT_QUERIES, listWants } from "@/lib/userWants";
 import Link from "next/link";
@@ -28,21 +28,21 @@ export default async function ViralPage() {
     <div className="space-y-6">
       <PageIntro title="話題の投稿">
         Xでよく伸びた個人開発の投稿と、「こういうの欲しい」という声を集めます。伸びた投稿は、AIが「なぜ伸びたか」をまとめ、SNSの投稿の書き方・LPの見せ方・アイデア出しの参考に使います（何が受けたかは別の題材に応用しますが、同じアプリは作らせません）。
-        「欲しい」の声は、そのままアイデア出しに渡し、声から生まれた案件には元の声を残します。どちらも拾うだけで、投稿者への返信やメンションはしません。画像は保存しません。
+        「欲しい」の声は、ねらいが「役に立つ」「需要を確かめる」の案を出すときに、まだ渡していない声から先にアイデア出しに渡し、声から生まれた案件には元の声を残します。どちらも拾うだけで、投稿者への返信やメンションはしません。画像と、リンク先の画面は保存しません。
       </PageIntro>
       <GrowthTabs current="/viral" />
 
       <div className="grid gap-4 md:grid-cols-2">
         <section className="card space-y-3 p-4">
           <h2 className="font-bold">見つけた投稿を入れる</h2>
-          <p className="text-xs text-muted">Xで「これは」と思った投稿を開いて、ブックマークバーのボタンを押します。読み取りは無料で、まとめのAIに1件数円かかります。</p>
+          <p className="text-xs text-muted">Xで「これは」と思った投稿を開いて、ブックマークバーのボタンを押します。読み取りは無料で、まとめのAIに1件数円かかります。本文のリンク先のページの題名と説明・最初の画面も読みます。ここで入れた投稿は、リンク先の画面を撮れたものなら、いいねの数に関係なく、まだ渡していないものから先にアイデア出しに渡します（60日まで）。SNSの投稿やページの参考にも、新しい{VIRAL_MANUAL_FIRST}件までを先に使います。</p>
           <ViralBookmarklet />
           <AddViral />
         </section>
         <section className="card space-y-3 p-4">
-          <h2 className="font-bold">アイデアを出す日の自動検索</h2>
+          <h2 className="font-bold">定期の自動検索</h2>
           <p className="text-xs text-muted">
-            アイデアを出すとき、その日（日本時間）まだ検索していなければ、先に検索してからアイデアを出します。
+            前回の検索の日から決めた日数ごとに、朝{VIRAL_SEARCH_HOUR}時（日本時間）に検索します。取り込んだ投稿は、本文のリンク先のページを開いて最初の画面を撮り、AIが実際の画面も見てまとめます（撮った画面は保存しません）。アイデア出しは検索を待たず、それまでにまとめ終えた投稿のうち、リンク先の画面を撮れたものを使います。
             話題の投稿は、伸びたあとに読めるよう、生まれてから{s.viralLagDays}日以上たった投稿を読みます。前回読み終えた所から読むので、同じ投稿を読み直さず、読み落としもしません（日数を増やしたときは、増やした日数ぶん、話題の投稿を読まない日が続きます）。
             日本語は、作った人の投稿（「個人開発」「リリースしました」など）・使った人のシェア（診断・メーカーなど）・便利なものの紹介（「神ツール」など）・遊び（「ゲーム作りました」「#unity1week」など）・毎日遊ぶもの（「日替わり」など）・収益化の話・個人が作ったものを置く場所（github.io・vercel.app など）へのリンク・占いや心理テスト・クイズ・AIで作ったもの・メーカーの {VIRAL_QUERIES.length}種類を読みます。
             アイデアの参考に、海外で伸びた英語の投稿（作って公開したツール・ブラウザゲーム・結果を見せ合う遊び）も {VIRAL_QUERIES_EN.length}種類読みます。
@@ -51,7 +51,7 @@ export default async function ViralPage() {
             {s.lastViralSearch ? ` 前回: ${jstDateTime(s.lastViralSearch)}` : " まだ検索していません。"}
           </p>
           {!ready && <p className="text-xs" style={{ color: "var(--critical)" }}>X の APIキーが設定されていないため、検索できません。</p>}
-          <SearchControls enabled={s.viralSearch} perQuery={s.viralPerQuery} lagDays={s.viralLagDays} wantsPerQuery={s.wantsPerQuery} viralQueries={VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length} wantQueries={WANT_QUERIES.length} ready={ready} />
+          <SearchControls enabled={s.viralSearch} everyDays={s.viralEveryDays} hour={VIRAL_SEARCH_HOUR} perQuery={s.viralPerQuery} lagDays={s.viralLagDays} wantsPerQuery={s.wantsPerQuery} viralQueries={VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length} wantQueries={WANT_QUERIES.length} ready={ready} />
         </section>
       </div>
 

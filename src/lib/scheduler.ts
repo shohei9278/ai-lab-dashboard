@@ -9,7 +9,7 @@ import { maybeAutoPost } from "./sns";
 import { syncComments } from "./snsComments";
 import { maybeDailyBackup, maybeOffsiteBackup } from "./backup";
 import { resumeRefQueue } from "./designRefs";
-import { backfillViralApps, resumeViralQueue } from "./viralPosts";
+import { backfillViralApps, backfillViralShots, maybeScheduledSearch, resumeViralQueue } from "./viralPosts";
 import { maybeRecordFollowersSafe } from "./hits";
 import { maybeCreatePlan, runPlanTasks } from "./plan";
 import { syncReactions } from "./postReactions";
@@ -108,6 +108,10 @@ async function tickNow() {
   await maybeRecordFollowersSafe();
   resumeRefQueue();
   resumeViralQueue();
+  // 決まった日の朝の、X の話題の投稿と「欲しい」の声の検索（取り込んだ投稿のまとめを待つので、見回りは待たせない）
+  void maybeScheduledSearch().catch((e) => logEvent(null, "system", "viral-error", `定期の検索でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
+  // 画面を撮る前に読んだ投稿を、少しずつ撮り直してまとめ直す
+  await backfillViralShots().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿の画面の撮り直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   await backfillViralApps().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿のアプリの説明の追加でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   try {
     const file = await maybeDailyBackup();

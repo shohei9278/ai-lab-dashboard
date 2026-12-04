@@ -4,14 +4,11 @@ import { badPostsText } from "./postStats";
 import crypto from "node:crypto";
 import { callJson, isObj, isStr } from "./ai";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
-import { AUTO_PLATFORMS, autoPlatforms, postAllowed, xWeightedLength, type AutoPlatform } from "./snsApi";
+import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, xWaitsForHand, xWeightedLength, type AutoPlatform } from "./snsApi";
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
 import { unsupportedNumbers } from "./numberCheck";
 import { inPublishHours } from "./publishSchedule";
-import fs from "node:fs";
-import { X_MEDIA_COST_USD, uploadXImage, uploadXVideo } from "./xPost";
-import { ensurePlayMedia, xVideoFor } from "./playVideo";
 
 // SNSへの投稿。画面からXの投稿画面を開いて、あなたが投稿することもできる。
 // 設定で「自動で投稿」をオンにし、X・Threads・Bluesky のキーを入れると、AIが下書きして自動で投稿する（毎日の計画、または計画がない日は maybeAutoPost）。
@@ -203,7 +200,8 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
      FROM projects p WHERE p.stage = 'live' AND p.demo = 0 AND p.public_slug IS NOT NULL AND COALESCE(p.human_review, '') != 'bad' AND p.sns_paused = 0
      ORDER BY last_post IS NOT NULL, last_post, p.id DESC`,
   ).all(platform) as (ProjectRow & { last_post: string | null })[];
-  const p = candidates.find((c) => !c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000);
+  // X は、運営者が画像・動画を付けて手で投稿するのを待っている案件を飛ばす（xWaitsForHand）
+  const p = candidates.find((c) => (!c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000) && !(platform === "x" && xWaitsForHand(c.id)));
   if (!p || !publicUrl(p.id)) return null;
   return postProject(p, platform);
 }
@@ -238,87 +236,41 @@ export async function postOnPublish(projectId: number, nowMs?: number): Promise<
 }
 
 // 公開したときの X の宣伝（有料。リンク付きは1件 $0.20。12/4 に運営者が決めた）
-// 企画で決めた最初の届け方に画像・動画とあれば、遊ぶ様子の録画の本物の画面・動画を付ける（AI で描いた絵は使わない。来た人が中身と食い違わないように）
-// 録画がまだなければ作ってから出すので、裏で進める（公開の処理は待たせない）。上げられなかったときは、文とリンクだけで出す
-export async function postXOnPublish(p: ProjectRow, now: () => number = Date.now, opts: { background?: boolean } = {}): Promise<void> {
-  const want = p.kind === "tool" ? firstChannelMedia(p.first_channel) : null;
-  if (xSendBlocked(p.id, now, want ? 1 : 0)) return;
-  const version = p.public_version ?? p.lp_version;
-  const send = async () => {
-    let media: XMedia | undefined;
-    if (want) {
-      const got = await ensurePlayMedia(p.id, version, want).catch((e) => {
-        logEvent(p.id, "system", "sns-media-error", `X の宣伝に付ける遊ぶ様子の録画を用意できませんでした（文とリンクだけで出します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
-        return null;
-      });
-      if (got) media = { kind: want, ...got };
-    }
-    // 録画を待っている間に、宣伝の停止・予算・1日の上限・時刻・ほかの投稿が変わることがあるので、送る直前に確かめ直す（postProject が、上げる前と送る直前に呼ぶ）
-    // 下書きは、ほかの場所と同じ書き方（下書きのAIには、最初の届け方の文がそのまま渡っている）
-    try {
-      // mediaN: 今回これから上げる・上げた画像・動画の数（予算の見込みに足す）
-      await postProject(p, "x", undefined, (mediaN = 0) => {
-        // 録画を待つ間に新しい版が公開されたら、古い版の画面は付けない（PR #310 の ai-review の指摘）
-        const now2 = getProject(p.id);
-        const why = media && (now2?.public_version ?? now2?.lp_version) !== version ? "録画を用意している間に、新しい版が公開された" : xSendBlocked(p.id, now, mediaN);
-        if (why) logEvent(p.id, "system", "sns-auto", `公開時の X の宣伝は送りませんでした（${why}）`);
-        return !why;
-      }, media);
-    } catch (e) {
-      logEvent(p.id, "system", "sns-auto-error", `Xへの公開時の投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
-    }
-  };
-  // 録画を待つときは裏で進める（数分かかる）
-  if (want && opts.background !== false) {
-    void send();
+// 企画で決めた最初の届け方に画像・動画とある案件は、自動では出さず、運営者が画像・動画を付けて手で投稿するのを待つ（提案箱の最初の届け方のお願い）
+// （#88 で、遊ぶ様子の録画が確かめに通らず、画像も付かないまま文とリンクだけで出た。録画は失敗しやすく、費用もかかるため。12/4 に運営者が決めた）
+export async function postXOnPublish(p: ProjectRow, now: () => number = Date.now): Promise<void> {
+  if (xWaitsForHand(p.id)) {
+    logEvent(p.id, "system", "sns-auto", "最初の届け方に画像・動画があるので、X の宣伝は、運営者が画像・動画を付けて手で投稿するのを待ちます（提案箱で「済み」か「見送り」にすると、X の自動の宣伝を始めます）");
     return;
   }
-  await send();
+  if (xSendBlocked(p.id, now)) return;
+  try {
+    // 下書きを書いている間に、宣伝の停止・予算・1日の上限・時刻・ほかの投稿が変わることがあるので、送る直前に確かめ直す
+    await postProject(p, "x", undefined, () => {
+      const why = xSendBlocked(p.id, now);
+      if (why) logEvent(p.id, "system", "sns-auto", `公開時の X の宣伝は送りませんでした（${why}）`);
+      return !why;
+    });
+  } catch (e) {
+    logEvent(p.id, "system", "sns-auto-error", `Xへの公開時の投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+  }
 }
 
-// 公開時の X の宣伝を、今送ってよいか（よければ null、だめなら理由）。今回の投稿と画像・動画1つの費用を足しても、月の予算を超えないこと（PR #310 の ai-review の指摘）
-function xSendBlocked(projectId: number, now: () => number, mediaN: number): string | null {
+// 公開時の X の宣伝を、今送ってよいか（よければ null、だめなら理由）。今回の投稿の費用を足しても、月の予算を超えないこと（PR #310 の ai-review の指摘）
+function xSendBlocked(projectId: number, now: () => number): string | null {
   const s = getSettings();
   if (s.killSwitch || !s.autoPost) return "自動投稿がオフ・緊急停止";
   if (!autoPlatforms().includes("x") || !postAllowed("x", "promo", projectId)) return "X の宣伝を止めている";
   if (db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted'").get(projectId)) return "もう X に出している";
-  // 画像・動画を付けるときだけ、その分も見込む（文とリンクだけなら、投稿の費用だけ。PR #310 の ai-review の指摘）
-  if ((monthSpendUsd() + AUTO_PLATFORMS.x.costUsd + mediaN * X_MEDIA_COST_USD) * s.usdJpy >= s.monthlyBudgetJpy) return "月の予算の上限";
+  if ((monthSpendUsd() + AUTO_PLATFORMS.x.costUsd) * s.usdJpy >= s.monthlyBudgetJpy) return "月の予算の上限";
   const q = safetyQuota("x");
   if (q.used >= q.cap) return "1日の投稿の安全装置";
   if (!inPublishHours(now())) return "投稿してよい時間（8〜22時）の外";
   return null;
 }
 
-// 最初の届け方の文から、投稿に付けるもの（動画・画像）を読む。どちらも書いていなければ null（文とリンクだけ）
-export function firstChannelMedia(text: string | null | undefined): "video" | "image" | null {
-  if (!text) return null;
-  if (/動画|ムービー|録画|GIF|gif/.test(text)) return "video";
-  if (/画像|写真|スクショ|スクリーンショット|見本|画面/.test(text)) return "image";
-  return null;
-}
-
-type XMedia = { kind: "video" | "image"; video: string; shot: string | null };
-
-// X に画像・動画を上げる（上げられなければ空。投稿は文とリンクだけで続ける）
-// 上げる直前（動画は縮めたあと）にも確かめ直し、だめなら "blocked" を返す（費用のかかる上げる処理を始めない。PR #310 の ai-review の指摘）
-async function uploadXMedia(p: ProjectRow, media: XMedia, canSend?: (mediaN: number) => boolean): Promise<string[] | "blocked"> {
-  try {
-    if (media.kind === "video") {
-      const bytes = await xVideoFor(media.video);
-      if (canSend && !canSend(1)) return "blocked";
-      return [await uploadXVideo(bytes)];
-    }
-    if (media.shot) {
-      if (canSend && !canSend(1)) return "blocked";
-      return [await uploadXImage(fs.readFileSync(media.shot))];
-    }
-    logEvent(p.id, "system", "sns-media-error", "X の宣伝に付ける結果の画面がありません（録画の最後の画面を残す前の動画）。文とリンクだけで出します");
-  } catch (e) {
-    logEvent(p.id, "system", "sns-media-error", `X に${media.kind === "video" ? "動画" : "画像"}を上げられませんでした（文とリンクだけで出します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
-  }
-  return [];
-}
+// 前からの読み込み先（tests など）のため、ここからも出す
+export { firstChannelMedia };
 
 // 毎日の計画から呼ぶ: 決めた切り口で1件書いて投稿する。投稿のURLを返す（見送ったときは null）
 export async function postPromo(projectId: number, platform: AutoPlatform, hint: string): Promise<string | null> {
@@ -357,7 +309,7 @@ export function postQuota(platform: string): { used: number; cap: number; planne
 
 // beforeSend: 投稿を送る直前に確かめる条件（公開したときの宣伝は、下書きを書いている間に22時を過ぎたら送らない。PR #285 の ai-review の指摘）。
 // false なら送らずに null（下書きは残し、翌朝のふだんの自動投稿が使う）
-async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string, beforeSend?: (mediaN?: number) => boolean, media?: XMedia): Promise<string | null> {
+async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string, beforeSend?: () => boolean): Promise<string | null> {
   const def = AUTO_PLATFORMS[platform];
   const apiId = `${platform}-api`;
   // 切り口の指定があれば新しく書かせる。なければ、まだ投稿していないAIの下書きを使い、なければ1件書かせる
@@ -383,41 +335,30 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
   }
   const record = (cost: number, error: string | null) =>
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, ?, 0, 0, ?, ?)").run(p.id, `${def.label}への自動投稿`, apiId, cost, error);
-  if (beforeSend && !beforeSend(media && platform === "x" ? 1 : 0)) {
+  if (beforeSend && !beforeSend()) {
     // X の公開時の宣伝は、見送った理由を beforeSend が残す（時刻のほかに、宣伝の停止・予算なども見るため）
     if (platform !== "x") logEvent(p.id, "system", "sns-auto", `投稿してよい時間（8〜22時）を過ぎたので、${def.label}への公開時の宣伝は送らず、翌朝のふだんの自動投稿に任せます`);
     return null;
   }
-  // X は費用がかかるので、同じ案件を同時に2回送らない（公開時の宣伝が録画を待っている間に、ふだんの自動投稿が同じ案件を出すなど。PR #310 の ai-review の指摘）
+  // X は費用がかかるので、同じ案件を同時に2回送らない（公開時の宣伝が下書きを書いている間に、ふだんの自動投稿が同じ案件を出すなど。PR #310 の ai-review の指摘）
   if (platform === "x") {
     if (xSending.has(p.id)) return null;
     xSending.add(p.id);
   }
   try {
-    // 付ける画像・動画（今は X だけ）。上げた数だけ費用がかかる
-    const uploaded = media && platform === "x" ? await uploadXMedia(p, media, beforeSend) : [];
-    if (uploaded === "blocked") return null;
-    const mediaIds = uploaded;
-    const mediaCost = mediaIds.length * X_MEDIA_COST_USD;
-    // 上げている間に、時刻や条件が変わることがあるので、上げられたかどうかにかかわらず、送る直前にもう一度確かめる（上げた分の費用は記録する。PR #310 の ai-review の指摘）
-    if (media && beforeSend && !beforeSend(mediaIds.length)) {
-      // 失敗の記録にすると、X の自動投稿が2時間止まる（autoPostTo）ので、上げた費用だけを別の目的で残す
-      if (mediaCost > 0) db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, 'Xへの画像・動画（投稿は見送り）', 'x-api', 0, 0, ?, NULL)").run(p.id, mediaCost);
-      return null;
-    }
     let posted: { url: string };
     try {
-      posted = await def.post(draft.text, link, mediaIds);
+      posted = await def.post(draft.text, link);
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
-      record(mediaCost, msg);
+      record(0, msg);
       logEvent(p.id, "system", "sns-auto-error", msg);
       if (hint) throw new Error(msg);
       return null;
     }
     db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ? WHERE id = ?").run(posted.url, draft.id);
-    record(def.costUsd + mediaCost, null);
-    logEvent(p.id, "ai", "sns-post", `${def.label}に自動で投稿${mediaIds.length ? `（${media?.kind === "video" ? "遊ぶ様子の動画" : "遊んだ結果の画面"}を付けた）` : ""}: ${draft.text.slice(0, 60)}… ${posted.url}`);
+    record(def.costUsd, null);
+    logEvent(p.id, "ai", "sns-post", `${def.label}に自動で投稿: ${draft.text.slice(0, 60)}… ${posted.url}`);
     return posted.url;
   } finally {
     if (platform === "x") xSending.delete(p.id);

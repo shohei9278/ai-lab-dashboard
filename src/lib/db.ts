@@ -980,6 +980,10 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_trials", "started_at", "TEXT"], // 変えたこと（宣伝の投稿・直し）が届いた時刻（UTC）。空は開始待ち。前からある試しは、入れた時刻から数えていたので created_at を入れる（trials.ts）
   ["plan_trials", "matched_branch", "INTEGER"], // 判定で当たった条件（1始まり。0 はどれにも当たらなかった。空は決めていない古い試し）
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
+  ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
+  ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）
+  ["viral_posts", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない投稿を先に渡す（viralPosts.ts の ideaViral）
+  ["viral_posts", "page_shot", "INTEGER"], // 1 = 本文のリンク先の画面を撮って、まとめの AI に見せた / 0 = 撮れなかった・リンクがない / 空 = 撮る前に読んだ投稿（裏で撮り直す）。アイデア出しには 1 だけ渡す
 ];
 
 export function addColumns(conn: Database.Database) {
@@ -1145,7 +1149,8 @@ export type Settings = {
   lastDigest: string; // 最後に1日のまとめを送った日（日本時間の YYYY-MM-DD）
   notifyLive: boolean; // AIが何かを始めた・終えたときに、その場で通知する（1日のまとめとは別）
   notifyOff: string; // その場の通知で送らない種類（カンマ区切り。liveNotify.ts の NOTIFY_KINDS）
-  viralSearch: boolean; // アイデアを出す日に、その日まだ検索していなければ、Xで話題の投稿と「欲しい」の声を検索して取り込む（X のAPIキーが必要。読んだ投稿1件ごとに費用がかかる）
+  viralSearch: boolean; // 決まった日（前回の検索から viralEveryDays 日ごと）の朝6時に、Xで話題の投稿と「欲しい」の声を検索して取り込む（X のAPIの読み取りに費用がかかる。viralPosts.ts の maybeScheduledSearch）
+  viralEveryDays: number; // 定期の検索の間隔（日。1〜7。12/4 に運営者が3日に1回と決めた）
   viralPerQuery: number; // 話題の投稿の検索1つあたりに読む投稿の数（10〜100）
   viralLagDays: number; // 話題の投稿を、生まれてから何日たったものから読むか（0〜5。伸びる前に読むと拾えないので遅らせる。xPost.ts の lagWindow）
   lastViralSearch: string; // 最後に検索した日時（ISO）。次の検索は、このあとの投稿だけを読む
@@ -1213,6 +1218,7 @@ const DEFAULTS: Settings = {
   notifyLive: true,
   notifyOff: "",
   viralSearch: true,
+  viralEveryDays: 3,
   viralPerQuery: 20,
   viralLagDays: 2,
   lastViralSearch: "",
@@ -1356,6 +1362,7 @@ export type ProjectRow = {
   first_channel: string | null;
   first_test: string | null;
   want_id: number | null;
+  viral_refs: string | null;
   published_at: string | null;
   publish_at: string | null; // 予約した公開の時刻（UTC）
   publish_at_by: string | null;

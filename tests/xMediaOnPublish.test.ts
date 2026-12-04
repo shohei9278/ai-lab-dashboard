@@ -5,11 +5,13 @@ import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { db, getSettings, monthSpendUsd, saveSettings } from "../src/lib/db";
 import { firstChannelMedia, postXOnPublish } from "../src/lib/sns";
+import { postAllowed, xWaitsForHand } from "../src/lib/snsApi";
 import { postToX, uploadXImage, uploadXVideo } from "../src/lib/xPost";
 import { ensurePlayMedia, latestPlayMedia, playShotPath, playVideoPath } from "../src/lib/playVideo";
-import { getProject } from "../src/lib/loop";
+import { asksFirstChannel, getProject } from "../src/lib/loop";
 
-// 公開したときの X の宣伝に、最初の届け方に合わせて、遊ぶ様子の録画の本物の画面・動画を付ける（12/4 に運営者が決めた）
+// 公開したときの X の宣伝と、X に画像・動画を上げる部品
+// 最初の届け方に画像・動画がある案件は、運営者が手で X に出すまで自動の宣伝をしない（#88 で録画が確かめに通らず、画像が付かなかった。12/4 に運営者が決めた）
 
 const X_ENV = ["X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_SECRET"];
 type Call = { url: string; method: string; auth: string; json?: Record<string, unknown>; form?: Record<string, string> };
@@ -81,71 +83,100 @@ test("X に動画を上げる: 始め・送る（4MBずつ）・終わり、X �
   });
 });
 
-test("公開したときの X の宣伝: 届け方が画像なら、録画の最後の画面を付けて出す。上げられなければ文とリンクだけで出す", async () => {
-  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000 });
-  const add = (title: string, firstChannel: string) => {
-    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug, first_channel) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread', 1, 1, ?, ?)").run(title, `t${Date.now()}${Math.random()}`.replace(".", ""), firstChannel).lastInsertRowid);
-    db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'x', ?, '石を割ると、中から鉱物が出てきます', 'draft', 'ai')").run(id, `c${id}`);
-    return id;
-  };
-  // 録画（確かめが通ったもの）と、その最後の画面
-  const id = add("画像つき", "結果・完成見本を見せる切り口で、現像写真画像を添えて投稿する");
-  const file = `play-${id}-${Date.now()}000001.mp4`;
-  fs.writeFileSync(playVideoPath(file)!, "mp4");
-  fs.writeFileSync(playShotPath(file)!, "jpeg-result");
-  db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, file);
-  assert.equal(latestPlayMedia(id, 1)?.shot, playShotPath(file));
-  const posted = (pid: number) => db().prepare("SELECT status, post_url FROM sns_posts WHERE project_id = ? AND platform = 'x'").get(pid) as { status: string; post_url: string | null };
+const PUBLISH_COLS = "INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug, first_channel) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', ?, 1, 1, ?, ?)";
+const addLive = (title: string, firstChannel: string, aim = "spread") => {
+  const id = Number(db().prepare(PUBLISH_COLS).run(title, aim, `t${Date.now()}${Math.random()}`.replace(".", ""), firstChannel).lastInsertRowid);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'x', ?, '石を割ると、中から鉱物が出てきます', 'draft', 'ai')").run(id, `c${id}`);
+  return id;
+};
+// 公開したときに提案箱へ入れる、最初の届け方のお願い（loop.ts の announcePublish と同じ形）
+const askHand = (id: number, status = "open") =>
+  db().prepare("INSERT INTO plan_requests (title, how, status, source, target, scene, project_id) VALUES (?, 'x', ?, 'plan', 'human', '公開', ?)").run(`「案件${id}」を、対象の人がいる場所に届ける`, status, id);
+const posted = (pid: number) => (db().prepare("SELECT status FROM sns_posts WHERE project_id = ? AND platform = 'x'").get(pid) as { status: string }).status;
+const tweets = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/2/tweets"));
+const noon = Date.parse("2026-12-04T12:00:00+09:00");
+
+test("最初の届け方に画像・動画がある案件は、運営者に頼み、手で出すまで X の自動の宣伝をしない（12/4 に運営者が決めた）", () => {
+  // 「広がる」でも、画像・動画があれば頼む。なければ今までどおり頼まない
+  assert.equal(asksFirstChannel({ aim: "spread", first_channel: "現像写真画像を添えて投稿する" }), true);
+  assert.equal(asksFirstChannel({ aim: "spread", first_channel: "知人3人に個別リンクで試してもらう" }), false);
+  assert.equal(asksFirstChannel({ aim: "useful", first_channel: "知人3人に個別リンクで試してもらう" }), true);
+  saveSettings({ promoOff: "" });
+  const id = addLive("待つ", "10秒の画面録画を見せる投稿をする");
+  assert.equal(xWaitsForHand(id), false, "お願いがない（前に公開した案件）なら待たない");
+  askHand(id);
+  assert.equal(xWaitsForHand(id), true);
+  assert.equal(postAllowed("x", "promo", id), false, "毎日の計画の X の宣伝も止まる");
+  assert.equal(postAllowed("threads", "promo", id), true, "無料の場所は止めない");
+  assert.equal(postAllowed("x", "plain", null), true);
+  db().prepare("UPDATE plan_requests SET status = 'done' WHERE project_id = ?").run(id);
+  assert.equal(xWaitsForHand(id), false, "済みにしたら始める");
+  // 届け方に画像・動画がなければ、お願いが返事待ちでも X は止めない
+  const plain = addLive("文だけ", "知人3人に個別リンクで試してもらう", "useful");
+  askHand(plain);
+  assert.equal(xWaitsForHand(plain), false);
+});
+
+test("公開したときの X の宣伝: 運営者の手を待つ案件は出さずに記録を残す。それ以外は文とリンクだけで出す（画像・動画は自動で付けない）", async () => {
+  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
   const cost = (pid: number) => (db().prepare("SELECT cost_usd FROM ai_calls WHERE project_id = ? AND purpose = 'Xへの自動投稿' ORDER BY id DESC LIMIT 1").get(pid) as { cost_usd: number } | undefined)?.cost_usd;
-  const noon = Date.parse("2026-12-04T12:00:00+09:00");
-  const files = [file];
   try {
-    await withX((c) => (c.url.endsWith("/2/media/upload") ? { data: { id: "img1" } } : { data: { id: "tw1" } }), async (calls) => {
-      await postXOnPublish(getProject(id)!, () => noon, { background: false });
-      assert.deepEqual(calls[0].json, { media: Buffer.from("jpeg-result").toString("base64"), media_category: "tweet_image" });
-      const tweet = calls.find((c) => c.url.endsWith("/2/tweets"))!;
-      assert.deepEqual((tweet.json?.media as { media_ids: string[] }).media_ids, ["img1"]);
-      assert.equal(posted(id).status, "posted");
-      assert.ok(Math.abs((cost(id) ?? 0) - 0.215) < 1e-9, "リンク付きの投稿 $0.20 と、画像1つ $0.015");
-      // もう出した案件には、2回目は出さない
-      await postXOnPublish(getProject(id)!, () => noon, { background: false });
-      assert.equal(calls.filter((c) => c.url.endsWith("/2/tweets")).length, 1);
+    const wait = addLive("画像は手で", "結果・完成見本を見せる切り口で、現像写真画像を添えて投稿する");
+    askHand(wait);
+    await withX(() => ({ data: { id: "tw0" } }), async (calls) => {
+      await postXOnPublish(getProject(wait)!, () => noon);
+      assert.equal(calls.length, 0);
+      assert.equal(posted(wait), "draft");
+      assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'sns-auto' AND message LIKE '%手で投稿するのを待ちます%'").get(wait));
     });
 
-    // 画像を上げられないときは、文とリンクだけで出す
-    const id2 = add("上げられない", "完成見本の画像を添えて投稿する");
-    const file2 = `play-${id2}-${Date.now()}000002.mp4`;
-    files.push(file2);
-    fs.writeFileSync(playVideoPath(file2)!, "mp4");
-    fs.writeFileSync(playShotPath(file2)!, "jpeg");
-    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id2, file2);
-    await withX((c) => (c.url.endsWith("/2/media/upload") ? { errors: [{ message: "no" }] } : { data: { id: "tw2" } }), async (calls) => {
-      await postXOnPublish(getProject(id2)!, () => noon, { background: false });
-      const tweet = calls.find((c) => c.url.endsWith("/2/tweets"))!;
-      assert.equal(tweet.json?.media, undefined);
-      assert.equal(posted(id2).status, "posted");
-      assert.ok(Math.abs((cost(id2) ?? 0) - 0.2) < 1e-9);
-      assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'sns-media-error'").get(id2));
-    });
-
-    // 届け方に画像・動画がなければ、録画を作らずに文とリンクだけで出す
-    const id3 = add("文だけ", "知人3人に個別リンクで試してもらう");
-    await withX(() => ({ data: { id: "tw3" } }), async (calls) => {
-      await postXOnPublish(getProject(id3)!, () => noon);
+    // 前に公開した案件（お願いがない）は、画像を付けずに文とリンクだけで出す
+    const old = addLive("前の案件", "完成見本の画像を添えて投稿する");
+    await withX(() => ({ data: { id: "tw1" } }), async (calls) => {
+      await postXOnPublish(getProject(old)!, () => noon);
       assert.deepEqual(calls.map((c) => c.url), ["https://api.x.com/2/tweets"]);
-      assert.equal(posted(id3).status, "posted");
+      assert.equal(tweets(calls)[0].json?.media, undefined);
+      assert.equal(posted(old), "posted");
+      assert.ok(Math.abs((cost(old) ?? 0) - 0.2) < 1e-9);
+      // もう出した案件には、2回目は出さない
+      await postXOnPublish(getProject(old)!, () => noon);
+      assert.equal(tweets(calls).length, 1);
     });
 
     // 宣伝を止めている場所には出さない
     saveSettings({ promoOff: "x" });
-    const id4 = add("止めている", "画像を添えて");
-    await withX(() => ({ data: { id: "tw4" } }), async (calls) => {
-      await postXOnPublish(getProject(id4)!, () => noon, { background: false });
+    const off = addLive("止めている", "知人に試してもらう", "useful");
+    await withX(() => ({ data: { id: "tw2" } }), async (calls) => {
+      await postXOnPublish(getProject(off)!, () => noon);
       assert.equal(calls.length, 0);
     });
   } finally {
     saveSettings({ promoOff: "" });
-    for (const f of files) { fs.rmSync(playVideoPath(f)!, { force: true }); fs.rmSync(playShotPath(f)!, { force: true }); }
+  }
+});
+
+test("公開時の X の宣伝: 同じ案件を同時に2回は送らない。22時を過ぎたら送らない。予算を超えるなら送らない（PR #310 の ai-review の指摘）", async () => {
+  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
+  try {
+    const twice = addLive("同時に2つ", "知人に試してもらう", "useful");
+    await withX(() => ({ data: { id: "t2" } }), async (calls) => {
+      await Promise.all([postXOnPublish(getProject(twice)!, () => noon), postXOnPublish(getProject(twice)!, () => noon)]);
+      assert.equal(tweets(calls).length, 1);
+    });
+    const night = addLive("夜", "知人に試してもらう", "useful");
+    await withX(() => ({ data: { id: "t3" } }), async (calls) => {
+      await postXOnPublish(getProject(night)!, () => Date.parse("2026-12-04T22:30:00+09:00"));
+      assert.equal(calls.length, 0);
+    });
+    // 予算の残りが投稿1件分（$0.20）に足りなければ出さない
+    saveSettings({ monthlyBudgetJpy: Math.floor((monthSpendUsd() + 0.1) * getSettings().usdJpy) });
+    const poor = addLive("予算", "知人に試してもらう", "useful");
+    await withX(() => ({ data: { id: "t4" } }), async (calls) => {
+      await postXOnPublish(getProject(poor)!, () => noon);
+      assert.equal(calls.length, 0);
+    });
+  } finally {
+    saveSettings({ monthlyBudgetJpy: 100000 });
   }
 });
 
@@ -165,56 +196,6 @@ test("X の動画の処理待ち: 状態のない答えでは使わずに聞き�
     await assert.rejects(uploadXVideo(Buffer.alloc(10), { maxWaitMs: 50, wait: async (ms) => { waited.push(ms); await new Promise((r) => setTimeout(r, ms)); } }), /終わりませんでした/);
     assert.ok(waited.every((ms) => ms <= 50), "待つ時間は、期限までの残りに縮める");
   });
-});
-
-test("公開時の X の宣伝: 画像を上げている間に宣伝を止めたら送らない。同じ案件を同時に2回は送らない（PR #310 の ai-review の指摘）", async () => {
-  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
-  const noon = Date.parse("2026-12-04T12:00:00+09:00");
-  const files: string[] = [];
-  const add = (title: string) => {
-    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug, first_channel) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread', 1, 1, ?, '完成見本の画像を添えて投稿する')").run(title, `u${Date.now()}${Math.random()}`.replace(".", "")).lastInsertRowid);
-    db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'x', ?, '石を割ると、中から鉱物が出てきます', 'draft', 'ai')").run(id, `d${id}`);
-    const file = `play-${id}-${Date.now()}000003.mp4`;
-    files.push(file);
-    fs.writeFileSync(playVideoPath(file)!, "mp4");
-    fs.writeFileSync(playShotPath(file)!, "jpeg");
-    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, file);
-    return id;
-  };
-  try {
-    // 上げている間に、運営者が X の宣伝を止めた
-    const id = add("途中で止めた");
-    await withX((c) => {
-      if (c.url.endsWith("/2/media/upload")) { saveSettings({ promoOff: "x" }); return { data: { id: "m1" } }; }
-      return { data: { id: "t1" } };
-    }, async (calls) => {
-      await postXOnPublish(getProject(id)!, () => noon, { background: false });
-      assert.equal(calls.filter((c) => c.url.endsWith("/2/tweets")).length, 0);
-      const st = db().prepare("SELECT status FROM sns_posts WHERE project_id = ? AND platform = 'x'").get(id) as { status: string };
-      assert.equal(st.status, "draft");
-      const cost = db().prepare("SELECT cost_usd, error FROM ai_calls WHERE project_id = ? AND purpose = 'Xへの画像・動画（投稿は見送り）'").get(id) as { cost_usd: number; error: string | null };
-      assert.ok(Math.abs(cost.cost_usd - 0.015) < 1e-9 && cost.error === null, "上げた分の費用は残し、失敗の記録にはしない");
-      assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'sns-auto' AND message LIKE '%X の宣伝を止めている%'").get(id));
-    });
-    saveSettings({ promoOff: "" });
-
-    // 同じ案件の公開時の宣伝が同時に2つ動いても、送るのは1回
-    const id2 = add("同時に2つ");
-    await withX((c) => (c.url.endsWith("/2/media/upload") ? { data: { id: "m2" } } : { data: { id: "t2" } }), async (calls) => {
-      await Promise.all([postXOnPublish(getProject(id2)!, () => noon, { background: false }), postXOnPublish(getProject(id2)!, () => noon, { background: false })]);
-      assert.equal(calls.filter((c) => c.url.endsWith("/2/tweets")).length, 1);
-    });
-
-    // 時刻が22時を過ぎていれば送らない
-    const id3 = add("夜");
-    await withX(() => ({ data: { id: "t3" } }), async (calls) => {
-      await postXOnPublish(getProject(id3)!, () => Date.parse("2026-12-04T22:30:00+09:00"), { background: false });
-      assert.equal(calls.length, 0);
-    });
-  } finally {
-    saveSettings({ promoOff: "" });
-    for (const f of files) { fs.rmSync(playVideoPath(f)!, { force: true }); fs.rmSync(playShotPath(f)!, { force: true }); }
-  }
 });
 
 test("録画の用意: 予算の自動運転が「節約」なら新しくは作らない。最後の画面がない前の録画は、動画の終わりから取り出す", async (t) => {
@@ -249,60 +230,3 @@ test("X の動画の「終わり」の答えが読めないときは、上げら
   });
 });
 
-test("公開時の X の宣伝: 上げるのに失敗しても送る直前に確かめ直す。文だけなら画像の分は見込まない。録画の間に新しい版が出たら送らない（PR #310 の ai-review の指摘）", async () => {
-  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
-  const noon = Date.parse("2026-12-04T12:00:00+09:00");
-  const files: string[] = [];
-  const add = (title: string, firstChannel: string, withVideo: boolean) => {
-    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug, first_channel) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread', 1, 1, ?, ?)").run(title, `v${Date.now()}${Math.random()}`.replace(".", ""), firstChannel).lastInsertRowid);
-    db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'x', ?, '石を割ると、中から鉱物が出てきます', 'draft', 'ai')").run(id, `e${id}`);
-    if (withVideo) {
-      const file = `play-${id}-${Date.now()}000005.mp4`;
-      files.push(file);
-      fs.writeFileSync(playVideoPath(file)!, "mp4");
-      fs.writeFileSync(playShotPath(file)!, "jpeg");
-      db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, file);
-    }
-    return id;
-  };
-  const tweets = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/2/tweets")).length;
-  try {
-    // 画像を上げるのに失敗している間に22時を過ぎたら、文だけでも送らない
-    const id = add("失敗して夜", "完成見本の画像を添えて", true);
-    let clock = noon;
-    await withX((c) => {
-      if (c.url.endsWith("/2/media/upload")) { clock = Date.parse("2026-12-04T22:10:00+09:00"); return { errors: [{ message: "no" }] }; }
-      return { data: { id: "t5" } };
-    }, async (calls) => {
-      await postXOnPublish(getProject(id)!, () => clock, { background: false });
-      assert.equal(tweets(calls), 0);
-    });
-
-    // 予算の残りが、投稿1件分（$0.20）はあるが画像の分（$0.015）まではないとき: 文だけの案件は出し、画像つきの案件は出さない
-    const usdJpy = getSettings().usdJpy;
-    saveSettings({ monthlyBudgetJpy: Math.floor((monthSpendUsd() + 0.207) * usdJpy) });
-    const plain = add("文だけ", "知人に試してもらう", false);
-    const withImage = add("画像つき", "完成見本の画像を添えて", true);
-    await withX((c) => (c.url.endsWith("/2/media/upload") ? { data: { id: "m6" } } : { data: { id: "t6" } }), async (calls) => {
-      await postXOnPublish(getProject(withImage)!, () => noon, { background: false });
-      assert.equal(calls.length, 0, "画像つきは、画像の分まで見込むと予算を超えるので出さない");
-      await postXOnPublish(getProject(plain)!, () => noon, { background: false });
-      assert.equal(tweets(calls), 1, "文だけなら、投稿の分だけで見込む");
-    });
-    saveSettings({ monthlyBudgetJpy: 100000 });
-
-    // 画像を上げている間に新しい版が公開されたら、古い版の画面を付けて出さない
-    const id3 = add("新しい版", "完成見本の画像を添えて", true);
-    await withX((c) => {
-      if (c.url.endsWith("/2/media/upload")) { db().prepare("UPDATE projects SET public_version = 2, lp_version = 2 WHERE id = ?").run(id3); return { data: { id: "m7" } }; }
-      return { data: { id: "t7" } };
-    }, async (calls) => {
-      await postXOnPublish(getProject(id3)!, () => noon, { background: false });
-      assert.equal(tweets(calls), 0);
-      assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND message LIKE '%新しい版が公開された%'").get(id3));
-    });
-  } finally {
-    saveSettings({ monthlyBudgetJpy: 100000 });
-    for (const f of files) { fs.rmSync(playVideoPath(f)!, { force: true }); fs.rmSync(playShotPath(f)!, { force: true }); }
-  }
-});

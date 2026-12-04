@@ -67,12 +67,13 @@ export function AddViral() {
   );
 }
 
-// アイデアを出す日の検索の設定と、今すぐ検索するボタン（件数は検索1つあたり。1回の費用は 検索の数 × 件数 で決まる）
-export function SearchControls({ enabled, perQuery, lagDays, wantsPerQuery, viralQueries, wantQueries, ready }: {
-  enabled: boolean; perQuery: number; lagDays: number; wantsPerQuery: number; viralQueries: number; wantQueries: number; ready: boolean;
+// 定期の検索の設定と、今すぐ検索するボタン（件数は検索1つあたり。1回の費用は 検索の数 × 件数 で決まる）
+export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wantsPerQuery, viralQueries, wantQueries, ready }: {
+  enabled: boolean; everyDays: number; hour: number; perQuery: number; lagDays: number; wantsPerQuery: number; viralQueries: number; wantQueries: number; ready: boolean;
 }) {
   const router = useRouter();
   const [on, setOn] = useState(enabled);
+  const [every, setEvery] = useState(everyDays);
   const [n, setN] = useState(perQuery);
   const [w, setW] = useState(wantsPerQuery);
   const [lag, setLag] = useState(lagDays);
@@ -88,7 +89,13 @@ export function SearchControls({ enabled, perQuery, lagDays, wantsPerQuery, vira
     <div className="space-y-2 text-sm">
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={on} disabled={!ready} onChange={(e) => { setOn(e.target.checked); void save({ viralSearch: e.target.checked }); }} />
-        アイデアを出す日に、まだ検索していなければ自動で検索する（1日1回まで。1回 約{yen}円・月に毎日なら約{yen * 30}円）
+        決まった日の朝{hour}時に、自動で検索する（1回 約{yen}円・月に約{Math.round((yen * 30) / every)}円）
+      </label>
+      <label className="flex items-center gap-2 text-xs text-ink-2">
+        検索する間隔
+        <select value={every} disabled={!ready} onChange={(e) => { const v = Number(e.target.value); setEvery(v); void save({ viralEveryDays: v }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
+          {[1, 2, 3, 5, 7].map((x) => <option key={x} value={x}>{x === 1 ? "毎日" : `${x}日に1回`}</option>)}
+        </select>
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">
         話題の投稿を、検索1つ（{viralQueries}種類）あたり
