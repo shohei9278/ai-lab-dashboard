@@ -57,6 +57,8 @@ export type PlanContent = {
   pause_reason: string;
   // 当たりの兆しで休むと決めたか（朝会がその案件に集中する日。毎日の自動実行は、この日は「広がる」も作らない。PR #289 の ai-review の指摘）
   pause_hot?: boolean;
+  // 当たりの兆しの案件の番号（12/4 から残す）。宣伝も直しも予定にない兆しの案件が1件でもある日は、「広がる」は休まない（hotPauseCoversSpread。12/4 に運営者が決めた）
+  hot_ids?: number[];
   // 目標とは別の「実際にこうなると思う」予想（控えめな目標を立てるAIが有利にならないよう、実測と並べて答え合わせする）
   prediction?: { visits: number; conversions: number; why: string };
   // 朝会で、担当より先に出たほかの社員の意見（今いちばんのネックと、今日やるべきこと）
@@ -247,12 +249,23 @@ export function planIdeaNote(): string {
 }
 // 今日の朝会が、当たりの兆しで新しい案件づくりを休むと決めたか（朝会の時点の判断を使う。自動実行の時点で兆しが消えていても、朝会の方針のまま）
 // 印のない前の計画は、休む理由が当たりの兆しから始まるかで見る
+// 宣伝も直しも予定にない兆しの案件がある日は、集中しきれていないので「広がる」までは休まない（12/4 に運営者が決めた。
+// 兆しの案件の入口が分からず、計画が何もしなかった日に、「広がる」も作られずに1日が空いたため）
 export function planPausedForHot(): boolean {
   const p = todayPlan();
-  if (!p?.pause_new) return false;
-  const c = JSON.parse(p.content) as PlanContent;
-  return c.pause_hot ?? (c.pause_reason ?? "").startsWith("当たりの兆し（");
+  return !!p?.pause_new && hotPauseCoversSpread(p);
 }
+// 当たりの兆しで休む日が、「広がる」も休む日か（兆しがない・兆しの案件に宣伝も直しもない日は false）
+export function hotPauseCoversSpread(p: PlanRow): boolean {
+  const c = JSON.parse(p.content) as PlanContent;
+  if (!(c.pause_hot ?? (c.pause_reason ?? "").startsWith("当たりの兆し（"))) return false;
+  // 兆しの案件を残していない前の計画は、今までどおり「広がる」も休む
+  return !c.hot_ids || hotFocused(c.hot_ids, planTasks(p.id));
+}
+// 兆しの案件のどれにも、宣伝か直しが取りやめずに予定に入っているか（1件でも何もしない案件があれば false。
+// 12/4 は #64 に宣伝が1件あっても、いちばん跳ねた #78 には何もしなかった。12/4 に運営者が決めた）
+export const hotFocused = (hotIds: readonly number[], tasks: Pick<TaskRow, "kind" | "project_id" | "status">[]) =>
+  hotIds.length > 0 && hotIds.every((id) => tasks.some((t) => (t.kind === "promo" || t.kind === "improve") && t.status !== "cancelled" && t.project_id === id));
 
 export function planPausesNew(): string | null {
   const p = todayPlan();
@@ -489,8 +502,8 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 時刻は今より後で、投稿は${POST_START}〜${POST_END}時の間（"HH:MM"）。使える場所（自動で投稿できる場所）以外には予定を入れない
 - 安全装置（場所ごとの1日の投稿数）を超える予定は入れない。安全装置は異常を止めるための値で、目標ではない
 - 費用は、1訪問あたりではなく1成果あたりで比べる（お金のかかる場所でも、1成果あたりが安ければ増やしてよい）。今月の予算の残りは超えない
-- pause_new: ネックが「届かない」なのに新しい案件を増やしても届かない案件が増えるだけ、のようなときは true にして、今日は新しい案件づくりを休む${s.spreadOnPause ? "（「広がる」の案件はほかと別の枠で数えるので、休む日も枠が空いていれば作られる。休むのは「広がる」以外。当たりの兆しがある日は「広がる」も休む）" : ""}
-- 当たりの兆し: 材料の「当たりの兆し」に案件があるときは、新しい案件づくりを休み（pause_new は自動で true になる）、その案件に集中する。宣伝は、跳ねた場所・切り口を残しつつ、別の切り口・場所も混ぜる（数はほかの投稿と同じく、成績と予算から決める。上の「上位3案件」の決まりより優先する）。ツールで「ページの自動改善: できる」なら、来た人が次も使いたくなる直し（機能を1つ足す・結果のあとに次の一手を出す・最初の画面を分かりやすくする）を improve で1件。同じ仕組みを別の対象者に向けた派生のアイデアは、次のアイデア出しに自動で渡すので、idea_note には書かなくてよい。数字が少ないので、review では「まだ偶然の可能性がある」ことも書く
+- pause_new: ネックが「届かない」なのに新しい案件を増やしても届かない案件が増えるだけ、のようなときは true にして、今日は新しい案件づくりを休む${s.spreadOnPause ? "（「広がる」の案件はほかと別の枠で数えるので、休む日も枠が空いていれば作られる。休むのは「広がる」以外。当たりの兆しがある日に、兆しの案件それぞれの宣伝か直し（promo・improve）を tasks に入れたときは、「広がる」も休む。どれか1件でも入れなければ「広がる」は作られる）" : ""}
+- 当たりの兆し: 材料の「当たりの兆し」に案件があるときは、新しい案件づくりを休み（pause_new は自動で true になる）、その案件に集中する。集中するときは、兆しの案件それぞれの宣伝か直しを tasks に入れる（どれか1件でも入れない日は、集中しきれていないので${s.spreadOnPause ? "「広がる」の案件は作られる" : "休むだけになる"}）。宣伝は、跳ねた場所・切り口を残しつつ、別の切り口・場所も混ぜる（数はほかの投稿と同じく、成績と予算から決める。上の「上位3案件」の決まりより優先する）。ツールで「ページの自動改善: できる」なら、来た人が次も使いたくなる直し（機能を1つ足す・結果のあとに次の一手を出す・最初の画面を分かりやすくする）を improve で1件。同じ仕組みを別の対象者に向けた派生のアイデアは、次のアイデア出しに自動で渡すので、idea_note には書かなくてよい。数字が少ないので、review では「まだ偶然の可能性がある」ことも書く
 - idea_note: 次のアイデア出しに伝えたい、今の課題（例: 最初の利用者に届けやすい場所がはっきりした案を優先する）。なければ空
 - idea_aim: 次のアイデア出しで、どのねらいの案を優先して案件にするか（今のネックに効くもの）。aim は spread（広がる: 見た人が触ってシェアし、広げる）・useful（役に立つ: 困りごとの道具。検索などで来る）・return（また来てもらう）・demand（需要を確かめる: 事前登録LP）のどれか、why に理由（ネックと数字から）。選ぶと、次のアイデア出しでは各社がそのねらいの案を少なくとも1件ずつ出し、そのねらいに5点以上で選べる案があれば、1件目はその中で点のいちばん高い案になる（なければ、ふつうの点の高い順。2件目からは、ねらいに関係なく点の高い順。選ばなければ全部点の高い順）。新しい案件を休む日・今ある案件に集中する日も決める（その日に運営者が手でアイデアを出すことがあり、そのときに使う。12/2 に運営者が決めた）。null は、どのねらいが今のネックに効くか決めにくいときだけ
 - goals: 今日の目標の数字（visits = 全案件の訪問の合計、conversions = 登録・利用の合計）。直近の数字から、背伸びすれば届く値にする
@@ -570,6 +583,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
       .slice(0, 2).map((g) => ({ metric: g.metric, target: Math.round(Number(g.target)), why: String(g.why ?? "").slice(0, 200) })),
     pause_reason: out.pause_new ? String(out.pause_reason ?? "").slice(0, 400) : "",
     pause_hot: hot.length > 0, // 新しい計画には、兆しがない日も印を残す（前の計画だけを、休む理由の書き出しで見分ける。PR #289 の ai-review の指摘）
+    hot_ids: hot.map((h) => h.id),
     ...(isStr(out.post_mix) && out.post_mix.trim() ? { post_mix: out.post_mix.trim().slice(0, 400) } : {}),
     prediction: isObj(out.prediction) && Number.isFinite(Number(out.prediction.visits))
       ? { visits: Math.max(0, Math.round(Number(out.prediction.visits))), conversions: Math.max(0, Math.round(Number(out.prediction.conversions) || 0)), why: String(out.prediction.why ?? "").slice(0, 200) }

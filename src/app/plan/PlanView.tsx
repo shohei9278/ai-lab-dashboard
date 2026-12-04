@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { ShowMore } from "@/components/ShowMore";
-import { db } from "@/lib/db";
+import { db, getSettings } from "@/lib/db";
 import { jstDateTime } from "@/lib/format";
 import { AUTO_PLATFORMS, type AutoPlatform } from "@/lib/snsApi";
-import { BOTTLENECK_LABEL, GOAL_LABEL, TASK_KIND_LABEL, certaintyLabel, planProgress, type PlanRow, type TaskRow } from "@/lib/plan";
+import { BOTTLENECK_LABEL, GOAL_LABEL, TASK_KIND_LABEL, certaintyLabel, hotPauseCoversSpread, planProgress, type PlanRow, type TaskRow } from "@/lib/plan";
 import { CancelTask, ReviewPost } from "./PlanActions";
 import { modelInfo } from "@/lib/models";
 import { AIMS, isAim } from "@/lib/aims";
@@ -99,7 +99,17 @@ export function PlanSummary({ plan }: { plan: PlanRow }) {
           {next.project_id ? ` ${t.get(next.project_id) ?? `#${next.project_id}`}` : ""}「{next.angle}」
         </p>
       )}
-      {plan.pause_new ? <p className="text-sm text-ink-2">今日は新しい案件づくりを休みます（{g.content.pause_reason || "今ある案件を優先"}）</p> : null}
+      {plan.pause_new ? (
+        <p className="text-sm text-ink-2">
+          今日は新しい案件づくりを休みます（{g.content.pause_reason || "今ある案件を優先"}）
+          {/* 休む日も「広がる」は別の枠で作る（設定 spreadOnPause）。当たりの兆しの案件すべてに宣伝か直しを入れた日だけ「広がる」も休む（12/4 に運営者が決めた） */}
+          {getSettings().spreadOnPause && (
+            <span className="block text-xs text-muted">
+              {hotPauseCoversSpread(plan) ? "当たりの兆しの案件に集中するので、「広がる」の案件も作りません。" : "「広がる」の案件は別の枠なので、枠が空いていれば作ります。"}
+            </span>
+          )}
+        </p>
+      ) : null}
     </div>
   );
 }
