@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { db, saveSettings } from "../src/lib/db";
+import { db, getSettings, monthSpendUsd, saveSettings } from "../src/lib/db";
 import { firstChannelMedia, postXOnPublish } from "../src/lib/sns";
 import { postToX, uploadXImage, uploadXVideo } from "../src/lib/xPost";
 import { ensurePlayMedia, latestPlayMedia, playShotPath, playVideoPath } from "../src/lib/playVideo";
@@ -240,5 +240,69 @@ test("録画の用意: 予算の自動運転が「節約」なら新しくは作
   } finally {
     fs.rmSync(video, { force: true });
     fs.rmSync(playShotPath(file)!, { force: true });
+  }
+});
+
+test("X の動画の「終わり」の答えが読めないときは、上げられなかったことにする（PR #310 の ai-review の指摘）", async () => {
+  await withX((c) => (c.url.endsWith("/initialize") ? { data: { id: "666" } } : {}), async () => {
+    await assert.rejects(uploadXVideo(Buffer.alloc(10), { wait: async () => {} }), /動画を上げられません/);
+  });
+});
+
+test("公開時の X の宣伝: 上げるのに失敗しても送る直前に確かめ直す。文だけなら画像の分は見込まない。録画の間に新しい版が出たら送らない（PR #310 の ai-review の指摘）", async () => {
+  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
+  const noon = Date.parse("2026-12-04T12:00:00+09:00");
+  const files: string[] = [];
+  const add = (title: string, firstChannel: string, withVideo: boolean) => {
+    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug, first_channel) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread', 1, 1, ?, ?)").run(title, `v${Date.now()}${Math.random()}`.replace(".", ""), firstChannel).lastInsertRowid);
+    db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'x', ?, '石を割ると、中から鉱物が出てきます', 'draft', 'ai')").run(id, `e${id}`);
+    if (withVideo) {
+      const file = `play-${id}-${Date.now()}000005.mp4`;
+      files.push(file);
+      fs.writeFileSync(playVideoPath(file)!, "mp4");
+      fs.writeFileSync(playShotPath(file)!, "jpeg");
+      db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, file);
+    }
+    return id;
+  };
+  const tweets = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/2/tweets")).length;
+  try {
+    // 画像を上げるのに失敗している間に22時を過ぎたら、文だけでも送らない
+    const id = add("失敗して夜", "完成見本の画像を添えて", true);
+    let clock = noon;
+    await withX((c) => {
+      if (c.url.endsWith("/2/media/upload")) { clock = Date.parse("2026-12-04T22:10:00+09:00"); return { errors: [{ message: "no" }] }; }
+      return { data: { id: "t5" } };
+    }, async (calls) => {
+      await postXOnPublish(getProject(id)!, () => clock, { background: false });
+      assert.equal(tweets(calls), 0);
+    });
+
+    // 予算の残りが、投稿1件分（$0.20）はあるが画像の分（$0.015）まではないとき: 文だけの案件は出し、画像つきの案件は出さない
+    const usdJpy = getSettings().usdJpy;
+    saveSettings({ monthlyBudgetJpy: Math.floor((monthSpendUsd() + 0.207) * usdJpy) });
+    const plain = add("文だけ", "知人に試してもらう", false);
+    const withImage = add("画像つき", "完成見本の画像を添えて", true);
+    await withX((c) => (c.url.endsWith("/2/media/upload") ? { data: { id: "m6" } } : { data: { id: "t6" } }), async (calls) => {
+      await postXOnPublish(getProject(withImage)!, () => noon, { background: false });
+      assert.equal(calls.length, 0, "画像つきは、画像の分まで見込むと予算を超えるので出さない");
+      await postXOnPublish(getProject(plain)!, () => noon, { background: false });
+      assert.equal(tweets(calls), 1, "文だけなら、投稿の分だけで見込む");
+    });
+    saveSettings({ monthlyBudgetJpy: 100000 });
+
+    // 画像を上げている間に新しい版が公開されたら、古い版の画面を付けて出さない
+    const id3 = add("新しい版", "完成見本の画像を添えて", true);
+    await withX((c) => {
+      if (c.url.endsWith("/2/media/upload")) { db().prepare("UPDATE projects SET public_version = 2, lp_version = 2 WHERE id = ?").run(id3); return { data: { id: "m7" } }; }
+      return { data: { id: "t7" } };
+    }, async (calls) => {
+      await postXOnPublish(getProject(id3)!, () => noon, { background: false });
+      assert.equal(tweets(calls), 0);
+      assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND message LIKE '%新しい版が公開された%'").get(id3));
+    });
+  } finally {
+    saveSettings({ monthlyBudgetJpy: 100000 });
+    for (const f of files) { fs.rmSync(playVideoPath(f)!, { force: true }); fs.rmSync(playShotPath(f)!, { force: true }); }
   }
 });
