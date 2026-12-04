@@ -81,3 +81,38 @@ test("計画の材料: 前の7日が集計済みで平均0件なら、昨日に�
   assert.match(text, /昨日の訪問は、その前の7日の平均0件から4件に増えた/);
   assert.match(text, /1日平均との差（増えた順）: 検索 昨日4人・平均0人（\+4）/);
 });
+
+test("計画の材料: 訪問のあった案件・日に流入元の記録が欠けていれば、昨日も前の7日も比べない（欠けた分を0人として比べない）", () => {
+  const now = Date.parse("2026-04-15T03:00:00Z");
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const add = () => Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, demo) VALUES ('欠', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 0)").run().lastInsertRowid);
+  const a = add();
+  const metric = db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, ?, 0, 'real')");
+  const ins = db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, ?, ?, ?, ?)");
+  for (let back = 1; back <= 8; back++) metric.run(a, day(back), 10);
+  // 前の7日のうち1日だけ取り込まれている
+  ins.run(a, day(1), "search", "", 10, 0);
+  ins.run(a, day(5), "search", "", 10, 0);
+  const none = /1日平均との差（増えた順）: 比べられる流入元の記録がない（どの流入元で増えたかは特定できない）/;
+  assert.match(channelDaysText(now), none);
+  for (let back = 2; back <= 8; back++) if (back !== 5) ins.run(a, day(back), "search", "", 10, 0);
+  assert.match(channelDaysText(now), /1日平均との差（増えた順）: 検索 昨日10人・平均10人（\+0）/);
+  // 昨日、別の案件に訪問があるのに流入元の記録がない
+  const b = add();
+  metric.run(b, day(1), 5);
+  assert.match(channelDaysText(now), none);
+  ins.run(b, day(1), "x", "", 5, 0);
+  assert.match(channelDaysText(now), /1日平均との差（増えた順）: X 昨日5人・平均0人（\+5） \/ 検索 昨日10人・平均10人（\+0）/);
+});
+
+test("計画の材料: 比べる欄でも、ほかのサイトのサイト名は上位3件まで。残りは昨日と平均をそれぞれ合算する", () => {
+  const now = Date.parse("2026-03-15T03:00:00Z");
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const a = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, demo) VALUES ('外', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 0)").run().lastInsertRowid);
+  const ins = db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, ?, ?, ?, ?)");
+  for (const [h, n] of [["a.example", 9], ["b.example", 8], ["c.example", 7], ["d.example", 6], ["e.example", 5]] as const) ins.run(a, day(1), "other", h, n, 0);
+  ins.run(a, day(3), "other", "e.example", 14, 0);
+  const text = channelDaysText(now);
+  assert.match(text, /1日平均との差（増えた順）: ほかのサイト（a\.example） 昨日9人・平均0人（\+9） \/ ほかのサイト（そのほか2件） 昨日11人・平均2人（\+9） \/ ほかのサイト（b\.example） 昨日8人・平均0人（\+8） \/ ほかのサイト（c\.example） 昨日7人・平均0人（\+7）/);
+  assert.doesNotMatch(text, /d\.example|e\.example/);
+});
