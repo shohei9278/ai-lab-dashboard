@@ -42,6 +42,10 @@ test("最初の届け方の文から、付けるもの（動画・画像・な�
   assert.equal(firstChannelMedia("最高レアの断面がゆっくり開く瞬間の6秒動画を添えて自動投稿する"), "video");
   assert.equal(firstChannelMedia("動画と画像の両方"), "video");
   assert.equal(firstChannelMedia("知人3人に個別リンクで試してもらう"), null);
+  // 付けない書き方（画面・見本だけ）では、画像付きの手の投稿を頼まない（PR #312 の ai-review の指摘）
+  assert.equal(firstChannelMedia("結果画面へのリンクを投稿する"), null);
+  assert.equal(firstChannelMedia("完成見本を見せる切り口で投稿する"), null);
+  assert.equal(firstChannelMedia("10秒の画面録画と結果カードを見せる"), "video");
   assert.equal(firstChannelMedia(null), null);
 });
 

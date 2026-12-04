@@ -11,21 +11,49 @@ import { launchBrowser } from "./browser";
 // - サーバー側の読み取り: つなぐときの名前の引き（lookup）で確かめ、リダイレクトも1段ずつ確かめ直す
 // - ブラウザ: 手元に立てた中継（プロキシ）だけを通し、中継がつなぐ直前に確かめる（リダイレクト先・画像やスクリプトの読み込みも同じ。PR #312 の ai-review の指摘）
 
+// IPv6 を8つの16ビットの数に分ける（省略形「::」・末尾の IPv4 の書き方も読む）。読めなければ null
+export function ipv6Words(ip: string): number[] | null {
+  let x = ip.toLowerCase().replace(/%.*$/, "");
+  const v4 = x.match(/^(.*:)(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4) {
+    if (!net.isIPv4(v4[2])) return null;
+    const [a, b, c, d] = v4[2].split(".").map(Number);
+    x = `${v4[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = x.split("::");
+  if (halves.length > 2) return null;
+  const part = (h: string) => (h ? h.split(":") : []);
+  const head = part(halves[0]);
+  const tail = halves.length === 2 ? part(halves[1]) : [];
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (fill < 0 || (halves.length === 1 && head.length !== 8)) return null;
+  const words = [...head, ...Array(fill).fill("0"), ...tail].map((w) => (/^[0-9a-f]{1,4}$/.test(w) ? parseInt(w, 16) : NaN));
+  return words.length === 8 && words.every((w) => Number.isInteger(w)) ? words : null;
+}
+
 // 社内・手元のアドレスか（IPv4・IPv6 の決まった範囲）
+// IPv6 に IPv4 を埋め込んだ書き方（::ffff:7f00:1 のような16進も）は、取り出した IPv4 で判定する（PR #312 の ai-review の指摘）
 export function privateAddress(ip: string): boolean {
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split(".").map(Number);
     return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
   }
-  if (net.isIPv6(ip)) {
-    const x = ip.toLowerCase();
-    if (x === "::" || x === "::1") return true;
-    // IPv4 を IPv6 の形で書いたもの（::ffff:10.0.0.1）は、IPv4 として見る
-    const v4 = x.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)?.[1];
-    if (v4) return privateAddress(v4);
-    return /^(fc|fd|fe8|fe9|fea|feb|ff)/.test(x);
-  }
-  return true;
+  if (!net.isIPv6(ip)) return true;
+  const w = ipv6Words(ip);
+  if (!w) return true;
+  const v4 = (hi: number, lo: number) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  const zeros = (n: number) => w.slice(0, n).every((x) => x === 0);
+  // ::ffff:a.b.c.d（IPv4 射影）・::ffff:0:a.b.c.d（IPv4 変換）・64:ff9b::a.b.c.d（NAT64）は、中の IPv4 で見る
+  if (zeros(5) && w[5] === 0xffff) return privateAddress(v4(w[6], w[7]));
+  if (zeros(4) && w[4] === 0xffff && w[5] === 0) return privateAddress(v4(w[6], w[7]));
+  if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every((x) => x === 0)) return privateAddress(v4(w[6], w[7]));
+  // ::/96（未指定・手元・古い IPv4 互換）はすべて社内扱い
+  if (zeros(6)) return true;
+  const first = w[0];
+  // fc00::/7（社内）・fe80::/10（同じ線の中）・ff00::/8（同報）・2002::/16（6to4。中の IPv4 で見る）
+  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00) return true;
+  if (first === 0x2002) return privateAddress(v4(w[1], w[2]));
+  return false;
 }
 
 // つないでよい行き先か（アドレスと番号）。ふだんは、社内・手元でないアドレスならよい。テストでは差し替える
@@ -81,43 +109,69 @@ export async function okUrl(u: string, allow: Allow = publicOnly): Promise<boole
   return new Promise((ok) => safeLookup(allow, portOf(url))(host, {}, (err) => ok(!err)));
 }
 
-// 外のページを読む（リダイレクトは5段まで、1段ずつ確かめ直す。つなぐアドレスは名前の引きで確かめる。大きすぎる中身は切る）
+// 外のページを読む（リダイレクトは5段まで、1段ずつ確かめ直す。つなぐアドレスは名前の引きで確かめる）
+// 期限は、名前の確かめ・リダイレクト・中身の読み込みを通して1つ（少しずつ届き続けても打ち切る）。大きすぎる中身・途中で切れた中身は失敗にする（PR #312 の ai-review の指摘）
 export async function safeGet(u: string, opts: { allow?: Allow; timeoutMs?: number; maxBytes?: number; headers?: Record<string, string> } = {}): Promise<{ status: number; type: string; url: string; body: Buffer } | null> {
   const allow = opts.allow ?? publicOnly;
-  const end = Date.now() + (opts.timeoutMs ?? 15_000);
-  let url = u;
-  for (let hop = 0; hop <= 5; hop++) {
-    if (!(await okUrl(url, allow))) return null;
-    const target = new URL(url);
-    const res = await new Promise<{ status: number; type: string; location: string | null; body: Buffer } | null>((resolve) => {
-      const lib = target.protocol === "https:" ? https : http;
-      const req = lib.request(target, { method: "GET", headers: { "User-Agent": "Twitterbot/1.0", ...opts.headers }, lookup: safeLookup(allow, portOf(target)), timeout: Math.max(1, end - Date.now()) }, (r) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        r.on("data", (c: Buffer) => {
-          size += c.length;
-          if (size > (opts.maxBytes ?? 2_000_000)) return r.destroy();
-          chunks.push(c);
+  const max = opts.maxBytes ?? 2_000_000;
+  const st: { req: http.ClientRequest | null; over: boolean } = { req: null, over: false };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((ok) => {
+    timer = setTimeout(() => {
+      st.over = true;
+      st.req?.destroy();
+      ok(null);
+    }, opts.timeoutMs ?? 15_000);
+  });
+  const run = async () => {
+    let url = u;
+    for (let hop = 0; hop <= 5; hop++) {
+      if (st.over || !(await okUrl(url, allow)) || st.over) return null;
+      const target = new URL(url);
+      const res = await new Promise<{ status: number; type: string; location: string | null; body: Buffer } | null>((resolve) => {
+        const lib = target.protocol === "https:" ? https : http;
+        const req = lib.request(target, { method: "GET", headers: { "User-Agent": "Twitterbot/1.0", ...opts.headers }, lookup: safeLookup(allow, portOf(target)) }, (r) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          r.on("data", (c: Buffer) => {
+            size += c.length;
+            if (size > max) {
+              resolve(null);
+              r.destroy();
+              return;
+            }
+            chunks.push(c);
+          });
+          // 最後まで届いたときだけ使う（途中で切れたら close だけが来るので失敗）
+          r.on("end", () => resolve({ status: r.statusCode ?? 0, type: String(r.headers["content-type"] ?? ""), location: r.headers.location ?? null, body: Buffer.concat(chunks) }));
+          r.on("close", () => resolve(null));
+          r.on("error", () => resolve(null));
         });
-        r.on("close", () => resolve({ status: r.statusCode ?? 0, type: String(r.headers["content-type"] ?? ""), location: r.headers.location ?? null, body: Buffer.concat(chunks) }));
-        r.on("error", () => resolve(null));
+        st.req = req;
+        req.on("error", () => resolve(null));
+        req.on("close", () => resolve(null));
+        req.end();
       });
-      req.on("timeout", () => req.destroy());
-      req.on("error", () => resolve(null));
-      req.end();
-    });
-    if (!res) return null;
-    if (res.status >= 300 && res.status < 400 && res.location) {
-      try {
-        url = new URL(res.location, url).toString();
-      } catch {
-        return null;
+      if (!res) return null;
+      if (res.status >= 300 && res.status < 400 && res.location) {
+        try {
+          url = new URL(res.location, url).toString();
+        } catch {
+          return null;
+        }
+        continue;
       }
-      continue;
+      return { status: res.status, type: res.type, url, body: res.body };
     }
-    return { status: res.status, type: res.type, url, body: res.body };
+    return null;
+  };
+  try {
+    return await Promise.race([run().catch(() => null), deadline]);
+  } finally {
+    clearTimeout(timer);
+    st.over = true;
+    st.req?.destroy();
   }
-  return null;
 }
 
 // ブラウザ用の中継。つなぐ直前に、実際のアドレスを確かめる（HTTPS は CONNECT、HTTP はそのまま中継する）
@@ -171,22 +225,23 @@ export function startSafeProxy(allow: Allow = publicOnly): Promise<{ port: numbe
   });
 }
 
-// スマホの幅で開き、読み込みを待って最初の画面を撮る。全体で15秒まで（ブラウザの起動・待ち・撮影を含む）
+// スマホの幅で開き、読み込みを待って最初の画面を撮る。全体で15秒まで（名前の確かめ・中継とブラウザの起動・待ち・撮影を含む。PR #312 の ai-review の指摘）
 // 開けない・行けない所・時間切れなら null（呼び出し元は撮れなかったとして扱う）
 export async function shootPage(url: string, opts: { allow?: Allow; timeoutMs?: number } = {}): Promise<Buffer | null> {
   const allow = opts.allow ?? publicOnly;
-  if (!(await okUrl(url, allow))) return null;
-  const proxy = await startSafeProxy(allow);
-  let browser: Awaited<ReturnType<typeof launchBrowser>> = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let over = false;
+  let proxy: { port: number; close: () => void } | null = null;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> = null;
   const deadline = new Promise<null>((ok) => { timer = setTimeout(() => ok(null), opts.timeoutMs ?? 15_000); });
   const work = (async () => {
+    if (!(await okUrl(url, allow)) || over) return null;
+    proxy = await startSafeProxy(allow);
+    if (over) return null;
     // 中継だけを通す（手元のアドレスも中継に回す）。WebRTC も中継を通らない通信はしない
     browser = await launchBrowser({ proxy: { server: `http://127.0.0.1:${proxy.port}`, bypass: "<-loopback>" }, args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] });
-    if (!browser) return null;
-    // 起動している間に時間切れになったら、ここで閉じる（閉じ忘れたブラウザを残さない）
-    if (over) return null;
+    // 起動している間に時間切れになったら、ここでやめる（閉じるのは下の close）
+    if (!browser || over) return null;
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, locale: "ja-JP", acceptDownloads: false, serviceWorkers: "block" });
     const page = await ctx.newPage();
     const res = await page.goto(url, { waitUntil: "load", timeout: 12_000 }).catch(() => null);
@@ -199,10 +254,12 @@ export async function shootPage(url: string, opts: { allow?: Allow; timeoutMs?: 
   } finally {
     over = true;
     clearTimeout(timer);
-    // 起動の途中で時間切れになったときも、起動し終えたら閉じる（待たない）
-    const close = () => (browser as Awaited<ReturnType<typeof launchBrowser>>)?.close().catch(() => {});
+    // 時間切れのあとに起動し終えたブラウザ・中継も閉じる（待たない）
+    const close = async () => {
+      await (browser as Awaited<ReturnType<typeof launchBrowser>>)?.close().catch(() => {});
+      (proxy as { close: () => void } | null)?.close();
+    };
     void work.then(close);
     await close();
-    proxy.close();
   }
 }

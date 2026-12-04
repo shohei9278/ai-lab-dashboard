@@ -82,6 +82,9 @@ test("1回のアイデア出しの材料（PR #312 の ai-review の指摘）: �
   db().prepare("DELETE FROM user_wants").run();
   for (let i = 1; i <= 3; i++) add(600 + i, "search", i);
   want(601, 5);
+  // 実験枠だけの回は、投稿を選ばず印も付けない（PR #312 の ai-review の指摘）
+  assert.deepEqual(ideaMaterials(false, true, false).viral, []);
+  assert.equal(usedOf().length, 0);
   const m = ideaMaterials(false);
   assert.equal(m.viral.length, 3);
   assert.deepEqual(m.wants, []);
@@ -146,7 +149,11 @@ test("「欲しい」の声（運営者が決めた）: 役に立つ・需要を
 
 test("リンク先を開く（運営者が決めた）: 社内・手元のアドレスには行かない（名前が指すアドレスも、つなぐときに確かめる）", async () => {
   for (const ip of ["10.0.0.1", "127.0.0.1", "169.254.169.254", "172.16.5.1", "192.168.1.1", "100.64.0.1", "0.0.0.0", "::1", "fd12:3456::1", "fe80::1", "::ffff:10.0.0.1"]) assert.equal(privateAddress(ip), true, ip);
-  for (const ip of ["8.8.8.8", "172.32.0.1", "2001:4860:4860::8888"]) assert.equal(privateAddress(ip), false, ip);
+  for (const ip of ["8.8.8.8", "172.32.0.1", "2001:4860:4860::8888", "::ffff:808:808"]) assert.equal(privateAddress(ip), false, ip);
+  // IPv6 に IPv4 を埋め込んだ書き方は、16進でも中の IPv4 で判定する（URL を読むと 16進に直される。PR #312 の ai-review の指摘）
+  for (const ip of ["::ffff:7f00:1", "::ffff:a00:1", "::ffff:0:a00:1", "64:ff9b::7f00:1", "2002:7f00:1::1", "::127.0.0.1", "::"]) assert.equal(privateAddress(ip), true, ip);
+  assert.equal(new URL("http://[::ffff:127.0.0.1]/").hostname, "[::ffff:7f00:1]");
+  for (const u of ["http://[::ffff:127.0.0.1]/", "http://[::ffff:7f00:1]:3000/", "http://[::ffff:10.0.0.1]/"]) assert.equal(await okUrl(u), false, u);
   assert.equal(publicHttpUrl("https://example.com/app"), true);
   for (const u of ["http://localhost:3000", "http://ai-lab.railway.internal/", "ftp://example.com/", "javascript:alert(1)", "http://intranet/", "こわれた"]) assert.equal(publicHttpUrl(u), false, u);
   for (const u of ["http://10.1.2.3/", "http://[::1]/", "http://127.0.0.1:9/"]) assert.equal(await okUrl(u), false, u);
@@ -169,6 +176,13 @@ async function twoServers() {
   const portB = (b.address() as AddressInfo).port;
   const a = http.createServer((req, res) => {
     if (req.url === "/redirect") return void res.writeHead(302, { Location: `http://127.0.0.1:${portB}/secret` }).end();
+    if (req.url === "/slow") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      const t = setInterval(() => res.write("."), 50);
+      res.on("close", () => clearInterval(t));
+      setTimeout(() => { clearInterval(t); res.end(); }, 5000);
+      return;
+    }
     if (req.url === "/og") return void res.writeHead(200, { "Content-Type": "text/html" }).end(`<meta property="og:title" content="外のページ"><meta property="og:image" content="http://127.0.0.1:${portB}/og.png">`);
     res.writeHead(200, { "Content-Type": "text/html" }).end(`<html><body style="background:#fff"><h1>ツール</h1><img src="http://127.0.0.1:${portB}/img.png"><script>fetch("http://127.0.0.1:${portB}/api").catch(()=>{})</script></body></html>`);
   });
@@ -185,6 +199,12 @@ test("リンク先を開く（PR #312 の ai-review の指摘）: サーバー�
     assert.equal(ok?.status, 200);
     assert.equal(await safeGet(`http://127.0.0.1:${s.portA}/redirect`, { allow: s.allow }), null);
     assert.equal(await safeGet(`http://127.0.0.1:${s.portB}/og.png`, { allow: s.allow }), null, "ページが指定した OGP 画像の URL も確かめる");
+    // 大きすぎる中身は、途中まで読んだものを返さずに失敗にする（PR #312 の ai-review の指摘）
+    assert.equal(await safeGet(`http://127.0.0.1:${s.portA}/`, { allow: s.allow, maxBytes: 10 }), null);
+    // 期限は、通しで1つ（少しずつ届き続けても打ち切る）
+    const t = Date.now();
+    assert.equal(await safeGet(`http://127.0.0.1:${s.portA}/slow`, { allow: s.allow, timeoutMs: 300 }), null);
+    assert.ok(Date.now() - t < 2000, `待った時間 ${Date.now() - t}ms`);
     assert.deepEqual(s.hitsB, []);
   } finally {
     s.close();

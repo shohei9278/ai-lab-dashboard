@@ -205,10 +205,11 @@ export function postAllowed(platform: string, kind: "promo" | "plain", projectId
 }
 
 // 最初の届け方の文から、投稿に付けるもの（動画・画像）を読む。どちらも書いていなければ null（文とリンクだけ）
+// 付ける物そのものの言葉だけで見る（「結果画面へのリンク」「完成見本を見せる」のような、付けない書き方で手の投稿を頼まないように。PR #312 の ai-review の指摘）
 export function firstChannelMedia(text: string | null | undefined): "video" | "image" | null {
   if (!text) return null;
   if (/動画|ムービー|録画|GIF|gif/.test(text)) return "video";
-  if (/画像|写真|スクショ|スクリーンショット|見本|画面/.test(text)) return "image";
+  if (/画像|写真|スクショ|スクリーンショット/.test(text)) return "image";
   return null;
 }
 
