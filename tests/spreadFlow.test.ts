@@ -331,3 +331,39 @@ test("当たりの兆しで休む日: 毎日の自動実行の時点の数字で
   assert.equal(planPausedForHot(), false);
   db().prepare("DELETE FROM daily_plans WHERE day = ?").run(day);
 });
+
+test("当たりの兆しで休む日: 宣伝も直しも予定にない兆しの案件が1件でもある日は、「広がる」までは休まない（12/4 に運営者が決めた）", () => {
+  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+  const clear = () => {
+    db().prepare("DELETE FROM plan_tasks WHERE plan_id IN (SELECT id FROM daily_plans WHERE day = ?)").run(day);
+    db().prepare("DELETE FROM daily_plans WHERE day = ?").run(day);
+  };
+  // tasks: [種類, 案件の番号, 状態]
+  const put = (tasks: [string, number | null, string][]) => {
+    clear();
+    const content = { pause_reason: "当たりの兆し（#78 石割り: 昨日跳ねた）。新しい案件づくりを休み、この案件に集中する", pause_hot: true, hot_ids: [78, 64] };
+    const id = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content, pause_new) VALUES (?, 'gpt-6.2-sol', ?, 1)").run(day, JSON.stringify(content)).lastInsertRowid);
+    for (const [kind, pid, status] of tasks) {
+      db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, project_id, angle, reason, status) VALUES (?, '21:00', ?, 'x', ?, 'a', 'r', ?)").run(id, kind, pid, status);
+    }
+  };
+  // 兆しの案件にも何もせず、ほかの案件の宣伝と普通の投稿だけ → 「広がる」は作る
+  put([["plain", null, "pending"], ["promo", 99, "pending"]]);
+  assert.equal(planPausedForHot(), false);
+  // 12/4 の計画: 兆しの #64 には宣伝があるが、いちばん跳ねた #78 には何もしない → 「広がる」は作る
+  put([["plain", null, "pending"], ["promo", 64, "pending"]]);
+  assert.equal(planPausedForHot(), false);
+  // 兆しの案件それぞれに宣伝か直しがある（直しは済んだものも数える）→ 「広がる」も休む
+  put([["promo", 64, "pending"], ["improve", 78, "done"]]);
+  assert.equal(planPausedForHot(), true);
+  // 兆しの案件の宣伝を、運営者が取りやめた → その案件には何もしないので「広がる」は作る
+  put([["promo", 64, "pending"], ["promo", 78, "cancelled"]]);
+  assert.equal(planPausedForHot(), false);
+  // 予定が1件もない
+  put([]);
+  assert.equal(planPausedForHot(), false);
+  // 毎日の自動実行の判定: 兆しで休まない日は、「広がる」以外だけを休む
+  const r = pausedDaily("当たりの兆し", { spreadOnPause: true, blocks: {}, used: [], hot: planPausedForHot() });
+  assert.ok("blocks" in r && !r.blocks.spread && !!r.blocks.useful);
+  clear();
+});

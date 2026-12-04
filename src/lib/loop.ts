@@ -3633,7 +3633,7 @@ const gDaily = globalThis as unknown as { __aiLabDailyRunning?: boolean };
 
 // 朝会が「新しい案件づくりを休む」と決めた日の、毎日の自動実行の扱い
 // 「広がる」はほかと別の枠で数えるので、設定（spreadOnPause）がオンなら、ほかのねらいだけを休んで「広がる」は作る（12/2 に運営者が決めた）
-// 朝会が当たりの兆しで休むと決めた日（その案件に集中する日。plan.ts の planPausedForHot）・「広がる」を出せない日（枠・1日の上限・「広がる」の配分だけが0）は、今までどおりすべて休む
+// 朝会が当たりの兆しで休むと決めた日（兆しの案件それぞれの宣伝か直しを予定に入れて集中する日。plan.ts の planPausedForHot。何もしない兆しの案件が1件でもある日は「広がる」を作る。12/4 に運営者が決めた）・「広がる」を出せない日（枠・1日の上限・「広がる」の配分だけが0）は、今までどおりすべて休む
 // 配分がすべて0は「どのねらいも同じ重さ」の意味（ふだんの日と同じ）なので、「広がる」も作る
 export function pausedDaily(paused: string, o: { spreadOnPause: boolean; blocks: Partial<Record<Aim, string>>; used: readonly Aim[]; hot: boolean }):
   { skip: string } | { blocks: Partial<Record<Aim, string>> } {
