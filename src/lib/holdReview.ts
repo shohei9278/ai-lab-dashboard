@@ -14,7 +14,8 @@ import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, log
 //   - 前にこの見直しで集客に戻した案件が、またお休みのまま決まらなかったら、利用率が目標以上でなければ撤退（戻す・休むを繰り返さないため。目標以上なら AI が決める）
 // - 14日から7日にした（12/5 に運営者が決めた。休む理由の多くが、もう当てはまらなくなっていたため）
 export const UNDECIDED_HOLD_DAYS = 7;
-export const HOLD_REVIEWS_PER_DAY = 3;
+// 3件から10件にした（12/5 に運営者が決めた。結論の付いていないお休みが22件残っていて、3件では片付くまで1週間ほどかかるため）
+export const HOLD_REVIEWS_PER_DAY = 10;
 
 type Review = { decision: "resume" | "kill"; reason: string };
 const isReview = (v: unknown): v is Review => isObj(v) && (v.decision === "resume" || v.decision === "kill") && isStr(v.reason) && !!v.reason.trim();

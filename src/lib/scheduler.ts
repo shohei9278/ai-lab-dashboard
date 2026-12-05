@@ -92,7 +92,7 @@ async function tickNow() {
   if (publishingConfigured()) {
     await retryFailedPublishing().catch((e) => logEvent(null, "system", "publish-retry-error", `公開・受付終了のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   }
-  // 再開日のないお休みを、集客に戻すか撤退かに決める（決まりで決まるものはすぐ。それ以外は7日たったら AI が1日に3件まで。AIの費用は1件 数円。holdReview.ts。12/5 に運営者が決めた）
+  // 再開日のないお休みを、集客に戻すか撤退かに決める（決まりで決まるものはすぐ。それ以外は7日たったら AI が1日に10件まで。AIの費用は1件 数円。holdReview.ts。12/5 に運営者が決めた）
   await reviewUndecidedHolds().catch((e) => logEvent(null, "system", "hold-review-error", `お休みの見直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 撤退のときに書けなかった教訓を書き直す（1日に2件まで）
   await retryMissingLessons().catch((e) => logEvent(null, "system", "lesson-error", `教訓の書き直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));

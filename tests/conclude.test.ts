@@ -187,7 +187,8 @@ test("1日に AI で見直すのは決めた件数まで", async () => {
   db().prepare("DELETE FROM events WHERE kind IN ('hold-review', 'hold-review-error')").run();
   db().prepare("UPDATE projects SET stage = 'killed' WHERE stage = 'hold'").run();
   const now = Date.now();
-  const ids = [0, 1, 2, 3, 4].map(() => {
+  assert.equal(HOLD_REVIEWS_PER_DAY, 10);
+  const ids = Array.from({ length: HOLD_REVIEWS_PER_DAY + 2 }, () => {
     const id = add({ stage: "hold" });
     db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(now - 30 * 86_400_000));
     return id;
