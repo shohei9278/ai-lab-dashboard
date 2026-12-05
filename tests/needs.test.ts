@@ -123,3 +123,30 @@ test("人の作業待ち（12/3 に運営者が決めた）: 保存の場所・�
   assert.equal(getProject(wait)!.needs_done, 0);
   assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'needs-wait'").get(wait));
 });
+
+test("人の作業待ち: 7日を超えたら1回だけ知らせる。要るものが今は止めずに作れる種類なら、「済み」ですぐ作り始めると書く（12/5 に運営者が決めた。#63 が17日止まっていた）", async () => {
+  const { remindStaleNeeds } = await import("../src/lib/loop");
+  const { NEEDS_REMIND_DAYS } = await import("../src/lib/needs");
+  const old = (needs: unknown, days: number, demo = 0) => {
+    const id = add(needs, { demo });
+    db().prepare("UPDATE projects SET created_at = datetime('now', ?) WHERE id = ?").run(`-${days} days`, id);
+    return id;
+  };
+  const reminds = (id: number) => db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'needs-remind'").all(id) as { message: string }[];
+  const free = old([{ kind: "ai", what: "その場で答えるAI", why: "w" }, { kind: "store", what: "最短の説明", why: "w" }], NEEDS_REMIND_DAYS + 10);
+  const asset = old([{ kind: "asset", what: "効果音", why: "w" }], NEEDS_REMIND_DAYS + 1);
+  const young = old([{ kind: "asset", what: "絵", why: "w" }], NEEDS_REMIND_DAYS - 1);
+  const demo = old([{ kind: "asset", what: "絵", why: "w" }], NEEDS_REMIND_DAYS + 3, 1);
+  remindStaleNeeds();
+  assert.equal(reminds(free).length, 1);
+  assert.match(reminds(free)[0].message, /人の作業待ちが17日続いています（その場でAIを呼ぶ: その場で答えるAI \/ 保存の場所: 最短の説明）。要るものはどれも、今は止めずに作れる種類です/);
+  assert.equal(reminds(asset).length, 1);
+  assert.match(reminds(asset)[0].message, /用意できたら案件の画面で「済み」にしてください/);
+  assert.equal(reminds(young).length, 0);
+  assert.equal(reminds(demo).length, 0);
+  // 2回目は知らせない
+  remindStaleNeeds();
+  assert.equal(reminds(free).length, 1);
+  assert.equal(reminds(asset).length, 1);
+  db().prepare("UPDATE projects SET stage = 'rejected' WHERE id IN (?, ?, ?, ?)").run(free, asset, young, demo);
+});
