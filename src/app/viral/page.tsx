@@ -50,7 +50,7 @@ export default async function ViralPage() {
         <section className="card space-y-3 p-4">
           <h2 className="font-bold">定期の自動検索</h2>
           <p className="text-xs text-muted">
-            前回の検索の日から決めた日数ごとに、朝{VIRAL_SEARCH_HOUR}時（日本時間）に検索します。取り込んだ投稿は、本文のリンク先の最初の画面を外の画面撮影サービス（Microlink）で撮り、AIが本文・画像・リンク先の題名と説明・実際の画面を見てまとめます（知らない人のリンクを、このサーバーの中では開きません。Microlink に送るのはリンクの URL だけで、撮った画面は保存しません）。撮れるのは1日{microlinkPerDay()}件までで、撮れなかった分は次の日に撮ります（運営者が入れた投稿が先）。アイデア出しは検索を待たず、それまでにまとめ終えた投稿のうち、リンク先の画面を撮れたものを使います。
+            前回の検索の日から決めた日数ごとに、朝{VIRAL_SEARCH_HOUR}時（日本時間）に検索します。取り込んだ投稿は、本文のリンク先の最初の画面を外の画面撮影サービス（Microlink）で撮り、AIが本文・画像・リンク先の題名と説明・実際の画面を見てまとめます（知らない人のリンクを、このサーバーの中では開きません。Microlink に送るのはリンクの URL だけで、撮った画面は保存しません）。撮れるのは1日{microlinkPerDay()}件までで、上限や混み合いで見送った投稿は、翌日以降、枠が空いたときに順に撮ります（運営者が入れた投稿が先。取り込んでから{VIRAL_SHOT_DAYS}日まで。リンクがない・開けなかった投稿は撮り直しません）。アイデア出しは検索を待たず、それまでにまとめ終えた投稿のうち、リンク先の画面を撮れたものを使います。
             話題の投稿は、伸びたあとに読めるよう、生まれてから{s.viralLagDays}日以上たった投稿を読みます。前回読み終えた所から読むので、同じ投稿を読み直さず、読み落としもしません（日数を増やしたときは、増やした日数ぶん、話題の投稿を読まない日が続きます）。
             日本語は、作った人の投稿（「個人開発」「リリースしました」など）・使った人のシェア（診断・メーカーなど）・便利なものの紹介（「神ツール」など）・遊び（「ゲーム作りました」「#unity1week」など）・毎日遊ぶもの（「日替わり」など）・収益化の話・個人が作ったものを置く場所（github.io・vercel.app など）へのリンク・占いや心理テスト・クイズ・AIで作ったもの・メーカーの {VIRAL_QUERIES.length}種類を読みます。
             アイデアの参考に、海外で伸びた英語の投稿（作って公開したツール・ブラウザゲーム・結果を見せ合う遊び）も {VIRAL_QUERIES_EN.length}種類読みます。
@@ -96,7 +96,7 @@ export default async function ViralPage() {
 
       <section className="space-y-2">
         <h2 className="font-bold">集めた投稿（{ok.length}件{waiting ? `・まとめ中 ${waiting}件` : ""}）</h2>
-        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件（アイデア出しに渡すのはこの投稿だけ）{shotWait ? `・まだ撮っていない ${shotWait}件（1日の上限の分ずつ撮ります）` : ""}・アイデア出しに渡したことがある投稿 {usedN}件</p>
+        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件（アイデア出しに渡すのはこの投稿だけ）{shotWait ? `・まだ撮っていない ${shotWait}件（枠が空いたときに順に撮ります）` : ""}・アイデア出しに渡したことがある投稿 {usedN}件</p>
         {rows.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">まだありません。</div>
         ) : (
@@ -150,7 +150,7 @@ function ShotBadge({ shot, old }: { shot: number | null; old: boolean }) {
     shot === 1 ? ["📷 リンク先の画面を撮った（アイデア出しに渡す）", "var(--good)"]
     : shot === 0 ? ["画面は撮れなかった（リンクがない・開けなかった。アイデア出しには渡さない）", "var(--muted)"]
     : old ? [`画面は撮っていない（取り込んでから${VIRAL_SHOT_DAYS}日を過ぎたので、もう撮らない）`, "var(--muted)"]
-    : ["画面はまだ撮っていない（次の撮影で撮る）", "var(--muted)"];
+    : ["画面はまだ撮っていない（枠が空いたときに順に撮る）", "var(--muted)"];
   return <p className="text-xs font-medium" style={{ color }} data-shot={shot ?? "none"}>{label}</p>;
 }
 
