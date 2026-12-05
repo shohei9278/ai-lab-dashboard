@@ -542,4 +542,12 @@ test("試し（PR #320 の ai-review の指摘）: 判定に回したまま翌�
   const r = row(t.id);
   assert.deepEqual([r.status, r.extended, r.judge_at], ["open", 0, t.judge_at], "延ばしも閉じもしない");
   assert.deepEqual([r.final_post_visits, r.final_post_conversions], [3, 1]);
+  // 下限を確かめたときの全体の数字（訪問12）を残し、判定の材料と最終結果にも、訂正後の数字（訪問4）ではなくその数字を使う（PR #320 の ai-review の指摘）
+  assert.deepEqual([r.final_visits, r.final_conversions], [12, 2]);
+  const text = trialsText(due, Date.parse("2026-11-29T23:00:00Z"));
+  assert.match(text, /今の数字: 訪問12・登録\/利用2（うち、この間の投稿の専用リンクから: 訪問3・利用1（判定の時点）／それ以外: 訪問9・利用1）/);
+  assert.doesNotMatch(text, /訪問4・/);
+  assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "利用が2" }], due, "claude-opus-5-5"), 1);
+  const d = row(t.id);
+  assert.deepEqual([d.status, d.verdict, d.final_visits, d.final_conversions, d.final_post_visits, d.final_post_conversions], ["decided", "win", 12, 2, 3, 1]);
 });
