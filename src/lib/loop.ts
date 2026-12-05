@@ -168,7 +168,16 @@ export function projectTitle(id: number): string {
   return t ? `【${t}】` : "";
 }
 
-function setStage(projectId: number, stage: Stage) {
+// 撤退（killed）にするときは、公開を残すか（public_kept）も同じ1回の書き込みで決める
+// （撤退にしたあと、残す印を付ける前にサーバーが落ちると、閉じ忘れのやり直しが、残すはずの公開を閉じるため。PR #318 の ai-review の指摘）
+// keepPublic: false なら、残せるツールでも残さない（人が「出すべきでなかった」と止めたとき）
+function setStage(projectId: number, stage: Stage, opts: { keepPublic?: boolean } = {}) {
+  if (stage === "killed") {
+    const p = getProject(projectId);
+    const keep = opts.keepPublic !== false && !!p?.public_slug && keepsPublicAfterEnd(p) ? 1 : 0;
+    db().prepare("UPDATE projects SET stage = ?, public_kept = ?, updated_at = datetime('now') WHERE id = ?").run(stage, keep, projectId);
+    return;
+  }
   db().prepare("UPDATE projects SET stage = ?, updated_at = datetime('now') WHERE id = ?").run(stage, projectId);
 }
 
@@ -2417,6 +2426,7 @@ ${improveOk ? `- improve: 訪問者は来ているが、${c.noun}につながっ
     : "";
   return {
     all,
+    capped,
     system: `あなたは事業の撤退判断を担当するアナリストです。${isTool ? "対象は、紹介ページの中ですぐ使える「動くツール」です。" : ""}集客の数字を見て、判断します。${spreadNote}
 ${options}
 ${budgetRule(s)}
@@ -2454,7 +2464,8 @@ export async function judge(projectId: number, trigger: JudgeTrigger = "visits")
   const d = await callJson<Decision>({ purpose: "判断", projectId, system: `${prompt.system}\n${EXTRAS_RULE}`, user: prompt.user, validate: isDecision });
   takeExtras(d, { modelId: getSettings().loopModel, scene: "撤退・継続の判断", projectId });
   // 回数の上限で外した選択肢を選んだら、撤退に読み替える（指示で選べなくしているが、念のため）
-  const capped = cappedChoices(p)[d.decision as "rethink" | "collect" | "improve"];
+  // 読み替えるのは、指示を作ったときに外していたものだけ（返事を待つ間に設定が変わっても、AIが選べたものは撤退にしない。PR #318 の ai-review の指摘）
+  const capped = prompt.capped[d.decision as "rethink" | "collect" | "improve"];
   if (capped) {
     logEvent(projectId, "system", "choice-capped", `AIは「${DECISION_LABEL[d.decision]}」を選びましたが、${capped}ので、撤退に読み替えます`);
     d.decision = "kill";
@@ -2603,7 +2614,7 @@ export async function reviewAutoPublished(projectId: number, verdict: "ok" | "ba
     return;
   }
   if (verdict === "bad" && stop && !["killed", "rejected"].includes(p.stage)) {
-    setStage(projectId, "killed");
+    setStage(projectId, "killed", { keepPublic: false });
     db().prepare("UPDATE projects SET end_reason = 'stopped' WHERE id = ?").run(projectId);
     await closePublic(projectId, { force: true });
     logEvent(projectId, "human", "stop", "あとから確認した結果、公開を止めました");
@@ -3457,8 +3468,8 @@ async function closePublic(projectId: number, opts: { force?: boolean } = {}) {
     db().prepare("UPDATE projects SET notify_status = 'pending' WHERE id = ?").run(projectId);
     logEvent(projectId, "system", "notify-pending", "事前登録してくれた人への連絡と、メールアドレスの削除が必要です");
   }
-  if (!opts.force && p.public_slug && keepsPublicAfterEnd(p)) {
-    db().prepare("UPDATE projects SET public_kept = 1 WHERE id = ?").run(projectId);
+  // 残すかは、撤退にしたとき（setStage）に決めてある
+  if (!opts.force && p.public_kept === 1) {
     logEvent(projectId, "system", "keep-public", "撤退しましたが、ブラウザの中だけで動くツールなので、公開のまま残しました（宣伝・判断・改善は止めます）");
     return;
   }
@@ -3750,17 +3761,25 @@ export async function concludeProject(projectId: number, why: string, note = "",
 // 撤退のときに教訓を書けなかった案件（lesson-error があり、教訓がない）を、1日に LESSON_RETRIES_PER_DAY 件まで書き直す（PR #318 の ai-review の指摘）
 // 予算の上限・緊急停止なら止めて、次の日にやり直す
 export const LESSON_RETRIES_PER_DAY = 2;
+// 書き直す教訓の候補（limit 件まで）
+// 最後の撤退（conclude）のあとに教訓の失敗があり、その撤退より後の教訓がないもの（前に続けると決めたときの教訓があっても、撤退の教訓は別。PR #318 の ai-review の指摘）
+// 今日すでに書き直しを試したものは除き、試したことがないもの・前に試したのが古いものから選ぶ（失敗し続ける1件が、毎日先頭に来て後ろを止めないように）
+export function lessonsToRetry(limit: number): { id: number; why: string | null }[] {
+  return db().prepare(
+    `SELECT p.id, c.message AS why FROM projects p
+     JOIN events c ON c.id = (SELECT MAX(e.id) FROM events e WHERE e.project_id = p.id AND e.kind = 'conclude')
+     WHERE p.stage = 'killed' AND p.demo = 0
+       AND EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-error' AND e.id > c.id)
+       AND NOT EXISTS (SELECT 1 FROM lessons l WHERE l.project_id = p.id AND l.at >= c.at)
+       AND NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-retry' AND date(e.at, '+9 hours') = ?)
+     ORDER BY COALESCE((SELECT MAX(e.at) FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-retry'), ''), p.id LIMIT ?`,
+  ).all(jstToday(), limit) as { id: number; why: string | null }[];
+}
 export async function retryMissingLessons(): Promise<number> {
   const done = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'lesson-retry' AND date(at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
   const left = LESSON_RETRIES_PER_DAY - done;
   if (left <= 0) return 0;
-  const rows = db().prepare(
-    `SELECT p.id, (SELECT e.message FROM events e WHERE e.project_id = p.id AND e.kind = 'conclude' ORDER BY e.id DESC LIMIT 1) AS why FROM projects p
-     WHERE p.stage = 'killed' AND p.demo = 0
-       AND EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-error')
-       AND NOT EXISTS (SELECT 1 FROM lessons l WHERE l.project_id = p.id)
-     ORDER BY p.id LIMIT ?`,
-  ).all(left) as { id: number; why: string | null }[];
+  const rows = lessonsToRetry(left);
   let n = 0;
   for (const r of rows) {
     logEvent(r.id, "system", "lesson-retry", "撤退のときに書けなかった教訓を、書き直します");

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, saveSettings, type ProjectRow } from "../src/lib/db";
 import { GuardError } from "../src/lib/ai";
 import { UNDECIDED_HOLD_DAYS, holdsToReview, reviewHold, reviewUndecidedHolds, ruleConclusion } from "../src/lib/holdReview";
-import { LESSON_RETRIES_PER_DAY, MAX_COLLECT, MAX_RETHINK, cappedChoices, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
+import { LESSON_RETRIES_PER_DAY, MAX_COLLECT, MAX_RETHINK, cappedChoices, lessonsToRetry, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
 import { resultNote } from "../src/lib/projectStatus";
 
 // 案件に結論を付ける（12/5 に運営者が決めた）
@@ -250,4 +250,37 @@ test("続けると決める前の「様子を見る」は2回まで。全自動�
   // 全自動でない案件の改善は、今までどおり人の判断に回すので外さない
   db().prepare("UPDATE projects SET growth_phase = 0, mode = 'manual' WHERE id = ?").run(id);
   assert.ok(!cappedChoices(row(id)).improve);
+});
+
+test("教訓の書き直しは、最後の撤退より後の教訓がないものだけ。今日試したものは除き、試したことがないものから選ぶ（PR #318 の ai-review の指摘）", () => {
+  const ev = (id: number, kind: string, at: string) => db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', ?, 'm', ?)").run(id, kind, at);
+  const killedWith = (lessonAt: string | null) => {
+    const id = add({ stage: "killed" });
+    if (lessonAt) db().prepare("INSERT INTO lessons (project_id, text, at) VALUES (?, 't', ?)").run(id, lessonAt);
+    ev(id, "conclude", "2026-12-01 00:00:00");
+    ev(id, "lesson-error", "2026-12-01 00:00:01");
+    return id;
+  };
+  const oldLesson = killedWith("2026-11-20 00:00:00"); // 続けると決めたときの教訓だけ
+  const done = killedWith("2026-12-01 00:00:05"); // 撤退の教訓がある
+  const triedToday = killedWith(null);
+  db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'system', 'lesson-retry', 'm')").run(triedToday);
+  const triedBefore = killedWith(null);
+  ev(triedBefore, "lesson-retry", "2026-12-02 00:00:00");
+  const never = killedWith(null);
+  const ids = lessonsToRetry(1000).map((r) => r.id);
+  assert.ok(ids.includes(oldLesson));
+  assert.ok(!ids.includes(done) && !ids.includes(triedToday));
+  assert.ok(ids.indexOf(never) < ids.indexOf(triedBefore));
+});
+
+test("撤退にするときに、公開を残すかも一緒に決める。人が止めたときは残さない（PR #318 の ai-review の指摘）", async () => {
+  const kept = add();
+  await concludeProject(kept, "当たらなかった");
+  assert.equal(row(kept).public_kept, 1);
+  const stopped = add();
+  db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(stopped);
+  await reviewAutoPublished(stopped, "bad", "", true);
+  assert.equal(row(stopped).stage, "killed");
+  assert.equal(row(stopped).public_kept, 0);
 });
