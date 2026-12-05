@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { reviewHistory, type PrComment } from "./ai-review-history";
 import { OMITTED, omittedNote } from "./ai-review-omitted";
-import { askReviewer, parseReview, reviewComment, reviewInput, reviewInstructions } from "./ai-review-core";
+import { askReviewer, decidedSection, parseReview, reviewComment, reviewInput, reviewInstructions } from "./ai-review-core";
 
 const { OPENAI_API_KEY, GEMINI_API_KEY, GITHUB_TOKEN, GITHUB_REPOSITORY, BASE_SHA, HEAD_SHA, PR_NUMBER, PR_BODY } = process.env;
 const REVIEWER = process.env.REVIEWER === "gemini" ? "gemini" : "gpt";
@@ -44,10 +44,12 @@ async function main() {
   const omitted = omittedNote(execFileSync("git", ["diff", "--numstat", range, "--", ...OMITTED], { encoding: "utf8" }));
   if (!full.trim()) return console.log("差分がないため、AIのレビューを飛ばしました");
   const history = reviewHistory(await pastComments());
-  const { input, cut } = reviewInput({ prBody: PR_BODY, history, omitted, diff: full });
-  const text = await askReviewer(REVIEWER, reviewInstructions({ autoPr: false, withHistory: !!history }), input, { openai: OPENAI_API_KEY, gemini: GEMINI_API_KEY });
+  // 「直さないと決めたこと」は、運営者の判断として別に渡す（要件の一部として読まれ、同じ種類の指摘が何度も出ていたため。12/5 に運営者が決めた）
+  const decided = decidedSection(PR_BODY);
+  const { input, cut } = reviewInput({ prBody: PR_BODY, history, omitted, diff: full, decided });
+  const text = await askReviewer(REVIEWER, reviewInstructions({ autoPr: false, withHistory: !!history, decided: !!decided }), input, { openai: OPENAI_API_KEY, gemini: GEMINI_API_KEY });
   const r = parseReview(REVIEWER, text, cut);
-  await comment(reviewComment(r, "参考意見です。デプロイは止めません。採用するかは人が判断します。", !!history));
+  await comment(reviewComment(r, "参考意見です。デプロイは止めません。採用するかは人が判断します。", !!history || !!decided, true));
   const findings = r.findings;
   console.log(`指摘 ${findings.length}件をコメントしました`);
 }
