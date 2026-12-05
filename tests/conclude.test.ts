@@ -219,6 +219,8 @@ test("撤退のあとも公開のまま残したツールを、人が「出す�
 
 test("撤退のときに書けなかった教訓は、1日に決めた件数まで書き直す", async () => {
   db().prepare("DELETE FROM events WHERE kind = 'lesson-retry'").run();
+  // 撤退から時間がたったものだけが対象なので、ここまでのテストの撤退を2時間前にする
+  db().prepare("UPDATE events SET at = datetime('now', '-2 hours') WHERE kind = 'conclude'").run();
   const before = (db().prepare("SELECT COUNT(*) AS n FROM projects p WHERE stage = 'killed' AND EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-error') AND NOT EXISTS (SELECT 1 FROM lessons l WHERE l.project_id = p.id)").get() as { n: number }).n;
   assert.ok(before > LESSON_RETRIES_PER_DAY); // ここまでのテストの撤退は、AIのキーがないので教訓を書けていない
   const retries = () => (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'lesson-retry'").get() as { n: number }).n;
@@ -252,7 +254,7 @@ test("続けると決める前の「様子を見る」は2回まで。全自動�
   assert.ok(!cappedChoices(row(id)).improve);
 });
 
-test("教訓の書き直しは、最後の撤退より後の教訓がないものだけ。今日試したものは除き、試したことがないものから選ぶ（PR #318 の ai-review の指摘）", () => {
+test("教訓の書き直しは、最後の撤退から時間がたち、それより後の教訓がないものだけ。今日試したものは除き、試したことがないものから選ぶ（PR #318 の ai-review の指摘）", () => {
   const ev = (id: number, kind: string, at: string) => db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', ?, 'm', ?)").run(id, kind, at);
   const killedWith = (lessonAt: string | null) => {
     const id = add({ stage: "killed" });
@@ -268,8 +270,15 @@ test("教訓の書き直しは、最後の撤退より後の教訓がないも�
   const triedBefore = killedWith(null);
   ev(triedBefore, "lesson-retry", "2026-12-02 00:00:00");
   const never = killedWith(null);
+  // 教訓を書いている途中でサーバーが止まり、失敗の記録がないもの（撤退から時間がたっていれば書き直す）
+  const crashed = add({ stage: "killed" });
+  ev(crashed, "conclude", "2026-12-01 00:00:00");
+  // 撤退したばかりのもの（まだ教訓を書いている途中かもしれないので、書き直さない）
+  const justNow = add({ stage: "killed" });
+  db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'system', 'conclude', 'm')").run(justNow);
   const ids = lessonsToRetry(1000).map((r) => r.id);
-  assert.ok(ids.includes(oldLesson));
+  assert.ok(ids.includes(oldLesson) && ids.includes(crashed));
+  assert.ok(!ids.includes(justNow));
   assert.ok(!ids.includes(done) && !ids.includes(triedToday));
   assert.ok(ids.indexOf(never) < ids.indexOf(triedBefore));
 });

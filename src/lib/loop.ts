@@ -3758,22 +3758,24 @@ export async function concludeProject(projectId: number, why: string, note = "",
   }
 }
 
-// 撤退のときに教訓を書けなかった案件（lesson-error があり、教訓がない）を、1日に LESSON_RETRIES_PER_DAY 件まで書き直す（PR #318 の ai-review の指摘）
+// 撤退のときに教訓を書けなかった案件（撤退から時間がたっても教訓がない）を、1日に LESSON_RETRIES_PER_DAY 件まで書き直す（PR #318 の ai-review の指摘）
 // 予算の上限・緊急停止なら止めて、次の日にやり直す
 export const LESSON_RETRIES_PER_DAY = 2;
+// 撤退から、この時間がたっても教訓がなければ、書けなかったものとみなす（教訓の失敗の記録には頼らない。AI の返事を待つ間にサーバーが止まると、失敗の記録が残らないため。PR #318 の ai-review の指摘）
+export const LESSON_RETRY_AFTER_MINUTES = 60;
 // 書き直す教訓の候補（limit 件まで）
-// 最後の撤退（conclude）のあとに教訓の失敗があり、その撤退より後の教訓がないもの（前に続けると決めたときの教訓があっても、撤退の教訓は別。PR #318 の ai-review の指摘）
+// 最後の撤退（conclude）から LESSON_RETRY_AFTER_MINUTES 分以上たち、その撤退より後の教訓がないもの（前に続けると決めたときの教訓があっても、撤退の教訓は別。PR #318 の ai-review の指摘）
 // 今日すでに書き直しを試したものは除き、試したことがないもの・前に試したのが古いものから選ぶ（失敗し続ける1件が、毎日先頭に来て後ろを止めないように）
 export function lessonsToRetry(limit: number): { id: number; why: string | null }[] {
   return db().prepare(
     `SELECT p.id, c.message AS why FROM projects p
      JOIN events c ON c.id = (SELECT MAX(e.id) FROM events e WHERE e.project_id = p.id AND e.kind = 'conclude')
      WHERE p.stage = 'killed' AND p.demo = 0
-       AND EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-error' AND e.id > c.id)
+       AND c.at <= datetime('now', ?)
        AND NOT EXISTS (SELECT 1 FROM lessons l WHERE l.project_id = p.id AND l.at >= c.at)
        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-retry' AND date(e.at, '+9 hours') = ?)
      ORDER BY COALESCE((SELECT MAX(e.at) FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-retry'), ''), p.id LIMIT ?`,
-  ).all(jstToday(), limit) as { id: number; why: string | null }[];
+  ).all(`-${LESSON_RETRY_AFTER_MINUTES} minutes`, jstToday(), limit) as { id: number; why: string | null }[];
 }
 export async function retryMissingLessons(): Promise<number> {
   const done = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'lesson-retry' AND date(at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
