@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { wantsForIdeas, wantsText } from "../src/lib/userWants";
 import { getProject, ideaMaterials, insertProject, keepIdeaRefs, type Idea } from "../src/lib/loop";
-import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, viralIdeaText, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
+import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, listViral, viralIdeaText, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { okUrl, privateAddress, publicHttpUrl, publicOnly, safeGet, safeLookup } from "../src/lib/pageShot";
@@ -217,7 +217,9 @@ test("話題の投稿の撮り直し: 読み直せなかった投稿は、前の
   db().prepare("DELETE FROM viral_posts").run();
   add(301, "manual", 100, { shot: null });
   add(302, "manual", 100, { shot: null, daysAgo: 61 }); // 60日より前は撮り直さない
-  add(303, "search", 100, { shot: null }); // 自動の検索で拾った投稿も、外の画面撮影サービスで撮り直す（12/4 に運営者が決めた）
+  add(303, "search", 100, { shot: null, daysAgo: 0 }); // 自動の検索で拾った投稿も、外の画面撮影サービスで撮るようにしてから取り込んだものは撮り直す（12/4 に運営者が決めた）
+  add(304, "search", 100, { shot: null }); // それより前に取り込んだ自動の検索の投稿は撮らない（12/5 に運営者が決めた）
+  db().prepare("UPDATE viral_posts SET at = ? WHERE tweet_id = ?").run("2026-12-05 02:00:00", "800000000000304");
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify({ message: "NOT_FOUND" }), { status: 404 })) as typeof fetch;
   try {
@@ -226,7 +228,10 @@ test("話題の投稿の撮り直し: 読み直せなかった投稿は、前の
     globalThis.fetch = realFetch;
   }
   const rows = db().prepare("SELECT tweet_id, status, page_shot FROM viral_posts ORDER BY tweet_id").all() as { tweet_id: string; status: string; page_shot: number | null }[];
-  assert.deepEqual(rows.map((r) => [r.status, r.page_shot]), [["ok", 0], ["ok", null], ["ok", 0]]);
+  assert.deepEqual(rows.map((r) => [r.status, r.page_shot]), [["ok", 0], ["ok", null], ["ok", 0], ["ok", null]]);
+  // 画面の印のための判定: 前の自動検索の投稿は撮り直しの対象でない
+  const byId = new Map(listViral().map((r) => [r.tweet_id, r]));
+  assert.deepEqual([byId.get("800000000000303")?.shot_window, byId.get("800000000000304")?.shot_window, byId.get("800000000000304")?.auto_before], [1, 0, 1]);
 });
 
 test("話題の投稿（運営者が決めた）: アイデア出しには無理に使わせない。番号と運営者が選んだ印を付け、借りた案だけ番号を書かせる", () => {
