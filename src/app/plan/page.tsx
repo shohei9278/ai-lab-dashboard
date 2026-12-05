@@ -7,7 +7,7 @@ import { autoPlatforms } from "@/lib/snsApi";
 import { planProgress, recentPlans, todayPlan } from "@/lib/plan";
 import { RequestCount, PlanHistory, PlanSummary, PlanTasks, dayLabel } from "./PlanView";
 import { Replan } from "./PlanActions";
-import { METRIC_LABEL, VERDICT_LABEL, listTrials, trialBranches, trialStats, trialWindow } from "@/lib/trials";
+import { METRIC_LABEL, VERDICT_LABEL, listTrials, trialBranches, trialSplitText, trialStats, trialWindow } from "@/lib/trials";
 
 export const dynamic = "force-dynamic";
 
@@ -88,6 +88,12 @@ export default async function PlanPage() {
                     見る数字: {METRIC_LABEL[t.metric]}・{w ? `数える日 ${w.from.slice(5)}〜${w.to.slice(5)}・判定 ${jstDateTime(t.judge_at)}` : t.status === "open" ? "変えることが届いてから数え始める" : "変えることが届かなかったので、数えずに終えた"}・下限 訪問{t.min_visits}人
                     {st ? `・今 訪問${st.visits}・登録/利用${st.conversions}` : t.final_visits !== null && t.started_at ? `・判定のとき 訪問${t.final_visits}・登録/利用${t.final_conversions ?? 0}` : ""}
                   </div>
+                  {/* 投稿から来た分とそれ以外の内訳（提案箱 #161）。判定に回した・終えた試しは、判定の時点の投稿分で出す */}
+                  {st ? (
+                    <div className="num text-xs text-muted">{trialSplitText(st, t.final_post_visits !== null ? { visits: t.final_post_visits, conversions: t.final_post_conversions ?? 0 } : { visits: st.postVisits, conversions: st.postConversions }, t.final_post_visits !== null ? "（判定の時点）" : "（今までの累計）")}</div>
+                  ) : t.final_visits !== null && t.final_post_visits !== null && t.started_at ? (
+                    <div className="num text-xs text-muted">{trialSplitText({ visits: t.final_visits, conversions: t.final_conversions ?? 0 }, { visits: t.final_post_visits, conversions: t.final_post_conversions ?? 0 }, "（判定の時点）")}</div>
+                  ) : null}
                   {branches.length > 0 && (
                     <div className="mt-2 text-xs">
                       <div className="text-muted">先に決めた次の手{t.matched_branch === 0 ? "（どの条件にも当たらなかった）" : ""}:</div>

@@ -981,6 +981,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_trials", "legacy_clock", "INTEGER NOT NULL DEFAULT 0"], // 1: 前からある試し（入れた時刻から数えていたもの）。started_at を足すときにだけ付ける（trials.ts。PR #275 の ai-review の指摘）
   ["plan_trials", "started_at", "TEXT"], // 変えたこと（宣伝の投稿・直し）が届いた時刻（UTC）。空は開始待ち。前からある試しは、入れた時刻から数えていたので created_at を入れる（trials.ts）
   ["plan_trials", "matched_branch", "INTEGER"], // 判定で当たった条件（1始まり。0 はどれにも当たらなかった。空は決めていない古い試し）
+  ["plan_trials", "final_post_visits", "INTEGER"], // 判定に回したとき（閉じたとき）の、試しの間の投稿の専用リンクからの訪問・利用（全体の数字と分けて残す。提案箱 #161）
+  ["plan_trials", "final_post_conversions", "INTEGER"],
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）

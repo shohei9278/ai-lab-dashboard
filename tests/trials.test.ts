@@ -366,7 +366,7 @@ test("試しの時計（PR #275 の ai-review の指摘）: 新しい試しは�
   assert.equal(due.length, 1);
   const text = trialsText(due, Date.parse("2026-11-28T23:00:00Z"));
   assert.match(text, /この間の投稿: x「短い動画」/);
-  assert.doesNotMatch(text, /訪問99/);
+  assert.doesNotMatch(text, /短い動画」訪問99/, "投稿ごとの累計は渡さない（投稿分の合計は、判定の時点の数字として渡す。提案箱 #161）");
 });
 
 test("試しの時計（PR #275 の ai-review の指摘）: 前からある試し（入れた時刻から数えていたもの）は、午後に入れても入れた日から数え、判定の余裕も残す", () => {
@@ -384,7 +384,7 @@ test("試しの時計（PR #275 の ai-review の指摘）: 前からある試�
   assert.deepEqual(due.map((t) => t.id), [id]);
   const text = trialsText(due, at);
   assert.match(text, /x「前からの投稿」/);
-  assert.doesNotMatch(text, /訪問77/);
+  assert.doesNotMatch(text, /前からの投稿」訪問77/, "投稿ごとの累計は渡さない（投稿分の合計は、判定の時点の数字として渡す。提案箱 #161）");
 });
 
 test("試しの時計（PR #275 の ai-review の指摘）: 新しい試しは、入れた時刻と届いた時刻が同じ秒でも、前からある試しとは見なさない", () => {
@@ -445,4 +445,48 @@ test("試しの時計（PR #275 の ai-review の指摘）: 列を足すとき�
   conn.prepare("INSERT INTO plan_trials (plan_id, project_id, question, change, metric, judge_at, hours, min_visits) VALUES (2, 1, 'q2', 'c', 'visits', '2026-12-01 06:00:00', 24, 5)").run();
   assert.deepEqual(conn.prepare("SELECT started_at, legacy_clock FROM plan_trials WHERE question = 'q2'").get(), { started_at: null, legacy_clock: 0 });
   conn.close();
+});
+
+test("試し（提案箱 #161）: 投稿の専用リンクから来た分と、それ以外を分けて数え、判定に回した時点の投稿分を残す", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("内訳");
+  addTrials(1, [{ project_id: a, question: "投稿から来る人の利用が出るか", change: "実画面を見せる投稿", metric: "conversions", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  deliver(1, a, S + H);
+  visits(a, DAY0, 15, 15);
+  const ins = db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, ?, ?, 'ai', ?)");
+  ins.run(a, `split-1-${a}`, utcText(S + H), 2, 0, "実画面1");
+  ins.run(a, `split-2-${a}`, utcText(S + 2 * H), 1, 0, "実画面2");
+  startTrials(S + 2 * H);
+  const [t] = openTrials();
+  const s = trialStats(t);
+  assert.deepEqual([s.visits, s.conversions, s.postVisits, s.postConversions, s.otherVisits, s.otherConversions], [15, 15, 3, 0, 12, 15]);
+  // 判定に回すと、その時点の投稿分を残す。そのあと投稿の累計が増えても、判定の材料は判定の時点の数字のまま
+  const now = Date.parse("2026-11-28T23:00:00Z");
+  const due = settleDueTrials(now);
+  assert.equal(due.length, 1);
+  assert.deepEqual([row(t.id).final_post_visits, row(t.id).final_post_conversions], [3, 0]);
+  db().prepare("UPDATE sns_posts SET visits = 9, conversions = 4 WHERE code = ?").run(`split-1-${a}`);
+  const text = trialsText(due, now);
+  assert.match(text, /今の数字: 訪問15・登録\/利用15（うち、この間の投稿の専用リンクから: 訪問3・利用0（判定の時点）／それ以外: 訪問12・利用15）/);
+  assert.doesNotMatch(text, /今までの累計/, "判定に回した試しには、投稿ごとの累計は出さない");
+  // 結論を入れても、判定に回した時点の投稿分は変えない
+  assert.equal(applyTrialResults([{ id: t.id, verdict: "unclear", branch: 0, result: "投稿から来た利用が0" }], due, "claude-opus-5-5"), 1);
+  assert.deepEqual([row(t.id).final_post_visits, row(t.id).final_post_conversions], [3, 0]);
+});
+
+test("試し（提案箱 #161）: 延ばしても下限に届かずに閉じた試しにも、閉じた時点の投稿分を残す", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("内訳・閉じる");
+  addTrials(1, [{ project_id: a, question: "q", change: "c", judge_after_hours: 24, min_visits: 50, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  deliver(1, a, S + H);
+  visits(a, DAY0, 4, 1);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 6, 1, 'ai', 'a')").run(a, `split-close-${a}`, utcText(S + H));
+  startTrials(S + 2 * H);
+  const [t] = openTrials();
+  assert.equal(trialStats(t).otherVisits, 0, "投稿分が全体より多くても、残りは0より下にしない");
+  settleDueTrials(Date.parse("2026-11-28T23:00:00Z"));
+  assert.deepEqual(settleDueTrials(Date.parse("2026-11-29T23:00:00Z")), []);
+  const r = row(t.id);
+  assert.equal(r.status, "expired");
+  assert.deepEqual([r.final_post_visits, r.final_post_conversions], [6, 1]);
 });
