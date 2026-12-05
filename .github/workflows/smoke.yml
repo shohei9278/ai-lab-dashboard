@@ -55,9 +55,13 @@ jobs:
           age=$(( $(date +%s) - $(date -d "$at" +%s) ))
           # 今動いている版は、本番の /api/live の version（Railway が渡すコミット番号）で見る
           # （Railway の GitHub のデプロイ記録は「進行中」のまま止まることがあり、本番は新しい版なのに失敗し続けたため。12/4 に運営者が直すと決めた）
-          live=$(curl -fsS --max-time 40 "$DASHBOARD/api/live" | jq -r '.version // empty' || true)
+          # /api/live を読めない（通信の失敗・時間切れ・エラー）か、JSON のオブジェクトでないときは、本番の版を確かめられなかったとして失敗にする
+          # （読めないのに Railway の記録へ切り替えると、本番で動いているかを確かめずに合格になりうる。PR #314 の ai-review の指摘）
+          if ! body=$(curl -fsS --max-time 40 "$DASHBOARD/api/live"); then echo "本番の /api/live を読めませんでした（本番の版を確かめられません）"; exit 1; fi
+          if ! echo "$body" | jq -e 'type == "object"' >/dev/null 2>&1; then echo "本番の /api/live が JSON のオブジェクトではありません（本番の版を確かめられません）"; exit 1; fi
+          live=$(echo "$body" | jq -r '.version // empty')
           src="本番の /api/live"
-          # version が出ていない（前の版の本番など）ときだけ、Railway のデプロイ記録で、最新の状態が success のものを見る（入れ替わった版は inactive になる）
+          # 正しく読めて、version が出ていない（前の版の本番など）ときだけ、Railway のデプロイ記録で、最新の状態が success のものを見る（入れ替わった版は inactive になる）
           if [ -z "$live" ]; then
             src="Railway のデプロイ記録"
             for id in $(gh api "repos/$REPO/deployments?per_page=15" --jq '.[] | select(.environment | contains("production")) | .id'); do
