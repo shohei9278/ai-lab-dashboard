@@ -56,8 +56,8 @@ export function holdsToReview(now = Date.now()): HeldRow[] {
 export function reviewedToday(): number {
   return (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind IN ('hold-review', 'hold-review-error') AND date(at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
 }
-// 今日、AI の判断に失敗した案件（今日はもう見直さない。次の日にやり直す）
-const failedToday = (projectId: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-error' AND date(at, '+9 hours') = ?").get(projectId, jstToday());
+// 今日、AI の判断・決まりの適用に失敗した案件（今日はもう見直さない。次の日にやり直す）
+const failedToday = (projectId: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind IN ('hold-review-error', 'hold-rule-error') AND date(at, '+9 hours') = ?").get(projectId, jstToday());
 
 // 前にこの見直しで集客に戻したことがあるか
 const resumedByReviewBefore = (projectId: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-resume'").get(projectId);
@@ -75,7 +75,8 @@ export function ruleDecision(p: Pick<ProjectRow, "id" | "kind">, due: boolean, r
   if (v === "zero") return { decision: "kill", reason: `${nums}で、${c.noun}が0のまま、お休みで結論が出ていなかった` };
   if (v === "low") return { decision: "kill", reason: `${nums}で、${c.rate}が目標の半分に届かないまま、お休みで結論が出ていなかった` };
   if (!due) return null;
-  if (resumedBefore) return v === "high" ? null : { decision: "kill", reason: `前にお休みの見直しで集客に戻したが、またお休みのまま結論が出なかった（${nums}）` };
+  // 繰り返しのお休みは、訪問が少なくても実際の利用率で比べる（目標以上なら AI に任せ、少ない訪問だけを理由に撤退にしない。PR #319 の ai-review の指摘）
+  if (resumedBefore) return rateOf(t.visits, t.signups) >= target ? null : { decision: "kill", reason: `前にお休みの見直しで集客に戻したが、またお休みのまま結論が出なかった（${nums}）` };
   if (v === "high") return { decision: "resume", reason: `${nums}で、${c.rate}が目標以上あるので、集客に戻す` };
   return null;
 }
@@ -165,13 +166,21 @@ export async function reviewUndecidedHolds(now = Date.now(), ask: typeof callJso
       if (buildingNow(row.id)) continue;
       // 取り出したあとに段階が変わっていたら（人が戻した・撤退にした）飛ばす
       if (getProject(row.id)?.stage !== "hold") continue;
+      if (failedToday(row.id)) continue;
       // 決まりで決まるもの（AI を呼ばない。1日の上限にも数えない）
-      const ruled = await applyHoldRule(row, now);
+      // 失敗したら、その案件だけ今日は飛ばして次へ進む。AI の見直しの枠には数えない（hold-rule-error。PR #319 の ai-review の指摘）
+      let ruled: Awaited<ReturnType<typeof applyHoldRule>>;
+      try {
+        ruled = await applyHoldRule(row, now);
+      } catch (e) {
+        logEvent(row.id, "system", "hold-rule-error", `お休みの見直しで、決まりのとおりにできませんでした（明日やり直します）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+        continue;
+      }
       if (ruled === "resume") out.resumed++;
       else if (ruled === "kill") out.killed++;
       if (ruled) continue;
       // AI で決めるもの（日数がたったものだけ。1日の上限まで）
-      if (left <= 0 || !holdDue(row, now) || failedToday(row.id)) continue;
+      if (left <= 0 || !holdDue(row, now)) continue;
       left--;
       let r: Awaited<ReturnType<typeof reviewHold>>;
       try {

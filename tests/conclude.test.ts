@@ -116,6 +116,9 @@ test("お休みの見直しの決まりは利用率で見る。利用0・利用�
   assert.equal(ruleDecision(withNums(20, 4), true, true)?.decision, "kill");
   assert.equal(ruleDecision(withNums(3, 0), true, true)?.decision, "kill");
   assert.equal(ruleDecision(high, true, true), null);
+  // 訪問が少なくても、実際の利用率が目標以上なら AI に任せる（少ない訪問だけを理由に撤退にしない。PR #319 の ai-review の指摘）
+  assert.equal(ruleDecision(withNums(5, 2), true, true), null);
+  assert.equal(ruleDecision(withNums(5, 1), true, true)?.decision, "kill");
   // LP は目標が3%なので、訪問10人の登録0では決めない
   assert.equal(ruleDecision(withNums(10, 0, "lp"), true, false), null);
   assert.equal(ruleDecision(withNums(100, 0, "lp"), false, false)?.decision, "kill");
@@ -147,6 +150,37 @@ test("決まりで決まるお休みは、AIを呼ばず、1日の件数にも�
   assert.equal(row(mid).stage, "killed");
   assert.deepEqual(r, { resumed: 1, killed: 2 });
   db().prepare("UPDATE projects SET stage = 'killed' WHERE id = ?").run(highYoung);
+});
+
+test("決まりのとおりにできなかった案件は、その案件だけ今日は飛ばして次へ進み、AI の見直しの枠には数えない（PR #319 の ai-review の指摘）", async () => {
+  db().prepare("DELETE FROM events WHERE kind IN ('hold-review', 'hold-review-error', 'hold-rule-error')").run();
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE stage = 'hold'").run();
+  const now = Date.now();
+  const held = (visits: number, uses: number) => {
+    const id = add({ stage: "hold" });
+    db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(now - 2 * 86_400_000));
+    metric(id, visits, uses);
+    return id;
+  };
+  const bad = held(12, 0);
+  const good = held(12, 0);
+  // bad だけ、撤退の途中で失敗する（承認待ちを作るところで、表がないふりをする）
+  db().prepare("UPDATE projects SET mode = 'manual' WHERE id = ?").run(bad);
+  db().exec("CREATE TRIGGER fail_bad BEFORE INSERT ON approvals WHEN NEW.project_id = " + bad + " BEGIN SELECT RAISE(ABORT, 'テストの失敗'); END");
+  try {
+    const r = await reviewUndecidedHolds(now, (async () => { throw new Error("AI は呼ばない"); }) as never);
+    assert.equal(r.killed, 1);
+    assert.equal(row(good).stage, "killed");
+    assert.ok(kinds(bad).includes("hold-rule-error"));
+    assert.ok(!kinds(bad).includes("hold-review-error"));
+    // 今日はもう、その案件で決まりを試さない
+    const before = kinds(bad).filter((k) => k === "hold-rule-error").length;
+    await reviewUndecidedHolds(now, (async () => { throw new Error("AI は呼ばない"); }) as never);
+    assert.equal(kinds(bad).filter((k) => k === "hold-rule-error").length, before);
+  } finally {
+    db().exec("DROP TRIGGER fail_bad");
+  }
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE stage IN ('hold', 'deciding')").run();
 });
 
 test("1日に AI で見直すのは決めた件数まで", async () => {

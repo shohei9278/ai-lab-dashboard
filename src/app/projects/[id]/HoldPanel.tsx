@@ -27,7 +27,7 @@ export function HoldPanel({ id, held, reason, until, today, blocked }: {
       </label>
       <label className="flex items-center gap-1.5 text-xs text-ink-2">
         <input type="checkbox" checked={noDate} onChange={(e) => setNoDate(e.target.checked)} />
-        再開日を決めない（7日たったら、集客に戻すか撤退かを決める）
+        再開日を決めない（7日たったら、集客に戻すか撤退かを決める。利用が0か、利用率が目標の半分未満と数字ではっきりしていれば、7日を待たずに撤退する）
       </label>
       <div className="flex flex-wrap items-end gap-3">
         {!noDate && (
