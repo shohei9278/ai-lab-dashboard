@@ -114,6 +114,8 @@ test("試し: 数字がそろったら朝会のAIに結論を出させ、判定�
   deliver(1, b, start + H);
   startTrials(start + 2 * H);
   visits(a, DAY0, 12, 3);
+  // 宣伝の投稿の試しなので、投稿の専用リンクからの訪問がないと win にならない（PR #320 の ai-review の指摘）
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 5, 1, 'ai', '短い動画')").run(a, `settle-${a}`, utcText(start + H));
   assert.equal(trialStats(openTrials()[0]).visits, 12);
   const due = settleDueTrials(start + 25 * H);
   assert.deepEqual(due.map((t) => t.project_id), [a]);
@@ -489,4 +491,55 @@ test("試し（提案箱 #161）: 延ばしても下限に届かずに閉じた�
   const r = row(t.id);
   assert.equal(r.status, "expired");
   assert.deepEqual([r.final_post_visits, r.final_post_conversions], [6, 1]);
+});
+
+test("試し（PR #320 の ai-review の指摘）: 宣伝の投稿の試しで、見る数字の投稿分が0なら、AIが win と答えても unclear にして残す", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("win拒否"), b = live("win通す"), c = live("直しだけ");
+  const now = Date.parse("2026-11-28T23:00:00Z");
+  addTrials(1, [
+    { project_id: a, question: "投稿で使われるか", change: "実画面の投稿", metric: "conversions", judge_after_hours: 24, min_visits: 5, branches: BR },
+    { project_id: b, question: "投稿で人が来るか", change: "朝の投稿", metric: "visits", judge_after_hours: 24, min_visits: 5, branches: BR },
+  ], { live: new Set([a, b]), model: "claude-opus-5-5", tasks: promo(a, b), focusNeed: null, now: S });
+  addTrials(2, [{ project_id: c, question: "最初の画面で使われるか", change: "最初の画面に例を出す", metric: "conversions", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([c]), model: "claude-opus-5-5", tasks: [{ kind: "improve", project_id: c }], focusNeed: null, now: S });
+  deliver(1, a, S + H);
+  deliver(1, b, S + H);
+  deliver(2, c, S + H, { kind: "improve" });
+  for (const p of [a, b, c]) visits(p, DAY0, 20, 5);
+  const ins = db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, ?, ?, 'ai', 'a')");
+  ins.run(a, `nowin-a-${a}`, utcText(S + H), 4, 0); // 利用を見る試しで、投稿からの利用が0
+  ins.run(b, `nowin-b-${b}`, utcText(S + H), 4, 0); // 訪問を見る試しで、投稿からの訪問は4（利用は0でも win は通す）
+  startTrials(S + 2 * H);
+  const due = settleDueTrials(now);
+  assert.equal(due.length, 3);
+  const id = (p: number) => due.find((t) => t.project_id === p)!.id;
+  assert.deepEqual([a, b, c].map((p) => row(id(p)).promo_trial), [1, 1, 0], "宣伝の投稿の試しかを、判定に回したときに残す");
+  assert.equal(applyTrialResults([a, b, c].map((p) => ({ id: id(p), verdict: "win", branch: 1, result: "全体の利用が5" })), due, "claude-opus-5-5"), 3);
+  assert.equal(row(id(a)).verdict, "unclear");
+  assert.match(row(id(a)).result ?? "", /決まりで win を「はっきりしない」にした.*全体の利用が5/);
+  assert.equal(row(id(b)).verdict, "win", "見る数字（訪問）の投稿分があれば、win のまま");
+  assert.equal(row(id(c)).verdict, "win", "直しだけの試しは、投稿分が0でも win のまま");
+  // 効いたかの物差し: 宣伝の投稿の試しで、見る数字の投稿分が0なのに win の試しは0件
+  const bad = db().prepare("SELECT COUNT(*) AS n FROM plan_trials WHERE promo_trial = 1 AND verdict = 'win' AND (CASE metric WHEN 'conversions' THEN final_post_conversions ELSE final_post_visits END) = 0").get() as { n: number };
+  assert.equal(bad.n, 0);
+});
+
+test("試し（PR #320 の ai-review の指摘）: 判定に回したまま翌朝に持ち越した試しは、数字が訂正されて下限を割っても、閉じたり延ばしたりせず、残した投稿分も変えない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("持ち越し");
+  addTrials(1, [{ project_id: a, question: "q", change: "c", metric: "conversions", judge_after_hours: 24, min_visits: 10, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  deliver(1, a, S + H);
+  visits(a, DAY0, 12, 2);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 3, 1, 'ai', 'a')").run(a, `carry-${a}`, utcText(S + H));
+  startTrials(S + 2 * H);
+  const [t] = openTrials();
+  assert.equal(settleDueTrials(Date.parse("2026-11-28T23:00:00Z")).length, 1);
+  // 朝会が結論を出さなかった。翌朝までに期間の数字が訂正されて下限を割り、投稿の累計も増えた
+  db().prepare("UPDATE metrics SET visits = 4 WHERE project_id = ? AND day = ?").run(a, DAY0);
+  db().prepare("UPDATE sns_posts SET visits = 9, conversions = 5 WHERE code = ?").run(`carry-${a}`);
+  const due = settleDueTrials(Date.parse("2026-11-29T23:00:00Z"));
+  assert.deepEqual(due.map((d) => d.id), [t.id], "下限を見直さずに、判定に回す");
+  const r = row(t.id);
+  assert.deepEqual([r.status, r.extended, r.judge_at], ["open", 0, t.judge_at], "延ばしも閉じもしない");
+  assert.deepEqual([r.final_post_visits, r.final_post_conversions], [3, 1]);
 });

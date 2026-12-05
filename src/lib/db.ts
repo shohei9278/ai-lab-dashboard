@@ -983,6 +983,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_trials", "matched_branch", "INTEGER"], // 判定で当たった条件（1始まり。0 はどれにも当たらなかった。空は決めていない古い試し）
   ["plan_trials", "final_post_visits", "INTEGER"], // 判定に回したとき（閉じたとき）の、試しの間の投稿の専用リンクからの訪問・利用（全体の数字と分けて残す。提案箱 #161）
   ["plan_trials", "final_post_conversions", "INTEGER"],
+  ["plan_trials", "promo_trial", "INTEGER"], // 1: 宣伝の投稿を評価する試し・0: 直しだけ・空: 判定に回していない。投稿分が0の win を unclear にするのに使う（trials.ts。PR #320 の ai-review の指摘）
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）

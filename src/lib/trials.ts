@@ -25,6 +25,9 @@ export type TrialRow = {
   verdict: "win" | "lose" | "unclear" | null; result: string | null; decided_at: string | null; decided_by: string | null;
   final_visits: number | null; final_conversions: number | null;
   final_post_visits: number | null; final_post_conversions: number | null; // 判定に回したとき（閉じたとき）の、この間の投稿の専用リンクからの訪問・利用（提案箱 #161）
+  // 1: 宣伝の投稿を評価する試し（判定に回したときに、同じ朝会の同じ案件の宣伝の投稿が済んでいた）。0: 直しだけの試し。空: 判定に回していない・前からある試し
+  // 判定に回したことの印も兼ねる（final_post_visits と一緒に入れる。PR #320 の ai-review の指摘）
+  promo_trial: number | null;
   branches: string | null; matched_branch: number | null;
   started_at: string | null; // 変えたことが届いた（予定が済んだ）時刻（UTC）。空は開始待ち
   legacy_clock: number; // 1: 前からある試し（入れた時刻から数えていたもの。started_at を足したときに付けた）
@@ -126,9 +129,17 @@ export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "star
 export function trialSplitText(total: { visits: number; conversions: number }, post: { visits: number; conversions: number }, at = ""): string {
   return `うち、この間の投稿の専用リンクから: 訪問${post.visits}・利用${post.conversions}${at}／それ以外: 訪問${Math.max(0, total.visits - post.visits)}・利用${Math.max(0, total.conversions - post.conversions)}`;
 }
-// 判定に回したとき・閉じたときの投稿分を残す（判定に回したまま結論が出ずに次の朝に持ち越しても、最初に残した数字を変えない）
-const keepPostStats = (id: number, s: Pick<TrialStats, "postVisits" | "postConversions">) =>
-  db().prepare("UPDATE plan_trials SET final_post_visits = COALESCE(final_post_visits, ?), final_post_conversions = COALESCE(final_post_conversions, ?) WHERE id = ?").run(s.postVisits, s.postConversions, id);
+// 宣伝の投稿を評価する試しか（同じ朝会の、同じ案件の宣伝の投稿が済んでいるか）。1 か 0
+const promoDone = (t: Pick<TrialRow, "plan_id" | "project_id">): number =>
+  db().prepare("SELECT 1 FROM plan_tasks WHERE plan_id = ? AND project_id = ? AND kind = 'promo' AND status = 'done'").get(t.plan_id, t.project_id) ? 1 : 0;
+// 判定に回したとき・閉じたときの投稿分と、宣伝の投稿の試しかを残す（判定に回したまま結論が出ずに次の朝に持ち越しても、最初に残した数字を変えない）
+const keepPostStats = (t: Pick<TrialRow, "id" | "plan_id" | "project_id">, s: Pick<TrialStats, "postVisits" | "postConversions">) =>
+  db().prepare("UPDATE plan_trials SET final_post_visits = COALESCE(final_post_visits, ?), final_post_conversions = COALESCE(final_post_conversions, ?), promo_trial = COALESCE(promo_trial, ?) WHERE id = ?").run(s.postVisits, s.postConversions, promoDone(t), t.id);
+// 見る数字のうち、投稿の専用リンクから来た分（判定の時点に残したもの）。残していなければ null
+export const postMetricCount = (t: Pick<TrialRow, "metric" | "final_post_visits" | "final_post_conversions">): number | null =>
+  t.metric === "conversions" ? t.final_post_conversions : t.final_post_visits;
+// 宣伝の投稿の試しで、見る数字の投稿分が0のときは、AIが win と答えても unclear にして残す（指示だけに頼らない。PR #320 の ai-review の指摘）
+export const NO_POST_WIN = "（決まりで win を「はっきりしない」にした: 宣伝の投稿の試しで、見る数字のうち投稿の専用リンクから来た分が0）";
 
 // 開始待ちの試しを見る。同じ朝会の、同じ案件の宣伝の投稿か直しが済んでいれば、いちばん早く済んだ時刻から数え始める（判定日時もここで決める）
 // 済んだものがなく、まだ実行を待っている予定もなければ（見送り・失敗・承認待ちで止まった・取りやめ）、始めずに閉じる
@@ -201,9 +212,15 @@ export function settleDueTrials(now = Date.now()): TrialRow[] {
   const due: TrialRow[] = [];
   for (const t of openTrials()) {
     if (isWaiting(t, now)) continue;
+    // 前の朝に判定に回したまま結論が出なかった試しは、下限や延長を見直さずに、そのまま判定に回す
+    // （期間の数字が訂正されて下限を割っても、閉じたり延ばしたりして、残した投稿分を変えないため。PR #320 の ai-review の指摘）
+    if (t.final_post_visits !== null) {
+      due.push(t);
+      continue;
+    }
     let s = trialStats(t);
     if (s.visits >= t.min_visits) {
-      keepPostStats(t.id, s);
+      keepPostStats(t, s);
       due.push(t);
       continue;
     }
@@ -221,13 +238,13 @@ export function settleDueTrials(now = Date.now()): TrialRow[] {
       s = trialStats(ext);
       if (s.visits >= t.min_visits) {
         logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」は、下限に届かなかったので延ばしました。延ばした期間ももう終わっているので、数え直して判定に回します（訪問${s.visits}人）`);
-        keepPostStats(t.id, s);
+        keepPostStats(t, s);
         due.push(ext);
         continue;
       }
     }
     {
-      db().prepare("UPDATE plan_trials SET status = 'expired', result = ?, decided_at = datetime('now'), final_visits = ?, final_conversions = ?, final_post_visits = ?, final_post_conversions = ? WHERE id = ?")
+      db().prepare("UPDATE plan_trials SET status = 'expired', result = ?, decided_at = datetime('now'), final_visits = ?, final_conversions = ?, final_post_visits = COALESCE(final_post_visits, ?), final_post_conversions = COALESCE(final_post_conversions, ?) WHERE id = ? AND status = 'open'")
         .run(`延ばしても訪問が${s.visits}人で、下限（${t.min_visits}人）に届かなかったので、判断できなかった`, s.visits, s.conversions, s.postVisits, s.postConversions, t.id);
       logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」は、延ばしても訪問が下限に届かなかったので、判断せずに閉じました（訪問${s.visits}人）`);
     }
@@ -244,18 +261,26 @@ export function applyTrialResults(raw: unknown, due: TrialRow[], model: string):
     if (!x || typeof x !== "object") continue;
     const r = x as Record<string, unknown>;
     const id = Number(r.id);
-    const verdict = r.verdict === "win" || r.verdict === "lose" || r.verdict === "unclear" ? r.verdict : null;
-    const result = typeof r.result === "string" ? r.result.trim() : "";
+    let verdict: TrialRow["verdict"] = r.verdict === "win" || r.verdict === "lose" || r.verdict === "unclear" ? r.verdict : null;
+    let result = typeof r.result === "string" ? r.result.trim() : "";
     if (!ids.has(id) || !verdict || !result) continue;
     const t = due.find((d) => d.id === id)!;
     const s = trialStats(t);
+    // 判定に回したときに残した値で見る（due は残す前に読んだ行なので、読み直す）
+    const kept = db().prepare("SELECT metric, final_post_visits, final_post_conversions, promo_trial FROM plan_trials WHERE id = ?").get(id) as Pick<TrialRow, "metric" | "final_post_visits" | "final_post_conversions" | "promo_trial">;
+    const post = postMetricCount(kept) ?? (kept.metric === "conversions" ? s.postConversions : s.postVisits);
+    const promo = kept.promo_trial ?? promoDone(t);
+    if (verdict === "win" && promo === 1 && post === 0) {
+      verdict = "unclear";
+      result = `${NO_POST_WIN}${result}`;
+    }
     // 当たった条件（1始まり。0 はどれにも当たらなかった）。先に決めた次の手がない古い試し・範囲の外の番号・数でない答え（null・空の文字・true など）は、空のまま
     // （Number() で読むと、null や空の文字が 0、true が 1 になり、選んでいないのに選んだと残るため。PR #190 の ai-review の指摘）
     const bs = trialBranches(t);
     const b = r.branch;
     const matched = bs.length && typeof b === "number" && Number.isInteger(b) && b >= 0 && b <= bs.length ? b : null;
-    db().prepare("UPDATE plan_trials SET status = 'decided', verdict = ?, result = ?, decided_at = datetime('now'), decided_by = ?, final_visits = ?, final_conversions = ?, final_post_visits = COALESCE(final_post_visits, ?), final_post_conversions = COALESCE(final_post_conversions, ?), matched_branch = ? WHERE id = ? AND status = 'open'")
-      .run(verdict, result.slice(0, 400), model, s.visits, s.conversions, s.postVisits, s.postConversions, matched, id);
+    db().prepare("UPDATE plan_trials SET status = 'decided', verdict = ?, result = ?, decided_at = datetime('now'), decided_by = ?, final_visits = ?, final_conversions = ?, final_post_visits = COALESCE(final_post_visits, ?), final_post_conversions = COALESCE(final_post_conversions, ?), promo_trial = COALESCE(promo_trial, ?), matched_branch = ? WHERE id = ? AND status = 'open'")
+      .run(verdict, result.slice(0, 400), model, s.visits, s.conversions, s.postVisits, s.postConversions, promo, matched, id);
     const hit = matched ? `。当たった条件: ${bs[matched - 1].if} → 次の手: ${bs[matched - 1].then}` : matched === 0 ? "。先に決めた条件のどれにも当たらなかった" : "";
     logEvent(t.project_id, "ai", "trial", `試し「${t.question.slice(0, 60)}」の結論（${modelInfo(model).label}）: ${VERDICT_LABEL[verdict]}。${result.slice(0, 160)}${hit}`);
     ids.delete(id);
