@@ -9,10 +9,8 @@ import { addProposal } from "./voices";
 // 予算・広告費・全自動・緊急停止・投稿してよい場所など、お金と安全の設定は、提案もさせない（ここに無い項目は受け付けない）
 
 export const REVIEWABLE: Partial<Record<keyof Settings, { label: string; min: number; max: number; pct?: boolean; step?: number }>> = {
-  judgeMinVisits: { label: "判断に入る訪問数（一括の値）", min: 1, max: 100_000 },
   judgeAfterDays: { label: "訪問が少なくても判断する日数（一括の値）", min: 1, max: 60 },
   ...Object.fromEntries(AIM_KEYS.flatMap((a) => [
-    [AIM_JUDGE_KEYS[a].visits, { label: `「${AIMS[a].label}」の判断に入る訪問数`, min: 0, max: 100_000 }],
     [AIM_JUDGE_KEYS[a].days, { label: `「${AIMS[a].label}」の訪問が少なくても判断する日数`, min: 0, max: 60 }],
   ])),
   // 割合は、設定の画面で保てる刻みだけ（登録率は0.1%、利用率は1%。PR #209 の ai-review の指摘）
@@ -53,7 +51,7 @@ export function settingsReviewText(s: Settings = getSettings()): string {
     const ps = projects.filter((p) => judgeAim(p) === a);
     // 「広がる」は、育てる段階の前は遊んだ人とシェアで当たりを判定するので、その基準と当たった数も並べる（提案箱 #107）
     const spreadHead = a === "spread" ? `当たりの判定 公開から${s.spreadJudgeDays}日で遊んだ人${s.spreadHitPlays}人かシェア${s.spreadHitShares}件か、訪問${s.spreadMinVisits}人以上で利用率${Math.round(s.targetUseRate * 100)}%以上（当たらなくても利用率が目標の半分以上ならAIが判断。訪問${s.spreadMinVisits}人に届かなければ1回延ばす。延ばしたのは${ps.filter((p) => p.spread_extended).length}件。提案箱 #106）・当たったのは${ps.filter((p) => p.spread_hit === 1).length}件（外れ${ps.filter((p) => p.spread_hit === 0).length}件）・当たったあとの` : "";
-    if (!ps.length) return `- ${AIMS[a].label}: ${spreadHead}基準 訪問${b.visits}人か${b.days}日${b.own ? "" : "（一括の値）"}・直近60日に公開した案件なし`;
+    if (!ps.length) return `- ${AIMS[a].label}: ${spreadHead}基準 訪問${b.visits}人（目標の率から決まる）か${b.days}日${b.own ? "" : "（日数は一括の値）"}・直近60日に公開した案件なし`;
     // 届いたかは、表示しているねらいの基準で、実際の判断と同じく版ごとの訪問で見る（案件ごとに調整した基準や、版をまたいだ合計では数えない。PR #209 の ai-review の指摘）
     // 届くまでの日数は、公開日と届いた日を日本時間の日付どうしで比べる
     // 訪問の基準に届いたかは、訪問の基準で判断する案件だけで数える（育てる段階の前の「広がる」は、当たり・外れで別に数える。PR #210 の ai-review の指摘）
@@ -79,11 +77,11 @@ export function settingsReviewText(s: Settings = getSettings()): string {
     const adjusted = ps.filter((p) => judgeBasis(p, s).adjusted).length;
     const killed = ps.filter((p) => p.stage === "killed").length;
     const scope = vs.length === ps.length ? "" : `（訪問の基準で判断するのは、育てる段階に入った${vs.length}件）`;
-    return `- ${AIMS[a].label}: ${spreadHead}基準 訪問${b.visits}人か${b.days}日${b.own ? "" : "（一括の値）"}・直近60日に公開した${ps.length}件${scope}のうち、1つの版の訪問で基準に届いたのは${ok.length}件${avgDays !== null ? `（届くまで平均${avgDays}日）` : ""}・訪問の中央値${vs.length ? `${median}人` : "—"}・撤退${killed}件${adjusted ? `・うち${adjusted}件は案件ごとに基準を調整している` : ""}`;
+    return `- ${AIMS[a].label}: ${spreadHead}基準 訪問${b.visits}人（目標の率から決まる）か${b.days}日${b.own ? "" : "（日数は一括の値）"}・直近60日に公開した${ps.length}件${scope}のうち、1つの版の訪問で基準に届いたのは${ok.length}件${avgDays !== null ? `（届くまで平均${avgDays}日）` : ""}・訪問の中央値${vs.length ? `${median}人` : "—"}・撤退${killed}件${adjusted ? `・うち${adjusted}件は案件ごとに基準を調整している` : ""}`;
   });
   const keys = Object.keys(REVIEWABLE) as (keyof Settings)[];
   return `設定の物差し（運営者が設定の画面で決めている値。AIは書き換えない）:
-${keys.map((k) => `- ${k}（${REVIEWABLE[k]!.label}）: ${show(k, Number(s[k]))}${k.startsWith("judgeVisits") || k.startsWith("judgeDays") ? (Number(s[k]) ? "" : "（0 は一括の値を使う）") : ""}`).join("\n")}
+${keys.map((k) => `- ${k}（${REVIEWABLE[k]!.label}）: ${show(k, Number(s[k]))}${k.startsWith("judgeDays") ? (Number(s[k]) ? "" : "（0 は一括の値を使う）") : ""}`).join("\n")}
 ねらいごとに、判断の基準まで届いたか:
 ${lines.join("\n")}`;
 }

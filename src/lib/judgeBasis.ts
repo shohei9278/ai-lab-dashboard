@@ -1,22 +1,55 @@
 import type { ProjectRow, Settings } from "./db";
 import { AIMS, AIM_KEYS, aimWeightsOf, isAim, type Aim } from "./aims";
 
-// 判断に入る基準（訪問の人数と、訪問が少なくても判断する日数）を、ねらいごとに決める（11/26 に運営者が決めた）
-// - ねらいごとの値は運営者が設定の画面で決める。0 は「一括の値（judgeMinVisits・judgeAfterDays）を使う」
-// - 案件ごとの調整は、アイデアを案件にするときだけ（公開の前）。ねらいの基準の半分〜1.5倍の範囲で、理由と一緒に残す。数字が出てからは変えない
-//   （伸びていない案件の判断を、あとから先に延ばせないように）
+// 判断に入る基準（訪問の人数と、訪問が少なくても判断する日数）
+// - 訪問の人数は、目標の率から決める（12/5 に運営者が決めた。ねらいごとに人数を設定していたが、本番では公開した43件のうち訪問30人に届いたのが2件だけで、
+//   判断はほぼ日数で入り、撤退もほとんど人に回っていたため。同じ訪問20人でも、ツール（目標30%）なら判断できるが、LP（目標3%）では判断できない）
+//   目標どおりなら JUDGE_EXPECTED_USES 人が使う（登録する）訪問の人数にする。ツール（30%）なら20人、LP（3%）なら200人
+// - 人が増えたら、基準も自動で上げる（12/5 に運営者が決めた。人が増えたときに、人が気づいて数を変えるのでは忘れるため）
+//   1件あたりの最近の1日の訪問（judgeTrafficPerDay。昨日までの7日間。スケジューラが書く）の JUDGE_TRAFFIC_DAYS 日分が上の人数より多ければ、それを基準にする
+//   上限は、目標どおりなら JUDGE_EXPECTED_USES_MAX 人が使う訪問（ツールなら100人、LP なら1000人）。人が少ない今は、上の人数のまま
+// - 日数は、ねらいごとに運営者が設定の画面で決める（11/26 に運営者が決めた）。0 は「一括の値（judgeAfterDays）を使う」
+// - 案件ごとの調整は日数だけで、アイデアを案件にするときだけ（公開の前）。ねらいの基準の半分〜1.5倍の範囲で、理由と一緒に残す。数字が出てからは変えない
+//   （伸びていない案件の判断を、あとから先に延ばせないように）。前に調整した訪問の人数（judge_visits）は使わない
 // - 基準の見直しは、週の定例会議でAIが提案箱に出し、運営者が設定の画面で変える（AIは設定を書き換えない）
 
 export const AIM_JUDGE_KEYS = {
-  spread: { visits: "judgeVisitsSpread", days: "judgeDaysSpread" },
-  useful: { visits: "judgeVisitsUseful", days: "judgeDaysUseful" },
-  return: { visits: "judgeVisitsReturn", days: "judgeDaysReturn" },
-  demand: { visits: "judgeVisitsDemand", days: "judgeDaysDemand" },
-} as const satisfies Record<Aim, { visits: keyof Settings; days: keyof Settings }>;
+  spread: { days: "judgeDaysSpread" },
+  useful: { days: "judgeDaysUseful" },
+  return: { days: "judgeDaysReturn" },
+  demand: { days: "judgeDaysDemand" },
+} as const satisfies Record<Aim, { days: keyof Settings }>;
 
 export const ADJUST_RANGE = { min: 0.5, max: 1.5 };
 
-type JudgeSettings = Pick<Settings, "judgeMinVisits" | "judgeAfterDays" | (typeof AIM_JUDGE_KEYS)[Aim]["visits"] | (typeof AIM_JUDGE_KEYS)[Aim]["days"]>;
+// 判断に入る訪問を決める、目標どおりなら使う（登録する）人の数（loop.ts の利用率の決まりの「低い」と同じ線）
+export const JUDGE_EXPECTED_USES = 6;
+// 人が増えたときに基準を上げる上限（目標どおりなら使う人の数）と、何日分の流入を基準にするか
+export const JUDGE_EXPECTED_USES_MAX = 30;
+export const JUDGE_TRAFFIC_DAYS = 3;
+
+type RateSettings = Pick<Settings, "targetUseRate" | "targetSignupRate"> & Partial<Pick<Settings, "judgeTrafficPerDay">>;
+type JudgeSettings = Pick<Settings, "judgeAfterDays" | "targetUseRate" | "targetSignupRate" | (typeof AIM_JUDGE_KEYS)[Aim]["days"]> & Partial<Pick<Settings, "judgeTrafficPerDay">>;
+
+// 形ごとの目標の率（loop.ts の targetRate と同じ）
+const rateFor = (kind: string, s: Pick<Settings, "targetUseRate" | "targetSignupRate">) => (kind === "tool" ? s.targetUseRate : s.targetSignupRate);
+// 目標どおりなら uses 人が使う訪問（小数の誤差で1人増えないよう丸めてから切り上げる）
+function visitsForUses(kind: string, s: Pick<Settings, "targetUseRate" | "targetSignupRate">, uses: number): number {
+  const r = rateFor(kind, s);
+  if (!(r > 0)) return uses * 100;
+  return Math.max(1, Math.ceil(Number((uses / r).toFixed(6))));
+}
+// 判断に入る訪問の下限（目標どおりなら JUDGE_EXPECTED_USES 人が使う訪問。流入で上げない。集客できる数の見積もりに使う）
+export const judgeVisitsFloor = (kind: string, s: Pick<Settings, "targetUseRate" | "targetSignupRate">) => visitsForUses(kind, s, JUDGE_EXPECTED_USES);
+// 判断に入る訪問（下限と、1件あたりの最近の1日の訪問の JUDGE_TRAFFIC_DAYS 日分の、多いほう。上限は JUDGE_EXPECTED_USES_MAX 人分）
+export function judgeVisitsFor(kind: string, s: RateSettings): number {
+  const floor = judgeVisitsFloor(kind, s);
+  const cap = Math.max(floor, visitsForUses(kind, s, JUDGE_EXPECTED_USES_MAX));
+  const traffic = Math.round((Number(s.judgeTrafficPerDay) || 0) * JUDGE_TRAFFIC_DAYS);
+  return Math.min(cap, Math.max(floor, traffic));
+}
+// ねらいの形（「需要を確かめる」は LP、ほかはツール。ねらいごとの基準の表示と、集客できる数の見積もりに使う）
+export const aimKind = (aim: Aim) => (aim === "demand" ? "lp" : "tool");
 
 // ねらいのない古い案件は、ツールなら「役に立つ」、LP なら「需要を確かめる」の基準を使う
 export function judgeAim(p: Pick<ProjectRow, "aim" | "kind">): Aim {
@@ -24,29 +57,28 @@ export function judgeAim(p: Pick<ProjectRow, "aim" | "kind">): Aim {
   return p.kind === "tool" ? "useful" : "demand";
 }
 
-// ねらいの基準（ねらいごとの値がなければ、一括の値）
+// ねらいの基準（訪問は目標の率から。日数は、ねらいごとの値がなければ一括の値）
 export function aimBasis(aim: Aim, s: JudgeSettings): { visits: number; days: number; own: boolean } {
-  const k = AIM_JUDGE_KEYS[aim];
-  const v = Number(s[k.visits]) || 0;
-  const d = Number(s[k.days]) || 0;
-  return { visits: v > 0 ? v : s.judgeMinVisits, days: d > 0 ? d : s.judgeAfterDays, own: v > 0 || d > 0 };
+  const d = Number(s[AIM_JUDGE_KEYS[aim].days]) || 0;
+  return { visits: judgeVisitsFor(aimKind(aim), s), days: d > 0 ? d : s.judgeAfterDays, own: d > 0 };
 }
 
 export type JudgeBasis = { aim: Aim; visits: number; days: number; base: { visits: number; days: number }; adjusted: boolean; reason: string | null };
 
-// その案件の判断の基準（公開の前に決めた案件ごとの調整があれば、それを使う）
-export function judgeBasis(p: Pick<ProjectRow, "aim" | "kind" | "judge_visits" | "judge_days" | "judge_reason">, s: JudgeSettings): JudgeBasis {
+// その案件の判断の基準（訪問は、その案件の形の目標の率から。日数は、公開の前に決めた案件ごとの調整があれば、それを使う）
+export function judgeBasis(p: Pick<ProjectRow, "aim" | "kind" | "judge_days" | "judge_reason">, s: JudgeSettings): JudgeBasis {
   const aim = judgeAim(p);
   const base = aimBasis(aim, s);
-  const visits = p.judge_visits && p.judge_visits > 0 ? p.judge_visits : base.visits;
+  const visits = judgeVisitsFor(p.kind, s);
   const days = p.judge_days && p.judge_days > 0 ? p.judge_days : base.days;
   // 調整したかは、案件の値が残っているかで決める（あとでねらいの基準と同じ値になっても、案件の値が効いていると分かるように。PR #209 の ai-review の指摘）
-  const own = (p.judge_visits ?? 0) > 0 || (p.judge_days ?? 0) > 0;
-  return { aim, visits, days, base: { visits: base.visits, days: base.days }, adjusted: own, reason: p.judge_reason ?? null };
+  const own = (p.judge_days ?? 0) > 0;
+  return { aim, visits, days, base: { visits: base.visits, days: base.days }, adjusted: own, reason: own ? (p.judge_reason ?? null) : null };
 }
 
-// アイデアを案件にするときの、AIの案件ごとの調整（ねらいの基準の半分〜1.5倍。範囲の外は端に寄せる。理由がなければ調整しない）
-export function parseJudgeAdjust(raw: unknown, base: { visits: number; days: number }): { visits: number | null; days: number | null; reason: string } | null {
+// アイデアを案件にするときの、AIの案件ごとの調整（日数だけ。ねらいの基準の半分〜1.5倍。範囲の外は端に寄せる。理由がなければ調整しない）
+// 訪問の人数は目標の率から決めるので、AI が書いてきても使わない（12/5 に運営者が決めた）
+export function parseJudgeAdjust(raw: unknown, base: { days: number }): { days: number; reason: string } | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
   const reason = typeof o.why === "string" ? o.why.trim().slice(0, 200) : "";
@@ -59,20 +91,20 @@ export function parseJudgeAdjust(raw: unknown, base: { visits: number; days: num
     const n = Math.max(1, Math.min(Math.floor(b * ADJUST_RANGE.max), Math.max(Math.ceil(b * ADJUST_RANGE.min), Math.round(v))));
     return n === b ? null : n;
   };
-  const visits = fit(o.visits, base.visits);
   const days = fit(o.days, base.days);
-  if (visits === null && days === null) return null;
-  return { visits, days, reason };
+  if (days === null) return null;
+  return { days, reason };
 }
 
 // 今の流入で育てられる案件の数の計算に使う基準（「広がる」は自分の投稿で広がるかを見るので除き、ねらいの配分で重みを付ける）
+// 訪問は下限（judgeVisitsFloor）で見る（流入で上げた基準で割ると、今の件数をもとに見積もりが動き続けるため）
 export function capacityBasis(s: JudgeSettings & Pick<Settings, "aimSpread" | "aimUseful" | "aimReturn" | "aimDemand">): { visits: number; days: number } {
   const w = aimWeightsOf(s);
   const aims = AIM_KEYS.filter((a) => a !== "spread");
   const total = aims.reduce((n, a) => n + w[a], 0);
-  if (!total) return { visits: s.judgeMinVisits, days: s.judgeAfterDays };
+  if (!total) return { visits: judgeVisitsFloor("tool", s), days: s.judgeAfterDays };
   const avg = (f: (a: Aim) => number) => Math.round(aims.reduce((n, a) => n + f(a) * w[a], 0) / total);
-  return { visits: avg((a) => aimBasis(a, s).visits), days: avg((a) => aimBasis(a, s).days) };
+  return { visits: avg((a) => judgeVisitsFloor(aimKind(a), s)), days: avg((a) => aimBasis(a, s).days) };
 }
 
 // AIへの指示・材料に使う、ねらいごとの基準の一覧
