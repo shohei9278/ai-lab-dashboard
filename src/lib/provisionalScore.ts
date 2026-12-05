@@ -7,7 +7,9 @@ import { SCORE_RULES, adjustScores, members, scoringExisting } from "./weekly";
 // 朝会の仮の採点（運営者が決めた）
 // 点のない提案は、月曜の定例会議で採点されるまで自動の依頼の対象に入らず、最長で1週間近く待っていた。重要そうなものは早く直したい。
 // - 毎朝の朝会（plan.ts の createPlan）のあとに、まだ点のない返事待ちの提案を、3社が作者を伏せて採点し、仮の点を付ける（score_provisional = 1）
-// - 仮の点で7点以上なら、月曜を待たずに自動の依頼の対象にする（autoAsk.ts）。5点未満でも、仮の点では見送りにしない（件数が少ないと点がぶれるため）
+// - 仮の点で7点以上なら、月曜を待たずに自動の依頼の対象にする（autoAsk.ts）
+// - 仮の点で5点未満なら、月曜を待たずに見送りにする（定例会議でも5点未満は見送りなので、月曜まで待たせても片付くだけ。12/5 に運営者が決めた。
+//   前は点のぶれを心配して見送らなかったが、提案箱の採点待ちが仕組みの詰まりの一番になったため）
 // - 月曜の定例会議で、1週間分をまとめて採点し直し、正式な点にする（採点者ごとの甘さ・辛さをならす・同じ提案をまとめる・5点未満を見送る）
 // 採点するものは、定例会議と同じ決まり（weekly.ts の scoringExisting。運営者の提案・コードの見直しの守り・Claude Code に頼んだものは採点しない）
 export const PROVISIONAL_MAX = 20; // 1回の朝会で採点する数（古い順）
@@ -17,13 +19,27 @@ export const PROVISIONAL_MIN_SCORERS = 2;
 
 type Ask = typeof callJson;
 
+// 仮の点がこれより低い返事待ちの提案は、朝会で見送りにする（定例会議の見送りの線と同じ）
+export const PROVISIONAL_DECLINE_BELOW = 5;
+
+// 仮の点が低い返事待ちの提案を見送りにする（Claude Code に頼んだものは見送らない。定例会議の applyMeetingScore と同じ条件）。見送った数を返す
+// 前の朝会で仮の点が付いたまま残っているものも、ここで片付ける
+export function declineLowProvisional(): number {
+  const rows = db().prepare(`SELECT id, score FROM plan_requests WHERE status = 'open' AND score_provisional = 1 AND score < ? AND ai_fix_at IS NULL`).all(PROVISIONAL_DECLINE_BELOW) as { id: number; score: number }[];
+  const upd = db().prepare("UPDATE plan_requests SET status = 'declined', note = ?, decided_at = datetime('now') WHERE id = ? AND status = 'open' AND score_provisional = 1 AND ai_fix_at IS NULL");
+  let n = 0;
+  for (const r of rows) n += upd.run(`朝会の仮の採点で低評価（${r.score}点）のため自動で見送り`, r.id).changes;
+  if (n) logEvent(null, "ai", "provisional-score", `朝会の仮の点が${PROVISIONAL_DECLINE_BELOW}点未満の提案${n}件を、月曜を待たずに見送りにしました`);
+  return n;
+}
+
 // 入った日時の古い順（同じ日時なら番号順）。PR #183 の ai-review の指摘
 export const unscoredProposals = () => scoringExisting().filter((r) => r.score === null).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id).slice(0, PROVISIONAL_MAX);
 
-export async function scoreProvisional({ material, ask = callJson }: { material: string; ask?: Ask }): Promise<{ scored: number; high: number }> {
+export async function scoreProvisional({ material, ask = callJson }: { material: string; ask?: Ask }): Promise<{ scored: number; high: number; declined: number }> {
   const rows = unscoredProposals();
   const list = members();
-  if (!rows.length || list.length < PROVISIONAL_MIN_SCORERS) return { scored: 0, high: 0 };
+  if (!rows.length || list.length < PROVISIONAL_MIN_SCORERS) return { scored: 0, high: 0, declined: declineLowProvisional() };
   const order = rows.map((_, i) => i).sort(() => Math.random() - 0.5);
   const label = (i: number) => `P${order.indexOf(i) + 1}`;
   const got = await Promise.allSettled(list.map((modelId) => {
@@ -60,5 +76,5 @@ ${SCORE_RULES}
   });
   const failed = got.filter((g) => g.status === "rejected").length;
   if (scored || failed) logEvent(null, "ai", "provisional-score", `朝会で、点のない提案${rows.length}件に仮の点を付けました（${scored}件・7点以上は${high}件で、月曜を待たずに自動の依頼の対象）${failed ? `。${failed}社の採点を取れませんでした` : ""}`);
-  return { scored, high };
+  return { scored, high, declined: declineLowProvisional() };
 }
