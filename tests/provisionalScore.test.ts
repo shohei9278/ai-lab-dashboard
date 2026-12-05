@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { scoreProvisional, unscoredProposals } from "../src/lib/provisionalScore";
+import { declineLowProvisional, scoreProvisional, unscoredProposals } from "../src/lib/provisionalScore";
 import { nextAutoAsk } from "../src/lib/autoAsk";
 import { scoringExisting } from "../src/lib/weekly";
 import { REVIEW_SCENE } from "../src/lib/codeReview";
@@ -32,7 +32,7 @@ const fakeAsk = (calls: string[]) => (async (o: { purpose: string; user: string;
   return v;
 }) as never;
 
-test("仮の採点: 点のない返事待ちの提案だけに、3社が作者を伏せて仮の点を付ける。仮の点では見送りにしない", async () => {
+test("仮の採点: 点のない返事待ちの提案だけに、3社が作者を伏せて仮の点を付ける。仮の点が5点未満なら月曜を待たずに見送る（12/5 に運営者が決めた）", async () => {
   db().exec("DELETE FROM plan_requests");
   const important = add("重要な直し");
   const dull = add("地味な直し");
@@ -42,24 +42,50 @@ test("仮の採点: 点のない返事待ちの提案だけに、3社が作者�
   assert.deepEqual(unscoredProposals().map((r) => r.id), [important, dull]);
   const calls: string[] = [];
   const r = await withKeys(() => scoreProvisional({ material: "材料", ask: fakeAsk(calls) }));
-  assert.deepEqual(r, { scored: 2, high: 1 });
+  assert.deepEqual(r, { scored: 2, high: 1, declined: 1 });
   assert.ok(calls.length >= 2 && calls.every((c) => c === "朝会（提案の仮の採点）"));
   assert.deepEqual(row(important), { score: 8, score_provisional: 1, status: "open" });
-  assert.deepEqual(row(dull), { score: 4, score_provisional: 1, status: "open" }, "仮の点が5点未満でも見送りにしない");
+  assert.deepEqual(row(dull), { score: 4, score_provisional: 1, status: "declined" }, "仮の点が5点未満なら見送り");
+  assert.match((db().prepare("SELECT note FROM plan_requests WHERE id = ?").get(dull) as { note: string }).note, /朝会の仮の採点で低評価（4点）/);
   assert.equal(row(human).score, null);
   assert.equal(row(guard).score, null);
   assert.deepEqual(row(already), { score: 7.2, score_provisional: 0, status: "open" });
   // 付けたあとは、もう採点しない（AIを呼ばない）
   const again: string[] = [];
-  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: fakeAsk(again) })), { scored: 0, high: 0 });
+  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: fakeAsk(again) })), { scored: 0, high: 0, declined: 0 });
   assert.equal(again.length, 0);
+});
+
+test("仮の採点（12/5 に運営者が決めた）: 前の朝会で仮の点が付いたまま残っている5点未満も片付ける。正式な点・5点以上・頼んだものは見送らない", () => {
+  db().exec("DELETE FROM plan_requests");
+  const low = add("前からの低い点", { score: 4.8 });
+  const five = add("ちょうど5点", { score: 5 });
+  const formal = add("正式な低い点", { score: 3 });
+  const asked = add("頼んだもの", { score: 2 });
+  db().prepare("UPDATE plan_requests SET score_provisional = 1 WHERE id IN (?, ?, ?)").run(low, five, asked);
+  db().prepare("UPDATE plan_requests SET ai_fix_at = datetime('now') WHERE id = ?").run(asked);
+  assert.equal(declineLowProvisional(), 1);
+  assert.equal(row(low).status, "declined");
+  assert.equal(row(five).status, "open", "5点ちょうどは見送らない");
+  assert.equal(row(formal).status, "open", "正式な点の見送りは定例会議が決める");
+  assert.equal(row(asked).status, "open", "Claude Code に頼んだものは見送らない");
+});
+
+test("仮の採点: 採点する提案がない朝も、AIを呼ばずに、前から残っている仮の5点未満を見送る（PR #317 の ai-review の指摘）", async () => {
+  db().exec("DELETE FROM plan_requests");
+  const low = add("前からの低い点", { score: 4 });
+  db().prepare("UPDATE plan_requests SET score_provisional = 1 WHERE id = ?").run(low);
+  const calls: string[] = [];
+  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: fakeAsk(calls) })), { scored: 0, high: 0, declined: 1 });
+  assert.equal(calls.length, 0);
+  assert.equal(row(low).status, "declined");
 });
 
 test("仮の採点: 採点が取れなかった提案は点のまま残し、次の朝会でまた採点する", async () => {
   db().exec("DELETE FROM plan_requests");
   const id = add("重要だが採点に失敗");
   const fail = (async () => { throw new Error("予算の上限"); }) as never;
-  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: fail })), { scored: 0, high: 0 });
+  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: fail })), { scored: 0, high: 0, declined: 0 });
   assert.equal(row(id).score, null);
   assert.deepEqual(unscoredProposals().map((r) => r.id), [id]);
 });
@@ -130,12 +156,12 @@ test("仮の採点: 点が2社以上そろった提案だけ仮の点にする�
     if (o.modelId.startsWith("gpt")) throw new Error("通信の失敗");
     return (base as unknown as (x: typeof o) => Promise<unknown>)(o);
   }) as never;
-  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: gptFails })), { scored: 0, high: 0 });
+  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: gptFails })), { scored: 0, high: 0, declined: 0 });
   assert.equal(row(older).score, null);
   assert.ok(systems.every((s) => s.includes("「別軸:」で始まる案は、まだ実績がないので数字の根拠では比べない")));
   // 提案者が Claude でなければ、GPT が失敗しても Claude と Gemini の2社で仮の点にする
   db().prepare("UPDATE plan_requests SET proposer = 'gpt-6.2-sol' WHERE id IN (?, ?)").run(older, newer);
-  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: gptFails })), { scored: 2, high: 2 });
+  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: gptFails })), { scored: 2, high: 2, declined: 0 });
   assert.deepEqual(row(older), { score: 8, score_provisional: 1, status: "open" });
 });
 
