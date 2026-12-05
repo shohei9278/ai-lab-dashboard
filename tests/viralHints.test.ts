@@ -8,7 +8,7 @@ import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, viralIdeaText
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { okUrl, privateAddress, publicHttpUrl, publicOnly, safeGet, safeLookup } from "../src/lib/pageShot";
-import { MICROLINK_FREE_PER_DAY, microlinkShot, microlinkUsedToday } from "../src/lib/microlinkShot";
+import { MICROLINK_FREE_PER_DAY, imageKindOf, microlinkAvailable, microlinkBlockedToday, microlinkShot, microlinkUsedToday } from "../src/lib/microlinkShot";
 
 // shot: リンク先の画面を撮れたか（1）・撮れなかった（0）・撮る前の投稿（null）。既定は撮れた
 const add = (n: number, source: "manual" | "search", likes: number, opts: { status?: string; daysAgo?: number; shot?: 0 | 1 | null } = {}) =>
@@ -283,49 +283,83 @@ test("案が書いた番号（PR #312 の ai-review の指摘）: この回に�
   assert.deepEqual(keepIdeaRefs([{ ...base, aim: "spread", kind: "tool", viral_used: [vid] }] as unknown as Idea[], m, true)[0].viral_used, []);
 });
 
-test("外の画面撮影サービス（運営者が決めた）: Microlink で撮り、置き場の画像を読む。上限・混み合いは limit、社内の URL は送らない", async () => {
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest")]);
+const allowAll = async () => true;
+
+test("外の画面撮影サービス（運営者が決めた）: Microlink で撮り、置き場の画像をリダイレクトなしで読む。形式は見出しと中身の両方で確かめる", async () => {
   db().prepare("DELETE FROM ai_calls WHERE model_id = 'microlink'").run();
   const realFetch = globalThis.fetch;
-  const calls: string[] = [];
-  let mode: "ok" | "429" | "bad" | "otherhost" = "ok";
+  const calls: { url: string; key: boolean; redirect?: string }[] = [];
+  let mode: "ok" | "otherhost" | "bad" | "ctype" | "notpng" = "ok";
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const u = String(input);
-    calls.push(u + (init?.headers && (init.headers as Record<string, string>)["x-api-key"] ? " key" : ""));
+    calls.push({ url: u, key: !!(init?.headers as Record<string, string> | undefined)?.["x-api-key"], redirect: init?.redirect });
     if (u.includes("microlink.io/?")) {
-      if (mode === "429") return new Response("{}", { status: 429 });
       if (mode === "bad") return new Response(JSON.stringify({ status: "fail" }), { status: 200 });
       return new Response(JSON.stringify({ status: "success", data: { screenshot: { url: mode === "otherhost" ? "https://evil.example/x.png" : "https://iad.microlink.io/abc.png" } } }), { status: 200 });
     }
-    return new Response(Buffer.from("PNGDATA"), { status: 200, headers: { "content-type": "image/png" } });
+    if (mode === "ctype") return new Response(PNG, { status: 200, headers: { "content-type": "image/png-other" } });
+    if (mode === "notpng") return new Response(Buffer.from("not an image"), { status: 200, headers: { "content-type": "image/png; charset=binary" } });
+    return new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
   }) as typeof fetch;
   try {
-    const ok = await microlinkShot("https://example.com/app");
+    const ok = await microlinkShot("https://example.com/app", { check: allowAll });
     assert.equal(ok.kind, "ok");
-    assert.equal(ok.kind === "ok" && ok.image.toString(), "PNGDATA");
-    assert.equal(ok.kind === "ok" && ok.type, "image/png");
-    const q = new URL(calls[0]);
+    assert.ok(ok.kind === "ok" && ok.image.equals(PNG) && ok.type === "image/png");
+    const q = new URL(calls[0].url);
     assert.equal(q.origin, "https://api.microlink.io");
     assert.deepEqual([q.searchParams.get("url"), q.searchParams.get("screenshot"), q.searchParams.get("meta"), q.searchParams.get("viewport.width"), q.searchParams.get("viewport.isMobile")], ["https://example.com/app", "true", "false", "390", "true"]);
+    assert.deepEqual(calls.map((c) => c.redirect), ["error", "error"], "頼みも画像の読み取りも、リダイレクトを受け付けない（PR #313 の ai-review の指摘）");
     assert.equal(microlinkUsedToday(), 1, "呼んだ回数を数える");
-    // 鍵があれば有料の入口と鍵の見出しを使う
+    assert.equal((db().prepare("SELECT error FROM ai_calls WHERE model_id = 'microlink'").get() as { error: string | null }).error, null, "呼び終えたら、先に取った枠の行を成功にする");
+    // 鍵があれば有料の入口と鍵の見出しを使う（リダイレクトなし）
     calls.length = 0;
-    assert.equal((await microlinkShot("https://example.com/b", { env: { MICROLINK_API_KEY: "k" } as unknown as NodeJS.ProcessEnv })).kind, "ok");
-    assert.match(calls[0], /^https:\/\/pro\.microlink\.io\/\?.* key$/);
-    mode = "otherhost";
-    assert.equal((await microlinkShot("https://example.com/c")).kind, "fail", "Microlink の置き場でない画像は読まない");
-    mode = "bad";
-    assert.equal((await microlinkShot("https://example.com/d")).kind, "fail");
-    mode = "429";
-    assert.equal((await microlinkShot("https://example.com/e")).kind, "limit", "混み合い・上限は limit（あとで撮り直す）");
-    // 社内・手元の URL は送らない
-    calls.length = 0;
+    assert.equal((await microlinkShot("https://example.com/b", { env: { MICROLINK_API_KEY: "k" } as unknown as NodeJS.ProcessEnv, check: allowAll })).kind, "ok");
+    assert.ok(calls[0].url.startsWith("https://pro.microlink.io/?") && calls[0].key && calls[0].redirect === "error");
+    for (const m of ["otherhost", "bad", "ctype", "notpng"] as const) {
+      db().prepare("DELETE FROM ai_calls WHERE model_id = 'microlink'").run(); // 1日の上限に届かないように
+      mode = m;
+      assert.equal((await microlinkShot(`https://example.com/${m}`, { check: allowAll })).kind, "fail", m);
+    }
+    assert.equal(imageKindOf(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), "image/jpeg");
+    assert.equal(imageKindOf(Buffer.from("x")), null);
+  } finally {
+    globalThis.fetch = realFetch;
+    db().prepare("DELETE FROM ai_calls WHERE model_id = 'microlink'").run();
+  }
+});
+
+test("外の画面撮影サービス（PR #313 の ai-review の指摘）: 社内を指す URL は送らない。429 を受けた日はもう呼ばない。上限は先に取った枠で数える", async () => {
+  db().prepare("DELETE FROM ai_calls WHERE model_id = 'microlink'").run();
+  const realFetch = globalThis.fetch;
+  let n = 0;
+  let status = 429;
+  globalThis.fetch = (async () => {
+    n++;
+    if (status === 429) return new Response("{}", { status: 429 });
+    return new Response(JSON.stringify({ status: "success", data: { screenshot: { url: "https://iad.microlink.io/a.png" } } }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    // 名前が社内のアドレスを指す（送る前の確かめで断る）・手元のアドレス
+    assert.equal((await microlinkShot("https://intra.example.com/", { check: async () => false })).kind, "fail");
     assert.equal((await microlinkShot("http://localhost:3000/")).kind, "fail");
-    assert.equal(calls.length, 0);
-    // 1日の上限（鍵なし）に届いたら、呼ばずに limit
-    for (let i = microlinkUsedToday(); i < MICROLINK_FREE_PER_DAY; i++) db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES ('x', 'microlink', 0, 0, 0)").run();
-    calls.length = 0;
-    assert.equal((await microlinkShot("https://example.com/f")).kind, "limit");
-    assert.equal(calls.length, 0);
+    assert.equal(n, 0, "Microlink に送っていない");
+    assert.equal(microlinkUsedToday(), 0, "枠も使っていない");
+    // 429 を受けたら limit。その日のうちは、もう呼ばない
+    assert.equal((await microlinkShot("https://example.com/a", { check: allowAll })).kind, "limit");
+    assert.equal(microlinkBlockedToday(), true);
+    assert.equal(microlinkAvailable(), false);
+    status = 200;
+    assert.equal((await microlinkShot("https://example.com/b", { check: allowAll })).kind, "limit");
+    assert.equal(n, 1);
+    // 1日の上限（鍵なし）に届いたら、呼ばずに limit。同時に呼んでも、先に枠を取った分だけ呼ぶ
+    db().prepare("DELETE FROM ai_calls WHERE model_id = 'microlink'").run();
+    for (let i = 0; i < MICROLINK_FREE_PER_DAY - 1; i++) db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES ('x', 'microlink', 0, 0, 0)").run();
+    n = 0;
+    const both = await Promise.all([microlinkShot("https://example.com/c", { check: allowAll }), microlinkShot("https://example.com/d", { check: allowAll })]);
+    assert.deepEqual(both.map((x) => x.kind).sort(), ["fail", "limit"], "残り1枠に2つ同時: 1つだけ呼ぶ（画像の読み取りはこのテストでは失敗）");
+    assert.equal(n, 2, "Microlink への頼み1回と、画像の読み取り1回");
+    assert.equal(microlinkUsedToday(), MICROLINK_FREE_PER_DAY);
   } finally {
     globalThis.fetch = realFetch;
     db().prepare("DELETE FROM ai_calls WHERE model_id = 'microlink'").run();

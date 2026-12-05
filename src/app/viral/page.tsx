@@ -5,7 +5,7 @@ import { GrowthTabs } from "@/components/LabTabs";
 import { getSettings } from "@/lib/db";
 import { jstDateTime } from "@/lib/format";
 import { microlinkPerDay } from "@/lib/microlinkShot";
-import { VIRAL_MANUAL_FIRST, VIRAL_MIN_LIKES, VIRAL_SEARCH_HOUR, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, listViral } from "@/lib/viralPosts";
+import { VIRAL_MANUAL_FIRST, VIRAL_MIN_LIKES, VIRAL_SEARCH_HOUR, VIRAL_SHOT_DAYS, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, listViral } from "@/lib/viralPosts";
 import { xConfigured } from "@/lib/xPost";
 import { WANT_QUERIES, listWants } from "@/lib/userWants";
 import Link from "next/link";
@@ -26,7 +26,8 @@ export default async function ViralPage() {
   const waiting = rows.filter((r) => r.status === "queued").length;
   // リンク先の画面を撮った投稿の数（撮った投稿だけがアイデア出しに渡る）
   const shotN = ok.filter((r) => r.page_shot === 1).length;
-  const shotWait = ok.filter((r) => r.page_shot == null).length;
+  // まだ撮っていない投稿のうち、撮り直しの対象（取り込んでから VIRAL_SHOT_DAYS 日まで）だけを、待ちとして数える（PR #313 の ai-review の指摘）
+  const shotWait = ok.filter((r) => r.page_shot == null && r.shot_window).length;
   // アイデア出しに渡したことがある投稿・声の数（12/4 に運営者が決めた）
   const usedN = ok.filter((r) => r.idea_used_at).length;
   const wants = listWants().map((w) => (owner ? w : { ...w, text: HIDDEN, url: "" }));
@@ -117,7 +118,7 @@ export default async function ViralPage() {
                   <span>表示 {num(r.views)}</span>
                   {r.images ? <span>画像 {r.images}枚</span> : null}
                 </div>
-                {r.status === "ok" && <ShotBadge shot={r.page_shot ?? null} />}
+                {r.status === "ok" && <ShotBadge shot={r.page_shot ?? null} old={!r.shot_window} />}
                 {r.status === "ok" && <IdeaUsed at={r.idea_used_at ?? null} />}
                 {r.status === "queued" && <p className="text-xs text-muted">AIがまとめています…</p>}
                 {r.status === "error" && <p className="text-xs" style={{ color: "var(--critical)" }}>{r.error}</p>}
@@ -143,10 +144,12 @@ export default async function ViralPage() {
 }
 
 // リンク先の画面を撮ったかの印（撮った投稿だけがアイデア出しに渡る。12/4 に運営者が決めた）
-function ShotBadge({ shot }: { shot: number | null }) {
+// old: 撮り直しの対象の日数を過ぎた投稿（もう撮らないので、「次の撮影で撮る」と出さない）
+function ShotBadge({ shot, old }: { shot: number | null; old: boolean }) {
   const [label, color] =
     shot === 1 ? ["📷 リンク先の画面を撮った（アイデア出しに渡す）", "var(--good)"]
     : shot === 0 ? ["画面は撮れなかった（リンクがない・開けなかった。アイデア出しには渡さない）", "var(--muted)"]
+    : old ? [`画面は撮っていない（取り込んでから${VIRAL_SHOT_DAYS}日を過ぎたので、もう撮らない）`, "var(--muted)"]
     : ["画面はまだ撮っていない（次の撮影で撮る）", "var(--muted)"];
   return <p className="text-xs font-medium" style={{ color }} data-shot={shot ?? "none"}>{label}</p>;
 }

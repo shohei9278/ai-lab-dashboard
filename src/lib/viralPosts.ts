@@ -6,7 +6,7 @@ import { X_READ_COST_USD, lagWindow, searchEach, searchSince, xConfigured, type 
 import { WANT_QUERIES, searchWants } from "./userWants";
 import { external } from "./untrusted";
 import { safeGet } from "./pageShot";
-import { microlinkShot } from "./microlinkShot";
+import { microlinkAvailable, microlinkShot } from "./microlinkShot";
 
 // 話題の個人開発の投稿
 // あなたが貼ったURLと、アイデアを出す日の X の検索で拾った「伸びた投稿」を、AIが読んで「なぜ伸びたか」をまとめる。
@@ -33,8 +33,9 @@ export function tweetIdOf(url: string): string | null {
   return m ? m[1] : null;
 }
 
-export function listViral(): (ViralPost & { a: ViralAnalysis | null })[] {
-  return (db().prepare("SELECT * FROM viral_posts ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT 200").all() as ViralPost[])
+// shot_window: 撮り直しの対象の日数（VIRAL_SHOT_DAYS）のうちか（1 / 0。画面の「次の撮影で撮る」の表示に使う）
+export function listViral(): (ViralPost & { a: ViralAnalysis | null; shot_window: number })[] {
+  return (db().prepare(`SELECT *, at >= datetime('now', '-${VIRAL_SHOT_DAYS} days') AS shot_window FROM viral_posts ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT 200`).all() as (ViralPost & { shot_window: number })[])
     .map((r) => ({ ...r, a: r.analysis ? (JSON.parse(r.analysis) as ViralAnalysis) : null }));
 }
 
@@ -429,7 +430,10 @@ export async function maybeScheduledSearch(now = Date.now()): Promise<void> {
   }
 }
 
-// まだ画面を撮っていない投稿（直近60日）を、少しずつ撮ってまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
+// 撮り直すのは、取り込んでからこの日数までの投稿（アイデア出しに渡すのも直近60日なので、同じにする）
+export const VIRAL_SHOT_DAYS = 60;
+
+// まだ画面を撮っていない投稿（直近 VIRAL_SHOT_DAYS 日）を、少しずつ撮ってまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
 // 運営者が貼った投稿を新しい順に先に、そのあと自動の検索で拾った投稿をいいねの多い順に。外のサービスの1日の上限に届いたら、その日はやめる
 // 撮り直すまでは、アイデア出しには渡らない（page_shot が空）。まとめ直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）
 export async function backfillViralShots(n = 2): Promise<number> {
@@ -437,11 +441,13 @@ export async function backfillViralShots(n = 2): Promise<number> {
   g.__aiLabViralShots = true;
   try {
     const rows = db().prepare(
-      `SELECT * FROM viral_posts WHERE status = 'ok' AND page_shot IS NULL AND at >= datetime('now', '-60 days')
+      `SELECT * FROM viral_posts WHERE status = 'ok' AND page_shot IS NULL AND at >= datetime('now', '-${VIRAL_SHOT_DAYS} days')
        ORDER BY source != 'manual', CASE WHEN source = 'manual' THEN -id ELSE -COALESCE(likes, 0) END, id DESC LIMIT ?`,
     ).all(n) as ViralPost[];
     let done = 0;
     for (const r of rows) {
+      // 投稿を読み直す前に、今日まだ撮れるかを見る（上限・429 のあとに読み直して、読めずに「撮れなかった」にしないように。PR #313 の ai-review の指摘）
+      if (!microlinkAvailable()) break;
       try {
         if ((await analyze(r, { needShot: true })) === "limit") break;
         done++;
