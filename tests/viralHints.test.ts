@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { wantsForIdeas, wantsText } from "../src/lib/userWants";
 import { getProject, ideaMaterials, insertProject, keepIdeaRefs, type Idea } from "../src/lib/loop";
-import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, backfillViralShots, viralIdeaText, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
+import { VIRAL_IDEA_COUNT, VIRAL_MANUAL_FIRST, VIRAL_AUTO_SHOT_SINCE, backfillViralShots, listViral, viralIdeaText, viralRefText, viralUsedOf, firstLinkOf, ideaViral, parseLinkMeta, recentOk, viralHints } from "../src/lib/viralPosts";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { okUrl, privateAddress, publicHttpUrl, publicOnly, safeGet, safeLookup } from "../src/lib/pageShot";
@@ -213,20 +213,38 @@ test("リンク先を開く（PR #312 の ai-review の指摘）: サーバー�
   }
 });
 
-test("話題の投稿の撮り直し: 読み直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）", async () => {
+test("話題の投稿の撮り直し: 読み直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）。自動の検索の投稿は、切り替えの時刻より後に取り込んだものだけ", async () => {
   db().prepare("DELETE FROM viral_posts").run();
+  // 「今」は切り替えの時刻の1日後に決める（テストを走らせる日に左右されないように。PR #315 の ai-review の指摘）
+  const since = Date.parse(`${VIRAL_AUTO_SHOT_SINCE.replace(" ", "T")}Z`);
+  const now = since + 86_400_000;
+  const at = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+  const setAt = (n: number, ms: number) => db().prepare("UPDATE viral_posts SET at = ? WHERE tweet_id = ?").run(at(ms), `8000000000${String(n).padStart(5, "0")}`);
   add(301, "manual", 100, { shot: null });
-  add(302, "manual", 100, { shot: null, daysAgo: 61 }); // 60日より前は撮り直さない
-  add(303, "search", 100, { shot: null }); // 自動の検索で拾った投稿も、外の画面撮影サービスで撮り直す（12/4 に運営者が決めた）
+  setAt(301, now - 3_600_000);
+  add(302, "manual", 100, { shot: null });
+  setAt(302, now - 61 * 86_400_000); // 60日より前は撮り直さない
+  // 自動の検索の投稿: 切り替えの時刻の直前・ちょうどは撮らない。直後は撮る（12/5 に運営者が決めた。どれも直近60日のうち）
+  for (const [n, ms] of [[303, since + 60_000], [304, since - 60_000], [305, since]] as const) {
+    add(n, "search", 100, { shot: null });
+    setAt(n, ms);
+  }
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response(JSON.stringify({ message: "NOT_FOUND" }), { status: 404 })) as typeof fetch;
   try {
-    assert.equal(await backfillViralShots(), 0);
+    assert.equal(await backfillViralShots(10, now), 0);
   } finally {
     globalThis.fetch = realFetch;
   }
-  const rows = db().prepare("SELECT tweet_id, status, page_shot FROM viral_posts ORDER BY tweet_id").all() as { tweet_id: string; status: string; page_shot: number | null }[];
-  assert.deepEqual(rows.map((r) => [r.status, r.page_shot]), [["ok", 0], ["ok", null], ["ok", 0]]);
+  const shot = new Map((db().prepare("SELECT tweet_id, status, page_shot FROM viral_posts").all() as { tweet_id: string; status: string; page_shot: number | null }[]).map((r) => [r.tweet_id.slice(-3), [r.status, r.page_shot]]));
+  assert.deepEqual(shot.get("301"), ["ok", 0], "読み直せなかった（撮り直しの対象）");
+  assert.deepEqual(shot.get("302"), ["ok", null], "60日より前");
+  assert.deepEqual(shot.get("303"), ["ok", 0], "切り替えの時刻の直後（撮り直しの対象）");
+  assert.deepEqual(shot.get("304"), ["ok", null], "切り替えの時刻の直前");
+  assert.deepEqual(shot.get("305"), ["ok", null], "切り替えの時刻ちょうど");
+  // 画面の印のための判定（撮り直しと同じ条件）
+  const flags = new Map(listViral(now).map((r) => [r.tweet_id.slice(-3), [r.shot_window, r.auto_before]]));
+  assert.deepEqual(["301", "302", "303", "304", "305"].map((k) => flags.get(k)), [[1, 0], [0, 0], [1, 0], [0, 1], [0, 1]]);
 });
 
 test("話題の投稿（運営者が決めた）: アイデア出しには無理に使わせない。番号と運営者が選んだ印を付け、借りた案だけ番号を書かせる", () => {

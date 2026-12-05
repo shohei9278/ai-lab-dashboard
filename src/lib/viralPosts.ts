@@ -33,9 +33,9 @@ export function tweetIdOf(url: string): string | null {
   return m ? m[1] : null;
 }
 
-// shot_window: 撮り直しの対象の日数（VIRAL_SHOT_DAYS）のうちか（1 / 0。画面の「次の撮影で撮る」の表示に使う）
-export function listViral(): (ViralPost & { a: ViralAnalysis | null; shot_window: number })[] {
-  return (db().prepare(`SELECT *, at >= datetime('now', '-${VIRAL_SHOT_DAYS} days') AS shot_window FROM viral_posts ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT 200`).all() as (ViralPost & { shot_window: number })[])
+// shot_window: 撮り直しの対象か（SHOT_TARGET。1 / 0）。auto_before: 外のサービスで撮る前に取り込んだ自動の検索の投稿か（1 / 0）。画面の印に使う
+export function listViral(now = Date.now()): (ViralPost & { a: ViralAnalysis | null; shot_window: number; auto_before: number })[] {
+  return (db().prepare(`SELECT *, (${SHOT_TARGET}) AS shot_window, (${AUTO_BEFORE}) AS auto_before FROM viral_posts ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT 200`).all({ now: sqlNow(now) }) as (ViralPost & { shot_window: number; auto_before: number })[])
     .map((r) => ({ ...r, a: r.analysis ? (JSON.parse(r.analysis) as ViralAnalysis) : null }));
 }
 
@@ -432,18 +432,27 @@ export async function maybeScheduledSearch(now = Date.now()): Promise<void> {
 
 // 撮り直すのは、取り込んでからこの日数までの投稿（アイデア出しに渡すのも直近60日なので、同じにする）
 export const VIRAL_SHOT_DAYS = 60;
+// 自動の検索で拾った投稿は、外の画面撮影サービスで撮るようにしてから取り込んだもの（この時刻より後。UTC）だけを撮り直す
+// それより前の分（約90件）は撮らない（1日の枠を、これから入る投稿と運営者が貼った投稿に使う。12/5 に運営者が決めた）
+export const VIRAL_AUTO_SHOT_SINCE = "2026-12-05 02:45:00";
+// 撮り直しの対象か（SQL の条件。直近 VIRAL_SHOT_DAYS 日で、運営者が貼った投稿か、VIRAL_AUTO_SHOT_SINCE より後に取り込んだ自動の検索の投稿）
+// 切り替えの時刻ちょうどの投稿は、撮らない側（「11:45 まで」は撮らない。PR #315 の ai-review の指摘）
+// 「今」は名前付きの引数 @now（UTC の 'YYYY-MM-DD HH:MM:SS'）で渡す（テストで時刻を決められるように。PR #315 の ai-review の指摘）
+const SHOT_TARGET = `at >= datetime(@now, '-${VIRAL_SHOT_DAYS} days') AND (source = 'manual' OR at > '${VIRAL_AUTO_SHOT_SINCE}')`;
+const AUTO_BEFORE = `source != 'manual' AND at <= '${VIRAL_AUTO_SHOT_SINCE}'`;
+const sqlNow = (now = Date.now()) => new Date(now).toISOString().slice(0, 19).replace("T", " ");
 
-// まだ画面を撮っていない投稿（直近 VIRAL_SHOT_DAYS 日）を、少しずつ撮ってまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
+// まだ画面を撮っていない投稿（SHOT_TARGET）を、少しずつ撮ってまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
 // 運営者が貼った投稿を新しい順に先に、そのあと自動の検索で拾った投稿をいいねの多い順に。外のサービスの1日の上限に届いたら、その日はやめる
 // 撮り直すまでは、アイデア出しには渡らない（page_shot が空）。まとめ直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）
-export async function backfillViralShots(n = 2): Promise<number> {
+export async function backfillViralShots(n = 2, now = Date.now()): Promise<number> {
   if (aiPaused() || g.__aiLabViralShots) return 0;
   g.__aiLabViralShots = true;
   try {
     const rows = db().prepare(
-      `SELECT * FROM viral_posts WHERE status = 'ok' AND page_shot IS NULL AND at >= datetime('now', '-${VIRAL_SHOT_DAYS} days')
-       ORDER BY source != 'manual', CASE WHEN source = 'manual' THEN -id ELSE -COALESCE(likes, 0) END, id DESC LIMIT ?`,
-    ).all(n) as ViralPost[];
+      `SELECT * FROM viral_posts WHERE status = 'ok' AND page_shot IS NULL AND ${SHOT_TARGET}
+       ORDER BY source != 'manual', CASE WHEN source = 'manual' THEN -id ELSE -COALESCE(likes, 0) END, id DESC LIMIT @n`,
+    ).all({ now: sqlNow(now), n }) as ViralPost[];
     let done = 0;
     for (const r of rows) {
       // 投稿を読み直す前に、今日まだ撮れるかを見る（上限・429 のあとに読み直して、読めずに「撮れなかった」にしないように。PR #313 の ai-review の指摘）
