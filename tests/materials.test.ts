@@ -45,6 +45,8 @@ test("材料: 集めた数・渡した数・まだの数。教訓はデモ案件
   const l2 = Number(db().prepare("INSERT INTO lessons (text) VALUES ('二つ目')").run().lastInsertRowid);
   db().prepare("INSERT INTO lessons (project_id, text) VALUES (?, 'デモの教訓')").run(demo);
   markSeen("lesson", [l1, l1], "アイデア出し");
+  // あとで無効にした教訓も、集めた数・渡した数から消さない（PR #326 の ai-review の指摘）
+  db().prepare("UPDATE lessons SET active = 0 WHERE id = ?").run(l1);
   const lesson = row("lesson");
   assert.equal(lesson.collected, before.collected + 2);
   assert.equal(lesson.passed, 1);
@@ -57,6 +59,14 @@ test("材料: 集めた数・渡した数・まだの数。教訓はデモ案件
   const w = row("wants");
   assert.equal(w.collected, wBefore.collected + 2);
   assert.equal(w.passed, wBefore.passed + 1);
+  // 話題の投稿: 集めた数には、リンク先の画面を撮れなかった投稿も入れる（渡さないので「まだ」に残る。PR #326 の ai-review の指摘）
+  const vBefore = row("viral");
+  db().prepare("INSERT INTO viral_posts (tweet_id, url, status, page_shot, idea_used_at) VALUES (?, 'u', 'ok', 1, datetime('now'))").run(`${tid}v1`);
+  db().prepare("INSERT INTO viral_posts (tweet_id, url, status, page_shot) VALUES (?, 'u', 'ok', 0)").run(`${tid}v2`);
+  const v = row("viral");
+  assert.equal(v.collected, vBefore.collected + 2);
+  assert.equal(v.passed, vBefore.passed + 1);
+  db().prepare("DELETE FROM viral_posts WHERE tweet_id IN (?, ?)").run(`${tid}v1`, `${tid}v2`);
   db().prepare("DELETE FROM user_wants WHERE tweet_id IN (?, ?)").run(`${tid}a`, `${tid}b`);
   db().prepare("DELETE FROM lessons WHERE id IN (?, ?) OR project_id = ?").run(l1, l2, demo);
   db().prepare("DELETE FROM projects WHERE id = ?").run(demo);

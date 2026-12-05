@@ -37,7 +37,8 @@ export function materialReach(days = MATERIAL_DAYS): MaterialReach[] {
     collected: count(`SELECT COUNT(*) AS n FROM ${table} t WHERE ${where}`),
     passed: count(`SELECT COUNT(*) AS n FROM ${table} t WHERE ${where} AND t.idea_used_at IS NOT NULL`),
   });
-  const viral = used("viral_posts", "t.status = 'ok' AND t.page_shot = 1 AND t.at >= datetime('now', ?)");
+  // 集めた数は、読めた投稿全部（リンク先の画面を撮れなかったものも入れる。撮れたものだけを渡すので、撮れなかったものは「まだ」に残る。PR #326 の ai-review の指摘）
+  const viral = used("viral_posts", "t.status = 'ok' AND t.at >= datetime('now', ?)");
   const wants = used("user_wants", "t.status = 'ok' AND t.at >= datetime('now', ?)");
   return [
     { key: "viral", label: "話題の投稿", where: "アイデア出し（リンク先の画面を撮れたものだけ）", ...viral, scenes: viral.passed ? [{ scene: "アイデア出し", n: viral.passed }] : [] },
@@ -45,6 +46,7 @@ export function materialReach(days = MATERIAL_DAYS): MaterialReach[] {
     { key: "voice", label: "外の声", where: "判断・朝の計画・週の会議（新しい順に40件まで）", ...seen("voice", "external_voices", "t.at >= datetime('now', ?)") },
     { key: "comment", label: "SNSのコメント", where: "判断・朝の計画・週の会議（新しい順に10件まで）", ...seen("comment", "sns_comments", "t.fetched_at >= datetime('now', ?)") },
     { key: "research", label: "調べもの", where: "判断・朝の計画・週の会議（新しい順に8件まで）", ...seen("research", "research", "t.status IN ('answered', 'unknown') AND t.at >= datetime('now', ?)") },
-    { key: "lesson", label: "教訓", where: "アイデア出し（20件まで）・朝の計画（10件まで）", ...seen("lesson", "lessons", "t.active = 1 AND t.at >= datetime('now', ?) AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.demo = 1)") },
+    // 教訓は、あとで無効にしたものも数える（集めて渡した実績まで消さないように。渡すのは有効なものだけ。PR #326 の ai-review の指摘）
+    { key: "lesson", label: "教訓", where: "アイデア出し（20件まで）・朝の計画（10件まで。どちらも有効な教訓だけ）", ...seen("lesson", "lessons", "t.at >= datetime('now', ?) AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.demo = 1)") },
   ];
 }
