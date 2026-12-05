@@ -1,4 +1,5 @@
 import { callJson, isObj, isStr } from "./ai";
+import { markSeen } from "./materials";
 import { limitTags } from "./hashtags";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
@@ -372,8 +373,8 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     `実験の累計: 案件${h.projects}件・公開${h.published}件・育てる段階${h.continued}件・撤退${h.killed}件 / 撤退の理由: ${ends.map((e) => `${e.label}${e.n}件`).join("・") || "まだなし"}`,
     `全案件の1日ごとの数字（直近7日）: ${daily}`,
     channelDaysText(),
-    outsideText(),
-    researchText() || "調べたこと: まだない",
+    outsideText(undefined, "朝の計画"),
+    researchText(undefined, "朝の計画") || "調べたこと: まだない",
     `公開中の案件:\n${projectLines.join("\n") || "（なし）"}`,
     hotText(hot),
     `自動で投稿できる場所: ${platforms.map((p) => `${AUTO_PLATFORMS[p].label}（宣伝は${postAllowed(p, "promo") ? `1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円` : p === "x" && xPlayPromoOn() ? `運営者が止めている。ただし遊ぶツール（ねらいが 広がる・また来てもらう）の案件に限り、直近7日で${X_PLAY_PROMO_PER_WEEK}件まで入れてよい（いま あと${xPlayPromoLeft()}件・1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円）` : "運営者が止めている（予定に入れない）"}・普通の投稿は${postAllowed(p, "plain") ? `約${Math.round(AUTO_PLATFORMS[p].plainCostUsd * s.usdJpy)}円` : "運営者が止めている（予定に入れない）"}。直近24時間の投稿 ${safetyQuota(p).used}件・安全装置 ${s.postSafetyPerDay}件）`).join(" / ") || "なし（自動投稿がオフ、またはキーがない。投稿の予定は入れない）"}`,
@@ -396,7 +397,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     improveChecksText(null, 8) || "ページの直しの答え合わせ: まだない",
     waitsText(),
     decisionsText(),
-    `教訓（${LESSON_USE_RULE}。変えた予定の lessons に書く。試しには書かない）:\n${activeLessons().slice(0, 10).map(lessonLine).join("\n") || "（まだなし）"}`,
+    `教訓（${LESSON_USE_RULE}。変えた予定の lessons に書く。試しには書かない）:\n${(() => { const shown = activeLessons().slice(0, 10); markSeen("lesson", shown.map((l) => l.id), "朝の計画"); return shown.map(lessonLine).join("\n"); })() || "（まだなし）"}`,
     `保留中の案件（人が決めたもの。宣伝も改善も予定に入れない）:\n${(db().prepare("SELECT id, title, hold_until FROM projects WHERE stage = 'hold' AND demo = 0 ORDER BY id").all() as { id: number; title: string; hold_until: string | null }[]).map((p) => `- #${p.id} ${p.title}（${p.hold_until ? `${p.hold_until}に再開` : "再開日なし"}）`).join("\n") || "（なし）"}`,
   ].join("\n\n") + viralHints("sns") + badPostsText();
 }

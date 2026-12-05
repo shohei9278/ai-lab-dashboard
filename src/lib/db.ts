@@ -767,6 +767,16 @@ CREATE TABLE IF NOT EXISTS lessons (
   text TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1
 );
+-- 材料（外の声・SNSのコメント・調べもの・教訓）を、どの場面で AI に渡したか（materials.ts。12/6 から記録）
+CREATE TABLE IF NOT EXISTS material_seen (
+  kind TEXT NOT NULL,
+  item_id INTEGER NOT NULL,
+  scene TEXT NOT NULL,
+  first_at TEXT NOT NULL DEFAULT (datetime('now')),
+  last_at TEXT NOT NULL DEFAULT (datetime('now')),
+  n INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (kind, item_id, scene)
+);
 `;
 
 const g = globalThis as unknown as { __aiLabDb?: Database.Database; __aiLabSchema?: string };
