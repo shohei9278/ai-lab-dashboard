@@ -54,7 +54,7 @@ test("広がる: 毎日の自動は1日1本まで（人が頼んだときは1日
   saveSettings({ spreadMaxLive: 7 });
 });
 
-test("広がる: 3日たつまでは判定しない。当たらなければ、承認なしで撤退（結論を付ける。ブラウザだけで動くツールのページは公開のまま。12/5 に運営者が決めた）", async () => {
+test("広がる: 3日たつまでは判定しない。当たらず、利用率も目標の半分未満なら、承認なしで撤退（結論を付ける。ブラウザだけで動くツールのページは公開のまま。12/5 に運営者が決めた）", async () => {
   reset();
   // 承認なしで撤退にするのは、全自動の自動モードの案件（そうでなければ、撤退の判断を人に回す。conclude.test.ts）
   saveSettings({ fullAuto: true });
@@ -63,18 +63,38 @@ test("広がる: 3日たつまでは判定しない。当たらなければ、�
   assert.equal(await maybeAutoJudge(early), false);
   assert.equal(getProject(early)!.stage, "live");
 
+  // 遊んだ人9人・訪問80人（利用率11%。目標30%の半分に届かない）
   const miss = add({ publishedDaysAgo: 4 });
-  metrics(miss, 80, 19, 2);
-  assert.deepEqual(spreadResult(getProject(miss)!), { plays: 19, shares: 2, hit: false });
+  metrics(miss, 80, 9, 2);
+  assert.deepEqual(spreadResult(getProject(miss)!), { plays: 9, shares: 2, hit: false });
   assert.equal(await maybeAutoJudge(miss), true);
   const p = getProject(miss)!;
   assert.equal(p.stage, "killed");
   assert.ok(p.end_reason);
-  assert.match(concluded(miss), /遊んだ人19人・シェア2件/);
+  assert.match(concluded(miss), /遊んだ人9人・シェア2件・利用率11%/);
   // 判定の結果を残す（当たりから学ぶ）
   assert.equal(p.spread_hit, 0);
   // 判断待ちは作らない
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM approvals WHERE project_id = ?").get(miss) as { n: number }).n, 0);
+});
+
+test("広がる: 当たりの基準に届かなくても、訪問が下限以上で利用率が目標以上なら当たり。目標の半分以上なら撤退にせず AI が判断する（12/5 に運営者が決めた）", async () => {
+  saveSettings({ fullAuto: true });
+  // 訪問21人・遊んだ人11人（52%）: 当たりとして判断へ（テストでは AI のキーがないので、判断の途中で止まる）
+  const high = add({ publishedDaysAgo: 4 });
+  metrics(high, 21, 11, 0);
+  await maybeAutoJudge(high).catch(() => undefined);
+  assert.equal(getProject(high)!.spread_hit, 1);
+  assert.equal(getProject(high)!.stage, "live");
+  // 訪問80人・遊んだ人19人（24%）: 当たらないが、撤退にせず AI が判断する
+  const mid = add({ publishedDaysAgo: 4 });
+  metrics(mid, 80, 19, 2);
+  await maybeAutoJudge(mid).catch(() => undefined);
+  assert.equal(getProject(mid)!.stage, "live");
+  assert.equal(getProject(mid)!.spread_hit, 0);
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'spread-mid'").get(mid));
+  // AI への指示には、撤退と決めずに判断する理由を書く
+  assert.match(judgePrompt(getProject(mid)!, "spread-mid").system, /当たりの基準には届かなかったが、利用率が目標の半分（15%）以上ある/);
 });
 
 test("広がる: 遊んだ人かシェアのどちらかが基準以上なら当たり", () => {
@@ -88,7 +108,7 @@ test("広がる: 遊んだ人かシェアのどちらかが基準以上なら当
 
 test("広がる（PR #85 の ai-review の指摘）: 集客に戻したら、戻したあとの遊んだ人とシェアだけで次の判定をする", async () => {
   const id = add({ publishedDaysAgo: 4 });
-  metrics(id, 80, 19, 2);
+  metrics(id, 80, 9, 2);
   assert.equal(await maybeAutoJudge(id), true);
   assert.equal(getProject(id)!.stage, "killed");
   // 前の決まりでお休みにしていた案件を、集客に戻したとする
@@ -258,16 +278,18 @@ test("広がる: 判定の日に遊んだ人もシェアも0なら、延ばさ�
   assert.equal(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'spread-extend'").get(id), undefined);
 });
 
-test("反応のない案件の早めの判断: 広がる以外は、日数の目安の半分で利用が0なら判断する。利用があれば・最初の届け方を待っていれば・広がる・育てる段階なら待つ（12/2 に運営者が決めた）", () => {
+test("反応のない案件の早めの判断: 広がる以外は、日数の目安の半分か3日の短いほうで利用が0なら判断する。利用があれば・最初の届け方を待っていれば・広がる・育てる段階なら待つ（12/2 に運営者が決めた）", () => {
   const id = add({ aim: "useful", publishedDaysAgo: 6 });
   const p = getProject(id)!;
   const since = p.published_at!;
   const now = Date.parse(`${since.replace(" ", "T")}Z`);
   const day = (d: number) => new Date(now + 9 * 3_600_000 + d * 86_400_000).toISOString().slice(0, 10);
   const rows = [{ day: day(0), signups: 0 }, { day: day(3), signups: 0 }];
-  // 目安10日の半分（5日）より前は待つ。5日たったら判断する
-  assert.equal(earlyJudgeDue(p, rows, since, 10, now + 4.9 * 86_400_000), false);
-  assert.equal(earlyJudgeDue(p, rows, since, 10, now + 5 * 86_400_000), true);
+  // 目安10日なら、半分（5日）より短い3日で判断する（12/5 に運営者が決めた）。目安4日なら半分の2日
+  assert.equal(earlyJudgeDue(p, rows, since, 10, now + 2.9 * 86_400_000), false);
+  assert.equal(earlyJudgeDue(p, rows, since, 10, now + 3 * 86_400_000), true);
+  assert.equal(earlyJudgeDue(p, rows, since, 4, now + 1.9 * 86_400_000), false);
+  assert.equal(earlyJudgeDue(p, rows, since, 4, now + 2 * 86_400_000), true);
   // 起点の日からの利用が1件でもあれば待つ（起点より前の利用は数えない）
   assert.equal(earlyJudgeDue(p, [...rows, { day: day(2), signups: 1 }], since, 10, now + 5 * 86_400_000), false);
   assert.equal(earlyJudgeDue(p, [...rows, { day: day(-3), signups: 4 }], since, 10, now + 5 * 86_400_000), true);

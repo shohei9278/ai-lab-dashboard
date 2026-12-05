@@ -66,13 +66,13 @@ export default async function ProjectsPage() {
         {projects.some((p) => p.stage === "hold") && (
           <div className="mt-3 rounded-xl bg-surface-2 p-2">
             <div className="px-1 text-sm font-bold">集客なし <span className="num font-normal text-muted">{projects.filter((p) => p.stage === "hold").length}</span></div>
-            <div className="px-1 text-xs text-muted">公開と記録は続けたまま、宣伝・判断・改善を止めている案件。再開日に自動で集客へ戻る。再開日がなければ、14日たったら AI が集客に戻すか撤退かを決める</div>
+            <div className="px-1 text-xs text-muted">公開と記録は続けたまま、宣伝・判断・改善を止めている案件。再開日に自動で集客へ戻る。再開日がなければ、7日たったら集客に戻すか撤退かを決める（利用が0か、利用率が目標の半分未満とはっきりしたら、日数を待たずに撤退）</div>
             <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
               {projects.filter((p) => p.stage === "hold").sort((a, b) => (a.hold_until ?? "").localeCompare(b.hold_until ?? "")).map((p) => (
                 <li key={p.id}>
                   <Link href={`/projects/${p.id}`} className="card block p-3 hover:border-accent">
                     <div className="line-clamp-2 text-sm font-medium"><span className="num mr-1 text-xs font-normal text-muted">#{p.id}</span>{p.title}</div>
-                    <div className="num mt-1 text-xs text-ink-2">{p.hold_until ? `${p.hold_until} に再開` : "再開日なし（14日で見直す）"}</div>
+                    <div className="num mt-1 text-xs text-ink-2">{p.hold_until ? `${p.hold_until} に再開` : "再開日なし（7日で見直す）"}</div>
                     {/* 休んでいる理由（「広がる」で当たらなかった・訪問が少なく判断できなかった など）。戻すかを、開かずに決められるように
                         運営者が手で書いた理由も入るので、運営者にだけ出す（案件の画面の来訪者向けの表示と同じ。PR #235 の ai-review の指摘） */}
                     {owner && p.hold_reason && <div className="mt-1 line-clamp-2 text-xs text-muted">{p.hold_reason}</div>}

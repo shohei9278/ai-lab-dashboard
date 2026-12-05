@@ -30,7 +30,7 @@ test("判断の基準: ねらいごとの値がなければ一括の値。ねら
   assert.equal(judgeBasis(row({ aim: "return" }), s).days, 14);
   assert.equal(judgeBasis(row({ aim: null, kind: "lp" }), s).visits, 150);
   assert.equal(judgeBasis(row({ aim: null, kind: "tool" }), s).visits, 100);
-  assert.match(aimJudgeLine(s), /広がる 公開から3日で遊んだ人20人かシェア3件（当たったあとは 訪問100人か7日） \/ 役に立つ 訪問100人か7日（利用が0なら4日） \/ また来てもらう 訪問60人か14日（利用が0なら7日） \/ 需要を確かめる 訪問150人か7日（登録が0なら4日）/);
+  assert.match(aimJudgeLine(s), /広がる 公開から3日で遊んだ人20人かシェア3件か、訪問20人以上で利用率30%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問100人か7日） \/ 役に立つ 訪問100人か7日（利用が0なら3日） \/ また来てもらう 訪問60人か14日（利用が0なら3日） \/ 需要を確かめる 訪問150人か7日（登録が0なら3日）/);
   // 案件ごとに調整した値があれば、それを使う
   const adj = judgeBasis(row({ aim: "return", judge_visits: 40, judge_days: 21, judge_reason: "週に1回しか使わない" }), s);
   assert.deepEqual([adj.visits, adj.days, adj.adjusted, adj.reason], [40, 21, true, "週に1回しか使わない"]);
@@ -150,13 +150,13 @@ test("設定の見直しの材料: 届いたかは、ねらいの基準で、版
   restore();
 });
 
-test("判断の基準の文: 「広がる」は、実際の判定と同じく、決めた日数の遊んだ人とシェアで書き、設定を変えると文も変わる（提案箱 #107）", async () => {
+test("判断の基準の文: 「広がる」は、実際の判定と同じく、決めた日数の遊んだ人・シェアと利用率で書き、設定を変えると文も変わる（提案箱 #107）", async () => {
   const { judgedByVisits } = await import("../src/lib/judgeBasis");
   reset();
   const k = getSettings();
   saveSettings({ spreadJudgeDays: 5, spreadHitPlays: 30, spreadHitShares: 4, spreadMinVisits: 25 });
-  assert.match(aimJudgeLine(getSettings()), /^広がる 公開から5日で遊んだ人30人かシェア4件（当たったあとは 訪問100人か7日） \/ 役に立つ 訪問100人か7日/);
-  assert.match(settingsReviewText(getSettings()), /- 広がる: 当たりの判定 公開から5日で遊んだ人30人かシェア4件（訪問25人に届かなければ1回延ばす。延ばしたのは\d+件。提案箱 #106）・当たったのは\d+件（外れ\d+件）・当たったあとの基準 訪問100人か7日/);
+  assert.match(aimJudgeLine(getSettings()), /^広がる 公開から5日で遊んだ人30人かシェア4件か、訪問25人以上で利用率30%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問100人か7日） \/ 役に立つ 訪問100人か7日/);
+  assert.match(settingsReviewText(getSettings()), /- 広がる: 当たりの判定 公開から5日で遊んだ人30人かシェア4件か、訪問25人以上で利用率30%以上（当たらなくても利用率が目標の半分以上ならAIが判断。訪問25人に届かなければ1回延ばす。延ばしたのは\d+件。提案箱 #106）・当たったのは\d+件（外れ\d+件）・当たったあとの基準 訪問100人か7日/);
   saveSettings({ spreadJudgeDays: k.spreadJudgeDays, spreadHitPlays: k.spreadHitPlays, spreadHitShares: k.spreadHitShares, spreadMinVisits: k.spreadMinVisits });
   // 育てる段階の前の「広がる」は、訪問の基準では数えない
   assert.equal(judgedByVisits({ aim: "spread", growth_phase: 0 }), false);

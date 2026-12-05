@@ -2,16 +2,18 @@ import { GuardError, callJson, isObj, isStr } from "./ai";
 import { AIMS, isAim } from "./aims";
 import { db, getSettings, type ProjectRow } from "./db";
 import { judgeBasis } from "./judgeBasis";
-import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, logEvent, projectTotals, resumeProject, spreadResult, targetRate } from "./loop";
+import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, logEvent, projectTotals, rateOf, rateVerdict, resumeProject, spreadResult, targetRate } from "./loop";
 
 // 再開日のないお休みの見直し（12/5 に運営者が決めた）
 // - 再開日を決めずに集客をお休みにした案件が、結論のないまま残り続けていた（撤退0件・教訓0件・お休み29件）
 // - お休みから UNDECIDED_HOLD_DAYS 日たったら、必ず「集客に戻す」か「撤退（結論）」かを決める。お休みのままにはしない
-// - AI が決める（季節もの・話題の時期待ちのように、数字だけでは決められないものがあるため）。1日に HOLD_REVIEWS_PER_DAY 件まで（教訓と合わせて1件 数円）
-// - 決まりで決まるもの（AI を呼ばない）:
-//   - 「広がる」の判定で外れだった案件は、撤退（今は外れたらすぐ撤退にしているが、それより前にお休みにしたもの）
-//   - 前にこの見直しで集客に戻した案件が、またお休みのまま決まらなかったら、撤退（戻す・休むを繰り返さないため）
-export const UNDECIDED_HOLD_DAYS = 14;
+// - AI が決める（季節もの・話題の時期待ちのように、数字だけでは決められないものがあるため）。AI を呼ぶのは1日に HOLD_REVIEWS_PER_DAY 件まで（教訓と合わせて1件 数円）
+// - 決まりで決まるもの（AI を呼ばない。1日の件数にも数えない。利用率で見る。loop.ts の rateVerdict）:
+//   - 利用が0、または利用率が目標の半分未満と数字ではっきりしたら、日数を待たずに撤退（12/5 に運営者が決めた。明らかに0が続くものを待つのはもったいないため）
+//   - お休みから UNDECIDED_HOLD_DAYS 日たって、利用率が目標以上なら、集客に戻す（12/5 に運営者が決めた。利用率が高いのにお休みのままだったため。お休みにした理由を尊重して、日数は待つ）
+//   - 前にこの見直しで集客に戻した案件が、またお休みのまま決まらなかったら、利用率が目標以上でなければ撤退（戻す・休むを繰り返さないため。目標以上なら AI が決める）
+// - 14日から7日にした（12/5 に運営者が決めた。休む理由の多くが、もう当てはまらなくなっていたため）
+export const UNDECIDED_HOLD_DAYS = 7;
 export const HOLD_REVIEWS_PER_DAY = 3;
 
 type Review = { decision: "resume" | "kill"; reason: string };
@@ -34,30 +36,48 @@ export function sameHold(p: Pick<HeldRow, "id" | "held_at" | "hold_reason">): bo
   return (now.held_at ?? now.updated_at) === p.held_at && now.hold_reason === p.hold_reason;
 }
 
-export function holdsToReview(now = Date.now()): HeldRow[] {
+// 再開日のないお休み（古い順）
+export function undecidedHolds(): HeldRow[] {
   const rows = db().prepare(HELD_SQL).all() as HeldRow[];
   return rows
     .map((r) => ({ ...r, held_at: r.held_at ?? r.updated_at }))
-    .filter((r) => r.held_at && now - utcMs(r.held_at) >= UNDECIDED_HOLD_DAYS * 86_400_000)
+    .filter((r) => !!r.held_at)
     .sort((a, b) => utcMs(a.held_at!) - utcMs(b.held_at!) || a.id - b.id);
 }
+// お休みから UNDECIDED_HOLD_DAYS 日以上たったか
+export const holdDue = (p: Pick<HeldRow, "held_at">, now = Date.now()) => !!p.held_at && now - utcMs(p.held_at) >= UNDECIDED_HOLD_DAYS * 86_400_000;
+// 見直しの時期が来たお休み（UNDECIDED_HOLD_DAYS 日以上。古い順）
+export function holdsToReview(now = Date.now()): HeldRow[] {
+  return undecidedHolds().filter((r) => holdDue(r, now));
+}
 
-// 今日（日本時間）すでに見直した件数（AI の判断に失敗したものも数える。同じ案件で AI を呼び続けないため。PR #318 の ai-review の指摘）
+// 今日（日本時間）すでに AI で見直した件数（AI の判断に失敗したものも数える。同じ案件で AI を呼び続けないため。PR #318 の ai-review の指摘）
+// 決まりで決めたもの（hold-review-rule）は数えない（AI を呼ばないため）
 export function reviewedToday(): number {
   return (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind IN ('hold-review', 'hold-review-error') AND date(at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
 }
-// 今日、AI の判断に失敗した案件（今日はもう見直さない。次の日にやり直す）
-const failedToday = (projectId: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-error' AND date(at, '+9 hours') = ?").get(projectId, jstToday());
+// 今日、AI の判断・決まりの適用に失敗した案件（今日はもう見直さない。次の日にやり直す）
+const failedToday = (projectId: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind IN ('hold-review-error', 'hold-rule-error') AND date(at, '+9 hours') = ?").get(projectId, jstToday());
 
 // 前にこの見直しで集客に戻したことがあるか
 const resumedByReviewBefore = (projectId: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-resume'").get(projectId);
 
 const daysHeld = (p: HeldRow, now: number) => Math.floor((now - utcMs(p.held_at!)) / 86_400_000);
 
-// 決まりで決まるなら、その撤退の理由（AI を呼ばない）。決まらなければ null
-export function ruleConclusion(p: Pick<ProjectRow, "id" | "spread_hit">, resumedBefore = resumedByReviewBefore(p.id)): string | null {
-  if (p.spread_hit === 0) return "「広がる」の判定で外れ（当たりの基準に届かなかった）のまま、お休みで結論が出ていなかった";
-  if (resumedBefore) return "前にお休みの見直しで集客に戻したが、またお休みのまま結論が出なかった";
+// 決まりで決まるなら、その決定と理由（AI を呼ばない）。決まらなければ null
+// due: お休みから UNDECIDED_HOLD_DAYS 日たったか（撤退は日数を待たない。戻すのと、繰り返しの撤退は待つ）
+export function ruleDecision(p: Pick<ProjectRow, "id" | "kind">, due: boolean, resumedBefore = resumedByReviewBefore(p.id)): { decision: "resume" | "kill"; reason: string } | null {
+  const t = projectTotals(p.id);
+  const target = targetRate(p.kind, getSettings());
+  const c = CONV[p.kind];
+  const nums = `訪問${t.visits}人・${c.noun}${t.signups}人・${c.rate}${(rateOf(t.visits, t.signups) * 100).toFixed(0)}%（目標${(target * 100).toFixed(0)}%）`;
+  const v = rateVerdict(t.visits, t.signups, target);
+  if (v === "zero") return { decision: "kill", reason: `${nums}で、${c.noun}が0のまま、お休みで結論が出ていなかった` };
+  if (v === "low") return { decision: "kill", reason: `${nums}で、${c.rate}が目標の半分に届かないまま、お休みで結論が出ていなかった` };
+  if (!due) return null;
+  // 繰り返しのお休みは、訪問が少なくても実際の利用率で比べる（目標以上なら AI に任せ、少ない訪問だけを理由に撤退にしない。PR #319 の ai-review の指摘）
+  if (resumedBefore) return rateOf(t.visits, t.signups) >= target ? null : { decision: "kill", reason: `前にお休みの見直しで集客に戻したが、またお休みのまま結論が出なかった（${nums}）` };
+  if (v === "high") return { decision: "resume", reason: `${nums}で、${c.rate}が目標以上あるので、集客に戻す` };
   return null;
 }
 
@@ -88,17 +108,30 @@ function reviewPrompt(p: HeldRow, now: number): { system: string; user: string }
   };
 }
 
-// 1件を見直す（AI を呼ぶのは、決まりで決まらないときだけ）
+// 決まりで決まるお休みを、決まりのとおりにする（AI を呼ばない）。決まらなければ null
+// 撤退は、全自動の自動モードの案件だけ承認なしで行い、それ以外は撤退の判断を人に回す（concludeOrAsk）
+export async function applyHoldRule(p: HeldRow, now = Date.now()): Promise<"resume" | "kill" | "changed" | null> {
+  if (!sameHold(p)) return "changed";
+  const days = daysHeld(p, now);
+  const rule = ruleDecision(p, holdDue(p, now));
+  if (!rule) return null;
+  if (rule.decision === "resume") {
+    logEvent(p.id, "system", "hold-review-rule", `お休みの見直し（${days}日）: ${rule.reason}`);
+    resumeProject(p.id, "system", `お休みの見直しで、集客に戻しました: ${rule.reason}`);
+    logEvent(p.id, "system", "hold-review-resume", "お休みの見直しで集客に戻しました（またお休みのまま決まらなければ、次の見直しで撤退にします）");
+    return "resume";
+  }
+  logEvent(p.id, "system", "hold-review-rule", `お休みの見直し（${days}日）: ${rule.reason}ので、撤退にします`);
+  await concludeOrAsk(p.id, `お休みの見直し（${days}日）: ${rule.reason}`);
+  return "kill";
+}
+
+// 1件を見直す（決まりで決まるものは決まりで。決まらなければ AI が決める）
 // 撤退は、全自動の自動モードの案件だけ承認なしで行い、それ以外は撤退の判断を人に回す（concludeOrAsk。どちらにしても、お休みのままにはしない）
 export async function reviewHold(p: HeldRow, now = Date.now(), ask: typeof callJson = callJson): Promise<"resume" | "kill" | "changed"> {
   const days = daysHeld(p, now);
-  if (!sameHold(p)) return "changed";
-  const rule = ruleConclusion(p);
-  if (rule) {
-    logEvent(p.id, "system", "hold-review", `お休みの見直し（${days}日）: ${rule}ので、撤退にします`);
-    await concludeOrAsk(p.id, `お休みの見直し（${days}日）: ${rule}`);
-    return "kill";
-  }
+  const ruled = await applyHoldRule(p, now);
+  if (ruled) return ruled;
   const prompt = reviewPrompt(p, now);
   const r = await ask<Review>({ purpose: "お休みの見直し", projectId: p.id, system: prompt.system, user: prompt.user, validate: isReview });
   const reason = r.reason.trim().slice(0, 300);
@@ -119,7 +152,9 @@ export async function reviewHold(p: HeldRow, now = Date.now(), ask: typeof callJ
 
 const g = globalThis as unknown as { __aiLabHoldReviewing?: boolean };
 
-// 見直しの時期が来たお休みを、1日の上限まで見直す（スケジューラから呼ぶ。重ならないよう1つずつ）
+// 再開日のないお休みを見直す（スケジューラから呼ぶ。重ならないよう1つずつ）
+// - 決まりで決まるものは、日数・1日の上限を待たずに決める（AI を呼ばない）
+// - それ以外は、UNDECIDED_HOLD_DAYS 日たったものを、1日の上限まで AI が決める
 // AI の予算・緊急停止で止まったら、残りは次に回す。1件の AI の判断に失敗したら、その案件だけ今日は飛ばし、次の案件へ進む（PR #318 の ai-review の指摘）
 export async function reviewUndecidedHolds(now = Date.now(), ask: typeof callJson = callJson): Promise<{ resumed: number; killed: number }> {
   const out = { resumed: 0, killed: 0 };
@@ -127,11 +162,25 @@ export async function reviewUndecidedHolds(now = Date.now(), ask: typeof callJso
   g.__aiLabHoldReviewing = true;
   try {
     let left = HOLD_REVIEWS_PER_DAY - reviewedToday();
-    for (const row of holdsToReview(now)) {
-      if (left <= 0) break;
-      if (buildingNow(row.id) || failedToday(row.id)) continue;
+    for (const row of undecidedHolds()) {
+      if (buildingNow(row.id)) continue;
       // 取り出したあとに段階が変わっていたら（人が戻した・撤退にした）飛ばす
       if (getProject(row.id)?.stage !== "hold") continue;
+      if (failedToday(row.id)) continue;
+      // 決まりで決まるもの（AI を呼ばない。1日の上限にも数えない）
+      // 失敗したら、その案件だけ今日は飛ばして次へ進む。AI の見直しの枠には数えない（hold-rule-error。PR #319 の ai-review の指摘）
+      let ruled: Awaited<ReturnType<typeof applyHoldRule>>;
+      try {
+        ruled = await applyHoldRule(row, now);
+      } catch (e) {
+        logEvent(row.id, "system", "hold-rule-error", `お休みの見直しで、決まりのとおりにできませんでした（明日やり直します）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+        continue;
+      }
+      if (ruled === "resume") out.resumed++;
+      else if (ruled === "kill") out.killed++;
+      if (ruled) continue;
+      // AI で決めるもの（日数がたったものだけ。1日の上限まで）
+      if (left <= 0 || !holdDue(row, now)) continue;
       left--;
       let r: Awaited<ReturnType<typeof reviewHold>>;
       try {

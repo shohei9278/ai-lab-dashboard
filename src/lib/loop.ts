@@ -2364,7 +2364,25 @@ function budgetRule(s: ReturnType<typeof getSettings>): string {
 
 // 判断のきっかけ: visits = 訪問が十分たまった / budget = 広告費の線を越えた / slow = 日数がたったのに訪問が少ない
 // spread = ねらいが「広がる」の案件が、決めた日数で当たりの基準を超えた（当たらなかった案件は判断せずに集客をお休みにする）
-export type JudgeTrigger = "visits" | "budget" | "slow" | "spread" | "early";
+export type JudgeTrigger = "visits" | "budget" | "slow" | "spread" | "spread-mid" | "early";
+
+// 利用率で見る決まり（12/5 に運営者が決めた。遊んだ人・シェアの数だけで見ると、来た人の半分が遊んでいても「外れ」になっていたため）
+// - 利用率が目標以上なら良い。目標の RATE_LOW_RATIO 倍（半分）未満なら低い。その間は、AIがふだんの判断で決める
+// - 数人の数字で決めないよう、「目標どおりなら来るはずの利用の数」（訪問 × 目標の率）で線を引く
+//   （ツールは目標30%なので、良い・利用0は訪問10人、低いは訪問20人。LP は目標3%なので、それぞれ100人・200人）
+export const RATE_LOW_RATIO = 0.5;
+export const RATE_DECIDE_EXPECTED = 3; // 利用率が目標以上・利用が0、と決めるのに要る見込みの利用の数
+export const RATE_LOW_EXPECTED = 6; // 利用率が低い、と決めるのに要る見込みの利用の数
+export const rateOf = (visits: number, uses: number) => (visits > 0 ? uses / visits : 0);
+// 数字から決まる良し悪し（high: 利用率が目標以上 / zero: 利用が0 / low: 利用率が目標の半分未満 / null: 決まらない）
+export function rateVerdict(visits: number, uses: number, target: number): "high" | "zero" | "low" | null {
+  const expected = visits * target;
+  const rate = rateOf(visits, uses);
+  if (expected >= RATE_DECIDE_EXPECTED && uses === 0) return "zero";
+  if (expected >= RATE_LOW_EXPECTED && rate < target * RATE_LOW_RATIO) return "low";
+  if (expected >= RATE_DECIDE_EXPECTED && rate >= target) return "high";
+  return null;
+}
 
 const daysSinceUtc = (utc: string | null) => (utc ? (Date.now() - Date.parse(utc.replace(" ", "T") + "Z")) / 86_400_000 : 0);
 
@@ -2422,7 +2440,9 @@ ${improveOk ? `- improve: 訪問者は来ているが、${c.noun}につながっ
     ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
     : "";
   const spreadNote = trigger === "spread"
-    ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`
+    ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上か、訪問${s.spreadMinVisits}人以上で${c.rate}${(targetRate(p.kind, s) * 100).toFixed(0)}%以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`
+    : trigger === "spread-mid"
+    ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で当たりの基準には届かなかったが、${c.rate}が目標の半分（${(targetRate(p.kind, s) * RATE_LOW_RATIO * 100).toFixed(0)}%）以上あるので、撤退と決めずに判断する。来た人がどれだけ遊んだか（${c.rate}）と、シェアされない理由を見て、遊ばれ・シェアされる見込みがあるかで考える。`
     : "";
   return {
     all,
@@ -3533,7 +3553,7 @@ export function usesSince(rows: Pick<MetricRow, "day" | "signups">[], since: str
   return rows.filter((r) => r.day >= day).reduce((n, r) => n + r.signups, 0);
 }
 
-// 反応のない案件を、日数の目安（days）の半分で早めに判断するか（広がる以外・育てる段階の前・起点からの利用が0・最初の届け方を待っていない）
+// 反応のない案件を、日数の目安（days）を待たずに早めに判断するか（earlyJudgeDays の日数）（広がる以外・育てる段階の前・起点からの利用が0・最初の届け方を待っていない）
 export function earlyJudgeDue(p: ProjectRow, rows: Pick<MetricRow, "day" | "signups">[], since: string | undefined, days: number, now = Date.now()): boolean {
   if (p.aim === "spread" || p.growth_phase || !since) return false;
   if ((now - Date.parse(`${since.replace(" ", "T")}Z`)) / 86_400_000 < earlyJudgeDays(days)) return false;
@@ -3546,9 +3566,10 @@ export async function maybeAutoJudge(projectId: number) {
   const pending = db().prepare("SELECT COUNT(*) AS n FROM approvals WHERE project_id = ? AND status = 'pending'").get(projectId) as { n: number };
   if (p.stage !== "live" || pending.n > 0) return false;
   const s = getSettings();
-  // ねらいが「広がる」の案件（育てる段階に入る前）は、決めた日数たったら、遊んだ人とシェアの数だけで見る
-  // 当たりなら今の判断の流れ（続ける・育てる）へ。当たらなければ判断せず、承認なしで撤退にする（ブラウザの中だけで動くツールは公開したまま遊べる）
-  // 訪問が少なく判断できないときは、集客をお休みにする（再開日のないお休みは、14日で戻すか撤退かを決める。holdReview.ts）
+  // ねらいが「広がる」の案件（育てる段階に入る前）は、決めた日数たったら、遊んだ人・シェアの数と利用率で見る
+  // 当たり（遊んだ人・シェアが基準以上か、訪問が下限以上で利用率が目標以上）なら今の判断の流れ（続ける・育てる）へ
+  // 当たらず、利用率が目標の半分以上なら、ふだんの判断（AI）へ。目標の半分未満なら判断せず、承認なしで撤退にする（ブラウザの中だけで動くツールは公開したまま遊べる）
+  // 訪問が少なく判断できないときは、集客をお休みにする（お休みの見直しで、戻すか撤退かを決める。holdReview.ts）
   if (p.aim === "spread" && !p.growth_phase) {
     const at = spreadJudgeAtMs(p);
     if (at === null || Date.now() < at) return false;
@@ -3556,7 +3577,12 @@ export async function maybeAutoJudge(projectId: number) {
     // （提案箱 #105。試しを始めた日に、投稿の効果が出る前の数字で集客お休みになり、試しの答えも宣伝も失われたため）
     if (openTrialJudgeAtMs(projectId) > Date.now()) return false;
     const r = spreadResult(p);
-    if (r.hit) {
+    const visits = spreadVisits(p);
+    // 利用率（判定の起点からの遊んだ人 ÷ 訪問）も見る（12/5 に運営者が決めた）
+    const rate = rateOf(visits, r.plays);
+    const target = targetRate(p.kind, s);
+    const rateNote = `利用率${(rate * 100).toFixed(0)}%（目標${(target * 100).toFixed(0)}%）`;
+    if (r.hit || (visits >= s.spreadMinVisits && rate >= target)) {
       // 判定の結果を残す（当たりから学ぶ: ねらい・ジャンルごとの成績に使う）
       db().prepare("UPDATE projects SET spread_hit = 1 WHERE id = ?").run(projectId);
       await judge(projectId, "spread");
@@ -3565,7 +3591,6 @@ export async function maybeAutoJudge(projectId: number) {
     // 判定の起点からの訪問が下限に届かないときは、外れと決めずに、判定を1回だけ spreadJudgeDays 延ばす（提案箱 #106）
     // 延ばしても届かなければ集客お休みにするが、外れとしては数えない（spread_hit は空にする。ねらい・ジャンルの成績をゆがめないように）
     // 前回の起点での判定結果（当たり・外れ）が残っていても、今回は判定できていないので、延ばすときもお休みにするときも空に戻す（PR #228 のレビューの指摘）
-    const visits = spreadVisits(p);
     const days = s.spreadJudgeDays * (spreadExtended(p) ? 2 : 1);
     if (visits < s.spreadMinVisits) {
       db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
@@ -3582,10 +3607,17 @@ export async function maybeAutoJudge(projectId: number) {
       restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人（遊んだ人${r.plays}人・シェア${r.shares}件）で、訪問が少なく（${s.spreadMinVisits}人未満）判断できなかった`, spreadPlayNote(p));
       return true;
     }
-    // 外れ: お休みにせず、結論を付けて撤退にする（12/5 に運営者が決めた。お休みのまま結論が出ず、教訓も残らなかったため）
-    // ブラウザの中だけで動くツールは、撤退しても公開のまま遊べる（closePublic の keepsPublicAfterEnd）
     db().prepare("UPDATE projects SET spread_hit = 0 WHERE id = ?").run(projectId);
-    await concludeOrAsk(projectId, `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）に届かなかった`, spreadPlayNote(p));
+    const missed = `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件・${rateNote}で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上か、利用率${(target * 100).toFixed(0)}%以上）に届かなかった`;
+    // 当たらなくても、利用率が目標の半分以上なら、撤退と決めずにふだんの判断（AI）に回す（12/5 に運営者が決めた）
+    if (rate >= target * RATE_LOW_RATIO) {
+      logEvent(projectId, "system", "spread-mid", `${missed}が、利用率が目標の半分以上あるので、撤退と決めずにAIが判断します${spreadPlayNote(p)}`);
+      await judge(projectId, "spread-mid");
+      return true;
+    }
+    // 外れ（利用率も目標の半分未満）: お休みにせず、結論を付けて撤退にする（12/5 に運営者が決めた。お休みのまま結論が出ず、教訓も残らなかったため）
+    // ブラウザの中だけで動くツールは、撤退しても公開のまま遊べる（closePublic の keepsPublicAfterEnd）
+    await concludeOrAsk(projectId, missed, spreadPlayNote(p));
     return true;
   }
   const all = projectTotals(projectId);
@@ -3601,7 +3633,7 @@ export async function maybeAutoJudge(projectId: number) {
   // 保留から戻したばかりの案件は、戻した日から数える
   const since = [p.judged_at ?? publishedAt, p.resumed_at].filter((x): x is string => !!x).sort().at(-1);
   const slow = !!since && daysSinceUtc(since) >= basis.days;
-  // 反応のない案件は、日数の目安の半分で早めに判断する（広がる以外・育てる段階の前だけ。12/2 に運営者が決めた。judgeBasis.ts の earlyJudgeDays）
+  // 反応のない案件は、日数の目安を待たずに早めに判断する（半分か3日の短いほう。広がる以外・育てる段階の前だけ。12/2・12/5 に運営者が決めた。judgeBasis.ts の earlyJudgeDays）
   // 起点（公開・前回の判断・再開）の日からの利用（登録）が1件でもあれば、今までどおり目安まで待つ（利用率が良いものは様子を見る）
   // 最初の届け方（運営者の手作業）がまだの案件は、早めに判断しない（届け方の問題を需要の問題と取り違えないように）
   const early = !slow && earlyJudgeDue(p, all.rows, since, basis.days);
