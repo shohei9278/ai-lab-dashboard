@@ -123,7 +123,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             </span>
           </label>
         )}
-        <Field label="自動モードで、承認なしにLPを改善してよい回数" note="これを超えたら人の判断に回します。改善は1回に1か所だけ、対象読者と仮説は変えません。">
+        <Field label="自動モードで、承認なしにLPを改善してよい回数" note="これを超えたら人の判断に回します（全自動の案件は、続けると決める前なら、改善を選べなくなり、結論を先送りせずに続ける・撤退などから選びます）。改善は1回に1か所だけ、対象読者と仮説は変えません。">
           <input type="number" min={0} {...num("maxAutoImprove")} className={input} />
         </Field>
         <label className="flex items-start gap-2 text-sm">
@@ -170,9 +170,9 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             </span>
           </label>
           <Field label="「広がる」を判定するまでの日数" note="公開（または前回の判断・再開）からこの日数で、遊んだ人とシェアの数を見ます。"><input type="number" min={1} max={14} {...num("spreadJudgeDays")} className={input} /></Field>
-          <Field label="「広がる」の当たり: 遊んだ人" note="これ以上か、シェアが下の数以上なら当たり（今の判断の流れで、続ける・育てるかを決めます）。どちらも届かなければ、承認なしで集客をお休みにします（ページは公開したまま遊べます）。"><input type="number" min={1} {...num("spreadHitPlays")} className={input} /></Field>
+          <Field label="「広がる」の当たり: 遊んだ人" note="これ以上か、シェアが下の数以上なら当たり（今の判断の流れで、続ける・育てるかを決めます）。どちらも届かなければ、撤退にして教訓を残します（全自動の案件は承認なしで、それ以外は撤退の判断をあなたに回します。ブラウザの中だけで動くツールは、ページを公開したまま遊べます）。"><input type="number" min={1} {...num("spreadHitPlays")} className={input} /></Field>
           <Field label="「広がる」の当たり: シェア"><input type="number" min={1} {...num("spreadHitShares")} className={input} /></Field>
-          <Field label="「広がる」を判定するのに要る訪問" note="判定の日に、判定の起点からの訪問がこの数に届かず、当たってもいなければ、判定を上の日数だけ1回延ばします（遊んだ人もシェアも0なら、延ばさずにお休みにします）。延ばしても届かなければ「訪問が少なく判断できなかった」として集客をお休みにし、外れには数えません。0 で延ばしません。"><input type="number" min={0} {...num("spreadMinVisits")} className={input} /></Field>
+          <Field label="「広がる」を判定するのに要る訪問" note="判定の日に、判定の起点からの訪問がこの数に届かず、当たってもいなければ、判定を上の日数だけ1回延ばします（遊んだ人もシェアも0なら、延ばさずにお休みにします）。延ばしても届かなければ「訪問が少なく判断できなかった」として集客をお休みにし、外れには数えません（再開日のないお休みは、14日たったら AI が集客に戻すか撤退かを決めます）。0 で延ばしません。"><input type="number" min={0} {...num("spreadMinVisits")} className={input} /></Field>
           <Field label="承認待ちの期限（日）" note="過ぎたら自動で見送りにします（公開中の案件は、公開中の版のまま集客を続けます）。じっくり案件の開発待ち（Claude Code で作る・直す）は、期限で見送りません。"><input type="number" min={1} {...num("staleDays")} className={input} /></Field>
           <Field label="じっくり案件（直近7日）" note="ツールを全部じっくり案件として作らないとき（ルーティンにつながっていない・下の「通常案件のツールも、ルーティンに作ってもらう」がオフ）に、ふつうのツールの制限を外して作り込む案件を、7日で何件まで作るか。0 で止めます。全部じっくり案件として作るとき（ルーティンにつながっていて、その設定がオン）は、この上限は使わず（0 でも止まりません）、下の開発待ちの上限で止めます。"><input type="number" min={0} max={7} {...num("deepPerWeek")} className={input} /></Field>
           <Field label="人の作業待ちの上限" note="外部のAPI・素材など、人が許す仕組みや、人が用意するものが要るじっくり案件を、同時に何件まで止めておくか（保存の場所・その場でAI・URLで呼び出せる記録だけが要る案件は止めずに作り、公開の前に人が確かめます）。これ以上あれば、そういう案件を新しく作りません。0 で作りません。"><input type="number" min={0} max={20} {...num("needsWaitMax")} className={input} /></Field>
