@@ -1,5 +1,5 @@
 import { sliceText } from "./wellFormed";
-import { checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, fromDbTime, jstLabel, toDbTime, PUBLISH_HOURS, AI_PUBLISH_MAX_HOURS } from "./publishSchedule";
+import { avoidPlannedPosts, checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, fromDbTime, jstLabel, parseJstTime, toDbTime, PUBLISH_HOURS, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -3269,8 +3269,27 @@ export function cancelScheduledPublish(projectId: number) {
 
 // 全自動で初めて公開するときの時刻を、軽い AI に決めさせる（8〜22時・48時間以内。外れたら合わせる。失敗したら、次に投稿してよい時刻）
 // nowMs: テストで時刻を決めるとき。決めなければ、AI に渡す「今」は呼ぶ前の時刻、時刻を合わせるのは返事（か失敗）を受け取ったときの時刻（PR #285 の ai-review の指摘）
+// 計画にある、これからの投稿の時刻（まだ出していない宣伝・普通の投稿。from〜to のもの）
+export function plannedPostTimes(from: number, to: number): { at: number; label: string }[] {
+  const rows = db().prepare(
+    `SELECT d.day, t.at_time, t.platform, t.kind FROM plan_tasks t JOIN daily_plans d ON d.id = t.plan_id
+     WHERE t.status = 'pending' AND t.kind IN ('promo', 'plain')`,
+  ).all() as { day: string; at_time: string; platform: string | null; kind: string }[];
+  return rows
+    .map((r) => ({ at: parseJstTime(`${r.day} ${r.at_time}`), label: `${jstLabel(parseJstTime(`${r.day} ${r.at_time}`) ?? 0)} ${r.platform ?? ""}の${r.kind === "promo" ? "宣伝" : "投稿"}` }))
+    .filter((x): x is { at: number; label: string } => x.at !== null && x.at >= from && x.at <= to)
+    .sort((a, b) => a.at - b.at);
+}
+
 export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = callJson, nowMs?: number): Promise<{ at: number; reason: string }> {
   const now = () => nowMs ?? Date.now();
+  // 計画の投稿の前後は公開しない（AI に伝え、決めた時刻が重なっていたら、あとにずらす。12/5 に運営者が決めた）
+  const gapMs = PUBLISH_POST_GAP_MIN * 60_000;
+  const posts = plannedPostTimes(now() - gapMs, now() + AI_PUBLISH_MAX_HOURS * 3_600_000 + gapMs);
+  const avoid = (r: { at: number; reason: string }) => {
+    const a = avoidPlannedPosts(r.at, posts.map((x) => x.at), gapMs);
+    return a.moved === null ? r : { at: a.at, reason: `${r.reason}。計画の投稿（${jstLabel(a.moved)}）と重ならないよう、${jstLabel(a.at)}にずらした` };
+  };
   try {
     const nowLabel = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", dateStyle: "short", timeStyle: "short" }).format(new Date(now()));
     const { postStatsText } = await import("./postStats");
@@ -3283,15 +3302,16 @@ export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = ca
 - 日本時間の${PUBLISH_HOURS.from}〜${PUBLISH_HOURS.to}時の間（投稿してよい時間）で、今から${AI_PUBLISH_MAX_HOURS}時間以内
 - 今が良い時間なら "now" でよい。待つ理由がはっきりしないときも "now"（投稿してよい時間のとき）
 - 時間帯ごとの投稿の成績は件数が少ないと偶然のことがある。対象の人の暮らし（通勤・昼休み・夜など）と合わせて決める
+- 毎日の計画にある投稿の時刻の前後${PUBLISH_POST_GAP_MIN}分は避ける（公開した直後の宣伝と、計画の投稿を重ねない）。今がその中なら "now" にしない
 形式: {"when":"now または YYYY-MM-DD HH:MM（日本時間）","why":"理由（60文字以内）"}`,
-      user: `今（日本時間）: ${nowLabel}\n案件: ${p.title}\n対象: ${p.target}\nねらい: ${isAim(p.aim) ? AIMS[p.aim].label : "—"}\n\n${postStatsText() || "投稿の成績: まだない"}`,
+      user: `今（日本時間）: ${nowLabel}\n案件: ${p.title}\n対象: ${p.target}\nねらい: ${isAim(p.aim) ? AIMS[p.aim].label : "—"}\n計画にある投稿の時刻（この前後${PUBLISH_POST_GAP_MIN}分は避ける）: ${posts.map((x) => x.label).join("、") || "なし"}\n\n${postStatsText() || "投稿の成績: まだない"}`,
       validate: (v): v is { when: string; why: string } => isObj(v) && typeof v.when === "string" && typeof v.why === "string",
     });
     const fit = fitAiPublishAt(out.when, now());
-    return { at: fit.at, reason: `${out.why.trim().slice(0, 80)}${fit.adjusted ? `。${fit.adjusted}` : ""}` };
+    return avoid({ at: fit.at, reason: `${out.why.trim().slice(0, 80)}${fit.adjusted ? `。${fit.adjusted}` : ""}` });
   } catch (e) {
     const fit = fitAiPublishAt("now", now());
-    return { at: fit.at, reason: `AI が時刻を決められなかった（${(e instanceof Error ? e.message : String(e)).slice(0, 60)}）。${fit.adjusted ?? "投稿してよい時間なので、すぐ公開"}` };
+    return avoid({ at: fit.at, reason: `AI が時刻を決められなかった（${(e instanceof Error ? e.message : String(e)).slice(0, 60)}）。${fit.adjusted ?? "投稿してよい時間なので、すぐ公開"}` });
   }
 }
 

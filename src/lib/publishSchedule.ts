@@ -78,3 +78,40 @@ export function fitAiPublishAt(when: unknown, now = Date.now()): { at: number; a
   }
   return { at, adjusted: null };
 }
+
+// 計画の投稿の前後、この分だけは公開しない（公開した直後に各場所へ宣伝を1件ずつ出すので、計画の投稿と重ねない。12/5 に運営者が決めた）
+export const PUBLISH_POST_GAP_MIN = 60;
+
+// 公開の時刻を、計画の投稿（posts。それぞれの時刻）の前後 gapMs から外す。重なったら、その投稿の gapMs あとにずらし、
+// 投稿してよい時間の外になったら次の朝8時にする（ずらした先でまた重なれば、くり返す）。ずらさなかったら null
+export function avoidPlannedPosts(at: number, posts: number[], gapMs = PUBLISH_POST_GAP_MIN * 60_000): { at: number; moved: number | null } {
+  let t = at;
+  let moved: number | null = null;
+  for (let i = 0; i < 50; i++) {
+    const hit = posts.filter((p) => Math.abs(t - p) < gapMs).sort((a, b) => b - a)[0];
+    if (hit === undefined) return { at: t, moved };
+    moved = hit;
+    t = hit + gapMs;
+    if (!inPublishHours(t)) t = nextPublishWindow(t);
+  }
+  return { at: t, moved };
+}
+
+// 計画の投稿の予定（その日の "HH:MM"）を、公開の予約（publishes）の前後 gapMs から外す。重なったら、その公開の gapMs あとにずらす
+// ずらした先が同じ日の投稿してよい時間を過ぎたら null（予定から外す）。ずらさなかったら moved は false（12/5 に運営者が決めた）
+export function shiftPostAroundPublishes(day: string, hm: string, publishes: number[], gapMs = PUBLISH_POST_GAP_MIN * 60_000): { hm: string | null; moved: boolean } {
+  let t = parseJstTime(`${day} ${hm}`);
+  if (t === null) return { hm, moved: false };
+  let moved = false;
+  for (let i = 0; i < 50; i++) {
+    const hit = publishes.filter((p) => Math.abs(t! - p) < gapMs).sort((a, b) => b - a)[0];
+    if (hit === undefined) break;
+    t = hit + gapMs;
+    moved = true;
+  }
+  if (!moved) return { hm, moved };
+  const d = new Date(t + JST_MS);
+  const sameDay = d.toISOString().slice(0, 10) === day;
+  if (!sameDay || !inPublishHours(t)) return { hm: null, moved };
+  return { hm: `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`, moved };
+}
