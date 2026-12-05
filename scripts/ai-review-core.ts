@@ -46,19 +46,23 @@ export function fitDiff(diff: string): { diff: string; droppedTests: string[] } 
 }
 
 // PR の説明の「## 直さないと決めたこと」の節（次の「## 」の見出しか、🤖 の行の前まで）。なければ空
+const DECIDED = /^##\s*直さないと決めたこと[^\n]*\n([\s\S]*?)(?=^##\s|^🤖|(?![\s\S]))/m;
 export function decidedSection(body: string | undefined): string {
-  const m = (body ?? "").match(/^##\s*直さないと決めたこと[^\n]*\n([\s\S]*?)(?=^##\s|^🤖|(?![\s\S]))/m);
+  const m = (body ?? "").match(DECIDED);
   return m ? m[1].trim() : "";
 }
+// 説明文から「直さないと決めたこと」の節を外したもの（判断済みの欄に渡すので、要件の欄には入れない。要件として読まれて、また指摘されないように。PR #323 の ai-review の指摘）
+export const withoutDecided = (body: string) => body.replace(DECIDED, "").replace(/\n{3,}/g, "\n\n");
 
-export function reviewInput(o: { prBody?: string; history?: string; omitted?: string; diff: string; decided?: string }): { input: string; cut: boolean } {
-  const bodyCut = (o.prBody ?? "").length > MAX_BODY;
+export function reviewInput(o: { prBody?: string; history?: string; omitted?: string; diff: string; decided?: string }): { input: string; cut: boolean; droppedTests: string[] } {
+  const prBody = o.decided && o.prBody ? withoutDecided(o.prBody) : o.prBody;
+  const bodyCut = (prBody ?? "").length > MAX_BODY;
   const { diff, droppedTests } = fitDiff(o.diff);
   const diffCut = diff.length > MAX_DIFF;
   const cut = diffCut || bodyCut;
   const dropped = droppedTests.length ? `差分が長いため、テストのファイルの差分は渡していない（このPRで変わっている）: ${droppedTests.join("、")}\nテストがないことを理由に指摘しないこと。\n\n` : "";
-  const input = `${o.prBody ? `このPRの要件:\n${o.prBody.slice(0, MAX_BODY)}${bodyCut ? "\n\n（長いため途中まで）" : ""}\n\n` : ""}${o.decided ? `運営者が判断済みの指摘（PR の説明の「直さないと決めたこと」）:\n${o.decided}\n\n` : ""}${o.history ? `${o.history}\n\n` : ""}${o.omitted ? `${o.omitted}\n\n` : ""}${dropped}差分:\n${diffCut ? `${diff.slice(0, MAX_DIFF)}\n\n（長いため途中まで）` : diff}`;
-  return { input, cut };
+  const input = `${prBody ? `このPRの要件:\n${prBody.slice(0, MAX_BODY)}${bodyCut ? "\n\n（長いため途中まで）" : ""}\n\n` : ""}${o.decided ? `運営者が判断済みの指摘（PR の説明の「直さないと決めたこと」）:\n${o.decided}\n\n` : ""}${o.history ? `${o.history}\n\n` : ""}${o.omitted ? `${o.omitted}\n\n` : ""}${dropped}差分:\n${diffCut ? `${diff.slice(0, MAX_DIFF)}\n\n（長いため途中まで）` : diff}`;
+  return { input, cut, droppedTests };
 }
 
 // 選んだAIに聞く（GPT は Responses API、Gemini は generateContent）
@@ -109,21 +113,22 @@ export const blocking = (r: Review) => r.findings.filter((f) => f.severity !== "
 
 // マージの目安（人が見るレビューだけ）: 🔴 がなく、残りが ⚪ か、めったに起きない 🟡 だけなら「マージしてよい」
 // 答えを読めない・途中までしか見ていないときは出さない（目安なので、マージを止めることも決めることもしない。決めるのは運営者）
-export function mergeGuide(r: Review): string {
+// 差分が長くてテストの差分を外したときは、そのことを書き添える（本体のコードは全部見ているので、目安は出す。PR #323 の ai-review の指摘）
+export function mergeGuide(r: Review, droppedTests = 0): string {
   if (!r.parsed || r.cut) return "";
   const high = r.findings.filter((f) => f.severity === "high");
   const fix = r.findings.filter((f) => f.severity === "medium" && !f.rare);
   if (high.length) return `**マージの目安**: 🛑 直してから（🔴 が${high.length}件）`;
   if (fix.length) return `**マージの目安**: 🛑 直してから（ふだんの使い方で起きうる 🟡 が${fix.length}件）`;
-  return `**マージの目安**: ✅ マージしてよい（🔴 がなく、残りは ⚪ か、めったに起きない 🟡 だけ）`;
+  return `**マージの目安**: ✅ マージしてよい（🔴 がなく、残りは ⚪ か、めったに起きない 🟡 だけ）${droppedTests ? `。ただし、差分が長いため、テストのファイル${droppedTests}件の差分は見ていない` : ""}`;
 }
 
-export function reviewComment(r: Review, note: string, history = false, guide = false): string {
+export function reviewComment(r: Review, note: string, history = false, guide = false, droppedTests = 0): string {
   return [
     `### 別のAI（${REVIEW_MODEL[r.reviewer]}）のレビュー`,
     note,
     r.summary,
-    guide ? mergeGuide(r) : "",
+    guide ? mergeGuide(r, droppedTests) : "",
     r.findings.map(findingLine).join("\n") || (r.parsed ? "指摘はありませんでした。" : "※ 答えを読めませんでした。"),
     r.cut ? "※ 差分か説明文が長いため、途中までを見ています。" : "",
     history ? "※ これまでの指摘と判断を読んだうえで、同じ内容は省いています。" : "",
