@@ -16,7 +16,7 @@ import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdea
 import { X_HAND_NOTE, firstChannelMedia } from "./snsApi";
 import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
-import { callClaude, callJson, callLong, claudeModelId, isObj, isStr } from "./ai";
+import { GuardError, callClaude, callJson, callLong, claudeModelId, isObj, isStr } from "./ai";
 import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
@@ -2588,6 +2588,12 @@ export async function reviewAutoPublished(projectId: number, verdict: "ok" | "ba
   if (!p?.auto_published) throw new Error("人の承認なしで公開した案件ではありません");
   db().prepare("UPDATE projects SET human_review = ?, human_review_note = ?, human_review_at = datetime('now') WHERE id = ?").run(verdict, note || null, projectId);
   logEvent(projectId, "human", "human-review", verdict === "ok" ? `あとから確認: 問題なし${note ? `（${note}）` : ""}` : `あとから確認: 出すべきでなかった${note ? `（${note}）` : ""}`);
+  // 撤退したが公開のまま残したツール（public_kept）は、公開だけを閉じる（PR #318 の ai-review の指摘。撤退の理由と教訓はそのまま）
+  if (verdict === "bad" && stop && p.stage === "killed" && p.public_kept === 1) {
+    await closePublic(projectId, { force: true });
+    logEvent(projectId, "human", "stop", "あとから確認した結果、撤退のあとも残していた公開を止めました");
+    return;
+  }
   if (verdict === "bad" && stop && !["killed", "rejected"].includes(p.stage)) {
     setStage(projectId, "killed");
     db().prepare("UPDATE projects SET end_reason = 'stopped' WHERE id = ?").run(projectId);
@@ -3713,8 +3719,36 @@ export async function concludeProject(projectId: number, why: string, note = "",
   try {
     await writeLesson(projectId, `撤退（${by === "ai" ? "お休みの見直しでAIが判断" : "数字の決まりで判断"}）。理由: ${why}`);
   } catch (e) {
-    logEvent(projectId, "system", "lesson-error", `教訓を書けませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    logEvent(projectId, "system", "lesson-error", `教訓を書けませんでした（あとで書き直します。retryMissingLessons）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
+}
+
+// 撤退のときに教訓を書けなかった案件（lesson-error があり、教訓がない）を、1日に LESSON_RETRIES_PER_DAY 件まで書き直す（PR #318 の ai-review の指摘）
+// 予算の上限・緊急停止なら止めて、次の日にやり直す
+export const LESSON_RETRIES_PER_DAY = 2;
+export async function retryMissingLessons(): Promise<number> {
+  const done = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'lesson-retry' AND date(at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
+  const left = LESSON_RETRIES_PER_DAY - done;
+  if (left <= 0) return 0;
+  const rows = db().prepare(
+    `SELECT p.id, (SELECT e.message FROM events e WHERE e.project_id = p.id AND e.kind = 'conclude' ORDER BY e.id DESC LIMIT 1) AS why FROM projects p
+     WHERE p.stage = 'killed' AND p.demo = 0
+       AND EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-error')
+       AND NOT EXISTS (SELECT 1 FROM lessons l WHERE l.project_id = p.id)
+     ORDER BY p.id LIMIT ?`,
+  ).all(left) as { id: number; why: string | null }[];
+  let n = 0;
+  for (const r of rows) {
+    logEvent(r.id, "system", "lesson-retry", "撤退のときに書けなかった教訓を、書き直します");
+    try {
+      await writeLesson(r.id, `撤退。${r.why ?? "（理由の記録なし）"}`);
+      n++;
+    } catch (e) {
+      logEvent(r.id, "system", "lesson-error", `教訓を書けませんでした（明日やり直します）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+      if (e instanceof GuardError) break;
+    }
+  }
+  return n;
 }
 
 // 結論を付ける。全自動の自動モードの案件だけ承認なしで撤退にし、それ以外は撤退の判断を人に回す（設定の「全自動」に合わせる）

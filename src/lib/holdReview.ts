@@ -1,4 +1,4 @@
-import { callJson, isObj, isStr } from "./ai";
+import { GuardError, callJson, isObj, isStr } from "./ai";
 import { AIMS, isAim } from "./aims";
 import { db, getSettings, type ProjectRow } from "./db";
 import { judgeBasis } from "./judgeBasis";
@@ -22,22 +22,32 @@ const utcMs = (s: string) => Date.parse(`${s.replace(" ", "T")}Z`);
 
 // 見直しの時期が来たお休み（再開日がない・承認待ちがない・お休みにしてから UNDECIDED_HOLD_DAYS 日以上。古い順）
 // お休みにした時は、最後の「hold」の記録（なければ案件の更新日時）
-export function holdsToReview(now = Date.now()): HeldRow[] {
-  const rows = db().prepare(
-    `SELECT p.*, (SELECT MAX(e.at) FROM events e WHERE e.project_id = p.id AND e.kind = 'hold') AS held_at FROM projects p
+const HELD_SQL = `SELECT p.*, (SELECT MAX(e.at) FROM events e WHERE e.project_id = p.id AND e.kind = 'hold') AS held_at FROM projects p
      WHERE p.stage = 'hold' AND p.hold_until IS NULL AND p.demo = 0
-       AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending')`,
-  ).all() as HeldRow[];
+       AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending')`;
+
+// AI の返事を待つ間に、人が戻した・再開日を決めた・お休みにし直した・承認待ちができたなどで、見直しを始めたときと同じお休みでなくなったか
+// （PR #318 の ai-review の指摘。古い判断で撤退・再開しないため）
+export function sameHold(p: Pick<HeldRow, "id" | "held_at" | "hold_reason">): boolean {
+  const now = db().prepare(`${HELD_SQL} AND p.id = ?`).get(p.id) as HeldRow | undefined;
+  if (!now) return false;
+  return (now.held_at ?? now.updated_at) === p.held_at && now.hold_reason === p.hold_reason;
+}
+
+export function holdsToReview(now = Date.now()): HeldRow[] {
+  const rows = db().prepare(HELD_SQL).all() as HeldRow[];
   return rows
     .map((r) => ({ ...r, held_at: r.held_at ?? r.updated_at }))
     .filter((r) => r.held_at && now - utcMs(r.held_at) >= UNDECIDED_HOLD_DAYS * 86_400_000)
     .sort((a, b) => utcMs(a.held_at!) - utcMs(b.held_at!) || a.id - b.id);
 }
 
-// 今日（日本時間）すでに見直した件数
+// 今日（日本時間）すでに見直した件数（AI の判断に失敗したものも数える。同じ案件で AI を呼び続けないため。PR #318 の ai-review の指摘）
 export function reviewedToday(): number {
-  return (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'hold-review' AND date(at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
+  return (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind IN ('hold-review', 'hold-review-error') AND date(at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
 }
+// 今日、AI の判断に失敗した案件（今日はもう見直さない。次の日にやり直す）
+const failedToday = (projectId: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-error' AND date(at, '+9 hours') = ?").get(projectId, jstToday());
 
 // 前にこの見直しで集客に戻したことがあるか
 const resumedByReviewBefore = (projectId: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-resume'").get(projectId);
@@ -80,8 +90,9 @@ function reviewPrompt(p: HeldRow, now: number): { system: string; user: string }
 
 // 1件を見直す（AI を呼ぶのは、決まりで決まらないときだけ）
 // 撤退は、全自動の自動モードの案件だけ承認なしで行い、それ以外は撤退の判断を人に回す（concludeOrAsk。どちらにしても、お休みのままにはしない）
-export async function reviewHold(p: HeldRow, now = Date.now()): Promise<"resume" | "kill"> {
+export async function reviewHold(p: HeldRow, now = Date.now(), ask: typeof callJson = callJson): Promise<"resume" | "kill" | "changed"> {
   const days = daysHeld(p, now);
+  if (!sameHold(p)) return "changed";
   const rule = ruleConclusion(p);
   if (rule) {
     logEvent(p.id, "system", "hold-review", `お休みの見直し（${days}日）: ${rule}ので、撤退にします`);
@@ -89,8 +100,13 @@ export async function reviewHold(p: HeldRow, now = Date.now()): Promise<"resume"
     return "kill";
   }
   const prompt = reviewPrompt(p, now);
-  const r = await callJson<Review>({ purpose: "お休みの見直し", projectId: p.id, system: prompt.system, user: prompt.user, validate: isReview });
+  const r = await ask<Review>({ purpose: "お休みの見直し", projectId: p.id, system: prompt.system, user: prompt.user, validate: isReview });
   const reason = r.reason.trim().slice(0, 300);
+  // 返事を待つ間に、人が案件を変えていたら、この判断は使わない
+  if (!sameHold(p)) {
+    logEvent(p.id, "ai", "hold-review", `お休みの見直し（${days}日）: AIの判断（${r.decision === "resume" ? "集客に戻す" : "撤退する"}）を待つ間に案件が変わったので、判断を使いませんでした`);
+    return "changed";
+  }
   logEvent(p.id, "ai", "hold-review", `お休みの見直し（${days}日）: ${r.decision === "resume" ? "集客に戻す" : "撤退する"}と判断: ${reason}`);
   if (r.decision === "resume") {
     resumeProject(p.id, "ai", `お休みの見直しで、AIが集客に戻すと決めました: ${reason}`);
@@ -104,8 +120,8 @@ export async function reviewHold(p: HeldRow, now = Date.now()): Promise<"resume"
 const g = globalThis as unknown as { __aiLabHoldReviewing?: boolean };
 
 // 見直しの時期が来たお休みを、1日の上限まで見直す（スケジューラから呼ぶ。重ならないよう1つずつ）
-// AI の予算・緊急停止で止まったら、残りは次に回す
-export async function reviewUndecidedHolds(now = Date.now()): Promise<{ resumed: number; killed: number }> {
+// AI の予算・緊急停止で止まったら、残りは次に回す。1件の AI の判断に失敗したら、その案件だけ今日は飛ばし、次の案件へ進む（PR #318 の ai-review の指摘）
+export async function reviewUndecidedHolds(now = Date.now(), ask: typeof callJson = callJson): Promise<{ resumed: number; killed: number }> {
   const out = { resumed: 0, killed: 0 };
   if (g.__aiLabHoldReviewing) return out;
   g.__aiLabHoldReviewing = true;
@@ -113,13 +129,20 @@ export async function reviewUndecidedHolds(now = Date.now()): Promise<{ resumed:
     let left = HOLD_REVIEWS_PER_DAY - reviewedToday();
     for (const row of holdsToReview(now)) {
       if (left <= 0) break;
-      if (buildingNow(row.id)) continue;
+      if (buildingNow(row.id) || failedToday(row.id)) continue;
       // 取り出したあとに段階が変わっていたら（人が戻した・撤退にした）飛ばす
       if (getProject(row.id)?.stage !== "hold") continue;
       left--;
-      const r = await reviewHold(row, now);
+      let r: Awaited<ReturnType<typeof reviewHold>>;
+      try {
+        r = await reviewHold(row, now, ask);
+      } catch (e) {
+        if (e instanceof GuardError) break; // 予算の上限・緊急停止は、全体を止める（数えない。止まっている間に AI は呼ばれない）
+        logEvent(row.id, "system", "hold-review-error", `お休みの見直しで、AIの判断を取れませんでした（明日やり直します）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+        continue;
+      }
       if (r === "resume") out.resumed++;
-      else out.killed++;
+      else if (r === "kill") out.killed++;
     }
   } finally {
     g.__aiLabHoldReviewing = false;

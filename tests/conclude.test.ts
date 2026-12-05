@@ -2,8 +2,9 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings, type ProjectRow } from "../src/lib/db";
+import { GuardError } from "../src/lib/ai";
 import { UNDECIDED_HOLD_DAYS, holdsToReview, reviewHold, reviewUndecidedHolds, ruleConclusion } from "../src/lib/holdReview";
-import { MAX_RETHINK, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, unreachedLongEnough } from "../src/lib/loop";
+import { LESSON_RETRIES_PER_DAY, MAX_RETHINK, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
 import { resultNote } from "../src/lib/projectStatus";
 
 // 案件に結論を付ける（12/5 に運営者が決めた）
@@ -142,4 +143,90 @@ test("全自動でない（設定がオフ・承認モード）の案件は、�
   assert.equal(await concludeOrAsk(auto, "当たらなかった"), "asked");
   saveSettings({ fullAuto: true });
   assert.equal(await concludeOrAsk(add(), "当たらなかった"), "killed");
+});
+
+// PR #318 の ai-review の指摘
+const heldFor = (days: number) => {
+  const id = add({ stage: "hold" });
+  db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(Date.now() - days * 86_400_000));
+  return id;
+};
+const resetReviews = () => db().prepare("DELETE FROM events WHERE kind IN ('hold-review', 'hold-review-error')").run();
+
+test("お休みの見直し: AIの返事を待つ間に人が案件を変えたら、その判断は使わない", async () => {
+  resetReviews();
+  const id = heldFor(20);
+  const p = holdsToReview().find((r) => r.id === id)!;
+  // 返事を待つ間に、人が再開日を決めた
+  const ask = (async () => {
+    db().prepare("UPDATE projects SET hold_until = '2099-01-01' WHERE id = ?").run(id);
+    return { decision: "kill", reason: "届かなかった" };
+  }) as never;
+  assert.equal(await reviewHold(p, Date.now(), ask), "changed");
+  assert.equal(row(id).stage, "hold");
+  assert.equal(row(id).hold_until, "2099-01-01");
+  // 人が集客に戻していたら、始める前に飛ばす（AIを呼ばない）
+  const id2 = heldFor(20);
+  const p2 = holdsToReview().find((r) => r.id === id2)!;
+  db().prepare("UPDATE projects SET stage = 'live' WHERE id = ?").run(id2);
+  let called = 0;
+  assert.equal(await reviewHold(p2, Date.now(), (async () => { called++; return { decision: "kill", reason: "x" }; }) as never), "changed");
+  assert.equal(called, 0);
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE id IN (?, ?)").run(id, id2);
+});
+
+test("お休みの見直し: 1件のAIの判断に失敗しても、その案件だけ今日は飛ばして次へ進む。予算の上限・緊急停止なら全体を止める", async () => {
+  resetReviews();
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE stage = 'hold'").run();
+  const bad = heldFor(30);
+  const good = heldFor(20);
+  const ask = (async (o: { projectId: number }) => {
+    if (o.projectId === bad) throw new Error("形式が正しくない");
+    return { decision: "resume", reason: "季節が来た" };
+  }) as never;
+  const r = await reviewUndecidedHolds(Date.now(), ask);
+  assert.deepEqual(r, { resumed: 1, killed: 0 });
+  assert.equal(row(bad).stage, "hold");
+  assert.equal(row(good).stage, "live");
+  assert.ok(kinds(bad).includes("hold-review-error"));
+  // 失敗した案件は、今日はもう見直さない（AIを呼び続けない）
+  let called = 0;
+  await reviewUndecidedHolds(Date.now(), (async () => { called++; return { decision: "kill", reason: "x" }; }) as never);
+  assert.equal(called, 0);
+  // 予算の上限なら、全体を止めて記録もしない
+  resetReviews();
+  const errs = kinds(bad).filter((k) => k === "hold-review-error").length;
+  await reviewUndecidedHolds(Date.now(), (async () => { throw new GuardError("今月のAI予算の上限に達しています"); }) as never);
+  assert.equal(kinds(bad).filter((k) => k === "hold-review-error").length, errs);
+  assert.equal(row(bad).stage, "hold");
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE id = ?").run(bad);
+});
+
+test("撤退のあとも公開のまま残したツールを、人が「出すべきでなかった」と止めたら、公開を閉じる", async () => {
+  const id = add();
+  db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(id);
+  db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'system', 'publish', 'm')").run(id);
+  await concludeProject(id, "当たらなかった");
+  assert.equal(row(id).public_kept, 1);
+  await reviewAutoPublished(id, "bad", "見せるべきでなかった", true);
+  assert.equal(row(id).stage, "killed");
+  assert.equal(row(id).public_kept, 0);
+  assert.equal(resultNote(row(id)), "公開終了");
+  // テストでは公開用サイトの設定がないので閉じられず、1時間ごとのやり直しの対象になる
+  const unclosed = (db().prepare(`SELECT id FROM projects p WHERE ${UNCLOSED_SQL}`).all() as { id: number }[]).map((r) => r.id);
+  assert.ok(unclosed.includes(id));
+});
+
+test("撤退のときに書けなかった教訓は、1日に決めた件数まで書き直す", async () => {
+  db().prepare("DELETE FROM events WHERE kind = 'lesson-retry'").run();
+  const before = (db().prepare("SELECT COUNT(*) AS n FROM projects p WHERE stage = 'killed' AND EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'lesson-error') AND NOT EXISTS (SELECT 1 FROM lessons l WHERE l.project_id = p.id)").get() as { n: number }).n;
+  assert.ok(before > LESSON_RETRIES_PER_DAY); // ここまでのテストの撤退は、AIのキーがないので教訓を書けていない
+  const retries = () => (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'lesson-retry'").get() as { n: number }).n;
+  await retryMissingLessons();
+  // テストではAIのキーがないので、1件目で止まる（予算・キーの止まりは全体を止めて、次の日にやり直す）
+  assert.ok(retries() >= 1 && retries() <= LESSON_RETRIES_PER_DAY);
+  // 今日の上限まで書き直したら、それ以上はしない
+  while (retries() < LESSON_RETRIES_PER_DAY) db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (NULL, 'system', 'lesson-retry', 'm')").run();
+  await retryMissingLessons();
+  assert.equal(retries(), LESSON_RETRIES_PER_DAY);
 });
