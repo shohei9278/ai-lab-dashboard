@@ -255,7 +255,9 @@ test("バックアップ: 重ねて呼ばれても1つずつ動き、その日�
 test("育てられる案件の数: 直近7日の本物の訪問から出し、シミュレーションは数えない・最低2件", () => {
   // 基準は、ねらいの配分で重み付けした値（judgeBasis.ts）。ここでは件数と1日あたりの訪問だけを見る
   const cap = () => { const c = trafficCapacity(); return { perDay: c.perDay, projects: c.projects }; };
-  saveSettings({ judgeMinVisits: 100, judgeAfterDays: 7 });
+  // 判断に入る訪問は目標の率から決まる（目標どおりなら6人が使う訪問。judgeBasis.ts）。どのねらいも100人・7日になるよう、目標を6%にする
+  const keepRates = getSettings();
+  saveSettings({ judgeAfterDays: 7, targetUseRate: 0.06, targetSignupRate: 0.06 });
   db().prepare("DELETE FROM metrics").run();
   assert.deepEqual(cap(), { perDay: 0, projects: 2 });
   const id = addProject();
@@ -272,6 +274,7 @@ test("育てられる案件の数: 直近7日の本物の訪問から出し、�
   db().prepare("INSERT INTO metrics (project_id, day, visits, signups, ad_spend_jpy, source) VALUES (?, ?, 1000, 0, 0, 'real')").run(id, day(-7));
   db().prepare("INSERT INTO metrics (project_id, day, visits, signups, ad_spend_jpy, source) VALUES (?, ?, 1000, 0, 0, 'real')").run(id, day(1));
   assert.deepEqual(cap(), { perDay: 51, projects: 7 });
+  saveSettings({ targetUseRate: keepRates.targetUseRate, targetSignupRate: keepRates.targetSignupRate });
 });
 
 test("ツールの利用: 入力欄を押しただけでは数えず、結果の一文をシェア用に知らせられる", () => {

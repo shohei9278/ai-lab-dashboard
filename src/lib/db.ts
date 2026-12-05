@@ -1151,6 +1151,7 @@ export type Settings = {
   judgeDaysReturn: number;
   judgeVisitsDemand: number;
   judgeDaysDemand: number;
+  judgeTrafficPerDay: number; // 判断に入る訪問を流入に合わせて上げるのに使う、昨日までの7日間の1件あたりの1日の訪問（スケジューラが書く。人は変えない。judgeBasis.ts）
   lastDigest: string; // 最後に1日のまとめを送った日（日本時間の YYYY-MM-DD）
   notifyLive: boolean; // AIが何かを始めた・終えたときに、その場で通知する（1日のまとめとは別）
   notifyOff: string; // その場の通知で送らない種類（カンマ区切り。liveNotify.ts の NOTIFY_KINDS）
@@ -1219,6 +1220,7 @@ const DEFAULTS: Settings = {
   judgeDaysReturn: 0,
   judgeVisitsDemand: 0,
   judgeDaysDemand: 0,
+  judgeTrafficPerDay: 0,
   lastDigest: "",
   notifyLive: true,
   notifyOff: "",

@@ -1,7 +1,7 @@
 import { getSettings } from "./db";
 import { autopilotTick } from "./autopilot";
 import { reviewUndecidedHolds } from "./holdReview";
-import { logEvent, publishScheduledDue, retryMissingLessons, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { logEvent, publishScheduledDue, retryMissingLessons, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge, updateJudgeTraffic } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { maybeWeeklyMeeting } from "./weekly";
 import { maybeRefreshTrends } from "./trends";
@@ -75,6 +75,12 @@ async function tickNow() {
     } catch (e) {
       logEvent(null, "system", "site-category-error", `公開サイトの一覧のカテゴリをそろえられませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
     }
+  }
+  // 判断に入る訪問の基準を、最近の流入に合わせる（人が増えたら自動で上がる。judgeBasis.ts。12/5 に運営者が決めた）
+  try {
+    updateJudgeTraffic();
+  } catch (e) {
+    logEvent(null, "system", "judge-traffic-error", `判断の基準に使う流入を数えられませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 公開中のLPの本物の数字は、毎回取り込む
   // 取り込みは毎回、公開からの全部の記録を読み直すので、1回失敗しても数字は消えない。
