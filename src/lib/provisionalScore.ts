@@ -26,9 +26,10 @@ export const PROVISIONAL_DECLINE_BELOW = 5;
 // 前の朝会で仮の点が付いたまま残っているものも、ここで片付ける
 export function declineLowProvisional(): number {
   const rows = db().prepare(`SELECT id, score FROM plan_requests WHERE status = 'open' AND score_provisional = 1 AND score < ? AND ai_fix_at IS NULL`).all(PROVISIONAL_DECLINE_BELOW) as { id: number; score: number }[];
-  const upd = db().prepare("UPDATE plan_requests SET status = 'declined', note = ?, decided_at = datetime('now') WHERE id = ? AND status = 'open' AND score_provisional = 1 AND ai_fix_at IS NULL");
+  // 読んだときと同じ点のままのときだけ見送る（読んだあとに点が変わっていたら、次の朝会で見直す。PR #317 の ai-review の指摘）
+  const upd = db().prepare("UPDATE plan_requests SET status = 'declined', note = ?, decided_at = datetime('now') WHERE id = ? AND status = 'open' AND score_provisional = 1 AND score = ? AND ai_fix_at IS NULL");
   let n = 0;
-  for (const r of rows) n += upd.run(`朝会の仮の採点で低評価（${r.score}点）のため自動で見送り`, r.id).changes;
+  for (const r of rows) n += upd.run(`朝会の仮の採点で低評価（${r.score}点）のため自動で見送り`, r.id, r.score).changes;
   if (n) logEvent(null, "ai", "provisional-score", `朝会の仮の点が${PROVISIONAL_DECLINE_BELOW}点未満の提案${n}件を、月曜を待たずに見送りにしました`);
   return n;
 }

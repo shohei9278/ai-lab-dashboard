@@ -71,6 +71,16 @@ test("仮の採点（12/5 に運営者が決めた）: 前の朝会で仮の点�
   assert.equal(row(asked).status, "open", "Claude Code に頼んだものは見送らない");
 });
 
+test("仮の採点: 採点する提案がない朝も、AIを呼ばずに、前から残っている仮の5点未満を見送る（PR #317 の ai-review の指摘）", async () => {
+  db().exec("DELETE FROM plan_requests");
+  const low = add("前からの低い点", { score: 4 });
+  db().prepare("UPDATE plan_requests SET score_provisional = 1 WHERE id = ?").run(low);
+  const calls: string[] = [];
+  assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: fakeAsk(calls) })), { scored: 0, high: 0, declined: 1 });
+  assert.equal(calls.length, 0);
+  assert.equal(row(low).status, "declined");
+});
+
 test("仮の採点: 採点が取れなかった提案は点のまま残し、次の朝会でまた採点する", async () => {
   db().exec("DELETE FROM plan_requests");
   const id = add("重要だが採点に失敗");
