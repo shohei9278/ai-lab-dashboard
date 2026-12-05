@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { markSeen } from "./materials";
 import { jstDate } from "./format";
 import { logEvent } from "./loop";
 import { funnelText } from "./funnel";
@@ -95,13 +96,19 @@ export function outsideSummaries(): OutsideSummary[] {
 }
 
 // AIに渡す文。外の声は少なくても、AIの解釈より優先する材料として渡す（番号付き。判断を変えたら、この番号で記録してもらう）
-export function outsideText(projectId?: number): string {
+// scene: AI に渡す場面（判断・朝の計画・週の会議）。渡すなら、渡した声とコメントの印を残す（materials.ts。12/5 に運営者が決めた）
+export function outsideText(projectId?: number, scene?: string): string {
   const voices = listExternalVoices({ projectId, limit: 40 });
   const titles = new Map((db().prepare("SELECT id, title FROM projects").all() as { id: number; title: string }[]).map((r) => [r.id, r.title]));
   // いつの声かを、年も付けて付ける（直したあとに古い声を読んで、直し済みの問題を出し直さないように。年をまたいでも前後が分かるように。11/30 に運営者が直すと決めた）
   const lines = voices.map((v) => `- 【声${v.id}】${jstDate(v.at)}・${v.project_id ? `#${v.project_id} ${titles.get(v.project_id) ?? ""}・` : ""}${SOURCE_LABEL[v.source] ?? v.source}${v.choice ? `「${CHOICE_LABEL[v.choice] ?? v.choice}」` : ""}${v.text ? `: ${v.text.replace(/\n/g, " ")}` : ""}`);
   // SNS のコメントにも、コメントされた日を付ける。分からなければ「投稿日不明」とし、取り込んだ日は別に書く（取り込んだ日を投稿日と取り違えないように。PR #268 の ai-review の指摘）
-  const comments = (db().prepare(`SELECT c.project_id, c.text, c.commented_at, c.fetched_at FROM sns_comments c ${projectId ? "WHERE c.project_id = ?" : ""} ORDER BY c.id DESC LIMIT 10`).all(...(projectId ? [projectId] : [])) as { project_id: number; text: string; commented_at: string | null; fetched_at: string | null }[])
+  const commentRows = db().prepare(`SELECT c.id, c.project_id, c.text, c.commented_at, c.fetched_at FROM sns_comments c ${projectId ? "WHERE c.project_id = ?" : ""} ORDER BY c.id DESC LIMIT 10`).all(...(projectId ? [projectId] : [])) as { id: number; project_id: number; text: string; commented_at: string | null; fetched_at: string | null }[];
+  if (scene) {
+    markSeen("voice", voices.map((v) => v.id), scene);
+    markSeen("comment", commentRows.map((c) => c.id), scene);
+  }
+  const comments = commentRows
     .map((c) => `- ${c.commented_at ? jstDate(c.commented_at) : `投稿日不明（取り込み ${jstDate(c.fetched_at)}）`}・#${c.project_id} SNSのコメント: ${c.text.slice(0, 100).replace(/\n/g, " ")}`);
   if (!lines.length && !comments.length) return "外の声（実際の人の反応）: まだない。AIどうしの解釈だけで判断していることを忘れない";
   return `外の声（実際の人の反応。件数が少なくても、AIどうしの解釈より優先する材料。これを根拠に判断を変えたら、voice_effects に声の番号（voice_ids）と何を変えたかを書く）:

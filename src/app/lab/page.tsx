@@ -15,6 +15,7 @@ import { isOwner } from "@/lib/viewer";
 import { CheckEvalCard } from "@/components/CheckEvalCard";
 import { ToolCheckCard } from "@/components/ToolCheckCard";
 import { FlowCard } from "@/components/FlowCard";
+import { MaterialReachCard } from "@/components/MaterialReachCard";
 
 export const dynamic = "force-dynamic";
 
@@ -180,6 +181,8 @@ export default async function LabPage() {
 
       {/* 仕組みの詰まり（工程ごとに、直近7日に止まっていた時間の合計。flowStats.ts） */}
       <FlowCard owner={owner} />
+
+      <MaterialReachCard />
 
       {/* LPのデザインのAI */}
       <section className="card space-y-2 p-4">

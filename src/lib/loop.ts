@@ -1,4 +1,5 @@
 import { sliceText } from "./wellFormed";
+import { markSeen } from "./materials";
 import { avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, fromDbTime, jstLabel, parseJstTime, toDbTime, PUBLISH_HOURS, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
@@ -387,7 +388,10 @@ export async function askIdeas(theme: string, count: number, modelId?: string, a
   const genres = ideaGenresFor(s.ideaGenres, genreOnce);
   // 最近14日の案件のジャンル（重なりを除いて全部、新しい順）
   const recentGenres = (db().prepare("SELECT genre, MAX(id) AS last FROM projects WHERE demo = 0 AND genre IS NOT NULL AND created_at >= datetime('now', '-14 days') GROUP BY genre ORDER BY last DESC").all() as { genre: string }[]).map((r) => r.genre);
-  const lessons = activeLessons().map(lessonLine).join("\n") || "（まだなし）";
+  const lessonRows = activeLessons();
+  // 渡した教訓の印を残す（materials.ts。12/5 に運営者が決めた）
+  markSeen("lesson", lessonRows.map((l) => l.id), "アイデア出し");
+  const lessons = lessonRows.map(lessonLine).join("\n") || "（まだなし）";
   const existing = [...alsoExisting, ...(db().prepare("SELECT title FROM projects WHERE demo = 0 ORDER BY id DESC LIMIT 30").all() as { title: string }[]).map((p) => p.title)]
     .map((t) => `- ${t}`).join("\n") || "（まだなし）";
   // 選ばれなかった最近の案も渡す（同じ題材が毎日出ては負ける、の繰り返しを防ぐ）
@@ -2473,8 +2477,8 @@ ${funnelText(p)}${(() => { const t = improveChecksText(p.id, 3); return t ? `\n$
 これまでの経過:
 ${history}
 
-${outsideText(p.id)}
-${researchText(p.id)}`,
+${outsideText(p.id, "判断")}
+${researchText(p.id, "判断")}`,
   };
 }
 

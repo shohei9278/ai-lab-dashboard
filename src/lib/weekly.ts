@@ -65,8 +65,8 @@ export function meetingMaterial(start: string): string {
     .map((h) => `- ${h.kind} ${h.n}回（例: ${h.last.slice(0, 80)}）`).join("\n");
   return `${gather(start)}
 
-${outsideText()}
-${researchText()}
+${outsideText(undefined, "週の会議")}
+${researchText(undefined, "週の会議")}
 
 毎朝の計画（日替わりの担当）:
 ${plans.join("\n") || "（なし）"}

@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { markSeen } from "./materials";
 import { jstDate } from "./format";
 import { saveTrace } from "./traces";
 import { wellFormed } from "./wellFormed";
@@ -134,10 +135,12 @@ ${title ? `問いの中の「#${r.project_id}」は自社のサービス「${tit
 }
 
 // AIに渡す文（直近の調べものの結果。番号付き。これを根拠に判断を変えたら research_ids で記録してもらう）
-export function researchText(projectId?: number): string {
+// scene: AI に渡す場面（判断・朝の計画・週の会議）。渡すなら、渡した調べものの印を残す（materials.ts。12/5 に運営者が決めた）
+export function researchText(projectId?: number, scene?: string): string {
   const rows = (db().prepare(`SELECT * FROM research WHERE status IN ('answered', 'unknown') ${projectId ? "AND (project_id = ? OR project_id IS NULL)" : ""} ORDER BY id DESC LIMIT 8`)
     .all(...(projectId ? [projectId] : [])) as ResearchRow[]);
   if (!rows.length) return "";
+  if (scene) markSeen("research", rows.map((r) => r.id), scene);
   return `調べたこと（朝会で決めた「分からないこと」をWebの公開情報で調べた結果。出典つき。これを根拠に判断を変えたら research_ids に番号を書く）:
 ${rows.map((r) => {
   const f = r.findings ? (JSON.parse(r.findings) as Finding[]) : [];
