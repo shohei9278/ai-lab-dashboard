@@ -76,20 +76,23 @@ export function capacityBasis(s: JudgeSettings & Pick<Settings, "aimSpread" | "a
 }
 
 // AIへの指示・材料に使う、ねらいごとの基準の一覧
-// 「広がる」は、育てる段階の前は、公開から決めた日数の遊んだ人とシェアで当たりを判定する（訪問の基準は、当たったあとに使う）。
+// 「広がる」は、育てる段階の前は、公開から決めた日数の遊んだ人・シェアと利用率で当たりを判定する（訪問の基準は、当たったあとに使う）。
 // 実際の判定（loop.ts の maybeAutoJudge）と同じ文にする（提案箱 #107。コードの見直しの指摘）
-export function aimJudgeLine(s: JudgeSettings & Pick<Settings, "spreadJudgeDays" | "spreadHitPlays" | "spreadHitShares">): string {
+export function aimJudgeLine(s: JudgeSettings & Pick<Settings, "spreadJudgeDays" | "spreadHitPlays" | "spreadHitShares" | "spreadMinVisits" | "targetUseRate">): string {
   return AIM_KEYS.map((a) => {
     const b = aimBasis(a, s);
-    if (a === "spread") return `${AIMS[a].label} 公開から${s.spreadJudgeDays}日で遊んだ人${s.spreadHitPlays}人かシェア${s.spreadHitShares}件（当たったあとは 訪問${b.visits}人か${b.days}日）`;
+    if (a === "spread") return `${AIMS[a].label} 公開から${s.spreadJudgeDays}日で遊んだ人${s.spreadHitPlays}人かシェア${s.spreadHitShares}件か、訪問${s.spreadMinVisits}人以上で利用率${Math.round(s.targetUseRate * 100)}%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問${b.visits}人か${b.days}日）`;
     return `${AIMS[a].label} 訪問${b.visits}人か${b.days}日（${a === "demand" ? "登録" : "利用"}が0なら${earlyJudgeDays(b.days)}日）`;
   }).join(" / ");
 }
 
-// 反応のない案件は、日数の目安の半分で早めに判断する（12/2 に運営者が決めた。広がる以外・育てる段階の前だけ。loop.ts の maybeAutoJudge）
-// 利用（登録）が1件でもあれば、今までどおり目安まで待つ。最初の届け方（運営者の手作業）がまだの案件は、早めに判断しない
+// 反応のない案件は、日数の目安を待たずに早めに判断する（12/2 に運営者が決めた。広がる以外・育てる段階の前だけ。loop.ts の maybeAutoJudge）
+// - 日数の目安の半分か EARLY_JUDGE_MAX_DAYS 日の、短いほう（12/5 に運営者が決めた。利用0が続くものを7日待つのはもったいないため）
+// - 訪問の人数は問わない（届いていないだけなら、AI が集客の見直しを選ぶ。訪問が基準に届かない撤退は人の判断に回る）
+// - 利用（登録）が1件でもあれば、今までどおり目安まで待つ。最初の届け方（運営者の手作業）がまだの案件は、早めに判断しない
 export const EARLY_JUDGE_RATIO = 0.5;
-export const earlyJudgeDays = (days: number) => Math.max(1, Math.ceil(days * EARLY_JUDGE_RATIO));
+export const EARLY_JUDGE_MAX_DAYS = 3;
+export const earlyJudgeDays = (days: number) => Math.max(1, Math.min(EARLY_JUDGE_MAX_DAYS, Math.ceil(days * EARLY_JUDGE_RATIO)));
 
 // 訪問の基準で判断する案件か（育てる段階の前の「広がる」は、遊んだ人とシェアで判定するので、訪問の基準では数えない）
 export const judgedByVisits = (p: Pick<ProjectRow, "aim" | "growth_phase">) => !(p.aim === "spread" && !p.growth_phase);

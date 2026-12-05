@@ -1,15 +1,15 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db, saveSettings, type ProjectRow } from "../src/lib/db";
+import { db, saveSettings } from "../src/lib/db";
 import { GuardError } from "../src/lib/ai";
-import { UNDECIDED_HOLD_DAYS, holdsToReview, reviewHold, reviewUndecidedHolds, ruleConclusion } from "../src/lib/holdReview";
+import { HOLD_REVIEWS_PER_DAY, UNDECIDED_HOLD_DAYS, holdsToReview, reviewHold, reviewUndecidedHolds, ruleDecision } from "../src/lib/holdReview";
 import { LESSON_RETRIES_PER_DAY, MAX_COLLECT, MAX_RETHINK, cappedChoices, lessonsToRetry, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
 import { resultNote } from "../src/lib/projectStatus";
 
 // 案件に結論を付ける（12/5 に運営者が決めた）
 // - 撤退（結論）と公開の終了を切り分ける。ブラウザの中だけで動くツールは、撤退しても公開のまま
-// - 再開日のないお休みは、14日で集客に戻すか撤退かを決める
+// - 再開日のないお休みは、7日で集客に戻すか撤退かを決める（利用0・利用率が低いとはっきりしたものは、日数を待たずに撤退）
 const toolLp = (html: string) => JSON.stringify({ tool: { html } });
 const add = (o: { stage?: string; kind?: string; lp?: string | null; needs?: string | null; slug?: string | null; spreadHit?: number | null; publishedAt?: string | null } = {}) => Number(db().prepare(
   "INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, lp, lp_version, public_slug, needs, spread_hit, published_at) VALUES ('t', 't', 'p', 's', 'h', 'r', ?, 'claude', ?, 'auto', ?, 1, ?, ?, ?, ?)",
@@ -70,7 +70,8 @@ test("公開から決めた日数がたち、訪問がごく少ない（届か�
   assert.equal(unreachedLongEnough(row(old.id), now), false);
 });
 
-test("再開日のないお休みは、14日たったものだけを古い順に見直す（再開日のあるもの・承認待ちのあるものは見ない）", () => {
+test("再開日のないお休みは、7日たったものだけを古い順に AI で見直す（再開日のあるもの・承認待ちのあるものは見ない）", () => {
+  assert.equal(UNDECIDED_HOLD_DAYS, 7);
   const now = Date.now();
   const hold = (days: number, until: string | null = null) => {
     const id = add({ stage: "hold" });
@@ -87,34 +88,82 @@ test("再開日のないお休みは、14日たったものだけを古い順に
   const list = holdsToReview(now).map((r) => r.id);
   assert.ok(list.indexOf(older) >= 0 && list.indexOf(older) < list.indexOf(due));
   for (const id of [young, dated, waiting]) assert.ok(!list.includes(id));
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE id IN (?, ?, ?, ?, ?)").run(older, due, young, dated, waiting);
 });
 
-test("「広がる」の外れのお休みと、前に見直しで戻したのにまたお休みのものは、AIを呼ばずに撤退にする", async () => {
-  assert.ok(ruleConclusion({ id: 0, spread_hit: 0 }, false));
-  assert.ok(ruleConclusion({ id: 0, spread_hit: null }, true));
-  assert.equal(ruleConclusion({ id: 0, spread_hit: null }, false), null);
-  assert.equal(ruleConclusion({ id: 0, spread_hit: 1 }, false), null);
-  const now = Date.now();
-  const id = add({ stage: "hold", spreadHit: 0 });
-  db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(now - 20 * 86_400_000));
-  const p = holdsToReview(now).find((r) => r.id === id)!;
-  assert.equal(await reviewHold(p, now), "kill");
-  assert.equal(row(id).stage, "killed");
-  assert.ok(kinds(id).includes("hold-review"));
+// 数字を入れる（公開からの合計）
+const metric = (id: number, visits: number, uses: number) =>
+  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, ad_spend_jpy, lp_version, source) VALUES (?, '2026-12-01', ?, ?, 0, 1, 'real')").run(id, visits, uses);
+
+test("お休みの見直しの決まりは利用率で見る。利用0・利用率が低いのは日数を待たずに撤退、利用率が目標以上なら7日で集客に戻す（12/5 に運営者が決めた）", () => {
+  const withNums = (visits: number, uses: number, kind = "tool") => {
+    const id = add({ stage: "hold", kind, lp: kind === "lp" ? "{}" : undefined });
+    metric(id, visits, uses);
+    return row(id);
+  };
+  // ツールの目標は30%。利用0は訪問10人から、低い（15%未満）は訪問20人から決める
+  assert.equal(ruleDecision(withNums(10, 0), false, false)?.decision, "kill");
+  assert.equal(ruleDecision(withNums(9, 0), false, false), null);
+  assert.equal(ruleDecision(withNums(20, 2), false, false)?.decision, "kill");
+  assert.equal(ruleDecision(withNums(19, 2), false, false), null);
+  // 利用率が目標以上なら、7日たってから集客に戻す（お休みにした理由を尊重する）
+  const high = withNums(21, 11);
+  assert.equal(ruleDecision(high, false, false), null);
+  assert.equal(ruleDecision(high, true, false)?.decision, "resume");
+  // その間（15〜30%）は AI が決める
+  assert.equal(ruleDecision(withNums(20, 4), true, false), null);
+  // 前に見直しで戻したのにまたお休み: 利用率が目標以上でなければ撤退、目標以上なら AI が決める
+  assert.equal(ruleDecision(withNums(20, 4), true, true)?.decision, "kill");
+  assert.equal(ruleDecision(withNums(3, 0), true, true)?.decision, "kill");
+  assert.equal(ruleDecision(high, true, true), null);
+  // LP は目標が3%なので、訪問10人の登録0では決めない
+  assert.equal(ruleDecision(withNums(10, 0, "lp"), true, false), null);
+  assert.equal(ruleDecision(withNums(100, 0, "lp"), false, false)?.decision, "kill");
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE stage = 'hold'").run();
 });
 
-test("1日に見直すのは決めた件数まで", async () => {
-  // ここまでのテストで、今日の見直しは1件（上の「広がる」の外れ）
+test("決まりで決まるお休みは、AIを呼ばず、1日の件数にも数えない。利用0なら7日を待たずに撤退する", async () => {
+  db().prepare("DELETE FROM events WHERE kind IN ('hold-review', 'hold-review-error', 'hold-review-rule')").run();
   const now = Date.now();
-  const ids = [0, 1, 2, 3].map(() => {
-    const id = add({ stage: "hold", spreadHit: 0 });
+  const held = (days: number, visits: number, uses: number) => {
+    const id = add({ stage: "hold" });
+    db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(now - days * 86_400_000));
+    metric(id, visits, uses);
+    return id;
+  };
+  const zero = held(2, 12, 0);
+  const high = held(UNDECIDED_HOLD_DAYS + 1, 21, 11);
+  const highYoung = held(2, 21, 11);
+  const mid = held(UNDECIDED_HOLD_DAYS + 1, 20, 4);
+  let called = 0;
+  const r = await reviewUndecidedHolds(now, (async () => { called++; return { decision: "kill", reason: "届け方を変えても届かない" }; }) as never);
+  assert.equal(row(zero).stage, "killed");
+  assert.ok(kinds(zero).includes("hold-review-rule"));
+  assert.equal(row(high).stage, "live");
+  assert.ok(kinds(high).includes("hold-review-resume"));
+  assert.equal(row(highYoung).stage, "hold");
+  // AI を呼んだのは、決まりで決まらない mid の1件だけ
+  assert.equal(called, 1);
+  assert.equal(row(mid).stage, "killed");
+  assert.deepEqual(r, { resumed: 1, killed: 2 });
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE id = ?").run(highYoung);
+});
+
+test("1日に AI で見直すのは決めた件数まで", async () => {
+  db().prepare("DELETE FROM events WHERE kind IN ('hold-review', 'hold-review-error')").run();
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE stage = 'hold'").run();
+  const now = Date.now();
+  const ids = [0, 1, 2, 3, 4].map(() => {
+    const id = add({ stage: "hold" });
     db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(now - 30 * 86_400_000));
     return id;
   });
-  const r = await reviewUndecidedHolds(now);
-  assert.equal(r.killed + r.resumed, 2);
-  const killed = ids.filter((id) => (row(id) as ProjectRow).stage === "killed");
-  assert.equal(killed.length, 2);
+  let called = 0;
+  const r = await reviewUndecidedHolds(now, (async () => { called++; return { decision: "kill", reason: "届かなかった" }; }) as never);
+  assert.equal(called, HOLD_REVIEWS_PER_DAY);
+  assert.equal(r.killed, HOLD_REVIEWS_PER_DAY);
+  assert.equal(ids.filter((id) => row(id).stage === "killed").length, HOLD_REVIEWS_PER_DAY);
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE stage = 'hold'").run();
 });
 
 test("集客の見直しは2回まで。上限に達したら、判断の選択肢から rethink を外す", () => {
