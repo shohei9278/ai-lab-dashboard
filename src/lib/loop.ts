@@ -1,5 +1,5 @@
 import { sliceText } from "./wellFormed";
-import { checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, fromDbTime, jstLabel, toDbTime, PUBLISH_HOURS, AI_PUBLISH_MAX_HOURS } from "./publishSchedule";
+import { avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, fromDbTime, jstLabel, parseJstTime, toDbTime, PUBLISH_HOURS, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -2311,7 +2311,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
       const nowMs = Date.now();
       if (when.at > nowMs || !inPublishHours(nowMs)) {
         const at = when.at > nowMs ? when.at : nextPublishWindow(nowMs);
-        if (at !== when.at) when.reason = `${when.reason}。決まったときには投稿してよい時間を過ぎていたので、次の朝8時にした`;
+        if (at !== when.at) when.reason = `${when.reason}。決まったときには投稿してよい時間（8〜22時）の外だったので、次に投稿してよい時刻（朝8時）にした`;
         when.at = at;
         db().transaction(() => { markAuto(); schedulePublish(projectId, when.at, "ai", when.reason); })();
         logAutoPublishScheduled(projectId, when.at, when.reason);
@@ -2951,7 +2951,8 @@ export type ApprovalAction = "approve" | "reject" | "revise";
 // opts.aiDigest: その場で AI を呼ぶツールの公開で、運営者がカードで見たコードと指示の組み合わせの印（views.ts の aiView）
 // publishAt: 公開の承認で、運営者が決めた公開の時刻（日本時間の "YYYY-MM-DD HH:MM"）。初めて公開する案件だけ予約できる（publishSchedule.ts）
 // 送られてきた値をそのまま受け取り、文字でない・読めないなら断る（未指定と区別する。PR #285 の ai-review の指摘）
-export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown } = {}) {
+// opts.publishAsk: 時刻を AI に任せたときに使う AI の呼び方（テストで差し替える）
+export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown; publishAsk?: typeof callJson } = {}) {
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a) throw new Error("承認リクエストが見つかりません");
   if (a.status !== "pending") throw new Error("この承認リクエストは処理済みです");
@@ -2981,14 +2982,33 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");
   // 公開の時刻は、承認リクエストの状態を変える前に確かめる（読めない・過ぎた時刻なら、何も変えずに断る）
   let publishAt: number | null = null;
+  // 予約した人（human = 運営者が時刻を決めた / human-ai = 運営者が承認し、時刻は AI に任せた）と、AI が決めた理由
+  let publishBy: "human" | "human-ai" = "human";
+  let publishReason: string | null = null;
+  // 時刻を AI に任せたが、AI がすぐ公開すると決めたときの理由（記録に残す）
+  let aiNowReason: string | null = null;
   if (a.kind === "publish" && action === "approve" && opts.publishAt !== undefined) {
     const target = getProject(a.project_id);
     if (target?.public_slug) throw new Error("公開中の差し替えは、予約できません（すぐ差し替えます）");
     // デモの案件は見回りが公開しないので、予約しない（画面でも出していない。PR #285 の ai-review の指摘）
     if (target?.demo) throw new Error("デモの案件は、公開を予約できません");
-    const at = checkHumanPublishAt(opts.publishAt);
-    if ("error" in at) throw new Error(at.error);
-    if ("at" in at) publishAt = at.at;
+    if (opts.publishAt === "ai" && target) {
+      // 時刻を AI に任せる（全自動の公開と同じ決め方。8〜22時・48時間以内。12/5 に運営者が決めた）
+      // すぐと決まっても、今が投稿してよい時間の外なら、次に投稿してよい時刻に予約する
+      const when = await decidePublishTime(target, opts.publishAsk);
+      const nowMs = Date.now();
+      if (when.at > nowMs || !inPublishHours(nowMs)) {
+        publishAt = when.at > nowMs ? when.at : nextPublishWindow(nowMs);
+        publishBy = "human-ai";
+        publishReason = publishAt !== when.at ? `${when.reason}。決まったときには投稿してよい時間（8〜22時）の外だったので、次に投稿してよい時刻（朝8時）にした` : when.reason;
+      } else {
+        aiNowReason = when.reason;
+      }
+    } else {
+      const at = checkHumanPublishAt(opts.publishAt);
+      if ("error" in at) throw new Error(at.error);
+      if ("at" in at) publishAt = at.at;
+    }
   }
   // 開発待ちは、ここ（Claude Code）で作ったツールのHTMLを入れることで進める（承認のボタンでは進めない）
   if (a.kind === "dev" && action === "approve") throw new Error("Claude Code で作ったツールのHTMLを入れてください");
@@ -2998,10 +3018,13 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   }
 
   const status = action === "approve" ? "approved" : action === "reject" ? "rejected" : "revised";
-  const writeStatus = () => db().prepare("UPDATE approvals SET status = ?, comment = ?, decided_at = datetime('now') WHERE id = ?").run(status, comment ?? null, approvalId);
+  // まだ返事待ちのときだけ書き込む（時刻を AI に任せて返事を待つ間に、同じ承認がほかの操作で決まっていたら、上書きせずに断る。PR #316 の ai-review の指摘）
+  const writeStatus = () => db().prepare("UPDATE approvals SET status = ?, comment = ?, decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(status, comment ?? null, approvalId).changes;
+  let wrote = 0;
   // 公開を承認して予約するときは、承認の確定と予約を1つの書き込みにする（途中で止まって、予約も承認待ちもない案件が残らないように。PR #285 の ai-review の指摘）
-  if (publishAt !== null) db().transaction(() => { writeStatus(); schedulePublish(a.project_id, publishAt!, "human", null); })();
-  else writeStatus();
+  if (publishAt !== null) db().transaction(() => { wrote = writeStatus(); if (wrote) schedulePublish(a.project_id, publishAt!, publishBy, publishReason); })();
+  else wrote = writeStatus();
+  if (!wrote) throw new Error("この承認リクエストは、ほかの操作でもう処理されました。画面を読み直してください");
   const verb = { approve: "承認", reject: "却下", revise: "修正指示" }[action];
   logEvent(a.project_id, "human", "approval", `${verb}: ${a.proposal}${comment ? `（${comment}）` : ""}`);
 
@@ -3047,8 +3070,11 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
       // ツールに添えた決まりは、この関数の最初（承認リクエストの状態を変える前）に承認した（toolAi.ts）
       if (publishAt !== null) {
         // 運営者が決めた時刻まで「作成」のまま待ち、見回りが公開する（publishScheduledDue）。予約は、上で承認の確定と一緒に書いた
-        logEvent(pid, "human", "publish-scheduled", `公開を承認し、${jstLabel(publishAt)}に公開するよう予約しました`);
+        logEvent(pid, "human", "publish-scheduled", publishBy === "human-ai" ? `公開を承認し、AI が決めた${jstLabel(publishAt)}に公開するよう予約しました` : `公開を承認し、${jstLabel(publishAt)}に公開するよう予約しました`);
+        // AI が決めた理由は、運営者だけに見える経過に分けて残す（来訪者には伏せる。viewer.ts の maskEventMessage）
+        if (publishReason) logEvent(pid, "system", "publish-time", `公開の時刻: ${publishReason}`);
       } else {
+        if (aiNowReason) logEvent(pid, "system", "publish-time", `公開の時刻: AI がすぐ公開すると決めました（${aiNowReason}）`);
         setStage(pid, "live");
         await announcePublish(pid);
       }
@@ -3188,7 +3214,8 @@ export function logAutoPublishScheduled(projectId: number, at: number, reason: s
   logEvent(projectId, "system", "auto-publish", `全自動のため、人の承認なしで公開を予約しました（AIのチェック: 問題なし）。${jstLabel(at)}に公開します`);
   logEvent(projectId, "system", "publish-time", `公開の時刻: AI が${jstLabel(at)}に公開すると決めました（${reason}）`);
 }
-export function schedulePublish(projectId: number, at: number, by: "human" | "ai", reason: string | null) {
+// by: human（運営者が時刻を決めた）/ human-ai（運営者が承認し、時刻は AI に任せた）/ ai（全自動の公開で AI が決めた）
+export function schedulePublish(projectId: number, at: number, by: "human" | "human-ai" | "ai", reason: string | null) {
   db().prepare("UPDATE projects SET publish_at = ?, publish_at_by = ?, publish_at_reason = ? WHERE id = ?").run(toDbTime(at), by, reason, projectId);
 }
 const clearSchedule = (projectId: number) => db().prepare("UPDATE projects SET publish_at = NULL, publish_at_by = NULL, publish_at_reason = NULL WHERE id = ?").run(projectId);
@@ -3245,8 +3272,36 @@ export function cancelScheduledPublish(projectId: number) {
 
 // 全自動で初めて公開するときの時刻を、軽い AI に決めさせる（8〜22時・48時間以内。外れたら合わせる。失敗したら、次に投稿してよい時刻）
 // nowMs: テストで時刻を決めるとき。決めなければ、AI に渡す「今」は呼ぶ前の時刻、時刻を合わせるのは返事（か失敗）を受け取ったときの時刻（PR #285 の ai-review の指摘）
+// 計画にある、これからの投稿の時刻（まだ出していない宣伝・普通の投稿。from〜to のもの）
+export function plannedPostTimes(from: number, to: number): { at: number; label: string }[] {
+  const rows = db().prepare(
+    `SELECT d.day, t.at_time, t.platform, t.kind FROM plan_tasks t JOIN daily_plans d ON d.id = t.plan_id
+     WHERE t.status = 'pending' AND t.kind IN ('promo', 'plain')`,
+  ).all() as { day: string; at_time: string; platform: string | null; kind: string }[];
+  return rows
+    .map((r) => ({ at: parseJstTime(`${r.day} ${r.at_time}`), label: `${jstLabel(parseJstTime(`${r.day} ${r.at_time}`) ?? 0)} ${r.platform ?? ""}の${r.kind === "promo" ? "宣伝" : "投稿"}` }))
+    .filter((x): x is { at: number; label: string } => x.at !== null && x.at >= from && x.at <= to)
+    .sort((a, b) => a.at - b.at);
+}
+
 export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = callJson, nowMs?: number): Promise<{ at: number; reason: string }> {
   const now = () => nowMs ?? Date.now();
+  // 計画の投稿の前後は公開しない（AI に伝え、決めた時刻が重なっていたら、あとにずらす。12/5 に運営者が決めた）
+  const gapMs = PUBLISH_POST_GAP_MIN * 60_000;
+  const postsNow = () => plannedPostTimes(now() - gapMs, now() + AI_PUBLISH_MAX_HOURS * 3_600_000 + gapMs);
+  const posts = postsNow();
+  // AI の返事（か失敗）のあとに、計画の投稿を読み直してから避ける（返事を待つ間に毎日の計画ができることがあるため。PR #316 の ai-review の指摘）
+  // あとにずらすと48時間の上限を超えるときは、上限の中で一番近い空いた枠にする。空いた枠がなければ、決めた時刻のまま（上限の外には予約しない）
+  const avoid = (r: { at: number; reason: string }) => {
+    const fresh = postsNow().map((x) => x.at);
+    const a = avoidPlannedPosts(r.at, fresh, gapMs);
+    if (a.moved === null) return r;
+    if (a.at <= now() + AI_PUBLISH_MAX_HOURS * 3_600_000) return { at: a.at, reason: `${r.reason}。計画の投稿（${jstLabel(a.moved)}）と重ならないよう、${jstLabel(a.at)}にずらした` };
+    const near = nearestFreePublishTime(r.at, fresh, now(), gapMs);
+    return near !== null
+      ? { at: near, reason: `${r.reason}。計画の投稿（${jstLabel(a.moved)}）と重ならず、${AI_PUBLISH_MAX_HOURS}時間以内に収まる${jstLabel(near)}にした` }
+      : { at: r.at, reason: `${r.reason}。計画の投稿と重ならない枠が${AI_PUBLISH_MAX_HOURS}時間以内になかったので、決めた時刻のままにした` };
+  };
   try {
     const nowLabel = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", dateStyle: "short", timeStyle: "short" }).format(new Date(now()));
     const { postStatsText } = await import("./postStats");
@@ -3259,15 +3314,16 @@ export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = ca
 - 日本時間の${PUBLISH_HOURS.from}〜${PUBLISH_HOURS.to}時の間（投稿してよい時間）で、今から${AI_PUBLISH_MAX_HOURS}時間以内
 - 今が良い時間なら "now" でよい。待つ理由がはっきりしないときも "now"（投稿してよい時間のとき）
 - 時間帯ごとの投稿の成績は件数が少ないと偶然のことがある。対象の人の暮らし（通勤・昼休み・夜など）と合わせて決める
+- 毎日の計画にある投稿の時刻の前後${PUBLISH_POST_GAP_MIN}分は避ける（公開した直後の宣伝と、計画の投稿を重ねない）。今がその中なら "now" にしない
 形式: {"when":"now または YYYY-MM-DD HH:MM（日本時間）","why":"理由（60文字以内）"}`,
-      user: `今（日本時間）: ${nowLabel}\n案件: ${p.title}\n対象: ${p.target}\nねらい: ${isAim(p.aim) ? AIMS[p.aim].label : "—"}\n\n${postStatsText() || "投稿の成績: まだない"}`,
+      user: `今（日本時間）: ${nowLabel}\n案件: ${p.title}\n対象: ${p.target}\nねらい: ${isAim(p.aim) ? AIMS[p.aim].label : "—"}\n計画にある投稿の時刻（この前後${PUBLISH_POST_GAP_MIN}分は避ける）: ${posts.map((x) => x.label).join("、") || "なし"}\n\n${postStatsText() || "投稿の成績: まだない"}`,
       validate: (v): v is { when: string; why: string } => isObj(v) && typeof v.when === "string" && typeof v.why === "string",
     });
     const fit = fitAiPublishAt(out.when, now());
-    return { at: fit.at, reason: `${out.why.trim().slice(0, 80)}${fit.adjusted ? `。${fit.adjusted}` : ""}` };
+    return avoid({ at: fit.at, reason: `${out.why.trim().slice(0, 80)}${fit.adjusted ? `。${fit.adjusted}` : ""}` });
   } catch (e) {
     const fit = fitAiPublishAt("now", now());
-    return { at: fit.at, reason: `AI が時刻を決められなかった（${(e instanceof Error ? e.message : String(e)).slice(0, 60)}）。${fit.adjusted ?? "投稿してよい時間なので、すぐ公開"}` };
+    return avoid({ at: fit.at, reason: `AI が時刻を決められなかった（${(e instanceof Error ? e.message : String(e)).slice(0, 60)}）。${fit.adjusted ?? "投稿してよい時間なので、すぐ公開"}` });
   }
 }
 

@@ -74,7 +74,9 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const [comment, setComment] = useState("");
   // 公開の時刻（予約公開。初めて公開するときだけ。空ならすぐ公開。publishSchedule.ts。12/2 に運営者が決めた）
   const canSchedule = a.kind === "publish" && a.project.publicVersion === null && !a.project.demo;
-  const [scheduling, setScheduling] = useState(false);
+  // 公開の時: now = 今すぐ / ai = 時刻を AI に任せる（全自動と同じ決め方。12/5 に運営者が決めた）/ time = 運営者が時刻を決める
+  const [when, setWhen] = useState<"now" | "ai" | "time">("now");
+  const scheduling = when === "time";
   const [publishAt, setPublishAt] = useState("");
   const publishAtJst = scheduling && publishAt ? toJst(publishAt) : undefined;
   const k = KIND[a.kind];
@@ -84,7 +86,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
     decision === "approve" && badTime ? undefined :
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
-    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? publishAtJst : undefined });
+    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
 
   return (
     <article className="card space-y-3 p-4">
@@ -211,11 +213,15 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
       {canSchedule && !revising && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <label className="flex items-center gap-1">
-            <input type="radio" name={`when-${a.id}`} checked={!scheduling} onChange={() => setScheduling(false)} />
+            <input type="radio" name={`when-${a.id}`} checked={when === "now"} onChange={() => setWhen("now")} />
             今すぐ公開
           </label>
           <label className="flex items-center gap-1">
-            <input type="radio" name={`when-${a.id}`} checked={scheduling} onChange={() => setScheduling(true)} />
+            <input type="radio" name={`when-${a.id}`} checked={when === "ai"} onChange={() => setWhen("ai")} />
+            時刻を AI に任せる
+          </label>
+          <label className="flex items-center gap-1">
+            <input type="radio" name={`when-${a.id}`} checked={scheduling} onChange={() => setWhen("time")} />
             時刻を決めて公開
           </label>
           {scheduling && (
@@ -229,6 +235,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           )}
           {scheduling && publishAt && !publishAtJst && <span className="w-full text-xs" style={{ color: "var(--critical)" }} role="alert">時刻が読めません。選び直してください</span>}
           {scheduling && <span className="w-full text-xs text-muted">時刻まで「作成」のまま待ち、時刻になったら公開して、Threads・Bluesky に宣伝を1件ずつ出します（宣伝は8〜22時だけ）。14日以内で選べます。</span>}
+          {when === "ai" && <span className="w-full text-xs text-muted">承認すると、全自動の公開と同じように、AI が投稿の成績などを見て公開の時刻を決め（日本時間の8〜22時・今から48時間以内）、その時刻に予約します。今が良い時間なら、すぐ公開します。決めた時刻と理由は、案件の画面に出ます。</span>}
         </div>
       )}
 
@@ -243,8 +250,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         ) : (
           <>
             {!(a.kind === "data" && !a.data?.id) && a.kind !== "dev" && (
-              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : k.busy)}>
-                ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : k.approve}
+              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
+                ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : k.approve}
               </ActionButton>
             )}
             <ActionButton disabled={!!busy} onClick={() => setRevising(true)}>修正を指示</ActionButton>

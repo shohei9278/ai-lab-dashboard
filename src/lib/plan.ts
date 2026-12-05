@@ -28,6 +28,7 @@ import { projectType } from "./aims";
 import { dayContextText, tokyoWeather, type DayWeather } from "./dayContext";
 import { hotPauseReason, hotProjects, hotText, recordHot, type HotProject } from "./hot";
 import { scoreProvisional } from "./provisionalScore";
+import { PUBLISH_POST_GAP_MIN, fromDbTime, jstLabel, shiftPostAroundPublishes } from "./publishSchedule";
 
 // 毎日の計画: 毎朝AIが全案件を振り返り、今のネック（届かない・使われない など）を1つ決めて、今日やることを決める
 // - やること: 案件の宣伝の投稿 / 宣伝ではない普通の投稿 / ページを直す / 新しい案件づくりを休む / 次のアイデア出しに課題を伝える
@@ -160,6 +161,15 @@ export function editAnswer(id: number, status: "done" | "declined", note: string
 
 const POST_START = 8; // 投稿してよい時間（日本時間）
 const POST_END = 22;
+
+// その日（日本時間）の公開の予約（作成のまま、時刻を待っている案件）。公開した直後に各場所へ宣伝を1件ずつ出すので、計画の投稿と重ねない（12/5 に運営者が決めた）
+export function scheduledPublishesOn(day: string): { at: number; label: string }[] {
+  const rows = db().prepare("SELECT id, title, publish_at FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0").all() as { id: number; title: string; publish_at: string }[];
+  return rows
+    .map((r) => ({ at: fromDbTime(r.publish_at), label: `${jstLabel(fromDbTime(r.publish_at)).split(" ")[1]} #${r.id} ${r.title}` }))
+    .filter((x) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(x.at)) === day)
+    .sort((a, b) => a.at - b.at);
+}
 
 function jstNow(): { day: string; hm: string; hour: number } {
   const d = new Date();
@@ -368,6 +378,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     hotText(hot),
     `自動で投稿できる場所: ${platforms.map((p) => `${AUTO_PLATFORMS[p].label}（宣伝は${postAllowed(p, "promo") ? `1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円` : p === "x" && xPlayPromoOn() ? `運営者が止めている。ただし遊ぶツール（ねらいが 広がる・また来てもらう）の案件に限り、直近7日で${X_PLAY_PROMO_PER_WEEK}件まで入れてよい（いま あと${xPlayPromoLeft()}件・1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円）` : "運営者が止めている（予定に入れない）"}・普通の投稿は${postAllowed(p, "plain") ? `約${Math.round(AUTO_PLATFORMS[p].plainCostUsd * s.usdJpy)}円` : "運営者が止めている（予定に入れない）"}。直近24時間の投稿 ${safetyQuota(p).used}件・安全装置 ${s.postSafetyPerDay}件）`).join(" / ") || "なし（自動投稿がオフ、またはキーがない。投稿の予定は入れない）"}`,
     `投稿してよい時間: ${POST_START}〜${POST_END}時`,
+    `今日の公開の予約（公開した直後に、各場所へ宣伝を1件ずつ自動で出す。この前後${PUBLISH_POST_GAP_MIN}分には投稿の予定を入れない）: ${scheduledPublishesOn(now.day).map((x) => x.label).join("、") || "なし"}`,
     `予算: 今月の残り 約${Math.max(0, Math.round(s.monthlyBudgetJpy - monthSpendUsd() * s.usdJpy))}円（月${s.monthlyBudgetJpy}円）・新しい案件1件 約${Math.round(b.perProject)}円・今日の予算のペースで作れる新しい案件 ${b.newToday}件`,
     `最近のAIの宣伝の投稿と、そこからの訪問・成果:\n${recentPosts.join("\n") || "（なし）"}`,
     `最近の普通の投稿（リンクがないので、訪問の数は分からない。反応は投稿の翌日と3日後に取り込む）:\n${plains.join("\n") || "（なし）"}`,
@@ -502,6 +513,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 投稿の回数・時刻・場所・宣伝と普通の投稿の割合は、あなたが決める。数に決まりはない。材料の「場所ごとの宣伝の投稿の成績」から、場所ごとに決める: 1投稿あたりの成果が高い場所は増やし、投稿を増やしても1投稿あたりの訪問・成果が落ちている場所（同じ人に何度も見せている・宣伝ばかりに見える）は減らす。無料でも成果が出ない場所に数を積んでも効かない。数字が少ない場所は、少しずつ試す。宣伝ばかりのアカウントに見えないよう、普通の投稿も混ぜる。同じ時刻に固めず、間をあける
 - post_mix: 今日の場所ごとの投稿の数（宣伝・普通）と、その数にした理由を、場所ごとに1文で。tasks と同じ数にする（画面には、実際に予定に入った数と並べて出す）（例: "X 宣伝3（1投稿あたりの成果がいちばん高いので増やす）/ Threads 宣伝2・普通1（訪問は多いが成果が少ないので減らす）"）
 - 時刻は今より後で、投稿は${POST_START}〜${POST_END}時の間（"HH:MM"）。使える場所（自動で投稿できる場所）以外には予定を入れない
+- 材料の「今日の公開の予約」の前後${PUBLISH_POST_GAP_MIN}分には、投稿の予定を入れない（公開した直後の宣伝と重なるため。重なった予定は、公開の${PUBLISH_POST_GAP_MIN}分あとにずらすか、外す）
 - 安全装置（場所ごとの1日の投稿数）を超える予定は入れない。安全装置は異常を止めるための値で、目標ではない
 - 費用は、1訪問あたりではなく1成果あたりで比べる（お金のかかる場所でも、1成果あたりが安ければ増やしてよい）。今月の予算の残りは超えない
 - pause_new: ネックが「届かない」なのに新しい案件を増やしても届かない案件が増えるだけ、のようなときは true にして、今日は新しい案件づくりを休む${s.spreadOnPause ? "（「広がる」の案件はほかと別の枠で数えるので、休む日も枠が空いていれば作られる。休むのは「広がる」以外。当たりの兆しがある日に、兆しの案件それぞれの宣伝か直し（promo・improve）を tasks に入れたときは、「広がる」も休む。どれか1件でも入れなければ「広がる」は作られる）" : ""}
@@ -549,6 +561,17 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   // X の宣伝を止めているときの、遊ぶツールに限った例外の残り（同じ計画に何件も入れて、週の上限を超えないように）
   const xPlayExempt = !postAllowed("x", "promo");
   let xPlayLeft = xPlayPromoLeft();
+  // 公開の予約の前後60分にある投稿の予定は、公開の60分あとにずらす（その日の投稿してよい時間を過ぎるなら外す。12/5 に運営者が決めた）
+  const publishes = scheduledPublishesOn(now.day).map((x) => x.at);
+  for (const t of out.tasks) {
+    if ((t.kind !== "promo" && t.kind !== "plain") || !isStr(t.time) || !/^\d{2}:\d{2}$/.test(t.time)) continue;
+    // もう過ぎた時刻の予定は、ずらさない（下の決まりで外れる。ずらして残さないように。PR #316 の ai-review の指摘）
+    if (t.time <= now.hm) continue;
+    const r = shiftPostAroundPublishes(now.day, t.time, publishes);
+    if (!r.moved) continue;
+    t.reason = `${String(t.reason ?? "")}（公開の予約と重ならないよう、${t.time}から${r.hm ?? "今日の予定の外"}にずらした）`;
+    t.time = r.hm ?? "";
+  }
   const tasks = out.tasks.filter((t) => {
     if (!/^\d{2}:\d{2}$/.test(t.time) || t.time <= now.hm) return false;
     if (t.kind === "improve") {

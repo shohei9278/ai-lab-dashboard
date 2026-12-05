@@ -2,9 +2,10 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings, splitAutoPublishReasons } from "../src/lib/db";
-import { checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, parseJstTime } from "../src/lib/publishSchedule";
+import { PUBLISH_POST_GAP_MIN, avoidPlannedPosts, nearestFreePublishTime, shiftPostAroundPublishes, checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, parseJstTime } from "../src/lib/publishSchedule";
 import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, logAutoPublishScheduled, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
 import { maskEventsForGuest } from "../src/lib/viewer";
+import { scheduledPublishesOn } from "../src/lib/plan";
 import { postOnPublish } from "../src/lib/sns";
 
 // 予約公開（12/2 に運営者が決めた）と、公開した直後の宣伝を8〜22時に限る（提案箱 #143）
@@ -63,6 +64,70 @@ test("AI が公開の時刻を決める: 決まりに合わせ、失敗したら
   assert.match(failed.reason, /決められなかった/);
 });
 
+test("公開の時刻（12/5 に運営者が決めた）: 計画の投稿の前後60分は避け、重なったら投稿の60分あとにずらす（22時を過ぎたら次の朝8時）", () => {
+  const h = 3_600_000;
+  assert.deepEqual(avoidPlannedPosts(jst("2026-12-02 19:00"), [jst("2026-12-02 12:00")]), { at: jst("2026-12-02 19:00"), moved: null });
+  assert.deepEqual(avoidPlannedPosts(jst("2026-12-02 19:00"), [jst("2026-12-02 19:30")]), { at: jst("2026-12-02 20:30"), moved: jst("2026-12-02 19:30") });
+  // ずらした先でも重なれば、くり返す
+  assert.equal(avoidPlannedPosts(jst("2026-12-02 19:00"), [jst("2026-12-02 19:00"), jst("2026-12-02 20:30")]).at, jst("2026-12-02 21:30"));
+  // 22時を過ぎたら次の朝8時
+  assert.equal(avoidPlannedPosts(jst("2026-12-02 21:30"), [jst("2026-12-02 21:00")]).at, jst("2026-12-03 08:00"));
+  // ちょうど60分離れていれば重ならない
+  assert.equal(avoidPlannedPosts(jst("2026-12-02 19:00"), [jst("2026-12-02 18:00")]).moved, null);
+  assert.equal(PUBLISH_POST_GAP_MIN * 60_000, h);
+});
+
+test("AI が公開の時刻を決める（12/5 に運営者が決めた）: 計画にある投稿の時刻を AI に渡し、決めた時刻が重なっていたら、あとにずらす", async () => {
+  const p = addProject("計画と重ならない案件");
+  const plan = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES ('2026-12-02', 'claude', '{}')").run().lastInsertRowid);
+  const task = (time: string, status = "pending", kind = "promo") => db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, status) VALUES (?, ?, ?, 'x', ?)").run(plan, time, kind, status);
+  task("19:00");
+  task("12:30", "done"); // 出し終えた投稿は避けない
+  task("15:00", "pending", "improve"); // 投稿でない予定は避けない
+  const now = jst("2026-12-02 12:00");
+  let seen = "";
+  const ask = (when: string) => (async (o: { user: string }) => { seen = o.user; return { when, why: "夜に見てもらう" }; }) as unknown as Parameters<typeof decidePublishTime>[1];
+  const r = await decidePublishTime(getProject(p)!, ask("2026-12-02 19:15"), now);
+  assert.equal(r.at, jst("2026-12-02 20:00"));
+  assert.match(r.reason, /計画の投稿（12\/2 19:00）と重ならないよう、12\/2 20:00にずらした/);
+  assert.match(seen, /計画にある投稿の時刻（この前後60分は避ける）: 12\/2 19:00 xの宣伝/);
+  assert.doesNotMatch(seen, /12:30|15:00/);
+  // 「今すぐ」でも、計画の投稿が近ければずらす（12:30 は出し終えたので避けない。12:40 の投稿があるので、その60分あとの 13:40 に）
+  task("12:40");
+  const r2 = await decidePublishTime(getProject(p)!, ask("now"), now);
+  assert.equal(r2.at, jst("2026-12-02 13:40"));
+  // 重ならなければ、そのまま
+  assert.equal((await decidePublishTime(getProject(p)!, ask("2026-12-02 17:00"), now)).at, jst("2026-12-02 17:00"));
+  db().prepare("DELETE FROM plan_tasks WHERE plan_id = ?").run(plan);
+  db().prepare("DELETE FROM daily_plans WHERE id = ?").run(plan);
+});
+
+test("計画の投稿の予定（12/5 に運営者が決めた）: 公開の予約の前後60分から、公開の60分あとにずらす。その日の投稿してよい時間を過ぎたら外す", () => {
+  const pub = [jst("2026-12-02 19:00")];
+  assert.deepEqual(shiftPostAroundPublishes("2026-12-02", "12:00", pub), { hm: "12:00", moved: false });
+  assert.deepEqual(shiftPostAroundPublishes("2026-12-02", "18:30", pub), { hm: "20:00", moved: true });
+  assert.deepEqual(shiftPostAroundPublishes("2026-12-02", "19:45", pub), { hm: "20:00", moved: true });
+  assert.deepEqual(shiftPostAroundPublishes("2026-12-02", "18:00", pub), { hm: "18:00", moved: false }, "ちょうど60分前は重ならない");
+  // 21:30 の公開の前後なら、22時を過ぎるので外す
+  assert.deepEqual(shiftPostAroundPublishes("2026-12-02", "21:00", [jst("2026-12-02 21:30")]), { hm: null, moved: true });
+  // ずらした先にも公開があれば、くり返す
+  assert.deepEqual(shiftPostAroundPublishes("2026-12-02", "19:00", [jst("2026-12-02 19:00"), jst("2026-12-02 20:30")]), { hm: "21:30", moved: true });
+});
+
+test("計画に渡す今日の公開の予約: 作成のまま時刻を待っている案件で、その日のものだけ", () => {
+  const a = addProject("今日の予約");
+  const b = addProject("明日の予約");
+  const c = addProject("公開済み");
+  schedulePublish(a, jst("2026-12-02 19:00"), "human", null);
+  schedulePublish(b, jst("2026-12-03 10:00"), "ai", "r");
+  schedulePublish(c, jst("2026-12-02 20:00"), "human", null);
+  db().prepare("UPDATE projects SET stage = 'live' WHERE id = ?").run(c);
+  const today = scheduledPublishesOn("2026-12-02");
+  assert.ok(today.some((x) => x.at === jst("2026-12-02 19:00") && x.label === `19:00 #${a} 今日の予約`));
+  assert.ok(!today.some((x) => x.label.includes("明日の予約") || x.label.includes("公開済み")));
+  for (const id of [a, b, c]) db().prepare("UPDATE projects SET publish_at = NULL WHERE id = ?").run(id);
+});
+
 function addProject(title: string): number {
   return Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, lp, lp_version) VALUES (?, 't', 'p', 's', 'h', 'r', 'lp', 'claude-opus-5-5', 'tool', '{\"headline\":\"h\"}', 1)").run(title).lastInsertRowid);
 }
@@ -117,6 +182,86 @@ test("公開の承認: 時刻を決めたら予約し、読めない時刻なら
   assert.equal(p.stage, "lp");
   assert.equal(p.publish_at_by, "human");
   assert.ok(p.publish_at);
+});
+
+test("公開の承認（12/5 に運営者が決めた）: 時刻を AI に任せたら、AI が決めた時刻に予約する（予約した人は human-ai。理由は運営者だけに見える経過に残す）", async () => {
+  const id = addProject("AI に任せる");
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'このツールを公開する', 'r', '{}')").run(id).lastInsertRowid);
+  // 明日の19時（日本時間）なら、いつ走らせても48時間以内で8〜22時の中
+  const tomorrow = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(Date.now() + 86_400_000));
+  const ask = (async () => ({ when: `${tomorrow} 19:00`, why: "夜に見てもらう" })) as unknown as Parameters<typeof decidePublishTime>[1];
+  await decide(ap, "approve", undefined, { publishAt: "ai", publishAsk: ask });
+  const p = getProject(id)!;
+  assert.equal(p.stage, "lp", "時刻まで作成のまま待つ");
+  assert.equal(p.publish_at_by, "human-ai");
+  assert.equal(p.publish_at, new Date(jst(`${tomorrow} 19:00`)).toISOString().slice(0, 19).replace("T", " "));
+  assert.equal(p.publish_at_reason, "夜に見てもらう");
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "approved");
+  const ev = db().prepare("SELECT kind, message FROM events WHERE project_id = ? ORDER BY id").all(id) as { kind: string; message: string }[];
+  assert.ok(ev.some((e) => e.kind === "publish-scheduled" && /AI が決めた/.test(e.message)));
+  assert.ok(ev.some((e) => e.kind === "publish-time" && /夜に見てもらう/.test(e.message)));
+  // 取り消しても、全自動で公開した印には触れない（運営者が承認した予約は、全自動の公開ではない。印を立てておいて、消えないことを見る。PR #316 の ai-review の指摘）
+  db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(id);
+  cancelScheduledPublish(id);
+  assert.equal(getProject(id)!.publish_at, null, "予約は消える");
+  assert.equal(getProject(id)!.auto_published, 1, "全自動の印は残る");
+});
+
+test("公開の承認（PR #316 の ai-review の指摘）: 時刻を AI に任せて返事を待つ間に、同じ承認がほかの操作で決まったら、上書きも予約もしない", async () => {
+  const id = addProject("返事を待つ間に却下");
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'このツールを公開する', 'r', '{}')").run(id).lastInsertRowid);
+  const tomorrow = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(Date.now() + 86_400_000));
+  // AI の返事を待つ間に、別の操作で却下された
+  const ask = (async () => {
+    db().prepare("UPDATE approvals SET status = 'rejected', decided_at = datetime('now') WHERE id = ?").run(ap);
+    return { when: `${tomorrow} 19:00`, why: "夜に見てもらう" };
+  }) as unknown as Parameters<typeof decidePublishTime>[1];
+  await assert.rejects(decide(ap, "approve", undefined, { publishAt: "ai", publishAsk: ask }), /ほかの操作でもう処理されました/);
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "rejected", "却下のまま");
+  assert.equal(getProject(id)!.publish_at, null, "予約していない");
+  assert.equal(getProject(id)!.stage, "lp", "公開していない");
+});
+
+test("AI が公開の時刻を決める（PR #316 の ai-review の指摘）: ずらすと48時間を超えるなら、上限の中の近い空き枠にする。返事のあとに計画を読み直す", async () => {
+  const p = addProject("48時間の上限");
+  const now = jst("2026-12-07 21:00"); // 月曜21時
+  const plan = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES ('2026-12-09', 'claude', '{}')").run().lastInsertRowid);
+  db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, status) VALUES (?, '21:00', 'promo', 'x', 'pending')").run(plan);
+  // 水曜20:30 を選ぶと、21:00 の投稿と重なり、あとにずらすと木曜8時（59時間後）になる → 上限の中で近い空き枠（水曜20:00 より前）にする
+  const ask = (async () => ({ when: "2026-12-09 20:30", why: "夜" })) as unknown as Parameters<typeof decidePublishTime>[1];
+  const r = await decidePublishTime(getProject(p)!, ask, now);
+  assert.ok(r.at <= now + 48 * 3_600_000, "48時間以内");
+  assert.equal(r.at, jst("2026-12-09 20:00"));
+  assert.match(r.reason, /48時間以内に収まる/);
+  // AI の返事を待つ間にできた計画の投稿も避ける
+  const plan2 = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES ('2026-12-08', 'claude', '{}')").run().lastInsertRowid);
+  const ask2 = (async () => {
+    db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, status) VALUES (?, '19:00', 'promo', 'threads', 'pending')").run(plan2);
+    return { when: "2026-12-08 19:10", why: "夜" };
+  }) as unknown as Parameters<typeof decidePublishTime>[1];
+  const r2 = await decidePublishTime(getProject(p)!, ask2, now);
+  assert.equal(r2.at, jst("2026-12-08 20:00"));
+  for (const id of [plan, plan2]) {
+    db().prepare("DELETE FROM plan_tasks WHERE plan_id = ?").run(id);
+    db().prepare("DELETE FROM daily_plans WHERE id = ?").run(id);
+  }
+  assert.equal(nearestFreePublishTime(jst("2026-12-02 12:00"), [], jst("2026-12-02 23:00")), jst("2026-12-03 08:00"), "空いていれば、近い投稿してよい時刻");
+});
+
+test("公開の承認: 時刻を AI に任せて、AI がすぐと決めたら、投稿してよい時間ならすぐ公開・外なら次の朝に予約する", async () => {
+  const id = addProject("AI がすぐ");
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'このツールを公開する', 'r', '{}')").run(id).lastInsertRowid);
+  const ask = (async () => ({ when: "now", why: "今が良い" })) as unknown as Parameters<typeof decidePublishTime>[1];
+  const inHours = inPublishHours(Date.now());
+  await decide(ap, "approve", undefined, { publishAt: "ai", publishAsk: ask });
+  const p = getProject(id)!;
+  if (inHours) {
+    assert.equal(p.stage, "live");
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'publish-time' AND message LIKE '%すぐ公開%'").get(id));
+  } else {
+    assert.equal(p.stage, "lp");
+    assert.equal(p.publish_at_by, "human-ai");
+  }
 });
 
 test("公開した直後の宣伝: 8〜22時の外なら、その場では投稿しない（提案箱 #143）", async () => {
