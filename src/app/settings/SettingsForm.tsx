@@ -123,7 +123,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             </span>
           </label>
         )}
-        <Field label="自動モードで、承認なしにLPを改善してよい回数" note="これを超えたら人の判断に回します。改善は1回に1か所だけ、対象読者と仮説は変えません。">
+        <Field label="自動モードで、承認なしにLPを改善してよい回数" note="これを超えたら人の判断に回します（全自動の案件は、続けると決める前なら、改善を選べなくなり、結論を先送りせずに続ける・撤退などから選びます）。改善は1回に1か所だけ、対象読者と仮説は変えません。">
           <input type="number" min={0} {...num("maxAutoImprove")} className={input} />
         </Field>
         <label className="flex items-start gap-2 text-sm">

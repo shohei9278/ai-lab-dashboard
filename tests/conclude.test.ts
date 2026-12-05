@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, saveSettings, type ProjectRow } from "../src/lib/db";
 import { GuardError } from "../src/lib/ai";
 import { UNDECIDED_HOLD_DAYS, holdsToReview, reviewHold, reviewUndecidedHolds, ruleConclusion } from "../src/lib/holdReview";
-import { LESSON_RETRIES_PER_DAY, MAX_RETHINK, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
+import { LESSON_RETRIES_PER_DAY, MAX_COLLECT, MAX_RETHINK, cappedChoices, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
 import { resultNote } from "../src/lib/projectStatus";
 
 // 案件に結論を付ける（12/5 に運営者が決めた）
@@ -229,4 +229,25 @@ test("撤退のときに書けなかった教訓は、1日に決めた件数ま�
   while (retries() < LESSON_RETRIES_PER_DAY) db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (NULL, 'system', 'lesson-retry', 'm')").run();
   await retryMissingLessons();
   assert.equal(retries(), LESSON_RETRIES_PER_DAY);
+});
+
+test("続けると決める前の「様子を見る」は2回まで。全自動の案件は、自動の改善の上限に達したら改善も選べない（12/5 に運営者が決めた）", () => {
+  const id = add({ publishedAt: utc(Date.now() - 10 * 86_400_000) });
+  db().prepare("UPDATE projects SET aim = 'useful' WHERE id = ?").run(id);
+  assert.deepEqual(cappedChoices(row(id)), {});
+  assert.match(judgePrompt(row(id), "visits").system, /"decision":"continue\|improve\|collect\|rethink\|kill"/);
+  db().prepare("UPDATE projects SET collect_count = ?, improve_count = 10 WHERE id = ?").run(MAX_COLLECT, id);
+  const c = cappedChoices(row(id));
+  assert.ok(c.collect && c.improve && !c.rethink);
+  const sys = judgePrompt(row(id), "visits").system;
+  assert.match(sys, /"decision":"continue\|rethink\|kill"/);
+  assert.doesNotMatch(sys, /^- collect:/m);
+  assert.doesNotMatch(sys, /^- improve:/m);
+  assert.match(sys, /回数の上限で選べないもの: collect/);
+  // 育てる段階では、様子を見る・改善は数えない（見直しの上限だけ）
+  db().prepare("UPDATE projects SET growth_phase = 1 WHERE id = ?").run(id);
+  assert.deepEqual(cappedChoices(row(id)), {});
+  // 全自動でない案件の改善は、今までどおり人の判断に回すので外さない
+  db().prepare("UPDATE projects SET growth_phase = 0, mode = 'manual' WHERE id = ?").run(id);
+  assert.ok(!cappedChoices(row(id)).improve);
 });

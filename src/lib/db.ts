@@ -955,6 +955,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "tool_maker", "TEXT"], // 通常案件の最初のツールを、クラウドの Claude Code（ルーティン）に作ってもらうと決めたとき 'claude-code'（loop.ts の routineTurnForNew）
   ["projects", "tool_errors_seen", "TEXT"], // 本番のツールのエラーを、どの版で何人まで知らせたか（{"v":版,"n":人数} の JSON。増えたときだけ知らせる）
   ["projects", "spread_hit", "INTEGER"], // 「広がる」の判定の結果（1 当たり / 0 当たらず。判定前は空）
+  ["projects", "collect_count", "INTEGER NOT NULL DEFAULT 0"], // 続けると決める前に、AIが「様子を見る（collect）」を選んだ回数（loop.ts の MAX_COLLECT）
   ["projects", "public_kept", "INTEGER NOT NULL DEFAULT 0"], // 撤退したが、ブラウザの中だけで動くツールなので公開のまま残した（1）。loop.ts の keepsPublicAfterEnd
   ["projects", "spread_extended", "TEXT"], // 「広がる」の判定を、訪問が少ないので延ばしたときの、判定の起点（UTC の日時）。起点が変われば（判断・再開）また1回延ばせる（提案箱 #106）
   ["projects", "needs", "TEXT"], // じっくり案件で、作るのに要るもの（保存の場所・外部のAPI・AIなど。needs.ts の Need の JSON）。なければ空
@@ -1401,6 +1402,7 @@ export type ProjectRow = {
   spread_base_at: string | null; // 上の累計を覚えた日時（UTC）
   spread_hit: number | null; // 「広がる」の判定の結果（1 当たり / 0 当たらず）
   public_kept: number; // 撤退したが、公開のまま残した（1）
+  collect_count: number; // 続けると決める前に、AIが「様子を見る」を選んだ回数
   spread_extended: string | null; // 「広がる」の判定を延ばしたときの、判定の起点（UTC の日時）
   tool_errors_seen: string | null;
   tool_maker: string | null; // 本番のツールのエラーを、どの版で何人まで知らせたか

@@ -2388,8 +2388,15 @@ export function judgePrompt(p: ProjectRow, trigger: JudgeTrigger = "visits") {
     const days = Math.max(0, Math.floor(daysSinceUtc(since)));
     return `\n最後に集客を見直してから ${days}日（${day}〜）:\n- 見直す前: 訪問 ${before.v}人 / ${c.noun} ${before.c}人 / ${c.rate} ${rate(before)}\n- 見直した後: 訪問 ${after.v}人 / ${c.noun} ${after.c}人 / ${c.rate} ${rate(after)}\n- 見直した後のSNSへの投稿: ${postsAfter.n}件（訪問${postsAfter.v}・成果${postsAfter.cv}）\n見直しの効果は「見直した後」の数字で判断する。見直した後の訪問がまだ少なければ、効果は判断できない（collect も考える）。`;
   })();
-  // 集客の見直しは1案件2回まで（12/5 に運営者が決めた。見直しを重ねて結論が出ないまま続くのを止める）
-  const rethinkOk = p.rethink_count < MAX_RETHINK;
+  // 回数の上限で選べないもの（集客の見直し・様子を見る・自動の改善。12/5 に運営者が決めた）
+  const capped = cappedChoices(p, s);
+  const rethinkOk = !capped.rethink;
+  const collectOk = !capped.collect;
+  const improveOk = !capped.improve;
+  const choiceList = (growing ? ["improve", "rethink", "collect", "kill"] : ["continue", "improve", "collect", "rethink", "kill"]).filter((x) => !capped[x as keyof typeof capped]).join("|");
+  const cappedNote = Object.entries(capped).length
+    ? `\n回数の上限で選べないもの: ${Object.entries(capped).map(([k, why]) => `${k}（${why}）`).join("・")}。これらは選ばない。結論を先送りせず、残りから選ぶ（届け方を変えても届かない・様子を見ても変わらないなら kill。訪問がごく少ないなら「届かなかった」として記録され、需要がないという結論にはしない）。`
+    : "";
   const options = growing
     ? `この案件はすでに「続ける」と判断され、育てる段階にある（需要は確認済み）。次の育てる実験を1つ選ぶ。
 - improve: ${isTool ? "機能を1つ足す・何度も使いたくなる工夫・結果を共有したくなる工夫など、ツールか紹介ページを1か所変える" : "LPを1か所変えて、登録をさらに増やす"}
@@ -2397,9 +2404,7 @@ ${rethinkOk ? "- rethink: ページは変えずに、集客の場所・切り口
 - kill: 反応が落ちきって、これ以上育てる見込みがない（めったに選ばない）`
     : `次のどれかを選ぶ。
 - continue: ${isTool ? "よく使われているので、機能を足す・広めるなど、育てる段階へ進む" : "需要が確認できたので、育てる段階へ進む（実際に作るかは運営者が決める）"}
-- improve: 訪問者は来ているが、${c.noun}につながっていない。今すぐ${thing}を1か所変えてもう一度集客する
-${rethinkOk ? "- rethink: そもそも人が来ていない・届いていない。ページは変えずに、投稿の切り口・集客する場所・対象者の言い方を変えて、もう一度集客する\n" : ""}- collect: 今のまま、もう少し集客してから判断する
-- kill: 需要が見込めないので撤退する`;
+${improveOk ? `- improve: 訪問者は来ているが、${c.noun}につながっていない。今すぐ${thing}を1か所変えてもう一度集客する\n` : ""}${rethinkOk ? "- rethink: そもそも人が来ていない・届いていない。ページは変えずに、投稿の切り口・集客する場所・対象者の言い方を変えて、もう一度集客する\n" : ""}${collectOk ? "- collect: 今のまま、もう少し集客してから判断する\n" : ""}- kill: 需要が見込めないので撤退する${cappedNote}`;
   const slowNote = trigger === "slow"
     ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
     : "";
@@ -2416,14 +2421,14 @@ ${rethinkOk ? "- rethink: そもそも人が来ていない・届いていない
 ${options}
 ${budgetRule(s)}
 数字が少なすぎて判断できない場合も、その旨を理由に書いたうえで最も妥当なものを選ぶこと。
-improve は「今すぐ変える」場合だけに使う。「もう少し様子を見てから変える」なら collect を選ぶこと。
+${improveOk && collectOk ? "improve は「今すぐ変える」場合だけに使う。「もう少し様子を見てから変える」なら collect を選ぶこと。" : ""}
 「ページの中での動き」があれば、どこで離脱しているか（読まれていない・ボタンが押されない・入力したのに登録しない など）を理由と next_action に活かすこと。
 「遊びの深さ」があれば、書き添えた「見方」（案件のねらいごとの、良い結果の見方）に沿って読むこと。役に立つツールでは、短い時間で終わるのを悪い結果とみなさない。
 improve の場合、next_action には「どこを、どう変えるか」を1か所だけ、条件を付けずに具体的に書くこと（一度に複数を変えると、何が効いたか分からなくなるため）。
 improve の場合は、${checkRule(p.kind)}。材料の「ページの直しの答え合わせ」に結果があれば、予想が当たったかを次の判断に活かす。
 ${rethinkOk ? "" : "rethink は選べない（集客の見直しの回数の上限）。"}rethink の場合、next_action には「どこで（具体的な場所・ハッシュタグ・検索される言葉）、誰に、どんな切り口で届けるか」を具体的に書くこと。これまでの届け方と同じことは書かない。自動で投稿できるのは X・Threads・Bluesky の自分の投稿だけで、それ以外の場所は運営者の手作業になるので、自分の投稿の切り口を中心にする。他人の投稿やQ&Aサイトに宣伝のための返信・回答をする案は出さない。${slowNote}${earlyNote}
 外の声（実際の人の反応）があれば、数字と同じかそれ以上に重く見る。外の声や調べたことを根拠に判断や next_action を変えたら、voice_effects に声の番号（voice_ids）・調べものの番号（research_ids）と、何をどう変えたかを書く（なければ空の配列）。
-形式: {"decision":"${growing ? `improve|${rethinkOk ? "rethink|" : ""}collect|kill` : `continue|improve|collect|${rethinkOk ? "rethink|" : ""}kill`}","reason":"判断理由（数字を引用）","confidence":0から1,"next_action":"次にやること","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"voice_effects":[{"voice_ids":[声の番号],"research_ids":[調べものの番号],"change":"何をどう変えたか"}]}`,
+形式: {"decision":"${choiceList}","reason":"判断理由（数字を引用）","confidence":0から1,"next_action":"次にやること","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"voice_effects":[{"voice_ids":[声の番号],"research_ids":[調べものの番号],"change":"何をどう変えたか"}]}`,
     user: `サービス: ${p.title}（対象: ${p.target}）
 仮説: ${p.hypothesis}
 企画のときに決めた最初の届け方: ${p.first_channel ?? "（なし）"}
@@ -2448,11 +2453,12 @@ export async function judge(projectId: number, trigger: JudgeTrigger = "visits")
   const prompt = judgePrompt(p, trigger);
   const d = await callJson<Decision>({ purpose: "判断", projectId, system: `${prompt.system}\n${EXTRAS_RULE}`, user: prompt.user, validate: isDecision });
   takeExtras(d, { modelId: getSettings().loopModel, scene: "撤退・継続の判断", projectId });
-  // 見直しの回数の上限を越えて rethink を選んだら、届け方を変えても届かなかったとして撤退に読み替える（指示で選べなくしているが、念のため）
-  if (d.decision === "rethink" && p.rethink_count >= MAX_RETHINK) {
-    logEvent(projectId, "system", "rethink-capped", `AIは集客の見直しを選びましたが、見直しはすでに${p.rethink_count}回（${MAX_RETHINK}回まで）なので、撤退に読み替えます`);
+  // 回数の上限で外した選択肢を選んだら、撤退に読み替える（指示で選べなくしているが、念のため）
+  const capped = cappedChoices(p)[d.decision as "rethink" | "collect" | "improve"];
+  if (capped) {
+    logEvent(projectId, "system", "choice-capped", `AIは「${DECISION_LABEL[d.decision]}」を選びましたが、${capped}ので、撤退に読み替えます`);
     d.decision = "kill";
-    d.reason = `${d.reason}（集客の見直しを${p.rethink_count}回しても届かなかったため、撤退に読み替え）`;
+    d.reason = `${d.reason}（${capped}ため、撤退に読み替え）`;
   }
   recordVoiceEffects((d as { voice_effects?: unknown }).voice_effects, { scene: "撤退・継続の判断", modelId: getSettings().loopModel, projectId });
   logEvent(projectId, "ai", "judge", `判断を提案: ${DECISION_LABEL[d.decision]}`);
@@ -2519,6 +2525,8 @@ async function applyDecision(p: ProjectRow, d: Decision, adSpendJpy: number): Pr
 
   // 集客を続けるだけなら何も変わらないので、どちらのモードでも承認なしで続ける
   if (d.decision === "collect" && adSpendJpy < s.adBudgetPerProjectJpy) {
+    // 続けると決める前の様子見を数える（MAX_COLLECT 回まで）
+    if (!p.growth_phase) db().prepare("UPDATE projects SET collect_count = collect_count + 1 WHERE id = ?").run(projectId);
     setStage(projectId, "live");
     logEvent(projectId, "system", "collect", `AIの判断により、今のLPのまま集客を続行: ${d.next_action}`);
     return null;
@@ -3386,6 +3394,22 @@ export const END_REASON_LABEL: Record<string, string> = {
 
 // 集客の見直しの回数の上限（12/5 に運営者が決めた）
 export const MAX_RETHINK = 2;
+// 続けると決める前に、AIが「様子を見る」を選べる回数（12/5 に運営者が決めた。様子見を続けて結論が出ないまま集客が続くのを止める）
+export const MAX_COLLECT = 2;
+
+// 回数の上限で、AIの判断から外す選択肢と、その理由（12/5 に運営者が決めた。結論を先送りし続けないため）
+// - rethink: 集客の見直しは MAX_RETHINK 回まで（育てる段階でも）
+// - collect: 続けると決める前は MAX_COLLECT 回まで（育てる段階は、実験の合間に様子を見るのがふつうなので数えない）
+// - improve: 続けると決める前の、全自動の自動モードの案件で、自動の改善の回数の上限（設定の maxAutoImprove）に達したら外す
+//   （前は、上限を超えた改善を人の判断に回していて、人が来ないと止まり続けた）
+// 外したものを AI が選んでも、撤退に読み替える（judge の capDecision）
+export function cappedChoices(p: Pick<ProjectRow, "rethink_count" | "collect_count" | "improve_count" | "growth_phase" | "mode">, s = getSettings()): Partial<Record<"rethink" | "collect" | "improve", string>> {
+  const out: Partial<Record<"rethink" | "collect" | "improve", string>> = {};
+  if (p.rethink_count >= MAX_RETHINK) out.rethink = `集客の見直しを${p.rethink_count}回した（${MAX_RETHINK}回まで）`;
+  if (!p.growth_phase && p.collect_count >= MAX_COLLECT) out.collect = `様子を見るを${p.collect_count}回選んだ（続けると決める前は${MAX_COLLECT}回まで）`;
+  if (!p.growth_phase && p.mode === "auto" && s.fullAuto && p.improve_count >= s.maxAutoImprove) out.improve = `自動での改善を${p.improve_count}回した（${s.maxAutoImprove}回まで）`;
+  return out;
+}
 // 訪問が判断の基準に届かなくても、「届かなかった」なら自動で撤退してよい、公開からの日数（12/5 に運営者が決めた）
 export const UNREACHED_AUTO_KILL_DAYS = 14;
 
