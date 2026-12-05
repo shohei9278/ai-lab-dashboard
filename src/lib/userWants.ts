@@ -13,6 +13,7 @@ export type UserWant = {
   id: number; at: string; tweet_id: string; url: string; text: string; posted_at: string | null;
   likes: number | null; reposts: number | null; bookmarks: number | null; replies: number | null;
   status: "ok" | "rejected"; who: string | null; problem: string | null; note: string | null;
+  idea_used_at?: string | null; // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない
 };
 
 // 「アプリが欲しい」と言葉にしていなくても、アプリで解決できそうな困りごとも読む

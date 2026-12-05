@@ -3,13 +3,11 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import type { LookupFunction } from "node:net";
-import { launchBrowser } from "./browser";
 
-// 外の人の投稿にあるリンク先（話題の投稿で紹介されたツールなど）を開く。題名・説明・OGP画像を読み（safeGet）、ブラウザで最初の画面を1枚撮る（shootPage）
-// 撮った画面は、まとめの AI に見せるだけで保存しない（話題の投稿の「画像は保存しない」決まり。12/4 に運営者が決めた）
-// 知らない人のリンクを開くので、社内・手元のアドレスには通信しない。確かめるのは、名前ではなく実際につなぐアドレス
-// - サーバー側の読み取り: つなぐときの名前の引き（lookup）で確かめ、リダイレクトも1段ずつ確かめ直す
-// - ブラウザ: 手元に立てた中継（プロキシ）だけを通し、中継がつなぐ直前に確かめる（リダイレクト先・画像やスクリプトの読み込みも同じ。PR #312 の ai-review の指摘）
+// 外の人の投稿にあるリンク先（話題の投稿で紹介されたツールなど）の題名・説明・OGP画像を、サーバー側で安全に読む（safeGet）
+// 知らない人のリンクなので、社内・手元のアドレスには通信しない。確かめるのは、名前ではなく実際につなぐアドレス
+// - つなぐときの名前の引き（lookup）で確かめ、リダイレクトも1段ずつ確かめ直す（PR #312 の ai-review の指摘）
+// - リンク先の画面は、本番の中のブラウザでは撮らず、外の画面撮影サービスで撮る（microlinkShot.ts。12/4 に運営者が決めた）
 
 // IPv6 を8つの16ビットの数に分ける（省略形「::」・末尾の IPv4 の書き方も読む）。読めなければ null
 export function ipv6Words(ip: string): number[] | null {
@@ -176,124 +174,5 @@ export async function safeGet(u: string, opts: { allow?: Allow; timeoutMs?: numb
     clearTimeout(timer);
     st.over = true;
     st.req?.destroy();
-  }
-}
-
-// ブラウザ用の中継。つなぐ直前に、実際のアドレスを確かめる（HTTPS は CONNECT、HTTP はそのまま中継する）
-export function startSafeProxy(allow: Allow = publicOnly): Promise<{ port: number; close: () => void }> {
-  // 中継している HTTP の行き先への頼みも覚えておき、ブラウザ側が切れたときや閉じるときに捨てる（PR #312 の ai-review の指摘）
-  const upstreams = new Set<http.ClientRequest>();
-  const server = http.createServer((req, res) => {
-    let target: URL;
-    try {
-      target = new URL(req.url ?? "");
-    } catch {
-      res.writeHead(400).end();
-      return;
-    }
-    if (target.protocol !== "http:") {
-      res.writeHead(400).end();
-      return;
-    }
-    // アドレスで書かれた行き先は、名前の引き（lookup）を通らないので、ここで確かめる
-    const host = target.hostname.replace(/^\[|\]$/g, "");
-    if (net.isIP(host) && !allow(host, portOf(target))) {
-      res.writeHead(403).end();
-      return;
-    }
-    const up = http.request(target, { method: req.method, headers: req.headers, lookup: safeLookup(allow, portOf(target)) }, (r) => {
-      res.writeHead(r.statusCode ?? 502, r.headers);
-      r.pipe(res);
-    });
-    upstreams.add(up);
-    up.on("close", () => upstreams.delete(up));
-    up.on("error", () => { if (!res.headersSent) res.writeHead(403); res.end(); });
-    res.on("close", () => up.destroy());
-    req.pipe(up);
-  });
-  // HTTPS の通り道（CONNECT）の両側の接続を覚えておく（HTTP のサーバーを閉じても、引き渡した接続は閉じないため。PR #312 の ai-review の指摘）
-  const tunnels = new Set<net.Socket>();
-  const track = (x: net.Socket) => { tunnels.add(x); x.on("close", () => tunnels.delete(x)); };
-  server.on("connect", (req, socket: net.Socket, head) => {
-    track(socket);
-    const [host, p] = (req.url ?? "").split(/:(?=\d+$)/);
-    const port = Number(p || 443);
-    const h = (host ?? "").replace(/^\[|\]$/g, "");
-    const fail = () => { socket.end("HTTP/1.1 403 Forbidden\r\n\r\n"); };
-    if (!h || !Number.isInteger(port)) return fail();
-    if (net.isIP(h) && !allow(h, port)) return fail();
-    const up = net.connect({ host: h, port, lookup: safeLookup(allow, port) }, () => {
-      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length) up.write(head);
-      up.pipe(socket);
-      socket.pipe(up);
-    });
-    track(up);
-    // 片側が切れたら、もう片側も閉じる（つなぐ途中でブラウザが切った場合も）
-    up.on("error", fail);
-    up.on("close", () => socket.destroy());
-    socket.on("error", () => up.destroy());
-    socket.on("close", () => up.destroy());
-  });
-  // 待ち受けに失敗したら、撮れなかったとして呼び出し元に返す（error を受けないと、プロセスごと落ちる。PR #312 の ai-review の指摘）
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      server.on("error", () => {});
-      const port = (server.address() as net.AddressInfo).port;
-      resolve({
-        port,
-        close: () => {
-          for (const x of tunnels) x.destroy();
-          tunnels.clear();
-          for (const x of upstreams) x.destroy();
-          upstreams.clear();
-          server.closeAllConnections?.();
-          server.close();
-        },
-      });
-    });
-  });
-}
-
-// スマホの幅で開き、読み込みを待って最初の画面を撮る。全体で15秒まで（名前の確かめ・中継とブラウザの起動・待ち・撮影を含む。PR #312 の ai-review の指摘）
-// 開けない・行けない所・時間切れなら null（呼び出し元は撮れなかったとして扱う）
-export async function shootPage(url: string, opts: { allow?: Allow; timeoutMs?: number } = {}): Promise<Buffer | null> {
-  const allow = opts.allow ?? publicOnly;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let over = false;
-  let proxy: { port: number; close: () => void } | null = null;
-  let browser: Awaited<ReturnType<typeof launchBrowser>> = null;
-  const deadline = new Promise<null>((ok) => { timer = setTimeout(() => ok(null), opts.timeoutMs ?? 15_000); });
-  const work = (async () => {
-    if (!(await okUrl(url, allow)) || over) return null;
-    proxy = await startSafeProxy(allow);
-    if (over) return null;
-    // 中継だけを通す（手元のアドレスも中継に回す）。WebRTC も中継を通らない通信はしない
-    browser = await launchBrowser({ proxy: { server: `http://127.0.0.1:${proxy.port}`, bypass: "<-loopback>" }, args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"] });
-    // 起動している間に時間切れになったら、ここでやめる（閉じるのは下の close）
-    if (!browser || over) return null;
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, locale: "ja-JP", acceptDownloads: false, serviceWorkers: "block" });
-    const page = await ctx.newPage();
-    const res = await page.goto(url, { waitUntil: "load", timeout: 12_000 }).catch(() => null);
-    if (!res || !res.ok()) return null;
-    await page.waitForTimeout(1500);
-    return await page.screenshot({ type: "jpeg", quality: 70, timeout: 3000 });
-  })().catch(() => null);
-  try {
-    return await Promise.race([work, deadline]);
-  } finally {
-    over = true;
-    clearTimeout(timer);
-    // 時間切れのあとに起動し終えたブラウザ・中継も閉じる（待たない）
-    // 中継はすぐ閉じる（期限のあとに通信を続けさせない）。ブラウザの終了は待たずに裏で進め、呼び出し元には期限どおりに戻る（PR #312 の ai-review の指摘）
-    const close = () => {
-      (proxy as { close: () => void } | null)?.close();
-      const b = browser as Awaited<ReturnType<typeof launchBrowser>>;
-      if (b) void Promise.race([b.close(), new Promise((ok) => setTimeout(ok, 10_000))]).catch(() => {});
-    };
-    void work.then(close);
-    close();
   }
 }

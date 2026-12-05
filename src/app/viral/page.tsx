@@ -4,7 +4,8 @@ import { PageIntro } from "@/components/PageIntro";
 import { GrowthTabs } from "@/components/LabTabs";
 import { getSettings } from "@/lib/db";
 import { jstDateTime } from "@/lib/format";
-import { VIRAL_MANUAL_FIRST, VIRAL_MIN_LIKES, VIRAL_SEARCH_HOUR, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, listViral } from "@/lib/viralPosts";
+import { microlinkPerDay } from "@/lib/microlinkShot";
+import { VIRAL_MANUAL_FIRST, VIRAL_MIN_LIKES, VIRAL_SEARCH_HOUR, VIRAL_SHOT_DAYS, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, listViral } from "@/lib/viralPosts";
 import { xConfigured } from "@/lib/xPost";
 import { WANT_QUERIES, listWants } from "@/lib/userWants";
 import Link from "next/link";
@@ -23,7 +24,14 @@ export default async function ViralPage() {
   const rows = listViral().map((r) => (owner ? r : { ...r, text: r.text ? HIDDEN : r.text, author: r.author ? HIDDEN : r.author, url: "" }));
   const ok = rows.filter((r) => r.status === "ok");
   const waiting = rows.filter((r) => r.status === "queued").length;
+  // リンク先の画面を撮った投稿の数（撮った投稿だけがアイデア出しに渡る）
+  const shotN = ok.filter((r) => r.page_shot === 1).length;
+  // まだ撮っていない投稿のうち、撮り直しの対象（取り込んでから VIRAL_SHOT_DAYS 日まで）だけを、待ちとして数える（PR #313 の ai-review の指摘）
+  const shotWait = ok.filter((r) => r.page_shot == null && r.shot_window).length;
+  // アイデア出しに渡したことがある投稿・声の数（12/4 に運営者が決めた）
+  const usedN = ok.filter((r) => r.idea_used_at).length;
   const wants = listWants().map((w) => (owner ? w : { ...w, text: HIDDEN, url: "" }));
+  const wantsUsedN = wants.filter((w) => w.idea_used_at).length;
   return (
     <div className="space-y-6">
       <PageIntro title="話題の投稿">
@@ -42,7 +50,7 @@ export default async function ViralPage() {
         <section className="card space-y-3 p-4">
           <h2 className="font-bold">定期の自動検索</h2>
           <p className="text-xs text-muted">
-            前回の検索の日から決めた日数ごとに、朝{VIRAL_SEARCH_HOUR}時（日本時間）に検索します。取り込んだ投稿は、AIが本文・画像・リンク先の題名と説明を見てまとめます。自動の検索で拾った投稿のリンク先は、安全のため今はブラウザで開かず、画面を撮りません（アイデア出しには渡らず、SNSの投稿やページの参考に使います）。アイデア出しは検索を待たず、それまでにまとめ終えた投稿のうち、リンク先の画面を撮れたもの（運営者が入れた投稿）を使います。
+            前回の検索の日から決めた日数ごとに、朝{VIRAL_SEARCH_HOUR}時（日本時間）に検索します。取り込んだ投稿は、本文のリンク先の最初の画面を外の画面撮影サービス（Microlink）で撮り、AIが本文・画像・リンク先の題名と説明・実際の画面を見てまとめます（知らない人のリンクを、このサーバーの中では開きません。Microlink に送るのはリンクの URL だけで、撮った画面は保存しません）。撮れるのは1日{microlinkPerDay()}件までで、上限や混み合いで見送った投稿は、翌日以降、枠が空いたときに順に撮ります（運営者が入れた投稿が先。取り込んでから{VIRAL_SHOT_DAYS}日まで。リンクがない・開けなかった投稿は撮り直しません）。アイデア出しは検索を待たず、それまでにまとめ終えた投稿のうち、リンク先の画面を撮れたものを使います。
             話題の投稿は、伸びたあとに読めるよう、生まれてから{s.viralLagDays}日以上たった投稿を読みます。前回読み終えた所から読むので、同じ投稿を読み直さず、読み落としもしません（日数を増やしたときは、増やした日数ぶん、話題の投稿を読まない日が続きます）。
             日本語は、作った人の投稿（「個人開発」「リリースしました」など）・使った人のシェア（診断・メーカーなど）・便利なものの紹介（「神ツール」など）・遊び（「ゲーム作りました」「#unity1week」など）・毎日遊ぶもの（「日替わり」など）・収益化の話・個人が作ったものを置く場所（github.io・vercel.app など）へのリンク・占いや心理テスト・クイズ・AIで作ったもの・メーカーの {VIRAL_QUERIES.length}種類を読みます。
             アイデアの参考に、海外で伸びた英語の投稿（作って公開したツール・ブラウザゲーム・結果を見せ合う遊び）も {VIRAL_QUERIES_EN.length}種類読みます。
@@ -57,21 +65,23 @@ export default async function ViralPage() {
 
       <section className="space-y-2">
         <h2 className="font-bold">「欲しい」の声（{wants.length}件）</h2>
+        {wants.length > 0 && <p className="text-xs text-muted">アイデア出しに渡したことがある声 {wantsUsedN}件（ねらいが「役に立つ」「需要を確かめる」の案を出すときに、まだ渡していない声から先に渡します）</p>}
         {wants.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">まだありません。次にアイデアを出す日の検索か「今すぐ検索する」で集まります。</div>
         ) : (
           <div className="card overflow-x-auto">
             <ShowMore as="table" initial={10} className="w-full text-sm" head={<thead className="text-left text-xs text-muted">
-                <tr><th className="px-3 py-2">困りごと・欲しいもの</th><th className="px-3 py-2">誰が</th><th className="px-3 py-2 text-right">いいね</th><th className="px-3 py-2">案件</th><th className="px-3 py-2" /></tr>
+                <tr><th className="px-3 py-2">困りごと・欲しいもの</th><th className="px-3 py-2">誰が</th><th className="px-3 py-2 text-right">いいね</th><th className="px-3 py-2">アイデア出し</th><th className="px-3 py-2">案件</th><th className="px-3 py-2" /></tr>
               </thead>}>
                 {wants.map((w) => (
                   <tr key={w.id} className="border-t border-line align-top">
-                    <td className="px-3 py-2">
+                    <td className="min-w-[14em] px-3 py-2">
                       {w.problem}
                       <details className="mt-1 text-xs text-muted"><summary className="cursor-pointer">元の投稿</summary><p className="mt-1 whitespace-pre-wrap">{w.text}</p></details>
                     </td>
-                    <td className="px-3 py-2 text-xs text-ink-2">{w.who}</td>
+                    <td className="min-w-[7em] px-3 py-2 text-xs text-ink-2">{w.who}</td>
                     <td className="num px-3 py-2 text-right">{num(w.likes)}</td>
+                    <td className="min-w-[6em] px-3 py-2 text-xs">{w.idea_used_at ? <span title="最後にアイデア出しに渡した日時">💡 {jstDateTime(w.idea_used_at)}</span> : <span className="text-muted">まだ</span>}</td>
                     <td className="px-3 py-2 text-xs">{w.project_id ? <Link href={`/projects/${w.project_id}`} className="text-accent underline">#{w.project_id} {w.project_title}</Link> : <span className="text-muted">まだ</span>}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-xs">
                       {w.url && <><a href={w.url} target="_blank" rel="noreferrer" className="text-accent underline">投稿 ↗</a>{" "}</>}
@@ -86,6 +96,7 @@ export default async function ViralPage() {
 
       <section className="space-y-2">
         <h2 className="font-bold">集めた投稿（{ok.length}件{waiting ? `・まとめ中 ${waiting}件` : ""}）</h2>
+        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件（アイデア出しに渡すのはこの投稿だけ）{shotWait ? `・まだ撮っていない ${shotWait}件（枠が空いたときに順に撮ります）` : ""}・アイデア出しに渡したことがある投稿 {usedN}件</p>
         {rows.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">まだありません。</div>
         ) : (
@@ -107,6 +118,8 @@ export default async function ViralPage() {
                   <span>表示 {num(r.views)}</span>
                   {r.images ? <span>画像 {r.images}枚</span> : null}
                 </div>
+                {r.status === "ok" && <ShotBadge shot={r.page_shot ?? null} old={!r.shot_window} />}
+                {r.status === "ok" && <IdeaUsed at={r.idea_used_at ?? null} />}
                 {r.status === "queued" && <p className="text-xs text-muted">AIがまとめています…</p>}
                 {r.status === "error" && <p className="text-xs" style={{ color: "var(--critical)" }}>{r.error}</p>}
                 {r.a && r.status === "ok" && (
@@ -128,4 +141,22 @@ export default async function ViralPage() {
       </section>
     </div>
   );
+}
+
+// リンク先の画面を撮ったかの印（撮った投稿だけがアイデア出しに渡る。12/4 に運営者が決めた）
+// old: 撮り直しの対象の日数を過ぎた投稿（もう撮らないので、「次の撮影で撮る」と出さない）
+function ShotBadge({ shot, old }: { shot: number | null; old: boolean }) {
+  const [label, color] =
+    shot === 1 ? ["📷 リンク先の画面を撮った（アイデア出しに渡す）", "var(--good)"]
+    : shot === 0 ? ["画面は撮れなかった（リンクがない・開けなかった。アイデア出しには渡さない）", "var(--muted)"]
+    : old ? [`画面は撮っていない（取り込んでから${VIRAL_SHOT_DAYS}日を過ぎたので、もう撮らない）`, "var(--muted)"]
+    : ["画面はまだ撮っていない（枠が空いたときに順に撮る）", "var(--muted)"];
+  return <p className="text-xs font-medium" style={{ color }} data-shot={shot ?? "none"}>{label}</p>;
+}
+
+// アイデア出しに渡したことがあるかの印（最後に渡した日時。12/4 に運営者が決めた）
+function IdeaUsed({ at }: { at: string | null }) {
+  return at
+    ? <p className="text-xs text-ink-2" data-idea-used="yes">💡 アイデア出しに渡した（最後: {jstDateTime(at)}）</p>
+    : <p className="text-xs text-muted" data-idea-used="no">アイデア出しにはまだ渡していない</p>;
 }
