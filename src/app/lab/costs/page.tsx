@@ -34,20 +34,21 @@ export default async function CostsPage() {
     <div className="space-y-6">
       <PageIntro title="費用の内訳">
         AI の費用を、使い道ごと・モデルごとに分けています。「今日」「今月」は日本時間で区切り、月の予算と同じ数え方です。運営者だけに見せています。
+        「今月」の合計は、月の予算に数えるもの全部（製品ループ・基礎テスト・公開サイトのツールがその場で呼んだ AI）です。それ以外（「今日」と下の表）は、製品ループの AI の呼び出しだけを数え、割合も製品ループの中での割合です。
       </PageIntro>
       <LabTabs current="/lab/costs" />
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <Stat label="今日" value={y(today.total.usd)} sub={`${today.total.calls.toLocaleString("ja-JP")}回${today.total.errors ? `（失敗 ${today.total.errors}回）` : ""}`} />
-        <Stat label="今月" value={y(m.total)} sub={usedPct === null ? "予算の設定なし" : `予算 ${budgetJpy.toLocaleString("ja-JP")}円の ${usedPct}%`} />
+        <Stat label="今日（製品ループ）" value={y(today.total.usd)} sub={`${today.total.calls.toLocaleString("ja-JP")}回${today.total.errors ? `（失敗 ${today.total.errors}回）` : ""}`} />
+        <Stat label="今月（予算に数えるもの全部）" value={y(m.total)} sub={usedPct === null ? "予算の設定なし" : `予算 ${budgetJpy.toLocaleString("ja-JP")}円の ${usedPct}%`} />
         <Stat label="今月のうち製品ループ" value={y(m.loop)} sub={`ほかに基礎テスト ${y(m.eval)}・公開サイトのツールのその場の AI ${y(m.site)}`} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <CostTable title="今日の使い道ごと" rows={today.byPurpose} total={today.total} y={y} />
-        <CostTable title="今日のモデルごと" rows={today.byModel} total={today.total} y={y} model />
-        <CostTable title="今月の使い道ごと" rows={month.byPurpose} total={month.total} y={y} />
-        <CostTable title="今月のモデルごと" rows={month.byModel} total={month.total} y={y} model />
+        <CostTable title="今日の使い道ごと（製品ループ）" rows={today.byPurpose} total={today.total} y={y} />
+        <CostTable title="今日のモデルごと（製品ループ）" rows={today.byModel} total={today.total} y={y} model />
+        <CostTable title="今月の使い道ごと（製品ループ）" rows={month.byPurpose} total={month.total} y={y} />
+        <CostTable title="今月のモデルごと（製品ループ）" rows={month.byModel} total={month.total} y={y} model />
       </div>
 
       <section className="card space-y-2 p-4">
