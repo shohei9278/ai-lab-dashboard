@@ -1,5 +1,5 @@
 import { sliceText } from "./wellFormed";
-import { avoidPlannedPosts, checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, fromDbTime, jstLabel, parseJstTime, toDbTime, PUBLISH_HOURS, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
+import { avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, fromDbTime, jstLabel, parseJstTime, toDbTime, PUBLISH_HOURS, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -2311,7 +2311,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
       const nowMs = Date.now();
       if (when.at > nowMs || !inPublishHours(nowMs)) {
         const at = when.at > nowMs ? when.at : nextPublishWindow(nowMs);
-        if (at !== when.at) when.reason = `${when.reason}。決まったときには投稿してよい時間を過ぎていたので、次の朝8時にした`;
+        if (at !== when.at) when.reason = `${when.reason}。決まったときには投稿してよい時間（8〜22時）の外だったので、次に投稿してよい時刻（朝8時）にした`;
         when.at = at;
         db().transaction(() => { markAuto(); schedulePublish(projectId, when.at, "ai", when.reason); })();
         logAutoPublishScheduled(projectId, when.at, when.reason);
@@ -3000,7 +3000,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
       if (when.at > nowMs || !inPublishHours(nowMs)) {
         publishAt = when.at > nowMs ? when.at : nextPublishWindow(nowMs);
         publishBy = "human-ai";
-        publishReason = publishAt !== when.at ? `${when.reason}。決まったときには投稿してよい時間を過ぎていたので、次の朝8時にした` : when.reason;
+        publishReason = publishAt !== when.at ? `${when.reason}。決まったときには投稿してよい時間（8〜22時）の外だったので、次に投稿してよい時刻（朝8時）にした` : when.reason;
       } else {
         aiNowReason = when.reason;
       }
@@ -3018,10 +3018,13 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   }
 
   const status = action === "approve" ? "approved" : action === "reject" ? "rejected" : "revised";
-  const writeStatus = () => db().prepare("UPDATE approvals SET status = ?, comment = ?, decided_at = datetime('now') WHERE id = ?").run(status, comment ?? null, approvalId);
+  // まだ返事待ちのときだけ書き込む（時刻を AI に任せて返事を待つ間に、同じ承認がほかの操作で決まっていたら、上書きせずに断る。PR #316 の ai-review の指摘）
+  const writeStatus = () => db().prepare("UPDATE approvals SET status = ?, comment = ?, decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(status, comment ?? null, approvalId).changes;
+  let wrote = 0;
   // 公開を承認して予約するときは、承認の確定と予約を1つの書き込みにする（途中で止まって、予約も承認待ちもない案件が残らないように。PR #285 の ai-review の指摘）
-  if (publishAt !== null) db().transaction(() => { writeStatus(); schedulePublish(a.project_id, publishAt!, publishBy, publishReason); })();
-  else writeStatus();
+  if (publishAt !== null) db().transaction(() => { wrote = writeStatus(); if (wrote) schedulePublish(a.project_id, publishAt!, publishBy, publishReason); })();
+  else wrote = writeStatus();
+  if (!wrote) throw new Error("この承認リクエストは、ほかの操作でもう処理されました。画面を読み直してください");
   const verb = { approve: "承認", reject: "却下", revise: "修正指示" }[action];
   logEvent(a.project_id, "human", "approval", `${verb}: ${a.proposal}${comment ? `（${comment}）` : ""}`);
 
@@ -3285,10 +3288,19 @@ export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = ca
   const now = () => nowMs ?? Date.now();
   // 計画の投稿の前後は公開しない（AI に伝え、決めた時刻が重なっていたら、あとにずらす。12/5 に運営者が決めた）
   const gapMs = PUBLISH_POST_GAP_MIN * 60_000;
-  const posts = plannedPostTimes(now() - gapMs, now() + AI_PUBLISH_MAX_HOURS * 3_600_000 + gapMs);
+  const postsNow = () => plannedPostTimes(now() - gapMs, now() + AI_PUBLISH_MAX_HOURS * 3_600_000 + gapMs);
+  const posts = postsNow();
+  // AI の返事（か失敗）のあとに、計画の投稿を読み直してから避ける（返事を待つ間に毎日の計画ができることがあるため。PR #316 の ai-review の指摘）
+  // あとにずらすと48時間の上限を超えるときは、上限の中で一番近い空いた枠にする。空いた枠がなければ、決めた時刻のまま（上限の外には予約しない）
   const avoid = (r: { at: number; reason: string }) => {
-    const a = avoidPlannedPosts(r.at, posts.map((x) => x.at), gapMs);
-    return a.moved === null ? r : { at: a.at, reason: `${r.reason}。計画の投稿（${jstLabel(a.moved)}）と重ならないよう、${jstLabel(a.at)}にずらした` };
+    const fresh = postsNow().map((x) => x.at);
+    const a = avoidPlannedPosts(r.at, fresh, gapMs);
+    if (a.moved === null) return r;
+    if (a.at <= now() + AI_PUBLISH_MAX_HOURS * 3_600_000) return { at: a.at, reason: `${r.reason}。計画の投稿（${jstLabel(a.moved)}）と重ならないよう、${jstLabel(a.at)}にずらした` };
+    const near = nearestFreePublishTime(r.at, fresh, now(), gapMs);
+    return near !== null
+      ? { at: near, reason: `${r.reason}。計画の投稿（${jstLabel(a.moved)}）と重ならず、${AI_PUBLISH_MAX_HOURS}時間以内に収まる${jstLabel(near)}にした` }
+      : { at: r.at, reason: `${r.reason}。計画の投稿と重ならない枠が${AI_PUBLISH_MAX_HOURS}時間以内になかったので、決めた時刻のままにした` };
   };
   try {
     const nowLabel = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", dateStyle: "short", timeStyle: "short" }).format(new Date(now()));

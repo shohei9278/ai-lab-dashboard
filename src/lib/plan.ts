@@ -565,6 +565,8 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   const publishes = scheduledPublishesOn(now.day).map((x) => x.at);
   for (const t of out.tasks) {
     if ((t.kind !== "promo" && t.kind !== "plain") || !isStr(t.time) || !/^\d{2}:\d{2}$/.test(t.time)) continue;
+    // もう過ぎた時刻の予定は、ずらさない（下の決まりで外れる。ずらして残さないように。PR #316 の ai-review の指摘）
+    if (t.time <= now.hm) continue;
     const r = shiftPostAroundPublishes(now.day, t.time, publishes);
     if (!r.moved) continue;
     t.reason = `${String(t.reason ?? "")}（公開の予約と重ならないよう、${t.time}から${r.hm ?? "今日の予定の外"}にずらした）`;

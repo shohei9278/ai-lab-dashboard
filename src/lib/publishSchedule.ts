@@ -82,6 +82,20 @@ export function fitAiPublishAt(when: unknown, now = Date.now()): { at: number; a
 // 計画の投稿の前後、この分だけは公開しない（公開した直後に各場所へ宣伝を1件ずつ出すので、計画の投稿と重ねない。12/5 に運営者が決めた）
 export const PUBLISH_POST_GAP_MIN = 60;
 
+// 公開の時刻（want）に近い、計画の投稿の前後 gapMs に入らない時刻を、今から AI_PUBLISH_MAX_HOURS 時間以内・投稿してよい時間の中で、15分刻みで探す。なければ null
+// （あとにずらすと48時間の上限を超えるとき、上限の中の別の枠を選ぶため。PR #316 の ai-review の指摘）
+export function nearestFreePublishTime(want: number, posts: number[], now: number, gapMs = PUBLISH_POST_GAP_MIN * 60_000): number | null {
+  const step = 15 * 60_000;
+  const start = Math.ceil(now / step) * step;
+  const end = now + AI_PUBLISH_MAX_HOURS * 3_600_000;
+  let best: number | null = null;
+  for (let t = start; t <= end; t += step) {
+    if (!inPublishHours(t) || posts.some((p) => Math.abs(t - p) < gapMs)) continue;
+    if (best === null || Math.abs(t - want) < Math.abs(best - want)) best = t;
+  }
+  return best;
+}
+
 // 公開の時刻を、計画の投稿（posts。それぞれの時刻）の前後 gapMs から外す。重なったら、その投稿の gapMs あとにずらし、
 // 投稿してよい時間の外になったら次の朝8時にする（ずらした先でまた重なれば、くり返す）。ずらさなかったら null
 export function avoidPlannedPosts(at: number, posts: number[], gapMs = PUBLISH_POST_GAP_MIN * 60_000): { at: number; moved: number | null } {
