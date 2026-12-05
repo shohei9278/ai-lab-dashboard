@@ -2388,24 +2388,24 @@ export function judgePrompt(p: ProjectRow, trigger: JudgeTrigger = "visits") {
     const days = Math.max(0, Math.floor(daysSinceUtc(since)));
     return `\n最後に集客を見直してから ${days}日（${day}〜）:\n- 見直す前: 訪問 ${before.v}人 / ${c.noun} ${before.c}人 / ${c.rate} ${rate(before)}\n- 見直した後: 訪問 ${after.v}人 / ${c.noun} ${after.c}人 / ${c.rate} ${rate(after)}\n- 見直した後のSNSへの投稿: ${postsAfter.n}件（訪問${postsAfter.v}・成果${postsAfter.cv}）\n見直しの効果は「見直した後」の数字で判断する。見直した後の訪問がまだ少なければ、効果は判断できない（collect も考える）。`;
   })();
+  // 集客の見直しは1案件2回まで（12/5 に運営者が決めた。見直しを重ねて結論が出ないまま続くのを止める）
+  const rethinkOk = p.rethink_count < MAX_RETHINK;
   const options = growing
     ? `この案件はすでに「続ける」と判断され、育てる段階にある（需要は確認済み）。次の育てる実験を1つ選ぶ。
 - improve: ${isTool ? "機能を1つ足す・何度も使いたくなる工夫・結果を共有したくなる工夫など、ツールか紹介ページを1か所変える" : "LPを1か所変えて、登録をさらに増やす"}
-- rethink: ページは変えずに、集客の場所・切り口・対象を広げる（まだ試していない場所や、近い対象者へ）
-- collect: 今の実験の結果がまだ出ていないので、変えずに様子を見る
+${rethinkOk ? "- rethink: ページは変えずに、集客の場所・切り口・対象を広げる（まだ試していない場所や、近い対象者へ）\n" : ""}- collect: 今の実験の結果がまだ出ていないので、変えずに様子を見る
 - kill: 反応が落ちきって、これ以上育てる見込みがない（めったに選ばない）`
     : `次のどれかを選ぶ。
 - continue: ${isTool ? "よく使われているので、機能を足す・広めるなど、育てる段階へ進む" : "需要が確認できたので、育てる段階へ進む（実際に作るかは運営者が決める）"}
 - improve: 訪問者は来ているが、${c.noun}につながっていない。今すぐ${thing}を1か所変えてもう一度集客する
-- rethink: そもそも人が来ていない・届いていない。ページは変えずに、投稿の切り口・集客する場所・対象者の言い方を変えて、もう一度集客する
-- collect: 今のまま、もう少し集客してから判断する
+${rethinkOk ? "- rethink: そもそも人が来ていない・届いていない。ページは変えずに、投稿の切り口・集客する場所・対象者の言い方を変えて、もう一度集客する\n" : ""}- collect: 今のまま、もう少し集客してから判断する
 - kill: 需要が見込めないので撤退する`;
   const slowNote = trigger === "slow"
-    ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。${FIRST_CHANNEL_NOTE}${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
+    ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
     : "";
   // 反応のない案件の早めの判断（judgeBasis.ts の earlyJudgeDays。12/2 に運営者が決めた）
   const earlyNote = trigger === "early"
-    ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、自動では実行されず人の判断に回る。${FIRST_CHANNEL_NOTE}${p.rethink_count >= 2 ? `\nこの案件はすでに集客の見直しを${p.rethink_count}回している。これ以上 rethink は選ばず、kill か improve か collect から選ぶこと。` : ""}`
+    ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
     : "";
   const spreadNote = trigger === "spread"
     ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`
@@ -2421,9 +2421,9 @@ improve は「今すぐ変える」場合だけに使う。「もう少し様子
 「遊びの深さ」があれば、書き添えた「見方」（案件のねらいごとの、良い結果の見方）に沿って読むこと。役に立つツールでは、短い時間で終わるのを悪い結果とみなさない。
 improve の場合、next_action には「どこを、どう変えるか」を1か所だけ、条件を付けずに具体的に書くこと（一度に複数を変えると、何が効いたか分からなくなるため）。
 improve の場合は、${checkRule(p.kind)}。材料の「ページの直しの答え合わせ」に結果があれば、予想が当たったかを次の判断に活かす。
-rethink の場合、next_action には「どこで（具体的な場所・ハッシュタグ・検索される言葉）、誰に、どんな切り口で届けるか」を具体的に書くこと。これまでの届け方と同じことは書かない。自動で投稿できるのは X・Threads・Bluesky の自分の投稿だけで、それ以外の場所は運営者の手作業になるので、自分の投稿の切り口を中心にする。他人の投稿やQ&Aサイトに宣伝のための返信・回答をする案は出さない。${slowNote}${earlyNote}
+${rethinkOk ? "" : "rethink は選べない（集客の見直しの回数の上限）。"}rethink の場合、next_action には「どこで（具体的な場所・ハッシュタグ・検索される言葉）、誰に、どんな切り口で届けるか」を具体的に書くこと。これまでの届け方と同じことは書かない。自動で投稿できるのは X・Threads・Bluesky の自分の投稿だけで、それ以外の場所は運営者の手作業になるので、自分の投稿の切り口を中心にする。他人の投稿やQ&Aサイトに宣伝のための返信・回答をする案は出さない。${slowNote}${earlyNote}
 外の声（実際の人の反応）があれば、数字と同じかそれ以上に重く見る。外の声や調べたことを根拠に判断や next_action を変えたら、voice_effects に声の番号（voice_ids）・調べものの番号（research_ids）と、何をどう変えたかを書く（なければ空の配列）。
-形式: {"decision":"${growing ? "improve|rethink|collect|kill" : "continue|improve|collect|rethink|kill"}","reason":"判断理由（数字を引用）","confidence":0から1,"next_action":"次にやること","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"voice_effects":[{"voice_ids":[声の番号],"research_ids":[調べものの番号],"change":"何をどう変えたか"}]}`,
+形式: {"decision":"${growing ? `improve|${rethinkOk ? "rethink|" : ""}collect|kill` : `continue|improve|collect|${rethinkOk ? "rethink|" : ""}kill`}","reason":"判断理由（数字を引用）","confidence":0から1,"next_action":"次にやること","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"voice_effects":[{"voice_ids":[声の番号],"research_ids":[調べものの番号],"change":"何をどう変えたか"}]}`,
     user: `サービス: ${p.title}（対象: ${p.target}）
 仮説: ${p.hypothesis}
 企画のときに決めた最初の届け方: ${p.first_channel ?? "（なし）"}
@@ -2448,6 +2448,12 @@ export async function judge(projectId: number, trigger: JudgeTrigger = "visits")
   const prompt = judgePrompt(p, trigger);
   const d = await callJson<Decision>({ purpose: "判断", projectId, system: `${prompt.system}\n${EXTRAS_RULE}`, user: prompt.user, validate: isDecision });
   takeExtras(d, { modelId: getSettings().loopModel, scene: "撤退・継続の判断", projectId });
+  // 見直しの回数の上限を越えて rethink を選んだら、届け方を変えても届かなかったとして撤退に読み替える（指示で選べなくしているが、念のため）
+  if (d.decision === "rethink" && p.rethink_count >= MAX_RETHINK) {
+    logEvent(projectId, "system", "rethink-capped", `AIは集客の見直しを選びましたが、見直しはすでに${p.rethink_count}回（${MAX_RETHINK}回まで）なので、撤退に読み替えます`);
+    d.decision = "kill";
+    d.reason = `${d.reason}（集客の見直しを${p.rethink_count}回しても届かなかったため、撤退に読み替え）`;
+  }
   recordVoiceEffects((d as { voice_effects?: unknown }).voice_effects, { scene: "撤退・継続の判断", modelId: getSettings().loopModel, projectId });
   logEvent(projectId, "ai", "judge", `判断を提案: ${DECISION_LABEL[d.decision]}`);
   // 同じ数字で何度も判断し直さないよう、判断した時点の訪問数と広告費を覚えておく（「広がる」は、遊んだ人とシェアの累計も。次の判定はこのあとの分だけで見る）
@@ -2549,9 +2555,11 @@ async function applyDecision(p: ProjectRow, d: Decision, adSpendJpy: number): Pr
   }
 
   // 訪問が判断の基準に届いていない撤退は、全自動でも人に回す（数人の数字で需要がないと決めないため）
+  // ただし、公開から UNREACHED_AUTO_KILL_DAYS 日たっても「届かなかった」（訪問がごく少ない）ものは、需要の結論ではなく届け方の結論として自動で撤退する
+  // （12/5 に運営者が決めた。人に回したまま決まらず、撤退が0件だったため）
   const visits = projectTotals(projectId).visits;
   const basisVisits = judgeBasis(p, s).visits;
-  if (d.decision === "kill" && p.mode === "auto" && s.fullAuto && visits < basisVisits) {
+  if (d.decision === "kill" && p.mode === "auto" && s.fullAuto && visits < basisVisits && !unreachedLongEnough(p)) {
     const note = `訪問が${visits}人で、判断の基準（${basisVisits}人）に届いていないため、自動では撤退せずに判断をお願いしています`;
     logEvent(projectId, "system", "auto-blocked", note);
     setStage(projectId, "deciding");
@@ -2583,7 +2591,7 @@ export async function reviewAutoPublished(projectId: number, verdict: "ok" | "ba
   if (verdict === "bad" && stop && !["killed", "rejected"].includes(p.stage)) {
     setStage(projectId, "killed");
     db().prepare("UPDATE projects SET end_reason = 'stopped' WHERE id = ?").run(projectId);
-    await closePublic(projectId);
+    await closePublic(projectId, { force: true });
     logEvent(projectId, "human", "stop", "あとから確認した結果、公開を止めました");
     if (note) await writeLesson(projectId, `AIだけで公開したが、人が見て出すべきでなかったと判断。理由: ${note}`);
   }
@@ -3370,6 +3378,18 @@ export const END_REASON_LABEL: Record<string, string> = {
   unreached: "届かなかった", unused: "届いたが使われなかった", unspread: "使われたが広まらなかった", stopped: "人が止めた",
 };
 
+// 集客の見直しの回数の上限（12/5 に運営者が決めた）
+export const MAX_RETHINK = 2;
+// 訪問が判断の基準に届かなくても、「届かなかった」なら自動で撤退してよい、公開からの日数（12/5 に運営者が決めた）
+export const UNREACHED_AUTO_KILL_DAYS = 14;
+
+// 公開から決めた日数がたっても、「届かなかった」（訪問がごく少ない）か
+export function unreachedLongEnough(p: ProjectRow, now = Date.now()): boolean {
+  if (!p.published_at) return false;
+  if ((now - Date.parse(`${p.published_at.replace(" ", "T")}Z`)) / 86_400_000 < UNREACHED_AUTO_KILL_DAYS) return false;
+  return classifyEnd(p) === "unreached";
+}
+
 function classifyEnd(p: ProjectRow): string {
   const s = getSettings();
   const t = projectTotals(p.id);
@@ -3378,7 +3398,28 @@ function classifyEnd(p: ProjectRow): string {
   return "unspread";
 }
 
-async function closePublic(projectId: number) {
+// 撤退しても公開のまま残すか（12/5 に運営者が決めた。撤退＝結論と、公開の終了を切り分ける）
+// - 残す: ブラウザの中だけで動くツール。見に来た人はそのまま使え、こちらの手間もお金もかからない
+// - 閉じる: LP（事前登録の受付を続けると、届かない約束になる）と、その場で AI・外部の API・みんなで共有する保存・記録を使うツール
+//   （訪れた人の数だけお金がかかる・人の書き込みを見守る人がいなくなるため）。要るものと、今のツールのコードの両方で見る
+const SERVER_NEED_KINDS = new Set(["ai", "api", "store", "record"]);
+export function keepsPublicAfterEnd(p: Pick<ProjectRow, "kind" | "needs" | "lp">): boolean {
+  if (p.kind !== "tool") return false;
+  if (p.needs) {
+    try {
+      if (needsOf(JSON.parse(p.needs)).some((n) => SERVER_NEED_KINDS.has(n.kind))) return false;
+    } catch {
+      return false;
+    }
+  }
+  const html = toolHtmlOf(p);
+  if (!html) return false;
+  return !(usesToolAi(html) || usesToolApi(html) || usesToolShared(html) || usesToolRecord(html));
+}
+
+// 撤退した案件の後始末（理由を残し、LP なら登録してくれた人への連絡を残し、公開を閉じるか残す）
+// force: 人が「出すべきでなかった」と止めたときは、ツールでも必ず閉じる
+async function closePublic(projectId: number, opts: { force?: boolean } = {}) {
   const p = getProject(projectId)!;
   db().prepare("UPDATE projects SET end_reason = COALESCE(end_reason, ?) WHERE id = ?").run(classifyEnd(p), projectId);
   // 事前登録してくれた人がいれば、連絡してメールアドレスを消すまでを「やること」に残す
@@ -3386,6 +3427,12 @@ async function closePublic(projectId: number) {
     db().prepare("UPDATE projects SET notify_status = 'pending' WHERE id = ?").run(projectId);
     logEvent(projectId, "system", "notify-pending", "事前登録してくれた人への連絡と、メールアドレスの削除が必要です");
   }
+  if (!opts.force && p.public_slug && keepsPublicAfterEnd(p)) {
+    db().prepare("UPDATE projects SET public_kept = 1 WHERE id = ?").run(projectId);
+    logEvent(projectId, "system", "keep-public", "撤退しましたが、ブラウザの中だけで動くツールなので、公開のまま残しました（宣伝・判断・改善は止めます）");
+    return;
+  }
+  db().prepare("UPDATE projects SET public_kept = 0 WHERE id = ?").run(projectId);
   await closeLpLogged(p);
 }
 
@@ -3402,7 +3449,8 @@ async function closeLpLogged(p: ProjectRow) {
 // - 撤退したのに、最後に公開したあと受付を終えられていない（closePublic の closeLp が失敗した）
 const LAST_PUBLISH_ID = "COALESCE((SELECT MAX(e2.id) FROM events e2 WHERE e2.project_id = p.id AND e2.kind = 'publish'), 0)";
 export const UNPUBLISHED_SQL = "p.demo = 0 AND p.lp IS NOT NULL AND p.public_slug IS NULL AND p.stage IN ('live', 'hold')";
-export const UNCLOSED_SQL = `p.demo = 0 AND p.public_slug IS NOT NULL AND p.stage = 'killed' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'close' AND e.id > ${LAST_PUBLISH_ID})`;
+// 公開のまま残すと決めたツール（public_kept）は、閉じ忘れではない
+export const UNCLOSED_SQL = `p.demo = 0 AND p.public_slug IS NOT NULL AND p.stage = 'killed' AND p.public_kept = 0 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id = p.id AND e.kind = 'close' AND e.id > ${LAST_PUBLISH_ID})`;
 // やり直しても失敗が続くもの（最後に公開してからの失敗が2回以上。最初の失敗と、1回のやり直し）。運営者の確認・対応に出す
 export const PUBLISH_FAILING_SQL = `(${UNPUBLISHED_SQL} OR ${UNCLOSED_SQL}) AND (SELECT COUNT(*) FROM events e WHERE e.project_id = p.id AND e.kind = 'publish-error' AND e.id > ${LAST_PUBLISH_ID}) >= 2`;
 
@@ -3458,7 +3506,8 @@ export async function maybeAutoJudge(projectId: number) {
   if (p.stage !== "live" || pending.n > 0) return false;
   const s = getSettings();
   // ねらいが「広がる」の案件（育てる段階に入る前）は、決めた日数たったら、遊んだ人とシェアの数だけで見る
-  // 当たりなら今の判断の流れ（続ける・育てる）へ。当たらなければ判断せず、承認なしで集客をお休みにする（ページは公開したまま遊べる）
+  // 当たりなら今の判断の流れ（続ける・育てる）へ。当たらなければ判断せず、承認なしで撤退にする（ブラウザの中だけで動くツールは公開したまま遊べる）
+  // 訪問が少なく判断できないときは、集客をお休みにする（再開日のないお休みは、14日で戻すか撤退かを決める。holdReview.ts）
   if (p.aim === "spread" && !p.growth_phase) {
     const at = spreadJudgeAtMs(p);
     if (at === null || Date.now() < at) return false;
@@ -3492,8 +3541,10 @@ export async function maybeAutoJudge(projectId: number) {
       restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人（遊んだ人${r.plays}人・シェア${r.shares}件）で、訪問が少なく（${s.spreadMinVisits}人未満）判断できなかった`, spreadPlayNote(p));
       return true;
     }
+    // 外れ: お休みにせず、結論を付けて撤退にする（12/5 に運営者が決めた。お休みのまま結論が出ず、教訓も残らなかったため）
+    // ブラウザの中だけで動くツールは、撤退しても公開のまま遊べる（closePublic の keepsPublicAfterEnd）
     db().prepare("UPDATE projects SET spread_hit = 0 WHERE id = ?").run(projectId);
-    restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）に届かなかった`, spreadPlayNote(p));
+    await concludeOrAsk(projectId, `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上）に届かなかった`, spreadPlayNote(p));
     return true;
   }
   const all = projectTotals(projectId);
@@ -3560,7 +3611,7 @@ export const HOLD_SEASONAL_MAX_DAYS = 365;
 export const jstToday = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
 
 // 保留にする。すでに保留中なら、理由と再開日を更新する（延長）
-// until: 再開日（日本時間 YYYY-MM-DD）。null なら再開日を決めない（手で戻すまでお休み。運営者が決めた）
+// until: 再開日（日本時間 YYYY-MM-DD）。null なら再開日を決めない（手で戻すまでお休み。運営者が決めた。14日たったら holdReview.ts が戻すか撤退かを決める）
 export function holdProject(projectId: number, reason: string, until: string | null, seasonal = false) {
   const p = getProject(projectId);
   if (!p || !["live", "hold"].includes(p.stage)) throw new Error("集客中かお休み中の案件だけ、集客をお休みにできます");
@@ -3652,15 +3703,42 @@ export function restSpread(projectId: number, why: string, note = "") {
   logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、集客に戻すときは手で戻してください）${note}`);
 }
 
+// 結論を付けて撤退にする（人の承認なし。数字の決まりで外れと決まったとき・お休みの見直しで撤退に決めたとき）
+// 段階を「撤退」にし、撤退の理由（届かなかった など）を残し、公開を閉じるか残し（closePublic）、教訓を書く
+// 教訓は AI が書く（1件 数円）。失敗しても撤退は戻さない（教訓の失敗は記録に残す）
+export async function concludeProject(projectId: number, why: string, note = "", by: "system" | "ai" = "system") {
+  setStage(projectId, "killed");
+  logEvent(projectId, by, "conclude", `${why}ため、撤退にしました（宣伝・判断・改善を止めます）${note}`);
+  await closePublic(projectId);
+  try {
+    await writeLesson(projectId, `撤退（${by === "ai" ? "お休みの見直しでAIが判断" : "数字の決まりで判断"}）。理由: ${why}`);
+  } catch (e) {
+    logEvent(projectId, "system", "lesson-error", `教訓を書けませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+}
+
+// 結論を付ける。全自動の自動モードの案件だけ承認なしで撤退にし、それ以外は撤退の判断を人に回す（設定の「全自動」に合わせる）
+export async function concludeOrAsk(projectId: number, why: string, note = "", by: "system" | "ai" = "system"): Promise<"killed" | "asked"> {
+  const p = getProject(projectId)!;
+  if (p.mode === "auto" && getSettings().fullAuto) {
+    await concludeProject(projectId, why, note, by);
+    return "killed";
+  }
+  setStage(projectId, "deciding");
+  addApproval(projectId, "decision", DECISION_LABEL.kill, `${why}（全自動の案件ではないため、撤退の判断をお願いしています）`, { decision: "kill", reason: why, confidence: 0.6, next_action: "撤退して、教訓を残す" } satisfies Decision);
+  return "asked";
+}
+
 // 集客に戻す。保留中に増えた訪問では、戻った瞬間に判断しない
-export function resumeProject(projectId: number, by: "human" | "system" = "human") {
+// why: 人・再開日以外の理由で戻すとき（お休みの見直しなど）の記録の文
+export function resumeProject(projectId: number, by: "human" | "system" | "ai" = "human", why?: string) {
   const p = getProject(projectId);
   if (p?.stage !== "hold") throw new Error("集客をお休みしている案件ではありません");
   db().prepare("UPDATE projects SET stage = 'live', hold_reason = NULL, hold_until = NULL, resumed_at = datetime('now'), judged_visits = ?, updated_at = datetime('now') WHERE id = ?")
     .run(projectTotals(projectId).visits, projectId);
   // 「広がる」は、戻したあとの遊んだ人とシェアだけで次の判定をする
   markSpreadBase(projectId);
-  logEvent(projectId, by, "resume", by === "human" ? "集客のお休みをやめて、集客に戻しました" : "再開日になったので、集客のお休みから集客に戻しました");
+  logEvent(projectId, by, "resume", why ?? (by === "human" ? "集客のお休みをやめて、集客に戻しました" : "再開日になったので、集客のお休みから集客に戻しました"));
 }
 
 // 再開日が来た案件を、集客に戻す（毎回の定期処理から呼ぶ）

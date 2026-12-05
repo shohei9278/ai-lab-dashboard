@@ -13,7 +13,7 @@ export function HoldPanel({ id, held, reason, until, today, blocked }: {
   const [why, setWhy] = useState(reason ?? "");
   const [date, setDate] = useState(until ?? later(30));
   const [seasonal, setSeasonal] = useState(false);
-  // 再開日を決めない（手で戻すまでお休み）。AIが再開日なしで休ませた案件は、はじめからこちらにしておく
+  // 再開日を決めない（手で戻すか、14日たったら AI が戻すか撤退かを決める。holdReview.ts）。AIが再開日なしで休ませた案件は、はじめからこちらにしておく
   const [noDate, setNoDate] = useState(held && !until);
 
   const form = (
@@ -27,7 +27,7 @@ export function HoldPanel({ id, held, reason, until, today, blocked }: {
       </label>
       <label className="flex items-center gap-1.5 text-xs text-ink-2">
         <input type="checkbox" checked={noDate} onChange={(e) => setNoDate(e.target.checked)} />
-        再開日を決めない（「今すぐ集客に戻す」で手で戻すまで、お休みのまま）
+        再開日を決めない（14日たったら、AI が集客に戻すか撤退かを決める）
       </label>
       <div className="flex flex-wrap items-end gap-3">
         {!noDate && (
@@ -62,7 +62,7 @@ export function HoldPanel({ id, held, reason, until, today, blocked }: {
       <div className="card space-y-3 p-4">
         <div>
           <h2 className="font-bold">集客なし（{until ? `${until}まで` : "再開日なし"}）</h2>
-          <p className="mt-1 text-sm text-ink-2">{until ? "この日に自動で集客へ戻します。" : "再開日は決めていません（集客に戻すまで、お休みのままです。下で再開日を決めることもできます）。"}理由: {reason}</p>
+          <p className="mt-1 text-sm text-ink-2">{until ? "この日に自動で集客へ戻します。" : "再開日は決めていません（お休みにしてから14日たったら、AI が集客に戻すか撤退かを決めます。下で再開日を決めることもできます）。"}理由: {reason}</p>
           <p className="mt-1 text-xs text-muted">公開と、訪問・利用・外の声の記録は続けています。宣伝の投稿、撤退や継続の判断、ページの改善は止めています。</p>
         </div>
         <ActionButton variant="primary" disabled={!!busy} onClick={() => run("集客に戻しています…", { action: "resume", projectId: id })}>

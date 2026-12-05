@@ -6,12 +6,14 @@ import { planPausedForHot } from "../src/lib/plan";
 import { aimBlocks, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
-  Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, published_at, created_at)
-    VALUES ('t', 't', 'p', 's', 'h', 'r', ?, 'claude', 'tool', ?, ${opts.publishedDaysAgo === undefined ? "NULL" : `datetime('now', '-${opts.publishedDaysAgo} days')`}, datetime('now', '-${opts.createdDaysAgo ?? 0} days'))`)
+  Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at, created_at)
+    VALUES ('t', 't', 'p', 's', 'h', 'r', ?, 'claude', 'tool', 'auto', ?, ${opts.publishedDaysAgo === undefined ? "NULL" : `datetime('now', '-${opts.publishedDaysAgo} days')`}, datetime('now', '-${opts.createdDaysAgo ?? 0} days'))`)
     .run(opts.stage ?? "live", opts.aim === undefined ? "spread" : opts.aim).lastInsertRowid);
 const metrics = (id: number, visits: number, plays: number, shares: number) =>
   db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, date('now'), ?, ?, ?, 0, 'real', 1)").run(id, visits, plays, shares);
 const reset = () => db().prepare("DELETE FROM projects").run();
+// 結論を付けたときの記録（「広がる」で外れたら撤退にする。12/5 に運営者が決めた）
+const concluded = (id: number) => (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'conclude' ORDER BY id DESC LIMIT 1").get(id) as { message: string } | undefined)?.message ?? "";
 
 test("広がる: 初めの値は 同時に7件・1日1本・3日で判定・当たりは遊んだ人20人かシェア3件・判定に要る訪問は20人", () => {
   const s = getSettings();
@@ -52,8 +54,10 @@ test("広がる: 毎日の自動は1日1本まで（人が頼んだときは1日
   saveSettings({ spreadMaxLive: 7 });
 });
 
-test("広がる: 3日たつまでは判定しない。当たらなければ、承認なしで集客お休み（再開日なし・ページは公開のまま）", async () => {
+test("広がる: 3日たつまでは判定しない。当たらなければ、承認なしで撤退（結論を付ける。ブラウザだけで動くツールのページは公開のまま。12/5 に運営者が決めた）", async () => {
   reset();
+  // 承認なしで撤退にするのは、全自動の自動モードの案件（そうでなければ、撤退の判断を人に回す。conclude.test.ts）
+  saveSettings({ fullAuto: true });
   const early = add({ publishedDaysAgo: 2 });
   metrics(early, 50, 3, 0);
   assert.equal(await maybeAutoJudge(early), false);
@@ -64,9 +68,9 @@ test("広がる: 3日たつまでは判定しない。当たらなければ、�
   assert.deepEqual(spreadResult(getProject(miss)!), { plays: 19, shares: 2, hit: false });
   assert.equal(await maybeAutoJudge(miss), true);
   const p = getProject(miss)!;
-  assert.equal(p.stage, "hold");
-  assert.equal(p.hold_until, null);
-  assert.match(p.hold_reason ?? "", /遊んだ人19人・シェア2件/);
+  assert.equal(p.stage, "killed");
+  assert.ok(p.end_reason);
+  assert.match(concluded(miss), /遊んだ人19人・シェア2件/);
   // 判定の結果を残す（当たりから学ぶ）
   assert.equal(p.spread_hit, 0);
   // 判断待ちは作らない
@@ -86,15 +90,18 @@ test("広がる（PR #85 の ai-review の指摘）: 集客に戻したら、戻
   const id = add({ publishedDaysAgo: 4 });
   metrics(id, 80, 19, 2);
   assert.equal(await maybeAutoJudge(id), true);
-  assert.equal(getProject(id)!.stage, "hold");
+  assert.equal(getProject(id)!.stage, "killed");
+  // 前の決まりでお休みにしていた案件を、集客に戻したとする
+  db().prepare("UPDATE projects SET stage = 'hold' WHERE id = ?").run(id);
   // 戻したあとに1人だけ遊んでも、累計（20人）では当たりにしない
   resumeProject(id);
   metrics(id, 25, 1, 0);
   assert.deepEqual(spreadResult(getProject(id)!), { plays: 1, shares: 0, hit: false });
-  // 戻したあと3日たったら、その分だけで判定して、またお休みにする
+  // 戻したあと3日たったら、その分だけで判定して、撤退にする
   db().prepare("UPDATE projects SET resumed_at = datetime('now', '-4 days') WHERE id = ?").run(id);
   assert.equal(await maybeAutoJudge(id), true);
-  assert.match(getProject(id)!.hold_reason ?? "", /遊んだ人1人・シェア0件/);
+  assert.equal(getProject(id)!.stage, "killed");
+  assert.match(concluded(id), /遊んだ人1人・シェア0件/);
 });
 
 test("広がる: 初めて公開したときに、最初の届け方を運営者に頼まない（ほかのねらいは今までどおり頼む）", () => {
@@ -130,7 +137,7 @@ test("広がる（提案箱 #105）: 朝会の試しが開いている間は、�
   // 閉じた試しは見ない（判定日時がまだ先でも）
   db().prepare("UPDATE plan_trials SET status = 'expired' WHERE id = ?").run(trial);
   assert.equal(await maybeAutoJudge(id), true);
-  assert.equal(getProject(id)!.stage, "hold");
+  assert.equal(getProject(id)!.stage, "killed");
 });
 
 test("広がる（提案箱 #105）: 試しの判定日時が過ぎたら、試しが開いたままでも判定する", async () => {
@@ -139,7 +146,7 @@ test("広がる（提案箱 #105）: 試しの判定日時が過ぎたら、試�
   db().prepare(`INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits)
     VALUES (1, ?, datetime('now', '-73 hours'), 'q', 'c', 'conversions', datetime('now', '-1 hours'), 72, 20)`).run(id);
   assert.equal(await maybeAutoJudge(id), true);
-  assert.equal(getProject(id)!.stage, "hold");
+  assert.equal(getProject(id)!.stage, "killed");
 });
 
 test("広がる（PR #225 の ai-review の指摘）: 公開が前回の判断より新しいときは、公開から数える", async () => {
@@ -208,7 +215,8 @@ test("広がる（提案箱 #106）: 延ばしたあと訪問が届いて当た�
   assert.equal(await maybeAutoJudge(id), true);
   const p = getProject(id)!;
   assert.equal(p.spread_hit, 0);
-  assert.match(p.hold_reason ?? "", /6日で訪問27人・遊んだ人3人/);
+  assert.equal(p.stage, "killed");
+  assert.match(concluded(id), /6日で訪問27人・遊んだ人3人/);
 });
 
 test("広がる（提案箱 #106）: 下限が0なら延ばさない", async () => {
@@ -282,7 +290,7 @@ test("広がる: 訪問が下限（20人）に届いていて、遊んだ人も�
   metrics(id, 20, 0, 0);
   assert.equal(await maybeAutoJudge(id), true);
   const p = getProject(id)!;
-  assert.equal(p.stage, "hold");
+  assert.equal(p.stage, "killed");
   assert.equal(p.spread_hit, 0);
 });
 

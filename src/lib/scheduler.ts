@@ -1,5 +1,6 @@
 import { getSettings } from "./db";
 import { autopilotTick } from "./autopilot";
+import { reviewUndecidedHolds } from "./holdReview";
 import { logEvent, publishScheduledDue, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -91,6 +92,8 @@ async function tickNow() {
   if (publishingConfigured()) {
     await retryFailedPublishing().catch((e) => logEvent(null, "system", "publish-retry-error", `公開・受付終了のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   }
+  // 再開日のないお休みが14日たったら、集客に戻すか撤退かを決める（1日に3件まで。AIの費用は1件 数円。holdReview.ts。12/5 に運営者が決めた）
+  await reviewUndecidedHolds().catch((e) => logEvent(null, "system", "hold-review-error", `お休みの見直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 公開を予約した案件を、時刻になったら公開する（publishSchedule.ts。12/2 に運営者が決めた）
   await publishScheduledDue().catch((e) => logEvent(null, "system", "publish-scheduled-error", `予約した公開でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 世の中の話題は、アイデア出しより先に取っておく
