@@ -928,7 +928,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "growth_focus_at", "TEXT"], // 集客の方針を最後に見直した日時（見直す前後の数字を分けるため）
   ["projects", "published_at", "TEXT"], // 最初に公開した日時
   ["projects", "publish_at", "TEXT"], // 予約した公開の時刻（UTC）。この時刻まで「作成」のまま待ち、見回りが公開する（publishSchedule.ts。12/2 に運営者が決めた）
-  ["projects", "publish_at_by", "TEXT"], // 予約した人: human（運営者が承認するときに決めた）/ ai（全自動の公開で AI が決めた）
+  ["projects", "publish_at_by", "TEXT"], // 予約した人: human（運営者が承認するときに決めた）/ human-ai（運営者が承認し、時刻は AI に任せた）/ ai（全自動の公開で AI が決めた）
   ["projects", "publish_at_reason", "TEXT"], // AI が時刻を決めた理由
   ["projects", "judged_at", "TEXT"], // 最後にAIが判断した日時
   ["interventions", "result", "TEXT"], // 修正後の結果

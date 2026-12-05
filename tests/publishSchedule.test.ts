@@ -119,6 +119,44 @@ test("公開の承認: 時刻を決めたら予約し、読めない時刻なら
   assert.ok(p.publish_at);
 });
 
+test("公開の承認（12/5 に運営者が決めた）: 時刻を AI に任せたら、AI が決めた時刻に予約する（予約した人は human-ai。理由は運営者だけに見える経過に残す）", async () => {
+  const id = addProject("AI に任せる");
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'このツールを公開する', 'r', '{}')").run(id).lastInsertRowid);
+  // 明日の19時（日本時間）なら、いつ走らせても48時間以内で8〜22時の中
+  const tomorrow = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(Date.now() + 86_400_000));
+  const ask = (async () => ({ when: `${tomorrow} 19:00`, why: "夜に見てもらう" })) as unknown as Parameters<typeof decidePublishTime>[1];
+  await decide(ap, "approve", undefined, { publishAt: "ai", publishAsk: ask });
+  const p = getProject(id)!;
+  assert.equal(p.stage, "lp", "時刻まで作成のまま待つ");
+  assert.equal(p.publish_at_by, "human-ai");
+  assert.equal(p.publish_at, new Date(jst(`${tomorrow} 19:00`)).toISOString().slice(0, 19).replace("T", " "));
+  assert.equal(p.publish_at_reason, "夜に見てもらう");
+  assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(ap) as { status: string }).status, "approved");
+  const ev = db().prepare("SELECT kind, message FROM events WHERE project_id = ? ORDER BY id").all(id) as { kind: string; message: string }[];
+  assert.ok(ev.some((e) => e.kind === "publish-scheduled" && /AI が決めた/.test(e.message)));
+  assert.ok(ev.some((e) => e.kind === "publish-time" && /夜に見てもらう/.test(e.message)));
+  // 取り消しても、全自動で公開した印には触れない（AI が予約したのは全自動の公開ではない）
+  db().prepare("UPDATE projects SET auto_published = 0 WHERE id = ?").run(id);
+  cancelScheduledPublish(id);
+  assert.equal(getProject(id)!.auto_published, 0);
+});
+
+test("公開の承認: 時刻を AI に任せて、AI がすぐと決めたら、投稿してよい時間ならすぐ公開・外なら次の朝に予約する", async () => {
+  const id = addProject("AI がすぐ");
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'このツールを公開する', 'r', '{}')").run(id).lastInsertRowid);
+  const ask = (async () => ({ when: "now", why: "今が良い" })) as unknown as Parameters<typeof decidePublishTime>[1];
+  const inHours = inPublishHours(Date.now());
+  await decide(ap, "approve", undefined, { publishAt: "ai", publishAsk: ask });
+  const p = getProject(id)!;
+  if (inHours) {
+    assert.equal(p.stage, "live");
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'publish-time' AND message LIKE '%すぐ公開%'").get(id));
+  } else {
+    assert.equal(p.stage, "lp");
+    assert.equal(p.publish_at_by, "human-ai");
+  }
+});
+
 test("公開した直後の宣伝: 8〜22時の外なら、その場では投稿しない（提案箱 #143）", async () => {
   saveSettings({ autoPost: true, killSwitch: false });
   const id = addProject("夜中の公開");

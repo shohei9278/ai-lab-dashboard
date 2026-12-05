@@ -10,7 +10,7 @@ export function ScheduledPublishCard({ id, at, by, reason, owner }: { id: number
     <section className="card space-y-2 p-4" style={{ borderColor: "var(--accent)" }}>
       <h2 className="font-bold">公開の予約: {at}</h2>
       <p className="text-sm text-ink-2">
-        {by === "ai" ? "全自動の公開で、AI が時刻を決めて予約しました。" : "公開を承認するときに、時刻を決めて予約しました。"}
+        {by === "ai" ? "全自動の公開で、AI が時刻を決めて予約しました。" : by === "human-ai" ? "公開を承認するときに、時刻を AI に任せて予約しました。" : "公開を承認するときに、時刻を決めて予約しました。"}
         時刻まで「作成」のまま待ち、時刻になったら公開して、Threads・Bluesky に宣伝を1件ずつ出します（宣伝は8〜22時だけ）。
       </p>
       {owner && reason && <p className="text-xs text-muted">AI が決めた理由: {reason}</p>}
