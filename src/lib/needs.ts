@@ -68,6 +68,8 @@ export function needsWaiting(): number {
 
 // 長く手が付いていない人の作業待ち（見送りの候補として知らせる）の日数
 export const NEEDS_STALE_DAYS = 30;
+// 人の作業待ちが、この日数を超えたら運営者に1回知らせる（12/5 に運営者が決めた。#63 が17日止まっていたのに、知らせが来ていなかったため。loop.ts の remindStaleNeeds）
+export const NEEDS_REMIND_DAYS = 7;
 
 export type NeedsProject = { id: number; title: string; needs: Need[]; createdAt: string; days: number; demo: boolean };
 export type NeedsGroup = { kind: NeedKind; label: string; hint: string; projects: { id: number; title: string; what: string; why: string; days: number }[] };

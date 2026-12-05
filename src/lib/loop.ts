@@ -10,7 +10,7 @@ import { hitsScoreText, hitsText } from "./hits";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
-import { NEED_KINDS, needsOf, needsToWait, needsWaiting, notReady, type Need } from "./needs";
+import { NEED_KINDS, NEEDS_REMIND_DAYS, needsOf, needsProjects, needsToWait, needsWaiting, notReady, type Need } from "./needs";
 import { fixInstruction, pageOnlyIssues } from "./fixText";
 import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, withPriorityAim, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
 import { X_HAND_NOTE, firstChannelMedia } from "./snsApi";
@@ -3673,6 +3673,25 @@ export function firstChannelLabel(x: FirstChannelState | null): string {
   if (x.status === "declined") return `運営者が見送った${x.note ? `（理由: ${x.note}）` : ""}`;
   return "まだやっていない（提案箱で運営者の返事待ち）";
 }
+// 人の作業待ちが NEEDS_REMIND_DAYS 日を超えたら、運営者に1回だけ知らせる（スケジューラから呼ぶ。12/5 に運営者が決めた）
+// 要るものがどれも、今は止めずに作れる種類（needsToWait が空。12/3 より前に止めた案件など）なら、「済み」にすればすぐ作り始めると書く
+export function remindStaleNeeds(): number {
+  let n = 0;
+  for (const p of needsProjects()) {
+    if (p.demo || p.days < NEEDS_REMIND_DAYS) continue;
+    if (db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'needs-remind' LIMIT 1").get(p.id)) continue;
+    const what = p.needs.map((x) => `${NEED_KINDS[x.kind].label}: ${x.what}`).join(" / ");
+    const free = p.needs.length > 0 && needsToWait(p.needs).length === 0;
+    const how = free
+      ? "要るものはどれも、今は止めずに作れる種類です。案件の画面で「済み」にすれば、すぐ作り始めます（要らなければ見送り）"
+      : "用意できたら案件の画面で「済み」にしてください（要らなければ見送り）";
+    logEvent(p.id, "system", "needs-remind", `人の作業待ちが${p.days}日続いています（${what}）。${how}`.slice(0, 500));
+    notifyHuman(`${projectTitle(p.id)}人の作業待ちが${p.days}日続いています。${how}`);
+    n++;
+  }
+  return n;
+}
+
 function remindFirstChannel(p: ProjectRow) {
   if (firstChannelState(p.id)?.status !== "open") return;
   const sent = db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'channel-remind' LIMIT 1").get(p.id);
