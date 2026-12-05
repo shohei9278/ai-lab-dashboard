@@ -207,6 +207,8 @@ test("判断に入る訪問は、人が増えたら自動で上がる（1件あ�
   assert.equal(judgeVisitsFor("tool", { ...rates, judgeTrafficPerDay: 500 }), 100);
   assert.equal(judgeVisitsFor("lp", { ...rates, judgeTrafficPerDay: 100 }), 300);
   assert.equal(judgeVisitsFor("lp", { ...rates, judgeTrafficPerDay: 1000 }), 1000);
+  // 途中で丸めない（7日間で3件に計220人なら、1日 10.47…人の3日分で31人。先に10.5人に丸めると32人になる。PR #321 の ai-review の指摘）
+  assert.equal(judgeVisitsFor("tool", { ...rates, judgeTrafficPerDay: 220 / 3 / 7 }), 31);
   // 集客できる数の見積もりは、流入で上げない下限で見る（今の件数をもとに見積もりが動き続けないように）
   reset();
   saveSettings({ aimSpread: 0, aimUseful: 1, aimReturn: 0, aimDemand: 0, judgeTrafficPerDay: 50 });
@@ -226,6 +228,10 @@ test("判断に入る訪問は、人が増えたら自動で上がる（1件あ�
   m.run(d, jst(3), 1000, "real");
   // 140人 ÷ 2件 ÷ 7日 = 10人
   assert.equal(judgeTrafficPerDay(jst(0)), 10);
+  // 丸めずに持つ
+  m.run(b, jst(3), 10, "real");
+  assert.equal(judgeTrafficPerDay(jst(0)), 150 / 2 / 7);
+  db().prepare("DELETE FROM metrics WHERE project_id = ? AND day = ?").run(b, jst(3));
   updateJudgeTraffic();
   assert.equal(getSettings().judgeTrafficPerDay, 10);
   db().exec("DELETE FROM metrics");

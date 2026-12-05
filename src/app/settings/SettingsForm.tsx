@@ -348,7 +348,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-muted">判断に入る訪問は、目標の率と最近の流入から自動で決まります。目標どおりなら{JUDGE_EXPECTED_USES}人が使う・登録する訪問（ツールは利用率の目標、LP は登録率の目標で決まります）か、1件あたりの最近の1日の訪問（昨日までの7日間で今は{initial.judgeTrafficPerDay}人）の{JUDGE_TRAFFIC_DAYS}日分の、多いほうです（人が増えると上がります。上限は{JUDGE_EXPECTED_USES_MAX}人が使う訪問）。今の版での訪問がこの人数を超えたら、AIが続ける・改善・撤退を判断します。訪問がこの人数に届いていない撤退は、全自動でも人の判断に回します。</p>
+          <p className="text-xs text-muted">判断に入る訪問は、目標の率と最近の流入から自動で決まります。目標どおりなら{JUDGE_EXPECTED_USES}人が使う・登録する訪問（ツールは利用率の目標、LP は登録率の目標で決まります）か、1件あたりの最近の1日の訪問（昨日までの7日間で今は{Math.round(initial.judgeTrafficPerDay * 10) / 10}人）の{JUDGE_TRAFFIC_DAYS}日分の、多いほうです（人が増えると上がります。上限は{JUDGE_EXPECTED_USES_MAX}人が使う訪問）。今の版での訪問がこの人数を超えたら、AIが続ける・改善・撤退を判断します。訪問がこの人数に届いていない撤退は、全自動でも原則として人の判断に回します（公開から14日たっても訪問がごく少ない「届かなかった」案件は、AI が撤退を選べば人を待たずに撤退します）。</p>
           <p className="text-xs text-muted">「広がる」は、これとは別に、「毎日の自動アイデア出し」にある『「広がる」を判定するまでの日数』で、遊んだ人・シェアの数と利用率で早い判定もします。</p>
         </div>
       </section>
