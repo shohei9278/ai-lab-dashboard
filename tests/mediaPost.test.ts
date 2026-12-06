@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { askMediaPost, runTask, type TaskRow } from "../src/lib/plan";
+import { askMediaPost, mediaPostHow, runTask, type TaskRow } from "../src/lib/plan";
 import { claimsMedia, wantsMedia } from "../src/lib/sns";
 
 // 画像・動画を見せたい宣伝は、自動では出さず運営者に頼む。画像・動画が付いているように書いた文は出さない（12/6 に運営者が決めた。自動の投稿は文だけ）
@@ -41,6 +41,10 @@ test("画像・動画: 見せたい宣伝は、提案箱で運営者に頼む（
   assert.equal(r.project_id, id);
   assert.match(r.title, new RegExp(`#${id} の宣伝を、画像・動画を付けてXに出す`));
   assert.match(r.how, /遊ぶ様子の動画.*石を割って中身が見える瞬間/);
+  // 使える動画がないときは、先に動画を作るよう書く。投稿文は動画の「投稿の下書きにする」から使い、AIの下書き（動画に触れない文）は使わない
+  assert.match(r.how, /先に「動画を作る」/);
+  assert.match(r.how, /「投稿の下書きにする」/);
+  assert.match(r.how, /「AIに下書きを3つ作らせる」は.*使わない/);
   assert.equal(askMediaPost(id, "x", "もう一度"), null);
   db().prepare("DELETE FROM plan_requests WHERE project_id = ?").run(id);
 });
@@ -59,5 +63,19 @@ test("画像・動画: 自動投稿がオフでも、月の予算の上限に達
     db().prepare("DELETE FROM ai_calls WHERE purpose = '試し'").run();
     db().prepare("DELETE FROM plan_requests WHERE project_id = ?").run(id);
     saveSettings({ autoPost: keep.autoPost, monthlyBudgetJpy: keep.monthlyBudgetJpy });
+  }
+});
+
+test("画像・動画: 使える動画があれば、動画を作る手順は書かない（確かめで落ちた動画は数えない）", () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind) VALUES ('お餅', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool')").run().lastInsertRowid);
+  try {
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, 'f.mp4', 'h', 'c', '{}', 0)").run(id);
+    assert.match(mediaPostHow(id, "お餅", "のびる瞬間を見せる"), /先に「動画を作る」/);
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 2, 'f.mp4', 'h', 'c', '{}', 1)").run(id);
+    const how = mediaPostHow(id, "お餅", "のびる瞬間を見せる");
+    assert.doesNotMatch(how, /動画を作る/);
+    assert.match(how, /切り口: のびる瞬間を見せる/);
+  } finally {
+    db().prepare("DELETE FROM play_videos WHERE project_id = ?").run(id);
   }
 });

@@ -3,7 +3,7 @@ import { markSeen } from "./materials";
 import { limitTags } from "./hashtags";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
-import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, spreadJudgeAtMs, spreadResult, trafficCapacity, withActivity } from "./loop";
+import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
@@ -286,6 +286,17 @@ export function planPausesNew(): string | null {
 
 // ---- 計画を作る ----
 
+// 宣伝を集中する「上位3案件」から外す案件か（12/6 に運営者が決めた。訪問は多いのに使われていない #40 を、朝の計画が上位3案件として集中して宣伝していた）
+// 判断と同じ決まり（loop.ts の rateVerdict）で、利用が0か、利用率が目標の半分未満と言える量の訪問があるときだけ外す。理由を返す（外さないなら null）
+export const PROMO_TOP_BLOCKED = "宣伝の上位に入れない";
+export function promoTopBlocked(kind: ProjectRow["kind"], visits: number, uses: number, s = getSettings()): string | null {
+  const v = rateVerdict(visits, uses, targetRate(kind, s));
+  const c = CONV[kind];
+  if (v === "zero") return `訪問${visits}人で${c.noun}が0`;
+  if (v === "low") return `${c.rate}が目標の半分未満`;
+  return null;
+}
+
 type LivePj = ProjectRow & { v7: number; c7: number };
 
 function liveProjects(): LivePj[] {
@@ -349,7 +360,8 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     const posts = db().prepare("SELECT platform, COUNT(*) AS n, SUM(visits) AS v, MAX(posted_at) AS last FROM sns_posts WHERE project_id = ? AND status = 'posted' GROUP BY platform").all(p.id) as { platform: string; n: number; v: number; last: string }[];
     const pub = p.published_at ? Math.floor((Date.now() - Date.parse(p.published_at.replace(" ", "T") + "Z")) / 86_400_000) : null;
     const gate = improveBlocked(p);
-    return `- #${p.id} ${p.title}（${KIND_LABEL[p.kind]}${projectType(p) === "play" ? "・遊ぶツール" : ""}・対象: ${p.target}${pub !== null ? `・公開${pub}日目` : ""}・ページの自動改善: ${gate ? `できない（${gate.reason}）` : "できる"}）直近7日: 訪問${p.v7} ${CONV[p.kind].noun}${p.c7} / 累計: 訪問${t.visits} ${CONV[p.kind].noun}${t.signups}
+    const blocked = promoTopBlocked(p.kind, t.visits, t.signups, s);
+    return `- #${p.id} ${p.title}（${KIND_LABEL[p.kind]}${projectType(p) === "play" ? "・遊ぶツール" : ""}・対象: ${p.target}${pub !== null ? `・公開${pub}日目` : ""}・ページの自動改善: ${gate ? `できない（${gate.reason}）` : "できる"}）直近7日: 訪問${p.v7} ${CONV[p.kind].noun}${p.c7} / 累計: 訪問${t.visits} ${CONV[p.kind].noun}${t.signups}（${CONV[p.kind].rate}${(rateOf(t.visits, t.signups) * 100).toFixed(0)}%・目標${(targetRate(p.kind, s) * 100).toFixed(0)}%）${blocked ? `・${PROMO_TOP_BLOCKED}（${blocked}）` : ""}
   投稿: ${posts.map((x) => `${AUTO_PLATFORMS[x.platform as AutoPlatform]?.label ?? x.platform} ${x.n}件（そこからの訪問${x.v ?? 0}）`).join("・") || "まだなし"}${p.growth_focus ? `\n  集客の方針: ${p.growth_focus}` : ""}${funnelText(p) ? `\n  ${funnelText(p).replace(/\n/g, "\n  ")}` : ""}`;
   });
   const recentPosts = (db().prepare(
@@ -505,7 +517,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
       system: `あなたは「AIが自動でプロダクトを作る実験」の運営責任者です。毎朝、公開中の全案件と最近の結果を振り返り、今いちばんのネックを1つ決めて、今日1日にやることを決めます。決めたことは、そのまま自動で実行されます。
 ネック（bottleneck）は次から1つ: reach（届かない・訪問が少ない）/ use（訪問はあるが登録・利用されない）/ spread（使われるがシェアされない）/ pace（作るペースが合っていない）/ other
 今日できること（tasks）:
-- promo: 公開中の案件の宣伝の投稿（リンク付き）。project_id・platform・angle（切り口）を決める。宣伝は、直近7日の訪問か利用が多い上位3案件に集中する（薄く広く投稿すると、どの案件も判断できる量に届かないため）。それ以外の案件は週1件まで。ただし公開7日未満の案件は、まだ数字がないので例外として1〜2件出してよい。材料の「今日と明日がどんな日か」（曜日・祝日・天気）も宣伝する案件の選び方に使う: 雨・雪の日や土日・祝日など、家にいる人が多い日は、すでに公開している遊ぶツール（材料に「遊ぶツール」とある案件）の宣伝を優先する（新しく作るためではなく、今あるものの宣伝の選び方に使う。天気がない日は曜日・祝日だけで考える）。上位3案件は、反応が出ている場所を中心に、まだ試していない切り口を混ぜる。「すぐ使える文例・チェックリスト」（freebie）は、投稿の中で対象の人がそのまま使える文例・チェックリストを見せ、続きはツールやページで、とつなぐ切り口
+- promo: 公開中の案件の宣伝の投稿（リンク付き）。project_id・platform・angle（切り口）を決める。宣伝は、直近7日の利用（事前登録LPなら登録）が多い上位3案件に集中する（薄く広く投稿すると、どの案件も判断できる量に届かないため。利用が同じくらいなら訪問が多いほう）。訪問が多くても使われていない案件は、宣伝を増やしても成果にならないので、材料に「${PROMO_TOP_BLOCKED}」とある案件は上位3案件に入れない（ページかツールの直しを先にする）。それ以外の案件は週1件まで。ただし公開7日未満の案件は、まだ数字がないので例外として1〜2件出してよい。材料の「今日と明日がどんな日か」（曜日・祝日・天気）も宣伝する案件の選び方に使う: 雨・雪の日や土日・祝日など、家にいる人が多い日は、すでに公開している遊ぶツール（材料に「遊ぶツール」とある案件）の宣伝を優先する（新しく作るためではなく、今あるものの宣伝の選び方に使う。天気がない日は曜日・祝日だけで考える）。上位3案件は、反応が出ている場所を中心に、まだ試していない切り口を混ぜる。「すぐ使える文例・チェックリスト」（freebie）は、投稿の中で対象の人がそのまま使える文例・チェックリストを見せ、続きはツールやページで、とつなぐ切り口
 - plain: 宣伝ではない普通の投稿（リンクなし。運営アカウント「Hitoride」の投稿）。platform と angle（話題）を決める。話題は次のどれか: 実験の記録（本物の数字）/ 作る裏側（実際にあった出来事）/ 案件の対象の人に役立つ小ネタ / そのまま使える文例・チェックリスト / 気軽な問いかけ
 - promo と plain には、切り口の型（type）も付ける: ${Object.entries(ANGLE_TYPES).map(([k, v]) => `${k}（${v}）`).join(" / ")}
 - improve: 集客中の案件のページ（ツールなら画面）を直す。project_id と angle（何をどう直すか、具体的に）を決める。1日1件まで。訪問がある程度あるのに登録・利用されない案件で、材料に「ページの自動改善: できる」とある案件だけ。結果が「held」（直したが承認待ちで未公開）の改善は、公開ページは変わっていないので、改善の効果として数字を読まない
@@ -737,12 +749,20 @@ function taskLessons(t: TaskRow, version: number | null) {
   recordLessonUses(raw, { allowed, scene: "朝会", modelId: null, projectId: t.project_id, kind, refId: kind === "improve" ? version : t.id });
 }
 
+// 画像・動画の宣伝のお願いの手順。投稿文は、動画ごとにある「投稿文の案」（動画に合わせて書いた文）を「投稿の下書きにする」で専用リンク付きの下書きに入れて使う
+// 「AIに下書きを作らせる」は自動の投稿と同じ指示で、動画に触れない文になるので使わない（12/6 に運営者が決めた。お願いの時点で AI は呼ばない）
+export function mediaPostHow(projectId: number, title: string, angle: string): string {
+  const hasVideo = !!db().prepare("SELECT 1 FROM play_videos WHERE project_id = ? AND ok = 1").get(projectId);
+  const first = hasVideo ? "" : "まだ使える動画がないので、先に「動画を作る」（約20円）。";
+  return `${first}案件の画面（/projects/${projectId}「${title.slice(0, 30)}」）の「遊ぶ様子の動画」で、動画を保存し、その動画の「投稿の下書きにする」で、動画に合わせた投稿文を専用リンク付きで下書きに入れる。下の「SNSで広める」でその下書きを動画と一緒に手で投稿し、投稿したら記録する（「AIに下書きを3つ作らせる」は、動画に触れない文になるので使わない）。切り口: ${angle.slice(0, 200)}（投稿文は、必要ならこの切り口に合わせて直す）`.slice(0, 600);
+}
+
 // 画像・動画を付けた宣伝を、運営者に頼む（提案箱。案件の画面の「遊ぶ様子の動画」から落として、手で投稿してもらう）
 export function askMediaPost(projectId: number, platform: AutoPlatform, angle: string, planId: number | null = null): number | null {
   const title = (db().prepare("SELECT title FROM projects WHERE id = ?").get(projectId) as { title: string } | undefined)?.title ?? "";
   return addProposal({
     title: `#${projectId} の宣伝を、画像・動画を付けて${AUTO_PLATFORMS[platform]?.label ?? platform}に出す`,
-    how: `案件の画面（/projects/${projectId}「${title.slice(0, 30)}」）の「遊ぶ様子の動画」から動画（なければ「動画を作る」）か画像を落とし、次の切り口で手で投稿する: ${angle}`.slice(0, 600),
+    how: mediaPostHow(projectId, title, angle),
     why: "朝会が、画像・動画を見せたい宣伝として予定に入れた。自動の投稿は文だけで、画像・動画は付けられない（12/4 に、画像・動画の宣伝は運営者の手で出すと決めた）",
     target: "human", source: "plan", proposer: null, scene: "朝会", planId, projectId,
   });
