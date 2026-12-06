@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { planPausedForHot } from "../src/lib/plan";
-import { aimBlocks, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom } from "../src/lib/loop";
+import { aimBlocks, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, slotCounts, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom, waitingCounts } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
   Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at, created_at)
@@ -49,7 +49,7 @@ test("広がる: 毎日の自動は1日1本まで（人が頼んだときは1日
   assert.equal(spreadRoom({ daily: true }), 1);
   // 同時の上限
   saveSettings({ spreadMaxLive: 1 });
-  assert.match(aimBlocks().spread ?? "", /集客中の「広がる」の案件が1件で、上限（1件）/);
+  assert.match(aimBlocks().spread ?? "", /「広がる」の案件が集客中1件で、集客中の上限（1件）/);
   assert.equal(spreadRoom(), 0);
   saveSettings({ spreadMaxLive: 7 });
 });
@@ -133,14 +133,14 @@ test("広がる: 初めて公開したときに、最初の届け方を運営者
 
 test("広がる（PR #85 の ai-review の指摘）: 案件を作る直前に上限を確かめ直し、作るたびに残りを減らす", () => {
   // 会議の前は「広がる」をあと2件作れた。会議の間に、お休みの1件を集客に戻して、残りは1件になった
-  saveSettings({ spreadMaxLive: liveCounts().spread + 2, spreadPerDay: 100 });
+  saveSettings({ spreadMaxLive: slotCounts().spread + 2, spreadPerDay: 100 });
   add({ aim: "spread", createdDaysAgo: 3 });
   const gate = createGate({ daily: true });
   assert.equal(gate("spread"), null);
   assert.match(gate("spread") ?? "", /今回作ってよい「広がる」の件数に達しています/);
   // ほかのねらいは、集客中の上限で確かめる
   saveSettings({ maxLive: 0 });
-  assert.match(createGate()("useful") ?? "", /集客中の案件（「広がる」以外）/);
+  assert.match(createGate()("useful") ?? "", /「広がる」以外の案件が集客中/);
   saveSettings({ spreadMaxLive: 7, spreadPerDay: 1, maxLive: 2 });
 });
 
@@ -396,4 +396,41 @@ test("当たりの兆しで休む日: 宣伝も直しも予定にない兆しの
   const r = pausedDaily("当たりの兆し", { spreadOnPause: true, blocks: {}, used: [], hot: planPausedForHot() });
   assert.ok("blocks" in r && !r.blocks.spread && !!r.blocks.useful);
   clear();
+});
+
+// 作っている途中・公開待ちの案件と、空き待ちのお休みも、集客中の上限に数える（12/6 に運営者が決めた。作っている途中の案件が公開されると上限を超えていたため）
+test("広がる: 作っている途中・空き待ちのお休みも上限に数え、人の作業待ちで止まっている案件は数えない", () => {
+  // 前のテストの案件は消さずに、今の数を土台にして数える
+  const base = slotCounts();
+  const baseWait = waitingCounts().spread;
+  saveSettings({ spreadMaxLive: base.spread + baseWait + 3, spreadPerDay: 100 });
+  const ids: number[] = [];
+  ids.push(add({ stage: "live" }));
+  const making = add({ stage: "lp" });
+  ids.push(making);
+  // 人の作業待ちで止まっている案件は、枠をふさがない
+  const needs = add({ stage: "idea" });
+  ids.push(needs);
+  db().prepare("UPDATE projects SET needs = '[\"storage\"]', needs_done = 0 WHERE id = ?").run(needs);
+  assert.equal(slotCounts().making.spread, base.making.spread + 1);
+  assert.equal(slotCounts().spread, base.spread + 2);
+  assert.equal(spreadRoom(), 1);
+  assert.equal(aimBlocks().spread, undefined);
+  // 空き待ちのお休みが1件あると、新しい「広がる」より先に戻すので、作れない
+  const waiting = add({ stage: "hold" });
+  ids.push(waiting);
+  db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', datetime('now', '-9 days'))").run(waiting);
+  db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold-review-wait', 'm', datetime('now', '-1 days'))").run(waiting);
+  assert.equal(waitingCounts().spread, baseWait + 1);
+  assert.equal(spreadRoom(), 0);
+  assert.match(aimBlocks().spread ?? "", /空きを待っているお休み\d+件で、集客中の上限（\d+件）に達しています（空き待ちのお休みを、新しい案件より先に集客へ戻す）/);
+  // お休みにし直した（空き待ちの記録より新しいお休み）ものは、空き待ちに数えない
+  db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', datetime('now', '+1 seconds'))").run(waiting);
+  assert.equal(waitingCounts().spread, baseWait);
+  // 作っていた案件が公開されても、数は変わらない（公開で上限を超えない）
+  db().prepare("UPDATE projects SET stage = 'live' WHERE id = ?").run(making);
+  assert.equal(slotCounts().spread, base.spread + 2);
+  db().prepare(`DELETE FROM events WHERE project_id IN (${ids.join(",")})`).run();
+  db().prepare(`DELETE FROM projects WHERE id IN (${ids.join(",")})`).run();
+  saveSettings({ spreadMaxLive: 7, spreadPerDay: 1 });
 });

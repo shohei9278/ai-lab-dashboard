@@ -2,7 +2,7 @@ import { GuardError, callJson, isObj, isStr } from "./ai";
 import { AIMS, isAim } from "./aims";
 import { db, getSettings, type ProjectRow } from "./db";
 import { judgeBasis } from "./judgeBasis";
-import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, liveCounts, logEvent, projectTotals, rateOf, rateVerdict, resumeProject, spreadResult, targetRate } from "./loop";
+import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, logEvent, projectTotals, rateOf, rateVerdict, resumeProject, slotCounts, spreadResult, targetRate } from "./loop";
 
 // 再開日のないお休みの見直し（12/5 に運営者が決めた）
 // - 再開日を決めずに集客をお休みにした案件が、結論のないまま残り続けていた（撤退0件・教訓0件・お休み29件）
@@ -23,14 +23,22 @@ const isReview = (v: unknown): v is Review => isObj(v) && (v.decision === "resum
 
 // 集客中の空き（12/6 に運営者が決めた。お休みの見直しで1日に8件を戻し、集客中が19件に増えて、流入が分散していたため）
 // 戻すのは、その案件の種類（「広がる」かそれ以外か）の集客中の上限（設定の maxLive・spreadMaxLive）に空きがあるときだけ
+// 作っている途中・公開待ちの案件も数える（公開されたときに上限を超えないように。12/6 に運営者が決めた。loop.ts の slotCounts）
 export function liveRoom(p: Pick<ProjectRow, "aim">): { room: number; note: string } {
   const s = getSettings();
-  const c = liveCounts();
-  const spread = p.aim === "spread";
-  const n = spread ? c.spread : c.normal;
-  const max = spread ? s.spreadMaxLive : s.maxLive;
-  return { room: max - n, note: `集客中の${spread ? "「広がる」" : "「広がる」以外"}の案件 ${n}件・上限 ${max}件` };
+  const c = slotCounts();
+  const kind = p.aim === "spread" ? "spread" : "normal";
+  const n = c[kind];
+  const making = c.making[kind];
+  const max = kind === "spread" ? s.spreadMaxLive : s.maxLive;
+  return { room: max - n, note: `集客中の${kind === "spread" ? "「広がる」" : "「広がる」以外"}の案件 ${n - making}件${making ? `・作っている途中 ${making}件` : ""}・上限 ${max}件` };
 }
+// 空き待ちの期限（12/6 に運営者が決めた。お休み中は宣伝しないので数字が動かず、空きが出ないと空き待ちのまま残り続けるため）
+// 空き待ちになってから WAIT_MAX_DAYS 日たっても空きが出なければ、決まりで撤退にする（AI を呼ばない。撤退してもツールは公開のまま）
+export const WAIT_MAX_DAYS = 7;
+// 空き待ちになった時刻（このお休みのあとの最初の「空き待ち」の記録。なければ null）
+const waitingSince = (p: Pick<HeldRow, "id" | "held_at">): string | null =>
+  (db().prepare("SELECT MIN(at) AS at FROM events WHERE project_id = ? AND kind = 'hold-review-wait' AND at >= ?").get(p.id, p.held_at) as { at: string | null }).at;
 // 空きを待っているお休み（このお休みのあとに「空き待ち」にしたもの）
 const waitingRoom = (p: Pick<HeldRow, "id" | "held_at">) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-wait' AND at >= ?").get(p.id, p.held_at);
 // 空き待ちにする（同じお休みで2回は記録しない）
@@ -143,7 +151,15 @@ export async function applyHoldRule(p: HeldRow, now = Date.now()): Promise<"resu
   // 撤退の決まりは、空き待ちのものにも効かせる（数字がはっきり悪くなったら終わりにする）
   if (rule?.decision !== "kill" && waitingRoom(p)) {
     const r = liveRoom(p);
-    if (r.room <= 0) return "waiting";
+    if (r.room <= 0) {
+      const since = waitingSince(p);
+      const waited = since ? Math.floor((now - utcMs(since)) / 86_400_000) : 0;
+      if (waited < WAIT_MAX_DAYS) return "waiting";
+      const reason = `集客に戻すと決まってから${waited}日、空きを待ったが、集客中に空きが出なかった（${r.note}）`;
+      logEvent(p.id, "system", "hold-review-rule", `お休みの見直し（${days}日）: ${reason}ので、撤退にします`);
+      await concludeOrAsk(p.id, `お休みの見直し（${days}日）: ${reason}`);
+      return "kill";
+    }
     resumeFromHold(p, "system", `お休みの見直しで、空きができたので集客に戻しました（${r.note}）`);
     return "resume";
   }
@@ -204,7 +220,11 @@ export async function reviewUndecidedHolds(now = Date.now(), ask: typeof callJso
   g.__aiLabHoldReviewing = true;
   try {
     let left = HOLD_REVIEWS_PER_DAY - reviewedToday();
-    for (const row of undecidedHolds()) {
+    // 空き待ちは、利用率の高いものから先に戻す（空きは少ないので、よく使われているものに回す。12/6 に運営者が決めた）
+    const rows = undecidedHolds();
+    const waiting = rows.filter((r) => waitingRoom(r)).map((r) => { const t = projectTotals(r.id); return { r, rate: rateOf(t.visits, t.signups) }; })
+      .sort((a, b) => b.rate - a.rate || a.r.id - b.r.id).map((x) => x.r);
+    for (const row of [...waiting, ...rows.filter((r) => !waitingRoom(r))]) {
       if (buildingNow(row.id)) continue;
       // 取り出したあとに段階が変わっていたら（人が戻した・撤退にした）飛ばす
       if (getProject(row.id)?.stage !== "hold") continue;
