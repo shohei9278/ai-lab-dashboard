@@ -295,7 +295,8 @@ export const VIRAL_QUERIES_EN = [
 // 取り込む下限（いいね）と、言葉ごとに取り込む最大の件数（反応の大きい順）
 // 前は「いいね50以上」の固い線だったが、生まれたばかりの投稿ではほとんど超えず、0件の日が続いた
 export const VIRAL_MIN_LIKES = 20;
-export const VIRAL_PICKS = { ja: 7, en: 3 } as const;
+// 1回の検索で取り込む件数（日本語14件・英語6件の20件）。アイデア出しに1日12件渡すのに、10件・7日に1回では材料がすぐ尽きるため、20件にした（12/6 に運営者が決めた）
+export const VIRAL_PICKS = { ja: 14, en: 6 } as const;
 
 // 1回の検索（話題の投稿と「欲しい」の声）で読む投稿の数。X の API は、読んだ投稿1件ごとに費用がかかる
 export function searchReads(s: { viralPerQuery: number; wantsPerQuery: number }): number {
