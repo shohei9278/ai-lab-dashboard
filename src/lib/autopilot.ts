@@ -31,6 +31,19 @@ export function applyAutopilot(s: Settings, level: AutopilotLevel): Settings {
   return { ...s, dailyIdeaCount: Math.min(s.dailyIdeaCount, 1), spreadPerDay: Math.min(s.spreadPerDay, 1), illustrations: false, playVideoOnPublish: false, deepPerWeek: 0 };
 }
 
+// その段階で、人が決めた値から実際に変わるもの（知らせに書く。もともとオフ・少ない設定を「止めた」「減らした」と書かないように。
+// 12/6 に、公開のときの動画がもともとオフなのに「止めました」と知らせていた）
+export function autopilotChanges(s: Settings, level: AutopilotLevel): string {
+  const a = applyAutopilot({ ...s, budgetAutopilot: true }, level);
+  const out: string[] = [];
+  if (a.dailyIdeaCount < s.dailyIdeaCount) out.push(`アイデアの数 1社${a.dailyIdeaCount}件（設定は${s.dailyIdeaCount}件）`);
+  if (a.spreadPerDay < s.spreadPerDay) out.push(`「広がる」 1日${a.spreadPerDay}件まで（設定は${s.spreadPerDay}件）`);
+  if (a.deepPerWeek < s.deepPerWeek) out.push(a.deepPerWeek ? `じっくり案件 週${a.deepPerWeek}件まで（設定は${s.deepPerWeek}件）` : "じっくり案件 止める");
+  if (s.illustrations && !a.illustrations) out.push("イラスト 止める");
+  if (s.playVideoOnPublish && !a.playVideoOnPublish) out.push("公開のときの動画 止める");
+  return out.length ? `次のとおり絞りました: ${out.join("・")}` : "今の設定では、絞るものはありません（どれも、もともと少ないかオフです）";
+}
+
 // 費用のかかる設定を読む所は、getSettings の代わりにこれを使う（設定の画面には、人が決めた値をそのまま出す）
 export function autoSettings(): Settings {
   const s = getSettings();
@@ -45,9 +58,7 @@ export function autopilotTick(): void {
   const before = (Object.hasOwn(AUTOPILOT_LABEL, s.autopilotLevel) ? s.autopilotLevel : "normal") as AutopilotLevel;
   if (level === before) return;
   saveSettings({ autopilotLevel: level });
-  const what = level === "normal" ? "人が決めた設定の値に戻しました"
-    : level === "careful" ? "アイデアの数を半分に、じっくり案件を週1件までにし、公開のときの動画を止めました"
-    : "アイデアの数を1社1件に、「広がる」を1日1件までにし、イラスト・公開のときの動画・じっくり案件を止めました";
+  const what = level === "normal" ? "人が決めた設定の値に戻しました" : autopilotChanges(s, level);
   logEvent(null, "system", "autopilot",
     `予算の自動運転: 「${AUTOPILOT_LABEL[before]}」から「${AUTOPILOT_LABEL[level]}」にしました（${s.budgetAutopilot ? `月末の見込み 約${Math.round(b.projected).toLocaleString("ja-JP")}円・予算 ${b.budget.toLocaleString("ja-JP")}円・${Math.round(pace * 100)}%` : "自動運転をオフにしたため"}）。${what}`);
 }
