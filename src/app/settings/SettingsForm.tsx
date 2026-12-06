@@ -1,7 +1,7 @@
 "use client";
 
 import { NOTIFY_KINDS } from "@/lib/notifyKinds";
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useEffect, useState } from "react";
 import type { ApprovalMode, Settings } from "@/lib/db";
 import { AIMS, AIM_KEYS, GENRES, genresOf, type Aim } from "@/lib/aims";
@@ -24,7 +24,7 @@ const AUTOPILOT_LABEL: Record<string, string> = { normal: "ふつう", careful: 
 export function SettingsForm({ initial, autopilotNow, models, publishing, snsReady, notifyReady, backups }: {
   initial: Settings; autopilotNow: string; models: { id: string; label: string; ok: boolean }[]; publishing: boolean; snsReady: { key: string; label: string; ok: boolean; free: boolean; promoYen: number; plainYen: number }[]; notifyReady: boolean; backups: { files: string[]; offsite: { file: string; at: string } | null } | null;
 }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [v, setV] = useState({
     ...initial,
     targetPct: Math.round(initial.targetSignupRate * 1000) / 10,
@@ -74,7 +74,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
     const data = await res.json();
     setMsg(res.ok ? "保存しました" : data.error);
     if (res.ok) setSaved(JSON.stringify(v));
-    router.refresh();
+    refresh();
   }
 
   const input = "num block w-32 rounded-lg border border-line bg-surface px-2 py-1";

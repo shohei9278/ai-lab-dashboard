@@ -1,12 +1,12 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 // 撤退した案件で、事前登録してくれた人に「開発しないことになった」と伝え、メールアドレスを消す
 // 送るのは、あなたのメールから（ここでは宛先と文面を用意するだけ）
 export function NotifyCard({ projectId, count, template }: { projectId: number; count: number; template: { subject: string; body: string } }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [emails, setEmails] = useState<string[] | null>(null);
   const [subject, setSubject] = useState(template.subject);
   const [body, setBody] = useState(template.body);
@@ -68,7 +68,7 @@ export function NotifyCard({ projectId, count, template }: { projectId: number; 
             if (!window.confirm(`連絡が済んだので、${count}人のメールアドレスを削除しますか？（元に戻せません）`)) return;
             setBusy("削除しています…");
             setError(null);
-            try { await call("notify-done"); router.refresh(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+            try { await call("notify-done"); refresh(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
             setBusy(null);
           }}
           className="rounded-lg px-3 py-1.5 text-sm font-medium"

@@ -1,11 +1,12 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { useRouterRefresh } from "./RefreshProvider";
 
 // /api/loop を呼んで画面を更新する。AIを呼ぶ操作は数秒〜数十秒かかるので、待ち表示を出す
+// 画面の読み直しが終わるまで、待ち表示を出し続ける（RefreshProvider。12/6 に運営者が決めた）
 export function useLoopAction() {
-  const router = useRouter();
+  const { refresh, refreshing } = useRouterRefresh();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,7 +24,7 @@ export function useLoopAction() {
         setError(data.error ?? "エラーが発生しました");
         return false;
       }
-      router.refresh();
+      refresh();
       return true;
     } catch {
       setError("通信に失敗しました");
@@ -33,7 +34,7 @@ export function useLoopAction() {
     }
   }
 
-  return { run, busy, error };
+  return { run, busy: busy ?? (refreshing ? "画面を更新しています…" : null), error };
 }
 
 export function BusyNote({ busy, error }: { busy: string | null; error: string | null }) {

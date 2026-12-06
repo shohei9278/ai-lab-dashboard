@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 import type { InterventionRow } from "@/lib/interventions";
 
@@ -10,7 +10,7 @@ const field = "mt-1 block w-full rounded-lg border border-line bg-surface px-2 p
 
 // 記録を足す・あとから直す（書いた内容は公開される）。edit を渡すと、その記録を直す
 export function InterventionForm({ edit }: { edit?: InterventionRow }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const start = edit
     ? { title: edit.title, happened: edit.happened, noticed: edit.noticed, decision: edit.decision, result: edit.result ?? "", commit: edit.commit_sha ?? "", kind: edit.kind, day: edit.day }
     : EMPTY;
@@ -32,7 +32,7 @@ export function InterventionForm({ edit }: { edit?: InterventionRow }) {
       setV(EMPTY);
       setFound([]);
     }
-    router.refresh();
+    refresh();
   };
   return (
     <details className={edit ? "mt-2 rounded-lg border border-line p-3" : "card p-4"} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -68,7 +68,7 @@ export function InterventionForm({ edit }: { edit?: InterventionRow }) {
 
 // 間違えて入れた記録を消す
 export function HideIntervention({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [failed, setFailed] = useState(false);
   return (
     <button
@@ -78,7 +78,7 @@ export function HideIntervention({ id }: { id: number }) {
         setFailed(false);
         const res = await fetch("/api/interventions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "hide", id }) }).catch(() => null);
         if (!res?.ok) return setFailed(true);
-        router.refresh();
+        refresh();
       }}
     >
       {failed ? "消せませんでした（もう一度）" : "消す"}
@@ -88,7 +88,7 @@ export function HideIntervention({ id }: { id: number }) {
 
 // AIの提案への答え（やった・見送りとひとこと）を、あとから直す
 export function EditAnswer({ id, status, note }: { id: number; status: "done" | "declined"; note: string | null }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [s, setS] = useState(status);
   const [n, setN] = useState(note ?? "");
   const [open, setOpen] = useState(false);
@@ -98,7 +98,7 @@ export function EditAnswer({ id, status, note }: { id: number; status: "done" | 
     const res = await fetch("/api/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ answer: { id, status: s, note: n, edit: true } }) }).catch(() => null);
     if (!res?.ok) return setError("直せませんでした");
     setOpen(false);
-    router.refresh();
+    refresh();
   };
   return (
     <details className="mt-1" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>

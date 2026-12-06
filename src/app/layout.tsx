@@ -7,6 +7,7 @@ import { ActivityBadge } from "@/components/ActivityBadge";
 import { AppShell } from "@/components/AppShell";
 import { SideNav, type NavGroup } from "@/components/SideNav";
 import { GuestGuard } from "@/components/GuestGuard";
+import { RefreshProvider } from "@/components/RefreshProvider";
 import { isOwner } from "@/lib/viewer";
 import { LogoutButton } from "./login/LoginForm";
 import "./globals.css";
@@ -50,6 +51,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   return (
     <html lang="ja">
       <body className="antialiased" style={FONT_VARS}>
+        <RefreshProvider>
         <AppShell
           nav={
             <SideNav
@@ -69,6 +71,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         >
           {children}
         </AppShell>
+        </RefreshProvider>
       </body>
     </html>
   );

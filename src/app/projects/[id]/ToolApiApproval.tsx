@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import type { ApiNeedView } from "@/lib/toolApiApproval";
 import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
@@ -10,7 +10,7 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 // digest: 画面に出した決まり一式と鍵の登録の印。承認のときに送り、サーバーの今のものと違えば止まる（apiNeedsDigest）
 // approvedAll: 承認の一式が、今の要るものの一式とぴったり同じか（サーバーの apiNeedsApproved。消した API の承認が残っていれば false）
 export function ToolApiApproval({ id, apis, digest, approvedAll }: { id: number; apis: ApiNeedView[]; digest: string; approvedAll: boolean }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const { run, busy, error } = useLoopAction();
   const [present, setPresent] = useState<Record<string, boolean> | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -28,7 +28,7 @@ export function ToolApiApproval({ id, apis, digest, approvedAll }: { id: number;
       const res = await fetch("/api/loop", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "api-keys", projectId: id }) });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) setCheckError(d.error ?? "確かめられませんでした");
-      else { setPresent(d.present ?? {}); router.refresh(); }
+      else { setPresent(d.present ?? {}); refresh(); }
     } catch {
       setCheckError("通信に失敗しました");
     } finally {

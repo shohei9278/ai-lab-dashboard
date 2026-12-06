@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 type Option = { id: string; label: string };
@@ -10,7 +10,7 @@ export type NoteDraft = { id?: number; topic: string; certainty: string; title: 
 export function NoteEditor({ initial, topics, certainties, projects, onDone }: {
   initial: NoteDraft; topics: Option[]; certainties: Option[]; projects: { id: number; title: string }[]; onDone?: () => void;
 }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [v, setV] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +29,7 @@ export function NoteEditor({ initial, topics, certainties, projects, onDone }: {
     if (!res?.ok) return setError(data.error ?? "保存できませんでした");
     if (!v.id) setV({ ...initial, title: "", body: "" });
     onDone?.();
-    router.refresh();
+    refresh();
   }
 
   const field = "block w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm";
@@ -59,7 +59,7 @@ export function NoteEditor({ initial, topics, certainties, projects, onDone }: {
 
 // 一覧の1件ぶんの「直す」「消す」
 export function NoteActions({ draft, topics, certainties, projects }: { draft: NoteDraft; topics: Option[]; certainties: Option[]; projects: { id: number; title: string }[] }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [editing, setEditing] = useState(false);
   if (editing) {
     return <div className="mt-3 border-t border-line pt-3"><NoteEditor initial={draft} topics={topics} certainties={certainties} projects={projects} onDone={() => setEditing(false)} /></div>;
@@ -72,7 +72,7 @@ export function NoteActions({ draft, topics, certainties, projects }: { draft: N
         onClick={async () => {
           if (!window.confirm(`「${draft.title}」を消しますか？`)) return;
           await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "delete", id: draft.id }) });
-          router.refresh();
+          refresh();
         }}
         className="text-ink-2 underline"
       >
@@ -84,7 +84,7 @@ export function NoteActions({ draft, topics, certainties, projects }: { draft: N
 
 // 定例会議で保留した教訓を、AIに渡す教訓に戻す（lessons.ts）
 export function RestoreLesson({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="text-xs">
@@ -101,7 +101,7 @@ export function RestoreLesson({ id }: { id: number }) {
               setError(body.error ?? `戻せませんでした（${res.status}）`);
               return;
             }
-            router.refresh();
+            refresh();
           } catch {
             setError("通信できませんでした。もう一度押してください");
           }

@@ -1,0 +1,51 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { createContext, useContext, useId, useState, useTransition } from "react";
+
+// ボタンを押したあとの画面の読み直し（12/6 に運営者が決めた。ボタンの反応が悪いときがあったため）
+// - 前は、処理が終わった時点で待ち表示を消し、読み直し（router.refresh）の終わりを待っていなかった。本番では読み直しに 0.3〜1秒ほどかかり、
+//   その間は押す前の画面のままボタンも押せるので、「押したのに何も起きない」と感じて押し直すことがあった
+// - 読み直しを transition の中で行い、終わるまで画面の上に「更新中」を出し、ボタンを押せなくする
+// - 定期の読み直し（AutoRefresh・ActivityBadge）は、裏の更新なので、ここを通さない
+// - 「更新中」の表示とボタンを押せなくするのは画面全体。押したボタンの横の待ち表示は、押した所だけに出す（by で、誰が読み直しを始めたかを持つ）
+type Refresh = { refresh: () => void; refreshing: boolean };
+type Shared = { refresh: (by: string) => void; refreshing: boolean; by: string | null };
+const RefreshContext = createContext<Shared | null>(null);
+
+export function RefreshProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const [refreshing, startTransition] = useTransition();
+  const [by, setBy] = useState<string | null>(null);
+  const refresh = (who: string) => {
+    setBy(who);
+    startTransition(() => router.refresh());
+  };
+  return (
+    <RefreshContext.Provider value={{ refresh, refreshing, by }}>
+      {children}
+      {refreshing && (
+        <>
+          <style>{`main button, main select, main input[type=submit] { pointer-events: none }`}</style>
+          <div role="status" aria-live="polite" className="pointer-events-none">
+            <div className="fixed inset-x-0 top-0 z-50 h-0.5 animate-pulse bg-accent" />
+            {/* 右上はスマホの「メニュー」に重なるので、下の真ん中に出す */}
+            <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink-2 shadow">
+              <span aria-hidden className="mr-1 inline-block animate-spin">◐</span>画面を更新しています
+            </div>
+          </div>
+        </>
+      )}
+    </RefreshContext.Provider>
+  );
+}
+
+// 押したボタンのあとで画面を読み直す。refreshing は、この呼び出し元が始めた読み直しの間だけ true
+export function useRouterRefresh(): Refresh {
+  const ctx = useContext(RefreshContext);
+  const id = useId();
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  if (!ctx) return { refresh: () => startTransition(() => router.refresh()), refreshing: pending };
+  return { refresh: () => ctx.refresh(id), refreshing: ctx.refreshing && ctx.by === id };
+}

@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 // 今すぐ会議: 議題と出席者を決めて、AIの社員に会議をしてもらう
 export function MeetingForm({ members, running }: { members: { id: string; label: string; color: string }[]; running: string | null }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [topic, setTopic] = useState("");
   const [picked, setPicked] = useState(members.map((m) => m.id));
   const [msg, setMsg] = useState<string | null>(null);
@@ -30,7 +30,7 @@ export function MeetingForm({ members, running }: { members: { id: string; label
         setBusy(false);
         if (!res.ok) return setMsg(data.error ?? "開けませんでした");
         setTopic("");
-        router.refresh();
+        refresh();
       }}
     >
       <textarea

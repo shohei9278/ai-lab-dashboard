@@ -1,12 +1,12 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useEffect, useState } from "react";
 
 const post = (body: unknown) => fetch("/api/viral", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 export function DeleteViral({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   return (
     <button
       type="button"
@@ -14,7 +14,7 @@ export function DeleteViral({ id }: { id: number }) {
       onClick={async () => {
         if (!confirm("この投稿を消しますか？")) return;
         await post({ deleteId: id });
-        router.refresh();
+        refresh();
       }}
     >
       消す
@@ -40,7 +40,7 @@ export function ViralBookmarklet() {
 
 // URLを貼る（1行に1つ）
 export function AddViral() {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [text, setText] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   return (
@@ -56,7 +56,7 @@ export function AddViral() {
             const res = await post({ urls: text.split(/\s+/) });
             const data = await res.json().catch(() => ({}));
             setMsg(res.ok ? (data.added ? `${data.added}件を受け付けました` : "新しく追加できる投稿はありませんでした（Xの投稿のURLか、もう入っていないか確かめてください）") : data.error ?? "受け付けられませんでした");
-            if (res.ok) { setText(""); router.refresh(); }
+            if (res.ok) { setText(""); refresh(); }
           }}
         >
           取り込む
@@ -71,7 +71,7 @@ export function AddViral() {
 export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wantsPerQuery, viralQueries, wantQueries, ready }: {
   enabled: boolean; everyDays: number; hour: number; perQuery: number; lagDays: number; wantsPerQuery: number; viralQueries: number; wantQueries: number; ready: boolean;
 }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [on, setOn] = useState(enabled);
   const [every, setEvery] = useState(everyDays);
   const [n, setN] = useState(perQuery);
@@ -81,7 +81,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
   const [msg, setMsg] = useState<string | null>(null);
   const save = async (patch: Record<string, unknown>) => {
     await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
-    router.refresh();
+    refresh();
   };
   const yenOf = (posts: number) => Math.round(posts * 0.005 * 150);
   const yen = yenOf(viralQueries * n + (w > 0 ? wantQueries * w : 0));
@@ -128,7 +128,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
             const data = await res.json().catch(() => ({}));
             setBusy(false);
             setMsg(res.ok ? `${data.read}件を読み、話題の投稿を${data.added}件・「欲しい」の声を${data.wants}件取り込みました${data.wantsError ? `（声の検索は失敗: ${data.wantsError}）` : ""}` : data.error ?? "検索できませんでした");
-            router.refresh();
+            refresh();
           }}
         >
           {busy ? "検索しています…" : `今すぐ検索する（約${yen}円）`}
@@ -140,7 +140,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
 }
 
 export function DeleteWant({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   return (
     <button
       type="button"
@@ -148,7 +148,7 @@ export function DeleteWant({ id }: { id: number }) {
       onClick={async () => {
         if (!confirm("この声をアイデア出しに使わないようにしますか？")) return;
         await post({ deleteWantId: id });
-        router.refresh();
+        refresh();
       }}
     >
       外す

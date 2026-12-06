@@ -1,11 +1,11 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 // 今日の日報を今すぐ書く
 export function WriteDiary({ label }: { label: string }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -21,7 +21,7 @@ export function WriteDiary({ label }: { label: string }) {
           const data = (await res.json().catch(() => ({}))) as { error?: string };
           setBusy(false);
           if (!res.ok) setError(data.error ?? "書けませんでした");
-          router.refresh();
+          refresh();
         }}
       >
         {busy ? "AIが書いています（1分ほど）…" : label}

@@ -1,12 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 const post = (body: unknown) => fetch("/api/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 export function CancelTask({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   return (
     <button
       type="button"
@@ -14,7 +15,7 @@ export function CancelTask({ id }: { id: number }) {
       onClick={async () => {
         if (!confirm("この予定を取りやめますか？")) return;
         await post({ cancelTaskId: id });
-        router.refresh();
+        refresh();
       }}
     >
       取りやめる
@@ -24,7 +25,7 @@ export function CancelTask({ id }: { id: number }) {
 
 // 今日の計画を作る・作り直す（まだ実行していない予定は取りやめになる）
 export function Replan({ label }: { label: string }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -40,7 +41,7 @@ export function Replan({ label }: { label: string }) {
           const data = (await res.json().catch(() => ({}))) as { error?: string };
           setBusy(false);
           if (!res.ok) setError(data.error ?? "作れませんでした");
-          router.refresh();
+          refresh();
         }}
       >
         {busy ? "AIが考えています（1〜2分）…" : label}
@@ -52,12 +53,12 @@ export function Replan({ label }: { label: string }) {
 
 // AIだけで出した投稿に、あとから印を付ける（ダメなら理由も。次の計画で同じ書き方を避けさせる）
 export function ReviewPost({ table, id, current }: { table: "sns_posts" | "plan_tasks"; id: number; current: string | null }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const send = async (verdict: "ok" | "bad") => {
     const note = verdict === "bad" ? window.prompt("どこがダメでしたか？（次の投稿でAIに避けさせます。空でも可）") : "";
     if (note === null) return;
     await post({ review: { table, id, verdict, note } });
-    router.refresh();
+    refresh();
   };
   return (
     <span className="inline-flex gap-2 text-xs">
@@ -69,12 +70,12 @@ export function ReviewPost({ table, id, current }: { table: "sns_posts" | "plan_
 
 // 提案箱の提案（AIからのお願い）に答える
 export function AnswerRequest({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const send = async (status: "done" | "declined") => {
     const note = window.prompt(status === "done" ? "やったこと・気づいたこと（空でも可）" : "見送る理由（空でも可。AIが次から同じ提案を避けます）");
     if (note === null) return;
     await post({ answer: { id, status, note } });
-    router.refresh();
+    refresh();
   };
   return (
     <span className="inline-flex gap-2">
@@ -86,7 +87,7 @@ export function AnswerRequest({ id }: { id: number }) {
 
 // 提案箱の「仕組みの改善」を、クラウドの Claude Code（ルーティン）に直してもらう。PR ができたら、運営者が見てマージする（aiFix.ts）
 export function AiFixRequest({ id, again }: { id: number; again: boolean }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   return (
@@ -104,7 +105,7 @@ export function AiFixRequest({ id, again }: { id: number; again: boolean }) {
           const data = (await res.json().catch(() => ({}))) as { error?: string };
           setBusy(false);
           if (!res.ok) return setMsg(data.error ?? "頼めませんでした");
-          router.refresh();
+          refresh();
         }}
       >
         {busy ? "頼んでいます…" : again ? "もう一度頼む" : "AIに直させる"}
@@ -116,7 +117,7 @@ export function AiFixRequest({ id, again }: { id: number; again: boolean }) {
 
 // あなたが提案箱に提案を入れる（次の朝会と定例会議で、AIが検討して返事をする）
 export function AddProposal() {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [title, setTitle] = useState("");
   const [how, setHow] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
@@ -131,7 +132,7 @@ export function AddProposal() {
         setTitle("");
         setHow("");
         setMsg("入れました。次の朝会でAIが返事をします");
-        router.refresh();
+        refresh();
       }}
     >
       <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} required placeholder="題（例: note にも実験の記録を書いてみたら？）" className="block w-full rounded-lg border border-line bg-surface px-2 py-1 text-sm" />
@@ -170,7 +171,7 @@ export function ReviveIdea({ id }: { id: number }) {
 
 // 社員の声を、提案箱（仕組みの改善）に入れる
 export function PromoteVoice({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   return (
     <button
       type="button"
@@ -179,7 +180,7 @@ export function PromoteVoice({ id }: { id: number }) {
         const res = await post({ promoteVoiceId: id });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) alert(data.error ?? "入れられませんでした");
-        router.refresh();
+        refresh();
       }}
     >
       提案箱へ

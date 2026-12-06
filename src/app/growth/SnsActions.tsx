@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 async function call(body: Record<string, unknown>): Promise<string | null> {
@@ -11,14 +11,14 @@ async function call(body: Record<string, unknown>): Promise<string | null> {
 
 // これから自動で投稿される下書き: 直す・消す
 export function DraftControls({ id, text }: { id: number; text: string }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
   const [error, setError] = useState<string | null>(null);
   const run = async (body: Record<string, unknown>) => {
     const e = await call(body);
     setError(e);
-    if (!e) { setEditing(false); router.refresh(); }
+    if (!e) { setEditing(false); refresh(); }
   };
   if (editing) {
     return (
@@ -43,14 +43,14 @@ export function DraftControls({ id, text }: { id: number; text: string }) {
 
 // 投稿済み: SNS側で消したときに、記録からも外す
 export function ForgetPost({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   return (
     <button
       type="button"
       className="text-xs text-ink-2 underline"
       onClick={async () => {
         if (!confirm("SNSで投稿を消したときに、記録からも外します。外しますか？（SNSの投稿そのものは消えません）")) return;
-        if (!(await call({ action: "delete", id }))) router.refresh();
+        if (!(await call({ action: "delete", id }))) refresh();
       }}
     >
       記録から外す
@@ -60,7 +60,7 @@ export function ForgetPost({ id }: { id: number }) {
 
 // 案件ごとに、自動投稿を止める・再開する
 export function PauseToggle({ projectId, paused }: { projectId: number; paused: boolean }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   return (
     <label className="flex items-center gap-1 text-xs text-ink-2">
@@ -72,7 +72,7 @@ export function PauseToggle({ projectId, paused }: { projectId: number; paused: 
           setBusy(true);
           await call({ action: "pause", projectId, paused: !e.target.checked });
           setBusy(false);
-          router.refresh();
+          refresh();
         }}
       />
       自動で投稿する
@@ -82,7 +82,7 @@ export function PauseToggle({ projectId, paused }: { projectId: number; paused: 
 
 // コメントへの返信: AIの案を直して送る・返さない
 export function ReplyControls({ id, draft, reason, platform }: { id: number; draft: string | null; reason: string | null; platform: string }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [value, setValue] = useState(draft ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,7 +91,7 @@ export function ReplyControls({ id, draft, reason, platform }: { id: number; dra
     const e = await call(body);
     setBusy(false);
     setError(e);
-    if (!e) router.refresh();
+    if (!e) refresh();
   };
   return (
     <div className="space-y-1">
@@ -117,14 +117,14 @@ export function ReplyControls({ id, draft, reason, platform }: { id: number; dra
 
 // コメントを今すぐ取り込む
 export function SyncComments() {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   return (
     <button
       type="button"
       disabled={busy}
       className="rounded-lg border border-line px-3 py-1 text-xs"
-      onClick={async () => { setBusy(true); await call({ action: "sync-comments" }); setBusy(false); router.refresh(); }}
+      onClick={async () => { setBusy(true); await call({ action: "sync-comments" }); setBusy(false); refresh(); }}
     >
       {busy ? "取り込んでいます…" : "今すぐ取り込む"}
     </button>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 import { ActionButton } from "@/components/LoopAction";
 import { jstDateTime } from "@/lib/format";
@@ -34,7 +34,7 @@ async function call(body: Record<string, unknown>) {
 
 // SNSで広める: AIの下書き → あなたが直して X に投稿 → 投稿ごとの訪問・成果
 export function SnsPosts({ projectId, posts, convNoun, ready, imageUrl, account }: { projectId: number; posts: PostView[]; convNoun: string; ready: boolean; imageUrl: string | null; account: string }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState("");
@@ -46,7 +46,7 @@ export function SnsPosts({ projectId, posts, convNoun, ready, imageUrl, account 
     setError(null);
     try {
       await call(body);
-      router.refresh();
+      refresh();
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

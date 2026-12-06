@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 import { IdeaForm } from "@/components/IdeaForm";
 import { MeetingForm } from "../meetings/MeetingForm";
@@ -47,7 +47,7 @@ export function OwnerActions({ meeting, ideaAuthors, ideaBlocked, ideaAllDeep, i
 
 // X で話題の投稿と「欲しい」の声を今すぐ検索する（件数や、アイデアを出す日の自動検索の設定は、話題の投稿の画面で変える）
 function ViralSearch({ ready, yen }: { ready: boolean; yen: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   if (!ready) return <p className="text-xs" style={{ color: "var(--critical)" }}>X の APIキーが設定されていないため、検索できません。</p>;
@@ -64,7 +64,7 @@ function ViralSearch({ ready, yen }: { ready: boolean; yen: number }) {
           const data = (await res.json().catch(() => ({}))) as { read?: number; added?: number; wants?: number; wantsError?: string; error?: string };
           setBusy(false);
           setMsg(res.ok ? `${data.read}件を読み、話題の投稿を${data.added}件・「欲しい」の声を${data.wants}件取り込みました${data.wantsError ? `（声の検索は失敗: ${data.wantsError}）` : ""}` : data.error ?? "検索できませんでした");
-          router.refresh();
+          refresh();
         }}
       >
         {busy ? "検索しています…" : `X で話題の投稿と「欲しい」の声を検索する（約${yen}円）`}
