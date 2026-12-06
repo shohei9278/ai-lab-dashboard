@@ -27,7 +27,8 @@ export function videoSigOk(file: string, exp: string | null, sig: string | null,
   const e = Number(exp);
   const now = Math.floor(nowMs / 1000);
   // 期限を過ぎた・遠すぎる先の期限（作った URL より長い）は通さない
-  if (e < now || e > now + VIDEO_URL_TTL_SEC) return false;
+  // 期限の時刻ちょうども通さない（PR #337 の ai-review の指摘）
+  if (e <= nowMs / 1000 || e > now + VIDEO_URL_TTL_SEC) return false;
   const want = Buffer.from(sign(key, file, e));
   const got = Buffer.from(sig);
   return want.length === got.length && crypto.timingSafeEqual(want, got);

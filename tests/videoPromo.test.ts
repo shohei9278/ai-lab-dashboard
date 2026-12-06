@@ -1,7 +1,10 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import fs from "node:fs";
+import path from "node:path";
 import { db, saveSettings } from "../src/lib/db";
+import { playVideoPath } from "../src/lib/playVideo";
 import { postVideoPromo } from "../src/lib/sns";
 import { VIDEO_URL_TTL_SEC, signedVideoUrl, videoSigOk } from "../src/lib/videoUrl";
 
@@ -25,6 +28,9 @@ test("動画の URL: Buffer のキーから作った署名と15分の期限が�
     assert.equal(videoSigOk("p1-v1.mp4", exp, sig, now), true);
     // 期限を過ぎた・別のファイル・書き換えた署名・期限を延ばした・キーが変わった は通さない
     assert.equal(videoSigOk("p1-v1.mp4", exp, sig, now + (VIDEO_URL_TTL_SEC + 1) * 1000), false);
+    // 期限の時刻ちょうどは通さず、その直前は通す（PR #337 の ai-review の指摘）
+    assert.equal(videoSigOk("p1-v1.mp4", exp, sig, Number(exp) * 1000), false);
+    assert.equal(videoSigOk("p1-v1.mp4", exp, sig, Number(exp) * 1000 - 1), true);
     assert.equal(videoSigOk("p2-v1.mp4", exp, sig, now), false);
     assert.equal(videoSigOk("p1-v1.mp4", exp, `${sig}x`, now), false);
     assert.equal(videoSigOk("p1-v1.mp4", String(Number(exp) + 60), sig, now), false);
@@ -56,8 +62,14 @@ const addProject = (title: string) => {
     .run(title, `v${Date.now()}${Math.random()}`.replace(".", ""), LP).lastInsertRowid);
   return id;
 };
-const addVideo = (pid: number, ok: number, caption = "石を割ると、中から鉱物が出てきます #個人開発") =>
-  db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', ?, '{}', ?)").run(pid, `p${pid}-v1.mp4`, caption, ok);
+// 動画の記録と、ファイル（中身は何でもよい）を作る。file: false ならファイルは作らない
+const addVideo = (pid: number, ok: number, caption = "石を割ると、中から鉱物が出てきます #個人開発", file = true) => {
+  const name = `play-${pid}-${ok}.mp4`;
+  db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', ?, '{}', ?)").run(pid, name, caption, ok);
+  const at = playVideoPath(name)!;
+  if (file) { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, "mp4"); }
+  else fs.rmSync(at, { force: true });
+};
 const posts = (pid: number) => db().prepare("SELECT status, post_url, angle, author FROM sns_posts WHERE project_id = ?").all(pid) as { status: string; post_url: string | null; angle: string; author: string }[];
 
 test("動画付きの宣伝: 確かめを通った動画の投稿文の案と専用リンクで、動画を付けて Buffer で出し、出した投稿を記録する（費用 0）", async () => {
@@ -73,8 +85,8 @@ test("動画付きの宣伝: 確かめを通った動画の投稿文の案と専
     const input = b.calls.find((c) => c.query.includes("createPost"))!.variables.input as { text: string; assets: { video: { url: string } }[] };
     assert.match(input.text, /^石を割ると、中から鉱物が出てきます #個人開発\nhttps:\/\/example\.com\/.+\?s=/);
     const v = new URL(input.assets[0].video.url);
-    assert.match(v.pathname, new RegExp(`/api/videos/p${pid}-v1\\.mp4$`));
-    assert.equal(videoSigOk(`p${pid}-v1.mp4`, v.searchParams.get("exp"), v.searchParams.get("sig")), true);
+    assert.match(v.pathname, new RegExp(`/api/videos/play-${pid}-1\\.mp4$`));
+    assert.equal(videoSigOk(`play-${pid}-1.mp4`, v.searchParams.get("exp"), v.searchParams.get("sig")), true);
     assert.deepEqual(posts(pid), [{ status: "posted", post_url: "https://x.com/i/web/status/98765432101", angle: "遊ぶ様子の動画", author: "ai" }]);
     const cost = db().prepare("SELECT cost_usd FROM ai_calls WHERE project_id = ? AND purpose = 'Xへの自動投稿（動画付き）'").get(pid) as { cost_usd: number };
     assert.equal(cost.cost_usd, 0);
@@ -96,6 +108,13 @@ test("動画付きの宣伝: 出せないとき（キーがない・確かめを
     assert.equal(await postVideoPromo(pid, { fetch: fakeBuffer({ reject: true }).f, sleep: async () => {}, postX: async () => { xCalled = true; return { id: "", url: "" }; }, xReady: () => true }), null);
     assert.equal(xCalled, false);
     assert.deepEqual(posts(pid), []);
+    // 動画の記録はあるが、ファイルが消えている（PR #337 の ai-review の指摘）
+    const gone = addProject("ファイルなし");
+    addVideo(gone, 1, undefined, false);
+    const g = fakeBuffer();
+    assert.equal(await postVideoPromo(gone, { fetch: g.f }), null);
+    assert.ok(!g.calls.some((c) => c.query.includes("createPost")));
+    assert.deepEqual(posts(gone), []);
     // 投稿文の案が長すぎる
     const long = addProject("長い");
     addVideo(long, 1, "あ".repeat(200));

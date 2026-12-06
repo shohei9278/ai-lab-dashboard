@@ -11,6 +11,8 @@ import { unsupportedNumbers } from "./numberCheck";
 import { inPublishHours } from "./publishSchedule";
 import { bufferConfigured, postX, type BufferDeps, type XPostResult } from "./bufferPost";
 import { signedVideoUrl } from "./videoUrl";
+import { playVideoPath } from "./playVideo";
+import fs from "node:fs";
 
 // SNSへの投稿。画面からXの投稿画面を開いて、あなたが投稿することもできる。
 // 設定で「自動で投稿」をオンにし、X・Threads・Bluesky のキーを入れると、AIが下書きして自動で投稿する（毎日の計画、または計画がない日は maybeAutoPost）。
@@ -302,25 +304,45 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   if (!bufferConfigured()) return null;
   const v = db().prepare("SELECT file, caption FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC LIMIT 1").get(p.id) as { file: string; caption: string } | undefined;
   if (!v?.caption?.trim()) return null;
+  // 動画のファイルが消えていたら、Buffer が取りに来ても動画がないので、出さずに運営者に頼む（PR #337 の ai-review の指摘）
+  const file = playVideoPath(v.file);
+  if (!file || !fs.existsSync(file)) return null;
   const videoUrl = signedVideoUrl(v.file);
   if (!videoUrl) return null;
   const text = v.caption.trim();
   const def = AUTO_PLATFORMS.x;
-  const id = addPost(p.id, text, "ai", "遊ぶ様子の動画", "x");
-  const draft = getPost(id);
-  const link = postLink(p.id, draft.code)!;
-  const drop = (why: string) => {
+  // 投稿文の確かめ（材料にない数字）は、行を作る前に済ませる（途中で失敗して、行が下書きのまま残らないように。PR #337 の ai-review の指摘）
+  let bad: string[];
+  try {
+    bad = unsupportedNumbers(text, postFacts(p, JSON.parse(p.lp) as Lp).facts);
+  } catch {
+    return null;
+  }
+  const skip = (why: string) => {
     logEvent(p.id, "system", "sns-auto-skip", `動画付きの宣伝を自動で出せませんでした（運営者に頼みます）: ${why}`.slice(0, 300));
-    db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
     return null;
   };
-  if (!def.fits(text, link)) return drop("投稿文の案が長すぎる");
-  const bad = unsupportedNumbers(text, postFacts(p, JSON.parse(p.lp) as Lp).facts);
-  if (bad.length) return drop(`材料にない数字（${bad.join("・")}）が入っている`);
+  if (bad.length) return skip(`材料にない数字（${bad.join("・")}）が入っている`);
+  // 行を作ってから専用リンクを決め、長さを確かめ、送る前に「出した」にするまでを、1つのまとまりで行う（途中で失敗したら行は残らない）
+  // 「出した」にしておくのは、送っている間に、ふだんの自動投稿がこの行を下書きとして拾って文だけで出さないため（出せなければ消す）
+  const made = db().transaction((): { id: number; link: string } | null => {
+    const rowId = addPost(p.id, text, "ai", "遊ぶ様子の動画", "x");
+    const link = postLink(p.id, getPost(rowId).code);
+    if (!link || !def.fits(text, link)) {
+      db().prepare("DELETE FROM sns_posts WHERE id = ?").run(rowId);
+      return null;
+    }
+    db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now') WHERE id = ?").run(rowId);
+    return { id: rowId, link };
+  })();
+  if (!made) return skip("投稿文の案が長すぎる");
+  const { id, link } = made;
+  const drop = (why: string) => {
+    db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
+    return skip(why);
+  };
   const record = (cost: number, error: string | null) =>
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, 'x-api', 0, 0, ?, ?)").run(p.id, `${def.label}への自動投稿（動画付き）`, cost, error);
-  // 送っている間に、ふだんの自動投稿がこの行を下書きとして拾って文だけで出さないよう、送る前に「出した」にしておく（出せなければ消す）
-  db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now') WHERE id = ?").run(id);
   let posted: XPostResult;
   try {
     posted = await postX(`${text}\n${link}`, { ...deps, videoUrl });
