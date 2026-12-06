@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useId, useState, useTransition } from "react";
+import { createContext, useContext, useEffect, useId, useState, useTransition } from "react";
 
 // ボタンを押したあとの画面の読み直し（12/6 に運営者が決めた。ボタンの反応が悪いときがあったため）
 // - 前は、処理が終わった時点で待ち表示を消し、読み直し（router.refresh）の終わりを待っていなかった。本番では読み直しに 0.3〜1秒ほどかかり、
@@ -21,12 +21,31 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
     setBy(who);
     startTransition(() => router.refresh());
   };
+  // 更新中は、画面の中のクリック・キーボードの操作（Enter・Space）・送信をまとめて止める（押し直しを防ぐ。タップだけでなく、キーボードやチェックボックスも。PR #328 の ai-review の指摘）
+  useEffect(() => {
+    if (!refreshing) return;
+    const inMain = (e: Event) => !!(e.target as Element | null)?.closest?.("main");
+    const stop = (e: Event) => {
+      if (!inMain(e)) return;
+      if (e instanceof KeyboardEvent && e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    document.addEventListener("click", stop, true);
+    document.addEventListener("keydown", stop, true);
+    document.addEventListener("submit", stop, true);
+    return () => {
+      document.removeEventListener("click", stop, true);
+      document.removeEventListener("keydown", stop, true);
+      document.removeEventListener("submit", stop, true);
+    };
+  }, [refreshing]);
   return (
     <RefreshContext.Provider value={{ refresh, refreshing, by }}>
       {children}
       {refreshing && (
         <>
-          <style>{`main button, main select, main input[type=submit] { pointer-events: none }`}</style>
+          <style>{`main button, main select, main input[type=submit], main input[type=checkbox], main input[type=radio] { pointer-events: none }`}</style>
           <div role="status" aria-live="polite" className="pointer-events-none">
             <div className="fixed inset-x-0 top-0 z-50 h-0.5 animate-pulse bg-accent" />
             {/* 右上はスマホの「メニュー」に重なるので、下の真ん中に出す */}
