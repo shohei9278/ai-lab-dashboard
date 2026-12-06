@@ -78,7 +78,7 @@ test("話題の投稿の検索（運営者の依頼で広げた）: 遅らせて
 
 test("話題の投稿の検索（運営者の依頼で広げた）: いいね20以上から、反応の大きい順に、取り込み済みを除いて選ぶ", () => {
   assert.equal(VIRAL_MIN_LIKES, 20);
-  assert.deepEqual(VIRAL_PICKS, { ja: 7, en: 3 });
+  assert.deepEqual(VIRAL_PICKS, { ja: 14, en: 6 });
   const found = [
     { id: "a", likes: 19, score: 999 },
     { id: "b", likes: 20, score: 30 },
