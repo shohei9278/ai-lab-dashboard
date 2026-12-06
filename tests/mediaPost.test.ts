@@ -21,6 +21,12 @@ test("画像・動画: 見せたい宣伝の切り口と、付いているよう
   assert.equal(claimsMedia("こちらの画像をご覧ください"), true);
   assert.equal(claimsMedia("下の写真が完成例です"), true);
   assert.equal(wantsMedia("操作の流れを実際の画面で見せる"), true);
+  // 写真の切り口も拾う。GIF は単語のときだけ（Gift Planner では拾わない。PR #329 の ai-review の指摘）
+  assert.equal(wantsMedia("完成例の写真を添えて紹介する"), true);
+  assert.equal(wantsMedia("GIFで見せる"), true);
+  assert.equal(wantsMedia("ギフト選びを助ける Gift Planner を一文で紹介する"), false);
+  assert.equal(claimsMedia("Gift Planner で、贈り物を3問で決められます"), false);
+  assert.equal(claimsMedia("GIF で見せます"), true);
 });
 
 test("画像・動画: 見せたい宣伝は、提案箱で運営者に頼む（同じお願いは重ねない）", () => {
