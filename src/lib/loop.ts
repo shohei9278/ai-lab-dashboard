@@ -37,7 +37,7 @@ import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, earlyJudgeD
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
-import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew } from "./plan";
+import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
@@ -4073,7 +4073,10 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     if ((used.length ? used : AIM_KEYS).every((a) => blocks[a])) return skip(`${[...new Set(Object.values(blocks))].join("。")}ため、アイデア出しを休みました`);
     const paused = planPausesNew();
     if (paused) {
-      const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot: planPausedForHot() });
+      const hot = planPausedForHot();
+      // この時点の決まりを計画に残す（日報は、日報を書く時点の設定ではなく、これを読む）
+      recordPauseRule({ spread_on_pause: s.spreadOnPause, hot });
+      const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot });
       if ("skip" in r) return skip(r.skip);
       Object.assign(blocks, r.blocks);
     }

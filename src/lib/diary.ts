@@ -4,7 +4,7 @@ import { logEvent } from "./loop";
 import { modelInfo } from "./models";
 import { NIGHTLY_HOUR, maybeDailyDigest } from "./notify";
 import { AIMS, isAim } from "./aims";
-import { BOTTLENECK_LABEL, TASK_KIND_LABEL, hotPauseCoversSpread, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
+import { BOTTLENECK_LABEL, TASK_KIND_LABEL, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
 import { jstDay } from "./sns";
 
 // 日報: 毎晩（その日の投稿が終わる22時以降）、朝会の担当AIが1日の結果を書く。朝の計画と違い「実際にどうだったか」の記録
@@ -26,18 +26,31 @@ export function listDiaries(limit = 60): DiaryRow[] {
 }
 
 // 日報のプロンプト（AIは呼ばない。テストで材料を確かめられるように分けている）
-export function diaryPrompt(day: string, plan: PlanRow, { spreadOnPause }: { spreadOnPause: boolean }) {
+export function diaryPrompt(day: string, plan: PlanRow) {
   const g = planProgress(plan);
   const c = JSON.parse(plan.content) as PlanContent;
   // 朝会が新しい案件づくりを休むと決めたか。休む日も「広がる」は別の枠で作る決まり（loop.ts の pausedDaily）を渡さないと、
   // 決まりどおりの新作を「休む方針なのに作った」と失敗に書いてしまう（12/4 の日報。提案箱 #167）
-  const spreadRule = "運営者が決めた決まり: 休む日も「広がる」の案件は別の枠で、枠が空いていれば作る（当たりの兆しで集中する日は作らない。12/2 に運営者が決めた）"
-    + (hotPauseCoversSpread(plan) ? "。今日は当たりの兆しで集中する日なので「広がる」も休む" : "");
-  const pauseLine = !plan.pause_new ? "休まない" : `休む（${c.pause_reason || "今ある案件の集客を優先"}）${spreadOnPause ? `\n${spreadRule}` : ""}`;
+  // 決まりは、毎日の自動実行が可否を決めた時点に計画へ残したもの（pause_rule）を使う。日報を書く時点の設定は見ない（PR #339 の ai-review の指摘）
+  const rule = c.pause_rule;
+  const spreadRule = rule?.spread_on_pause
+    ? "\n運営者が決めた決まり: 休む日も「広がる」の案件は別の枠で、枠が空いていれば作る（当たりの兆しで集中する日は作らない。12/2 に運営者が決めた）"
+      + (rule.hot ? "。今日は当たりの兆しで集中する日なので「広がる」も休む" : "")
+    : "";
+  const pauseLine = !plan.pause_new ? "休まない" : `休む（${c.pause_reason || "今ある案件の集客を優先"}）${spreadRule}`;
   const made = db().prepare(
-    `SELECT id, title, aim, date(created_at, '+9 hours') AS created, date(published_at, '+9 hours') AS published FROM projects
+    `SELECT id, title, aim, date(created_at, '+9 hours') AS created, published_at, date(published_at, '+9 hours') AS published FROM projects
      WHERE demo = 0 AND (date(created_at, '+9 hours') = ? OR date(published_at, '+9 hours') = ?) ORDER BY id LIMIT 10`,
-  ).all(day, day) as { id: number; title: string; aim: string | null; created: string | null; published: string | null }[];
+  ).all(day, day) as { id: number; title: string; aim: string | null; created: string | null; published_at: string | null; published: string | null }[];
+  const aimLabel = (aim: string | null) => (isAim(aim) ? AIMS[aim].label : "なし");
+  // 日報は誰でも読めるページと Discord に出るので、まだ公開していない案件は番号と題名を渡さず、ねらいごとの件数だけにする（PR #339 の ai-review の指摘）
+  const shown = made.filter((p) => p.published_at);
+  const hidden = new Map<string, number>();
+  for (const p of made.filter((x) => !x.published_at)) hidden.set(aimLabel(p.aim), (hidden.get(aimLabel(p.aim)) ?? 0) + 1);
+  const madeLines = [
+    ...shown.map((p) => `- #${p.id}「${p.title}」ねらい: ${aimLabel(p.aim)}（${[p.created === day ? "作成" : "", p.published === day ? "公開" : ""].filter(Boolean).join("・")}）`),
+    ...[...hidden].map(([aim, n]) => `- まだ公開していない案件 ${n}件 ねらい: ${aim}（作成。題名はまだ出さない）`),
+  ];
   const bottleneck = BOTTLENECK_LABEL[g.content.bottleneck].split("（")[0];
   const q = (sql: string) => db().prepare(sql).all(day) as Record<string, string>[];
   const events = q("SELECT message FROM events WHERE date(at, '+9 hours') = ? AND actor != 'human' AND kind NOT LIKE '%error%' AND kind NOT IN ('sns-draft', 'plan-task', 'backup') ORDER BY id DESC LIMIT 40");
@@ -58,7 +71,7 @@ export function diaryPrompt(day: string, plan: PlanRow, { spreadOnPause }: { spr
 朝の方針: ${g.content.focus}（今のネック: ${bottleneck}）
 新しい案件づくり: ${pauseLine}
 今日作った・公開した案件:
-${made.map((p) => `- #${p.id}「${p.title}」ねらい: ${isAim(p.aim) ? AIMS[p.aim].label : "なし"}（${[p.created === day ? "作成" : "", p.published === day ? "公開" : ""].filter(Boolean).join("・")}）`).join("\n") || "（なし）"}
+${madeLines.join("\n") || "（なし）"}
 予定: ${g.done}/${g.total}件 済み（失敗${g.failed}・見送り${g.skipped}・承認待ち${g.held}）
 ${g.tasks.map((t) => `- ${t.at_time} ${TASK_KIND_LABEL[t.kind]}${t.platform ? `(${t.platform})` : ""}「${(t.angle ?? "").slice(0, 60)}」→ ${t.status}`).join("\n")}
 目標と実測: ${g.goals.map((x) => `${x.metric} ${x.actual}/${x.target}`).join("・") || "なし"}
@@ -87,7 +100,7 @@ export async function createDiary({ force = false } = {}): Promise<number> {
   if (existing && !force) return existing.id;
   const plan = planFor(day);
   if (!plan) throw new Error("今日の計画がないため、日報を書けません");
-  const { g, bottleneck, system, user } = diaryPrompt(day, plan, { spreadOnPause: getSettings().spreadOnPause });
+  const { g, bottleneck, system, user } = diaryPrompt(day, plan);
   const out = await callJson<Omit<DiaryContent, "numbers">>({
     purpose: "日報",
     modelId: plan.model_id,

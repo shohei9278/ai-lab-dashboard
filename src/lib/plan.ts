@@ -69,6 +69,9 @@ export type PlanContent = {
   post_mix?: string;
   // 次のアイデア出しで優先するねらい（今のネックに効くもの）と理由。優先しないときは書かない（planIdeaAim。11/30 に運営者が決めた）
   idea_aim?: { aim: Aim; why: string };
+  // 休む日に毎日の自動実行が、案件づくりの可否を決めた時点で使った決まり（日報がこれを読む。日報を書く時点の設定で書き換えないため。PR #339 の ai-review の指摘）
+  // spread_on_pause: 設定「休む日も『広がる』は作る」がオンだったか。hot: 当たりの兆しで集中する日として「広がる」も休んだか
+  pause_rule?: { spread_on_pause: boolean; hot: boolean };
 };
 export type PlanOpinion = { modelId: string; text: string };
 export type PlanRow = { id: number; day: string; created_at: string; model_id: string; content: string; pause_new: number; idea_note: string | null };
@@ -277,6 +280,14 @@ export function hotPauseCoversSpread(p: PlanRow): boolean {
 // 12/4 は #64 に宣伝が1件あっても、いちばん跳ねた #78 には何もしなかった。12/4 に運営者が決めた）
 export const hotFocused = (hotIds: readonly number[], tasks: Pick<TaskRow, "kind" | "project_id" | "status">[]) =>
   hotIds.length > 0 && hotIds.every((id) => tasks.some((t) => (t.kind === "promo" || t.kind === "improve") && t.status !== "cancelled" && t.project_id === id));
+
+// 休む日に毎日の自動実行が使った決まりを、今日の計画に残す（loop.ts の runDaily から呼ぶ）
+export function recordPauseRule(rule: NonNullable<PlanContent["pause_rule"]>) {
+  const p = todayPlan();
+  if (!p) return;
+  const c = JSON.parse(p.content) as PlanContent;
+  db().prepare("UPDATE daily_plans SET content = ? WHERE id = ?").run(JSON.stringify({ ...c, pause_rule: rule }), p.id);
+}
 
 export function planPausesNew(): string | null {
   const p = todayPlan();
