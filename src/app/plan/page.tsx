@@ -7,7 +7,7 @@ import { autoPlatforms } from "@/lib/snsApi";
 import { planProgress, recentPlans, todayPlan } from "@/lib/plan";
 import { RequestCount, PlanHistory, PlanSummary, PlanTasks, dayLabel } from "./PlanView";
 import { Replan } from "./PlanActions";
-import { METRIC_LABEL, VERDICT_LABEL, listTrials, trialBranches, trialStats, trialWindow } from "@/lib/trials";
+import { METRIC_LABEL, VERDICT_LABEL, keptStats, listTrials, trialBranches, trialSplitText, trialStats, trialWindow } from "@/lib/trials";
 
 export const dynamic = "force-dynamic";
 
@@ -71,7 +71,9 @@ export default async function PlanPage() {
           <p className="text-xs text-muted">何かを変えたときは、判定日時と見る数字、判断に要る訪問の下限、結果ごとの次の手を先に決めます。数えるのは、変えたこと（投稿・直し）が届いてからの決まった日数だけです。判定日時までは結論を出さず、下限に届かなければ保留して1回だけ延ばします。判定の朝は、先に決めた条件のどれに当たったかを選び、その次の手に進みます。</p>
           <ul className="space-y-2">
             {trials.map((t) => {
-              const st = t.status === "open" && t.started_at ? trialStats(t) : null; // 開始待ちは、まだ数えていないので数字を出さない
+              // 判定に回した・終えた試しは、判定の時点（下限を確かめたとき）に残した全体と投稿分で出す（持ち越したあとの訂正で、時点がずれないように。PR #320 の ai-review の指摘）
+              const kept = t.started_at ? keptStats(t) : null;
+              const st = t.status === "open" && t.started_at && !kept ? trialStats(t) : null; // 開始待ちは、まだ数えていないので数字を出さない
               const w = trialWindow(t);
               const badge = t.status === "open" ? (!t.started_at ? "開始待ち" : t.extended ? "判断保留（延長中）" : "判定待ち") : t.verdict ? VERDICT_LABEL[t.verdict] : !t.started_at ? "始めずに終えた" : "判断できなかった";
               const branches = trialBranches(t);
@@ -86,8 +88,14 @@ export default async function PlanPage() {
                   <div className="text-xs text-ink-2">変えたこと: {t.change}</div>
                   <div className="num mt-1 text-xs text-muted">
                     見る数字: {METRIC_LABEL[t.metric]}・{w ? `数える日 ${w.from.slice(5)}〜${w.to.slice(5)}・判定 ${jstDateTime(t.judge_at)}` : t.status === "open" ? "変えることが届いてから数え始める" : "変えることが届かなかったので、数えずに終えた"}・下限 訪問{t.min_visits}人
-                    {st ? `・今 訪問${st.visits}・登録/利用${st.conversions}` : t.final_visits !== null && t.started_at ? `・判定のとき 訪問${t.final_visits}・登録/利用${t.final_conversions ?? 0}` : ""}
+                    {st ? `・今 訪問${st.visits}・登録/利用${st.conversions}` : kept ? `・判定のとき 訪問${kept.visits}・登録/利用${kept.conversions}` : t.final_visits !== null && t.started_at ? `・判定のとき 訪問${t.final_visits}・登録/利用${t.final_conversions ?? 0}` : ""}
                   </div>
+                  {/* 投稿から来た分とそれ以外の内訳（提案箱 #161）。判定に回した・終えた試しは、判定の時点の投稿分で出す */}
+                  {st ? (
+                    <div className="num text-xs text-muted">{trialSplitText(st, { visits: st.postVisits, conversions: st.postConversions }, "（今までの累計）")}</div>
+                  ) : kept ? (
+                    <div className="num text-xs text-muted">{trialSplitText(kept, { visits: kept.postVisits, conversions: kept.postConversions }, "（判定の時点）")}</div>
+                  ) : null}
                   {branches.length > 0 && (
                     <div className="mt-2 text-xs">
                       <div className="text-muted">先に決めた次の手{t.matched_branch === 0 ? "（どの条件にも当たらなかった）" : ""}:</div>
