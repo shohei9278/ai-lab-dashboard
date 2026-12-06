@@ -100,6 +100,13 @@ test("差し替えてよいか: 自動テストを飛ばさずに通り、その
   const ever = setup("<button>押す</button>", ok);
   db().prepare("UPDATE projects SET ai_approved_ever = 1 WHERE id = ?").run(ever);
   assert.equal(improvedToolReady(ever, 2), false);
+  // 決まりを登録せずに、その場で AI・共有の保存を使い始めた（承認したこともない）。コードを見て止める（PR #342 の ai-review の指摘）
+  assert.equal(improvedToolReady(setup("<script>window.labAi.ask('x')</script>", ok), 2), false);
+  assert.equal(improvedToolReady(setup("<script>window.labShared.add('x')</script>", ok), 2), false);
+  // 確かめるのは、テスト結果と同じ版のコード（案件の今のコードではない。PR #342 の ai-review の指摘）
+  const mixed = setup("<button>押す</button>", ok);
+  db().prepare("UPDATE lp_versions SET lp = ? WHERE project_id = ? AND version = 2").run(JSON.stringify({ headline: "h", tool: { html: "<script>window.labApi.call('w')</script>" } }), mixed);
+  assert.equal(improvedToolReady(mixed, 2), false);
   // 外部の API・URLで呼び出せる記録を使うツール
   assert.equal(improvedToolReady(setup("<script>window.labApi.call('w')</script>", ok), 2), false);
   assert.equal(improvedToolReady(setup("<script>window.labRecord.save({})</script>", ok), 2), false);

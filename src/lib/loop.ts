@@ -2999,13 +2999,20 @@ function improveByRoutine(p: ProjectRow, instruction: string, check?: unknown): 
 export function improvedToolReady(projectId: number, version: number): boolean {
   const p = getProject(projectId)!;
   if (p.kind !== "tool") return true;
-  const row = db().prepare("SELECT test FROM lp_versions WHERE project_id = ? AND version = ?").get(projectId, version) as { test: string | null } | undefined;
+  // テストの結果とコードは、同じ版の行から読む（ずれた版どうしを組み合わせて通さない。PR #342 の ai-review の指摘）
+  const row = db().prepare("SELECT lp, test FROM lp_versions WHERE project_id = ? AND version = ?").get(projectId, version) as { lp: string; test: string | null } | undefined;
   const t = row?.test ? (JSON.parse(row.test) as ToolTest) : null;
   if (!t || t.skipped || !t.ok) return false;
-  const html = toolHtmlOf(p);
+  let html: string | undefined;
+  try {
+    html = (JSON.parse(row!.lp) as Lp).tool?.html;
+  } catch {
+    return false;
+  }
   if (!html) return false;
-  const gated = gateSpecFor("ai", p.id, html) !== null || gateSpecFor("shared", p.id, html) !== null;
-  if ((gated || gateEverApproved(projectId)) && !gatesApproved(p)) return false;
+  // その場で AI・共有の保存を使うかは、コードを見て決める（決まりが登録されていなくても、使っていれば人の承認に回す。PR #342 の ai-review の指摘）
+  const gated = usesToolAi(html) || usesToolShared(html) || gateSpecFor("ai", p.id, html) !== null || gateSpecFor("shared", p.id, html) !== null;
+  if ((gated || gateEverApproved(projectId)) && !gatesApproved({ id: p.id, lp: row!.lp })) return false;
   return !usesToolApi(html) && !usesToolRecord(html);
 }
 
