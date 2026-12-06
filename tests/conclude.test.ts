@@ -386,14 +386,15 @@ test("お休みの見直し: 集客に戻すのは、集客中に空きがある
   const now = Date.now();
   const live = (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE stage = 'live' AND demo = 0 AND growth_phase = 0 AND COALESCE(aim, '') != 'spread'").get() as { n: number }).n;
   saveSettings({ maxLive: live });
-  const held = (visits: number, uses: number) => {
+  const held = (visits: number, uses: number, days: number) => {
     const id = add({ stage: "hold" });
-    db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(now - (UNDECIDED_HOLD_DAYS + 1) * 86_400_000));
+    db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(now - days * 86_400_000));
     metric(id, visits, uses);
     return id;
   };
-  const high = held(21, 11); // 決まりで戻すもの
-  const mid = held(20, 4); // AI が決めるもの
+  // 作った順とお休みの古さを逆にする（あとに作った mid のほうが、お休みが古い）
+  const high = held(21, 11, UNDECIDED_HOLD_DAYS + 1); // 決まりで戻すもの
+  const mid = held(20, 4, UNDECIDED_HOLD_DAYS + 3); // AI が決めるもの
   assert.equal(liveRoom(row(high)).room, 0);
   let asked = "";
   const ask = (async (o: { system: string }) => { asked = o.system; return { decision: "wait", reason: "季節が来る" }; }) as never;
@@ -411,11 +412,12 @@ test("お休みの見直し: 集客に戻すのは、集客中に空きがある
   await reviewUndecidedHolds(now, (async () => { called++; return { decision: "kill", reason: "x" }; }) as never);
   assert.equal(called, 0);
   assert.equal(kinds(high).filter((k) => k === "hold-review-wait").length, 1);
-  // 空きが1件できたら、古いほうから1件だけ戻す
+  // 空きが1件できたら、お休みにしたのが古いほうから1件だけ戻す（PR #330 の ai-review の指摘で、順番も確かめる）
   saveSettings({ maxLive: live + 1 });
   const r2 = await reviewUndecidedHolds(now, (async () => { throw new Error("AI は呼ばない"); }) as never);
   assert.equal(r2.resumed, 1);
-  assert.equal([high, mid].filter((id) => row(id).stage === "live").length, 1);
+  assert.equal(row(mid).stage, "live");
+  assert.equal(row(high).stage, "hold");
   saveSettings({ maxLive: 1000 });
   db().prepare("UPDATE projects SET stage = 'killed' WHERE id IN (?, ?)").run(high, mid);
 });
