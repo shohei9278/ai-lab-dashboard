@@ -8,7 +8,7 @@ import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
 import { unsupportedNumbers } from "./numberCheck";
-import { jstDay, postPromo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
+import { jstDay, postPromo, postVideoPromo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
 import { viralHints } from "./viralPosts";
 import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
@@ -795,6 +795,16 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
   // 画像・動画を見せたい宣伝は、自動では出さず、運営者に頼む（自動の投稿は文だけで、画像・動画は付けられない。12/6 に運営者が決めた）
   // お願いは AI を呼ばず、手で出すので、自動投稿のオン・オフ・場所のキー・投稿の安全装置・月の予算の上限より先に回す（どれに当たっていても運営者に届くように。PR #329 の ai-review の指摘）
   if (t.kind === "promo" && t.project_id && wantsMedia(t.angle ?? "")) {
+    // X で動画を見せたい宣伝は、確かめを通った動画があり、Buffer で出せて、ふだんの自動投稿の決まり（オン・宣伝の許し・安全装置・予算）に当たらなければ、自動で出す（12/6 に運営者が決めた）
+    // 出せなかったときは、今までどおり運営者に頼む
+    if (platform === "x" && wantsVideo(t.angle ?? "") && s.autoPost && postAllowed("x", "promo", t.project_id)
+      && safetyQuota("x").used < safetyQuota("x").cap && monthSpendUsd() * s.usdJpy < s.monthlyBudgetJpy) {
+      const v = await postVideoPromo(t.project_id);
+      if (v) {
+        if (t.angle_type) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(t.angle_type, v.id);
+        return { status: "done", result: v.text, url: v.url };
+      }
+    }
     const asked = askMediaPost(t.project_id, platform, t.angle ?? "", t.plan_id);
     return { status: "skipped", result: `画像・動画を見せたい宣伝なので、自動では出さず運営者に頼みました（提案箱${asked ? "" : "。同じお願いがすでにあります"}）` };
   }
