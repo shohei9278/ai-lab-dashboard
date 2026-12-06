@@ -1,7 +1,7 @@
 import { getSettings } from "./db";
 import { autopilotTick } from "./autopilot";
 import { reviewUndecidedHolds } from "./holdReview";
-import { logEvent, publishScheduledDue, remindStaleNeeds, retryMissingLessons, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { logEvent, publishScheduledDue, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { maybeWeeklyMeeting } from "./weekly";
 import { maybeRefreshTrends } from "./trends";
@@ -101,6 +101,12 @@ async function tickNow() {
     remindStaleNeeds();
   } catch (e) {
     logEvent(null, "system", "needs-remind-error", `人の作業待ちの知らせでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 止まったままの案件を見つけて直す（「判断中」なのに承認待ちがない など。loop.ts の sweepStuck。12/6 に運営者が決めた）
+  try {
+    sweepStuck();
+  } catch (e) {
+    logEvent(null, "system", "stuck-error", `止まったままの案件の見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 公開を予約した案件を、時刻になったら公開する（publishSchedule.ts。12/2 に運営者が決めた）
   await publishScheduledDue().catch((e) => logEvent(null, "system", "publish-scheduled-error", `予約した公開でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));

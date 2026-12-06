@@ -195,6 +195,15 @@ function addApproval(projectId: number, kind: ApprovalRow["kind"], proposal: str
   );
 }
 
+// 判断を人に回す: 「判断中」にすることと、判断の承認待ちを作ることを、1回の書き込みで行う
+// （別々に書いていた頃は、間で処理が止まると、承認待ちのない「判断中」が残り、誰にも気づかれずに止まり続けるおそれがあった。12/6 に運営者が決めた。止まったものは sweepStuck が拾う）
+export function askDecision(projectId: number, proposal: string, reason: string, payload: unknown): number {
+  return db().transaction(() => {
+    setStage(projectId, "deciding");
+    return addApproval(projectId, "decision", proposal, reason, payload);
+  })();
+}
+
 // AIが作業中の案件（このサーバーの中だけで持つ。途中でサーバーが止まると消えるので、そのときは「止まっている」扱いになる）
 const gBuilding = globalThis as unknown as { __aiLabBuilding?: Map<number, { what: string; since: number }> };
 const building = (gBuilding.__aiLabBuilding ??= new Map());
@@ -2588,8 +2597,7 @@ async function applyDecision(p: ProjectRow, d: Decision, adSpendJpy: number): Pr
     }
     const blocked = gate.reason;
     logEvent(projectId, "system", "auto-blocked", `${blocked}、人の判断に回します`);
-    setStage(projectId, "deciding");
-    return addApproval(projectId, "decision", DECISION_LABEL[d.decision], `${d.reason}\n（${blocked}、自動では進めずに判断をお願いしています）`, d);
+    return askDecision(projectId, DECISION_LABEL[d.decision], `${d.reason}\n（${blocked}、自動では進めずに判断をお願いしています）`, d);
   }
   // 集客の見直しは、ページもお金も変えないので、自動モードなら承認なしで進める
   if (d.decision === "rethink" && p.mode === "auto") {
@@ -2605,8 +2613,7 @@ async function applyDecision(p: ProjectRow, d: Decision, adSpendJpy: number): Pr
   if (d.decision === "kill" && p.mode === "auto" && s.fullAuto && visits < basisVisits && !unreachedLongEnough(p)) {
     const note = `訪問が${visits}人で、判断の基準（${basisVisits}人）に届いていないため、自動では撤退せずに判断をお願いしています`;
     logEvent(projectId, "system", "auto-blocked", note);
-    setStage(projectId, "deciding");
-    return addApproval(projectId, "decision", DECISION_LABEL[d.decision], `${d.reason}\n（${note}）`, d);
+    return askDecision(projectId, DECISION_LABEL[d.decision], `${d.reason}\n（${note}）`, d);
   }
 
   // 全自動: 続ける・撤退もAIの判断のまま進める（広告費の上限を超えて集客を続けるのは、お金がかかるので人に回す）
@@ -2621,8 +2628,7 @@ async function applyDecision(p: ProjectRow, d: Decision, adSpendJpy: number): Pr
     await writeLesson(projectId, `${DECISION_LABEL[d.decision]}（AIが判断）。理由: ${d.reason}`);
     return null;
   }
-  setStage(projectId, "deciding");
-  return addApproval(projectId, "decision", DECISION_LABEL[d.decision], d.reason, d);
+  return askDecision(projectId, DECISION_LABEL[d.decision], d.reason, d);
 }
 
 // 全自動で公開したものを、人があとから見て印を付ける。「出すべきでなかった」なら公開も止められる
@@ -3679,6 +3685,32 @@ export function firstChannelLabel(x: FirstChannelState | null): string {
 }
 // 人の作業待ちが NEEDS_REMIND_DAYS 日を超えたら、運営者に1回だけ知らせる（スケジューラから呼ぶ。12/5 に運営者が決めた）
 // 要るものがどれも、今は止めずに作れる種類（needsToWait が空。12/3 より前に止めた案件など）なら、「済み」にすればすぐ作り始めると書く
+// 止まったままの案件の見回り（12/6 に運営者が決めた。処理の途中で止まると中途半端な状態の案件が残り、誰にも気づかれずに止まり続けるため。
+// 1件ずつの直しの代わりに、ここで見つけて直す。似た止まり方が見つかったら、ここに足す）
+// - 「判断中」なのに承認待ちがない（判断を人に回す途中で止まった・承認待ちが消えた）: STUCK_HOURS 時間たったら集客中に戻し、記録して運営者に知らせる
+//   集客中に戻せば、ふだんの判断の流れで、もう一度 AI が判断する（判断の中身は分からないので、決めつけて撤退などにはしない）
+// - 撤退のあとに教訓がないものは retryMissingLessons が拾う
+export const STUCK_HOURS = 1;
+export function sweepStuck(): number[] {
+  const rows = db().prepare(
+    `SELECT id FROM projects p WHERE p.stage = 'deciding' AND p.demo = 0 AND p.updated_at <= datetime('now', ?)
+       AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending') ORDER BY p.id`,
+  ).all(`-${STUCK_HOURS} hours`) as { id: number }[];
+  const fixed: number[] = [];
+  for (const { id } of rows) {
+    if (buildingNow(id)) continue;
+    // 取り出したあとに承認待ちができていたら、触らない
+    const moved = db().prepare(
+      "UPDATE projects SET stage = 'live', updated_at = datetime('now') WHERE id = ? AND stage = 'deciding' AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = ? AND a.status = 'pending')",
+    ).run(id, id).changes;
+    if (!moved) continue;
+    logEvent(id, "system", "stuck-fix", "「判断中」なのに判断の承認待ちがないまま止まっていたので、集客中に戻しました（ふだんの判断の流れで、もう一度判断します）");
+    notifyHuman(`${projectTitle(id)}「判断中」なのに承認待ちがないまま止まっていたので、集客中に戻しました`);
+    fixed.push(id);
+  }
+  return fixed;
+}
+
 export function remindStaleNeeds(): number {
   let n = 0;
   for (const p of needsProjects()) {
@@ -3864,8 +3896,7 @@ export async function concludeOrAsk(projectId: number, why: string, note = "", b
     await concludeProject(projectId, why, note, by);
     return "killed";
   }
-  setStage(projectId, "deciding");
-  addApproval(projectId, "decision", DECISION_LABEL.kill, `${why}（全自動の案件ではないため、撤退の判断をお願いしています）`, { decision: "kill", reason: why, confidence: 0.6, next_action: "撤退して、教訓を残す" } satisfies Decision);
+  askDecision(projectId, DECISION_LABEL.kill, `${why}（全自動の案件ではないため、撤退の判断をお願いしています）`, { decision: "kill", reason: why, confidence: 0.6, next_action: "撤退して、教訓を残す" } satisfies Decision);
   return "asked";
 }
 
