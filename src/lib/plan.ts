@@ -8,7 +8,7 @@ import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
 import { unsupportedNumbers } from "./numberCheck";
-import { jstDay, postPromo, safetyQuota, wantsMedia } from "./sns";
+import { jstDay, postPromo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
 import { viralHints } from "./viralPosts";
 import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
@@ -752,9 +752,15 @@ function taskLessons(t: TaskRow, version: number | null) {
 // 画像・動画の宣伝のお願いの手順。投稿文は、動画ごとにある「投稿文の案」（動画に合わせて書いた文）を「投稿の下書きにする」で専用リンク付きの下書きに入れて使う
 // 「AIに下書きを作らせる」は自動の投稿と同じ指示で、動画に触れない文になるので使わない（12/6 に運営者が決めた。お願いの時点で AI は呼ばない）
 export function mediaPostHow(projectId: number, title: string, angle: string): string {
+  const page = `案件の画面（/projects/${projectId}「${title.slice(0, 30)}」）`;
+  const tail = `切り口: ${angle.slice(0, 200)}（投稿文は、必要ならこの切り口に合わせて直す）`;
+  // 画像だけを見せたい宣伝では、動画の手順も「動画を作る」も案内しない（PR #332 の ai-review の指摘）
+  if (!wantsVideo(angle)) {
+    return `画像だけの宣伝なので、公開中のツールを開いて画面を撮り（スクリーンショット）、その画像を付けて、${page}の「SNSで広める」から手で投稿し、投稿したら記録する（「AIに下書きを3つ作らせる」の文は画像に触れないので、必要なら画像に触れる一言を足す）。${tail}`.slice(0, 600);
+  }
   const hasVideo = !!db().prepare("SELECT 1 FROM play_videos WHERE project_id = ? AND ok = 1").get(projectId);
   const first = hasVideo ? "" : "まだ使える動画がないので、先に「動画を作る」（約20円）。";
-  return `${first}案件の画面（/projects/${projectId}「${title.slice(0, 30)}」）の「遊ぶ様子の動画」で、動画を保存し、その動画の「投稿の下書きにする」で、動画に合わせた投稿文を専用リンク付きで下書きに入れる。下の「SNSで広める」でその下書きを動画と一緒に手で投稿し、投稿したら記録する（「AIに下書きを3つ作らせる」は、動画に触れない文になるので使わない）。切り口: ${angle.slice(0, 200)}（投稿文は、必要ならこの切り口に合わせて直す）`.slice(0, 600);
+  return `${first}${page}の「遊ぶ様子の動画」で、動画を保存し、その動画の「投稿の下書きにする」で、動画に合わせた投稿文を専用リンク付きで下書きに入れる。下の「SNSで広める」でその下書きを動画と一緒に手で投稿し、投稿したら記録する（「AIに下書きを3つ作らせる」は、動画に触れない文になるので使わない）。${tail}`.slice(0, 600);
 }
 
 // 画像・動画を付けた宣伝を、運営者に頼む（提案箱。案件の画面の「遊ぶ様子の動画」から落として、手で投稿してもらう）

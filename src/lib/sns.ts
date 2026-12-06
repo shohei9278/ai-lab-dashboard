@@ -278,6 +278,8 @@ export { firstChannelMedia };
 export const wantsMedia = (angle: string) => /動画|映像|実画面|実際の画面|録画|画像|写真|スクショ|スクリーンショット|(?<![A-Za-z])GIF(?![A-Za-z])/i.test(angle);
 // 「画像」だけは、画像を扱うツールの説明にも出てくるので見ない（「添付」「実画面」で拾う。PR #329 の ai-review の指摘）
 // 投稿の中の画像を指す言い方（「こちらの画像」「下の写真」など）も拾う（PR #329 の ai-review の指摘）
+// 見せたいのが動画か（画像・写真・スクショだけなら false）。お願いの手順を、動画と画像で分けるのに使う
+export const wantsVideo = (angle: string) => /動画|映像|実画面|実際の画面|録画|(?<![A-Za-z])GIF(?![A-Za-z])/i.test(angle);
 export const claimsMedia = (text: string) => /動画|映像|実際の画面|実画面|添付|録画|スクショ|スクリーンショット|(?<![A-Za-z])GIF(?![A-Za-z])|(?:この|こちらの|下の|上の|以下の)(?:画像|写真)/i.test(text);
 
 export async function postPromo(projectId: number, platform: AutoPlatform, hint: string): Promise<string | null> {
