@@ -422,10 +422,12 @@ test("お休みの見直し: 集客に戻すのは、集客中に空きがある
   // 空き待ちになってから WAIT_MAX_DAYS 日たっても空かなければ、決まりで撤退にする（AI を呼ばない。12/6 に運営者が決めた）
   saveSettings({ maxLive: live + 1 }); // high が戻ったので、また空きがない
   assert.equal(liveRoom(row(mid)).room, 0);
-  const r3 = await reviewUndecidedHolds(now + (WAIT_MAX_DAYS - 1) * 86_400_000, (async () => { throw new Error("AI は呼ばない"); }) as never);
+  // 期限は、空き待ちを記録した時刻から数える（now を取ったあとに秒をまたいで記録しても落ちないよう、記録の時刻を起点にする。PR #335 の ai-review の指摘）
+  const since = Date.parse(`${(db().prepare("SELECT MIN(at) AS at FROM events WHERE project_id = ? AND kind = 'hold-review-wait'").get(mid) as { at: string }).at.replace(" ", "T")}Z`);
+  const r3 = await reviewUndecidedHolds(since + WAIT_MAX_DAYS * 86_400_000 - 1000, (async () => { throw new Error("AI は呼ばない"); }) as never);
   assert.deepEqual(r3, { resumed: 0, killed: 0 });
   assert.equal(row(mid).stage, "hold");
-  const r4 = await reviewUndecidedHolds(now + WAIT_MAX_DAYS * 86_400_000, (async () => { throw new Error("AI は呼ばない"); }) as never);
+  const r4 = await reviewUndecidedHolds(since + WAIT_MAX_DAYS * 86_400_000, (async () => { throw new Error("AI は呼ばない"); }) as never);
   assert.equal(r4.killed, 1);
   assert.notEqual(row(mid).stage, "hold");
   assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-rule' AND message LIKE '%空きを待ったが、集客中に空きが出なかった%'").get(mid));
