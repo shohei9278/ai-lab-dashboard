@@ -15,6 +15,8 @@ import { microlinkAvailable, microlinkShot } from "./microlinkShot";
 
 // type: launch = 作った人の紹介 / share = 使った人が結果をシェアした投稿（診断・ジェネレーターなどのツールで伸びる形）
 // aim: どのねらいの参考になるか（役に立つ・広がる・また来てもらう・稼ぐ）
+// 話題の投稿の分析に使うモデル（Claude のキーがあるときに使う。callClaude はキーがなければ断る）
+export const VIRAL_ANALYZE_MODEL = "claude-sonnet-5-5";
 export const VIRAL_AIMS = { useful: "役に立つ", spread: "広がる", return: "また来てもらう", earn: "稼ぐ" } as const;
 export type ViralAim = keyof typeof VIRAL_AIMS;
 export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string };
@@ -221,6 +223,8 @@ async function analyze(r: ViralPost, opts: AnalyzeOpts = {}): Promise<"limit" | 
   }
   const out = await callClaude({
     purpose: "話題の投稿の分析",
+    // Sonnet で分析する（12/6 に運営者が決めた。5件を Opus・Sonnet・Haiku で比べ、Sonnet は Opus とほぼ同じ質で費用は約4割、Haiku は少し浅めだった）
+    modelId: VIRAL_ANALYZE_MODEL,
     system: `あなたはSNSマーケティングとプロダクトの編集者です。Xでよく伸びた、個人が作ったもの（アプリ・Webサービス・ツールのほか、ブラウザゲーム・診断・ネタ・おもちゃなど、遊べる・使えるもの）に関する投稿を読み、ほかの作品の投稿やLP・ツールの作りに活かせる形で「なぜ伸びたか」をまとめます。
 役に立つものだけでなく、遊び・ネタとして伸びたものも同じように参考にする。
 英語など日本語以外の投稿も、まとめは日本語で書く（日本で作るときに活かせる形にする）。
