@@ -25,14 +25,19 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   // キーを止めるのは、ボタン・チェックボックス・ラジオボタン（Enter・Space）と選ぶ欄（全部のキー）だけ。文字の入力欄では止めない（空白や改行が打てなくならないように。送信は submit で止める）
   useEffect(() => {
     if (!refreshing) return;
-    const PRESSABLE = "button, [role=button], input[type=checkbox], input[type=radio], input[type=submit]";
+    // クリックを止めるのも、ボタン・チェックボックス・選ぶ欄と、それを押すラベルだけ（リンクや開閉の欄は止めない。PR #328 の ai-review の指摘）
+    // 選ぶ欄でも Tab・Shift+Tab は止めない（キーボードで次の所へ移れるように）
+    const PRESSABLE = "button, [role=button], input[type=checkbox], input[type=radio], input[type=submit], select, label";
     const stop = (e: Event) => {
       const t = e.target as Element | null;
       if (!t?.closest?.("main")) return;
       if (e instanceof KeyboardEvent) {
+        if (e.key === "Tab") return;
         const onSelect = !!t.closest("select");
         const onPressable = !!t.closest(PRESSABLE) && (e.key === "Enter" || e.key === " ");
         if (!onSelect && !onPressable) return;
+      } else if (e.type === "click" && !t.closest(PRESSABLE)) {
+        return;
       }
       e.preventDefault();
       e.stopPropagation();
