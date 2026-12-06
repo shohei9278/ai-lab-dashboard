@@ -37,7 +37,7 @@ import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, earlyJudgeD
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
-import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseRule } from "./plan";
+import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
@@ -4072,14 +4072,15 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     const used = AIM_KEYS.filter((a) => weights[a] > 0);
     if ((used.length ? used : AIM_KEYS).every((a) => blocks[a])) return skip(`${[...new Set(Object.values(blocks))].join("。")}ため、アイデア出しを休みました`);
     const paused = planPausesNew();
+    // この時点の休む理由と決まりを残す（日報は、日報を書く時点の設定や、作り直したあとの計画ではなく、これを読む）
+    // 休まない日も「休まない」として残す。止まった実行は、先に進んだ実行の記録を上書きしない（plan.ts の recordPauseRule）
+    const pauseRule = { reason: paused, spread_on_pause: s.spreadOnPause, hot: paused ? planPausedForHot() : false };
     if (paused) {
-      const hot = planPausedForHot();
-      // この時点の休む理由と決まりを残す（日報は、日報を書く時点の設定や、作り直したあとの計画ではなく、これを読む）
-      recordPauseRule({ reason: paused, spread_on_pause: s.spreadOnPause, hot });
-      const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot });
+      const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot: pauseRule.hot });
+      recordPauseRule({ ...pauseRule, passed: !("skip" in r) });
       if ("skip" in r) return skip(r.skip);
       Object.assign(blocks, r.blocks);
-    }
+    } else recordPauseRule({ ...pauseRule, passed: true });
 
     // 月の予算のペースに合わせて、今日新しく作る案件の数を決める（1件ごとの作り方は変えない）
     const b = budgetState();
@@ -4115,6 +4116,8 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     for (const c of candidates.filter((x) => !kept.includes(x))) {
       logEvent(null, "ai", "idea-skipped", `アイデア「${c.idea.title}」を見送り（${modelLabel(c.author)}の案・平均 ${c.avg.toFixed(1)}点）`);
     }
+    // 作った案件ごとに、作ったときの決まりを残す（あとで同じ日に設定や計画が変わっても、日報はこれを渡す）
+    recordPauseProjects(ids, pauseRule);
     saveSettings({ lastDailyRun: today() });
     logEvent(null, "system", "daily", `毎日の自動実行: 3社のAIが出した${candidates.length}件の候補から${ids.length}件を進めました`);
     return { ran: true, message: `${candidates.length}件の候補から${ids.length}件を進めました`, projectIds: ids };

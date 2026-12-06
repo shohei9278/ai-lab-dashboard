@@ -32,27 +32,39 @@ export function diaryPrompt(day: string, plan: PlanRow) {
   // 朝会が新しい案件づくりを休むと決めたか。休む日も「広がる」は別の枠で作る決まり（loop.ts の pausedDaily）を渡さないと、
   // 決まりどおりの新作を「休む方針なのに作った」と失敗に書いてしまう（12/4 の日報。提案箱 #167）
   // 休む理由と決まりは、毎日の自動実行が可否を決めた時点の記録（pauseRuleFor）を使う。日報を書く時点の設定や、あとで作り直した計画は見ない（PR #339 の ai-review の指摘）
-  // 記録がない日（自動実行が休む判断をしていない日）だけ、計画の休む・休まないを書く
+  // 同じ日に何度か動いたときは、先に進んだ実行の記録が残る（止まった実行では上書きしない。plan.ts の recordPauseRule）
+  // 記録がない日（自動実行が休む判断まで来ていない日）だけ、計画の休む・休まないを書く
   const rule = pauseRuleFor(day);
-  const spreadRule = rule?.spread_on_pause
-    ? "\n運営者が決めた決まり: 休む日も「広がる」の案件は別の枠で、枠が空いていれば作る（当たりの兆しで集中する日は作らない。12/2 に運営者が決めた）"
-      + (rule.hot ? "。今日は当たりの兆しで集中する日なので「広がる」も休む" : "")
-    : "";
-  const pauseLine = rule
-    ? `休む（${rule.reason}）${spreadRule}`
-    : !plan.pause_new ? "休まない" : `休む（${c.pause_reason || "今ある案件の集客を優先"}）`;
   const made = db().prepare(
     `SELECT id, title, aim, date(created_at, '+9 hours') AS created, published_at, date(published_at, '+9 hours') AS published FROM projects
      WHERE demo = 0 AND (date(created_at, '+9 hours') = ? OR date(published_at, '+9 hours') = ?) ORDER BY id LIMIT 10`,
   ).all(day, day) as { id: number; title: string; aim: string | null; created: string | null; published_at: string | null; published: string | null }[];
+  // 今日作った案件ごとの、作った実行で使った決まり（日付の記録があとの実行で変わっても、作ったときの決まりを渡す。PR #339 の ai-review の指摘）
+  const madeRules = made.filter((p) => p.created === day).map((p) => rule?.projects?.[String(p.id)]).filter((r) => !!r);
+  const spreadMade = madeRules.some((r) => r.reason !== null && r.spread_on_pause && !r.hot);
+  const spreadRule = (rule?.reason && rule.spread_on_pause) || spreadMade
+    ? "\n運営者が決めた決まり: 休む日も「広がる」の案件は別の枠で、枠が空いていれば作る（当たりの兆しで集中する日は作らない。12/2 に運営者が決めた）"
+      + (rule?.reason && rule.hot && !spreadMade ? "。今日は当たりの兆しで集中する日なので「広がる」も休む" : "")
+    : "";
+  const pauseLine = rule
+    ? rule.reason === null ? `休まない${spreadRule}` : `休む（${rule.reason}）${spreadRule}`
+    : !plan.pause_new ? "休まない" : `休む（${c.pause_reason || "今ある案件の集客を優先"}）`;
   const aimLabel = (aim: string | null) => (isAim(aim) ? AIMS[aim].label : "なし");
+  // 作った実行が休む日だったら、その案件の行に添える（「広がる」は別の枠で作る決まりで作った、と分かるように）
+  const madeNote = (id: number) => {
+    const r = rule?.projects?.[String(id)];
+    return r?.reason ? `。作ったとき: 休む日（${r.reason}）の「広がる」は別の枠で作る決まりで作成` : "";
+  };
   // 日報は誰でも読めるページと Discord に出るので、まだ公開していない案件は番号と題名を渡さず、ねらいごとの件数だけにする（PR #339 の ai-review の指摘）
   const shown = made.filter((p) => p.published_at);
   const hidden = new Map<string, number>();
-  for (const p of made.filter((x) => !x.published_at)) hidden.set(aimLabel(p.aim), (hidden.get(aimLabel(p.aim)) ?? 0) + 1);
+  for (const p of made.filter((x) => !x.published_at)) {
+    const key = `${aimLabel(p.aim)}（作成${madeNote(p.id)}。題名はまだ出さない）`;
+    hidden.set(key, (hidden.get(key) ?? 0) + 1);
+  }
   const madeLines = [
-    ...shown.map((p) => `- #${p.id}「${p.title}」ねらい: ${aimLabel(p.aim)}（${[p.created === day ? "作成" : "", p.published === day ? "公開" : ""].filter(Boolean).join("・")}）`),
-    ...[...hidden].map(([aim, n]) => `- まだ公開していない案件 ${n}件 ねらい: ${aim}（作成。題名はまだ出さない）`),
+    ...shown.map((p) => `- #${p.id}「${p.title}」ねらい: ${aimLabel(p.aim)}（${[p.created === day ? "作成" : "", p.published === day ? "公開" : ""].filter(Boolean).join("・")}${p.created === day ? madeNote(p.id) : ""}）`),
+    ...[...hidden].map(([key, n]) => `- まだ公開していない案件 ${n}件 ねらい: ${key}`),
   ];
   const bottleneck = BOTTLENECK_LABEL[g.content.bottleneck].split("（")[0];
   const q = (sql: string) => db().prepare(sql).all(day) as Record<string, string>[];
