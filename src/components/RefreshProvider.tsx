@@ -26,17 +26,24 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!refreshing) return;
     // クリックを止めるのも、ボタン・チェックボックス・選ぶ欄と、それを押すラベルだけ（リンクや開閉の欄は止めない。PR #328 の ai-review の指摘）
+    // ラベルは、指している先がボタン・チェックボックスなどのときだけ止める（ラベルの中の文字の入力欄は、今までどおり打てるように）
     // 選ぶ欄でも Tab・Shift+Tab は止めない（キーボードで次の所へ移れるように）
-    const PRESSABLE = "button, [role=button], input[type=checkbox], input[type=radio], input[type=submit], select, label";
+    const PRESSABLE = "button, [role=button], input[type=checkbox], input[type=radio], input[type=submit], select";
+    const pressable = (t: Element) => {
+      if (t.closest("input:not([type=checkbox]):not([type=radio]):not([type=submit]), textarea")) return false;
+      if (t.closest(PRESSABLE)) return true;
+      const control = (t.closest("label") as HTMLLabelElement | null)?.control;
+      return !!control?.matches(PRESSABLE);
+    };
     const stop = (e: Event) => {
       const t = e.target as Element | null;
       if (!t?.closest?.("main")) return;
       if (e instanceof KeyboardEvent) {
         if (e.key === "Tab") return;
         const onSelect = !!t.closest("select");
-        const onPressable = !!t.closest(PRESSABLE) && (e.key === "Enter" || e.key === " ");
+        const onPressable = pressable(t) && (e.key === "Enter" || e.key === " ");
         if (!onSelect && !onPressable) return;
-      } else if (e.type === "click" && !t.closest(PRESSABLE)) {
+      } else if (e.type === "click" && !pressable(t)) {
         return;
       }
       e.preventDefault();
