@@ -1,10 +1,10 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useEffect, useState } from "react";
 
 export function RefActions({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   return (
     <button
       type="button"
@@ -12,7 +12,7 @@ export function RefActions({ id }: { id: number }) {
       onClick={async () => {
         if (!confirm("この参考を消しますか？")) return;
         await fetch("/api/refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ deleteId: id }) });
-        router.refresh();
+        refresh();
       }}
     >
       消す
@@ -38,7 +38,7 @@ export function Bookmarklet() {
 
 // URLをまとめて貼る
 export function BulkAdd() {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [text, setText] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   return (
@@ -54,7 +54,7 @@ export function BulkAdd() {
             const res = await fetch("/api/refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ urls: text.split(/\s+/) }) });
             const data = await res.json().catch(() => ({}));
             setMsg(res.ok ? `${data.added}件を受け付けました` : data.error ?? "受け付けられませんでした");
-            if (res.ok) { setText(""); router.refresh(); }
+            if (res.ok) { setText(""); refresh(); }
           }}
         >
           取り込む
@@ -67,7 +67,7 @@ export function BulkAdd() {
 
 // 足りない参考をAIに出させる
 export function MakeNeeds({ label }: { label: string }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   return (
@@ -82,7 +82,7 @@ export function MakeNeeds({ label }: { label: string }) {
           const res = await fetch("/api/refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "needs" }) }).catch(() => null);
           const data = res ? await res.json().catch(() => ({})) : {};
           setBusy(false);
-          if (res?.ok) router.refresh(); else setErr(data.error ?? "出せませんでした");
+          if (res?.ok) refresh(); else setErr(data.error ?? "出せませんでした");
         }}
       >
         {busy ? "AIが考えています…" : label}

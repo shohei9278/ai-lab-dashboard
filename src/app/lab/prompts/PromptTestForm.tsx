@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 // プロンプトの比較を始める: 案件と、変える所を選ぶ。費用は項目ごとの見積もりを出してから実行する
@@ -8,7 +8,7 @@ export function PromptTestForm({ projects, factors }: {
   projects: { id: number; title: string }[];
   factors: { key: string; label: string; a: string; b: string; why: string; estimate: number }[];
 }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [projectId, setProjectId] = useState(projects[0]?.id ?? 0);
   const [factor, setFactor] = useState(factors[0]?.key ?? "");
   const [busy, setBusy] = useState(false);
@@ -27,7 +27,7 @@ export function PromptTestForm({ projects, factors }: {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         setBusy(false);
         if (!res.ok) return setMsg(data.error ?? "始められませんでした");
-        router.refresh();
+        refresh();
       }}
     >
       <div className="grid gap-3 sm:grid-cols-2">

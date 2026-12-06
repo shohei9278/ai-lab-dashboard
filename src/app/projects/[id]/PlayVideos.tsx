@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useRef, useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
@@ -13,7 +13,7 @@ const VIDEO_PLATFORMS: Record<string, string> = { x: "X", threads: "Threads", bl
 // 投稿文の案は「投稿の下書きにする」で、SNSで広めるの下書きに、その投稿専用のリンク（?s=…）付きで入れる
 // （公開ページのURLをそのまま付けると、どの投稿から来たかが分からず、投稿したものにも出ないため）
 export function PlayVideos({ projectId, videos }: { projectId: number; videos: PlayVideoView[] }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const { run, busy, error } = useLoopAction();
   const [accepted, setAccepted] = useState(false);
   // 作り直すときの指示（任意）。前の動画に残った指摘は、書かなくても自動で台本に渡す
@@ -41,7 +41,7 @@ export function PlayVideos({ projectId, videos }: { projectId: number; videos: P
         return;
       }
       setDrafted(v.id);
-      router.refresh();
+      refresh();
     } finally {
       sendingRef.current = false;
       setSending(null);

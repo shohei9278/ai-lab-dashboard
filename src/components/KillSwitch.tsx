@@ -1,12 +1,12 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 // 緊急停止のボタン。公開サイトのツールの「その場で AI」に止める・予算を伝えられなかったときは、その知らせと、
 // 設定は変えずに伝え直すだけのボタンを出す（緊急停止のボタンをもう一度押すと、解除になってしまうため。PR #242 の ai-review の指摘）
 export function KillSwitch({ active }: { active: boolean }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   // save: 設定を保存できたか分からない（もう一度押せばよい）。sync: 保存はできたが、公開サイトに伝えられていない（伝え直すボタンを出す）
   const [problem, setProblem] = useState<{ kind: "save" | "sync"; text: string } | null>(null);
@@ -34,7 +34,7 @@ export function KillSwitch({ active }: { active: boolean }) {
       setProblem({ kind: "save", text: `保存できたか確かめられませんでした${typeof d?.error === "string" ? `（${d.error}）` : ""}。画面を読み直して、今の状態を確かめてください` });
     } else setProblem(typeof d.toolAiSyncError === "string" ? { kind: "sync", text: d.toolAiSyncError } : null);
     setBusy(false);
-    router.refresh();
+    refresh();
   }
 
   // 伝え直すのは設定を変えないので、失敗しても「保存できたか」の知らせにはせず、伝え直すボタンを残す（PR #242 の ai-review の指摘）

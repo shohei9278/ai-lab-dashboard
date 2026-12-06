@@ -1,10 +1,10 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 export function CreateReportButton() {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -19,7 +19,7 @@ export function CreateReportButton() {
           const data = res ? await res.json().catch(() => ({})) : {};
           setBusy(false);
           if (!res?.ok) return setError(data.error ?? "作れませんでした");
-          router.refresh();
+          refresh();
         }}
         className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-ink disabled:opacity-50"
       >

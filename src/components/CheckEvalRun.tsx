@@ -1,16 +1,19 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useEffect, useState } from "react";
 
 // 公開前チェックの評価を始めるボタン（運営者だけ）。費用の見込みを確かめてから流す。流れている間は画面を数秒ごとに新しくする
 export function CheckEvalRun({ models, running, total }: { models: { id: string; label: string; estimate: number }[]; running: boolean; total: number }) {
   const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!running) return;
+    // 定期の読み直しは裏の更新なので、「更新中」を出さない
     const t = setInterval(() => router.refresh(), 5000);
     return () => clearInterval(t);
   }, [running, router]);
@@ -31,7 +34,7 @@ export function CheckEvalRun({ models, running, total }: { models: { id: string;
               const data = (await res.json().catch(() => ({}))) as { error?: string };
               setBusy(null);
               if (!res.ok) return setMsg(data.error ?? "始められませんでした");
-              router.refresh();
+              refresh();
             }}
             className="rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-surface-2 disabled:opacity-50"
           >

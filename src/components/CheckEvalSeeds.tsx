@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 export type SeedView = {
@@ -19,7 +19,7 @@ const expectLabel = (s: NonNullable<SeedView["suggest"]>) => (s.expect === "skip
 
 // 試験問題の候補（運営者だけ）。AIのおすすめを見て、1クリックで決める
 export function CheckEvalSeeds({ seeds, types }: { seeds: SeedView[]; types: { key: string; label: string }[] }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState<number | null>(null);
   const [msg, setMsg] = useState<{ id: number; text: string } | null>(null);
   const [ngType, setNgType] = useState<Record<number, string>>({});
@@ -31,7 +31,7 @@ export function CheckEvalSeeds({ seeds, types }: { seeds: SeedView[]; types: { k
     const data = res ? ((await res.json().catch(() => ({}))) as { error?: string }) : {};
     setBusy(null);
     if (!res?.ok) return setMsg({ id, text: data.error ?? "決められませんでした" });
-    router.refresh();
+    refresh();
   }
 
   if (!seeds.length) return null;

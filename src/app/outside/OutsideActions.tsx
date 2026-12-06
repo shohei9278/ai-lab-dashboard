@@ -1,13 +1,13 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 
 const post = (body: unknown) => fetch("/api/outside", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 // あなたが聞いた声を記録する（知人の感想・コミュニティの反応・DM など）
 export function AddOutsideVoice({ projects, defaultProjectId }: { projects: { id: number; title: string }[]; defaultProjectId?: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   const [projectId, setProjectId] = useState<number | "">(defaultProjectId ?? "");
   const [source, setSource] = useState("acquaintance");
   const [text, setText] = useState("");
@@ -22,7 +22,7 @@ export function AddOutsideVoice({ projects, defaultProjectId }: { projects: { id
         if (!res.ok) return setMsg(data.error ?? "記録できませんでした");
         setText("");
         setMsg("記録しました。次の朝会・判断・会議でAIが読みます");
-        router.refresh();
+        refresh();
       }}
     >
       <div className="flex flex-wrap gap-2 text-sm">
@@ -49,9 +49,9 @@ export function AddOutsideVoice({ projects, defaultProjectId }: { projects: { id
 }
 
 export function DeleteOutsideVoice({ id }: { id: number }) {
-  const router = useRouter();
+  const { refresh } = useRouterRefresh();
   return (
-    <button type="button" className="text-xs underline" onClick={async () => { if (!confirm("この声を消しますか？")) return; await post({ deleteId: id }); router.refresh(); }}>
+    <button type="button" className="text-xs underline" onClick={async () => { if (!confirm("この声を消しますか？")) return; await post({ deleteId: id }); refresh(); }}>
       消す
     </button>
   );
