@@ -296,11 +296,15 @@ export async function postPromo(projectId: number, platform: AutoPlatform, hint:
 
 // 宣伝に使える動画（確かめを通ったいちばん新しい動画で、投稿文の案があり、ファイルが残っているもの）。なければ null
 // 動画のファイルが消えていたら、Buffer が取りに来ても動画がないので使わない（PR #337 の ai-review の指摘）
+// 新しい順に見て、使える最初の1本を返す（いちばん新しい動画のファイルが消えていても、1つ前が使えればそれを使う。PR #338 の ai-review の指摘）
 export function promoVideo(projectId: number): { file: string; caption: string } | null {
-  const v = db().prepare("SELECT file, caption FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC LIMIT 1").get(projectId) as { file: string; caption: string } | undefined;
-  if (!v?.caption?.trim()) return null;
-  const file = playVideoPath(v.file);
-  return file && fs.existsSync(file) ? v : null;
+  const rows = db().prepare("SELECT file, caption FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").all(projectId) as { file: string; caption: string }[];
+  for (const v of rows) {
+    if (!v.caption?.trim()) continue;
+    const file = playVideoPath(v.file);
+    if (file && fs.existsSync(file)) return v;
+  }
+  return null;
 }
 
 // 動画付きの宣伝を、Buffer で X に自動で出す（12/6 に運営者が決めた。今までは運営者に手で頼んでいた）

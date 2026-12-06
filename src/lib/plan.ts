@@ -761,7 +761,12 @@ export function videoOnDemandToday(): number {
 }
 // 作り始めたら true。作らない（上限・ツールでない・作っている途中・節約・緊急停止）ときは false（呼ぶ側が運営者に頼む）
 // 1日の上限は、作り始めた記録（play-video-promo）で数える。出せなかったときの記録は別の種類（play-video-promo-ask）にして数えない
-export function startVideoForPromo(projectId: number, angle: string, angleType: string | null, planId: number | null, make: (id: number) => Promise<number> = makePlayVideo): boolean {
+// deps: テストで差し替える（動画を作る・今の時刻・Buffer で出す）
+export type VideoForPromoDeps = { make?: (id: number) => Promise<number>; now?: () => number; post?: typeof postVideoPromo };
+export function startVideoForPromo(projectId: number, angle: string, angleType: string | null, planId: number | null, deps: VideoForPromoDeps = {}): boolean {
+  const make = deps.make ?? makePlayVideo;
+  const nowMs = deps.now ?? Date.now;
+  const post = deps.post ?? postVideoPromo;
   const s = getSettings();
   const p = db().prepare("SELECT kind FROM projects WHERE id = ?").get(projectId) as { kind: string } | undefined;
   if (p?.kind !== "tool" || s.killSwitch || videoOnDemandToday() >= VIDEO_ON_DEMAND_PER_DAY) return false;
@@ -780,14 +785,14 @@ export function startVideoForPromo(projectId: number, angle: string, angleType: 
   void run.then(async () => {
     if (!promoVideo(projectId)) return ask("確かめで問題が残った");
     const now = getSettings();
-    if (!inPublishHours(Date.now())) {
+    if (!inPublishHours(nowMs())) {
       logEvent(projectId, "system", "play-video-promo-ask", "動画はできましたが、投稿してよい時間の外なので、出さずに残します（次に動画の宣伝が選ばれたときに使います）");
       return;
     }
     if (!now.autoPost || now.killSwitch || !postAllowed("x", "promo", projectId) || safetyQuota("x").used >= safetyQuota("x").cap || monthSpendUsd() * now.usdJpy >= now.monthlyBudgetJpy) {
       return ask("自動投稿の決まり（オン・宣伝の許し・安全装置・予算）に当たった");
     }
-    const v = await postVideoPromo(projectId);
+    const v = await post(projectId);
     if (!v) return ask("Buffer で出せなかった");
     if (angleType) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(angleType, v.id);
   }).catch((e) => ask((e instanceof Error ? e.message : String(e)).slice(0, 200)));
