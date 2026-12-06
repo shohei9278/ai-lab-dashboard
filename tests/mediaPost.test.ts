@@ -86,6 +86,10 @@ test("画像・動画: 画像だけを見せたい宣伝は、画面を撮って
   assert.equal(wantsVideo("プレイ映像で操作の流れを見せる"), true);
   assert.equal(wantsVideo("GIFで見せる"), true);
   assert.equal(wantsVideo("Gift Planner の写真を添える"), false);
+  // 「実画面」「実際の画面」だけでは動画とみなさない。「動画」とあれば動画（PR #332 の ai-review の指摘）
+  assert.equal(wantsVideo("実画面のスクショを添える"), false);
+  assert.equal(wantsVideo("操作の流れを実際の画面で見せる"), false);
+  assert.equal(wantsVideo("石を割って中身が見える瞬間を、遊ぶ様子の実画面動画で見せる"), true);
   // 使える動画がない案件でも、画像だけなら「動画を作る」と書かない
   const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind) VALUES ('障子', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool')").run().lastInsertRowid);
   const how = mediaPostHow(id, "障子", "破った障子の完成見本の画像を添えて");
@@ -93,4 +97,5 @@ test("画像・動画: 画像だけを見せたい宣伝は、画面を撮って
   assert.doesNotMatch(how, /投稿の下書きにする/);
   assert.match(how, /スクリーンショット/);
   assert.match(how, /切り口: 破った障子の完成見本の画像を添えて/);
+  assert.doesNotMatch(mediaPostHow(id, "障子", "実画面のスクショを添える"), /動画を作る/);
 });
