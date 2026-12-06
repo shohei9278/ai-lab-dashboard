@@ -4,7 +4,7 @@ import { logEvent } from "./loop";
 import { modelInfo } from "./models";
 import { NIGHTLY_HOUR, maybeDailyDigest } from "./notify";
 import { AIMS, isAim } from "./aims";
-import { BOTTLENECK_LABEL, TASK_KIND_LABEL, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
+import { BOTTLENECK_LABEL, TASK_KIND_LABEL, pauseRuleFor, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
 import { jstDay } from "./sns";
 
 // 日報: 毎晩（その日の投稿が終わる22時以降）、朝会の担当AIが1日の結果を書く。朝の計画と違い「実際にどうだったか」の記録
@@ -31,13 +31,16 @@ export function diaryPrompt(day: string, plan: PlanRow) {
   const c = JSON.parse(plan.content) as PlanContent;
   // 朝会が新しい案件づくりを休むと決めたか。休む日も「広がる」は別の枠で作る決まり（loop.ts の pausedDaily）を渡さないと、
   // 決まりどおりの新作を「休む方針なのに作った」と失敗に書いてしまう（12/4 の日報。提案箱 #167）
-  // 決まりは、毎日の自動実行が可否を決めた時点に計画へ残したもの（pause_rule）を使う。日報を書く時点の設定は見ない（PR #339 の ai-review の指摘）
-  const rule = c.pause_rule;
+  // 休む理由と決まりは、毎日の自動実行が可否を決めた時点の記録（pauseRuleFor）を使う。日報を書く時点の設定や、あとで作り直した計画は見ない（PR #339 の ai-review の指摘）
+  // 記録がない日（自動実行が休む判断をしていない日）だけ、計画の休む・休まないを書く
+  const rule = pauseRuleFor(day);
   const spreadRule = rule?.spread_on_pause
     ? "\n運営者が決めた決まり: 休む日も「広がる」の案件は別の枠で、枠が空いていれば作る（当たりの兆しで集中する日は作らない。12/2 に運営者が決めた）"
       + (rule.hot ? "。今日は当たりの兆しで集中する日なので「広がる」も休む" : "")
     : "";
-  const pauseLine = !plan.pause_new ? "休まない" : `休む（${c.pause_reason || "今ある案件の集客を優先"}）${spreadRule}`;
+  const pauseLine = rule
+    ? `休む（${rule.reason}）${spreadRule}`
+    : !plan.pause_new ? "休まない" : `休む（${c.pause_reason || "今ある案件の集客を優先"}）`;
   const made = db().prepare(
     `SELECT id, title, aim, date(created_at, '+9 hours') AS created, published_at, date(published_at, '+9 hours') AS published FROM projects
      WHERE demo = 0 AND (date(created_at, '+9 hours') = ? OR date(published_at, '+9 hours') = ?) ORDER BY id LIMIT 10`,
@@ -53,7 +56,8 @@ export function diaryPrompt(day: string, plan: PlanRow) {
   ];
   const bottleneck = BOTTLENECK_LABEL[g.content.bottleneck].split("（")[0];
   const q = (sql: string) => db().prepare(sql).all(day) as Record<string, string>[];
-  const events = q("SELECT message FROM events WHERE date(at, '+9 hours') = ? AND actor != 'human' AND kind NOT LIKE '%error%' AND kind NOT IN ('sns-draft', 'plan-task', 'backup') ORDER BY id DESC LIMIT 40");
+  // 案件を作った出来事（kind = 'idea'）は、まだ公開していない案件の題名を含むので渡さない。作った案件は上の一覧（公開前は件数だけ）で渡す（PR #339 の ai-review の指摘）
+  const events = q("SELECT message FROM events WHERE date(at, '+9 hours') = ? AND actor != 'human' AND kind NOT LIKE '%error%' AND kind NOT IN ('sns-draft', 'plan-task', 'backup', 'idea') ORDER BY id DESC LIMIT 40");
   const voices = q("SELECT scene, text FROM voices WHERE date(at, '+9 hours') = ? ORDER BY id DESC LIMIT 12");
   const outside = q("SELECT source, choice, text FROM external_voices WHERE date(at, '+9 hours') = ? ORDER BY id DESC LIMIT 12");
   const research = q("SELECT question, status, summary FROM research WHERE date(at, '+9 hours') = ? ORDER BY id DESC LIMIT 3");

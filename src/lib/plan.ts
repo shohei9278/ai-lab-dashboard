@@ -69,9 +69,6 @@ export type PlanContent = {
   post_mix?: string;
   // 次のアイデア出しで優先するねらい（今のネックに効くもの）と理由。優先しないときは書かない（planIdeaAim。11/30 に運営者が決めた）
   idea_aim?: { aim: Aim; why: string };
-  // 休む日に毎日の自動実行が、案件づくりの可否を決めた時点で使った決まり（日報がこれを読む。日報を書く時点の設定で書き換えないため。PR #339 の ai-review の指摘）
-  // spread_on_pause: 設定「休む日も『広がる』は作る」がオンだったか。hot: 当たりの兆しで集中する日として「広がる」も休んだか
-  pause_rule?: { spread_on_pause: boolean; hot: boolean };
 };
 export type PlanOpinion = { modelId: string; text: string };
 export type PlanRow = { id: number; day: string; created_at: string; model_id: string; content: string; pause_new: number; idea_note: string | null };
@@ -281,12 +278,28 @@ export function hotPauseCoversSpread(p: PlanRow): boolean {
 export const hotFocused = (hotIds: readonly number[], tasks: Pick<TaskRow, "kind" | "project_id" | "status">[]) =>
   hotIds.length > 0 && hotIds.every((id) => tasks.some((t) => (t.kind === "promo" || t.kind === "improve") && t.status !== "cancelled" && t.project_id === id));
 
-// 休む日に毎日の自動実行が使った決まりを、今日の計画に残す（loop.ts の runDaily から呼ぶ）
-export function recordPauseRule(rule: NonNullable<PlanContent["pause_rule"]>) {
-  const p = todayPlan();
-  if (!p) return;
-  const c = JSON.parse(p.content) as PlanContent;
-  db().prepare("UPDATE daily_plans SET content = ? WHERE id = ?").run(JSON.stringify({ ...c, pause_rule: rule }), p.id);
+// 休む日に毎日の自動実行が、案件づくりの可否を決めた時点で使った休む理由と決まり（日報がこれを読む。PR #339 の ai-review の指摘）
+// spread_on_pause: 設定「休む日も『広がる』は作る」がオンだったか。hot: 当たりの兆しで集中する日として「広がる」も休んだか
+// 朝の計画は作り直せる（中身が置き換わる）ので、計画ではなく設定の表に日付ごとに残す。日報を書く時点の設定や計画で書き換えないため
+export type PauseRule = { reason: string; spread_on_pause: boolean; hot: boolean };
+const PAUSE_RULES_KEY = "pauseRules";
+const PAUSE_RULES_KEEP = 14;
+function pauseRules(): Record<string, PauseRule> {
+  const row = db().prepare("SELECT value FROM settings WHERE key = ?").get(PAUSE_RULES_KEY) as { value: string } | undefined;
+  try {
+    return row ? (JSON.parse(row.value) as Record<string, PauseRule>) : {};
+  } catch {
+    return {};
+  }
+}
+// loop.ts の runDaily から呼ぶ。同じ日にもう一度動いたら、あとの記録で上書きする（古い日付は14日分だけ残す）
+export function recordPauseRule(rule: PauseRule, day = jstNow().day) {
+  const all = { ...pauseRules(), [day]: rule };
+  const kept = Object.fromEntries(Object.entries(all).sort(([a], [b]) => b.localeCompare(a)).slice(0, PAUSE_RULES_KEEP));
+  db().prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(PAUSE_RULES_KEY, JSON.stringify(kept));
+}
+export function pauseRuleFor(day: string): PauseRule | null {
+  return pauseRules()[day] ?? null;
 }
 
 export function planPausesNew(): string | null {

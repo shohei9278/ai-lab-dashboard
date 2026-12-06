@@ -4074,8 +4074,8 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     const paused = planPausesNew();
     if (paused) {
       const hot = planPausedForHot();
-      // この時点の決まりを計画に残す（日報は、日報を書く時点の設定ではなく、これを読む）
-      recordPauseRule({ spread_on_pause: s.spreadOnPause, hot });
+      // この時点の休む理由と決まりを残す（日報は、日報を書く時点の設定や、作り直したあとの計画ではなく、これを読む）
+      recordPauseRule({ reason: paused, spread_on_pause: s.spreadOnPause, hot });
       const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot });
       if ("skip" in r) return skip(r.skip);
       Object.assign(blocks, r.blocks);
