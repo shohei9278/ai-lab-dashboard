@@ -274,9 +274,10 @@ export { firstChannelMedia };
 
 // 毎日の計画から呼ぶ: 決めた切り口で1件書いて投稿する。投稿のURLを返す（見送ったときは null）
 // 画像・動画を見せたい宣伝か（朝会の予定の切り口）・画像・動画が付いているように書いた文か（12/6 に運営者が決めた。自動の投稿は文だけで、画像・動画は付けられない）
-export const wantsMedia = (angle: string) => /動画|実画面|録画|画像|スクショ|スクリーンショット|GIF/i.test(angle);
+export const wantsMedia = (angle: string) => /動画|実画面|実際の画面|録画|画像|スクショ|スクリーンショット|GIF/i.test(angle);
 // 「画像」だけは、画像を扱うツールの説明にも出てくるので見ない（「添付」「実画面」で拾う。PR #329 の ai-review の指摘）
-export const claimsMedia = (text: string) => /動画|実際の画面|実画面|添付|録画|スクショ|スクリーンショット|GIF/i.test(text);
+// 投稿の中の画像を指す言い方（「こちらの画像」「下の写真」など）も拾う（PR #329 の ai-review の指摘）
+export const claimsMedia = (text: string) => /動画|実際の画面|実画面|添付|録画|スクショ|スクリーンショット|GIF|(?:この|こちらの|下の|上の|以下の)(?:画像|写真)/i.test(text);
 
 export async function postPromo(projectId: number, platform: AutoPlatform, hint: string): Promise<string | null> {
   const p = getProject(projectId);

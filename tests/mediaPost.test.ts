@@ -17,6 +17,10 @@ test("画像・動画: 見せたい宣伝の切り口と、付いているよう
   assert.equal(claimsMedia("添付の画像をご覧ください"), true);
   assert.equal(claimsMedia("こちらが実画面です"), true);
   assert.equal(claimsMedia("写真から背景を消して、画像を軽くする道具です"), false);
+  // 投稿の中の画像を指す言い方と、「実際の画面で見せる」切り口も拾う（PR #329 の ai-review の指摘）
+  assert.equal(claimsMedia("こちらの画像をご覧ください"), true);
+  assert.equal(claimsMedia("下の写真が完成例です"), true);
+  assert.equal(wantsMedia("操作の流れを実際の画面で見せる"), true);
 });
 
 test("画像・動画: 見せたい宣伝は、提案箱で運営者に頼む（同じお願いは重ねない）", () => {
@@ -32,9 +36,9 @@ test("画像・動画: 見せたい宣伝は、提案箱で運営者に頼む（
   db().prepare("DELETE FROM plan_requests WHERE project_id = ?").run(id);
 });
 
-test("画像・動画: 月の予算の上限に達していても、場所のキーがなくても、見せたい宣伝は運営者に頼む（お願いは AI を呼ばない。PR #329 の ai-review の指摘）", async () => {
+test("画像・動画: 自動投稿がオフでも、月の予算の上限に達していても、場所のキーがなくても、見せたい宣伝は運営者に頼む（お願いは AI を呼ばない。PR #329 の ai-review の指摘）", async () => {
   const keep = getSettings();
-  saveSettings({ autoPost: true, monthlyBudgetJpy: 1 });
+  saveSettings({ autoPost: false, monthlyBudgetJpy: 1 });
   db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES ('試し', 'claude-opus-5-5', 0, 0, 10)").run();
   const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, public_slug) VALUES ('雪玉', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'p-snow')").run().lastInsertRowid);
   try {

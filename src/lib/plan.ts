@@ -766,13 +766,13 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
       : { status: "skipped", result: `直しませんでした（${r.detail}）` };
   }
   const platform = t.platform as AutoPlatform;
-  if (!s.autoPost) return { status: "skipped", result: "自動投稿がオフのため見送り" };
   // 画像・動画を見せたい宣伝は、自動では出さず、運営者に頼む（自動の投稿は文だけで、画像・動画は付けられない。12/6 に運営者が決めた）
-  // お願いは AI を呼ばず、手で出すので、場所のキー・投稿の安全装置・月の予算の上限より先に回す（上限に達していても運営者に届くように。PR #329 の ai-review の指摘）
+  // お願いは AI を呼ばず、手で出すので、自動投稿のオン・オフ・場所のキー・投稿の安全装置・月の予算の上限より先に回す（どれに当たっていても運営者に届くように。PR #329 の ai-review の指摘）
   if (t.kind === "promo" && t.project_id && wantsMedia(t.angle ?? "")) {
     const asked = askMediaPost(t.project_id, platform, t.angle ?? "", t.plan_id);
     return { status: "skipped", result: `画像・動画を見せたい宣伝なので、自動では出さず運営者に頼みました（提案箱${asked ? "" : "。同じお願いがすでにあります"}）` };
   }
+  if (!s.autoPost) return { status: "skipped", result: "自動投稿がオフのため見送り" };
   if (!AUTO_PLATFORMS[platform]?.configured()) return { status: "skipped", result: "この場所のキーがないため見送り" };
   if (!postAllowed(platform, t.kind === "promo" ? "promo" : "plain", t.kind === "promo" ? t.project_id : null)) return { status: "skipped", result: `設定で、この場所の${t.kind === "promo" ? "宣伝" : "普通"}の投稿を止めているため見送り` };
   const quota = safetyQuota(platform);
