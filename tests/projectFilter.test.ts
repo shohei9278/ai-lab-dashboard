@@ -36,4 +36,9 @@ test("絞り込み: 名前は題名の一部。空白で区切ると、すべて
   // 番号と言葉が混ざったら、言葉として題名で探す
   assert.deepEqual(ids("1枚 カメラ"), [88]);
   assert.deepEqual(ids("ない言葉"), []);
+  // 名前は空白だけで区切る。「、」は言葉の一部として探し、「、」だけでも番号の0件にしない（PR #333 の ai-review の指摘）
+  assert.deepEqual(ids("包んで、焼いて"), [66]);
+  assert.deepEqual(ids("餃子、焼いて"), []);
+  assert.deepEqual(ids("、"), [66, 78]);
+  assert.deepEqual(ids(","), []);
 });
