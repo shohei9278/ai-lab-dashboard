@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import { playVideoPath } from "@/lib/playVideo";
 import { isOwner } from "@/lib/viewer";
+import { videoSigOk } from "@/lib/videoUrl";
 
 // 作った動画を返す（投稿前のものなので運営者だけ）。スマホの再生に必要なので、範囲の指定にも応える
+// 動画付きの宣伝を Buffer で出すときは、Buffer が取りに来られるよう、署名と期限の付いた URL（videoUrl.ts）ならログインなしで返す
 export async function GET(req: Request, { params }: { params: Promise<{ file: string }> }) {
-  if (!(await isOwner())) return new Response("Forbidden", { status: 403 });
   const { file } = await params;
+  const q = new URL(req.url).searchParams;
+  if (!(await isOwner()) && !videoSigOk(file, q.get("exp"), q.get("sig"))) return new Response("Forbidden", { status: 403 });
   const p = playVideoPath(file);
   if (!p || !fs.existsSync(p)) return new Response("Not found", { status: 404 });
   const body = fs.readFileSync(p);

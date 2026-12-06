@@ -23,6 +23,8 @@ export type BufferDeps = {
   // Buffer が受け付けなかったときに出し直す X の API（テストで差し替える）
   postX?: (text: string) => Promise<{ id: string; url: string }>;
   xReady?: () => boolean;
+  // 付ける動画の URL（Buffer が取りに来る。videoUrl.ts の期限付きの URL）。動画付きは Buffer でだけ出す（送る前に失敗しても、X の API で文だけを出さない）
+  videoUrl?: string;
 };
 
 // 出した結果。url は、時間切れ・結果不明で X の投稿のURLが分からなかったときは null（専用リンクからの訪問は数えられる）
@@ -121,6 +123,7 @@ export async function postX(text: string, deps: BufferDeps = {}): Promise<XPostR
   const postXApi = deps.postX ?? ((t: string) => postToX(t));
   const xReady = deps.xReady ?? xConfigured;
   if (!bufferConfigured()) {
+    if (deps.videoUrl) throw new Error("Buffer のキーがないため、動画付きの投稿は出せません");
     const r = await postXApi(text);
     return { url: r.url, costUsd: X_POST_COST_USD, via: "x-api" };
   }
@@ -130,13 +133,15 @@ export async function postX(text: string, deps: BufferDeps = {}): Promise<XPostR
     channelId = await bufferXChannel(f, LOOKUP_TIMEOUT_MS);
   } catch (e) {
     const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+    if (deps.videoUrl) throw new Error(`${why}（動画付きの投稿なので、X の API で文だけを出すことはしません）`);
     if (!xReady()) throw new Error(`${why}（X の API のキーもないため、出し直せませんでした）`);
     const r = await postXApi(text);
     return { url: r.url, costUsd: X_POST_COST_USD, via: "x-api", note: `Buffer に送る前に失敗したため、X の API で出しました: ${why}` };
   }
   // ここから先は、X の API では出し直さない
   const unknown = (why: string): XPostResult => ({ url: null, costUsd: 0, via: "buffer", note: `Buffer に送りましたが、出たかが分かりませんでした（X の API では出し直していません。X で出ているかを確かめてください）: ${why.slice(0, 200)}` });
-  const res = await createRaw({ text, channelId, schedulingType: "automatic", mode: "shareNow", assets: [], needsApproval: false }, f);
+  const assets = deps.videoUrl ? [{ video: { url: deps.videoUrl } }] : [];
+  const res = await createRaw({ text, channelId, schedulingType: "automatic", mode: "shareNow", assets, needsApproval: false }, f);
   if (!res) return unknown("通信が切れたか、打ち切りました");
   const r = res.data?.createPost ? one(res.data.createPost) : undefined;
   const post = r?.post ? one(r.post) : undefined;
