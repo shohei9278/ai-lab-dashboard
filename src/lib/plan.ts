@@ -748,7 +748,7 @@ export function askMediaPost(projectId: number, platform: AutoPlatform, angle: s
   });
 }
 
-async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result: string; url?: string; version?: number }> {
+export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result: string; url?: string; version?: number }> {
   const s = getSettings();
   // 計画を立てたあとで人が保留にした案件には、宣伝も改善もしない
   if (t.project_id && (db().prepare("SELECT stage FROM projects WHERE id = ?").get(t.project_id) as { stage: string } | undefined)?.stage === "hold") {
@@ -767,6 +767,12 @@ async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result: string
   }
   const platform = t.platform as AutoPlatform;
   if (!s.autoPost) return { status: "skipped", result: "自動投稿がオフのため見送り" };
+  // 画像・動画を見せたい宣伝は、自動では出さず、運営者に頼む（自動の投稿は文だけで、画像・動画は付けられない。12/6 に運営者が決めた）
+  // お願いは AI を呼ばず、手で出すので、場所のキー・投稿の安全装置・月の予算の上限より先に回す（上限に達していても運営者に届くように。PR #329 の ai-review の指摘）
+  if (t.kind === "promo" && t.project_id && wantsMedia(t.angle ?? "")) {
+    const asked = askMediaPost(t.project_id, platform, t.angle ?? "", t.plan_id);
+    return { status: "skipped", result: `画像・動画を見せたい宣伝なので、自動では出さず運営者に頼みました（提案箱${asked ? "" : "。同じお願いがすでにあります"}）` };
+  }
   if (!AUTO_PLATFORMS[platform]?.configured()) return { status: "skipped", result: "この場所のキーがないため見送り" };
   if (!postAllowed(platform, t.kind === "promo" ? "promo" : "plain", t.kind === "promo" ? t.project_id : null)) return { status: "skipped", result: `設定で、この場所の${t.kind === "promo" ? "宣伝" : "普通"}の投稿を止めているため見送り` };
   const quota = safetyQuota(platform);
@@ -777,13 +783,8 @@ async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result: string
   if (monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) return { status: "skipped", result: "今月の予算の上限に達したため見送り" };
   if (t.kind === "promo") {
     if (!t.project_id) return { status: "skipped", result: "案件が決まっていない" };
-    // 画像・動画を見せたい宣伝は、自動では出さず、運営者に頼む（自動の投稿は文だけで、画像・動画は付けられない。12/6 に運営者が決めた）
-    if (wantsMedia(t.angle ?? "")) {
-      const asked = askMediaPost(t.project_id, platform, t.angle ?? "", t.plan_id);
-      return { status: "skipped", result: `画像・動画を見せたい宣伝なので、自動では出さず運営者に頼みました（提案箱${asked ? "" : "。同じお願いがすでにあります"}）` };
-    }
     const url = await postPromo(t.project_id, platform, t.angle ?? "");
-    if (!url) return { status: "skipped", result: "下書きを使えなかったため見送り（長すぎた、または材料にない数字が入っていた）" };
+    if (!url) return { status: "skipped", result: "下書きを使えなかったため見送り（長すぎた・材料にない数字が入っていた・画像や動画が付いているように書いた、のどれか。理由は案件の記録にある）" };
     // 効いた手の集計のため、投稿にも切り口の型を付ける
     if (t.angle_type) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE post_url = ?").run(t.angle_type, url);
     const text = (db().prepare("SELECT text FROM sns_posts WHERE post_url = ?").get(url) as { text: string } | undefined)?.text ?? "";

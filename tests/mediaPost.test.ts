@@ -1,8 +1,8 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
-import { askMediaPost } from "../src/lib/plan";
+import { db, getSettings, saveSettings } from "../src/lib/db";
+import { askMediaPost, runTask, type TaskRow } from "../src/lib/plan";
 import { claimsMedia, wantsMedia } from "../src/lib/sns";
 
 // 画像・動画を見せたい宣伝は、自動では出さず運営者に頼む。画像・動画が付いているように書いた文は出さない（12/6 に運営者が決めた。自動の投稿は文だけ）
@@ -13,6 +13,10 @@ test("画像・動画: 見せたい宣伝の切り口と、付いているよう
   assert.equal(claimsMedia("結果が出たら、そのまま次のお餅へ（実際の画面です）。"), true);
   assert.equal(claimsMedia("動画で見せます"), true);
   assert.equal(claimsMedia("刷る前に、折った姿で確かめる。画面の上で見られます"), false);
+  // 添付・実画面と書いた文も拾う。画像を扱うツールの説明（「画像」だけ）は拾わない（PR #329 の ai-review の指摘）
+  assert.equal(claimsMedia("添付の画像をご覧ください"), true);
+  assert.equal(claimsMedia("こちらが実画面です"), true);
+  assert.equal(claimsMedia("写真から背景を消して、画像を軽くする道具です"), false);
 });
 
 test("画像・動画: 見せたい宣伝は、提案箱で運営者に頼む（同じお願いは重ねない）", () => {
@@ -26,4 +30,21 @@ test("画像・動画: 見せたい宣伝は、提案箱で運営者に頼む（
   assert.match(r.how, /遊ぶ様子の動画.*石を割って中身が見える瞬間/);
   assert.equal(askMediaPost(id, "x", "もう一度"), null);
   db().prepare("DELETE FROM plan_requests WHERE project_id = ?").run(id);
+});
+
+test("画像・動画: 月の予算の上限に達していても、場所のキーがなくても、見せたい宣伝は運営者に頼む（お願いは AI を呼ばない。PR #329 の ai-review の指摘）", async () => {
+  const keep = getSettings();
+  saveSettings({ autoPost: true, monthlyBudgetJpy: 1 });
+  db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES ('試し', 'claude-opus-5-5', 0, 0, 10)").run();
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, public_slug) VALUES ('雪玉', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'p-snow')").run().lastInsertRowid);
+  try {
+    const r = await runTask({ id: 0, plan_id: null, kind: "promo", platform: "x", project_id: id, angle: "雪玉を握る瞬間を実画面動画で見せる" } as unknown as TaskRow);
+    assert.equal(r.status, "skipped");
+    assert.match(r.result, /運営者に頼みました/);
+    assert.ok(db().prepare("SELECT 1 FROM plan_requests WHERE project_id = ? AND target = 'human'").get(id));
+  } finally {
+    db().prepare("DELETE FROM ai_calls WHERE purpose = '試し'").run();
+    db().prepare("DELETE FROM plan_requests WHERE project_id = ?").run(id);
+    saveSettings({ autoPost: keep.autoPost, monthlyBudgetJpy: keep.monthlyBudgetJpy });
+  }
 });
