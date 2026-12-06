@@ -13,6 +13,7 @@ import { DailyCard } from "@/components/DailyCard";
 import { isOwner } from "@/lib/viewer";
 import { NEEDS_STALE_DAYS, needsGroups, needsProjects } from "@/lib/needs";
 import { pendingByProject, resultNote, shownStage, waitStateOf } from "@/lib/projectStatus";
+import { FILTER_MAX, matchProject, parseFilter } from "@/lib/projectFilter";
 
 export const dynamic = "force-dynamic";
 
@@ -25,11 +26,16 @@ const COLUMNS: { stages: Stage[]; title: string; who: string; id?: string }[] = 
 ];
 
 // 案件の一覧: アイデアから結果まで、どの段階にいるかを並べる
-export default async function ProjectsPage() {
+export default async function ProjectsPage({ searchParams }: { searchParams: Promise<{ q?: string | string[] }> }) {
   const owner = await isOwner();
   const s = getSettings();
+  // 番号・名前での絞り込み（?q=。projectFilter.ts）
+  const rawQ = (await searchParams).q;
+  const q = (Array.isArray(rawQ) ? rawQ[0] : rawQ ?? "").trim().slice(0, FILTER_MAX);
+  const filter = parseFilter(q);
   // 来訪者に見せない案件は、来訪者の一覧から外す（guestHidden.ts）
-  const projects = (db().prepare("SELECT * FROM projects ORDER BY updated_at DESC").all() as ProjectRow[]).filter((p) => owner || p.guest_hidden !== 1);
+  const all = (db().prepare("SELECT * FROM projects ORDER BY updated_at DESC").all() as ProjectRow[]).filter((p) => owner || p.guest_hidden !== 1);
+  const projects = all.filter((p) => matchProject(p, filter));
   // 承認待ち（人の判断待ちか、AIの作業中かを分けて出す。開発待ちがある案件は「作成」に並べる。projectStatus.ts）
   const pending = pendingByProject();
   const lastDaily = db().prepare("SELECT message FROM events WHERE kind = 'daily' ORDER BY id DESC LIMIT 1").get() as { message: string } | undefined;
@@ -42,7 +48,18 @@ export default async function ProjectsPage() {
     <div className="space-y-4">
       <PageIntro title="案件の一覧">AIが進めている案件を、段階ごとに並べています。押すと、その案件で何を考えて何をしたかが見られます。</PageIntro>
       <section className="space-y-2">
-        {projects.length === 0 ? (
+        {all.length > 0 && (
+          // 読むだけの操作なので、来訪者も使える（data-demo-ok。GET なので入口でも止めない）
+          <form method="get" action="/projects" role="search" data-demo-ok className="flex flex-wrap items-center gap-2">
+            <label htmlFor="project-q" className="sr-only">番号か名前で絞り込む</label>
+            <input id="project-q" name="q" type="search" defaultValue={q} maxLength={FILTER_MAX} placeholder="番号か名前（例: 66・ガチャ）" className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm sm:max-w-sm" />
+            <button type="submit" data-demo-ok className="rounded-lg border border-line px-3 py-2 text-sm hover:bg-surface-2">絞り込む</button>
+            {filter && <span className="basis-full text-sm text-ink-2 sm:basis-auto"><span className="num">{projects.length}</span>件<Link href="/projects" className="ml-2 text-accent underline">絞り込みをやめる</Link></span>}
+          </form>
+        )}
+        {filter && all.length > 0 && projects.length === 0 ? (
+          <div className="card p-6 text-sm text-ink-2">「{q}」に当てはまる案件はありません。番号は「66」や「#66 69」、名前は題名の一部で探せます。</div>
+        ) : projects.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">
             まだ案件がありません。下の「アイデアを出す」でAIに考えさせてください。
           </div>
@@ -56,7 +73,7 @@ export default async function ProjectsPage() {
                     <div className="text-sm font-bold">{col.title} <span className="num font-normal text-muted">{items.length}</span></div>
                     <div className="text-xs text-muted">{col.who}</div>
                   </div>
-                  <ShowMore initial={5} className="space-y-2">{items.map((p) => <ProjectCard key={p.id} p={p} pending={pending.get(p.id) ?? []} target={targetRate(p.kind, s)} owner={owner} />)}</ShowMore>
+                  <ShowMore key={q} initial={filter ? 50 : 5} className="space-y-2">{items.map((p) => <ProjectCard key={p.id} p={p} pending={pending.get(p.id) ?? []} target={targetRate(p.kind, s)} owner={owner} />)}</ShowMore>
                 </div>
               );
             })}
