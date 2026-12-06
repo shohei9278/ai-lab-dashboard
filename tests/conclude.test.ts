@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { GuardError } from "../src/lib/ai";
-import { HOLD_REVIEWS_PER_DAY, UNDECIDED_HOLD_DAYS, holdsToReview, reviewHold, reviewUndecidedHolds, ruleDecision } from "../src/lib/holdReview";
+import { HOLD_REVIEWS_PER_DAY, UNDECIDED_HOLD_DAYS, holdsToReview, liveRoom, reviewHold, reviewUndecidedHolds, ruleDecision } from "../src/lib/holdReview";
 import { LESSON_RETRIES_PER_DAY, MAX_COLLECT, MAX_RETHINK, cappedChoices, lessonsToRetry, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
 import { resultNote } from "../src/lib/projectStatus";
 
@@ -17,6 +17,8 @@ const add = (o: { stage?: string; kind?: string; lp?: string | null; needs?: str
 const row = (id: number) => getProject(id)!;
 const kinds = (id: number) => (db().prepare("SELECT kind FROM events WHERE project_id = ? ORDER BY id").all(id) as { kind: string }[]).map((r) => r.kind);
 saveSettings({ fullAuto: true });
+// 集客中の空きの決まり（liveRoom）は、下の「空き」のテストで確かめる。ほかのテストでは空きがある状態にする
+saveSettings({ maxLive: 1000, spreadMaxLive: 1000 });
 const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
 test("ブラウザの中だけで動くツールだけ、撤退しても公開のまま残す", () => {
@@ -376,4 +378,46 @@ test("撤退にするときに、公開を残すかも一緒に決める。人�
   await reviewAutoPublished(stopped, "bad", "", true);
   assert.equal(row(stopped).stage, "killed");
   assert.equal(row(stopped).public_kept, 0);
+});
+
+test("お休みの見直し: 集客に戻すのは、集客中に空きがあるときだけ。空きがなければ空き待ちにして AI を呼ばず、空きができたら戻す（12/6 に運営者が決めた）", async () => {
+  db().prepare("DELETE FROM events WHERE kind IN ('hold-review', 'hold-review-error', 'hold-rule-error', 'hold-review-wait')").run();
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE stage = 'hold'").run();
+  const now = Date.now();
+  const live = (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE stage = 'live' AND demo = 0 AND growth_phase = 0 AND COALESCE(aim, '') != 'spread'").get() as { n: number }).n;
+  saveSettings({ maxLive: live });
+  const held = (visits: number, uses: number, days: number) => {
+    const id = add({ stage: "hold" });
+    db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', ?)").run(id, utc(now - days * 86_400_000));
+    metric(id, visits, uses);
+    return id;
+  };
+  // 作った順とお休みの古さを逆にする（あとに作った mid のほうが、お休みが古い）
+  const high = held(21, 11, UNDECIDED_HOLD_DAYS + 1); // 決まりで戻すもの
+  const mid = held(20, 4, UNDECIDED_HOLD_DAYS + 3); // AI が決めるもの
+  assert.equal(liveRoom(row(high)).room, 0);
+  let asked = "";
+  const ask = (async (o: { system: string }) => { asked = o.system; return { decision: "wait", reason: "季節が来る" }; }) as never;
+  const r = await reviewUndecidedHolds(now, ask);
+  assert.deepEqual(r, { resumed: 0, killed: 0 });
+  assert.equal(row(high).stage, "hold");
+  assert.ok(kinds(high).includes("hold-review-wait"));
+  // 空きがないときは、AI に resume を選ばせない
+  assert.match(asked, /いまは集客中に空きがない.*resume は選べない/);
+  assert.match(asked, /"decision":"wait\|kill"/);
+  assert.equal(row(mid).stage, "hold");
+  assert.ok(kinds(mid).includes("hold-review-wait"));
+  // 空き待ちのものは、AI を呼ばずに待つ（同じ記録も重ねない）
+  let called = 0;
+  await reviewUndecidedHolds(now, (async () => { called++; return { decision: "kill", reason: "x" }; }) as never);
+  assert.equal(called, 0);
+  assert.equal(kinds(high).filter((k) => k === "hold-review-wait").length, 1);
+  // 空きが1件できたら、お休みにしたのが古いほうから1件だけ戻す（PR #330 の ai-review の指摘で、順番も確かめる）
+  saveSettings({ maxLive: live + 1 });
+  const r2 = await reviewUndecidedHolds(now, (async () => { throw new Error("AI は呼ばない"); }) as never);
+  assert.equal(r2.resumed, 1);
+  assert.equal(row(mid).stage, "live");
+  assert.equal(row(high).stage, "hold");
+  saveSettings({ maxLive: 1000 });
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE id IN (?, ?)").run(high, mid);
 });
