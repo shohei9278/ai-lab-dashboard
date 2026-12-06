@@ -370,9 +370,15 @@ export const askedIdeaFitsBeforeAlign = (x: Idea, deepOnly: boolean, mechanism?:
 // 既にある案件の一覧（アイデア出しと採点に渡す。撤退・お休み・見送りも含めて全部。題名・ジャンル・ねらい・段階を1行で）
 // 12/6 に運営者が決めた。新しい順に30件の題名だけを渡していたので、#60（袋づめ最終審判）が一覧から外れ、ほぼ同じ遊びの #91（袋やぶれたら0円）が作られたため
 export const EXISTING_PROJECTS_MAX = 300;
+// 各行に、中身の説明（solution）の最初の EXISTING_SOLUTION_CHARS 文字を添える（題名とジャンルだけでは、何をどう操作する遊びかが分からないため。PR #331 の ai-review の指摘）
+export const EXISTING_SOLUTION_CHARS = 80;
 export function existingProjectsText(): string {
-  const rows = db().prepare(`SELECT id, title, genre, aim, stage FROM projects WHERE demo = 0 ORDER BY id DESC LIMIT ${EXISTING_PROJECTS_MAX}`).all() as { id: number; title: string; genre: string | null; aim: string | null; stage: Stage }[];
-  return rows.map((p) => `- #${p.id} ${p.title}（${[p.genre, p.aim && isAim(p.aim) ? AIMS[p.aim].label : null, STAGE_LABEL[p.stage]].filter(Boolean).join("・")}）`).join("\n");
+  const rows = db().prepare(`SELECT id, title, genre, aim, stage, solution FROM projects WHERE demo = 0 ORDER BY id DESC LIMIT ${EXISTING_PROJECTS_MAX}`).all() as { id: number; title: string; genre: string | null; aim: string | null; stage: Stage; solution: string | null }[];
+  return rows.map((p) => {
+    const head = `- #${p.id} ${p.title}（${[p.genre, p.aim && isAim(p.aim) ? AIMS[p.aim].label : null, STAGE_LABEL[p.stage]].filter(Boolean).join("・")}）`;
+    const what = (p.solution ?? "").replace(/\s+/g, " ").trim();
+    return what ? `${head}: ${[...what].slice(0, EXISTING_SOLUTION_CHARS).join("")}${[...what].length > EXISTING_SOLUTION_CHARS ? "…" : ""}` : head;
+  }).join("\n");
 }
 
 // 運営者が季節・行事そのもののテーマ（冬・クリスマスなど）を頼んだときは、「半分以上は1年中」「季節ものは減点」の決まりより、そのテーマを優先する（提案箱 #77）
