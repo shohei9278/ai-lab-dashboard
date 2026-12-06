@@ -1,0 +1,29 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { db } from "../src/lib/db";
+import { askMediaPost } from "../src/lib/plan";
+import { claimsMedia, wantsMedia } from "../src/lib/sns";
+
+// 画像・動画を見せたい宣伝は、自動では出さず運営者に頼む。画像・動画が付いているように書いた文は出さない（12/6 に運営者が決めた。自動の投稿は文だけ）
+test("画像・動画: 見せたい宣伝の切り口と、付いているように書いた文を見分ける", () => {
+  assert.equal(wantsMedia("石を割って中身が見える瞬間を、遊ぶ様子の実画面動画で見せる"), true);
+  assert.equal(wantsMedia("完成見本の画像を添えて"), true);
+  assert.equal(wantsMedia("「障子を、ぜんぶ破っていいページを作った」と一文で言い切る"), false);
+  assert.equal(claimsMedia("結果が出たら、そのまま次のお餅へ（実際の画面です）。"), true);
+  assert.equal(claimsMedia("動画で見せます"), true);
+  assert.equal(claimsMedia("刷る前に、折った姿で確かめる。画面の上で見られます"), false);
+});
+
+test("画像・動画: 見せたい宣伝は、提案箱で運営者に頼む（同じお願いは重ねない）", () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind) VALUES ('石割りガチャ', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool')").run().lastInsertRowid);
+  const a = askMediaPost(id, "x", "石を割って中身が見える瞬間を、遊ぶ様子の実画面動画で見せる");
+  assert.ok(a);
+  const r = db().prepare("SELECT title, how, target, project_id FROM plan_requests WHERE id = ?").get(a) as { title: string; how: string; target: string; project_id: number };
+  assert.equal(r.target, "human");
+  assert.equal(r.project_id, id);
+  assert.match(r.title, new RegExp(`#${id} の宣伝を、画像・動画を付けてXに出す`));
+  assert.match(r.how, /遊ぶ様子の動画.*石を割って中身が見える瞬間/);
+  assert.equal(askMediaPost(id, "x", "もう一度"), null);
+  db().prepare("DELETE FROM plan_requests WHERE project_id = ?").run(id);
+});

@@ -71,7 +71,7 @@ export async function draftPosts(projectId: number, count: number, hint?: string
     purpose: "SNS投稿の下書き",
     projectId,
     system: `あなたは${AUTO_PLATFORMS[platform].label}で、個人が作った小さな${isTool ? "Webツール" : "サービス"}を紹介する投稿を書く担当です。
-投稿にはリンクが自動で付くので、本文にURLは書かない。
+投稿にはリンクが自動で付くので、本文にURLは書かない。自動の投稿は文だけで、画像・動画は付かないので、「動画」「実際の画面です」など、画像・動画が付いているように書かない。
 守ること:
 - 1件あたり${AUTO_PLATFORMS[platform].bodyHint}（リンクを付けても上限に収まるように）
 - ${isTool ? "無料・登録不要でその場で使えることが伝わるようにする" : "まだ作ると決まっていないサービスで、使ってみたい人を募っていることを正直に書く（すでに使える・開発中・近日公開とは書かない）"}
@@ -273,6 +273,10 @@ function xSendBlocked(projectId: number, now: () => number): string | null {
 export { firstChannelMedia };
 
 // 毎日の計画から呼ぶ: 決めた切り口で1件書いて投稿する。投稿のURLを返す（見送ったときは null）
+// 画像・動画を見せたい宣伝か（朝会の予定の切り口）・画像・動画が付いているように書いた文か（12/6 に運営者が決めた。自動の投稿は文だけで、画像・動画は付けられない）
+export const wantsMedia = (angle: string) => /動画|実画面|録画|画像|スクショ|スクリーンショット|GIF/i.test(angle);
+export const claimsMedia = (text: string) => /動画|実際の画面|録画|スクショ|スクリーンショット|GIF/i.test(text);
+
 export async function postPromo(projectId: number, platform: AutoPlatform, hint: string): Promise<string | null> {
   const p = getProject(projectId);
   if (!p?.public_slug || !publicUrl(p.id)) throw new Error("公開中の案件ではありません");
@@ -319,6 +323,12 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     // 材料にない数字が入って下書きを捨てたときは、投稿しない（draftPosts が記録を残す）
     if (id === undefined) return null;
     draft = getPost(id);
+  }
+  // 画像・動画が付いているように書いた下書きは出さない（自動の投稿は文だけ。12/5 に「（実際の画面です）」と書いた投稿が動画なしで出ていた。12/6 に運営者が決めた）
+  if (claimsMedia(draft.text)) {
+    logEvent(p.id, "system", "sns-media-skip", `画像・動画が付いているように書いた下書きのため、${def.label}への投稿を見送り、下書きを消しました（自動の投稿は文だけ）: ${draft.text.slice(0, 40)}…`);
+    db().prepare("DELETE FROM sns_posts WHERE id = ?").run(draft.id);
+    return null;
   }
   // 前に作った下書きも、投稿の前にもう一度数字を照らす（numberCheck.ts）
   const bad = p.lp ? unsupportedNumbers(draft.text, postFacts(p, JSON.parse(p.lp) as Lp).facts) : [];

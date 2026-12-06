@@ -8,7 +8,7 @@ import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
 import { unsupportedNumbers } from "./numberCheck";
-import { jstDay, postPromo, safetyQuota } from "./sns";
+import { jstDay, postPromo, safetyQuota, wantsMedia } from "./sns";
 import { viralHints } from "./viralPosts";
 import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
@@ -531,6 +531,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 既存のツールの集客の実験（focus）: ネックが reach か use で、すでに登録・利用が出た公開中の案件があるときは、新しい案件を増やすより、その1件の紹介の仕方を変えて比べる試しを focus: true で作ってよい（そのときは pause_new も true にして、新しい案件づくりを休む）。訪問が少ない（reach）なら投稿の切り口・場所・見せ方を、訪問はあるが使われない（use）なら improve でツールの最初の画面を変える。比べる投稿は、場所と時間帯をそろえる
 - trial_results: 材料の「判定日時が来た試し」それぞれの結論。[{"id":試しの番号,"verdict":"win|lose|unclear","branch":当たった条件の番号,"result":"数字を根拠にした理由（件数が少なければそう書く）"}]。branch は、試しを始めるときに決めた次の手（材料の「先に決めた次の手」）のうち、今の数字が当たる条件の番号（1始まり。どれにも当たらなければ 0 にして、result にわけを書く）。当たった条件の次の手は、今日の tasks か trials に入れる（入れないなら、そのわけを result に書く）。判定日時が来ていない試しには、結論を出さない
 - replies: 運営者が提案箱に入れた提案（材料の「運営者からの提案」）それぞれへの返事。どう受け止め、今日の計画にどう反映したか（反映できないなら理由）を1〜2文で
+- 自動の投稿は文だけで、画像・動画は付けられない。画像・動画（遊ぶ様子の実画面の動画など）を見せたい宣伝は、tasks に入れても自動では出さず、運営者への頼み（提案箱）に回る。文だけで伝わる切り口を tasks に入れ、画像・動画は本当に効くときだけ使う
 - requests: あなた（AI）は自分ではできないが、運営者（人）がやると効きそうなことを0〜2件頼める。季節が合わず今は集客しても届かない案件があれば「#番号を○月まで集客お休みにしてほしい」と頼んでもよい（お休みにできるのは運営者だけ）。例: 対象の人が集まるコミュニティに参加して自分の言葉で紹介する / アカウントのプロフィールの文や固定の投稿を変える / 知り合いに見てもらって感想を聞く。有料のサービス・ツール・広告などの契約が効きそうなら、それも頼んでよい（決めるのは運営者。how に、月にいくらかかるか・何の数字がどう変わる見込みか・やめる条件を書く。料金や規約が確かでなければ「要確認」と書く）。title は短く、how は具体的な手順、why は数字の根拠。返事がまだのお願い・断られたお願いと同じものは出さない。なければ空の配列
 守ること:
 - 材料にある数字だけを使う。件数が少ないときは certainty を low にし、「まだ偶然の可能性が高い」と書く
@@ -736,6 +737,17 @@ function taskLessons(t: TaskRow, version: number | null) {
   recordLessonUses(raw, { allowed, scene: "朝会", modelId: null, projectId: t.project_id, kind, refId: kind === "improve" ? version : t.id });
 }
 
+// 画像・動画を付けた宣伝を、運営者に頼む（提案箱。案件の画面の「遊ぶ様子の動画」から落として、手で投稿してもらう）
+export function askMediaPost(projectId: number, platform: AutoPlatform, angle: string, planId: number | null = null): number | null {
+  const title = (db().prepare("SELECT title FROM projects WHERE id = ?").get(projectId) as { title: string } | undefined)?.title ?? "";
+  return addProposal({
+    title: `#${projectId} の宣伝を、画像・動画を付けて${AUTO_PLATFORMS[platform]?.label ?? platform}に出す`,
+    how: `案件の画面（/projects/${projectId}「${title.slice(0, 30)}」）の「遊ぶ様子の動画」から動画（なければ「動画を作る」）か画像を落とし、次の切り口で手で投稿する: ${angle}`.slice(0, 600),
+    why: "朝会が、画像・動画を見せたい宣伝として予定に入れた。自動の投稿は文だけで、画像・動画は付けられない（12/4 に、画像・動画の宣伝は運営者の手で出すと決めた）",
+    target: "human", source: "plan", proposer: null, scene: "朝会", planId, projectId,
+  });
+}
+
 async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result: string; url?: string; version?: number }> {
   const s = getSettings();
   // 計画を立てたあとで人が保留にした案件には、宣伝も改善もしない
@@ -765,6 +777,11 @@ async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result: string
   if (monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) return { status: "skipped", result: "今月の予算の上限に達したため見送り" };
   if (t.kind === "promo") {
     if (!t.project_id) return { status: "skipped", result: "案件が決まっていない" };
+    // 画像・動画を見せたい宣伝は、自動では出さず、運営者に頼む（自動の投稿は文だけで、画像・動画は付けられない。12/6 に運営者が決めた）
+    if (wantsMedia(t.angle ?? "")) {
+      const asked = askMediaPost(t.project_id, platform, t.angle ?? "", t.plan_id);
+      return { status: "skipped", result: `画像・動画を見せたい宣伝なので、自動では出さず運営者に頼みました（提案箱${asked ? "" : "。同じお願いがすでにあります"}）` };
+    }
     const url = await postPromo(t.project_id, platform, t.angle ?? "");
     if (!url) return { status: "skipped", result: "下書きを使えなかったため見送り（長すぎた、または材料にない数字が入っていた）" };
     // 効いた手の集計のため、投稿にも切り口の型を付ける

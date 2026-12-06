@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { applyAutopilot, autopilotLevel, autopilotTick, autoSettings } from "../src/lib/autopilot";
+import { applyAutopilot, autopilotChanges, autopilotLevel, autopilotTick, autoSettings } from "../src/lib/autopilot";
 
 // 予算の自動運転: 月の予算のペースに合わせて、費用のかかる設定を自動で絞る（人が決めた値より増やさない）
 
@@ -46,6 +46,10 @@ test("自動運転: 段階が変わったときだけ記録し、設定の画面
   autopilotTick();
   assert.equal(events().length, 1);
   assert.match(events()[0], /「ふつう」から「節約」/);
+  // 実際に変わったものだけを書く（もともとオフの公開のときの動画は「止める」と書かない。12/6 に運営者が決めた）
+  assert.match(events()[0], /アイデアの数 1社1件（設定は3件）/);
+  assert.match(events()[0], /イラスト 止める/);
+  assert.doesNotMatch(events()[0], /公開のときの動画/);
   assert.equal(getSettings().autopilotLevel, "saving");
   assert.equal(getSettings().dailyIdeaCount, 3);
   assert.equal(autoSettings().dailyIdeaCount, 1);
@@ -57,4 +61,11 @@ test("自動運転: 段階が変わったときだけ記録し、設定の画面
   assert.equal(autoSettings().illustrations, true);
   db().prepare("DELETE FROM ai_calls").run();
   saveSettings({ budgetAutopilot: true, autopilotLevel: "normal" });
+});
+
+test("自動運転の知らせ: 人が決めた値から実際に変わるものだけを書く。変わるものがなければ、そう書く（12/6 に運営者が決めた）", () => {
+  const base = { ...getSettings(), dailyIdeaCount: 2, deepPerWeek: 3, spreadPerDay: 1, illustrations: false, playVideoOnPublish: false };
+  assert.equal(autopilotChanges(base, "careful"), "次のとおり絞りました: アイデアの数 1社1件（設定は2件）・じっくり案件 週1件まで（設定は3件）");
+  assert.match(autopilotChanges({ ...base, playVideoOnPublish: true }, "careful"), /公開のときの動画 止める/);
+  assert.equal(autopilotChanges({ ...base, dailyIdeaCount: 1, deepPerWeek: 1 }, "careful"), "今の設定では、絞るものはありません（どれも、もともと少ないかオフです）");
 });
