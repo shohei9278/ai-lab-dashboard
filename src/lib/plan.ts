@@ -830,9 +830,10 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, ?, ?, 0, 0, ?, ?)").run(`${def.label}への普通の投稿`, `${platform}-api`, cost, error);
   try {
     const posted = await def.postPlain(text);
-    record(def.plainCostUsd, null);
-    logEvent(null, "ai", "sns-post", `${def.label}に普通の投稿: ${text.slice(0, 60)}… ${posted.url}`);
-    return { status: "done", result: text, url: posted.url };
+    record(posted.costUsd ?? def.plainCostUsd, null);
+    if (posted.note) logEvent(null, "system", "sns-post", posted.note.slice(0, 300));
+    logEvent(null, "ai", "sns-post", `${def.label}に普通の投稿: ${text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
+    return { status: "done", result: text, ...(posted.url ? { url: posted.url } : {}) };
   } catch (e) {
     record(0, (e instanceof Error ? e.message : String(e)).slice(0, 300));
     throw e;

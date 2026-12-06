@@ -3,11 +3,14 @@ import { projectType } from "./aims";
 import { db, getSettings } from "./db";
 import { logEvent } from "./loop";
 import { X_PLAIN_POST_COST_USD, X_POST_COST_USD, postToX, xConfigured } from "./xPost";
+import { bufferConfigured, postX } from "./bufferPost";
 
 // AIが自動で投稿できる場所（X・Threads・Bluesky）。キーは .env.local（サーバーでは環境変数）に入れる。手順は docs/SETUP-SNS.md
 // どこも、運営のアカウントとして自分の投稿をするだけ。返信・フォロー・いいねなど、他人への働きかけはしない
 
 export type AutoPlatform = "x" | "threads" | "bluesky";
+
+export type Posted = { url: string | null; costUsd?: number; note?: string };
 
 type Def = {
   label: string;
@@ -17,13 +20,14 @@ type Def = {
   bodyHint: string; // 下書きを書くAIに伝える長さの目安
   tagMax: number; // 宣伝の投稿に付けてよいハッシュタグの数（hashtags.ts）
   // mediaIds: 先に上げた画像・動画（今は X だけ。公開したときの宣伝に、遊ぶ様子の録画の本物の画面・動画を付ける）
-  post: (text: string, link: string, mediaIds?: string[]) => Promise<{ url: string }>;
+  // 戻り値: url は投稿のURL（Buffer 経由で時間切れのときは null）。costUsd は実際にかかった費用（なければ上の costUsd）。note は記録に残すこと
+  post: (text: string, link: string, mediaIds?: string[]) => Promise<Posted>;
   // リンクのない普通の投稿（宣伝ではない投稿）
   plainCostUsd: number;
   plainFits: (text: string) => boolean;
   plainHint: string;
   plainTagMax: number; // 普通の投稿に付けてよいハッシュタグの数（宣伝ではないので、話題のタグを少しだけ）
-  postPlain: (text: string) => Promise<{ url: string }>;
+  postPlain: (text: string) => Promise<Posted>;
 };
 
 // X の文字数の数え方: 日本語などは1文字を2と数え、URLは長さに関係なく23と数える。上限は280
@@ -168,12 +172,18 @@ async function postToBluesky(text: string, link: string): Promise<{ url: string 
 
 export const AUTO_PLATFORMS: Record<AutoPlatform, Def> = {
   x: {
-    label: "X", costUsd: X_POST_COST_USD, configured: xConfigured,
+    // costUsd は X の API で出したときの値（予算の見積もりと、X の宣伝を止める設定の判断に使う。Buffer で出せた分は、記録では 0 にする）
+    label: "X", costUsd: X_POST_COST_USD, configured: () => xConfigured() || bufferConfigured(),
     fits: (text) => xWeightedLength(text) <= 280,
     bodyHint: "日本語で110文字以内", tagMax: 2,
-    post: (text, link, mediaIds) => postToX(`${text}\n${link}`, mediaIds),
+    // 画像・動画を付けるときは X の API で出す。文だけの投稿は、Buffer のキーがあれば Buffer で出す（費用がかからない。bufferPost.ts。12/6 に運営者が決めた）
+    post: (text, link, mediaIds) => (mediaIds?.length ? postToX(`${text}\n${link}`, mediaIds) : postX(`${text}\n${link}`)),
     plainCostUsd: X_PLAIN_POST_COST_USD, plainFits: (text) => xWeightedLength(text, false) <= 280, plainHint: "日本語で130文字以内", plainTagMax: 1,
-    postPlain: postToX,
+    postPlain: async (text) => {
+      const r = await postX(text);
+      // X の API で出したときは、リンクのない投稿の費用（Buffer で出し直したときも同じ）
+      return { ...r, costUsd: r.via === "x-api" ? X_PLAIN_POST_COST_USD : 0 };
+    },
   },
   threads: {
     label: "Threads", costUsd: 0, configured: () => !!process.env.THREADS_ACCESS_TOKEN,
