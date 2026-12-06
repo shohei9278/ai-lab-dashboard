@@ -4,7 +4,7 @@ import { badPostsText } from "./postStats";
 import crypto from "node:crypto";
 import { callJson, isObj, isStr } from "./ai";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
-import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, xWaitsForHand, xWeightedLength, type AutoPlatform } from "./snsApi";
+import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
 import { unsupportedNumbers } from "./numberCheck";
@@ -362,7 +362,7 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     xSending.add(p.id);
   }
   try {
-    let posted: { url: string };
+    let posted: Posted;
     try {
       posted = await def.post(draft.text, link);
     } catch (e) {
@@ -373,9 +373,12 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
       return null;
     }
     db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ? WHERE id = ?").run(posted.url, draft.id);
-    record(def.costUsd, null);
-    logEvent(p.id, "ai", "sns-post", `${def.label}に自動で投稿: ${draft.text.slice(0, 60)}… ${posted.url}`);
-    return posted.url;
+    // 実際にかかった費用で記録する（Buffer 経由の X は 0。bufferPost.ts）
+    record(posted.costUsd ?? def.costUsd, null);
+    if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
+    logEvent(p.id, "ai", "sns-post", `${def.label}に自動で投稿: ${draft.text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
+    // 投稿のURLが分からなかったとき（Buffer の時間切れ）は、出したことが分かるよう、専用リンクを返す（null は「出さなかった」の意味なので返さない）
+    return posted.url ?? link;
   } finally {
     if (platform === "x") xSending.delete(p.id);
   }
