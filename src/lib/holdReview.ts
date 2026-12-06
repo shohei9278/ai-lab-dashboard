@@ -2,7 +2,7 @@ import { GuardError, callJson, isObj, isStr } from "./ai";
 import { AIMS, isAim } from "./aims";
 import { db, getSettings, type ProjectRow } from "./db";
 import { judgeBasis } from "./judgeBasis";
-import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, logEvent, projectTotals, rateOf, rateVerdict, resumeProject, spreadResult, targetRate } from "./loop";
+import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, liveCounts, logEvent, projectTotals, rateOf, rateVerdict, resumeProject, spreadResult, targetRate } from "./loop";
 
 // 再開日のないお休みの見直し（12/5 に運営者が決めた）
 // - 再開日を決めずに集客をお休みにした案件が、結論のないまま残り続けていた（撤退0件・教訓0件・お休み29件）
@@ -17,8 +17,31 @@ export const UNDECIDED_HOLD_DAYS = 7;
 // 3件から10件にした（12/5 に運営者が決めた。結論の付いていないお休みが22件残っていて、3件では片付くまで1週間ほどかかるため）
 export const HOLD_REVIEWS_PER_DAY = 10;
 
-type Review = { decision: "resume" | "kill"; reason: string };
-const isReview = (v: unknown): v is Review => isObj(v) && (v.decision === "resume" || v.decision === "kill") && isStr(v.reason) && !!v.reason.trim();
+// wait: 集客中に空きがないので、空きができたら戻す（空きがないときだけ選べる。12/6 に運営者が決めた）
+type Review = { decision: "resume" | "kill" | "wait"; reason: string };
+const isReview = (v: unknown): v is Review => isObj(v) && (v.decision === "resume" || v.decision === "kill" || v.decision === "wait") && isStr(v.reason) && !!v.reason.trim();
+
+// 集客中の空き（12/6 に運営者が決めた。お休みの見直しで1日に8件を戻し、集客中が19件に増えて、流入が分散していたため）
+// 戻すのは、その案件の種類（「広がる」かそれ以外か）の集客中の上限（設定の maxLive・spreadMaxLive）に空きがあるときだけ
+export function liveRoom(p: Pick<ProjectRow, "aim">): { room: number; note: string } {
+  const s = getSettings();
+  const c = liveCounts();
+  const spread = p.aim === "spread";
+  const n = spread ? c.spread : c.normal;
+  const max = spread ? s.spreadMaxLive : s.maxLive;
+  return { room: max - n, note: `集客中の${spread ? "「広がる」" : "「広がる」以外"}の案件 ${n}件・上限 ${max}件` };
+}
+// 空きを待っているお休み（このお休みのあとに「空き待ち」にしたもの）
+const waitingRoom = (p: Pick<HeldRow, "id" | "held_at">) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-wait' AND at >= ?").get(p.id, p.held_at);
+// 空き待ちにする（同じお休みで2回は記録しない）
+function markWaiting(p: Pick<HeldRow, "id" | "held_at">, actor: "system" | "ai", why: string) {
+  if (waitingRoom(p)) return;
+  logEvent(p.id, actor, "hold-review-wait", `お休みの見直し: ${why}。集客中に空きがないので、空きができたら集客に戻します`.slice(0, 500));
+}
+function resumeFromHold(p: Pick<HeldRow, "id">, by: "system" | "ai", why: string) {
+  resumeProject(p.id, by, why);
+  logEvent(p.id, "system", "hold-review-resume", "お休みの見直しで集客に戻しました（またお休みのまま決まらなければ、次の見直しで撤退にします）");
+}
 
 type HeldRow = ProjectRow & { held_at: string | null };
 const utcMs = (s: string) => Date.parse(`${s.replace(" ", "T")}Z`);
@@ -91,13 +114,14 @@ function reviewPrompt(p: HeldRow, now: number): { system: string; user: string }
   const live = (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE stage = 'live' AND demo = 0").get() as { n: number }).n;
   const spread = p.aim === "spread" ? spreadResult(p) : null;
   const aim = p.aim && isAim(p.aim) ? AIMS[p.aim].label : "（なし）";
+  const room = liveRoom(p);
   return {
     system: `あなたは、集客をお休みにしたまま${UNDECIDED_HOLD_DAYS}日以上たった案件について、「集客に戻す」か「撤退する」かを決める担当です。お休みのままにする選択肢はありません。
 - resume: 集客に戻す。お休みにした理由がもう当てはまらず、戻せば結果が出る見込みが具体的にあるときだけ選ぶ（例: 季節や話題の時期が来た・来る、ほかの案件を優先するためのお休みで、数字はまだ判断できるほど集まっていない）
 - kill: 撤退する。結論を付けて終わりにし、教訓を残す。数字が少ないままでも、戻す具体的な理由がなければ kill を選ぶ（「届かなかった」として記録され、需要がないという結論にはしない）
 撤退しても、ブラウザの中だけで動くツールは公開のまま遊べる（宣伝・判断・改善だけを止める）。LP は受付を終える。
-いま集客中の案件が多いほど、戻す案件は絞る（集客の手は限られている）。
-形式: {"decision":"resume|kill","reason":"理由（数字やお休みの理由を引用して、1〜2文）"}`,
+いま集客中の案件が多いほど、戻す案件は絞る（集客の手は限られている）。${room.room > 0 ? `集客中の空きは${room.room}件（${room.note}）。` : `いまは集客中に空きがない（${room.note}）ので、resume は選べない。戻す具体的な理由がはっきりあるときだけ wait（空きができたら戻す）を選び、なければ kill を選ぶ。`}
+形式: {"decision":"${room.room > 0 ? "resume|kill" : "wait|kill"}","reason":"理由（数字やお休みの理由を引用して、1〜2文）"}`,
     user: `サービス: ${p.title}（対象: ${p.target}）
 形: ${KIND_LABEL[p.kind]} / ねらい: ${aim}
 お休みの理由: ${p.hold_reason ?? "（なし）"}
@@ -111,15 +135,27 @@ function reviewPrompt(p: HeldRow, now: number): { system: string; user: string }
 
 // 決まりで決まるお休みを、決まりのとおりにする（AI を呼ばない）。決まらなければ null
 // 撤退は、全自動の自動モードの案件だけ承認なしで行い、それ以外は撤退の判断を人に回す（concludeOrAsk）
-export async function applyHoldRule(p: HeldRow, now = Date.now()): Promise<"resume" | "kill" | "changed" | null> {
+// 集客に戻すのは、集客中に空きがあるときだけ。空きがなければ「空き待ち」にして、空きができたら戻す（waiting。AI を呼ばない）
+export async function applyHoldRule(p: HeldRow, now = Date.now()): Promise<"resume" | "kill" | "changed" | "waiting" | null> {
   if (!sameHold(p)) return "changed";
   const days = daysHeld(p, now);
   const rule = ruleDecision(p, holdDue(p, now));
+  // 撤退の決まりは、空き待ちのものにも効かせる（数字がはっきり悪くなったら終わりにする）
+  if (rule?.decision !== "kill" && waitingRoom(p)) {
+    const r = liveRoom(p);
+    if (r.room <= 0) return "waiting";
+    resumeFromHold(p, "system", `お休みの見直しで、空きができたので集客に戻しました（${r.note}）`);
+    return "resume";
+  }
   if (!rule) return null;
   if (rule.decision === "resume") {
+    const r = liveRoom(p);
+    if (r.room <= 0) {
+      markWaiting(p, "system", `${rule.reason}が、${r.note}`);
+      return "waiting";
+    }
     logEvent(p.id, "system", "hold-review-rule", `お休みの見直し（${days}日）: ${rule.reason}`);
-    resumeProject(p.id, "system", `お休みの見直しで、集客に戻しました: ${rule.reason}`);
-    logEvent(p.id, "system", "hold-review-resume", "お休みの見直しで集客に戻しました（またお休みのまま決まらなければ、次の見直しで撤退にします）");
+    resumeFromHold(p, "system", `お休みの見直しで、集客に戻しました: ${rule.reason}`);
     return "resume";
   }
   logEvent(p.id, "system", "hold-review-rule", `お休みの見直し（${days}日）: ${rule.reason}ので、撤退にします`);
@@ -129,7 +165,7 @@ export async function applyHoldRule(p: HeldRow, now = Date.now()): Promise<"resu
 
 // 1件を見直す（決まりで決まるものは決まりで。決まらなければ AI が決める）
 // 撤退は、全自動の自動モードの案件だけ承認なしで行い、それ以外は撤退の判断を人に回す（concludeOrAsk。どちらにしても、お休みのままにはしない）
-export async function reviewHold(p: HeldRow, now = Date.now(), ask: typeof callJson = callJson): Promise<"resume" | "kill" | "changed"> {
+export async function reviewHold(p: HeldRow, now = Date.now(), ask: typeof callJson = callJson): Promise<"resume" | "kill" | "changed" | "waiting"> {
   const days = daysHeld(p, now);
   const ruled = await applyHoldRule(p, now);
   if (ruled) return ruled;
@@ -141,10 +177,15 @@ export async function reviewHold(p: HeldRow, now = Date.now(), ask: typeof callJ
     logEvent(p.id, "ai", "hold-review", `お休みの見直し（${days}日）: AIの判断（${r.decision === "resume" ? "集客に戻す" : "撤退する"}）を待つ間に案件が変わったので、判断を使いませんでした`);
     return "changed";
   }
-  logEvent(p.id, "ai", "hold-review", `お休みの見直し（${days}日）: ${r.decision === "resume" ? "集客に戻す" : "撤退する"}と判断: ${reason}`);
-  if (r.decision === "resume") {
-    resumeProject(p.id, "ai", `お休みの見直しで、AIが集客に戻すと決めました: ${reason}`);
-    logEvent(p.id, "system", "hold-review-resume", "お休みの見直しで集客に戻しました（またお休みのまま決まらなければ、次の見直しで撤退にします）");
+  logEvent(p.id, "ai", "hold-review", `お休みの見直し（${days}日）: ${r.decision === "kill" ? "撤退する" : r.decision === "wait" ? "空きができたら集客に戻す" : "集客に戻す"}と判断: ${reason}`);
+  if (r.decision !== "kill") {
+    // 戻す・空き待ちのどちらでも、戻すのは空きがあるときだけ（返事を待つ間に空きが埋まることもある）
+    const room = liveRoom(p);
+    if (room.room <= 0) {
+      markWaiting(p, "ai", `AIが戻すと決めた（${reason.slice(0, 120)}）が、${room.note}`);
+      return "waiting";
+    }
+    resumeFromHold(p, "ai", `お休みの見直しで、AIが集客に戻すと決めました: ${reason}`);
     return "resume";
   }
   await concludeOrAsk(p.id, `お休みの見直し（${days}日）: ${reason}`, "", "ai");
@@ -179,6 +220,7 @@ export async function reviewUndecidedHolds(now = Date.now(), ask: typeof callJso
       }
       if (ruled === "resume") out.resumed++;
       else if (ruled === "kill") out.killed++;
+      // 空き待ち（waiting）は、AI を呼ばずに、空きができるのを待つ
       if (ruled) continue;
       // AI で決めるもの（日数がたったものだけ。1日の上限まで）
       if (left <= 0 || !holdDue(row, now)) continue;
