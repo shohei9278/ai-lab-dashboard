@@ -11,7 +11,7 @@ import { hitsScoreText, hitsText } from "./hits";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
-import { NEED_KINDS, NEEDS_REMIND_DAYS, needsOf, needsProjects, needsToWait, needsWaiting, notReady, type Need } from "./needs";
+import { NEED_KINDS, NEEDS_REMIND_DAYS, NEEDS_WAIT_SQL, needsOf, needsProjects, needsToWait, needsWaiting, notReady, type Need } from "./needs";
 import { fixInstruction, pageOnlyIssues } from "./fixText";
 import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, withPriorityAim, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
 import { X_HAND_NOTE, firstChannelMedia } from "./snsApi";
@@ -597,10 +597,19 @@ export function ideaPriorityNow(): { aim: Aim; why: string } | null {
 
 export function aimBlocks({ daily = false } = {}): Partial<Record<Aim, string>> {
   const s = autoSettings(); // 「広がる」の1日の数は、予算の自動運転で絞ることがある
-  const c = liveCounts();
+  // 集客中・作っている途中・空き待ちのお休みを合わせて、上限に数える（slotCounts・waitingCounts）
+  const c = slotCounts();
+  const w = waitingCounts();
+  const full = (kind: "normal" | "spread", max: number) => {
+    const live = c[kind] - c.making[kind];
+    const parts = [`集客中${live}件`, c.making[kind] ? `作っている途中${c.making[kind]}件` : "", w[kind] ? `空きを待っているお休み${w[kind]}件` : ""].filter(Boolean).join("・");
+    return c[kind] + w[kind] >= max ? `${kind === "spread" ? "「広がる」" : "「広がる」以外"}の案件が${parts}で、集客中の上限（${max}件）に達しています${w[kind] ? "（空き待ちのお休みを、新しい案件より先に集客へ戻す）" : ""}` : null;
+  };
   const out: Partial<Record<Aim, string>> = {};
-  if (c.normal >= s.maxLive) for (const a of AIM_KEYS) if (a !== "spread") out[a] = `集客中の案件（「広がる」以外）が${c.normal}件で、上限（${s.maxLive}件）に達しています`;
-  if (c.spread >= s.spreadMaxLive) out.spread = `集客中の「広がる」の案件が${c.spread}件で、上限（${s.spreadMaxLive}件）に達しています`;
+  const normalFull = full("normal", s.maxLive);
+  if (normalFull) for (const a of AIM_KEYS) if (a !== "spread") out[a] = normalFull;
+  const spreadFull = full("spread", s.spreadMaxLive);
+  if (spreadFull) out.spread = spreadFull;
   else if (daily && spreadMadeToday() >= s.spreadPerDay) out.spread = s.spreadPerDay ? `今日の「広がる」の案件は、もう${s.spreadPerDay}件作りました` : "「広がる」の案件は、毎日の自動では作らない設定です";
   return out;
 }
@@ -608,7 +617,7 @@ export function aimBlocks({ daily = false } = {}): Partial<Record<Aim, string>> 
 // 今回案件にしてよい「広がる」の件数（同時の上限まで。毎日の自動のときは、1日の上限まで）
 export function spreadRoom({ daily = false } = {}): number {
   const s = autoSettings();
-  const byLive = Math.max(0, s.spreadMaxLive - liveCounts().spread);
+  const byLive = Math.max(0, s.spreadMaxLive - slotCounts().spread - waitingCounts().spread);
   return daily ? Math.min(byLive, Math.max(0, s.spreadPerDay - spreadMadeToday())) : byLive;
 }
 
@@ -623,6 +632,29 @@ export function createGate({ daily = false } = {}): (aim: Aim) => string | null 
     if (aim === "spread") room--;
     return null;
   };
+}
+
+// 集客中の上限に数える案件の数（12/6 に運営者が決めた。集客中だけを数えていたので、作っている途中の案件が公開されると上限を超えていた）
+// 集客中と、作っている途中・公開待ちの案件（アイデア・作成の段階）を合わせて数える。人の作業待ちで止まっている案件は、枠をふさがないよう数えない
+export function slotCounts(): { normal: number; spread: number; making: { normal: number; spread: number } } {
+  const making = { normal: 0, spread: 0 };
+  for (const r of db().prepare(`SELECT CASE WHEN p.aim = 'spread' THEN 'spread' ELSE 'normal' END AS k, COUNT(*) AS n FROM projects p
+      WHERE p.stage IN ('idea', 'lp') AND p.demo = 0 AND p.growth_phase = 0 AND NOT (${NEEDS_WAIT_SQL}) GROUP BY k`).all() as { k: "normal" | "spread"; n: number }[]) making[r.k] = r.n;
+  const live = liveCounts();
+  return { normal: live.normal + making.normal, spread: live.spread + making.spread, making };
+}
+
+// 空きを待っているお休みの案件の数（お休みの見直しで戻すと決まったが、空きがなかったもの。holdReview.ts の waitingRoom と同じ見分け方）
+// 空き待ちがあるうちは、新しい案件より先に、空き待ちを集客に戻す（12/6 に運営者が決めた）
+export function waitingCounts(): { normal: number; spread: number } {
+  const out = { normal: 0, spread: 0 };
+  for (const r of db().prepare(`SELECT CASE WHEN p.aim = 'spread' THEN 'spread' ELSE 'normal' END AS k, COUNT(*) AS n FROM projects p
+      WHERE p.stage = 'hold' AND p.hold_until IS NULL AND p.demo = 0
+        AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending')
+        AND EXISTS (SELECT 1 FROM events w WHERE w.project_id = p.id AND w.kind = 'hold-review-wait'
+          AND w.at >= COALESCE((SELECT MAX(e.at) FROM events e WHERE e.project_id = p.id AND e.kind = 'hold'), p.updated_at))
+      GROUP BY k`).all() as { k: "normal" | "spread"; n: number }[]) out[r.k] = r.n;
+  return out;
 }
 
 // 新しい案件を作れない理由（今月の予算で新しい案件を休む段階・集客中の上限）。作れるなら null

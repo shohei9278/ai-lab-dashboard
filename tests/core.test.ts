@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addIntervention, aiImprovements, editIntervention, hideIntervention, isRealDay, listInterventions, monthlyImprovements } from "../src/lib/interventions";
-import { getProject, holdProject, jstToday, newProjectBlock, resumeDueHolds, resumeProject, trafficCapacity } from "../src/lib/loop";
+import { getProject, holdProject, jstToday, newProjectBlock, resumeDueHolds, slotCounts, resumeProject, trafficCapacity } from "../src/lib/loop";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { CANVAS_HELPERS_JS, TWEEN_JS } from "../src/lib/toolParts";
 import { listMeetings } from "../src/lib/meetings";
@@ -1013,19 +1013,20 @@ test("概要ページの「分かったこと」: 公開した案件があると
 });
 
 test("集客中の案件が上限に達すると、新しい案件を作らない理由を返す（手動のアイデア会議も案件にしない）", () => {
-  const live = () => (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE stage = 'live' AND demo = 0 AND growth_phase = 0").get() as { n: number }).n;
+  // 作っている途中の案件も上限に数える（loop.ts の slotCounts。12/6 に運営者が決めた）
+  const live = () => slotCounts().normal;
   addProject("live");
   saveSettings({ maxLive: live() + 1 });
   assert.ok(!newProjectBlock()?.includes("集客中"));
   addProject("live");
   // 「広がる」以外の上限に達したら、そのねらいは作らない（「広がる」は別に数えるので、全体では止めない）
-  assert.match(newProjectBlock("useful") ?? "", new RegExp(`集客中の案件（「広がる」以外）が${live()}件で、上限（${live()}件）`));
+  assert.match(newProjectBlock("useful") ?? "", new RegExp(`「広がる」以外の案件が集客中\\d+件.*で、集客中の上限（${live()}件）に達しています`));
   assert.equal(newProjectBlock("spread"), null);
   assert.equal(newProjectBlock(), null);
   // 「広がる」も上限なら、全体で止める
   saveSettings({ spreadMaxLive: 1 });
   db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('遊び', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread')").run();
-  assert.match(newProjectBlock() ?? "", /集客中の「広がる」の案件が1件で、上限（1件）/);
+  assert.match(newProjectBlock() ?? "", /「広がる」の案件が集客中\d+件.*で、集客中の上限（1件）に達しています/);
   db().prepare("DELETE FROM projects WHERE title = '遊び'").run();
   saveSettings({ maxLive: 2, spreadMaxLive: 7 });
 });

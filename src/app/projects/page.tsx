@@ -83,7 +83,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
         {projects.some((p) => p.stage === "hold") && (
           <div className="mt-3 rounded-xl bg-surface-2 p-2">
             <div className="px-1 text-sm font-bold">集客なし <span className="num font-normal text-muted">{projects.filter((p) => p.stage === "hold").length}</span></div>
-            <div className="px-1 text-xs text-muted">公開と記録は続けたまま、宣伝・判断・改善を止めている案件。再開日に自動で集客へ戻る。再開日がなければ、7日たったら集客に戻すか撤退かを決める（利用が0か、利用率が目標の半分未満とはっきりしたら、日数を待たずに撤退）</div>
+            <div className="px-1 text-xs text-muted">公開と記録は続けたまま、宣伝・判断・改善を止めている案件。再開日に自動で集客へ戻る。再開日がなければ、7日たったら集客に戻すか撤退かを決める（利用が0か、利用率が目標の半分未満とはっきりしたら、日数を待たずに撤退）。戻すと決まっても集客中に空きがなければ空きを待ち（新しい案件より先に、利用率の高い順に戻す）、7日待っても空かなければ撤退</div>
             <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
               {projects.filter((p) => p.stage === "hold").sort((a, b) => (a.hold_until ?? "").localeCompare(b.hold_until ?? "")).map((p) => (
                 <li key={p.id}>

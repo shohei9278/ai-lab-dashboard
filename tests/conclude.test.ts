@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { GuardError } from "../src/lib/ai";
-import { HOLD_REVIEWS_PER_DAY, UNDECIDED_HOLD_DAYS, holdsToReview, liveRoom, reviewHold, reviewUndecidedHolds, ruleDecision } from "../src/lib/holdReview";
-import { LESSON_RETRIES_PER_DAY, MAX_COLLECT, MAX_RETHINK, cappedChoices, lessonsToRetry, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
+import { HOLD_REVIEWS_PER_DAY, UNDECIDED_HOLD_DAYS, WAIT_MAX_DAYS, holdsToReview, liveRoom, reviewHold, reviewUndecidedHolds, ruleDecision } from "../src/lib/holdReview";
+import { LESSON_RETRIES_PER_DAY, MAX_COLLECT, slotCounts, MAX_RETHINK, cappedChoices, lessonsToRetry, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
 import { resultNote } from "../src/lib/projectStatus";
 
 // 案件に結論を付ける（12/5 に運営者が決めた）
@@ -384,7 +384,8 @@ test("お休みの見直し: 集客に戻すのは、集客中に空きがある
   db().prepare("DELETE FROM events WHERE kind IN ('hold-review', 'hold-review-error', 'hold-rule-error', 'hold-review-wait')").run();
   db().prepare("UPDATE projects SET stage = 'killed' WHERE stage = 'hold'").run();
   const now = Date.now();
-  const live = (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE stage = 'live' AND demo = 0 AND growth_phase = 0 AND COALESCE(aim, '') != 'spread'").get() as { n: number }).n;
+  // 作っている途中の案件も上限に数える（loop.ts の slotCounts）
+  const live = slotCounts().normal;
   saveSettings({ maxLive: live });
   const held = (visits: number, uses: number, days: number) => {
     const id = add({ stage: "hold" });
@@ -412,12 +413,24 @@ test("お休みの見直し: 集客に戻すのは、集客中に空きがある
   await reviewUndecidedHolds(now, (async () => { called++; return { decision: "kill", reason: "x" }; }) as never);
   assert.equal(called, 0);
   assert.equal(kinds(high).filter((k) => k === "hold-review-wait").length, 1);
-  // 空きが1件できたら、お休みにしたのが古いほうから1件だけ戻す（PR #330 の ai-review の指摘で、順番も確かめる）
+  // 空きが1件できたら、利用率の高いほうから1件だけ戻す（お休みが古いのは mid だが、利用率は high が高い。12/6 に運営者が決めた）
   saveSettings({ maxLive: live + 1 });
   const r2 = await reviewUndecidedHolds(now, (async () => { throw new Error("AI は呼ばない"); }) as never);
   assert.equal(r2.resumed, 1);
-  assert.equal(row(mid).stage, "live");
-  assert.equal(row(high).stage, "hold");
+  assert.equal(row(high).stage, "live");
+  assert.equal(row(mid).stage, "hold");
+  // 空き待ちになってから WAIT_MAX_DAYS 日たっても空かなければ、決まりで撤退にする（AI を呼ばない。12/6 に運営者が決めた）
+  saveSettings({ maxLive: live + 1 }); // high が戻ったので、また空きがない
+  assert.equal(liveRoom(row(mid)).room, 0);
+  // 期限は、空き待ちを記録した時刻から数える（now を取ったあとに秒をまたいで記録しても落ちないよう、記録の時刻を起点にする。PR #335 の ai-review の指摘）
+  const since = Date.parse(`${(db().prepare("SELECT MIN(at) AS at FROM events WHERE project_id = ? AND kind = 'hold-review-wait'").get(mid) as { at: string }).at.replace(" ", "T")}Z`);
+  const r3 = await reviewUndecidedHolds(since + WAIT_MAX_DAYS * 86_400_000 - 1000, (async () => { throw new Error("AI は呼ばない"); }) as never);
+  assert.deepEqual(r3, { resumed: 0, killed: 0 });
+  assert.equal(row(mid).stage, "hold");
+  const r4 = await reviewUndecidedHolds(since + WAIT_MAX_DAYS * 86_400_000, (async () => { throw new Error("AI は呼ばない"); }) as never);
+  assert.equal(r4.killed, 1);
+  assert.notEqual(row(mid).stage, "hold");
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hold-review-rule' AND message LIKE '%空きを待ったが、集客中に空きが出なかった%'").get(mid));
   saveSettings({ maxLive: 1000 });
   db().prepare("UPDATE projects SET stage = 'killed' WHERE id IN (?, ?)").run(high, mid);
 });
