@@ -2,8 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { askMediaPost, runTask, type TaskRow } from "../src/lib/plan";
-import { claimsMedia, wantsMedia } from "../src/lib/sns";
+import { askMediaPost, mediaPostHow, runTask, type TaskRow } from "../src/lib/plan";
+import { claimsMedia, wantsMedia, wantsVideo } from "../src/lib/sns";
 
 // 画像・動画を見せたい宣伝は、自動では出さず運営者に頼む。画像・動画が付いているように書いた文は出さない（12/6 に運営者が決めた。自動の投稿は文だけ）
 test("画像・動画: 見せたい宣伝の切り口と、付いているように書いた文を見分ける", () => {
@@ -41,6 +41,10 @@ test("画像・動画: 見せたい宣伝は、提案箱で運営者に頼む（
   assert.equal(r.project_id, id);
   assert.match(r.title, new RegExp(`#${id} の宣伝を、画像・動画を付けてXに出す`));
   assert.match(r.how, /遊ぶ様子の動画.*石を割って中身が見える瞬間/);
+  // 使える動画がないときは、先に動画を作るよう書く。投稿文は動画の「投稿の下書きにする」から使い、AIの下書き（動画に触れない文）は使わない
+  assert.match(r.how, /先に「動画を作る」/);
+  assert.match(r.how, /「投稿の下書きにする」/);
+  assert.match(r.how, /「AIに下書きを3つ作らせる」は.*使わない/);
   assert.equal(askMediaPost(id, "x", "もう一度"), null);
   db().prepare("DELETE FROM plan_requests WHERE project_id = ?").run(id);
 });
@@ -60,4 +64,38 @@ test("画像・動画: 自動投稿がオフでも、月の予算の上限に達
     db().prepare("DELETE FROM plan_requests WHERE project_id = ?").run(id);
     saveSettings({ autoPost: keep.autoPost, monthlyBudgetJpy: keep.monthlyBudgetJpy });
   }
+});
+
+test("画像・動画: 使える動画があれば、動画を作る手順は書かない（確かめで落ちた動画は数えない）", () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind) VALUES ('お餅', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool')").run().lastInsertRowid);
+  try {
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, 'f.mp4', 'h', 'c', '{}', 0)").run(id);
+    assert.match(mediaPostHow(id, "お餅", "のびる瞬間を動画で見せる"), /先に「動画を作る」/);
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 2, 'f.mp4', 'h', 'c', '{}', 1)").run(id);
+    const how = mediaPostHow(id, "お餅", "のびる瞬間を動画で見せる");
+    assert.doesNotMatch(how, /動画を作る/);
+    assert.match(how, /切り口: のびる瞬間を動画で見せる/);
+  } finally {
+    db().prepare("DELETE FROM play_videos WHERE project_id = ?").run(id);
+  }
+});
+
+test("画像・動画: 画像だけを見せたい宣伝は、画面を撮って付ける手順にし、動画を作るよう案内しない（PR #332 の ai-review の指摘）", () => {
+  assert.equal(wantsVideo("完成見本の画像を添えて"), false);
+  assert.equal(wantsVideo("スクショで結果画面を見せる"), false);
+  assert.equal(wantsVideo("プレイ映像で操作の流れを見せる"), true);
+  assert.equal(wantsVideo("GIFで見せる"), true);
+  assert.equal(wantsVideo("Gift Planner の写真を添える"), false);
+  // 「実画面」「実際の画面」だけでは動画とみなさない。「動画」とあれば動画（PR #332 の ai-review の指摘）
+  assert.equal(wantsVideo("実画面のスクショを添える"), false);
+  assert.equal(wantsVideo("操作の流れを実際の画面で見せる"), false);
+  assert.equal(wantsVideo("石を割って中身が見える瞬間を、遊ぶ様子の実画面動画で見せる"), true);
+  // 使える動画がない案件でも、画像だけなら「動画を作る」と書かない
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind) VALUES ('障子', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool')").run().lastInsertRowid);
+  const how = mediaPostHow(id, "障子", "破った障子の完成見本の画像を添えて");
+  assert.doesNotMatch(how, /動画を作る/);
+  assert.doesNotMatch(how, /投稿の下書きにする/);
+  assert.match(how, /スクリーンショット/);
+  assert.match(how, /切り口: 破った障子の完成見本の画像を添えて/);
+  assert.doesNotMatch(mediaPostHow(id, "障子", "実画面のスクショを添える"), /動画を作る/);
 });
