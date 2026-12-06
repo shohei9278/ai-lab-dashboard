@@ -73,3 +73,34 @@ test("朝の計画の直し: ルーティンにつながっていない・設定
     saveSettings({ toolRoutineNormal: keep.toolRoutineNormal, killSwitch: keep.killSwitch });
   }
 });
+
+// ルーティンが入れた直しを、人の承認なしで差し替えてよいか（PR #342 の ai-review の指摘で、自動の改善より厳しくした）
+test("差し替えてよいか: 自動テストを飛ばさずに通り、その場で AI・共有の保存の決まりが承認済みで、外部の API・記録を使わないときだけ", async () => {
+  const { improvedToolReady } = await import("../src/lib/loop");
+  const { replaceAiSpec } = await import("../src/lib/toolAi");
+  const setup = (html: string, test: unknown) => {
+    const lp = JSON.stringify({ headline: "h", subheadline: "s", features: [], cta: "c", tool: { html } });
+    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, lp, lp_version, public_version, public_slug) VALUES ('t', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', 'auto', ?, 2, 1, ?)")
+      .run(lp, `g${Date.now()}${Math.random()}`.replace(".", "")).lastInsertRowid);
+    db().prepare("INSERT INTO lp_versions (project_id, version, lp, test) VALUES (?, 2, ?, ?)").run(id, lp, test === undefined ? null : JSON.stringify(test));
+    return id;
+  };
+  const ok = { ok: true, errors: [] };
+  assert.equal(improvedToolReady(setup("<button>押す</button>", ok), 2), true);
+  // 自動テストがない・飛ばした・落ちた
+  assert.equal(improvedToolReady(setup("<button>押す</button>", undefined), 2), false);
+  assert.equal(improvedToolReady(setup("<button>押す</button>", { ok: false, skipped: "ブラウザがない", errors: [] }), 2), false);
+  assert.equal(improvedToolReady(setup("<button>押す</button>", { ok: false, errors: ["動かない"] }), 2), false);
+  // その場で AI を使う決まりが、まだ人に承認されていない（新しく使い始めた）
+  const aiHtml = "<script>window.labAi.ask('x')</script>";
+  const ai = setup(aiHtml, ok);
+  replaceAiSpec(ai, aiHtml, { instruction: "答える", inputMax: 100, outputMax: 100 });
+  assert.equal(improvedToolReady(ai, 2), false);
+  // 前に承認したことがあるのに、決まりがない
+  const ever = setup("<button>押す</button>", ok);
+  db().prepare("UPDATE projects SET ai_approved_ever = 1 WHERE id = ?").run(ever);
+  assert.equal(improvedToolReady(ever, 2), false);
+  // 外部の API・URLで呼び出せる記録を使うツール
+  assert.equal(improvedToolReady(setup("<script>window.labApi.call('w')</script>", ok), 2), false);
+  assert.equal(improvedToolReady(setup("<script>window.labRecord.save({})</script>", ok), 2), false);
+});

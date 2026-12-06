@@ -25,7 +25,7 @@ import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResu
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gatesApproved, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
+import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gateSpecFor, gatesApproved, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
 import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 import { seasonalContext } from "./season";
@@ -2992,15 +2992,21 @@ function improveByRoutine(p: ProjectRow, instruction: string, check?: unknown): 
   return { kind: "held", detail: "ツールの直しを、クラウドの Claude Code（ルーティン）に頼んだ（入れたあと、チェックを通れば自動で差し替える）" };
 }
 
-// 直した版のツールを、人の承認なしで差し替えてよいか（ブラウザでの自動テストを通り、その場で AI を呼ぶツールのコードが変わっていない）
-function improvedToolReady(projectId: number, version: number): boolean {
+// ルーティンが入れた直しを、人の承認なしで差し替えてよいか（PR #342 の ai-review の指摘で、自動の改善より厳しくした）
+// - ブラウザでの自動テストを、飛ばさずに通っている
+// - その場で AI・共有の保存を使うなら、今の決まりが人に承認されている（新しく使い始めた・変えたときは止める。承認したことがあるのに決まりがなくなったときも止める）
+// - 外部の API・URLで呼び出せる記録を使うツールは、人が確かめる（最初の公開と同じ。autoPublishBlocked）
+export function improvedToolReady(projectId: number, version: number): boolean {
   const p = getProject(projectId)!;
   if (p.kind !== "tool") return true;
   const row = db().prepare("SELECT test FROM lp_versions WHERE project_id = ? AND version = ?").get(projectId, version) as { test: string | null } | undefined;
   const t = row?.test ? (JSON.parse(row.test) as ToolTest) : null;
-  if (!t || (!t.skipped && !t.ok)) return false;
+  if (!t || t.skipped || !t.ok) return false;
   const html = toolHtmlOf(p);
-  return !(gateEverApproved(projectId) && !(html && gatesApproved(p)));
+  if (!html) return false;
+  const gated = gateSpecFor("ai", p.id, html) !== null || gateSpecFor("shared", p.id, html) !== null;
+  if ((gated || gateEverApproved(projectId)) && !gatesApproved(p)) return false;
+  return !usesToolApi(html) && !usesToolRecord(html);
 }
 
 async function autoImprove(projectId: number, d: Decision): Promise<ImproveOutcome> {
