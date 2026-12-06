@@ -21,13 +21,19 @@ export function RefreshProvider({ children }: { children: React.ReactNode }) {
     setBy(who);
     startTransition(() => router.refresh());
   };
-  // 更新中は、画面の中のクリック・キーボードの操作（Enter・Space）・送信をまとめて止める（押し直しを防ぐ。タップだけでなく、キーボードやチェックボックスも。PR #328 の ai-review の指摘）
+  // 更新中は、画面の中のクリック・ボタンなどを押すキー操作・送信をまとめて止める（押し直しを防ぐ。タップだけでなく、キーボードやチェックボックスも。PR #328 の ai-review の指摘）
+  // キーを止めるのは、ボタン・チェックボックス・ラジオボタン（Enter・Space）と選ぶ欄（全部のキー）だけ。文字の入力欄では止めない（空白や改行が打てなくならないように。送信は submit で止める）
   useEffect(() => {
     if (!refreshing) return;
-    const inMain = (e: Event) => !!(e.target as Element | null)?.closest?.("main");
+    const PRESSABLE = "button, [role=button], input[type=checkbox], input[type=radio], input[type=submit]";
     const stop = (e: Event) => {
-      if (!inMain(e)) return;
-      if (e instanceof KeyboardEvent && e.key !== "Enter" && e.key !== " ") return;
+      const t = e.target as Element | null;
+      if (!t?.closest?.("main")) return;
+      if (e instanceof KeyboardEvent) {
+        const onSelect = !!t.closest("select");
+        const onPressable = !!t.closest(PRESSABLE) && (e.key === "Enter" || e.key === " ");
+        if (!onSelect && !onPressable) return;
+      }
       e.preventDefault();
       e.stopPropagation();
     };
