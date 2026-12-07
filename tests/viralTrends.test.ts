@@ -1,8 +1,10 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
-import { TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, latestTrend, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
+import fs from "node:fs";
+import path from "node:path";
+import { dataDir, db } from "../src/lib/db";
+import { OWN_TAG_TRIES, TREND_MIN_OWN, TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, latestTrend, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
 
 const P = (what: string) => ({ what, evidence: "25件中13件（52%）", ours: "自分たち 13/22件", suggestion: "結果に数字を入れる" });
 const GOOD = { patterns: [P("見せ合う"), P("開くたびに違う"), P("演出")], summary: "まとめ" };
@@ -46,13 +48,26 @@ test("自分たちの案件の印: 説明（200文字まで）から付け、見
   await tagOwnProject(untaggedOwn(1)[0], (async () => "わかりません") as never);
   const bt = JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(broken) as { fun_tags: string }).fun_tags) as { failed?: boolean };
   assert.equal(bt.failed, true);
-  // 読み取れない
+  // 型が配列で返っていない: 失敗（PR #349 の ai-review の指摘）
+  const noTraits = addOwn("型なし");
+  await tagOwnProject(untaggedOwn(1)[0], (async () => '{"fun":"look"}') as never);
+  assert.equal((JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(noTraits) as { fun_tags: string }).fun_tags) as { failed?: boolean }).failed, true);
+  // 答えを受け取れない: 1時間あけてやり直し、OWN_TAG_TRIES 回でだめなら失敗（PR #349 の ai-review の指摘）
   const bad = addOwn("壊れる");
+  const tagsOf = () => JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(bad) as { fun_tags: string }).fun_tags) as { failed?: boolean; tries?: number; retryAt?: string };
   await withKey(async () => {
-    assert.equal(await backfillOwnTags((async () => { throw new Error("だめ"); }) as never), 0);
+    for (let i = 1; i <= OWN_TAG_TRIES; i++) {
+      assert.equal(await backfillOwnTags((async () => { throw new Error("だめ"); }) as never), 0);
+      const t = tagsOf();
+      assert.equal(t.tries, i);
+      if (i < OWN_TAG_TRIES) {
+        assert.ok(t.retryAt && !t.failed);
+        assert.equal(untaggedOwn(5).some((p) => p.id === bad), false, "1時間たつまで選ばない");
+        db().prepare("UPDATE projects SET fun_tags = json_set(fun_tags, '$.retryAt', datetime('now', '-1 minutes')) WHERE id = ?").run(bad);
+      }
+    }
   });
-  const t = JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(bad) as { fun_tags: string }).fun_tags) as { failed?: boolean };
-  assert.equal(t.failed, true);
+  assert.equal(tagsOf().failed, true);
 });
 
 test("数える: 伸びた投稿と自分たちを、置き場・見た目・型・反応で数え、AI に渡す表にする", () => {
@@ -82,7 +97,7 @@ test("数える: 伸びた投稿と自分たちを、置き場・見た目・型
   assert.equal(st.viral.byFun.content.bookmarkN, 1);
   assert.match(text, /中身 2\/3件（67%）/);
   assert.match(text, /演出: 伸びた投稿 1\/3件（33%）/);
-  assert.match(text, /ブックマーク÷いいね 平均0\.5（分かった1件）/);
+  assert.match(text, /ブックマーク÷いいね 平均50\.0%（分かった1件）/);
   // 上位の見た目も表に出す（PR #349 の ai-review の指摘）
   assert.match(text, /- いいね10,000以上: 作り込み高 1\/1件（100%）/);
   assert.match(text, /特殊演出が出た（7件・いいね20,000）/);
@@ -115,6 +130,10 @@ test("週のまとめ: 材料が足りない・自分たちの印が残ってい
     const own = addOwn("印なし");
     assert.equal(await maybeWeeklyTrend(Date.now(), call), false);
     db().prepare("UPDATE projects SET fun_tags = '{\"fun\":\"look\",\"polish\":null,\"traits\":[]}' WHERE id = ?").run(own);
+    // 自分たちの有効な印が足りない（比べる相手がいない。PR #349 の ai-review の指摘）
+    db().prepare("UPDATE projects SET fun_tags = '{\"fun\":null,\"polish\":null,\"traits\":[],\"failed\":true}' WHERE aim = 'spread' AND id != ?").run(own);
+    assert.equal(await maybeWeeklyTrend(Date.now(), call), false);
+    for (let i = 1; i < TREND_MIN_OWN; i++) addOwn(`有効${i}`, { fun: "content", polish: null, traits: ["real"] });
     // まとめる
     assert.equal(await maybeWeeklyTrend(Date.now(), call), true);
     const t = latestTrend();
@@ -132,4 +151,24 @@ test("週のまとめ: 材料が足りない・自分たちの印が残ってい
   assert.equal(latestTrend()?.id, r.id);
   await assert.rejects(writeTrend((async () => ({ patterns: [P("1つだけ")], summary: "" })) as never), /足りません/);
   assert.equal(latestTrend()?.id, r.id);
+});
+
+test("自分たちの印: 見た目は、いちばん新しい版の画面だけで判断する（新しい版に画面がなければ分からないとする。PR #349 の ai-review の指摘）", async () => {
+  reset();
+  const file = "trend-test-shot.png";
+  fs.writeFileSync(path.join(dataDir("screenshots"), file), Buffer.from("89504e470d0a1a0a", "hex"));
+  const id = addOwn("版ちがい");
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp, test) VALUES (?, 1, '{}', ?)").run(id, JSON.stringify({ ok: true, firstShot: file }));
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp, test) VALUES (?, 2, '{}', NULL)").run(id);
+  let images = 0;
+  const call = (async (o: { content: { type: string }[] }) => { images = o.content.filter((c) => c.type === "image").length; return '{"fun":"look","polish":"high","traits":[]}'; }) as never;
+  const t1 = await tagOwnProject(untaggedOwn(1)[0], call);
+  assert.equal(images, 0);
+  assert.equal(t1.polish, null);
+  // 新しい版に画面があれば使う
+  const id2 = addOwn("画面あり");
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp, test) VALUES (?, 1, '{}', ?)").run(id2, JSON.stringify({ ok: true, firstShot: file }));
+  const t2 = await tagOwnProject(untaggedOwn(1)[0], call);
+  assert.equal(images, 1);
+  assert.equal(t2.polish, "high");
 });

@@ -20,17 +20,27 @@ type OwnRow = { id: number; title: string; genre: string | null; solution: strin
 // ---- 自分たちの「広がる」の案件に印をつける ----
 
 // まだ印のない、公開した「広がる」の案件（新しい順）
+// 答えを受け取れなかった（通信など）ときは、間を空けて OWN_TAG_TRIES 回までやり直す（ずっと失敗扱いにしない。PR #349 の ai-review の指摘）
+export const OWN_TAG_TRIES = 3;
+const RETRY_SQL = "json_extract(fun_tags, '$.retryAt') IS NOT NULL";
 export function untaggedOwn(limit: number): OwnRow[] {
   return db().prepare(
-    "SELECT id, title, genre, solution, fun_tags FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND fun_tags IS NULL ORDER BY published_at DESC, id DESC LIMIT ?",
+    `SELECT id, title, genre, solution, fun_tags FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL
+       AND (fun_tags IS NULL OR (${RETRY_SQL} AND json_extract(fun_tags, '$.retryAt') <= datetime('now')))
+     ORDER BY published_at DESC, id DESC LIMIT ?`,
   ).all(limit) as OwnRow[];
 }
+// まだ印がない・やり直しを待っている案件の数（そろうまで、週のまとめを待つ）
+const pendingOwn = () => (db().prepare(`SELECT COUNT(*) AS n FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND (fun_tags IS NULL OR ${RETRY_SQL})`).get() as { n: number }).n;
+// 自分たちの有効な印の数（失敗・やり直し待ちを除く）
+const validOwn = () => (db().prepare(`SELECT COUNT(*) AS n FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND fun_tags IS NOT NULL AND json_extract(fun_tags, '$.failed') IS NULL AND NOT (${RETRY_SQL})`).get() as { n: number }).n;
 
 // 案件の、いちばん新しい版の自動テストで撮った最初の画面（なければ null）
 function firstShotFile(projectId: number): string | null {
-  const r = db().prepare("SELECT test FROM lp_versions WHERE project_id = ? AND test IS NOT NULL ORDER BY version DESC LIMIT 1").get(projectId) as { test: string } | undefined;
+  // いちばん新しい版の画面だけを使う（新しい版に画面がなければ、見た目は分からないとする。古い版の画面で判断しない。PR #349 の ai-review の指摘）
+  const r = db().prepare("SELECT test FROM lp_versions WHERE project_id = ? ORDER BY version DESC LIMIT 1").get(projectId) as { test: string | null } | undefined;
   try {
-    const t = r ? (JSON.parse(r.test) as { firstShot?: unknown }) : null;
+    const t = r?.test ? (JSON.parse(r.test) as { firstShot?: unknown }) : null;
     return typeof t?.firstShot === "string" ? screenshotPath(t.firstShot) : null;
   } catch {
     return null;
@@ -64,8 +74,9 @@ ${funScaleText()}
   }
   const tags: Tags = { fun: parseFunPlace(v.fun), polish: shot ? parsePolish(v.polish) : null, traits: parseTraits(v.traits) };
   // 答えを読み取れなかった・置き場が決めた値でなかったときは、失敗の印を付ける（「どの型もない案件」として数えない。PR #349 の ai-review の指摘）
-  const failed = !tags.fun;
-  db().prepare("UPDATE projects SET fun_tags = ? WHERE id = ? AND fun_tags IS NULL").run(JSON.stringify({ ...tags, ...(failed ? { failed: true } : {}), at: new Date().toISOString() }), p.id);
+  // 型が配列で返っていないときも失敗（「どの型もない」とはっきり答えたのと区別する。PR #349 の ai-review の指摘）
+  const failed = !tags.fun || !Array.isArray(v.traits);
+  db().prepare(`UPDATE projects SET fun_tags = ? WHERE id = ? AND (fun_tags IS NULL OR ${RETRY_SQL})`).run(JSON.stringify({ ...tags, ...(failed ? { failed: true } : {}), at: new Date().toISOString() }), p.id);
   return tags;
 }
 
@@ -79,9 +90,18 @@ export async function backfillOwnTags(call: typeof callClaude = callClaude): Pro
     return 1;
   } catch (e) {
     if (e instanceof GuardError) return 0;
-    // 読み取れなかったときは空で埋める（毎回同じ案件で失敗し続けないように）
-    db().prepare("UPDATE projects SET fun_tags = ? WHERE id = ? AND fun_tags IS NULL").run(JSON.stringify({ fun: null, polish: null, traits: [], failed: true, at: new Date().toISOString() }), p.id);
-    logEvent(p.id, "system", "trend-error", `案件の置き場と型を付けられませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+    // 答えを受け取れなかった: 1時間あけて、OWN_TAG_TRIES 回までやり直す。それでもだめなら失敗の印（数えない）
+    let tries = 1;
+    try {
+      tries = Number((p.fun_tags ? (JSON.parse(p.fun_tags) as { tries?: unknown }) : {}).tries ?? 0) + 1;
+    } catch {
+      tries = 1;
+    }
+    const mark = tries >= OWN_TAG_TRIES
+      ? JSON.stringify({ fun: null, polish: null, traits: [], failed: true, tries, at: new Date().toISOString() })
+      : JSON.stringify({ tries, retryAt: new Date(Date.now() + 3_600_000).toISOString().slice(0, 19).replace("T", " ") });
+    db().prepare(`UPDATE projects SET fun_tags = ? WHERE id = ? AND (fun_tags IS NULL OR ${RETRY_SQL})`).run(mark, p.id);
+    logEvent(p.id, "system", "trend-error", `案件の置き場と型を付けられませんでした（${tries}回目）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     return 0;
   }
 }
@@ -138,7 +158,8 @@ export function trendStats(): TrendStats {
       b.bookmarkN++;
     }
   }
-  for (const b of Object.values(byFun)) b.bookmarkRatio = b.bookmarkN ? Math.round((b.bookmarkRatio / b.bookmarkN) * 100) / 100 : 0;
+  // 丸めずに持つ（小さな差を消さない。表に出すときに％で書く。PR #349 の ai-review の指摘）
+  for (const b of Object.values(byFun)) b.bookmarkRatio = b.bookmarkN ? b.bookmarkRatio / b.bookmarkN : 0;
 
   // 反応で語られた瞬間（件数の多い順に30まで。どの投稿のものかの、いいねも添える）とシェアの形
   const moments: TrendStats["reactions"]["moments"] = [];
@@ -154,8 +175,8 @@ export function trendStats(): TrendStats {
   moments.sort((a, b) => b.count - a.count);
 
   const own = (db().prepare("SELECT id, fun_tags FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND fun_tags IS NOT NULL").all() as { id: number; fun_tags: string }[])
-    .map((r) => ({ id: r.id, t: JSON.parse(r.fun_tags) as Tags & { failed?: boolean } }))
-    .filter((r) => !r.t.failed);
+    .map((r) => ({ id: r.id, t: JSON.parse(r.fun_tags) as Tags & { failed?: boolean; retryAt?: string } }))
+    .filter((r) => !r.t.failed && !r.t.retryAt);
   const outcomes: TrendStats["own"]["outcomes"] = {};
   for (const r of own) {
     const m = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS u, COALESCE(SUM(shares), 0) AS s FROM metrics WHERE project_id = ? AND source = 'real'").get(r.id) as { v: number; u: number; s: number };
@@ -182,7 +203,7 @@ export function statsText(st: TrendStats): string {
   const top = `いいね${st.viral.topLikes.toLocaleString("en-US")}以上`;
   const traitKeys = Object.keys(FUN_TRAITS);
   const traitRows = traitKeys.map((k) => `- ${label(k)}: 伸びた投稿 ${frac(st.viral.all.traits[k] ?? 0, st.viral.all.n)} / うち、${top} ${frac(st.viral.top.traits[k] ?? 0, st.viral.top.n)} / 自分たち ${frac(st.own.all.traits[k] ?? 0, st.own.all.n)}`).join("\n");
-  const funRows = Object.entries(st.viral.byFun).sort((a, b) => b[1].n - a[1].n).map(([k, b]) => `- ${label(k)}: ${b.n}件（${top} ${b.top}件）・ブックマーク÷いいね 平均${b.bookmarkN ? `${b.bookmarkRatio}（分かった${b.bookmarkN}件）` : "対象なし"}・見た目: ${dist(b.polish, b.polishKnown)}`).join("\n");
+  const funRows = Object.entries(st.viral.byFun).sort((a, b) => b[1].n - a[1].n).map(([k, b]) => `- ${label(k)}: ${b.n}件（${top} ${b.top}件）・ブックマーク÷いいね 平均${b.bookmarkN ? `${(b.bookmarkRatio * 100).toFixed(1)}%（分かった${b.bookmarkN}件）` : "対象なし"}・見た目: ${dist(b.polish, b.polishKnown)}`).join("\n");
   const ownRows = Object.entries(st.own.outcomes).map(([k, o]) => `- ${label(k)}: ${o.n}件・訪問 計${o.visits}人・遊んだ人 計${o.plays}人・シェア 計${o.shares}件`).join("\n") || "- まだない";
   return `伸びた投稿（話題の投稿として取り込んだもの）: ${st.viral.all.n}件（うち、いいね${st.viral.topLikes.toLocaleString("en-US")}以上 ${st.viral.top.n}件）
 自分たちの「広がる」の案件: ${st.own.all.n}件
@@ -244,7 +265,7 @@ export async function writeTrend(call: typeof callJson = callJson): Promise<{ id
 - 件数が少ない数字（10件未満）は、少ないと書き添える
 - 伸びた投稿は、伸びたものだけを集めている（伸びなかった作品は入っていない）ので、「これがあれば伸びる」とは言い切らない
 - 自分たちとの差（ours）と、次の作品で試せること（suggestion）を、短く具体的に書く
-- 5〜8個。差が大きく、件数の多いものから。どの型も、what・evidence・ours・suggestion をすべて書く
+- 3〜8個。差が大きく、件数の多いものから。どの型も、what・evidence・ours・suggestion をすべて書く
 形式: {"patterns":[{"what":"型（例: 結果を数字入りの定型文と画像で見せ合う）","evidence":"根拠の数字","ours":"自分たちとの差（数字）","suggestion":"次の作品で試せること"}],"summary":"全体を2文で"}`,
     user: external(statsText(st)),
     validate: (v): v is Record<string, unknown> => isObj(v) && Array.isArray(v.patterns),
@@ -257,8 +278,9 @@ export async function writeTrend(call: typeof callJson = callJson): Promise<{ id
 }
 
 export const TREND_EVERY_DAYS = 7;
-// 数える材料の下限（置き場の記録がある話題の投稿）
+// 数える材料の下限（置き場の記録がある話題の投稿・有効な印のある自分たちの「広がる」の案件）
 export const TREND_MIN_VIRAL = 30;
+export const TREND_MIN_OWN = 5;
 
 export function latestTrend(): { id: number; at: string; stats: TrendStats; summary: TrendSummary } | null {
   const r = db().prepare("SELECT id, at, stats, summary FROM viral_trends ORDER BY id DESC LIMIT 1").get() as { id: number; at: string; stats: string; summary: string } | undefined;
@@ -272,7 +294,8 @@ export async function maybeWeeklyTrend(now = Date.now(), call: typeof callJson =
   if (aiPaused() || !hasKey("anthropic") || g.__aiLabTrend) return false;
   const last = db().prepare("SELECT at FROM viral_trends ORDER BY id DESC LIMIT 1").get() as { at: string } | undefined;
   if (last && now - Date.parse(`${last.at.replace(" ", "T")}Z`) < TREND_EVERY_DAYS * 86_400_000) return false;
-  if (untaggedOwn(1).length) return false;
+  // 自分たちの印がそろうまで待ち、有効な印が TREND_MIN_OWN 件に満たなければ、比べる相手がいないのでまとめない（PR #349 の ai-review の指摘）
+  if (pendingOwn() > 0 || validOwn() < TREND_MIN_OWN) return false;
   // まとめに失敗したら、1日あけてからやり直す（5分ごとの見回りで AI を呼び続けないように）
   if (db().prepare("SELECT 1 FROM events WHERE kind = 'trend-error' AND project_id IS NULL AND at >= datetime(?, '-1 day')").get(new Date(now).toISOString().slice(0, 19).replace("T", " "))) return false;
   const n = (db().prepare(`SELECT COUNT(*) AS n FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND ${FUN_KNOWN_SQL}`).get() as { n: number }).n;
