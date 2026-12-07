@@ -93,6 +93,8 @@ export function modelInfo(id: string): Pick<ModelDef, "id" | "label" | "provider
   if (id === "gemini-3.1-flash-image") return { id, label: "Gemini（画像）", provider: "google", tier: "light" };
   if (id === "claude-code") return { id, label: "Claude Code（開発）", provider: "anthropic", tier: "top" };
   if (id === "x-api") return { id, label: "X API（投稿・検索）", provider: "openai", tier: "light" };
+  // 伸びた投稿への反応を読む、外の読み取りサービス（xReactions.ts。12/7 に運営者が決めた）
+  if (id === "twitterapi-io") return { id, label: "twitterapi.io（反応の読み取り）", provider: "openai", tier: "light" };
   if (id === "threads-api") return { id, label: "Threads API（自動投稿）", provider: "openai", tier: "light" };
   if (id === "bluesky-api") return { id, label: "Bluesky（自動投稿）", provider: "openai", tier: "light" };
   const provider: Provider = id.startsWith("claude") ? "anthropic" : id.startsWith("gemini") ? "google" : "openai";
