@@ -120,7 +120,10 @@ test("数える: 伸びた投稿と自分たちを、置き場・見た目・型
   assert.match(text, /伸びた投稿（話題の投稿として取り込んだもの）: 4件/);
   assert.equal(st.viral.byFun.content.bookmarkN, 1);
   assert.match(text, /中身 2\/4件（50%）/);
-  assert.match(text, /演出: 伸びた投稿 1\/4件（25%）/);
+  assert.match(text, /演出［画面で分かりやすい型。差は付け方の違いの可能性が高い］: 伸びた投稿 1\/4件（25%）/);
+  // 付け方の違いを書き添える（PR #350 の ai-review の指摘）
+  assert.match(text, /付け方の違い: 伸びた投稿の型は、投稿の文とまとめから付けたものが多い/);
+  assert.doesNotMatch(text, /本物の再現・本物の数字［/);
   assert.match(text, /言葉・発想: 1件（数字が入っている0件）・まだ数字なし/);
   assert.match(text, /不明の瞬間（2件・いいね数不明）/);
   assert.match(text, /ブックマーク÷いいね 平均50\.0%（分かった1件）/);

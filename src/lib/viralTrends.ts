@@ -221,11 +221,12 @@ export function statsText(st: TrendStats, opts: { compact?: boolean } = {}): str
   const dist = (rec: Record<string, number>, d: number) => (d ? Object.entries(rec).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${label(k)} ${frac(n, d)}`).join("・") || "なし" : "対象なし");
   const top = `いいね${st.viral.topLikes.toLocaleString("en-US")}以上`;
   const traitKeys = Object.keys(FUN_TRAITS);
-  const traitRows = traitKeys.map((k) => `- ${label(k)}: 伸びた投稿 ${frac(st.viral.all.traits[k] ?? 0, st.viral.all.n)} / うち、${top} ${frac(st.viral.top.traits[k] ?? 0, st.viral.top.n)} / 自分たち ${frac(st.own.all.traits[k] ?? 0, st.own.all.n)}`).join("\n");
+  const traitRows = traitKeys.map((k) => `- ${label(k)}${SCREEN_TRAITS.has(k) ? "［画面で分かりやすい型。差は付け方の違いの可能性が高い］" : ""}: 伸びた投稿 ${frac(st.viral.all.traits[k] ?? 0, st.viral.all.n)} / うち、${top} ${frac(st.viral.top.traits[k] ?? 0, st.viral.top.n)} / 自分たち ${frac(st.own.all.traits[k] ?? 0, st.own.all.n)}`).join("\n");
   const funRows = Object.entries(st.viral.byFun).sort((a, b) => b[1].n - a[1].n).map(([k, b]) => `- ${label(k)}: ${b.n}件（${top} ${b.top}件）・ブックマーク÷いいね 平均${b.bookmarkN ? `${(b.bookmarkRatio * 100).toFixed(1)}%（分かった${b.bookmarkN}件）` : "対象なし"}・見た目: ${dist(b.polish, b.polishKnown)}`).join("\n");
   const ownRows = Object.entries(st.own.outcomes).map(([k, o]) => `- ${label(k)}: ${o.n}件（数字が入っている${o.measured}件）・${o.measured ? `訪問 計${o.visits}人・遊んだ人 計${o.plays}人・シェア 計${o.shares}件` : "まだ数字なし"}`).join("\n") || "- まだない";
   return `伸びた投稿（話題の投稿として取り込んだもの）: ${st.viral.all.n}件（うち、いいね${st.viral.topLikes.toLocaleString("en-US")}以上 ${st.viral.top.n}件）
 自分たちの「広がる」の案件: ${st.own.all.n}件
+付け方の違い: 伸びた投稿の型は、投稿の文とまとめから付けたものが多い（画面は見ていない）。自分たちの印は、作品の説明と最初の画面から付けた。演出・手ざわり・見た目の作り込みのように、画面で分かりやすいものの差は、付け方の違いの可能性が高いので、それだけを根拠にしない
 
 面白さの置き場:
 - 伸びた投稿: ${dist(st.viral.all.fun, st.viral.all.n)}
@@ -252,6 +253,9 @@ ${st.reactions.moments.slice(0, opts.compact ? 8 : 30).map((m) => `- ${m.what}�
 シェアの形（反応のまとめから）:
 ${st.reactions.shareForms.slice(0, opts.compact ? 4 : 12).map((f) => `- ${f}`).join("\n") || "- まだない"}`;
 }
+
+// 画面で分かりやすく、文からは付きにくい型（伸びた投稿は文から、自分たちは画面からも付けるので、差が付け方の違いで出やすい。PR #350 の ai-review の指摘）
+export const SCREEN_TRAITS = new Set<string>(["staging", "touch"]);
 
 // ---- 傾向を文にする ----
 
@@ -283,6 +287,7 @@ export async function writeTrend(call: typeof callJson = callJson): Promise<{ id
 - 1つの型ごとに、根拠の数字（何件中何件・何%）を必ず書く。数字にない一般論・推測は書かない
 - 件数が少ない数字（10件未満）は、少ないと書き添える
 - 伸びた投稿は、伸びたものだけを集めている（伸びなかった作品は入っていない）ので、「これがあれば伸びる」とは言い切らない
+- 表の「付け方の違い」と［画面で分かりやすい型］の印を読み、演出・手ざわり・見た目の作り込みの差だけを根拠に、型や提案を書かない
 - 自分たちとの差（ours）と、次の作品で試せること（suggestion）を、短く具体的に書く
 - 3〜8個。差が大きく、件数の多いものから。どの型も、what・evidence・ours・suggestion をすべて書く
 - what（型）と suggestion（次に試せること）には、集計の件数・割合（〇件・〇%・〇割・半数 など）を書かない。数字は evidence と ours だけに書く（what と suggestion は、アイデア出しなどにそのまま渡すため）
