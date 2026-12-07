@@ -25,7 +25,7 @@ import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResu
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gatesApproved, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
+import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gateSpecFor, gatesApproved, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
 import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 import { seasonalContext } from "./season";
@@ -36,7 +36,7 @@ import { funnelText, spreadPlayNote } from "./funnel";
 import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, earlyJudgeDays, judgeAim, judgeBasis, parseJudgeAdjust } from "./judgeBasis";
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
-import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck } from "./improveCheck";
+import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
 import { BOTTLENECK_LABEL, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
@@ -1210,10 +1210,12 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   const undoAi = replaceAiSpec(p.id, t, aiSpec);
   const undoShared = replaceGateSpec("shared", p.id, t, sharedSpec);
   logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}`);
-  const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null };
+  const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null; improve?: { plan?: ImproveCheck } };
   const instruction = payload.instruction ?? undefined;
+  // 朝の計画の直し（improveByRoutine）なら、チェックを通れば人の承認なしで差し替える
+  const improve = payload.improve?.plan ? { plan: payload.improve.plan } : undefined;
   // 取り込みの途中（紹介ページづくり・チェックなど）で失敗したら、開発待ちに戻す（同じHTMLをもう一度入れられるように。作り直しにはしない）
-  return prepareLp(p.id, instruction, { toolHtml: t, keepCore: !!p.lp, auto: p.mode === "auto" && !p.public_slug }).catch((e) => {
+  return prepareLp(p.id, instruction, { toolHtml: t, keepCore: !!p.lp, auto: p.mode === "auto" && !p.public_slug, improve }).catch((e) => {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
     undoPlay();
     undoAi();
@@ -2347,7 +2349,7 @@ export function routineFixTurn(p: Pick<ProjectRow, "id" | "kind" | "deep" | "lp"
 }
 
 // keepTool: じっくり案件のツールを今のまま使い、紹介ページだけを作り直す（紹介ページの指摘だけを直すとき）
-export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean } = {}) {
+export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; improve?: { plan: ImproveCheck } } = {}) {
   const p = getProject(projectId)!;
   holdIfMissing(p);
   const current = opts.keepTool && p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
@@ -2363,8 +2365,14 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   const toolHtml = opts.toolHtml ?? current;
   const note = !instruction ? "最初の版" : opts.byHuman ? `あなたの指示: ${instruction}` : `指示: ${instruction}`;
   const made = current !== undefined ? "（ツールは今のまま、紹介ページだけ直した）" : toolHtml !== undefined ? "（ツールは Claude Code で作った）" : "";
-  const { lp, review } = await buildLpVersion(projectId, { instruction, note: `${note}${made}`, keepCore: opts.keepCore, toolHtml, keepTool: current !== undefined });
+  const { lp, review, version } = await buildLpVersion(projectId, { instruction, note: `${note}${made}`, keepCore: opts.keepCore, toolHtml, keepTool: current !== undefined });
   setStage(projectId, "lp");
+  // ルーティンに頼んだ朝の計画の直しは、自動の改善と同じ決まりで、人の承認なしで差し替える（12/6 に運営者が決めた）
+  // チェック（ブラウザでの自動テストを含む）を通り、その場で AI を呼ぶツールのコードが変わっていないときだけ。それ以外は、下のふだんの流れ（ルーティンに直してもらう・人の承認）
+  if (opts.improve && p.public_slug && review.ok && improvedToolReady(projectId, version)) {
+    await publishImproved(projectId, version, opts.improve.plan);
+    return;
+  }
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）
   const blocked = opts.auto ? autoPublishBlocked(p, review) : "対象外";
   if (!blocked) {
@@ -2959,7 +2967,53 @@ export async function planImprove(projectId: number, instruction: string, check?
   if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(projectId)) return { kind: "blocked", detail: "この案件には承認待ちがあるため" };
   const gate = improveBlocked(p);
   if (gate) return { kind: "blocked", detail: gate.reason };
+  // 動くツールの直しは、だれが作ったツールでも、クラウドの Claude Code（ルーティン）に頼む（12/6 に運営者が決めた。API で AI がツール全体を書き直すと1回 約90円かかり、
+  // チェックで落ちてルーティンに回ると二重にかかっていた。品質もルーティンのほうがよい）。ルーティンにつながっていない・設定でオフ・止めるスイッチのときは、これまでどおり AI が直す
+  if (p.kind === "tool" && routineImproveTurn()) return improveByRoutine(p, instruction, check);
   return autoImprove(projectId, { next_action: instruction, check } as Decision);
+}
+
+// 朝の計画の直しを、ルーティンに頼めるか
+export function routineImproveTurn(): boolean {
+  const s = getSettings();
+  return s.toolRoutineNormal && !s.killSwitch && toolRoutineConfigured();
+}
+
+// 朝の計画の直しを、ルーティンへの開発待ちにする。答え合わせ（予想・見る数字・いつ判断するか）は、頼む時に決めて開発待ちに残し、差し替えた時から始める
+// 入れたあと、チェックを通れば、自動の改善と同じく人の承認なしで差し替える（prepareLp の improve。publishImproved）
+function improveByRoutine(p: ProjectRow, instruction: string, check?: unknown): ImproveOutcome {
+  const before = p.public_version ?? p.lp_version;
+  const plan = parseCheck(check, p, instruction, before);
+  const design = lastDevDesign(p.id) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください。ツールの目的は、案件の名前と、依頼文の作るときの決まりから読み取ります）";
+  addApproval(p.id, "dev", `「${p.title}」のツールを、朝の計画の指示で直す`,
+    `朝の計画が決めた直しを、クラウドの Claude Code（ルーティン）に頼みます: ${instruction}。入れたあと、チェックを通れば、人の承認なしで公開中の版と差し替えます（その場で AI を呼ぶツールのコードが変わるときは、人の承認に回します）。入れるまでは、今の版のまま集客を続けます。`.slice(0, 600),
+    { design, instruction, improve: { plan } });
+  logEvent(p.id, "ai", "dev-design", `朝の計画の直しを、クラウドの Claude Code（ルーティン）に頼みました: ${instruction.slice(0, 200)}`);
+  return { kind: "held", detail: "ツールの直しを、クラウドの Claude Code（ルーティン）に頼んだ（入れたあと、チェックを通れば自動で差し替える）" };
+}
+
+// ルーティンが入れた直しを、人の承認なしで差し替えてよいか（PR #342 の ai-review の指摘で、自動の改善より厳しくした）
+// - ブラウザでの自動テストを、飛ばさずに通っている
+// - その場で AI・共有の保存を使うなら、今の決まりが人に承認されている（新しく使い始めた・変えたときは止める。承認したことがあるのに決まりがなくなったときも止める）
+// - 外部の API・URLで呼び出せる記録を使うツールは、人が確かめる（最初の公開と同じ。autoPublishBlocked）
+export function improvedToolReady(projectId: number, version: number): boolean {
+  const p = getProject(projectId)!;
+  if (p.kind !== "tool") return true;
+  // テストの結果とコードは、同じ版の行から読む（ずれた版どうしを組み合わせて通さない。PR #342 の ai-review の指摘）
+  const row = db().prepare("SELECT lp, test FROM lp_versions WHERE project_id = ? AND version = ?").get(projectId, version) as { lp: string; test: string | null } | undefined;
+  const t = row?.test ? (JSON.parse(row.test) as ToolTest) : null;
+  if (!t || t.skipped || !t.ok) return false;
+  let html: string | undefined;
+  try {
+    html = (JSON.parse(row!.lp) as Lp).tool?.html;
+  } catch {
+    return false;
+  }
+  if (!html) return false;
+  // その場で AI・共有の保存を使うかは、コードを見て決める（決まりが登録されていなくても、使っていれば人の承認に回す。PR #342 の ai-review の指摘）
+  const gated = usesToolAi(html) || usesToolShared(html) || gateSpecFor("ai", p.id, html) !== null || gateSpecFor("shared", p.id, html) !== null;
+  if ((gated || gateEverApproved(projectId)) && !gatesApproved({ id: p.id, lp: row!.lp })) return false;
+  return !usesToolApi(html) && !usesToolRecord(html);
 }
 
 async function autoImprove(projectId: number, d: Decision): Promise<ImproveOutcome> {
@@ -2992,6 +3046,11 @@ async function autoImprove(projectId: number, d: Decision): Promise<ImproveOutco
     addApproval(projectId, "publish", getProject(projectId)!.kind === "tool" ? "改善したツールを公開する" : "改善したLPを公開する", `AIのチェックで問題が残ったため、自動公開を止めました: ${review.issues.join(" / ")}`, { review });
     return { kind: "held", detail: `第${version}版を作ったが、チェックで問題が残ったため公開せず承認待ちにした: ${review.issues.join(" / ").slice(0, 200)}` };
   }
+  return publishImproved(projectId, version, plan);
+}
+
+// 直した版を、人の承認なしで公開中の版と差し替え、答え合わせを始める（自動の改善と、ルーティンに頼んだ朝の計画の直しで使う）
+async function publishImproved(projectId: number, version: number, plan: ImproveCheck): Promise<ImproveOutcome> {
   db().prepare("UPDATE projects SET improve_count = improve_count + 1, growth_count = growth_count + growth_phase WHERE id = ?").run(projectId);
   setStage(projectId, "live");
   logEvent(projectId, "system", "auto-improve", `自動で${getProject(projectId)!.kind === "tool" ? "ツール" : "LP"}を改善し、第${version}版で集客を再開（人の承認なし）`);
