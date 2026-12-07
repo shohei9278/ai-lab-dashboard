@@ -78,14 +78,18 @@ test("前の投稿の添付の型を、記録から埋められる範囲で埋�
   ins.run(7, 2, null, "f", "human", "2026-12-01 09:00:00", null); // 人の投稿で分からない → 空のまま
   ins.run(8, 1, null, "動画の投稿文の案", "ai", "2026-12-04 10:00:00", "https://x.com/i/web/status/30"); // 本文は動画の投稿文の案と同じでも、経過に静止画を付けたと残っていれば静止画
   ins.run(9, 1, "遊ぶ様子の動画", "g", "ai", "2026-12-04 11:00:00", "https://x.com/i/web/status/40"); // 切り口が動画でも、経過に静止画と残っていれば静止画
+  ins.run(10, 2, null, "h", "ai", "2026-12-04 12:00:00", "https://x.com/i/web/status/50"); // 静止画を付けた経過の本文に、動画の印の文言が入っていても静止画
+  ins.run(11, 2, null, "i", "ai", "2026-12-04 13:00:00", "https://x.com/i/web/status/60"); // 何も付けなかった経過の本文に、動画の印の文言が入っていても動画にしない → 空のまま
   conn.prepare("INSERT INTO play_videos VALUES (1, '動画の投稿文の案', 1)").run();
-  conn.prepare("INSERT INTO events VALUES ('sns-post', ?), ('sns-post', ?), ('sns-post', ?), ('sns-post', ?)").run(
+  conn.prepare("INSERT INTO events VALUES ('sns-post', ?), ('sns-post', ?), ('sns-post', ?), ('sns-post', ?), ('sns-post', ?), ('sns-post', ?)").run(
     "Xに自動で投稿（遊ぶ様子の動画を付けた）: b… https://x.com/i/web/status/10",
     "Xに自動で投稿（遊んだ結果の画面を付けた）: c… https://x.com/i/web/status/1",
     "Xに自動で投稿（遊んだ結果の画面を付けた）: 動画の投稿文の案… https://x.com/i/web/status/30",
     "Xに自動で投稿（遊んだ結果の画面を付けた）: g… https://x.com/i/web/status/40",
+    "Xに自動で投稿（遊んだ結果の画面を付けた）: 前回は（遊ぶ様子の動画を付けた）: 投稿… https://x.com/i/web/status/50",
+    "Xに自動で投稿: Xに自動で投稿（遊ぶ様子の動画を付けた）: 引用… https://x.com/i/web/status/60",
   );
   backfillPostMedia(conn);
   const got = Object.fromEntries((conn.prepare("SELECT id, media FROM sns_posts").all() as { id: number; media: string | null }[]).map((r) => [r.id, r.media]));
-  assert.deepEqual(got, { 1: "video", 2: "video", 3: "video", 4: "image", 5: null, 6: "none", 7: null, 8: "image", 9: "image" });
+  assert.deepEqual(got, { 1: "video", 2: "video", 3: "video", 4: "image", 5: null, 6: "none", 7: null, 8: "image", 9: "image", 10: "image", 11: null });
 });

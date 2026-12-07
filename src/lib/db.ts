@@ -1035,9 +1035,13 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
 // - そのほかのAIの自動投稿は文字だけ（自動の投稿は、上の時期のほかは画像・動画を付けていない）。ただし、付けていた時期（12/4）に出して、経過から分からない投稿は空のまま
 export function backfillPostMedia(conn: Database.Database) {
   // 投稿の URL と一致する経過（実際に付けたものの記録）を先に使う。本文などからの推定は、残った行だけに使う（PR #344 のレビューの指摘）
+  // 経過は「<場所>に自動で投稿（…を付けた）: <本文>… <URL>」の形。印は、いちばん初めの「に自動で投稿」の直後（見出し）にあるときだけ使う
+  // （引用した本文の中に同じ文言があっても、実際に付けたものと取り違えない。PR #344 のレビューの指摘）
   for (const [media, mark] of [["video", "（遊ぶ様子の動画を付けた）"], ["image", "（遊んだ結果の画面を付けた）"]]) {
     conn.prepare(`UPDATE sns_posts SET media = ? WHERE media IS NULL AND status = 'posted' AND post_url IS NOT NULL
-      AND EXISTS (SELECT 1 FROM events e WHERE e.kind = 'sns-post' AND instr(e.message, ?) > 0 AND substr(e.message, -length(sns_posts.post_url)) = sns_posts.post_url)`).run(media, mark);
+      AND EXISTS (SELECT 1 FROM events e WHERE e.kind = 'sns-post' AND instr(e.message, 'に自動で投稿') > 0
+        AND instr(e.message, 'に自動で投稿' || ? || ': ') = instr(e.message, 'に自動で投稿')
+        AND substr(e.message, -length(sns_posts.post_url)) = sns_posts.post_url)`).run(media, mark);
   }
   conn.exec(`UPDATE sns_posts SET media = 'video' WHERE media IS NULL AND status = 'posted' AND (angle = '遊ぶ様子の動画'
     OR EXISTS (SELECT 1 FROM play_videos v WHERE v.project_id = sns_posts.project_id AND v.ok = 1 AND trim(v.caption) <> '' AND trim(v.caption) = trim(sns_posts.text)))`);
