@@ -33,7 +33,7 @@ import { trendsText } from "./trends";
 import { withIllustration } from "./illustration";
 import { buildPage, judgePages, pageTexts, type PageCheck } from "./freePage";
 import { funnelText, spreadPlayNote } from "./funnel";
-import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, earlyJudgeDays, judgeAim, judgeBasis, parseJudgeAdjust } from "./judgeBasis";
+import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineFor, cutoffText, earlyJudgeDays, judgeAim, judgeBasis, parseJudgeAdjust, unreachedVisits } from "./judgeBasis";
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
@@ -2499,11 +2499,11 @@ ${rethinkOk ? "- rethink: ページは変えずに、集客の場所・切り口
 - continue: ${isTool ? "よく使われているので、機能を足す・広めるなど、育てる段階へ進む" : "需要が確認できたので、育てる段階へ進む（実際に作るかは運営者が決める）"}
 ${improveOk ? `- improve: 訪問者は来ているが、${c.noun}につながっていない。今すぐ${thing}を1か所変えてもう一度集客する\n` : ""}${rethinkOk ? "- rethink: そもそも人が来ていない・届いていない。ページは変えずに、投稿の切り口・集客する場所・対象者の言い方を変えて、もう一度集客する\n" : ""}${collectOk ? "- collect: 今のまま、もう少し集客してから判断する\n" : ""}- kill: 需要が見込めないので撤退する${cappedNote}`;
   const slowNote = trigger === "slow"
-    ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
+    ? `\n今回は、公開（または前回の判断）から${judgeBasis(p, s).days}日たっても訪問が少ないので判断する。訪問が少ないことは「需要がない」とは限らず、「届いていない」だけかもしれない。投稿の数・反応も見て、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${cutoffText(s)}になり、この判断は待たない（打ち切り）ので、それまでに届かせる手（rethink など）を選ぶか、見込みがなければ kill を選ぶこと。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
     : "";
   // 反応のない案件の早めの判断（judgeBasis.ts の earlyJudgeDays。12/2 に運営者が決めた）
   const earlyNote = trigger === "early"
-    ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
+    ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${cutoffText(s)}になり、この判断は待たない（打ち切り）ので、それまでに届かせる手（rethink など）を選ぶか、見込みがなければ kill を選ぶこと。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
     : "";
   const spreadNote = trigger === "spread"
     ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上か、訪問${s.spreadMinVisits}人以上で${c.rate}${(targetRate(p.kind, s) * 100).toFixed(0)}%以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`
@@ -3565,10 +3565,19 @@ export function unreachedLongEnough(p: ProjectRow, now = Date.now()): boolean {
   return classifyEnd(p) === "unreached";
 }
 
+// 打ち切りの日なら、その線（公開から7日で線の半分・14日で「届かなかった」線に届かない。広がる以外・育てる段階の前。judgeBasis.ts の cutoffLineFor）。でなければ null
+// 日数は、集客の再開や判断で数え直さず、最初の公開から数える（判断のたびに数え直して、撤退にならなかったため）
+export function cutoffDue(p: ProjectRow, now = Date.now()): { days: number; visits: number } | null {
+  if (p.aim === "spread" || p.growth_phase || !p.published_at) return null;
+  const line = cutoffLineFor(getSettings(), (now - Date.parse(`${p.published_at.replace(" ", "T")}Z`)) / 86_400_000);
+  if (!line) return null;
+  return projectTotals(p.id).visits < line.visits ? line : null;
+}
+
 function classifyEnd(p: ProjectRow): string {
   const s = getSettings();
   const t = projectTotals(p.id);
-  if (t.visits < Math.max(20, judgeBasis(p, s).visits * 0.3)) return "unreached";
+  if (t.visits < unreachedVisits(s)) return "unreached";
   if (t.rate < targetRate(p.kind, s) * 0.5) return "unused";
   return "unspread";
 }
@@ -3740,6 +3749,15 @@ export async function maybeAutoJudge(projectId: number) {
     await concludeOrAsk(projectId, missed, spreadPlayNote(p));
     return true;
   }
+  // 打ち切り: 公開から7日で線の半分・14日で「届かなかった」線に届かないものは、AI の判断を待たずに撤退にする（12/7 に運営者が決めた。judgeBasis.ts）
+  // 朝会が始めた試しが開いている間は、試しの判定日時が過ぎるまで待つ（試しの答えが出る前に打ち切らない）
+  const publishedAt = p.published_at ?? backfillPublishedAt(p);
+  const cut = publishedAt ? cutoffDue({ ...p, published_at: publishedAt }) : null;
+  if (cut && openTrialJudgeAtMs(projectId) <= Date.now()) {
+    const days = Math.floor(daysSinceUtc(publishedAt));
+    await concludeOrAsk(projectId, `公開から${days}日たっても訪問が${projectTotals(projectId).visits}人で、${cut.days}日の線（${cut.visits}人）に届かなかった（打ち切り）`);
+    return true;
+  }
   const all = projectTotals(projectId);
   // 判断に入る基準は、ねらいごと（公開の前に案件ごとに調整したものはそれ。judgeBasis.ts）
   const basis = judgeBasis(p, s);
@@ -3749,7 +3767,6 @@ export async function maybeAutoJudge(projectId: number) {
   const lines = [s.adBudgetPerProjectJpy, s.adBudgetPerProjectJpy + s.improveExtraBudgetJpy];
   const budgetHit = lines.some((line) => all.adSpendJpy >= line && p.judged_ad_jpy < line);
   // 訪問が少なくても、公開（または前の判断）から決めた日数がたったら判断する（人が来ないまま止まり続けないように）
-  const publishedAt = p.published_at ?? backfillPublishedAt(p);
   // 保留から戻したばかりの案件は、戻した日から数える
   const since = [p.judged_at ?? publishedAt, p.resumed_at].filter((x): x is string => !!x).sort().at(-1);
   const slow = !!since && daysSinceUtc(since) >= basis.days;
