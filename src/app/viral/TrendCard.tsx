@@ -2,7 +2,7 @@ import { jstDateTime } from "@/lib/format";
 import { TREND_EVERY_DAYS, TREND_MIN_VIRAL, latestTrend } from "@/lib/viralTrends";
 
 // 伸びるものの傾向の、週ごとのまとめ（12/7 に運営者が決めた。viralTrends.ts）
-// 割合はコードで数え、AI は数字を読んで傾向を文にしたもの。来た人にも見せる（他人の投稿の本文は入っていない）
+// 割合はコードで数え、AI は数字を読んで傾向を文にしたもの。AI の出力なので、運営者だけに見せる（呼ぶ側で分ける）
 export function TrendCard() {
   const t = latestTrend();
   return (

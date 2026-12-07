@@ -63,7 +63,9 @@ ${funScaleText()}
     v = {};
   }
   const tags: Tags = { fun: parseFunPlace(v.fun), polish: shot ? parsePolish(v.polish) : null, traits: parseTraits(v.traits) };
-  db().prepare("UPDATE projects SET fun_tags = ? WHERE id = ? AND fun_tags IS NULL").run(JSON.stringify({ ...tags, at: new Date().toISOString() }), p.id);
+  // 答えを読み取れなかった・置き場が決めた値でなかったときは、失敗の印を付ける（「どの型もない案件」として数えない。PR #349 の ai-review の指摘）
+  const failed = !tags.fun;
+  db().prepare("UPDATE projects SET fun_tags = ? WHERE id = ? AND fun_tags IS NULL").run(JSON.stringify({ ...tags, ...(failed ? { failed: true } : {}), at: new Date().toISOString() }), p.id);
   return tags;
 }
 
@@ -86,6 +88,9 @@ export async function backfillOwnTags(call: typeof callClaude = callClaude): Pro
 
 // ---- 数える ----
 
+// 置き場が分かった（決めた値の）話題の投稿だけを数える（不明の投稿は、割合の分母にも、まとめ始める件数にも入れない。PR #349 の ai-review の指摘）
+const FUN_KNOWN_SQL = `json_extract(analysis, '$.fun') IN (${Object.keys(FUN_PLACES).map((k) => `'${k}'`).join(", ")})`;
+
 // 伸びた投稿の線（いいね）。上位はこれ以上（12/7 の比べ方と同じ）
 export const TREND_TOP_LIKES = 10_000;
 
@@ -107,29 +112,33 @@ function group(rows: Tags[]): Group {
 
 export type TrendStats = {
   at: string;
-  viral: { all: Group; top: Group; topLikes: number; byFun: Record<string, { n: number; top: number; polish: Record<string, number>; polishKnown: number; bookmarkRatio: number }> };
+  viral: { all: Group; top: Group; topLikes: number; byFun: Record<string, { n: number; top: number; polish: Record<string, number>; polishKnown: number; bookmarkRatio: number; bookmarkN: number }> };
   reactions: { posts: number; moments: { what: string; count: number; likes: number }[]; shareForms: string[] };
   own: { all: Group; outcomes: Record<string, { n: number; visits: number; plays: number; shares: number }> };
 };
 
 // 話題の投稿（置き場の記録があるもの）と、自分たちの「広がる」の案件（印のあるもの）を数える
 export function trendStats(): TrendStats {
-  const vrows = (db().prepare("SELECT likes, bookmarks, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NOT NULL").all() as { likes: number | null; bookmarks: number | null; analysis: string }[])
-    .map((r) => ({ likes: r.likes ?? 0, bookmarks: r.bookmarks ?? 0, a: JSON.parse(r.analysis) as ViralAnalysis }));
+  const vrows = (db().prepare(`SELECT likes, bookmarks, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND ${FUN_KNOWN_SQL}`).all() as { likes: number | null; bookmarks: number | null; analysis: string }[])
+    .map((r) => ({ likes: r.likes ?? 0, rawLikes: r.likes, bookmarks: r.bookmarks, a: JSON.parse(r.analysis) as ViralAnalysis }));
   const tagsOf = (a: ViralAnalysis): Tags => ({ fun: a.fun ?? null, polish: a.polish ?? null, traits: a.traits ?? [] });
   const byFun: TrendStats["viral"]["byFun"] = {};
   for (const r of vrows) {
     const f = r.a.fun ?? "unknown";
-    const b = (byFun[f] ??= { n: 0, top: 0, polish: {}, polishKnown: 0, bookmarkRatio: 0 });
+    const b = (byFun[f] ??= { n: 0, top: 0, polish: {}, polishKnown: 0, bookmarkRatio: 0, bookmarkN: 0 });
     b.n++;
     if (r.likes >= TREND_TOP_LIKES) b.top++;
     if (r.a.polish) {
       b.polish[r.a.polish] = (b.polish[r.a.polish] ?? 0) + 1;
       b.polishKnown++;
     }
-    b.bookmarkRatio += r.likes ? r.bookmarks / r.likes : 0;
+    // ブックマーク数が分かり、いいねが1以上の投稿だけで平均を出す（分からない投稿を0として数えない。PR #349 の ai-review の指摘）
+    if (typeof r.bookmarks === "number" && typeof r.rawLikes === "number" && r.rawLikes > 0) {
+      b.bookmarkRatio += r.bookmarks / r.rawLikes;
+      b.bookmarkN++;
+    }
   }
-  for (const b of Object.values(byFun)) b.bookmarkRatio = b.n ? Math.round((b.bookmarkRatio / b.n) * 100) / 100 : 0;
+  for (const b of Object.values(byFun)) b.bookmarkRatio = b.bookmarkN ? Math.round((b.bookmarkRatio / b.bookmarkN) * 100) / 100 : 0;
 
   // 反応で語られた瞬間（件数の多い順に30まで。どの投稿のものかの、いいねも添える）とシェアの形
   const moments: TrendStats["reactions"]["moments"] = [];
@@ -167,25 +176,29 @@ export function trendStats(): TrendStats {
 // AI に渡す、数字の表（割合は%）
 export function statsText(st: TrendStats): string {
   const label = (k: string) => (Object.hasOwn(FUN_PLACES, k) ? FUN_PLACES[k as FunPlace].split("（")[0] : Object.hasOwn(FUN_TRAITS, k) ? FUN_TRAITS[k as FunTrait].split("（")[0] : Object.hasOwn(POLISH_LEVELS, k) ? POLISH_LEVELS[k as PolishLevel].split("（")[0] : "不明");
-  const dist = (rec: Record<string, number>, d: number) => Object.entries(rec).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${label(k)} ${pct(n, d)}%（${n}件）`).join("・") || "なし";
+  // 件数は「該当件数/対象件数（割合）」で渡す。対象が0件なら「対象なし」（0% と読ませない。PR #349 の ai-review の指摘）
+  const frac = (n: number, d: number) => (d ? `${n}/${d}件（${pct(n, d)}%）` : "対象なし");
+  const dist = (rec: Record<string, number>, d: number) => (d ? Object.entries(rec).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${label(k)} ${frac(n, d)}`).join("・") || "なし" : "対象なし");
+  const top = `いいね${st.viral.topLikes.toLocaleString("en-US")}以上`;
   const traitKeys = Object.keys(FUN_TRAITS);
-  const traitRows = traitKeys.map((k) => `- ${label(k)}: 伸びた投稿 ${pct(st.viral.all.traits[k] ?? 0, st.viral.all.n)}% / うち、いいね${st.viral.topLikes.toLocaleString("en-US")}以上 ${pct(st.viral.top.traits[k] ?? 0, st.viral.top.n)}% / 自分たち ${pct(st.own.all.traits[k] ?? 0, st.own.all.n)}%`).join("\n");
-  const funRows = Object.entries(st.viral.byFun).sort((a, b) => b[1].n - a[1].n).map(([k, b]) => `- ${label(k)}: ${b.n}件（いいね${st.viral.topLikes.toLocaleString("en-US")}以上 ${b.top}件）・ブックマーク÷いいね 平均${b.bookmarkRatio}・見た目（分かった${b.polishKnown}件）: ${dist(b.polish, b.polishKnown)}`).join("\n");
+  const traitRows = traitKeys.map((k) => `- ${label(k)}: 伸びた投稿 ${frac(st.viral.all.traits[k] ?? 0, st.viral.all.n)} / うち、${top} ${frac(st.viral.top.traits[k] ?? 0, st.viral.top.n)} / 自分たち ${frac(st.own.all.traits[k] ?? 0, st.own.all.n)}`).join("\n");
+  const funRows = Object.entries(st.viral.byFun).sort((a, b) => b[1].n - a[1].n).map(([k, b]) => `- ${label(k)}: ${b.n}件（${top} ${b.top}件）・ブックマーク÷いいね 平均${b.bookmarkN ? `${b.bookmarkRatio}（分かった${b.bookmarkN}件）` : "対象なし"}・見た目: ${dist(b.polish, b.polishKnown)}`).join("\n");
   const ownRows = Object.entries(st.own.outcomes).map(([k, o]) => `- ${label(k)}: ${o.n}件・訪問 計${o.visits}人・遊んだ人 計${o.plays}人・シェア 計${o.shares}件`).join("\n") || "- まだない";
   return `伸びた投稿（話題の投稿として取り込んだもの）: ${st.viral.all.n}件（うち、いいね${st.viral.topLikes.toLocaleString("en-US")}以上 ${st.viral.top.n}件）
 自分たちの「広がる」の案件: ${st.own.all.n}件
 
 面白さの置き場:
 - 伸びた投稿: ${dist(st.viral.all.fun, st.viral.all.n)}
-- いいね${st.viral.topLikes.toLocaleString("en-US")}以上: ${dist(st.viral.top.fun, st.viral.top.n)}
+- ${top}: ${dist(st.viral.top.fun, st.viral.top.n)}
 - 自分たち: ${dist(st.own.all.fun, st.own.all.n)}
 
 置き場ごとの伸びた投稿:
 ${funRows}
 
 見た目の作り込み（画面を見て分かったものだけ）:
-- 伸びた投稿（${st.viral.all.polishKnown}件）: ${dist(st.viral.all.polish, st.viral.all.polishKnown)}
-- 自分たち（${st.own.all.polishKnown}件）: ${dist(st.own.all.polish, st.own.all.polishKnown)}
+- 伸びた投稿: ${dist(st.viral.all.polish, st.viral.all.polishKnown)}
+- ${top}: ${dist(st.viral.top.polish, st.viral.top.polishKnown)}
+- 自分たち: ${dist(st.own.all.polish, st.own.all.polishKnown)}
 
 型（当てはまる割合）:
 ${traitRows}
@@ -207,13 +220,17 @@ export type TrendSummary = {
   summary: string;
 };
 
+// 有効な型（型・根拠・自分たちとの差・試せることがそろい、根拠に数字があるもの）だけを残す
 export function parseTrendSummary(v: Record<string, unknown>): TrendSummary {
-  const str = (x: unknown, max: number) => (typeof x === "string" ? x.slice(0, max) : "");
+  const str = (x: unknown, max: number) => (typeof x === "string" ? x.trim().slice(0, max) : "");
   const patterns = (Array.isArray(v.patterns) ? v.patterns : []).filter(isObj)
     .map((p) => ({ what: str(p.what, 120), evidence: str(p.evidence, 240), ours: str(p.ours, 200), suggestion: str(p.suggestion, 200) }))
-    .filter((p) => p.what && p.evidence).slice(0, 8);
+    .filter((p) => p.what && /\d/.test(p.evidence) && p.ours && p.suggestion).slice(0, 8);
   return { patterns, summary: str(v.summary, 400) };
 }
+// 保存してよいまとめか（有効な型が TREND_MIN_PATTERNS 個以上。満たさなければ保存せず、1日あけてやり直す。PR #349 の ai-review の指摘）
+export const TREND_MIN_PATTERNS = 3;
+export const trendSummaryOk = (s: TrendSummary) => s.patterns.length >= TREND_MIN_PATTERNS;
 
 // 数えて、AI に傾向を書かせ、残す（週に1回。見回りの maybeWeeklyTrend から）
 export async function writeTrend(call: typeof callJson = callJson): Promise<{ id: number; summary: TrendSummary }> {
@@ -227,12 +244,13 @@ export async function writeTrend(call: typeof callJson = callJson): Promise<{ id
 - 件数が少ない数字（10件未満）は、少ないと書き添える
 - 伸びた投稿は、伸びたものだけを集めている（伸びなかった作品は入っていない）ので、「これがあれば伸びる」とは言い切らない
 - 自分たちとの差（ours）と、次の作品で試せること（suggestion）を、短く具体的に書く
-- 5〜8個。差が大きく、件数の多いものから
+- 5〜8個。差が大きく、件数の多いものから。どの型も、what・evidence・ours・suggestion をすべて書く
 形式: {"patterns":[{"what":"型（例: 結果を数字入りの定型文と画像で見せ合う）","evidence":"根拠の数字","ours":"自分たちとの差（数字）","suggestion":"次の作品で試せること"}],"summary":"全体を2文で"}`,
     user: external(statsText(st)),
     validate: (v): v is Record<string, unknown> => isObj(v) && Array.isArray(v.patterns),
   });
   const summary = parseTrendSummary(out);
+  if (!trendSummaryOk(summary)) throw new Error(`まとめの有効な型が${summary.patterns.length}個で、${TREND_MIN_PATTERNS}個に足りませんでした`);
   const id = Number(db().prepare("INSERT INTO viral_trends (stats, summary) VALUES (?, ?)").run(JSON.stringify(st), JSON.stringify(summary)).lastInsertRowid);
   logEvent(null, "system", "viral-trend", `伸びるものの傾向をまとめました（伸びた投稿${st.viral.all.n}件・自分たち${st.own.all.n}件・型${summary.patterns.length}個）`);
   return { id, summary };
@@ -257,7 +275,7 @@ export async function maybeWeeklyTrend(now = Date.now(), call: typeof callJson =
   if (untaggedOwn(1).length) return false;
   // まとめに失敗したら、1日あけてからやり直す（5分ごとの見回りで AI を呼び続けないように）
   if (db().prepare("SELECT 1 FROM events WHERE kind = 'trend-error' AND project_id IS NULL AND at >= datetime(?, '-1 day')").get(new Date(now).toISOString().slice(0, 19).replace("T", " "))) return false;
-  const n = (db().prepare("SELECT COUNT(*) AS n FROM viral_posts WHERE status = 'ok' AND json_type(analysis, '$.fun') IS NOT NULL").get() as { n: number }).n;
+  const n = (db().prepare(`SELECT COUNT(*) AS n FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND ${FUN_KNOWN_SQL}`).get() as { n: number }).n;
   if (n < TREND_MIN_VIRAL) return false;
   g.__aiLabTrend = true;
   try {

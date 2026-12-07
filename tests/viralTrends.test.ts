@@ -4,6 +4,9 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, latestTrend, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
 
+const P = (what: string) => ({ what, evidence: "25件中13件（52%）", ours: "自分たち 13/22件", suggestion: "結果に数字を入れる" });
+const GOOD = { patterns: [P("見せ合う"), P("開くたびに違う"), P("演出")], summary: "まとめ" };
+
 // 伸びるものの傾向の、週ごとのまとめ（12/7 に運営者が決めた。第2段）
 
 const addViral = (n: number, likes: number, a: Record<string, unknown>) =>
@@ -38,6 +41,11 @@ test("自分たちの案件の印: 説明（200文字まで）から付け、見
   assert.deepEqual(tags, { fun: "look", polish: null, traits: ["varies"] });
   assert.match(sent, /石割りガチャ（ガチャ）/);
   assert.equal(untaggedOwn(5).length, 0);
+  // 答えが読み取れない・置き場が決めた値でない: 失敗の印を付ける（PR #349 の ai-review の指摘）
+  const broken = addOwn("答えが壊れる");
+  await tagOwnProject(untaggedOwn(1)[0], (async () => "わかりません") as never);
+  const bt = JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(broken) as { fun_tags: string }).fun_tags) as { failed?: boolean };
+  assert.equal(bt.failed, true);
   // 読み取れない
   const bad = addOwn("壊れる");
   await withKey(async () => {
@@ -52,6 +60,10 @@ test("数える: 伸びた投稿と自分たちを、置き場・見た目・型
   addViral(1, TREND_TOP_LIKES * 2, { fun: "look", polish: "high", traits: ["touch", "staging"], reaction: { at: "", n: 80, media: { video: 1, image: 2 }, moments: [{ what: "特殊演出が出た", count: 7, examples: [] }], tips: [], wants: [], share_form: "数字入りの定型文と画像", takeaway: "" } });
   addViral(2, 500, { fun: "content", polish: "low", traits: ["real", "compare"] });
   addViral(3, 800, { fun: "content", traits: ["compare"] });
+  // 置き場が不明の投稿は数えない（PR #349 の ai-review の指摘）
+  addViral(4, 900, { fun: null, traits: ["compare"] });
+  // ブックマーク数が分からない投稿は、ブックマークの平均に入れない
+  db().prepare("UPDATE viral_posts SET bookmarks = NULL WHERE tweet_id = '84000000000003'").run();
   addOwn("自分の1", { fun: "look", polish: "mid", traits: ["touch"] }, 27, 22);
   addOwn("失敗", { fun: null, polish: null, traits: [], failed: true });
   const st = trendStats();
@@ -67,22 +79,33 @@ test("数える: 伸びた投稿と自分たちを、置き場・見た目・型
   assert.equal(st.own.outcomes.look.plays >= 22, true);
   const text = statsText(st);
   assert.match(text, /伸びた投稿（話題の投稿として取り込んだもの）: 3件/);
-  assert.match(text, /中身 67%（2件）/);
-  assert.match(text, /演出: 伸びた投稿 33%/);
+  assert.equal(st.viral.byFun.content.bookmarkN, 1);
+  assert.match(text, /中身 2\/3件（67%）/);
+  assert.match(text, /演出: 伸びた投稿 1\/3件（33%）/);
+  assert.match(text, /ブックマーク÷いいね 平均0\.5（分かった1件）/);
+  // 上位の見た目も表に出す（PR #349 の ai-review の指摘）
+  assert.match(text, /- いいね10,000以上: 作り込み高 1\/1件（100%）/);
   assert.match(text, /特殊演出が出た（7件・いいね20,000）/);
   assert.match(text, /数字入りの定型文と画像/);
 });
 
-test("傾向の文: 形の違う所は捨て、根拠のない型は残さない", () => {
-  const s = parseTrendSummary({ patterns: [null, { what: "見せ合う", evidence: "52%" }, { what: "根拠なし" }, { what: "x".repeat(300), evidence: "1件" }], summary: 3 });
+test("傾向の文: 形の違う所は捨て、根拠に数字のない型・差や試せることのない型は残さない（PR #349 の ai-review の指摘）", () => {
+  const s = parseTrendSummary({ patterns: [null, P("見せ合う"), { what: "根拠なし", evidence: "多い", ours: "a", suggestion: "b" }, { what: "差なし", evidence: "52%" }, { ...P("x"), what: "x".repeat(300) }], summary: 3 });
   assert.equal(s.patterns.length, 2);
   assert.equal(s.patterns[1].what.length, 120);
   assert.equal(s.summary, "");
 });
 
+test("数える: 対象が0件の群は「対象なし」と書く（0% と読ませない）", () => {
+  reset();
+  addViral(1, 100, { fun: "words", traits: ["relatable"] });
+  const text = statsText(trendStats());
+  assert.match(text, /うち、いいね10,000以上 対象なし/);
+});
+
 test("週のまとめ: 材料が足りない・自分たちの印が残っている・前のまとめから日が浅い・失敗した日は、まとめない", async () => {
   reset();
-  const call = (async () => ({ patterns: [{ what: "結果を見せ合う", evidence: "上位の52%", ours: "自分たち59%", suggestion: "数字入りの定型文" }], summary: "まとめ" })) as never;
+  const call = (async () => GOOD) as never;
   await withKey(async () => {
     // 材料が足りない
     for (let i = 0; i < TREND_MIN_VIRAL - 1; i++) addViral(100 + i, 100, { fun: "look", traits: [] });
@@ -95,7 +118,7 @@ test("週のまとめ: 材料が足りない・自分たちの印が残ってい
     // まとめる
     assert.equal(await maybeWeeklyTrend(Date.now(), call), true);
     const t = latestTrend();
-    assert.equal(t?.summary.patterns[0].what, "結果を見せ合う");
+    assert.equal(t?.summary.patterns[0].what, "見せ合う");
     assert.equal(t?.stats.viral.all.n, TREND_MIN_VIRAL);
     // 前のまとめから日が浅い
     assert.equal(await maybeWeeklyTrend(Date.now(), call), false);
@@ -104,7 +127,9 @@ test("週のまとめ: 材料が足りない・自分たちの印が残ってい
     assert.equal(await maybeWeeklyTrend(Date.now(), (async () => { throw new Error("だめ"); }) as never), false);
     assert.equal(await maybeWeeklyTrend(Date.now(), call), false, "失敗した日は呼ばない");
   });
-  // writeTrend は AI の答えを残す
+  // writeTrend は AI の答えを残す。有効な型が足りなければ残さない（PR #349 の ai-review の指摘）
   const r = await writeTrend(call);
+  assert.equal(latestTrend()?.id, r.id);
+  await assert.rejects(writeTrend((async () => ({ patterns: [P("1つだけ")], summary: "" })) as never), /足りません/);
   assert.equal(latestTrend()?.id, r.id);
 });

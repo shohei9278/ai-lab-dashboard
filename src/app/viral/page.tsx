@@ -66,7 +66,8 @@ export default async function ViralPage() {
         </section>
       </div>
 
-      <TrendCard />
+      {/* 伸びるものの傾向は AI の出力（反応から作った文が入りうる）なので、運営者だけに見せる（CLAUDE.md の来訪者の決まり。PR #349 の ai-review の指摘） */}
+      {owner && <TrendCard />}
 
       <section className="space-y-2">
         <h2 className="font-bold">「欲しい」の声（{wants.length}件）</h2>
