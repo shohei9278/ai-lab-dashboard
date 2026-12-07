@@ -261,3 +261,26 @@ test("検索の件数の設定（PR #83 の ai-review の指摘）: 「欲しい
   assert.equal((await send(10)).status, 200);
   assert.equal(getSettings().wantsPerQuery, 10);
 });
+
+// アイデア出しが休んでいて、まだ渡していない材料が残っているときは、定期の検索を見送る（12/7 に運営者が決めた）
+test("定期の検索の見送り: アイデア出しが休み、まだ渡していない画面を撮れた投稿が24件以上あるときだけ見送る", async () => {
+  const { VIRAL_PAUSE_STOCK, unusedIdeaViral, viralSearchPause } = await import("../src/lib/viralPosts");
+  db().prepare("DELETE FROM viral_posts").run();
+  const add = (n: number, used = false, shot = 1) => {
+    for (let i = 0; i < n; i++) db().prepare("INSERT INTO viral_posts (tweet_id, url, source, status, page_shot, idea_used_at) VALUES (?, 'u', 'search', 'ok', ?, ?)")
+      .run(`p${Date.now()}${Math.random()}`.replace(".", ""), shot, used ? new Date().toISOString().slice(0, 19).replace("T", " ") : null);
+  };
+  const blocked = () => "集客中の上限に達しています";
+  assert.equal(VIRAL_PAUSE_STOCK, 24);
+  add(VIRAL_PAUSE_STOCK - 1);
+  add(5, true); // 渡したことのある投稿は数えない
+  add(5, false, 0); // 画面を撮れていない投稿は数えない
+  assert.equal(unusedIdeaViral(), VIRAL_PAUSE_STOCK - 1);
+  // 材料が足りなければ、休んでいても検索する
+  assert.equal(viralSearchPause(blocked), null);
+  add(1);
+  assert.match(viralSearchPause(blocked) ?? "", /アイデア出しが休んでいて（集客中の上限に達しています）、まだ渡していない話題の投稿が24件ある/);
+  // アイデア出しが休んでいなければ、検索する
+  assert.equal(viralSearchPause(() => null), null);
+  db().prepare("DELETE FROM viral_posts").run();
+});

@@ -1,7 +1,7 @@
 import { GuardError, aiPaused, callClaude, callJson, isObj, isStr, type ClaudeContent } from "./ai";
 import { hasKey } from "./models";
 import { db, getSettings, saveSettings } from "./db";
-import { logEvent } from "./loop";
+import { logEvent, newProjectBlock } from "./loop";
 import { X_READ_COST_USD, lagWindow, searchEach, searchSince, xConfigured, type XSearchPost } from "./xPost";
 import { WANT_QUERIES, searchWants } from "./userWants";
 import { external } from "./untrusted";
@@ -424,9 +424,30 @@ export async function drainQueue(ms: number) {
 // 決まった日（前回から設定の日数ごと）の朝に、X で話題の投稿と「欲しい」の声を検索して取り込む（毎日の見回りから呼ぶ）
 // アイデア出しの前に必ず検索する形から、定期の検索に変えた（取り込んだ投稿は、リンク先の画面を撮ってからまとめるので時間がかかる。
 // アイデア出しは検索を待たず、そのときまでにまとめ終えた投稿を使う。検索の費用を抑えるため、毎日でなく日を空ける。12/4 に運営者が決めた）
+// 定期の検索を見送るか（12/7 に運営者が決めた。アイデア出しが休んでいる間に検索しても、材料が使われずに溜まり、検索と分析の費用だけがかかるため）
+// アイデア出しが休む（新しい案件を作れない）うえに、まだ渡していない、画面を撮れた投稿が VIRAL_PAUSE_STOCK 件以上あるときだけ見送る。理由を返す（見送らないなら null）
+export const VIRAL_PAUSE_STOCK = 24; // アイデア出しに渡す数（VIRAL_IDEA_COUNT・12件）の2日分
+export function unusedIdeaViral(): number {
+  return (db().prepare("SELECT COUNT(*) AS n FROM viral_posts WHERE status = 'ok' AND page_shot = 1 AND idea_used_at IS NULL AND at >= datetime('now', '-60 days')").get() as { n: number }).n;
+}
+export function viralSearchPause(block: () => string | null = () => newProjectBlock(undefined, { daily: true })): string | null {
+  const why = block();
+  if (!why) return null;
+  const stock = unusedIdeaViral();
+  if (stock < VIRAL_PAUSE_STOCK) return null;
+  return `アイデア出しが休んでいて（${why.slice(0, 120)}）、まだ渡していない話題の投稿が${stock}件あるので、Xで話題の投稿の定期の検索を見送りました（アイデア出しが再開したら検索します）`;
+}
+
 export async function maybeScheduledSearch(now = Date.now()): Promise<void> {
   const s = getSettings();
   if (!s.viralSearch || s.killSwitch || !xConfigured() || !searchDue(s.lastViralSearch, s.viralEveryDays, now)) return;
+  // アイデア出しが休んでいて、まだ渡していない材料が残っているなら、検索を見送る（次の検索の日は進めない。アイデア出しが再開したら、すぐ検索する）
+  const pause = viralSearchPause();
+  if (pause) {
+    // 見回りは5分ごとなので、見送った記録は1日に1回だけ残す
+    if (!db().prepare("SELECT 1 FROM events WHERE kind = 'viral-skip' AND date(at, '+9 hours') = date('now', '+9 hours')").get()) logEvent(null, "system", "viral-skip", pause);
+    return;
+  }
   try {
     await searchAll();
     await drainQueue(10 * 60_000);
