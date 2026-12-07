@@ -918,12 +918,13 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
   if (monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) return { status: "skipped", result: "今月の予算の上限に達したため見送り" };
   if (t.kind === "promo") {
     if (!t.project_id) return { status: "skipped", result: "案件が決まっていない" };
-    const url = await postPromo(t.project_id, platform, t.angle ?? "");
-    if (!url) return { status: "skipped", result: "下書きを使えなかったため見送り（長すぎた・材料にない数字が入っていた・画像や動画が付いているように書いた、のどれか。理由は案件の記録にある）" };
+    const posted = await postPromo(t.project_id, platform, t.angle ?? "");
+    if (!posted) return { status: "skipped", result: "下書きを使えなかったため見送り（長すぎた・材料にない数字が入っていた・画像や動画が付いているように書いた、のどれか。理由は案件の記録にある）" };
     // 効いた手の集計のため、投稿にも切り口の型を付ける
-    if (t.angle_type) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE post_url = ?").run(t.angle_type, url);
-    const text = (db().prepare("SELECT text FROM sns_posts WHERE post_url = ?").get(url) as { text: string } | undefined)?.text ?? "";
-    return { status: "done", result: text, url };
+    // 行の番号で探す（URL が返らなかった投稿は専用リンクが返るので、URL では見つからない。提案箱 #172）
+    if (t.angle_type) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(t.angle_type, posted.id);
+    const text = (db().prepare("SELECT text FROM sns_posts WHERE id = ?").get(posted.id) as { text: string } | undefined)?.text ?? "";
+    return { status: "done", result: text, url: posted.url };
   }
   // 普通の投稿
   const def = AUTO_PLATFORMS[platform];

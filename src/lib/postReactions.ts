@@ -1,5 +1,6 @@
 import { db, getSettings } from "./db";
 import { logEvent } from "./loop";
+import { bufferConfigured, readBufferLink } from "./bufferPost";
 import { threadsFetch, threadsToken } from "./snsApi";
 import { X_READ_COST_USD, tweetMetrics, xConfigured } from "./xPost";
 
@@ -10,7 +11,7 @@ import { X_READ_COST_USD, tweetMetrics, xConfigured } from "./xPost";
 type Target = { table: "sns_posts" | "plan_tasks"; id: number; platform: string; url: string; at: string; reactions_at: string | null };
 type Reaction = { likes: number; replies: number; reposts: number; impressions?: number | null };
 
-const g = globalThis as unknown as { __aiLabReactionsAt?: number; __aiLabThreadsInsightsOff?: number };
+const g = globalThis as unknown as { __aiLabReactionsAt?: number; __aiLabThreadsInsightsOff?: number; __aiLabBufferLinkTried?: Map<number, number> };
 
 function due(platform: string): Target[] {
   // 1回目: 20時間たって、まだ読んでいない。2回目: 70時間たって、前に読んだのが70時間より前（X は1回目だけ）
@@ -102,6 +103,37 @@ async function x(targets: Target[]): Promise<number> {
   return n;
 }
 
+// Buffer で出して90秒で URL が返らなかった X の投稿を、Buffer で読み直して URL を埋める（反応の取り込み・成績・切り口の集計に入るように。提案箱 #172）
+// 出してから7日を過ぎたものは読まない（Buffer の読み込みは無料）
+// 1回に使う時間は budgetMs まで。残りは次の回へ回す。読みに行った時刻を覚えておき、まだ読んでいない・前に読んだのが古い投稿から読む
+// （Buffer が応えないときに、件数分の時間切れを待って Bluesky・Threads・X の反応の取り込みが遅れたり、同じ投稿ばかり読んで後ろが残ったりしないように）
+export const BUFFER_LINK_BUDGET_MS = 30_000;
+export async function fillBufferLinks(f: typeof fetch = fetch, opts: { budgetMs?: number; now?: () => number } = {}): Promise<number> {
+  if (!bufferConfigured()) return 0;
+  const now = opts.now ?? Date.now;
+  const budget = opts.budgetMs ?? BUFFER_LINK_BUDGET_MS;
+  const tried = (g.__aiLabBufferLinkTried ??= new Map());
+  const rows = db().prepare(`SELECT id, buffer_post_id FROM sns_posts WHERE platform = 'x' AND status = 'posted' AND post_url IS NULL
+    AND buffer_post_id IS NOT NULL AND posted_at IS NOT NULL AND julianday('now') - julianday(posted_at) <= 7 ORDER BY id`).all() as { id: number; buffer_post_id: string }[];
+  // 対象から外れた投稿は忘れる（覚えた分が増え続けないように）
+  const live = new Set(rows.map((r) => r.id));
+  for (const id of tried.keys()) if (!live.has(id)) tried.delete(id);
+  rows.sort((a, b) => (tried.get(a.id) ?? -Infinity) - (tried.get(b.id) ?? -Infinity));
+  const start = now();
+  let n = 0;
+  for (const r of rows) {
+    const left = budget - (now() - start);
+    if (left <= 0) break;
+    tried.set(r.id, now());
+    const url = await readBufferLink(r.buffer_post_id, f, left);
+    if (!url) continue;
+    db().prepare("UPDATE sns_posts SET post_url = ? WHERE id = ? AND post_url IS NULL").run(url, r.id);
+    tried.delete(r.id);
+    n++;
+  }
+  return n;
+}
+
 // 5分ごとの見回りから呼ぶ。1時間に1回だけ動く
 export async function syncReactions(): Promise<number> {
   const s = getSettings();
@@ -117,6 +149,11 @@ export async function syncReactions(): Promise<number> {
       logEvent(null, "system", "reactions-error", `投稿の反応の取り込みでエラー（${platform}）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
   };
+  try {
+    await fillBufferLinks();
+  } catch (e) {
+    logEvent(null, "system", "reactions-error", `Buffer の投稿のURLの読み直しでエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+  }
   await run("bluesky", bluesky);
   if (process.env.THREADS_ACCESS_TOKEN) await run("threads", threads);
   if (xConfigured()) await run("x", x);
