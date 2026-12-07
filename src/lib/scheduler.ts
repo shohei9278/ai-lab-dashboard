@@ -4,6 +4,7 @@ import { reviewUndecidedHolds } from "./holdReview";
 import { logEvent, publishScheduledDue, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { maybeWeeklyMeeting } from "./weekly";
+import { backfillOwnTags, maybeWeeklyTrend } from "./viralTrends";
 import { maybeRefreshTrends } from "./trends";
 import { syncToolAiSettings } from "./toolAiSync";
 import { maybeAutoPost } from "./sns";
@@ -132,6 +133,8 @@ async function tickNow() {
   void backfillViralShots().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿の画面の撮り直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   // 大きく伸びた投稿への反応（返信・引用・遊んだ人のシェア）を、外の読み取りサービスで読んでまとめる（12/7 に運営者が決めた。xReactions.ts）。呼び出しの間を空けるので裏で進める
   void backfillViralReactions().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿への反応の読み取りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
+  // 自分たちの「広がる」の案件に、話題の投稿と同じ物差しで印をつけ、週に1回、伸びるものの傾向をまとめる（12/7 に運営者が決めた。viralTrends.ts）
+  void backfillOwnTags().then(() => maybeWeeklyTrend()).catch((e) => logEvent(null, "system", "trend-error", `伸びるものの傾向でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   await backfillViralApps().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿のアプリの説明の追加でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   // 面白さの置き場と型を足す前にまとめた投稿に、まとめと本文から付ける（12/7 に運営者が決めた。funTraits.ts）
   await backfillViralTags().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿の置き場と型の追加でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));

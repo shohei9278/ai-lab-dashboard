@@ -10,6 +10,7 @@ import { searchConfigured, searchReadCostUsd, searchVia } from "@/lib/xPost";
 import { WANT_QUERIES, listWants } from "@/lib/userWants";
 import Link from "next/link";
 import { AddViral, DeleteViral, DeleteWant, SearchControls, ViralBookmarklet } from "./ViralActions";
+import { TrendCard } from "./TrendCard";
 
 export const dynamic = "force-dynamic";
 
@@ -64,6 +65,8 @@ export default async function ViralPage() {
           <SearchControls enabled={s.viralSearch} everyDays={s.viralEveryDays} hour={VIRAL_SEARCH_HOUR} perQuery={s.viralPerQuery} lagDays={s.viralLagDays} wantsPerQuery={s.wantsPerQuery} viralQueries={VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length} wantQueries={WANT_QUERIES.length} ready={ready} readUsd={searchReadCostUsd()} />
         </section>
       </div>
+
+      <TrendCard />
 
       <section className="space-y-2">
         <h2 className="font-bold">「欲しい」の声（{wants.length}件）</h2>

@@ -556,6 +556,13 @@ CREATE TABLE IF NOT EXISTS viral_posts (
   likes INTEGER, reposts INTEGER, bookmarks INTEGER, views INTEGER, images INTEGER,
   analysis TEXT -- JSON: { genre, format, hook, visual, why, takeaway, angle }
 );
+-- 伸びるものの傾向の、週ごとのまとめ（viralTrends.ts。12/7 に運営者が決めた）。stats: コードで数えた割合（話題の投稿と、自分たちの「広がる」の案件）、summary: AI が数字を読んで書いた傾向
+CREATE TABLE IF NOT EXISTS viral_trends (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  stats TEXT NOT NULL,
+  summary TEXT NOT NULL
+);
 -- 「こういうの欲しい」の声: アイデアを出す日のXの検索で拾い、AIがプロダクトの需要だけを残す。アイデア出しに渡す（投稿者には返信・メンションしない）
 CREATE TABLE IF NOT EXISTS user_wants (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -996,6 +1003,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_trials", "promo_trial", "INTEGER"], // 1: 宣伝の投稿を評価する試し・0: 直しだけ・空: 判定に回していない。投稿分が0の win を unclear にするのに使う（trials.ts。PR #320 の ai-review の指摘）
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
+  ["projects", "fun_tags", "TEXT"], // 面白さの置き場・見た目の作り込み・型（funTraits.ts の物差し。JSON。「広がる」の案件だけ。説明と最初の画面から AI が付ける。viralTrends.ts）
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）
   ["viral_posts", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない投稿を先に渡す（viralPosts.ts の ideaViral）
   ["viral_posts", "page_shot", "INTEGER"], // 1 = 本文のリンク先の画面を撮って、まとめの AI に見せた / 0 = 撮れなかった・リンクがない / 空 = 撮る前に読んだ投稿（裏で撮り直す）。アイデア出しには 1 だけ渡す
@@ -1405,6 +1413,7 @@ export type ProjectRow = {
   first_test: string | null;
   want_id: number | null;
   viral_refs: string | null;
+  fun_tags: string | null; // 面白さの置き場・見た目の作り込み・型（JSON。viralTrends.ts）
   published_at: string | null;
   publish_at: string | null; // 予約した公開の時刻（UTC）
   publish_at_by: string | null;
