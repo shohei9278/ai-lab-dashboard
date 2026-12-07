@@ -14,10 +14,10 @@ const GOOD = { patterns: [P("見せ合う"), P("開くたびに違う"), P("演�
 const addViral = (n: number, likes: number, a: Record<string, unknown>) =>
   db().prepare("INSERT INTO viral_posts (tweet_id, url, source, status, likes, bookmarks, at, page_shot, analysis) VALUES (?, ?, 'search', 'ok', ?, ?, datetime('now', '-1 days'), 1, ?)")
     .run(`840000000${String(n).padStart(5, "0")}`, `https://x.com/i/web/status/${n}`, likes, Math.round(likes / 2), JSON.stringify({ genre: "g", format: "f", hook: "h", visual: "v", why: "w", takeaway: "t", angle: "a", ...a }));
-const addOwn = (title: string, tags: Record<string, unknown> | null = null, visits = 10, plays = 3) => {
+const addOwn = (title: string, tags: Record<string, unknown> | null = null, visits: number | null = 10, plays = 3) => {
   const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, genre, published_at, fun_tags) VALUES (?, 't', 'p', '石を割って中身を見る遊び', 'h', 'r', 'live', 'claude', 'tool', 'auto', 'spread', 'ガチャ', datetime('now', '-3 days'), ?)")
     .run(title, tags ? JSON.stringify(tags) : null).lastInsertRowid);
-  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, lp_version, source) VALUES (?, '2026-12-01', ?, ?, 0, 0, 1, 'real')").run(id, visits, plays);
+  if (visits !== null) db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, lp_version, source) VALUES (?, '2026-12-01', ?, ?, 0, 0, 1, 'real')").run(id, visits, plays);
   return id;
 };
 const reset = () => {
@@ -52,6 +52,25 @@ test("自分たちの案件の印: 説明（200文字まで）から付け、見
   const noTraits = addOwn("型なし");
   await tagOwnProject(untaggedOwn(1)[0], (async () => '{"fun":"look"}') as never);
   assert.equal((JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(noTraits) as { fun_tags: string }).fun_tags) as { failed?: boolean }).failed, true);
+  // 知らない型の名前だけ: 失敗。はっきり空の配列: 型なしとして数える（PR #349 の ai-review の指摘）
+  const unknownOnly = addOwn("知らない型だけ");
+  await tagOwnProject(untaggedOwn(1)[0], (async () => '{"fun":"look","traits":["foo"]}') as never);
+  assert.equal((JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(unknownOnly) as { fun_tags: string }).fun_tags) as { failed?: boolean }).failed, true);
+  const empty = addOwn("型なし（はっきり）");
+  await tagOwnProject(untaggedOwn(1)[0], (async () => '{"fun":"look","traits":[]}') as never);
+  assert.equal((JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(empty) as { fun_tags: string }).fun_tags) as { failed?: boolean }).failed, undefined);
+  // 前の印つけが終わっていなければ重ねない（PR #349 の ai-review の指摘）
+  addOwn("遅い");
+  let n = 0;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  await withKey(async () => {
+    const first = backfillOwnTags((async () => { n++; await gate; return '{"fun":"look","traits":[]}'; }) as never);
+    assert.equal(await backfillOwnTags((async () => { n++; return '{"fun":"look","traits":[]}'; }) as never), 0);
+    release();
+    assert.equal(await first, 1);
+  });
+  assert.equal(n, 1);
   // 答えを受け取れない: 1時間あけてやり直し、OWN_TAG_TRIES 回でだめなら失敗（PR #349 の ai-review の指摘）
   const bad = addOwn("壊れる");
   const tagsOf = () => JSON.parse((db().prepare("SELECT fun_tags FROM projects WHERE id = ?").get(bad) as { fun_tags: string }).fun_tags) as { failed?: boolean; tries?: number; retryAt?: string };
@@ -81,22 +100,29 @@ test("数える: 伸びた投稿と自分たちを、置き場・見た目・型
   db().prepare("UPDATE viral_posts SET bookmarks = NULL WHERE tweet_id = '84000000000003'").run();
   addOwn("自分の1", { fun: "look", polish: "mid", traits: ["touch"] }, 27, 22);
   addOwn("失敗", { fun: null, polish: null, traits: [], failed: true });
+  // まだ数字が入っていない案件（PR #349 の ai-review の指摘）
+  addOwn("数字なし", { fun: "words", polish: null, traits: [] }, null);
+  // いいね数が分からない投稿の反応
+  addViral(5, 0, { fun: "words", traits: [], reaction: { at: "", n: 10, media: { video: 0, image: 0 }, moments: [{ what: "不明の瞬間", count: 2, examples: [] }], tips: [], wants: [], share_form: "", takeaway: "" } });
+  db().prepare("UPDATE viral_posts SET likes = NULL WHERE tweet_id = '84000000000005'").run();
   const st = trendStats();
-  assert.equal(st.viral.all.n, 3);
+  assert.equal(st.viral.all.n, 4);
   assert.equal(st.viral.top.n, 1);
-  assert.deepEqual(st.viral.all.fun, { look: 1, content: 2 });
+  assert.deepEqual(st.viral.all.fun, { look: 1, content: 2, words: 1 });
   assert.equal(st.viral.all.polishKnown, 2);
   assert.equal(st.viral.byFun.content.n, 2);
-  assert.equal(st.reactions.posts, 1);
+  assert.equal(st.reactions.posts, 2);
   assert.deepEqual(st.reactions.moments[0], { what: "特殊演出が出た", count: 7, likes: TREND_TOP_LIKES * 2 });
   // 失敗した印は数えない
   assert.equal(st.own.all.n >= 1, true);
   assert.equal(st.own.outcomes.look.plays >= 22, true);
   const text = statsText(st);
-  assert.match(text, /伸びた投稿（話題の投稿として取り込んだもの）: 3件/);
+  assert.match(text, /伸びた投稿（話題の投稿として取り込んだもの）: 4件/);
   assert.equal(st.viral.byFun.content.bookmarkN, 1);
-  assert.match(text, /中身 2\/3件（67%）/);
-  assert.match(text, /演出: 伸びた投稿 1\/3件（33%）/);
+  assert.match(text, /中身 2\/4件（50%）/);
+  assert.match(text, /演出: 伸びた投稿 1\/4件（25%）/);
+  assert.match(text, /言葉・発想: 1件（数字が入っている0件）・まだ数字なし/);
+  assert.match(text, /不明の瞬間（2件・いいね数不明）/);
   assert.match(text, /ブックマーク÷いいね 平均50\.0%（分かった1件）/);
   // 上位の見た目も表に出す（PR #349 の ai-review の指摘）
   assert.match(text, /- いいね10,000以上: 作り込み高 1\/1件（100%）/);
@@ -118,24 +144,30 @@ test("数える: 対象が0件の群は「対象なし」と書く（0% と読�
   assert.match(text, /うち、いいね10,000以上 対象なし/);
 });
 
-test("週のまとめ: 材料が足りない・自分たちの印が残っている・前のまとめから日が浅い・失敗した日は、まとめない", async () => {
+test("週のまとめ: ほかの条件をそろえたうえで、材料が足りない・自分たちの印が残っている・有効な印が足りない・日が浅い・失敗した日は、それぞれまとめない（PR #349 の ai-review の指摘）", async () => {
   reset();
-  const call = (async () => GOOD) as never;
+  let calls = 0;
+  const call = (async () => { calls++; return GOOD; }) as never;
+  db().prepare("UPDATE projects SET fun_tags = '{\"fun\":null,\"polish\":null,\"traits\":[],\"failed\":true}' WHERE aim = 'spread'").run();
   await withKey(async () => {
-    // 材料が足りない
-    for (let i = 0; i < TREND_MIN_VIRAL - 1; i++) addViral(100 + i, 100, { fun: "look", traits: [] });
+    // ほかの条件をそろえる（話題の投稿30件・自分たちの有効な印5件）
+    for (let i = 0; i < TREND_MIN_VIRAL; i++) addViral(100 + i, 100, { fun: i % 2 ? "look" : "words", traits: [] });
+    const own = Array.from({ length: TREND_MIN_OWN }, (_, i) => addOwn(`有効${i}`, { fun: "content", polish: null, traits: ["real"] }));
+    // 材料が29件
+    db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.fun', 'nope') WHERE tweet_id = ?").run("84000000000100");
     assert.equal(await maybeWeeklyTrend(Date.now(), call), false);
-    addViral(999, 100, { fun: "words", traits: [] });
-    // 自分たちの印が残っている
-    const own = addOwn("印なし");
+    db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.fun', 'look') WHERE tweet_id = ?").run("84000000000100");
+    // 自分たちの印のやり直し待ちが1件
+    const waiting = addOwn("やり直し待ち", { tries: 1, retryAt: "2999-01-01 00:00:00" });
     assert.equal(await maybeWeeklyTrend(Date.now(), call), false);
-    db().prepare("UPDATE projects SET fun_tags = '{\"fun\":\"look\",\"polish\":null,\"traits\":[]}' WHERE id = ?").run(own);
-    // 自分たちの有効な印が足りない（比べる相手がいない。PR #349 の ai-review の指摘）
-    db().prepare("UPDATE projects SET fun_tags = '{\"fun\":null,\"polish\":null,\"traits\":[],\"failed\":true}' WHERE aim = 'spread' AND id != ?").run(own);
+    // 有効な印が4件（やり直し待ちも片付けたうえで）
+    db().prepare("UPDATE projects SET fun_tags = '{\"fun\":null,\"polish\":null,\"traits\":[],\"failed\":true}' WHERE id IN (?, ?)").run(own[0], waiting);
     assert.equal(await maybeWeeklyTrend(Date.now(), call), false);
-    for (let i = 1; i < TREND_MIN_OWN; i++) addOwn(`有効${i}`, { fun: "content", polish: null, traits: ["real"] });
+    assert.equal(calls, 0, "ここまで AI を呼ばない");
+    db().prepare("UPDATE projects SET fun_tags = '{\"fun\":\"content\",\"polish\":null,\"traits\":[]}' WHERE id = ?").run(own[0]);
     // まとめる
     assert.equal(await maybeWeeklyTrend(Date.now(), call), true);
+    assert.equal(calls, 1);
     const t = latestTrend();
     assert.equal(t?.summary.patterns[0].what, "見せ合う");
     assert.equal(t?.stats.viral.all.n, TREND_MIN_VIRAL);
@@ -145,6 +177,7 @@ test("週のまとめ: 材料が足りない・自分たちの印が残ってい
     db().prepare("UPDATE viral_trends SET at = datetime('now', '-8 days')").run();
     assert.equal(await maybeWeeklyTrend(Date.now(), (async () => { throw new Error("だめ"); }) as never), false);
     assert.equal(await maybeWeeklyTrend(Date.now(), call), false, "失敗した日は呼ばない");
+    assert.equal(calls, 1);
   });
   // writeTrend は AI の答えを残す。有効な型が足りなければ残さない（PR #349 の ai-review の指摘）
   const r = await writeTrend(call);
