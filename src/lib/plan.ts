@@ -280,6 +280,49 @@ export function hotPauseCoversSpread(p: PlanRow): boolean {
 export const hotFocused = (hotIds: readonly number[], tasks: Pick<TaskRow, "kind" | "project_id" | "status">[]) =>
   hotIds.length > 0 && hotIds.every((id) => tasks.some((t) => (t.kind === "promo" || t.kind === "improve") && t.status !== "cancelled" && t.project_id === id));
 
+// 毎日の自動実行が、案件づくりの可否を決めた時点で使った休む理由と決まり（日報がこれを読む。PR #339 の ai-review の指摘）
+// reason: 休む理由（null は休まない日として動いた）。spread_on_pause: 設定「休む日も『広がる』は作る」がオンだったか。hot: 当たりの兆しで集中する日として「広がる」も休んだか
+// 朝の計画は作り直せる（中身が置き換わる）ので、計画ではなく設定の表に日付ごとに残す。日報を書く時点の設定や計画で書き換えないため
+export type PauseRule = { reason: string | null; spread_on_pause: boolean; hot: boolean };
+// passed: 休む判断で止まらずに先へ進んだ実行か。projects: その日に作った案件ごとの、作った実行で使った決まり
+export type DayPauseRule = PauseRule & { passed: boolean; projects?: Record<string, PauseRule> };
+const PAUSE_RULES_KEY = "pauseRules";
+const PAUSE_RULES_KEEP = 14;
+function pauseRules(): Record<string, DayPauseRule> {
+  const row = db().prepare("SELECT value FROM settings WHERE key = ?").get(PAUSE_RULES_KEY) as { value: string } | undefined;
+  try {
+    return row ? (JSON.parse(row.value) as Record<string, DayPauseRule>) : {};
+  } catch {
+    return {};
+  }
+}
+function savePauseRules(all: Record<string, DayPauseRule>) {
+  const kept = Object.fromEntries(Object.entries(all).sort(([a], [b]) => b.localeCompare(a)).slice(0, PAUSE_RULES_KEEP));
+  db().prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(PAUSE_RULES_KEY, JSON.stringify(kept));
+}
+// 同じ日の記録の強さ: 休まずに進んだ実行 > 休む日の決まりで進んだ実行 > 休む判断で止まった実行
+// 弱い記録では上書きしない（作ったあとに設定や計画が変わって、あとの実行が止まっても、作ったときの決まりを残す。同じ強さなら、あとの記録で上書きする）
+const pauseRank = (r: Pick<DayPauseRule, "passed" | "reason">) => (!r.passed ? 0 : r.reason === null ? 2 : 1);
+// loop.ts の runDaily から呼ぶ（古い日付は14日分だけ残す）
+export function recordPauseRule(rule: PauseRule & { passed: boolean }, day = jstNow().day) {
+  const all = pauseRules();
+  const prev = all[day];
+  if (prev && pauseRank(rule) < pauseRank(prev)) return;
+  all[day] = { reason: rule.reason, spread_on_pause: rule.spread_on_pause, hot: rule.hot, passed: rule.passed, ...(prev?.projects ? { projects: prev.projects } : {}) };
+  savePauseRules(all);
+}
+// 案件を作った実行で使った決まりを、案件ごとに残す（日報は、その案件の作成時の決まりを渡す）
+export function recordPauseProjects(ids: readonly number[], rule: PauseRule, day = jstNow().day) {
+  if (!ids.length) return;
+  const all = pauseRules();
+  const prev: DayPauseRule = all[day] ?? { ...rule, passed: true };
+  all[day] = { ...prev, projects: { ...prev.projects, ...Object.fromEntries(ids.map((id) => [String(id), rule])) } };
+  savePauseRules(all);
+}
+export function pauseRuleFor(day: string): DayPauseRule | null {
+  return pauseRules()[day] ?? null;
+}
+
 export function planPausesNew(): string | null {
   const p = todayPlan();
   if (!p?.pause_new) return null;
