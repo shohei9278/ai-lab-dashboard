@@ -205,7 +205,8 @@ export function trendStats(): TrendStats {
 }
 
 // AI に渡す、数字の表（割合は%）
-export function statsText(st: TrendStats): string {
+// compact: アイデア出し・採点・設計書に渡す短い版（置き場ごとの細かい表と自分たちの成績を省き、反応の瞬間は上位8・シェアの形は4まで）
+export function statsText(st: TrendStats, opts: { compact?: boolean } = {}): string {
   const label = (k: string) => (Object.hasOwn(FUN_PLACES, k) ? FUN_PLACES[k as FunPlace].split("（")[0] : Object.hasOwn(FUN_TRAITS, k) ? FUN_TRAITS[k as FunTrait].split("（")[0] : Object.hasOwn(POLISH_LEVELS, k) ? POLISH_LEVELS[k as PolishLevel].split("（")[0] : "不明");
   // 件数は「該当件数/対象件数（割合）」で渡す。対象が0件なら「対象なし」（0% と読ませない。PR #349 の ai-review の指摘）
   const frac = (n: number, d: number) => (d ? `${n}/${d}件（${pct(n, d)}%）` : "対象なし");
@@ -223,10 +224,10 @@ export function statsText(st: TrendStats): string {
 - ${top}: ${dist(st.viral.top.fun, st.viral.top.n)}
 - 自分たち: ${dist(st.own.all.fun, st.own.all.n)}
 
-置き場ごとの伸びた投稿:
+${opts.compact ? "" : `置き場ごとの伸びた投稿:
 ${funRows}
 
-見た目の作り込み（画面を見て分かったものだけ）:
+`}見た目の作り込み（画面を見て分かったものだけ）:
 - 伸びた投稿: ${dist(st.viral.all.polish, st.viral.all.polishKnown)}
 - ${top}: ${dist(st.viral.top.polish, st.viral.top.polishKnown)}
 - 自分たち: ${dist(st.own.all.polish, st.own.all.polishKnown)}
@@ -234,14 +235,14 @@ ${funRows}
 型（当てはまる割合）:
 ${traitRows}
 
-自分たちの置き場ごとの成績:
+${opts.compact ? "" : `自分たちの置き場ごとの成績:
 ${ownRows}
 
-反応で語られた瞬間（反応を読んだ伸びた投稿 ${st.reactions.posts}件から、件数の多い順。括弧は件数・その投稿のいいね）:
-${st.reactions.moments.map((m) => `- ${m.what}（${m.count}件・${typeof m.likes === "number" ? `いいね${m.likes.toLocaleString("en-US")}` : "いいね数不明"}）`).join("\n") || "- まだない"}
+`}反応で語られた瞬間（反応を読んだ伸びた投稿 ${st.reactions.posts}件から、件数の多い順。括弧は件数・その投稿のいいね）:
+${st.reactions.moments.slice(0, opts.compact ? 8 : 30).map((m) => `- ${m.what}（${m.count}件・${typeof m.likes === "number" ? `いいね${m.likes.toLocaleString("en-US")}` : "いいね数不明"}）`).join("\n") || "- まだない"}
 
 シェアの形（反応のまとめから）:
-${st.reactions.shareForms.map((f) => `- ${f}`).join("\n") || "- まだない"}`;
+${st.reactions.shareForms.slice(0, opts.compact ? 4 : 12).map((f) => `- ${f}`).join("\n") || "- まだない"}`;
 }
 
 // ---- 傾向を文にする ----
@@ -321,3 +322,20 @@ export async function maybeWeeklyTrend(now = Date.now(), call: typeof callJson =
   }
 }
 
+// ---- 使う（第3段の前半。12/7 に運営者が決めた） ----
+// 週のまとめを、アイデア出し・採点・設計書の AI に渡す。数字はコードで数えた表を根拠にさせ、AI が書いた型は「仮説」として渡す
+// （AI が書いた根拠の数字は、集計と照らし合わせていないので渡さない。PR #349 の「直さないと決めたこと」）
+// まとめが古い（TREND_USE_DAYS 日より前）・ないときは渡さない
+export const TREND_USE_DAYS = 14;
+export type TrendUse = "idea" | "score" | "design";
+const TREND_USE_HEAD: Record<TrendUse, string> = {
+  idea: "合う案にだけ活かす。全部の案を同じ形にしない。題材や作品をまねない",
+  score: "合う案は加点してよいが、合わないことだけで減点しない。新しい形を探す案には当てはめない",
+  design: "この作品に合うものだけを、遊び方・演出・結果の見せ方・シェアの形に活かす。合わないものは使わない",
+};
+export function trendUseText(use: TrendUse, now = Date.now()): string {
+  const t = latestTrend();
+  if (!t || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000) return "";
+  const pats = t.summary.patterns.map((p, i) => `${i + 1}. ${p.what}（自分たちとの差: ${p.ours} / 次に試せること: ${p.suggestion}）`).join("\n");
+  return `\n\n伸びるものの傾向（週ごとのまとめ。参考。${TREND_USE_HEAD[use]}）。根拠はコードで数えた下の表で、型は AI がそこから読んだ仮説:\n${external(`${statsText(t.stats, { compact: true })}\n\n型（仮説）:\n${pats}`)}`;
+}

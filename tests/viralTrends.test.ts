@@ -4,7 +4,7 @@ import { test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import { dataDir, db } from "../src/lib/db";
-import { OWN_TAG_TRIES, TREND_MIN_OWN, TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, latestTrend, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
+import { OWN_TAG_TRIES, TREND_MIN_OWN, TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, latestTrend, TREND_USE_DAYS, trendUseText, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
 
 const P = (what: string) => ({ what, evidence: "25件中13件（52%）", ours: "自分たち 13/22件", suggestion: "結果に数字を入れる" });
 const GOOD = { patterns: [P("見せ合う"), P("開くたびに違う"), P("演出")], summary: "まとめ" };
@@ -204,4 +204,23 @@ test("自分たちの印: 見た目は、いちばん新しい版の画面だけ
   const t2 = await tagOwnProject(untaggedOwn(1)[0], call);
   assert.equal(images, 1);
   assert.equal(t2.polish, "high");
+});
+
+test("使う: 週のまとめを、数字の表（短い版）と仮説の型としてアイデア出し・採点・設計書に渡す。古い・ないときは渡さない", async () => {
+  reset();
+  assert.equal(trendUseText("idea"), "");
+  addViral(1, TREND_TOP_LIKES * 2, { fun: "look", polish: "high", traits: ["touch"] });
+  addOwn("自分の", { fun: "content", polish: null, traits: ["real"] });
+  await writeTrend((async () => GOOD) as never);
+  const idea = trendUseText("idea");
+  assert.match(idea, /伸びるものの傾向（週ごとのまとめ。参考。合う案にだけ活かす/);
+  assert.match(idea, /面白さの置き場:/);
+  assert.match(idea, /型（仮説）:\n1\. 見せ合う（自分たちとの差: 自分たち 13\/22件 \/ 次に試せること: 結果に数字を入れる）/);
+  // 短い版: 細かい表と自分たちの成績は省く。AI が書いた根拠の数字は渡さない
+  assert.doesNotMatch(idea, /置き場ごとの伸びた投稿|自分たちの置き場ごとの成績|25件中13件/);
+  assert.match(trendUseText("score"), /合わないことだけで減点しない/);
+  assert.match(trendUseText("design"), /遊び方・演出・結果の見せ方・シェアの形に活かす/);
+  // 古いまとめは渡さない
+  db().prepare("UPDATE viral_trends SET at = datetime('now', ?)").run(`-${TREND_USE_DAYS + 1} days`);
+  assert.equal(trendUseText("idea"), "");
 });
