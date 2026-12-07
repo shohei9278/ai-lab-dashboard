@@ -8,6 +8,7 @@ import { external } from "./untrusted";
 import { safeGet } from "./pageShot";
 import { microlinkAvailable, microlinkShot } from "./microlinkShot";
 import { funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
+import { fetchReactions, twitterApiConfigured, type ReactionDeps, type ReactionTweet } from "./xReactions";
 
 // 話題の個人開発の投稿
 // あなたが貼ったURLと、アイデアを出す日の X の検索で拾った「伸びた投稿」を、AIが読んで「なぜ伸びたか」をまとめる。
@@ -22,7 +23,15 @@ export const VIRAL_AIMS = { useful: "役に立つ", spread: "広がる", return:
 export type ViralAim = keyof typeof VIRAL_AIMS;
 // fun・polish・traits: 面白さの置き場・見た目の作り込み・型（funTraits.ts。12/7 に足した。前にまとめた投稿にはない）
 // polish は、リンク先の実際の画面を見たときだけ（見ていなければ null）。tagTried: 足す前の投稿に付け直そうとして、画面を撮れなかった（もう試さない）
-export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string; fun?: FunPlace | null; polish?: PolishLevel | null; traits?: FunTrait[]; tagTried?: boolean };
+// reaction: 投稿への反応（返信・引用・遊んだ人のシェア）のまとめ（12/7 に足した。大きく伸びた投稿だけ。xReactions.ts）
+export type ViralReaction = {
+  at: string; n: number; media: { video: number; image: number };
+  moments: { what: string; count: number; examples: string[] }[];
+  tips: { what: string; count: number }[];
+  wants: { what: string; count: number }[];
+  share_form: string; takeaway: string;
+} | { at: string; n: number; none: true };
+export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string; fun?: FunPlace | null; polish?: PolishLevel | null; traits?: FunTrait[]; tagTried?: boolean; reaction?: ViralReaction };
 export type ViralPost = {
   id: number; at: string; tweet_id: string; url: string; source: "manual" | "search"; status: "queued" | "ok" | "error"; error: string | null;
   author: string | null; text: string | null; posted_at: string | null;
@@ -60,7 +69,7 @@ export function deleteViral(id: number) {
 }
 
 type SearchResult = { read: number; added: number; wants: number; wantsError?: string };
-const g = globalThis as unknown as { __aiLabViralQueue?: boolean; __aiLabViralSearch?: Promise<SearchResult>; __aiLabViralShots?: boolean };
+const g = globalThis as unknown as { __aiLabViralQueue?: boolean; __aiLabViralSearch?: Promise<SearchResult>; __aiLabViralShots?: boolean; __aiLabViralReactions?: boolean };
 
 async function processQueue() {
   if (g.__aiLabViralQueue) return;
@@ -624,6 +633,104 @@ export function applyViralTags(ids: number[], items: unknown[]): void {
   }
 }
 
+// ---- 反応を読む（12/7 に運営者が決めた。xReactions.ts） ----
+// 大きく伸びた投稿（いいね VIRAL_REACTION_MIN_LIKES 以上・取り込んで VIRAL_REACTION_DAYS 日以内）だけ、いいねの多い順に、1日 VIRAL_REACTIONS_PER_DAY 件まで
+// 1件あたり、読み取り約0.02ドル・まとめ（Sonnet）約0.04ドル。見回りごとに1件（呼び出しの間を空けるので、1件に1分ほどかかる）
+export const VIRAL_REACTION_MIN_LIKES = 5000;
+export const VIRAL_REACTION_DAYS = 30;
+export const VIRAL_REACTIONS_PER_DAY = 5;
+export const VIRAL_REACTION_ROWS = 120;
+
+export function reactionTargets(limit: number): ViralPost[] {
+  return db().prepare(
+    `SELECT * FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND COALESCE(likes, 0) >= ? AND at >= datetime('now', ?)
+       AND json_type(analysis, '$.reaction') IS NULL
+     ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`,
+  ).all(VIRAL_REACTION_MIN_LIKES, `-${VIRAL_REACTION_DAYS} days`, limit) as ViralPost[];
+}
+const reactionsToday = () =>
+  (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'viral-reaction' AND date(at, '+9 hours') = date('now', '+9 hours')").get() as { n: number }).n;
+
+// 反応の文を AI に渡す形にする（同じ文は1つに。いいねの多い順に VIRAL_REACTION_ROWS 件まで。リンク・宛先は消す）
+export function reactionLines(tweets: ReactionTweet[]): { lines: string[]; media: { video: number; image: number } } {
+  const seen = new Set<string>();
+  const clean = (s: string) => s.replace(/https?:\/\/\S+/g, "").replace(/@\w+/g, "").replace(/\s+/g, " ").trim();
+  // 先にいいねの多い順に並べてから、同じ文を1つにする（同じ文なら、いいねの多い方を残す）
+  const rows = [...tweets].sort((a, b) => b.likes - a.likes)
+    .filter((t) => { const k = clean(t.text); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, VIRAL_REACTION_ROWS);
+  const label = { reply: "返信", quote: "引用", share: "シェア" } as const;
+  return {
+    lines: rows.map((t, i) => `${i + 1}. [${label[t.kind]}${t.media ? `・${t.media === "video" ? "動画" : "画像"}付き` : ""}・いいね${t.likes}] ${clean(t.text).slice(0, 160)}`),
+    media: { video: rows.filter((t) => t.media === "video").length, image: rows.filter((t) => t.media === "image").length },
+  };
+}
+
+// AI のまとめを、決めた形に整える（形の違う所は捨てる。長さを切る）
+export function parseReaction(v: Record<string, unknown>, n: number, media: { video: number; image: number }): ViralReaction {
+  const str = (x: unknown, max: number) => (typeof x === "string" ? x.slice(0, max) : "");
+  const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x >= 0 ? Math.round(x) : 0);
+  const list = (x: unknown) => (Array.isArray(x) ? x.filter(isObj) : []);
+  return {
+    at: new Date().toISOString(), n, media,
+    moments: list(v.moments).map((m) => ({ what: str(m.what, 80), count: num(m.count), examples: (Array.isArray(m.examples) ? m.examples : []).filter(isStr).slice(0, 3).map((e) => e.slice(0, 40)) })).filter((m) => m.what).slice(0, 8),
+    tips: list(v.tips).map((m) => ({ what: str(m.what, 80), count: num(m.count) })).filter((m) => m.what).slice(0, 4),
+    wants: list(v.wants).map((m) => ({ what: str(m.what, 80), count: num(m.count) })).filter((m) => m.what).slice(0, 4),
+    share_form: str(v.share_form, 200), takeaway: str(v.takeaway, 200),
+  };
+}
+
+// 1件の反応を読んでまとめ、まとめに書き足す（今のまとめの他の項目は触らない）
+export async function readReaction(r: ViralPost, deps: ReactionDeps & { call?: typeof callJson } = {}): Promise<void> {
+  const a = JSON.parse(r.analysis ?? "{}") as ViralAnalysis;
+  const link = firstLinkOf(r.text ?? "");
+  let host: string | null = null;
+  try { host = link ? new URL(link).hostname.replace(/^(www|mobile)\./, "") : null; } catch { host = null; }
+  const got = await fetchReactions(r.tweet_id, host, r.author?.replace(/^@/, "") ?? null, deps);
+  db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, '話題の投稿の反応の読み取り', 'twitterapi-io', 0, 0, ?, ?)").run(got.costUsd, got.errors.length ? got.errors.join(" / ").slice(0, 300) : null);
+  const { lines, media } = reactionLines(got.tweets);
+  const save = (rx: ViralReaction) => db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.reaction', json(?)) WHERE id = ?").run(JSON.stringify(rx), r.id);
+  // 反応がほとんどないときは、AI を呼ばずに「なし」と残す（読み直さない）
+  if (lines.length < 5) {
+    save({ at: new Date().toISOString(), n: lines.length, none: true });
+    return;
+  }
+  const out = await (deps.call ?? callJson)<Record<string, unknown>>({
+    purpose: "話題の投稿の反応のまとめ",
+    modelId: hasKey("anthropic") ? VIRAL_ANALYZE_MODEL : undefined,
+    system: `Xで伸びた、個人が作ったもの（アプリ・ツール・遊びなど）への反応（返信・引用・遊んだ人のシェア）を読み、作ったもののどこが人を動かしたかをまとめます。
+決まり: 反応に書かれていることだけで書く。件数は数えて書く（だいたいでよい）。例は反応の文を20文字以内に縮めて添える。作品への評価や推測を足さない。作品と関係のない反応は数えない。
+形式: {"moments":[{"what":"語られ・シェアされている瞬間（例: 特殊演出が出た・大当たりが出た）","count":件数,"examples":["…"]}],"tips":[{"what":"語られているコツ・攻略","count":件数}],"wants":[{"what":"要望・不満・不具合","count":件数}],"share_form":"シェアの形（結果の画面・動画・数字の入った定型文など）の特徴を1文","takeaway":"ほかの作品を作るときに活かせることを2文以内"}`,
+    user: `作ったもの: ${a.app || a.genre}\n反応（いいねの多い順・${lines.length}件。付いていた画像 ${media.image}件・動画 ${media.video}件）:\n${external(lines.join("\n"))}`,
+    validate: (v): v is Record<string, unknown> => isObj(v),
+  });
+  save(parseReaction(out, lines.length, media));
+}
+
+// 見回りから呼ぶ（裏で進める。重ならないよう止める）。鍵がない・緊急停止・予算の上限・1日の上限なら何もしない
+export async function backfillViralReactions(deps: ReactionDeps & { call?: typeof callJson } = {}): Promise<number> {
+  if (!twitterApiConfigured() || aiPaused() || g.__aiLabViralReactions) return 0;
+  if (reactionsToday() >= VIRAL_REACTIONS_PER_DAY) return 0;
+  const [r] = reactionTargets(1);
+  if (!r) return 0;
+  g.__aiLabViralReactions = true;
+  try {
+    // 先に印を残す（失敗しても、1日の上限に数えて、同じ日に何度も読まないように）
+    logEvent(null, "system", "viral-reaction", `話題の投稿（いいね${r.likes ?? "?"}）への反応を読みます`);
+    try {
+      await readReaction(r, deps);
+      return 1;
+    } catch (e) {
+      if (e instanceof GuardError) return 0;
+      // AI は答えたが読めなかった・反応を読めなかったときは、「なし」と残して先へ進む（同じ投稿を毎日読み直さない）
+      db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.reaction', json(?)) WHERE id = ?").run(JSON.stringify({ at: new Date().toISOString(), n: 0, none: true }), r.id);
+      logEvent(null, "system", "viral-error", `話題の投稿への反応を読めませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+      return 0;
+    }
+  } finally {
+    g.__aiLabViralReactions = false;
+  }
+}
+
 // 運営者が貼った投稿のうち、いいねの数と関係なく先に渡す数（新しい順。いいねが少なくても面白そうな投稿も貼るので、渡す8件すべてを使ってよい。12/4 に運営者が決めた）
 export const VIRAL_MANUAL_FIRST = 8;
 
@@ -689,9 +796,16 @@ export function viralRefText(p: { viral_refs?: string | null }): string {
 }
 
 // アイデア出しに渡す文（無理に参考にさせない: 参考にしてよい・合わなければ使わない。借りたときだけ番号を書く。12/4 に運営者が決めた）
+// 反応のまとめを、アイデア出しに渡す短い文にする（語られた瞬間の上位3つ・シェアの形）
+export function reactionText(rx: ViralReaction | undefined): string {
+  if (!rx || "none" in rx) return "";
+  const top = [...rx.moments].sort((x, y) => y.count - x.count).slice(0, 3).map((m) => `${m.what}（${m.count}件）`).join("・");
+  return `${top ? ` / 反応で語られた瞬間: ${top}` : ""}${rx.share_form ? ` / シェアの形: ${rx.share_form}` : ""}`;
+}
+
 export function viralIdeaText(ideaList: IdeaViral[]): string {
   if (!ideaList.length) return "";
-  return `\n\n最近Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど。参考にしてよいが、合わなければ使わない。何が受けたか・どんな気持ちに応えたか・使われる仕組みは、別の対象者や別の題材に応用してよい。ただし同じものを作らない。名前・見た目・機能の組み合わせをそのまま写さない。［運営者が選んだ］は、運営者が面白いと思って選んだ投稿で、合うときは重く見てよいが、合わなければ使わない。切り口を実際に借りた案だけ、viral_used に投稿の番号を書く。何も借りない案があってよい）:\n${external(ideaList.map((a) => `- 【投稿${a.id}】${a.manual ? "［運営者が選んだ］" : ""}${a.aim ? `［${VIRAL_AIMS[a.aim]}］` : ""}${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}`).join("\n"))}`;
+  return `\n\n最近Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど。参考にしてよいが、合わなければ使わない。何が受けたか・どんな気持ちに応えたか・使われる仕組みは、別の対象者や別の題材に応用してよい。ただし同じものを作らない。名前・見た目・機能の組み合わせをそのまま写さない。［運営者が選んだ］は、運営者が面白いと思って選んだ投稿で、合うときは重く見てよいが、合わなければ使わない。切り口を実際に借りた案だけ、viral_used に投稿の番号を書く。何も借りない案があってよい）:\n${external(ideaList.map((a) => `- 【投稿${a.id}】${a.manual ? "［運営者が選んだ］" : ""}${a.aim ? `［${VIRAL_AIMS[a.aim]}］` : ""}${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}${reactionText(a.reaction)}`).join("\n"))}`;
 }
 
 export function viralHints(kind: "idea" | "sns" | "page" | "tool"): string {
