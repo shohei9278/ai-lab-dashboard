@@ -146,3 +146,18 @@ test("古い版の物差しで付けた投稿は、型だけを今の物差し�
   const b = JSON.parse(row(52).analysis) as Record<string, unknown>;
   assert.deepEqual([b.fun, b.traits], ["content", ["real"]]);
 });
+
+test("付け直しで答えが欠けた・知らない型の名前だけのときは前の型のまま2回までやり直し、だめなら「型が分からない」として数えない（PR #350 の ai-review の指摘）", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  add(61, 1, 1, { fun: "look", traits: ["touch"] });
+  add(62, 1, 1, { fun: "look", traits: ["touch"] });
+  const id = (n: number) => (db().prepare("SELECT id FROM viral_posts WHERE tweet_id = ?").get(`8100000000${String(n).padStart(5, "0")}`) as { id: number }).id;
+  const tags = (n: number) => JSON.parse(row(n).analysis) as Record<string, unknown>;
+  // 1回目: 61 は答えなし、62 は知らない名前だけ
+  applyViralTags([id(61), id(62)], [{ id: id(62), traits: ["nope"] }]);
+  for (const n of [61, 62]) assert.deepEqual([tags(n).traits, tags(n).scaleV, tags(n).retagTries], [["touch"], undefined, 1]);
+  // 2回目: 61 は今度ははっきり空の配列（型なし）、62 はまた答えなし
+  applyViralTags([id(61), id(62)], [{ id: id(61), traits: [] }]);
+  assert.deepEqual([tags(61).traits, tags(61).scaleV, tags(61).retagTries, tags(61).traitsUnknown], [[], 2, undefined, undefined]);
+  assert.deepEqual([tags(62).traits, tags(62).scaleV, tags(62).traitsUnknown], [["touch"], 2, true]);
+});

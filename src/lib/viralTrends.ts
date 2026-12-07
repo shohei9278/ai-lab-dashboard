@@ -25,17 +25,19 @@ type OwnRow = { id: number; title: string; genre: string | null; solution: strin
 // 答えを受け取れなかった（通信など）ときは、間を空けて OWN_TAG_TRIES 回までやり直す（ずっと失敗扱いにしない。PR #349 の ai-review の指摘）
 export const OWN_TAG_TRIES = 3;
 const RETRY_SQL = "json_extract(fun_tags, '$.retryAt') IS NOT NULL";
+// 自分たちの印の物差しの版（版のない印は、最初から版2の物差しで付けたものなので版2とみなす）。版が上がったら付け直す（PR #350 の ai-review の指摘）
+const OWN_OLD_SCALE_SQL = `(json_extract(fun_tags, '$.failed') IS NULL AND NOT (${RETRY_SQL}) AND COALESCE(json_extract(fun_tags, '$.scaleV'), 2) < ${FUN_SCALE_VERSION})`;
 export function untaggedOwn(limit: number): OwnRow[] {
   return db().prepare(
     `SELECT id, title, genre, solution, fun_tags FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL
-       AND (fun_tags IS NULL OR (${RETRY_SQL} AND json_extract(fun_tags, '$.retryAt') <= datetime('now')))
+       AND (fun_tags IS NULL OR (${RETRY_SQL} AND json_extract(fun_tags, '$.retryAt') <= datetime('now')) OR ${OWN_OLD_SCALE_SQL})
      ORDER BY published_at DESC, id DESC LIMIT ?`,
   ).all(limit) as OwnRow[];
 }
 // まだ印がない・やり直しを待っている案件の数（そろうまで、週のまとめを待つ）
-const pendingOwn = () => (db().prepare(`SELECT COUNT(*) AS n FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND (fun_tags IS NULL OR ${RETRY_SQL})`).get() as { n: number }).n;
+const pendingOwn = () => (db().prepare(`SELECT COUNT(*) AS n FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND (fun_tags IS NULL OR ${RETRY_SQL} OR ${OWN_OLD_SCALE_SQL})`).get() as { n: number }).n;
 // 自分たちの有効な印の数（失敗・やり直し待ちを除く）
-const validOwn = () => (db().prepare(`SELECT COUNT(*) AS n FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND fun_tags IS NOT NULL AND json_extract(fun_tags, '$.failed') IS NULL AND NOT (${RETRY_SQL})`).get() as { n: number }).n;
+const validOwn = () => (db().prepare(`SELECT COUNT(*) AS n FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND fun_tags IS NOT NULL AND json_extract(fun_tags, '$.failed') IS NULL AND NOT (${RETRY_SQL}) AND NOT ${OWN_OLD_SCALE_SQL}`).get() as { n: number }).n;
 
 // 案件の、いちばん新しい版の自動テストで撮った最初の画面（なければ null）
 function firstShotFile(projectId: number): string | null {
@@ -79,7 +81,7 @@ ${funScaleText()}
   // 型が配列で返っていないときも失敗（「どの型もない」とはっきり答えたのと区別する。PR #349 の ai-review の指摘）
   // 空でない配列から決めた型が1つも取れなかったとき（知らない名前だけ）も失敗（はっきり空の配列を返したときだけ「型なし」。PR #349 の ai-review の指摘）
   const failed = !tags.fun || !Array.isArray(v.traits) || (v.traits.length > 0 && tags.traits.length === 0);
-  db().prepare(`UPDATE projects SET fun_tags = ? WHERE id = ? AND (fun_tags IS NULL OR ${RETRY_SQL})`).run(JSON.stringify({ ...tags, ...(failed ? { failed: true } : {}), scaleV: FUN_SCALE_VERSION, at: new Date().toISOString() }), p.id);
+  db().prepare(`UPDATE projects SET fun_tags = ? WHERE id = ? AND (fun_tags IS NULL OR ${RETRY_SQL} OR ${OWN_OLD_SCALE_SQL})`).run(JSON.stringify({ ...tags, ...(failed ? { failed: true } : {}), scaleV: FUN_SCALE_VERSION, at: new Date().toISOString() }), p.id);
   return tags;
 }
 
@@ -105,7 +107,7 @@ export async function backfillOwnTags(call: typeof callClaude = callClaude): Pro
     const mark = tries >= OWN_TAG_TRIES
       ? JSON.stringify({ fun: null, polish: null, traits: [], failed: true, tries, at: new Date().toISOString() })
       : JSON.stringify({ tries, retryAt: new Date(Date.now() + 3_600_000).toISOString().slice(0, 19).replace("T", " ") });
-    db().prepare(`UPDATE projects SET fun_tags = ? WHERE id = ? AND (fun_tags IS NULL OR ${RETRY_SQL})`).run(mark, p.id);
+    db().prepare(`UPDATE projects SET fun_tags = ? WHERE id = ? AND (fun_tags IS NULL OR ${RETRY_SQL} OR ${OWN_OLD_SCALE_SQL})`).run(mark, p.id);
     logEvent(p.id, "system", "trend-error", `案件の置き場と型を付けられませんでした（${tries}回目）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     return 0;
   } finally {
@@ -117,7 +119,8 @@ export async function backfillOwnTags(call: typeof callClaude = callClaude): Pro
 
 // 置き場が分かった（決めた値の）話題の投稿だけを数える（不明の投稿は、割合の分母にも、まとめ始める件数にも入れない。PR #349 の ai-review の指摘）
 // 今の物差しの版で付けた投稿だけを数える（古い版の投稿は、足した型を持たないので、比べると0件に見える）
-const FUN_KNOWN_SQL = `json_extract(analysis, '$.fun') IN (${Object.keys(FUN_PLACES).map((k) => `'${k}'`).join(", ")}) AND COALESCE(json_extract(analysis, '$.scaleV'), 1) >= ${FUN_SCALE_VERSION}`;
+// 付け直しで型が分からなかった投稿（traitsUnknown）も数えない
+const FUN_KNOWN_SQL = `json_extract(analysis, '$.fun') IN (${Object.keys(FUN_PLACES).map((k) => `'${k}'`).join(", ")}) AND COALESCE(json_extract(analysis, '$.scaleV'), 1) >= ${FUN_SCALE_VERSION} AND json_extract(analysis, '$.traitsUnknown') IS NULL`;
 // 今の物差しで付け直しを待っている話題の投稿の数（viralPosts.ts の backfillViralTags が付け直す）
 const pendingViralRetag = () => (db().prepare(`SELECT COUNT(*) AS n FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND (json_type(analysis, '$.fun') IS NULL OR COALESCE(json_extract(analysis, '$.scaleV'), 1) < ${FUN_SCALE_VERSION})`).get() as { n: number }).n;
 
@@ -186,8 +189,8 @@ export function trendStats(): TrendStats {
   moments.sort((a, b) => b.count - a.count);
 
   const own = (db().prepare("SELECT id, fun_tags FROM projects WHERE aim = 'spread' AND demo = 0 AND published_at IS NOT NULL AND fun_tags IS NOT NULL").all() as { id: number; fun_tags: string }[])
-    .map((r) => ({ id: r.id, t: JSON.parse(r.fun_tags) as Tags & { failed?: boolean; retryAt?: string } }))
-    .filter((r) => !r.t.failed && !r.t.retryAt);
+    .map((r) => ({ id: r.id, t: JSON.parse(r.fun_tags) as Tags & { failed?: boolean; retryAt?: string; scaleV?: number } }))
+    .filter((r) => !r.t.failed && !r.t.retryAt && (r.t.scaleV ?? 2) >= FUN_SCALE_VERSION);
   const outcomes: TrendStats["own"]["outcomes"] = {};
   for (const r of own) {
     const m = db().prepare("SELECT COUNT(*) AS rows, COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS u, COALESCE(SUM(shares), 0) AS s FROM metrics WHERE project_id = ? AND source = 'real'").get(r.id) as { rows: number; v: number; u: number; s: number };

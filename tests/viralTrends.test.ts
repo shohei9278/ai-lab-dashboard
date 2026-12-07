@@ -255,3 +255,24 @@ test("物差しの版: 古い版で付けた投稿は数えず、付け直しを
     assert.notEqual(trendUseText("idea"), "");
   });
 });
+
+test("物差しの版: 自分たちの印も版で見る（版のない印は版2とみなし、古い版の印は付け直す対象にして数えない。PR #350 の ai-review の指摘）", () => {
+  reset();
+  const n0 = trendStats().own.all.n;
+  const cur = addOwn("版なし（版2とみなす）", { fun: "look", polish: null, traits: ["touch"] });
+  const old = addOwn("古い版", { fun: "look", polish: null, traits: ["touch"], scaleV: 1 });
+  const ids = untaggedOwn(10).map((p) => p.id);
+  assert.equal(ids.includes(old), true);
+  assert.equal(ids.includes(cur), false);
+  assert.equal(trendStats().own.all.n, n0 + 1);
+  // 付け直せば数える
+  db().prepare("UPDATE projects SET fun_tags = json_set(fun_tags, '$.scaleV', 2) WHERE id = ?").run(old);
+  assert.equal(trendStats().own.all.n, n0 + 2);
+});
+
+test("物差しの版: 付け直しで型が分からなかった投稿は数えない", () => {
+  reset();
+  addViral(1, 100, { fun: "look", traits: [] });
+  addViral(2, 100, { fun: "look", traits: ["touch"], traitsUnknown: true });
+  assert.equal(trendStats().viral.all.n, 1);
+});
