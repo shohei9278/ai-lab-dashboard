@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { fetchReactions } from "../src/lib/xReactions";
+import { TWITTERAPI_MIN_CALL_USD, TWITTERAPI_PER_TWEET_USD, fetchReactions, shareKeyOf } from "../src/lib/xReactions";
 import { VIRAL_REACTIONS_PER_DAY, VIRAL_REACTION_MIN_LIKES, backfillViralReactions, parseReaction, reactionLines, reactionTargets, reactionText, readReaction, type ViralAnalysis } from "../src/lib/viralPosts";
 
 // 伸びた投稿への反応を、外の読み取りサービス（twitterapi.io）で読んでまとめる（12/7 に運営者が決めた）
@@ -30,7 +30,7 @@ test("反応を読む: 返信・引用・作品のリンクを含む投稿を読
     "/twitter/tweet/quotes": () => (++quoteTries === 1 ? json({ detail: "busy" }, 503) : json({ tweets: [tw("q1", "オパール出た", 3, "photo"), tw("r1", "復活演出きた")], has_next_page: false })),
     "/twitter/tweet/advanced_search": () => json({ tweets: [tw("s1", "1億いった")], has_next_page: false }),
   });
-  const got = await fetchReactions("100", "geode-wari.pages.dev", "EKotobaMuseum", { fetch: f, sleep: noSleep });
+  const got = await fetchReactions("100", "https://geode-wari.pages.dev/", "EKotobaMuseum", { fetch: f, sleep: noSleep });
   assert.deepEqual(got.tweets.map((t) => [t.id, t.kind, t.media]), [["r1", "reply", "video"], ["r2", "reply", null], ["q1", "quote", "image"], ["s1", "share", null]]);
   assert.deepEqual(got.errors, []);
   assert.equal(quoteTries, 2);
@@ -50,8 +50,29 @@ test("反応を読む: 検索の書き方に入るホスト名・名前は決ま
   assert.equal(got.errors.length, 1);
   // 名前がおかしければ、本人を外す書き方は付けない
   const s = fakeFetch({});
-  await fetchReactions("100", "example.com", "a b", { fetch: s.f, sleep: noSleep });
+  await fetchReactions("100", "https://example.com", "a b", { fetch: s.f, sleep: noSleep });
   assert.equal(s.calls.find((u) => u.pathname === "/twitter/tweet/advanced_search")!.searchParams.get("query"), 'url:"example.com"');
+});
+
+test("シェアを探す文字列: ホスト名とパスまで（同じサイトのほかの作品を混ぜない）。おかしな文字なら探さない（PR #347 の ai-review の指摘）", () => {
+  assert.equal(shareKeyOf("https://geode-wari.pages.dev/"), "geode-wari.pages.dev");
+  assert.equal(shareKeyOf("https://www.ekotobagames.com/games/geode/?ref=x#top"), "ekotobagames.com/games/geode");
+  assert.equal(shareKeyOf("https://example.com/a%22b"), null);
+  assert.equal(shareKeyOf('evil" OR from:x'), null);
+  assert.equal(shareKeyOf(null), null);
+});
+
+test("反応を読む: 費用は読めたページごとに（最低料金も）。形の崩れたページで止めても、読めた分と費用は残す（PR #347 の ai-review の指摘）", async () => {
+  const twenty = Array.from({ length: 20 }, (_, i) => tw(`a${i}`, `返信${i}`));
+  const { f } = fakeFetch({
+    "/twitter/tweet/replies": (u) => (u.searchParams.get("cursor") ? json({ tweets: "x" }) : json({ tweets: twenty, has_next_page: true, next_cursor: "c" })),
+  });
+  const got = await fetchReactions("100", "https://example.com", null, { fetch: f, sleep: noSleep });
+  assert.equal(got.tweets.length, 20);
+  assert.equal(got.errors.length, 1);
+  // 返信: 20件のページ + 崩れたページ（最低料金）、引用: 空のページ（最低料金）、シェア: 空のページ（最低料金）
+  const want = 20 * TWITTERAPI_PER_TWEET_USD + 3 * TWITTERAPI_MIN_CALL_USD;
+  assert.ok(Math.abs(got.costUsd - want) < 1e-9, `${got.costUsd} != ${want}`);
 });
 
 test("反応の文: 同じ文は1つにし、リンク・宛先を消し、いいねの多い順に並べる。画像・動画の数を数える", () => {
@@ -60,10 +81,14 @@ test("反応の文: 同じ文は1つにし、リンク・宛先を消し、い�
     { id: "2", text: "脳汁", likes: 9, kind: "quote", media: "video" },
     { id: "3", text: "オパール", likes: 5, kind: "share", media: "image" },
     { id: "4", text: "@b", likes: 50, kind: "reply", media: null },
+    // 本文がなくても、画像・動画付きなら残す（PR #347 の ai-review の指摘）
+    { id: "5", text: "https://game.example.com", likes: 7, kind: "share", media: "image" },
+    { id: "6", text: "", likes: 3, kind: "quote", media: "video" },
+    { id: "6", text: "", likes: 3, kind: "quote", media: "video" },
   ]);
   // 同じ文なら、いいねの多い方（引用・動画付き）を残す
-  assert.deepEqual(lines, ["1. [引用・動画付き・いいね9] 脳汁", "2. [シェア・画像付き・いいね5] オパール"]);
-  assert.deepEqual(media, { video: 1, image: 1 });
+  assert.deepEqual(lines, ["1. [引用・動画付き・いいね9] 脳汁", "2. [シェア・画像付き・いいね7] （本文なし）", "3. [シェア・画像付き・いいね5] オパール", "4. [引用・動画付き・いいね3] （本文なし）"]);
+  assert.deepEqual(media, { video: 2, image: 2 });
 });
 
 test("反応のまとめ: 形の違う所は捨て、長さを切る。アイデア出しには、語られた瞬間の上位3つとシェアの形を渡す", () => {
@@ -127,10 +152,18 @@ test("見回り: 鍵がなければ何もせず、1日の上限まで。読め�
   db().prepare("DELETE FROM events WHERE kind = 'viral-reaction'").run();
   const id = add(21, 9000);
   const keep = process.env.TWITTERAPI_IO_KEY;
+  const keepAi = process.env.ANTHROPIC_API_KEY;
   delete process.env.TWITTERAPI_IO_KEY;
   try {
+    process.env.ANTHROPIC_API_KEY = "test-anthropic";
     assert.equal(await backfillViralReactions({ fetch: fakeFetch({}).f, sleep: noSleep }), 0);
     process.env.TWITTERAPI_IO_KEY = "test-key";
+    // まとめる Sonnet の鍵がなければ、有料の読み取りを始めない（PR #347 の ai-review の指摘）
+    delete process.env.ANTHROPIC_API_KEY;
+    const untouched = fakeFetch({});
+    assert.equal(await backfillViralReactions({ fetch: untouched.f, sleep: noSleep }), 0);
+    assert.equal(untouched.calls.length, 0);
+    process.env.ANTHROPIC_API_KEY = "test-anthropic";
     // AI の答えを読めなかった
     const many = Array.from({ length: 6 }, (_, i) => tw(`u${i}`, `反応${i}`));
     const f = fakeFetch({ "/twitter/tweet/replies": () => json({ tweets: many, has_next_page: false }) }).f;
@@ -144,5 +177,7 @@ test("見回り: 鍵がなければ何もせず、1日の上限まで。読め�
   } finally {
     if (keep === undefined) delete process.env.TWITTERAPI_IO_KEY;
     else process.env.TWITTERAPI_IO_KEY = keep;
+    if (keepAi === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = keepAi;
   }
 });

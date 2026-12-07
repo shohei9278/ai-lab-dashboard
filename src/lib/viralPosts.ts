@@ -656,11 +656,21 @@ export function reactionLines(tweets: ReactionTweet[]): { lines: string[]; media
   const seen = new Set<string>();
   const clean = (s: string) => s.replace(/https?:\/\/\S+/g, "").replace(/@\w+/g, "").replace(/\s+/g, " ").trim();
   // 先にいいねの多い順に並べてから、同じ文を1つにする（同じ文なら、いいねの多い方を残す）
+  // 本文が空（リンク・宛先だけ）でも、画像・動画が付いていれば残す（結果の画像とリンクだけのシェア・動画だけの引用。PR #347 の ai-review の指摘）
+  const ids = new Set<string>();
   const rows = [...tweets].sort((a, b) => b.likes - a.likes)
-    .filter((t) => { const k = clean(t.text); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, VIRAL_REACTION_ROWS);
+    .filter((t) => {
+      if (ids.has(t.id)) return false;
+      ids.add(t.id);
+      const k = clean(t.text);
+      if (!k) return !!t.media;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).slice(0, VIRAL_REACTION_ROWS);
   const label = { reply: "返信", quote: "引用", share: "シェア" } as const;
   return {
-    lines: rows.map((t, i) => `${i + 1}. [${label[t.kind]}${t.media ? `・${t.media === "video" ? "動画" : "画像"}付き` : ""}・いいね${t.likes}] ${clean(t.text).slice(0, 160)}`),
+    lines: rows.map((t, i) => `${i + 1}. [${label[t.kind]}${t.media ? `・${t.media === "video" ? "動画" : "画像"}付き` : ""}・いいね${t.likes}] ${clean(t.text).slice(0, 160) || "（本文なし）"}`),
     media: { video: rows.filter((t) => t.media === "video").length, image: rows.filter((t) => t.media === "image").length },
   };
 }
@@ -682,10 +692,7 @@ export function parseReaction(v: Record<string, unknown>, n: number, media: { vi
 // 1件の反応を読んでまとめ、まとめに書き足す（今のまとめの他の項目は触らない）
 export async function readReaction(r: ViralPost, deps: ReactionDeps & { call?: typeof callJson } = {}): Promise<void> {
   const a = JSON.parse(r.analysis ?? "{}") as ViralAnalysis;
-  const link = firstLinkOf(r.text ?? "");
-  let host: string | null = null;
-  try { host = link ? new URL(link).hostname.replace(/^(www|mobile)\./, "") : null; } catch { host = null; }
-  const got = await fetchReactions(r.tweet_id, host, r.author?.replace(/^@/, "") ?? null, deps);
+  const got = await fetchReactions(r.tweet_id, firstLinkOf(r.text ?? ""), r.author?.replace(/^@/, "") ?? null, deps);
   db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, '話題の投稿の反応の読み取り', 'twitterapi-io', 0, 0, ?, ?)").run(got.costUsd, got.errors.length ? got.errors.join(" / ").slice(0, 300) : null);
   const { lines, media } = reactionLines(got.tweets);
   const save = (rx: ViralReaction) => db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.reaction', json(?)) WHERE id = ?").run(JSON.stringify(rx), r.id);
@@ -696,7 +703,8 @@ export async function readReaction(r: ViralPost, deps: ReactionDeps & { call?: t
   }
   const out = await (deps.call ?? callJson)<Record<string, unknown>>({
     purpose: "話題の投稿の反応のまとめ",
-    modelId: hasKey("anthropic") ? VIRAL_ANALYZE_MODEL : undefined,
+    // Sonnet でまとめる（鍵がなければ、見回りの側で読み取りを始めない）
+    modelId: VIRAL_ANALYZE_MODEL,
     system: `Xで伸びた、個人が作ったもの（アプリ・ツール・遊びなど）への反応（返信・引用・遊んだ人のシェア）を読み、作ったもののどこが人を動かしたかをまとめます。
 決まり: 反応に書かれていることだけで書く。件数は数えて書く（だいたいでよい）。例は反応の文を20文字以内に縮めて添える。作品への評価や推測を足さない。作品と関係のない反応は数えない。
 形式: {"moments":[{"what":"語られ・シェアされている瞬間（例: 特殊演出が出た・大当たりが出た）","count":件数,"examples":["…"]}],"tips":[{"what":"語られているコツ・攻略","count":件数}],"wants":[{"what":"要望・不満・不具合","count":件数}],"share_form":"シェアの形（結果の画面・動画・数字の入った定型文など）の特徴を1文","takeaway":"ほかの作品を作るときに活かせることを2文以内"}`,
@@ -708,7 +716,8 @@ export async function readReaction(r: ViralPost, deps: ReactionDeps & { call?: t
 
 // 見回りから呼ぶ（裏で進める。重ならないよう止める）。鍵がない・緊急停止・予算の上限・1日の上限なら何もしない
 export async function backfillViralReactions(deps: ReactionDeps & { call?: typeof callJson } = {}): Promise<number> {
-  if (!twitterApiConfigured() || aiPaused() || g.__aiLabViralReactions) return 0;
+  // まとめる Sonnet が使えないときは、有料の読み取りを始めない（PR #347 の ai-review の指摘）
+  if (!twitterApiConfigured() || !hasKey("anthropic") || aiPaused() || g.__aiLabViralReactions) return 0;
   if (reactionsToday() >= VIRAL_REACTIONS_PER_DAY) return 0;
   const [r] = reactionTargets(1);
   if (!r) return 0;

@@ -19,7 +19,7 @@ export type ReactionTweet = {
 export const twitterApiConfigured = () => !!process.env.TWITTERAPI_IO_KEY;
 
 type RawTweet = { id?: unknown; text?: unknown; likeCount?: unknown; extendedEntities?: { media?: { type?: string }[] } };
-type Page = { tweets?: RawTweet[]; has_next_page?: boolean; next_cursor?: string };
+type Page = { tweets?: unknown; has_next_page?: unknown; next_cursor?: unknown };
 export type ReactionDeps = { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void> };
 
 const g = globalThis as unknown as { __twitterApiLast?: number };
@@ -49,44 +49,58 @@ const mediaOf = (t: RawTweet): ReactionTweet["media"] => {
   return m.some((x) => x.type === "video" || x.type === "animated_gif") ? "video" : m.length ? "image" : null;
 };
 
-// 何ページかまで読む（途中で失敗したら、そこまでの分を返す）。calls: 呼んだ回数（費用の計算に使う）
-async function pages(path: string, params: Record<string, string>, max: number, kind: ReactionTweet["kind"], deps: ReactionDeps): Promise<{ tweets: ReactionTweet[]; calls: number; error?: string }> {
+// 何ページかまで読む（途中で失敗したら、そこまでの分を返す）
+// 費用は、読めたページごとに「返った件数 × 1件の値段」と「1回の最低料金」の大きいほうを足す（PR #347 の ai-review の指摘）
+// 返事の形が崩れたページ（tweets が配列でない など）は、そこで読むのをやめ、読めた分と費用は残す（PR #347 の ai-review の指摘）
+async function pages(path: string, params: Record<string, string>, max: number, kind: ReactionTweet["kind"], deps: ReactionDeps): Promise<{ tweets: ReactionTweet[]; costUsd: number; error?: string }> {
   const out: ReactionTweet[] = [];
   let cursor = "";
-  let calls = 0;
+  let costUsd = 0;
   for (let i = 0; i < max; i++) {
     let page: Page;
     try {
       page = await call(path, { ...params, cursor }, deps);
     } catch (e) {
-      return { tweets: out, calls, error: e instanceof Error ? e.message : String(e) };
+      return { tweets: out, costUsd, error: e instanceof Error ? e.message : String(e) };
     }
-    calls++;
-    for (const t of page.tweets ?? []) {
-      if (typeof t.id !== "string" || typeof t.text !== "string") continue;
+    const list = typeof page === "object" && page !== null && Array.isArray(page.tweets) ? page.tweets : null;
+    costUsd += Math.max((list?.length ?? 0) * TWITTERAPI_PER_TWEET_USD, TWITTERAPI_MIN_CALL_USD);
+    if (!list) return { tweets: out, costUsd, error: "反応の返事の形が違いました" };
+    for (const t of list) {
+      if (typeof t !== "object" || t === null || typeof t.id !== "string" || typeof t.text !== "string") continue;
       out.push({ id: t.id, text: t.text.slice(0, 500), likes: typeof t.likeCount === "number" ? t.likeCount : 0, kind, media: mediaOf(t) });
     }
-    if (!page.has_next_page || !page.next_cursor) break;
+    if (!page.has_next_page || typeof page.next_cursor !== "string" || !page.next_cursor) break;
     cursor = page.next_cursor;
   }
-  return { tweets: out, calls };
+  return { tweets: out, costUsd };
+}
+
+// 作品のリンクから、シェアを探す検索の書き方に入れる文字列を作る（ホスト名とパス。決まった文字だけ。合わなければ null）
+// ホスト名だけだと、同じサイトのほかの作品のシェアが混ざるので、パスまで含める（PR #347 の ai-review の指摘）
+export function shareKeyOf(link: string | null): string | null {
+  if (!link) return null;
+  let u: URL;
+  try { u = new URL(link); } catch { return null; }
+  const host = u.hostname.replace(/^(www|mobile)\./, "");
+  const path = u.pathname.replace(/\/+$/, "");
+  const key = `${host}${path}`;
+  return /^[a-z0-9.-]+(\/[a-z0-9._~-]+)*$/i.test(key) && key.length <= 120 ? key : /^[a-z0-9.-]+$/i.test(host) && !path ? host : null;
 }
 
 // 投稿への反応を読む（返信・引用は3ページ（約60件）まで、作品のリンクを含むほかの人の投稿は2ページ（約40件）まで）
-// link: 本文のリンク先のホスト名（なければシェアは探さない）。author: 投稿者の名前（@なし。シェアの検索から本人の投稿を外す）
+// link: 本文のリンク先（なければ・おかしな文字を含めば、シェアは探さない）。author: 投稿者の名前（@なし。シェアの検索から本人の投稿を外す）
 export async function fetchReactions(tweetId: string, link: string | null, author: string | null, deps: ReactionDeps = {}): Promise<{ tweets: ReactionTweet[]; costUsd: number; errors: string[] }> {
   const reads = [
     await pages("/twitter/tweet/replies", { tweetId }, 3, "reply", deps),
     await pages("/twitter/tweet/quotes", { tweetId }, 3, "quote", deps),
   ];
-  // 検索の書き方に入るので、ホスト名と名前は決まった文字だけ通す
-  if (link && /^[a-z0-9.-]+$/i.test(link)) {
+  const key = shareKeyOf(link);
+  if (key) {
     const safeAuthor = author && /^\w{1,15}$/.test(author) ? author : null;
-    reads.push(await pages("/twitter/tweet/advanced_search", { query: `url:"${link}"${safeAuthor ? ` -from:${safeAuthor}` : ""}`, queryType: "Top" }, 2, "share", deps));
+    reads.push(await pages("/twitter/tweet/advanced_search", { query: `url:"${key}"${safeAuthor ? ` -from:${safeAuthor}` : ""}`, queryType: "Top" }, 2, "share", deps));
   }
   const seen = new Set<string>([tweetId]);
   const tweets = reads.flatMap((r) => r.tweets).filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true)));
-  const calls = reads.reduce((n, r) => n + r.calls, 0);
-  const n = reads.reduce((m, r) => m + r.tweets.length, 0);
-  return { tweets, costUsd: Math.max(n * TWITTERAPI_PER_TWEET_USD, calls * TWITTERAPI_MIN_CALL_USD), errors: reads.flatMap((r) => (r.error ? [r.error] : [])) };
+  return { tweets, costUsd: reads.reduce((n, r) => n + r.costUsd, 0), errors: reads.flatMap((r) => (r.error ? [r.error] : [])) };
 }
