@@ -1,4 +1,4 @@
-import { GuardError, aiPaused, callClaude, callJson, isObj, isStr, type ClaudeContent } from "./ai";
+import { AiOutputError, GuardError, aiPaused, callClaude, callJson, isObj, isStr, type ClaudeContent } from "./ai";
 import { hasKey } from "./models";
 import { db, getSettings, saveSettings } from "./db";
 import { logEvent, newProjectBlock } from "./loop";
@@ -7,6 +7,7 @@ import { WANT_QUERIES, searchWants } from "./userWants";
 import { external } from "./untrusted";
 import { safeGet } from "./pageShot";
 import { microlinkAvailable, microlinkShot } from "./microlinkShot";
+import { funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
 
 // 話題の個人開発の投稿
 // あなたが貼ったURLと、アイデアを出す日の X の検索で拾った「伸びた投稿」を、AIが読んで「なぜ伸びたか」をまとめる。
@@ -19,7 +20,9 @@ import { microlinkAvailable, microlinkShot } from "./microlinkShot";
 export const VIRAL_ANALYZE_MODEL = "claude-sonnet-5-5";
 export const VIRAL_AIMS = { useful: "役に立つ", spread: "広がる", return: "また来てもらう", earn: "稼ぐ" } as const;
 export type ViralAim = keyof typeof VIRAL_AIMS;
-export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string };
+// fun・polish・traits: 面白さの置き場・見た目の作り込み・型（funTraits.ts。12/7 に足した。前にまとめた投稿にはない）
+// polish は、リンク先の実際の画面を見たときだけ（見ていなければ null）。tagTried: 足す前の投稿に付け直そうとして、画面を撮れなかった（もう試さない）
+export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string; fun?: FunPlace | null; polish?: PolishLevel | null; traits?: FunTrait[]; tagTried?: boolean };
 export type ViralPost = {
   id: number; at: string; tweet_id: string; url: string; source: "manual" | "search"; status: "queued" | "ok" | "error"; error: string | null;
   author: string | null; text: string | null; posted_at: string | null;
@@ -172,7 +175,21 @@ async function readImage(x: Response): Promise<{ type: string; body: Buffer } | 
 
 // needShot: 撮り直しのとき。リンク先の画面を撮れなければ、AIでまとめ直さず、撮れなかった印だけを残す（前のまとめを上書きしない。PR #312 の ai-review の指摘）
 // 外のサービスの1日の上限に届いたときは "limit" を返す（撮り直しはそこでやめ、次の日に続ける）
-type AnalyzeOpts = { needShot?: boolean };
+// retag: 面白さの置き場などを足す前にまとめた、画面を撮れていた投稿に付け直すとき（needShot と一緒に使う）。撮れなければ、前のまとめと
+// 画面を撮れた印（page_shot）をそのまま残し、付け直しを試した印だけを付ける（アイデア出しに渡せる投稿を減らさない）
+type AnalyzeOpts = { needShot?: boolean; retag?: boolean };
+
+// 付け直しを試した印を付ける（前のまとめはそのまま）
+// 読んだ時点のまとめで丸ごと上書きせず、データベースの中の今のまとめに印だけを書き足す（文から置き場と型を付ける処理と
+// 同じ投稿を同時に扱っても、相手が付けた値を消さないように。PR #346 の ai-review の指摘）
+export function markTagTried(r: Pick<ViralPost, "id">) {
+  db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.tagTried', json('true')) WHERE id = ? AND analysis IS NOT NULL").run(r.id);
+}
+
+// AI のまとめから、面白さの置き場・見た目の作り込み・型を取り出す（決めた値だけ。見た目は、実際の画面を見たときだけ残す）
+export function analysisTags(v: Record<string, unknown>, sawPage: boolean): Pick<ViralAnalysis, "fun" | "polish" | "traits"> {
+  return { fun: parseFunPlace(v.fun), polish: sawPage ? parsePolish(v.polish) : null, traits: parseTraits(v.traits) };
+}
 
 async function analyze(r: ViralPost, opts: AnalyzeOpts = {}): Promise<"limit" | void> {
   const res = await fetch(`https://api.fxtwitter.com/status/${r.tweet_id}`, { headers: { "User-Agent": "ai-product-lab (viral reader)" }, signal: AbortSignal.timeout(20_000) });
@@ -199,7 +216,8 @@ async function analyze(r: ViralPost, opts: AnalyzeOpts = {}): Promise<"limit" | 
   if (opts.needShot && got?.kind === "limit") return "limit";
   const shot = got?.kind === "ok" ? got : null;
   if (opts.needShot && !shot) {
-    db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
+    if (opts.retag) markTagTried(r);
+    else db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
     return;
   }
   const link = linkUrl ? await linkMeta(linkUrl).catch(() => null) : null;
@@ -242,8 +260,10 @@ async function analyze(r: ViralPost, opts: AnalyzeOpts = {}): Promise<"limit" | 
 - takeaway: 別のプロダクトの投稿やLPに活かせることを1文
 - angle: アイデアの切り口を1文。題材は抽象化し、このアプリと同じものを作る方向にしない（例: 機能より「〇〇したくなる気持ち」を売る）。アニメ・漫画・ゲームなど既存の作品を題材にして伸びた投稿は、作品名やキャラを書かず、借りられる「誰もが知る型」（どんな場面・展開・言い回しの構造か）として書く
 share のときは、hook に「シェア文の型」、visual に「シェアされる結果の見せ方（OGP画像など）」、takeaway に「ツールの結果をシェアされやすくする作り方」を書く。
+作ったもの自体を、次の物差しでも記録する（週ごとに全体をまとめ、伸びるものの傾向を見るため。share のときも、シェアされた作品について書く）:
+${funScaleText()}
 推測で書くところは言い切らない。launch でも share でもない投稿（作ったものと関係のない話題など）なら、why に「参考にならない」と書く。
-出力はJSONのみ: {"type":"launch","aim":"spread","app":"","genre":"","format":"","hook":"","visual":"","why":"","takeaway":"","angle":""}`,
+出力はJSONのみ: {"type":"launch","aim":"spread","app":"","genre":"","format":"","hook":"","visual":"","why":"","takeaway":"","angle":"","fun":"look","polish":"high","traits":["one_verb"]}`,
     content,
     maxTokens: 4000,
   });
@@ -257,15 +277,32 @@ share のときは、hook に「シェア文の型」、visual に「シェア�
     app: String(v.app ?? "").slice(0, 200),
     genre: String(v.genre ?? ""), format: String(v.format ?? ""), hook: String(v.hook ?? ""), visual: String(v.visual ?? ""),
     why: String(v.why).slice(0, 300), takeaway: String(v.takeaway ?? "").slice(0, 200), angle: String(v.angle ?? "").slice(0, 200),
+    ...analysisTags(v, !!shot),
   };
   const useless = /参考にならない/.test(a.why);
   // 撮り直しで「参考にならない」となったときは、前のまとめと状態をそのまま残し、撮れなかったとして扱う（前は使えていた投稿を外さない。PR #312 の ai-review の指摘）
   if (opts.needShot && useless) {
-    db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
+    if (opts.retag) markTagTried(r);
+    else db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
     return;
   }
+  // 保存の直前に、データベースの今のまとめを読み、AI が書かなかった置き場・型・見た目は今の値を残す（読むのと書くのの間で待たない）
+  const cur = db().prepare("SELECT analysis FROM viral_posts WHERE id = ?").get(r.id) as { analysis: string | null } | undefined;
+  const kept = keepPrevTags(a, v, cur?.analysis ? (JSON.parse(cur.analysis) as ViralAnalysis) : null);
   // 外のサービスの上限で撮れなかったときは、撮れなかった印を付けない（空のまま。撮り直しが、次の日に撮る）
-  db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ?, shot_by = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(a), shot ? 1 : got?.kind === "limit" ? null : 0, shot ? "microlink" : null, r.id);
+  db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ?, shot_by = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(kept), shot ? 1 : got?.kind === "limit" ? null : 0, shot ? "microlink" : null, r.id);
+}
+
+// 新しいまとめで、AI が置き場・見た目を書かなかった（決めた値でなかった）・型を配列で返さなかったときは、前のまとめの値を残す
+// （文から先に付けた値を、画面での付け直しが空で上書きしないように。AI が空の配列をはっきり返したときは、それを使う。PR #346 の ai-review の指摘）
+export function keepPrevTags(a: ViralAnalysis, v: Record<string, unknown>, prev: ViralAnalysis | null): ViralAnalysis {
+  if (!prev) return a;
+  return {
+    ...a,
+    fun: a.fun ?? prev.fun ?? null,
+    polish: a.polish ?? prev.polish ?? null,
+    traits: Array.isArray(v.traits) ? a.traits : prev.traits ?? a.traits,
+  };
 }
 
 // ---- アイデアを出す日の検索 ----
@@ -471,6 +508,16 @@ const sqlNow = (now = Date.now()) => new Date(now).toISOString().slice(0, 19).re
 // まだ画面を撮っていない投稿（SHOT_TARGET）を、少しずつ撮ってまとめ直す（見回りごとに2件まで。12/4 に運営者が決めた）
 // 運営者が貼った投稿を新しい順に先に、そのあと自動の検索で拾った投稿をいいねの多い順に。外のサービスの1日の上限に届いたら、その日はやめる
 // 撮り直すまでは、アイデア出しには渡らない（page_shot が空）。まとめ直せなかった投稿は、前のまとめのまま撮れなかったとして残す（何度も試さない）
+// 見た目の作り込み（polish）を足す前にまとめた、画面を撮れていた投稿（画面を撮り直して付け直す対象。いいねの多い順）
+// 置き場と型は、backfillViralTags が文から先に付ける。見た目は実際の画面を見ないと分からないので、画面を撮り直して付ける
+export function retagRows(limit: number): ViralPost[] {
+  return db().prepare(
+    `SELECT * FROM viral_posts WHERE status = 'ok' AND page_shot = 1 AND analysis IS NOT NULL
+       AND json_type(analysis, '$.polish') IS NULL AND COALESCE(json_extract(analysis, '$.tagTried'), 0) = 0
+     ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`,
+  ).all(limit) as ViralPost[];
+}
+
 export async function backfillViralShots(n = 2, now = Date.now()): Promise<number> {
   if (aiPaused() || g.__aiLabViralShots) return 0;
   g.__aiLabViralShots = true;
@@ -479,16 +526,20 @@ export async function backfillViralShots(n = 2, now = Date.now()): Promise<numbe
       `SELECT * FROM viral_posts WHERE status = 'ok' AND page_shot IS NULL AND ${SHOT_TARGET}
        ORDER BY source != 'manual', CASE WHEN source = 'manual' THEN -id ELSE -COALESCE(likes, 0) END, id DESC LIMIT @n`,
     ).all({ now: sqlNow(now), n }) as ViralPost[];
+    // 撮り直しを待つ投稿がなければ、見た目の作り込みを足す前にまとめた、画面を撮れていた投稿に付け直す（いいねの多い順。12/7 に運営者が決めた）
+    const retag = rows.length < n ? (retagRows(n - rows.length)) : [];
     let done = 0;
-    for (const r of rows) {
+    for (const [r, isRetag] of [...rows.map((x) => [x, false] as const), ...retag.map((x) => [x, true] as const)]) {
       // 投稿を読み直す前に、今日まだ撮れるかを見る（上限・429 のあとに読み直して、読めずに「撮れなかった」にしないように。PR #313 の ai-review の指摘）
       if (!microlinkAvailable()) break;
       try {
-        if ((await analyze(r, { needShot: true })) === "limit") break;
+        if ((await analyze(r, { needShot: true, retag: isRetag })) === "limit") break;
         done++;
       } catch (e) {
-        db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
-        logEvent(null, "system", "viral-error", `話題の投稿の撮り直しができませんでした（前のまとめのまま残します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+        // 付け直しのときは、画面を撮れた印を残す（アイデア出しに渡せる投稿を減らさない）。もう試さない印だけを付ける
+        if (isRetag) markTagTried(r);
+        else db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
+        logEvent(null, "system", "viral-error", `話題の投稿の${isRetag ? "付け直し" : "撮り直し"}ができませんでした（前のまとめのまま残します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
       }
     }
     return done;
@@ -520,6 +571,57 @@ export async function backfillViralApps(): Promise<number> {
     upd.run(JSON.stringify({ ...(JSON.parse(r.analysis) as ViralAnalysis), app: typeof app === "string" ? app.slice(0, 200) : "" }), r.id);
   }
   return rows.length;
+}
+
+// 面白さの置き場と型を足す前にまとめた投稿に、保存してあるまとめと本文から付ける（1回に20件まで。5分ごとの見回りから呼ぶ。12/7 に運営者が決めた）
+// 見た目の作り込み（polish）は、実際の画面を見ないと分からないので付けない（画面を撮れた投稿は、backfillViralShots が撮り直して付ける）
+export const VIRAL_TAG_BATCH = 20;
+// call: AI の呼び出し（テストで差し替える）
+export async function backfillViralTags(call: typeof callJson = callJson): Promise<number> {
+  if (aiPaused()) return 0;
+  const rows = db().prepare(`SELECT id, text, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ${VIRAL_TAG_BATCH}`)
+    .all() as { id: number; text: string | null; analysis: string }[];
+  if (!rows.length) return 0;
+  // AI は答えたが形が違った（2回とも）ときは、空の答えとして先へ進める（同じ投稿を5分ごとに送り続けないように）。
+  // 呼び出し自体の失敗（通信など）は、次の見回りでやり直す（PR #346 の ai-review の指摘）
+  let out: Record<string, unknown>;
+  try {
+    out = await call<Record<string, unknown>>({
+      purpose: "話題の投稿の分析（置き場と型の追加）",
+      modelId: hasKey("anthropic") ? VIRAL_ANALYZE_MODEL : undefined,
+      system: `Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど）の投稿の本文と分析を読み、作ったもの自体を次の物差しで記録します（週ごとに全体をまとめ、伸びるものの傾向を見るため）。
+${funScaleText().split("\n").filter((l) => !l.startsWith("- polish")).join("\n")}
+本文と分析から読み取れることだけで決める。分からなければ fun は空、traits は空の配列にする。
+形式: {"items":[{"id":番号,"fun":"look など（分からなければ空）","traits":["one_verb"]}]}`,
+      user: external(rows.map((r) => { const a = JSON.parse(r.analysis) as ViralAnalysis; return `【${r.id}】${a.app ? `何か: ${a.app} / ` : ""}ジャンル: ${a.genre} / 形: ${a.format} / 見せ方: ${a.visual}\n本文: ${(r.text ?? "").slice(0, 300)}`; }).join("\n\n")),
+      validate: (v): v is Record<string, unknown> => isObj(v),
+    });
+  } catch (e) {
+    if (!(e instanceof AiOutputError)) throw e;
+    out = {};
+    logEvent(null, "system", "viral-error", `話題の投稿の置き場と型を読み取れなかったので、${rows.length}件を空のまま進めました`);
+  }
+  applyViralTags(rows.map((r) => r.id), Array.isArray(out.items) ? out.items : []);
+  return rows.length;
+}
+
+// AI の答えを、今回の対象の投稿に書き足す（backfillViralTags。テストのため分けている）
+// - 答えは1件ずつ、形（オブジェクト）と番号（今回の対象の整数）を確かめ、合わないものは無視する（PR #346 の ai-review の指摘）
+// - 答えがなかった投稿も空で埋める（次の見回りで同じ投稿を読み直さないように）
+// - 読んだ時点のまとめで丸ごと上書きせず、データベースの中の今のまとめに、置き場と型だけを書き足す。保存の時点で置き場がもう付いていれば書かない
+//   （画面を撮り直して付け直す処理が、同じ投稿を同時に扱っても、相手が付けた値を消さないように。PR #346 の ai-review の指摘）。見た目（polish）は触らない
+export function applyViralTags(ids: number[], items: unknown[]): void {
+  const answers = new Map<number, Record<string, unknown>>();
+  for (const x of items) {
+    if (!isObj(x)) continue;
+    const id = typeof x.id === "number" ? x.id : typeof x.id === "string" && /^\d+$/.test(x.id) ? Number(x.id) : NaN;
+    if (Number.isInteger(id) && ids.includes(id) && !answers.has(id)) answers.set(id, x);
+  }
+  const upd = db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.fun', ?, '$.traits', json(?)) WHERE id = ? AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL");
+  for (const id of ids) {
+    const t = answers.get(id);
+    upd.run(parseFunPlace(t?.fun), JSON.stringify(parseTraits(t?.traits)), id);
+  }
 }
 
 // 運営者が貼った投稿のうち、いいねの数と関係なく先に渡す数（新しい順。いいねが少なくても面白そうな投稿も貼るので、渡す8件すべてを使ってよい。12/4 に運営者が決めた）
