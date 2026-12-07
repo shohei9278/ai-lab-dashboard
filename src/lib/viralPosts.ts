@@ -199,8 +199,11 @@ export function markTagTried(r: Pick<ViralPost, "id">) {
 }
 
 // AI のまとめから、面白さの置き場・見た目の作り込み・型を取り出す（決めた値だけ。見た目は、実際の画面を見たときだけ残す）
-export function analysisTags(v: Record<string, unknown>, sawPage: boolean): Pick<ViralAnalysis, "fun" | "polish" | "traits" | "scaleV"> {
-  return { fun: parseFunPlace(v.fun), polish: sawPage ? parsePolish(v.polish) : null, traits: parseTraits(v.traits), scaleV: FUN_SCALE_VERSION };
+// 型の答えがはっきりしているか（配列で、知らない名前だけではない。はっきり空の配列は「型なし」としてよい）
+export const clearTraits = (raw: unknown) => Array.isArray(raw) && !(raw.length > 0 && parseTraits(raw).length === 0);
+// 型の答えがはっきりしないときは「型が分からない」（traitsUnknown）の印を付け、数えない（「どの型もない」と混ぜない。PR #350 の ai-review の指摘）
+export function analysisTags(v: Record<string, unknown>, sawPage: boolean): Pick<ViralAnalysis, "fun" | "polish" | "traits" | "scaleV" | "traitsUnknown"> {
+  return { fun: parseFunPlace(v.fun), polish: sawPage ? parsePolish(v.polish) : null, traits: parseTraits(v.traits), scaleV: FUN_SCALE_VERSION, ...(clearTraits(v.traits) ? {} : { traitsUnknown: true }) };
 }
 // 今の物差しで付け直す必要がある（置き場がまだない・古い版で付けた）投稿の条件
 export const RETAG_SQL = `(json_type(analysis, '$.fun') IS NULL OR COALESCE(json_extract(analysis, '$.scaleV'), 1) < ${FUN_SCALE_VERSION})`;
@@ -309,14 +312,17 @@ ${funScaleText()}
 
 // 新しいまとめで、AI が置き場・見た目を書かなかった（決めた値でなかった）・型を配列で返さなかったときは、前のまとめの値を残す
 // （文から先に付けた値を、画面での付け直しが空で上書きしないように。AI が空の配列をはっきり返したときは、それを使う。PR #346 の ai-review の指摘）
+// 型の答えがはっきりしないときに前の型を残す場合は、前の型の版と「型が分からない」の印も前のまま残す（今の物差しで付け直していないので、版を新しくしない。PR #350 の ai-review の指摘）
 export function keepPrevTags(a: ViralAnalysis, v: Record<string, unknown>, prev: ViralAnalysis | null): ViralAnalysis {
   if (!prev) return a;
-  return {
-    ...a,
-    fun: a.fun ?? prev.fun ?? null,
-    polish: a.polish ?? prev.polish ?? null,
-    traits: Array.isArray(v.traits) ? a.traits : prev.traits ?? a.traits,
-  };
+  const out: ViralAnalysis = { ...a, fun: a.fun ?? prev.fun ?? null, polish: a.polish ?? prev.polish ?? null };
+  if (!clearTraits(v.traits) && prev.traits) {
+    out.traits = prev.traits;
+    out.scaleV = prev.scaleV;
+    if (prev.traitsUnknown) out.traitsUnknown = true;
+    else delete out.traitsUnknown;
+  }
+  return out;
 }
 
 // ---- アイデアを出す日の検索 ----
@@ -643,18 +649,21 @@ export function applyViralTags(ids: number[], items: unknown[]): void {
   // 置き場がまだない投稿: 置き場と型を付ける。古い版の物差しで付けた投稿: 型だけを付け直す（置き場は前のまま。画面を見て付けたものを、文から付けた値で上書きしない）
   // 付け直しは、はっきりした答え（型が配列で、知らない名前だけではない）があるときだけ書き換える。答えが欠けたら前の型のまま
   // VIRAL_RETAG_TRIES 回までやり直し、それでもだめなら版だけを新しくして「型が分からない」（traitsUnknown）の印を付け、数えない（PR #350 の ai-review の指摘）
-  const fresh = db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.fun', ?, '$.traits', json(?), '$.scaleV', ?) WHERE id = ? AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL");
+  // 打ち切るときは、やり直しの回数を消す（次に版を上げたとき、また VIRAL_RETAG_TRIES 回やり直せるように）
+  // 初めて付けるときも、型の答えがはっきりしなければ「型が分からない」の印を付ける（PR #350 の ai-review の指摘）
+  const fresh = db().prepare("UPDATE viral_posts SET analysis = CASE WHEN ? THEN json_set(analysis, '$.fun', ?, '$.traits', json(?), '$.scaleV', ?) ELSE json_set(analysis, '$.fun', ?, '$.traits', json(?), '$.scaleV', ?, '$.traitsUnknown', json('true')) END WHERE id = ? AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL");
   const oldScale = "analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NOT NULL AND COALESCE(json_extract(analysis, '$.scaleV'), 1) < ?";
   const retag = db().prepare(`UPDATE viral_posts SET analysis = json_remove(json_set(analysis, '$.traits', json(?), '$.scaleV', ?), '$.retagTries', '$.traitsUnknown') WHERE id = ? AND ${oldScale}`);
   const miss = db().prepare(`UPDATE viral_posts SET analysis = CASE WHEN COALESCE(json_extract(analysis, '$.retagTries'), 0) + 1 >= ?
-      THEN json_set(analysis, '$.scaleV', ?, '$.traitsUnknown', json('true'))
+      THEN json_remove(json_set(analysis, '$.scaleV', ?, '$.traitsUnknown', json('true')), '$.retagTries')
       ELSE json_set(analysis, '$.retagTries', COALESCE(json_extract(analysis, '$.retagTries'), 0) + 1) END
     WHERE id = ? AND ${oldScale}`);
   for (const id of ids) {
     const t = answers.get(id);
     const traits = parseTraits(t?.traits);
-    if (fresh.run(parseFunPlace(t?.fun), JSON.stringify(traits), FUN_SCALE_VERSION, id).changes) continue;
-    const clear = Array.isArray(t?.traits) && !(t.traits.length > 0 && traits.length === 0);
+    const clear = clearTraits(t?.traits);
+    const fun = parseFunPlace(t?.fun);
+    if (fresh.run(clear ? 1 : 0, fun, JSON.stringify(traits), FUN_SCALE_VERSION, fun, JSON.stringify(traits), FUN_SCALE_VERSION, id).changes) continue;
     if (clear) retag.run(JSON.stringify(traits), FUN_SCALE_VERSION, id, FUN_SCALE_VERSION);
     else miss.run(VIRAL_RETAG_TRIES, FUN_SCALE_VERSION, id, FUN_SCALE_VERSION);
   }
