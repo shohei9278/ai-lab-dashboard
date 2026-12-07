@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { ignoreComment, sendReply, syncComments } from "@/lib/snsComments";
 import { logEvent } from "@/lib/loop";
 import { SNS_PLATFORMS } from "@/lib/growth";
+import { isPostMedia } from "@/lib/postStats";
 
 // SNS投稿の下書き・編集・投稿済みの記録
 export async function POST(req: Request) {
@@ -20,8 +21,9 @@ export async function POST(req: Request) {
       case "add":
         if (!text.trim()) throw new Error("本文を書いてください");
         return NextResponse.json({
+          // media: 投稿に付けるもの（video / image / none。分からなければ空）。効いた手の集計の添付の型（提案箱 #175）
           // angle: 切り口（遊ぶ様子の動画の投稿文から作るときなど。40文字まで）。人の下書きとして入れる（AIの下書きにすると、自動投稿が動画なしで使ってしまう）
-          id: addPost(Number(body.projectId), text.trim().slice(0, 1000), "human", typeof body.angle === "string" && body.angle.trim() ? body.angle.trim().slice(0, 40) : null, typeof body.platform === "string" && body.platform in SNS_PLATFORMS ? body.platform : "x"),
+          id: addPost(Number(body.projectId), text.trim().slice(0, 1000), "human", typeof body.angle === "string" && body.angle.trim() ? body.angle.trim().slice(0, 40) : null, typeof body.platform === "string" && body.platform in SNS_PLATFORMS ? body.platform : "x", isPostMedia(body.media) ? body.media : null),
         });
       case "update":
         updatePostText(Number(body.id), text);

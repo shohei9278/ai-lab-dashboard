@@ -143,6 +143,53 @@ ${recent.map(fmtPlaceType).join("\n") || "- （直近14日の宣伝の投稿は�
 ${all.map(fmtPlaceType).join("\n")}`;
 }
 
+// ---- 場所×案件の型×添付の型ごとの、投稿の成績（提案箱 #175） ----
+// 遊ぶ様子の動画を付けた投稿と、文字だけの投稿で、来た人の数が大きく違うことがある。添付の型で分けないと、動画の効き方を判断に使えない
+// 人が手で出した投稿（遊ぶ様子の動画を付けて出したものなど）も入れる。添付の型が残っていない投稿は「添付の記録なし」にまとめる
+
+export const POST_MEDIA = { video: "遊ぶ様子の動画", image: "静止画", none: "文字だけ" } as const;
+export type PostMedia = keyof typeof POST_MEDIA;
+export const isPostMedia = (v: unknown): v is PostMedia => typeof v === "string" && Object.hasOwn(POST_MEDIA, v); // in は継承した名前（constructor など）も通すため使わない
+
+export type MediaRow = { platform: string; type: ProjectType; media: PostMedia | null; label: string; n: number; visits: number; signups: number; uses: number };
+
+export function mediaStats(days?: number): MediaRow[] {
+  const rows = db().prepare(
+    `SELECT s.platform, p.kind, p.aim, s.media, COUNT(*) AS n, COALESCE(SUM(s.visits), 0) AS visits, COALESCE(SUM(s.conversions), 0) AS conv
+     FROM sns_posts s JOIN projects p ON p.id = s.project_id
+     WHERE s.status = 'posted' AND p.demo = 0${days ? " AND s.posted_at >= datetime('now', ?)" : ""}
+     GROUP BY s.platform, p.kind, p.aim, s.media`,
+  ).all(...(days ? [`-${days} days`] : [])) as { platform: string; kind: string; aim: string | null; media: string | null; n: number; visits: number; conv: number }[];
+  const m = new Map<string, MediaRow>();
+  for (const r of rows) {
+    const type = projectType(r);
+    const media = isPostMedia(r.media) ? r.media : null;
+    const k = `${r.platform}:${type}:${media ?? ""}`;
+    const row = m.get(k) ?? { platform: r.platform, type, media, label: `${PLATFORM_LABEL[r.platform] ?? r.platform}×${PROJECT_TYPE_LABEL[type]}×${media ? POST_MEDIA[media] : "添付の記録なし"}`, n: 0, visits: 0, signups: 0, uses: 0 };
+    row.n += r.n;
+    row.visits += r.visits;
+    if (type === "lp") row.signups += r.conv;
+    else row.uses += r.conv;
+    m.set(k, row);
+  }
+  // 同じ場所×案件の型を並べ、その中は件数の多い順
+  return [...m.values()].sort((a, b) => a.platform.localeCompare(b.platform) || a.type.localeCompare(b.type) || b.n - a.n);
+}
+
+const fmtMedia = (r: MediaRow) =>
+  `- ${r.label}: 投稿${r.n}件・訪問${r.visits}人（1件あたり${(r.visits / r.n).toFixed(1)}人）・${r.type === "lp" ? `登録${r.signups}` : `利用${r.uses}`}`;
+
+export function mediaText(): string {
+  const all = mediaStats();
+  if (!all.length) return "";
+  const recent = mediaStats(14);
+  return `投稿の成績（場所×案件の型×添付の型。人が手で出した投稿も含む。「添付の記録なし」は、添付の型を残す前の投稿などで、何を付けたか分からない。件数が少ない組は偶然の可能性が高いので、1〜2件の組の数字だけで添付の型の良し悪しを決めない）:
+直近14日:
+${recent.map(fmtMedia).join("\n") || "- （直近14日の投稿はない）"}
+これまでの全部:
+${all.map(fmtMedia).join("\n")}`;
+}
+
 // アイデア出しに渡す文（12/3 に運営者が決めた。案の channel（最初の届け方）を、どこで何が効いたかを知ったうえで書いてもらうため）
 export function postStatsIdeaText(): string {
   const t = postStatsText();
@@ -158,9 +205,10 @@ export function postStatsText(): string {
   const s = postStats();
   if (!s.total) return "";
   const pt = placeTypeText();
+  const md = mediaText();
   return `効いた手の集計（これまでの全投稿。件数が少ない組み合わせは偶然の可能性が高い）:
 ${BOT_VISIT_NOTE}
-${pt ? `${pt}\n` : ""}場所と種類:
+${pt ? `${pt}\n` : ""}${md ? `${md}\n` : ""}場所と種類:
 ${s.byPlace.map(fmt).join("\n")}
 時間帯（日本時間）:
 ${s.byTime.map(fmt).join("\n")}

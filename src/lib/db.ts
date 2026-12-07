@@ -1000,6 +1000,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["viral_posts", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない投稿を先に渡す（viralPosts.ts の ideaViral）
   ["viral_posts", "page_shot", "INTEGER"], // 1 = 本文のリンク先の画面を撮って、まとめの AI に見せた / 0 = 撮れなかった・リンクがない / 空 = 撮る前に読んだ投稿（裏で撮り直す）。アイデア出しには 1 だけ渡す
   ["viral_posts", "shot_by", "TEXT"], // 画面を撮った所（'microlink' = 外の画面撮影サービス）。この列を足すとき、前に本番の中で撮れなかった印（page_shot = 0）を空に戻し、外のサービスで撮り直す（12/4 に運営者が決めた）
+  ["sns_posts", "media", "TEXT"], // 投稿に付けたもの（video = 遊ぶ様子の動画 / image = 静止画 / none = 文字だけ / 空 = 記録なし）。効いた手の集計の添付の型の軸（提案箱 #175）。列を足すとき、前の投稿を記録から埋められる範囲で埋める（backfillPostMedia）
 ];
 
 export function addColumns(conn: Database.Database) {
@@ -1022,9 +1023,30 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
         if (table === "plan_trials" && column === "started_at") conn.exec("UPDATE plan_trials SET started_at = created_at, legacy_clock = 1");
         // 本番の中のブラウザで撮れなかった・撮らなかった投稿（自動の検索の投稿など）を、外の画面撮影サービスで撮り直す
         if (table === "viral_posts" && column === "shot_by") conn.exec("UPDATE viral_posts SET page_shot = NULL WHERE page_shot = 0");
+        if (table === "sns_posts" && column === "media") backfillPostMedia(conn);
       })();
     }
   }
+}
+
+// 添付の型（sns_posts.media）を残す前の投稿を、記録から埋められる範囲で埋める（提案箱 #175）。分からない投稿は空のまま（記録なし）にする
+// - 公開したときの X の宣伝で、録画の動画・画面を付けたと経過に残した投稿（12/4 の一時期）は、その経過どおり（いちばん先に使う）
+// - 経過から分からず、遊ぶ様子の動画から作った投稿（切り口が「遊ぶ様子の動画」・本文が確かめを通った動画の投稿文の案と同じ）は動画
+// - そのほかのAIの自動投稿は文字だけ（自動の投稿は、上の時期のほかは画像・動画を付けていない）。ただし、付けていた時期（12/4）に出して、経過から分からない投稿は空のまま
+export function backfillPostMedia(conn: Database.Database) {
+  // 投稿の URL と一致する経過（実際に付けたものの記録）を先に使う。本文などからの推定は、残った行だけに使う（PR #344 のレビューの指摘）
+  // 経過は「<場所>に自動で投稿（…を付けた）: <本文>… <URL>」の形。印は、いちばん初めの「に自動で投稿」の直後（見出し）にあるときだけ使う
+  // （引用した本文の中に同じ文言があっても、実際に付けたものと取り違えない。PR #344 のレビューの指摘）
+  for (const [media, mark] of [["video", "（遊ぶ様子の動画を付けた）"], ["image", "（遊んだ結果の画面を付けた）"]]) {
+    conn.prepare(`UPDATE sns_posts SET media = ? WHERE media IS NULL AND status = 'posted' AND post_url IS NOT NULL
+      AND EXISTS (SELECT 1 FROM events e WHERE e.kind = 'sns-post' AND instr(e.message, 'に自動で投稿') > 0
+        AND instr(e.message, 'に自動で投稿' || ? || ': ') = instr(e.message, 'に自動で投稿')
+        AND substr(e.message, -length(sns_posts.post_url)) = sns_posts.post_url)`).run(media, mark);
+  }
+  conn.exec(`UPDATE sns_posts SET media = 'video' WHERE media IS NULL AND status = 'posted' AND (angle = '遊ぶ様子の動画'
+    OR EXISTS (SELECT 1 FROM play_videos v WHERE v.project_id = sns_posts.project_id AND v.ok = 1 AND trim(v.caption) <> '' AND trim(v.caption) = trim(sns_posts.text)))`);
+  conn.exec(`UPDATE sns_posts SET media = 'none' WHERE media IS NULL AND status = 'posted' AND author = 'ai' AND post_url IS NOT NULL
+    AND NOT (posted_at >= '2026-12-04 00:00:00' AND posted_at < '2026-12-05 00:00:00')`);
 }
 
 // 前の形の予約公開の経過（auto-publish の本文の最後に、AI が決めた時刻の理由が入っていた）を、今の形に直す
