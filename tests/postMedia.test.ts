@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import Database from "better-sqlite3";
 import { backfillPostMedia, db } from "../src/lib/db";
-import { mediaStats, postStatsText } from "../src/lib/postStats";
+import { isPostMedia, mediaStats, postStatsText } from "../src/lib/postStats";
 import { addPost } from "../src/lib/sns";
 
 // 投稿の成績を「動画・画像・文字だけ」で分ける（提案箱 #175）
@@ -44,6 +44,17 @@ test("場所×案件の型×添付の型ごとに、直近14日とこれまで�
   assert.match(text, /Threads×事前登録LP×静止画: 投稿1件・訪問3人（1件あたり3.0人）・登録1/);
 });
 
+test("添付の型は3つの値だけを通し、継承した名前（constructor など）は通さない", () => {
+  for (const v of ["video", "image", "none"]) assert.equal(isPostMedia(v), true);
+  for (const v of ["constructor", "toString", "__proto__", "hasOwnProperty", "", "VIDEO", null, 1]) assert.equal(isPostMedia(v), false);
+  // 記録に3つ以外の値が残っていても、集計では「添付の記録なし」に入れる
+  db().prepare("DELETE FROM sns_posts").run();
+  post(project("tool", "spread"), { media: "constructor" });
+  const rows = mediaStats();
+  assert.deepEqual(rows.map((r) => [r.media, r.n]), [[null, 1]]);
+  assert.match(rows[0].label, /添付の記録なし/);
+});
+
 test("投稿を作るときに、付けるものを残す", () => {
   const play = project("tool", "spread");
   const id = addPost(play, "動画の投稿文", "human", "遊ぶ様子の動画", "x", "video");
@@ -65,12 +76,16 @@ test("前の投稿の添付の型を、記録から埋められる範囲で埋�
   ins.run(5, 2, null, "d", "ai", "2026-12-04 09:00:00", "https://x.com/i/web/status/20"); // 12/4 で経過から分からない → 空のまま
   ins.run(6, 2, null, "e", "ai", "2026-12-01 09:00:00", "https://threads.net/p/1"); // ふだんの自動投稿 → 文字だけ
   ins.run(7, 2, null, "f", "human", "2026-12-01 09:00:00", null); // 人の投稿で分からない → 空のまま
+  ins.run(8, 1, null, "動画の投稿文の案", "ai", "2026-12-04 10:00:00", "https://x.com/i/web/status/30"); // 本文は動画の投稿文の案と同じでも、経過に静止画を付けたと残っていれば静止画
+  ins.run(9, 1, "遊ぶ様子の動画", "g", "ai", "2026-12-04 11:00:00", "https://x.com/i/web/status/40"); // 切り口が動画でも、経過に静止画と残っていれば静止画
   conn.prepare("INSERT INTO play_videos VALUES (1, '動画の投稿文の案', 1)").run();
-  conn.prepare("INSERT INTO events VALUES ('sns-post', ?), ('sns-post', ?)").run(
+  conn.prepare("INSERT INTO events VALUES ('sns-post', ?), ('sns-post', ?), ('sns-post', ?), ('sns-post', ?)").run(
     "Xに自動で投稿（遊ぶ様子の動画を付けた）: b… https://x.com/i/web/status/10",
     "Xに自動で投稿（遊んだ結果の画面を付けた）: c… https://x.com/i/web/status/1",
+    "Xに自動で投稿（遊んだ結果の画面を付けた）: 動画の投稿文の案… https://x.com/i/web/status/30",
+    "Xに自動で投稿（遊んだ結果の画面を付けた）: g… https://x.com/i/web/status/40",
   );
   backfillPostMedia(conn);
   const got = Object.fromEntries((conn.prepare("SELECT id, media FROM sns_posts").all() as { id: number; media: string | null }[]).map((r) => [r.id, r.media]));
-  assert.deepEqual(got, { 1: "video", 2: "video", 3: "video", 4: "image", 5: null, 6: "none", 7: null });
+  assert.deepEqual(got, { 1: "video", 2: "video", 3: "video", 4: "image", 5: null, 6: "none", 7: null, 8: "image", 9: "image" });
 });

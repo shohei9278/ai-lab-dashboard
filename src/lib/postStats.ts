@@ -149,7 +149,7 @@ ${all.map(fmtPlaceType).join("\n")}`;
 
 export const POST_MEDIA = { video: "遊ぶ様子の動画", image: "静止画", none: "文字だけ" } as const;
 export type PostMedia = keyof typeof POST_MEDIA;
-export const isPostMedia = (v: unknown): v is PostMedia => typeof v === "string" && v in POST_MEDIA;
+export const isPostMedia = (v: unknown): v is PostMedia => typeof v === "string" && Object.hasOwn(POST_MEDIA, v); // in は継承した名前（constructor など）も通すため使わない
 
 export type MediaRow = { platform: string; type: ProjectType; media: PostMedia | null; label: string; n: number; visits: number; signups: number; uses: number };
 

@@ -1030,16 +1030,17 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
 }
 
 // 添付の型（sns_posts.media）を残す前の投稿を、記録から埋められる範囲で埋める（提案箱 #175）。分からない投稿は空のまま（記録なし）にする
-// - 遊ぶ様子の動画から作った投稿（切り口が「遊ぶ様子の動画」・本文が確かめを通った動画の投稿文の案と同じ）は動画
-// - 公開したときの X の宣伝で、録画の動画・画面を付けたと経過に残した投稿（12/4 の一時期）は、その経過どおり
+// - 公開したときの X の宣伝で、録画の動画・画面を付けたと経過に残した投稿（12/4 の一時期）は、その経過どおり（いちばん先に使う）
+// - 経過から分からず、遊ぶ様子の動画から作った投稿（切り口が「遊ぶ様子の動画」・本文が確かめを通った動画の投稿文の案と同じ）は動画
 // - そのほかのAIの自動投稿は文字だけ（自動の投稿は、上の時期のほかは画像・動画を付けていない）。ただし、付けていた時期（12/4）に出して、経過から分からない投稿は空のまま
 export function backfillPostMedia(conn: Database.Database) {
-  conn.exec(`UPDATE sns_posts SET media = 'video' WHERE media IS NULL AND status = 'posted' AND (angle = '遊ぶ様子の動画'
-    OR EXISTS (SELECT 1 FROM play_videos v WHERE v.project_id = sns_posts.project_id AND v.ok = 1 AND trim(v.caption) <> '' AND trim(v.caption) = trim(sns_posts.text)))`);
+  // 投稿の URL と一致する経過（実際に付けたものの記録）を先に使う。本文などからの推定は、残った行だけに使う（PR #344 のレビューの指摘）
   for (const [media, mark] of [["video", "（遊ぶ様子の動画を付けた）"], ["image", "（遊んだ結果の画面を付けた）"]]) {
     conn.prepare(`UPDATE sns_posts SET media = ? WHERE media IS NULL AND status = 'posted' AND post_url IS NOT NULL
       AND EXISTS (SELECT 1 FROM events e WHERE e.kind = 'sns-post' AND instr(e.message, ?) > 0 AND substr(e.message, -length(sns_posts.post_url)) = sns_posts.post_url)`).run(media, mark);
   }
+  conn.exec(`UPDATE sns_posts SET media = 'video' WHERE media IS NULL AND status = 'posted' AND (angle = '遊ぶ様子の動画'
+    OR EXISTS (SELECT 1 FROM play_videos v WHERE v.project_id = sns_posts.project_id AND v.ok = 1 AND trim(v.caption) <> '' AND trim(v.caption) = trim(sns_posts.text)))`);
   conn.exec(`UPDATE sns_posts SET media = 'none' WHERE media IS NULL AND status = 'posted' AND author = 'ai' AND post_url IS NOT NULL
     AND NOT (posted_at >= '2026-12-04 00:00:00' AND posted_at < '2026-12-05 00:00:00')`);
 }
