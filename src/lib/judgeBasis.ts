@@ -114,9 +114,32 @@ export function aimJudgeLine(s: JudgeSettings & Pick<Settings, "spreadJudgeDays"
   return AIM_KEYS.map((a) => {
     const b = aimBasis(a, s);
     if (a === "spread") return `${AIMS[a].label} 公開から${s.spreadJudgeDays}日で遊んだ人${s.spreadHitPlays}人かシェア${s.spreadHitShares}件か、訪問${s.spreadMinVisits}人以上で利用率${Math.round(s.targetUseRate * 100)}%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問${b.visits}人か${b.days}日）`;
-    return `${AIMS[a].label} 訪問${b.visits}人か${b.days}日（${a === "demand" ? "登録" : "利用"}が0なら${earlyJudgeDays(b.days)}日）`;
+    return `${AIMS[a].label} 訪問${b.visits}人か${b.days}日（${a === "demand" ? "登録" : "利用"}が0なら${earlyJudgeDays(b.days)}日。${cutoffText(s)}）`;
   }).join(" / ");
 }
+
+// 「届かなかった」（訪問がごく少ない）とみなす訪問の線（ツールの判断に入る訪問の3割か20人の、多いほう。今は20人。loop.ts の classifyEnd・打ち切り）
+// 人が来たかを見る線なので、ツールでも LP でも同じにする（12/7 に運営者が決めた。前は LP だけ判断に入る訪問（200人）の3割の60人で、
+// 本番の LP 8件は14日目の訪問が1〜44人と、どれも届かず、中身に関係なく打ち切りになっていたため）
+export const unreachedVisits = (s: RateSettings) => Math.ceil(Math.max(20, judgeVisitsFor("tool", s) * 0.3));
+// 打ち切り: 公開からこの日数がたっても「届かなかった」線に届かない案件は、AI の判断を待たずに撤退にする（広がる以外・育てる段階の前。loop.ts の maybeAutoJudge）
+// （12/7 に運営者が決めた。広がる以外は、判断のたびに日数を数え直し、人が少なくて AI が「集客を見直す」「続ける」を選び続け、
+//   公開から1か月たっても撤退にならなかったため。公開から日数がたっても訪問が伸びないものは、そもそも魅力がないとみなす）
+// 日数は14日（運営者が決めた。本番の公開から21日以上たった17件では、訪問の97%が14日までに来ていて、20人に届いたものはどれも9日目までに届いていた）
+export const JUDGE_CUTOFF_DAYS = 14;
+// 早めの打ち切り: 公開から EARLY_CUTOFF_DAYS 日で、訪問が線の半分（今は10人）に届かなければ、14日を待たずに撤退にする
+// （運営者が決めた。本番の17件では、7日目に10人未満だった11件は、どれも14日目までに20人に届かなかった。3日目の訪問では見分けられなかった）
+export const EARLY_CUTOFF_DAYS = 7;
+// 公開からの日数（ageDays）で効いている打ち切りの線（なければ null）。14日を過ぎたら線、7日を過ぎたら線の半分
+export function cutoffLineFor(s: RateSettings, ageDays: number): { days: number; visits: number } | null {
+  const line = unreachedVisits(s);
+  if (ageDays >= JUDGE_CUTOFF_DAYS) return { days: JUDGE_CUTOFF_DAYS, visits: line };
+  if (ageDays >= EARLY_CUTOFF_DAYS) return { days: EARLY_CUTOFF_DAYS, visits: Math.ceil(line / 2) };
+  return null;
+}
+// 打ち切りの決まりの文（AI への基準の文・案件の画面に使う）
+export const cutoffText = (s: RateSettings) =>
+  `公開から${EARLY_CUTOFF_DAYS}日で訪問${Math.ceil(unreachedVisits(s) / 2)}人・${JUDGE_CUTOFF_DAYS}日で${unreachedVisits(s)}人に届かなければ撤退`;
 
 // 反応のない案件は、日数の目安を待たずに早めに判断する（12/2 に運営者が決めた。広がる以外・育てる段階の前だけ。loop.ts の maybeAutoJudge）
 // - 日数の目安の半分か EARLY_JUDGE_MAX_DAYS 日の、短いほう（12/5 に運営者が決めた。利用0が続くものを7日待つのはもったいないため）

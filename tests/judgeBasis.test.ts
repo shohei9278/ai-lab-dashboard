@@ -36,7 +36,7 @@ test("判断の基準: 訪問は目標の率から決まり（ツール30%なら
   assert.equal(judgeVisitsFor("tool", { targetUseRate: 0.3, targetSignupRate: 0.03 }), 20);
   assert.equal(judgeVisitsFor("lp", { targetUseRate: 0.3, targetSignupRate: 0.05 }), 120);
   assert.equal(judgeVisitsFor("tool", { targetUseRate: 0.25, targetSignupRate: 0.03 }), 24);
-  assert.match(aimJudgeLine(s), /広がる 公開から3日で遊んだ人20人かシェア3件か、訪問20人以上で利用率30%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問20人か7日） \/ 役に立つ 訪問20人か7日（利用が0なら3日） \/ また来てもらう 訪問20人か14日（利用が0なら3日） \/ 需要を確かめる 訪問200人か7日（登録が0なら3日）/);
+  assert.match(aimJudgeLine(s), /広がる 公開から3日で遊んだ人20人かシェア3件か、訪問20人以上で利用率30%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問20人か7日） \/ 役に立つ 訪問20人か7日（利用が0なら3日。公開から7日で訪問10人・14日で20人に届かなければ撤退） \/ また来てもらう 訪問20人か14日（利用が0なら3日。公開から7日で訪問10人・14日で20人に届かなければ撤退） \/ 需要を確かめる 訪問200人か7日（登録が0なら3日。公開から7日で訪問10人・14日で20人に届かなければ撤退）/);
   // 案件ごとに調整した日数があれば、それを使う。前に調整した訪問の人数は使わない
   const adj = judgeBasis(row({ aim: "return", judge_visits: 40, judge_days: 21, judge_reason: "週に1回しか使わない" }), s);
   assert.deepEqual([adj.visits, adj.days, adj.adjusted, adj.reason], [20, 21, true, "週に1回しか使わない"]);
