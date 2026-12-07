@@ -2,13 +2,13 @@ import { AiOutputError, GuardError, aiPaused, callClaude, callJson, isObj, isStr
 import { hasKey } from "./models";
 import { db, getSettings, saveSettings } from "./db";
 import { logEvent, newProjectBlock } from "./loop";
-import { X_READ_COST_USD, lagWindow, searchEach, searchSince, xConfigured, type XSearchPost } from "./xPost";
+import { lagWindow, recordSearchCosts, searchConfigured, searchEach, searchReadCostUsd, searchSince, type SearchVia, type XSearchPost } from "./xPost";
 import { WANT_QUERIES, searchWants } from "./userWants";
 import { external } from "./untrusted";
 import { safeGet } from "./pageShot";
 import { microlinkAvailable, microlinkShot } from "./microlinkShot";
 import { funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
-import { fetchReactions, twitterApiConfigured, type ReactionDeps, type ReactionTweet } from "./xReactions";
+import { TWITTERAPI_PAUSE_MS, TwitterApiUnavailable, fetchReactions, pauseTwitterApi, twitterApiUsable, type ReactionDeps, type ReactionTweet } from "./xReactions";
 
 // 話題の個人開発の投稿
 // あなたが貼ったURLと、アイデアを出す日の X の検索で拾った「伸びた投稿」を、AIが読んで「なぜ伸びたか」をまとめる。
@@ -30,7 +30,9 @@ export type ViralReaction = {
   tips: { what: string; count: number }[];
   wants: { what: string; count: number }[];
   share_form: string; takeaway: string;
-} | { at: string; n: number; none: true };
+} | { at: string; n: number; none: true; checked?: true; summaryFailed?: true };
+// summaryFailed: 反応は n 件読めたが、AI のまとめを読み取れなかった（「反応がなかった」とは別。PR #348 の ai-review の指摘）
+// checked: 反応を実際に読めて、少なかったと確かめた印（12/7 に足した。これがない「反応0件のなし」は、前に読み取りの失敗を「なし」と記録したもので、もう1回読み直す）
 export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string; fun?: FunPlace | null; polish?: PolishLevel | null; traits?: FunTrait[]; tagTried?: boolean; reaction?: ViralReaction };
 export type ViralPost = {
   id: number; at: string; tweet_id: string; url: string; source: "manual" | "search"; status: "queued" | "ok" | "error"; error: string | null;
@@ -349,6 +351,9 @@ export const VIRAL_MIN_LIKES = 20;
 export const VIRAL_PICKS = { ja: 14, en: 6 } as const;
 
 // 1回の検索（話題の投稿と「欲しい」の声）で読む投稿の数。X の API は、読んだ投稿1件ごとに費用がかかる
+// 1回の検索の費用の目安（円。読み取り先の1件の値段で見積もる。画面に出す）
+export const searchYen = (s: { viralPerQuery: number; wantsPerQuery: number; usdJpy?: number }) => Math.max(1, Math.round(searchReads(s) * searchReadCostUsd() * (s.usdJpy ?? 150)));
+
 export function searchReads(s: { viralPerQuery: number; wantsPerQuery: number }): number {
   return (VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length) * s.viralPerQuery + (s.wantsPerQuery > 0 ? WANT_QUERIES.length * s.wantsPerQuery : 0);
 }
@@ -363,6 +368,8 @@ export function pickViral(found: Found[], known: Set<string>, max: number): Foun
 export async function searchViral(since: string, until?: string): Promise<{ read: number; added: number; error?: string }> {
   const s = getSettings();
   let read = 0;
+  // 実際にかかった、読み取り先（twitterapi.io・X の公式）ごとの費用（xPost.ts の searchEach）
+  const costs: { via: SearchVia; usd: number }[] = [];
   try {
     const known = new Set((db().prepare("SELECT tweet_id FROM viral_posts").all() as { tweet_id: string }[]).map((x) => x.tweet_id));
     const score = (posts: XSearchPost[]): Found[] => posts.flatMap((p) => {
@@ -370,8 +377,12 @@ export async function searchViral(since: string, until?: string): Promise<{ read
       return m ? [{ id: p.id, likes: m.like_count, score: m.like_count + (m.bookmark_count ?? 0) * 2 + m.retweet_count * 3 }] : [];
     });
     const ja = await searchEach(VIRAL_QUERIES, s.viralPerQuery, since, (n) => { read += n; }, until);
+    costs.push(...ja.costs);
     // 日本語の検索が途中で失敗したら、英語は読まない（回数の上限などで続けて失敗するため）
-    const en = ja.error ? { posts: [] as XSearchPost[], error: undefined } : await searchEach(VIRAL_QUERIES_EN, s.viralPerQuery, since, (n) => { read += n; }, until);
+    const en = ja.error ? { posts: [] as XSearchPost[], error: undefined, costs: [], note: undefined } : await searchEach(VIRAL_QUERIES_EN, s.viralPerQuery, since, (n) => { read += n; }, until);
+    costs.push(...en.costs);
+    const note = ja.note ?? en.note;
+    if (note) logEvent(null, "system", "viral-error", note);
     const jaPicks = pickViral(score(ja.posts), known, VIRAL_PICKS.ja);
     const enPicks = pickViral(score(en.posts), new Set([...known, ...jaPicks.map((x) => x.id)]), VIRAL_PICKS.en);
     const added = queueViral([...jaPicks, ...enPicks].map((x) => `https://x.com/i/web/status/${x.id}`), "search");
@@ -382,7 +393,7 @@ export async function searchViral(since: string, until?: string): Promise<{ read
     return { read, added, error };
   } finally {
     // 読んだ分だけ費用がかかる（失敗しても、それまでに読んだ分は記録する）
-    if (read) db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, ?, 'x-api', 0, 0, ?, NULL)").run("Xで話題の投稿を検索", read * X_READ_COST_USD);
+    recordSearchCosts("Xで話題の投稿を検索", costs);
   }
 }
 
@@ -486,7 +497,7 @@ export function viralSearchPause(block: () => string | null = () => newProjectBl
 
 export async function maybeScheduledSearch(now = Date.now()): Promise<void> {
   const s = getSettings();
-  if (!s.viralSearch || s.killSwitch || !xConfigured() || !searchDue(s.lastViralSearch, s.viralEveryDays, now)) return;
+  if (!s.viralSearch || s.killSwitch || !searchConfigured() || !searchDue(s.lastViralSearch, s.viralEveryDays, now)) return;
   // アイデア出しが休んでいて、まだ渡していない材料が残っているなら、検索を見送る（次の検索の日は進めない。アイデア出しが再開したら、すぐ検索する）
   const pause = viralSearchPause();
   if (pause) {
@@ -638,13 +649,17 @@ export function applyViralTags(ids: number[], items: unknown[]): void {
 // 1件あたり、読み取り約0.02ドル・まとめ（Sonnet）約0.04ドル。見回りごとに1件（呼び出しの間を空けるので、1件に1分ほどかかる）
 export const VIRAL_REACTION_MIN_LIKES = 5000;
 export const VIRAL_REACTION_DAYS = 30;
-export const VIRAL_REACTIONS_PER_DAY = 5;
+// 1日の上限は40件（12/7 に運営者が、たまっていた約35件を先に読み終えると決めた。対象はいいね5千以上・30日以内の投稿だけで、
+// 読み終えたあとは、検索で新しく取り込んだ大きな投稿の分しか増えないので、ふだんは数件。1件あたり約0.06ドル）
+export const VIRAL_REACTIONS_PER_DAY = 40;
 export const VIRAL_REACTION_ROWS = 120;
 
 export function reactionTargets(limit: number): ViralPost[] {
   return db().prepare(
     `SELECT * FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND COALESCE(likes, 0) >= ? AND at >= datetime('now', ?)
-       AND json_type(analysis, '$.reaction') IS NULL
+       AND (json_type(analysis, '$.reaction') IS NULL
+         OR (json_extract(analysis, '$.reaction.none') = 1 AND json_extract(analysis, '$.reaction.n') = 0 AND json_type(analysis, '$.reaction.checked') IS NULL))
+       AND COALESCE(json_extract(analysis, '$.reactionRetryAt'), '') <= datetime('now')
      ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`,
   ).all(VIRAL_REACTION_MIN_LIKES, `-${VIRAL_REACTION_DAYS} days`, limit) as ViralPost[];
 }
@@ -691,35 +706,53 @@ export function parseReaction(v: Record<string, unknown>, n: number, media: { vi
   };
 }
 
+// 反応を1件も読めなかった（読み取りの失敗。「なし」とは決めない）
+export class ReactionReadError extends Error {}
+
 // 1件の反応を読んでまとめ、まとめに書き足す（今のまとめの他の項目は触らない）
 export async function readReaction(r: ViralPost, deps: ReactionDeps & { call?: typeof callJson } = {}): Promise<void> {
   const a = JSON.parse(r.analysis ?? "{}") as ViralAnalysis;
   const got = await fetchReactions(r.tweet_id, firstLinkOf(r.text ?? ""), r.author?.replace(/^@/, "") ?? null, deps);
-  db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, '話題の投稿の反応の読み取り', 'twitterapi-io', 0, 0, ?, ?)").run(got.costUsd, got.errors.length ? got.errors.join(" / ").slice(0, 300) : null);
+  // 費用は先に残す（支払いの問題で止めるときも、それまでに読めた分はかかっている。PR #348 の ai-review の指摘）
+  if (got.costUsd > 0 || got.errors.length) db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, '話題の投稿の反応の読み取り', 'twitterapi-io', 0, 0, ?, ?)").run(got.costUsd, got.errors.length ? got.errors.join(" / ").slice(0, 300) : null);
+  if (got.unavailable) throw new TwitterApiUnavailable(got.unavailable);
   const { lines, media } = reactionLines(got.tweets);
+  // 読めなかった窓口が残っていて、反応が少ないときは、「なし」と決めずに投げる（次の日に読み直す。一部だけ読めて少なかったときも。PR #348 の ai-review の指摘）
+  if (got.errors.length && lines.length < 5) throw new ReactionReadError(`反応を読めませんでした: ${got.errors.join(" / ").slice(0, 200)}`);
   const save = (rx: ViralReaction) => db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.reaction', json(?)) WHERE id = ?").run(JSON.stringify(rx), r.id);
-  // 反応がほとんどないときは、AI を呼ばずに「なし」と残す（読み直さない）
+  // 反応がほとんどないときは、AI を呼ばずに「なし」と残す（読めて少なかったと確かめた印を付け、読み直さない）
   if (lines.length < 5) {
-    save({ at: new Date().toISOString(), n: lines.length, none: true });
+    save({ at: new Date().toISOString(), n: lines.length, none: true, checked: true });
     return;
   }
-  const out = await (deps.call ?? callJson)<Record<string, unknown>>({
-    purpose: "話題の投稿の反応のまとめ",
-    // Sonnet でまとめる（鍵がなければ、見回りの側で読み取りを始めない）
-    modelId: VIRAL_ANALYZE_MODEL,
-    system: `Xで伸びた、個人が作ったもの（アプリ・ツール・遊びなど）への反応（返信・引用・遊んだ人のシェア）を読み、作ったもののどこが人を動かしたかをまとめます。
+  let out: Record<string, unknown>;
+  try {
+    out = await (deps.call ?? callJson)<Record<string, unknown>>({
+      purpose: "話題の投稿の反応のまとめ",
+      // Sonnet でまとめる（鍵がなければ、見回りの側で読み取りを始めない）
+      modelId: VIRAL_ANALYZE_MODEL,
+      system: `Xで伸びた、個人が作ったもの（アプリ・ツール・遊びなど）への反応（返信・引用・遊んだ人のシェア）を読み、作ったもののどこが人を動かしたかをまとめます。
 決まり: 反応に書かれていることだけで書く。件数は数えて書く（だいたいでよい）。例は反応の文を20文字以内に縮めて添える。作品への評価や推測を足さない。作品と関係のない反応は数えない。
 形式: {"moments":[{"what":"語られ・シェアされている瞬間（例: 特殊演出が出た・大当たりが出た）","count":件数,"examples":["…"]}],"tips":[{"what":"語られているコツ・攻略","count":件数}],"wants":[{"what":"要望・不満・不具合","count":件数}],"share_form":"シェアの形（結果の画面・動画・数字の入った定型文など）の特徴を1文","takeaway":"ほかの作品を作るときに活かせることを2文以内"}`,
-    user: `作ったもの: ${a.app || a.genre}\n反応（いいねの多い順・${lines.length}件。付いていた画像 ${media.image}件・動画 ${media.video}件）:\n${external(lines.join("\n"))}`,
-    validate: (v): v is Record<string, unknown> => isObj(v),
-  });
+      user: `作ったもの: ${a.app || a.genre}\n反応（いいねの多い順・${lines.length}件。付いていた画像 ${media.image}件・動画 ${media.video}件）:\n${external(lines.join("\n"))}`,
+      validate: (v): v is Record<string, unknown> => isObj(v),
+    });
+  } catch (e) {
+    // 予算の上限・緊急停止などは投げる（読み直す）。AI の答えを読めなかったときは、「まとめ失敗」として読めた件数と一緒に残す
+    //（「反応がなかった」とは別。毎日まとめ直しはしない。PR #348 の ai-review の指摘）
+    if (e instanceof GuardError) throw e;
+    save({ at: new Date().toISOString(), n: lines.length, none: true, checked: true, summaryFailed: true });
+    logEvent(null, "system", "viral-error", `話題の投稿への反応（${lines.length}件）をまとめられませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+    return;
+  }
   save(parseReaction(out, lines.length, media));
 }
 
 // 見回りから呼ぶ（裏で進める。重ならないよう止める）。鍵がない・緊急停止・予算の上限・1日の上限なら何もしない
 export async function backfillViralReactions(deps: ReactionDeps & { call?: typeof callJson } = {}): Promise<number> {
   // まとめる Sonnet が使えないときは、有料の読み取りを始めない（PR #347 の ai-review の指摘）
-  if (!twitterApiConfigured() || !hasKey("anthropic") || aiPaused() || g.__aiLabViralReactions) return 0;
+  // 鍵がない・支払いや鍵の問題で止めている間（検索と共有する）は読みに行かない
+  if (!twitterApiUsable() || !hasKey("anthropic") || aiPaused() || g.__aiLabViralReactions) return 0;
   if (reactionsToday() >= VIRAL_REACTIONS_PER_DAY) return 0;
   const [r] = reactionTargets(1);
   if (!r) return 0;
@@ -732,9 +765,21 @@ export async function backfillViralReactions(deps: ReactionDeps & { call?: typeo
       return 1;
     } catch (e) {
       if (e instanceof GuardError) return 0;
-      // AI は答えたが読めなかった・反応を読めなかったときは、「なし」と残して先へ進む（同じ投稿を毎日読み直さない）
-      db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.reaction', json(?)) WHERE id = ?").run(JSON.stringify({ at: new Date().toISOString(), n: 0, none: true }), r.id);
-      logEvent(null, "system", "viral-error", `話題の投稿への反応を読めませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+      // 支払い・鍵の問題: 「なし」と決めず、しばらく読みに行かない（入金・鍵が直れば、次に読む）
+      if (e instanceof TwitterApiUnavailable) {
+        pauseTwitterApi();
+        logEvent(null, "system", "viral-error", `${e.message.slice(0, 200)}。twitterapi.io を${TWITTERAPI_PAUSE_MS / 3_600_000}時間使いません（話題の投稿の検索は X の公式で読みます）`);
+        return 0;
+      }
+      // 読めなかった窓口が残っていて反応が少ない: 「なし」と決めず、次の日まで待ってから読み直す（同じ日に同じ投稿を読み直して、1日の上限を使い切らないように。PR #348 の ai-review の指摘）
+      if (e instanceof ReactionReadError) {
+        db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.reactionRetryAt', datetime('now', '+1 day')) WHERE id = ?").run(r.id);
+        logEvent(null, "system", "viral-error", `話題の投稿への反応を読めませんでした（次の日に読み直します）: ${e.message.slice(0, 200)}`);
+        return 0;
+      }
+      // AI の答えを読めなかったなど: 「なし」と残して先へ進む（同じ投稿を毎日読み直さない）
+      db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.reaction', json(?)) WHERE id = ?").run(JSON.stringify({ at: new Date().toISOString(), n: 0, none: true, checked: true }), r.id);
+      logEvent(null, "system", "viral-error", `話題の投稿への反応をまとめられませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
       return 0;
     }
   } finally {

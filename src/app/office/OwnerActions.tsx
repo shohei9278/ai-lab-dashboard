@@ -50,7 +50,7 @@ function ViralSearch({ ready, yen }: { ready: boolean; yen: number }) {
   const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  if (!ready) return <p className="text-xs" style={{ color: "var(--critical)" }}>X の APIキーが設定されていないため、検索できません。</p>;
+  if (!ready) return <p className="text-xs" style={{ color: "var(--critical)" }}>X の APIキーも twitterapi.io の鍵も設定されていないため、検索できません。</p>;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <button

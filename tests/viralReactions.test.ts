@@ -135,7 +135,7 @@ test("反応を読む対象: いいねが多く、取り込んで30日以内で�
   const b = add(2, VIRAL_REACTION_MIN_LIKES * 10);
   add(3, VIRAL_REACTION_MIN_LIKES - 1);
   add(4, VIRAL_REACTION_MIN_LIKES * 20, 31);
-  add(5, VIRAL_REACTION_MIN_LIKES * 30, 1, { reaction: { at: "", n: 0, none: true } });
+  add(5, VIRAL_REACTION_MIN_LIKES * 30, 1, { reaction: { at: "", n: 0, none: true, checked: true } }); // 読めて少なかったと確かめた投稿
   assert.deepEqual(reactionTargets(10).map((r) => r.id), [b, a]);
 });
 
@@ -182,12 +182,12 @@ test("見回り: 鍵がなければ何もせず、1日の上限まで。読め�
     assert.equal(await backfillViralReactions({ fetch: untouched.f, sleep: noSleep }), 0);
     assert.equal(untouched.calls.length, 0);
     process.env.ANTHROPIC_API_KEY = "test-anthropic";
-    // AI の答えを読めなかった
+    // AI の答えを読めなかった: 読めた件数と一緒に「まとめ失敗」と残して先へ進む（PR #348 の ai-review の指摘）
     const many = Array.from({ length: 6 }, (_, i) => tw(`u${i}`, `反応${i}`));
     const f = fakeFetch({ "/twitter/tweet/replies": () => json({ tweets: many, has_next_page: false }) }).f;
-    assert.equal(await backfillViralReactions({ fetch: f, sleep: noSleep, call: (async () => { throw new Error("読めない"); }) as never }), 0);
+    assert.equal(await backfillViralReactions({ fetch: f, sleep: noSleep, call: (async () => { throw new Error("読めない"); }) as never }), 1);
     const rx = analysisOf(id).reaction;
-    assert.ok(rx && "none" in rx);
+    assert.ok(rx && "none" in rx && rx.summaryFailed && rx.n === 6);
     // 1日の上限
     for (let i = 0; i < VIRAL_REACTIONS_PER_DAY; i++) db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (NULL, 'system', 'viral-reaction', 'x')").run();
     add(22, 9000);
