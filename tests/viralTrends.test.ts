@@ -232,6 +232,12 @@ test("使う: 週のまとめを、数字の表（短い版）と仮説の型と
   assert.match(filtered, /1\. 見せ合う/);
   assert.match(filtered, /2\. 結果を3種類にする（次に試せること: 10秒で終わる1回にする）/);
   assert.doesNotMatch(filtered, /半数|28%/);
+  // 比べないとした型（演出・手ざわり）が出てくる型は渡さない。ほかの型は残る（PR #350 の ai-review の指摘）
+  await writeTrend((async () => ({ patterns: [P("見せ合う"), { ...P("x"), what: "演出を作り込んでも伸びない", suggestion: "演出の時間を減らす" }, { ...P("x"), what: "当たる驚き", suggestion: "手ざわりより中身を主役にする" }, P("開くたびに違う")], summary: "" })) as never);
+  const noScreen = trendUseText("idea");
+  assert.match(noScreen, /1\. 見せ合う/);
+  assert.match(noScreen, /2\. 開くたびに違う/);
+  assert.doesNotMatch(noScreen, /演出の時間を減らす|手ざわりより/);
   assert.equal(hasStatClaim("13/22件"), true);
   assert.equal(hasStatClaim("五割の作品"), true);
   assert.equal(hasStatClaim("結果を3種類にする"), false);
