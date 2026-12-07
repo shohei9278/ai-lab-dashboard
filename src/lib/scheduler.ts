@@ -10,7 +10,7 @@ import { maybeAutoPost } from "./sns";
 import { syncComments } from "./snsComments";
 import { maybeDailyBackup, maybeOffsiteBackup } from "./backup";
 import { resumeRefQueue } from "./designRefs";
-import { backfillViralApps, backfillViralShots, maybeScheduledSearch, resumeViralQueue } from "./viralPosts";
+import { backfillViralApps, backfillViralShots, backfillViralTags, maybeScheduledSearch, resumeViralQueue } from "./viralPosts";
 import { maybeRecordFollowersSafe } from "./hits";
 import { maybeCreatePlan, runPlanTasks } from "./plan";
 import { syncReactions } from "./postReactions";
@@ -131,6 +131,8 @@ async function tickNow() {
   // 見回りのほかの処理（バックアップなど）を待たせないよう、裏で進める（重ならないよう backfillViralShots の中で止める。PR #312 の ai-review の指摘）
   void backfillViralShots().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿の画面の撮り直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   await backfillViralApps().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿のアプリの説明の追加でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
+  // 面白さの置き場と型を足す前にまとめた投稿に、まとめと本文から付ける（12/7 に運営者が決めた。funTraits.ts）
+  await backfillViralTags().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿の置き場と型の追加でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   try {
     const file = await maybeDailyBackup();
     if (file) logEvent(null, "system", "backup", `データベースのバックアップを取りました（${file}）`);
