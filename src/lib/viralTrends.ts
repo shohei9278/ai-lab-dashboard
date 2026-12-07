@@ -277,6 +277,7 @@ export async function writeTrend(call: typeof callJson = callJson): Promise<{ id
 - 伸びた投稿は、伸びたものだけを集めている（伸びなかった作品は入っていない）ので、「これがあれば伸びる」とは言い切らない
 - 自分たちとの差（ours）と、次の作品で試せること（suggestion）を、短く具体的に書く
 - 3〜8個。差が大きく、件数の多いものから。どの型も、what・evidence・ours・suggestion をすべて書く
+- what（型）と suggestion（次に試せること）には、集計の件数・割合（〇件・〇%・〇割・半数 など）を書かない。数字は evidence と ours だけに書く（what と suggestion は、アイデア出しなどにそのまま渡すため）
 形式: {"patterns":[{"what":"型（例: 結果を数字入りの定型文と画像で見せ合う）","evidence":"根拠の数字","ours":"自分たちとの差（数字）","suggestion":"次の作品で試せること"}],"summary":"全体を2文で"}`,
     user: external(statsText(st)),
     validate: (v): v is Record<string, unknown> => isObj(v) && Array.isArray(v.patterns),
@@ -333,10 +334,14 @@ const TREND_USE_HEAD: Record<TrendUse, string> = {
   score: "合う案は加点してよいが、合わないことだけで減点しない。新しい形を探す案には当てはめない",
   design: "この作品に合うものだけを、遊び方・演出・結果の見せ方・シェアの形に活かす。合わないものは使わない",
 };
+// 集計の数字を書いた文か（件数・割合・〇割・半数・大半 など）。「結果を3種類にする」「10秒で終わる」のような、提案そのものの数字は含まない
+export const hasStatClaim = (s: string) => /\d[\d,.]*\s*(%|％|件|割|パーセント)|半数|大半|過半|ほとんどの(投稿|作品)|[〇一二三四五六七八九十]割/.test(s);
 export function trendUseText(use: TrendUse, now = Date.now()): string {
   const t = latestTrend();
   if (!t || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000) return "";
   // AI が書いた「自分たちとの差」（ours）は、照らし合わせていない数字が入るので渡さない。差は、コードで数えた表の「伸びた投稿」と「自分たち」の並びから読ませる（PR #350 の ai-review の指摘）
-  const pats = t.summary.patterns.map((p, i) => `${i + 1}. ${p.what}（次に試せること: ${p.suggestion}）`).join("\n");
+  // 型・次に試せることに集計の数字（〇件・〇%・〇割・半数 など）が入っているものも渡さない（PR #350 の ai-review の指摘）
+  const pats = t.summary.patterns.filter((p) => !hasStatClaim(p.what) && !hasStatClaim(p.suggestion))
+    .map((p, i) => `${i + 1}. ${p.what}（次に試せること: ${p.suggestion}）`).join("\n");
   return `\n\n伸びるものの傾向（週ごとのまとめ。参考。${TREND_USE_HEAD[use]}）。根拠はコードで数えた下の表（自分たちとの差も、表の「伸びた投稿」と「自分たち」の並びで見る）で、型は AI がそこから読んだ仮説:\n${external(`${statsText(t.stats, { compact: true })}\n\n型（仮説）:\n${pats}`)}`;
 }

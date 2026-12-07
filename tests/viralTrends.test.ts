@@ -4,7 +4,7 @@ import { test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import { dataDir, db } from "../src/lib/db";
-import { OWN_TAG_TRIES, TREND_MIN_OWN, TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, latestTrend, TREND_USE_DAYS, trendUseText, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
+import { OWN_TAG_TRIES, TREND_MIN_OWN, TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, hasStatClaim, latestTrend, TREND_USE_DAYS, trendUseText, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
 
 const P = (what: string) => ({ what, evidence: "25件中13件（52%）", ours: "自分たち 13/22件", suggestion: "結果に数字を入れる" });
 const GOOD = { patterns: [P("見せ合う"), P("開くたびに違う"), P("演出")], summary: "まとめ" };
@@ -219,6 +219,15 @@ test("使う: 週のまとめを、数字の表（短い版）と仮説の型と
   // 短い版: 細かい表と自分たちの成績は省く。AI が書いた根拠の数字と「自分たちとの差」は渡さない（PR #350 の ai-review の指摘）
   assert.doesNotMatch(idea, /置き場ごとの伸びた投稿|自分たちの置き場ごとの成績|25件中13件|13\/22件|自分たちとの差:/);
   assert.match(trendUseText("score"), /合わないことだけで減点しない/);
+  // 型・次に試せることに集計の数字が入っている型は渡さない（提案そのものの数字は残す。PR #350 の ai-review の指摘）
+  await writeTrend((async () => ({ patterns: [P("見せ合う"), { ...P("伸びた投稿の半数で見られる見せ合い"), what: "伸びた投稿の半数で見られる見せ合い" }, { ...P("x"), what: "開くたびに違う", suggestion: "上位の28%と同じく、毎回変える" }, { ...P("x"), what: "結果を3種類にする", suggestion: "10秒で終わる1回にする" }], summary: "" })) as never);
+  const filtered = trendUseText("idea");
+  assert.match(filtered, /1\. 見せ合う/);
+  assert.match(filtered, /2\. 結果を3種類にする（次に試せること: 10秒で終わる1回にする）/);
+  assert.doesNotMatch(filtered, /半数|28%/);
+  assert.equal(hasStatClaim("13/22件"), true);
+  assert.equal(hasStatClaim("五割の作品"), true);
+  assert.equal(hasStatClaim("結果を3種類にする"), false);
   assert.match(trendUseText("design"), /遊び方・演出・結果の見せ方・シェアの形に活かす/);
   // 古いまとめは渡さない
   db().prepare("UPDATE viral_trends SET at = datetime('now', ?)").run(`-${TREND_USE_DAYS + 1} days`);
