@@ -244,6 +244,11 @@ test("使う: 週のまとめを、数字の表（短い版）と仮説の型と
   assert.match(evid, /1\. 見せ合う/);
   assert.match(evid, /2\. 開くたびに違う/);
   assert.doesNotMatch(evid, /結果をすぐ出す/);
+  // 物差しの説明にある具体例（暗転・効果音）も拾う（PR #350 の ai-review の指摘）
+  await writeTrend((async () => ({ patterns: [P("見せ合う"), { ...P("x"), what: "結果を速く出す", evidence: "伸びた投稿では暗転が少ない", suggestion: "当たり時の暗転を省く" }, { ...P("x"), what: "静かな画面", suggestion: "効果音を減らす" }, P("開くたびに違う")], summary: "" })) as never);
+  const ex = trendUseText("idea");
+  assert.match(ex, /2\. 開くたびに違う/);
+  assert.doesNotMatch(ex, /暗転|効果音/);
   assert.equal(hasStatClaim("13/22件"), true);
   assert.equal(hasStatClaim("五割の作品"), true);
   assert.equal(hasStatClaim("結果を3種類にする"), false);

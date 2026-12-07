@@ -261,7 +261,9 @@ ${st.reactions.shareForms.slice(0, opts.compact ? 4 : 12).map((f) => `- ${f}`).j
 // 画面で分かりやすく、文からは付きにくい型（伸びた投稿は文から、自分たちは画面からも付けるので、差が付け方の違いで出やすい。PR #350 の ai-review の指摘）
 export const SCREEN_TRAITS = new Set<string>(["staging", "touch"]);
 // 比べないとした型に触れている文か（型の呼び名と、よく使う言い換え）
-export const mentionsScreenTrait = (s: string) => /演出|カットイン|手ざわり|手触り|触り心地|感触/.test(s);
+// 物差しの説明（funTraits.ts の staging・touch）にある具体例（暗転・効果音・光の演出など）も拾う（PR #350 の ai-review の指摘）。ほかの言い換えは拾いきれないので、
+// 根本では、型ごとに根拠にした集計項目を記号で返させて判定する（次の作業）
+export const mentionsScreenTrait = (s: string) => /演出|カットイン|暗転|効果音|エフェクト|フラッシュ|手ざわり|手触り|触り心地|感触|触る気持ちよさ/.test(s);
 
 // ---- 傾向を文にする ----
 
