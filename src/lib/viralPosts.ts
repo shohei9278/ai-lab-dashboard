@@ -676,15 +676,17 @@ export function reactionLines(tweets: ReactionTweet[]): { lines: string[]; media
 }
 
 // AI のまとめを、決めた形に整える（形の違う所は捨てる。長さを切る）
+const byCount = <T extends { count: number }>(xs: T[]): T[] => [...xs].sort((a, b) => b.count - a.count);
 export function parseReaction(v: Record<string, unknown>, n: number, media: { video: number; image: number }): ViralReaction {
   const str = (x: unknown, max: number) => (typeof x === "string" ? x.slice(0, max) : "");
   const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x >= 0 ? Math.round(x) : 0);
   const list = (x: unknown) => (Array.isArray(x) ? x.filter(isObj) : []);
   return {
     at: new Date().toISOString(), n, media,
-    moments: list(v.moments).map((m) => ({ what: str(m.what, 80), count: num(m.count), examples: (Array.isArray(m.examples) ? m.examples : []).filter(isStr).slice(0, 3).map((e) => e.slice(0, 40)) })).filter((m) => m.what).slice(0, 8),
-    tips: list(v.tips).map((m) => ({ what: str(m.what, 80), count: num(m.count) })).filter((m) => m.what).slice(0, 4),
-    wants: list(v.wants).map((m) => ({ what: str(m.what, 80), count: num(m.count) })).filter((m) => m.what).slice(0, 4),
+    // 件数の多い順に並べてから絞る（AI の書いた順で切ると、件数の多い瞬間が落ちることがある。PR #347 の ai-review の指摘）
+    moments: byCount(list(v.moments).map((m) => ({ what: str(m.what, 80), count: num(m.count), examples: (Array.isArray(m.examples) ? m.examples : []).filter(isStr).slice(0, 3).map((e) => e.slice(0, 40)) })).filter((m) => m.what)).slice(0, 8),
+    tips: byCount(list(v.tips).map((m) => ({ what: str(m.what, 80), count: num(m.count) })).filter((m) => m.what)).slice(0, 4),
+    wants: byCount(list(v.wants).map((m) => ({ what: str(m.what, 80), count: num(m.count) })).filter((m) => m.what)).slice(0, 4),
     share_form: str(v.share_form, 200), takeaway: str(v.takeaway, 200),
   };
 }

@@ -54,6 +54,20 @@ test("反応を読む: 検索の書き方に入るホスト名・名前は決ま
   assert.equal(s.calls.find((u) => u.pathname === "/twitter/tweet/advanced_search")!.searchParams.get("query"), 'url:"example.com"');
 });
 
+test("反応を読む: 画像・動画の情報が変な形でも止めず、画像・動画なしとして扱う（PR #347 の ai-review の指摘）", async () => {
+  const { f } = fakeFetch({
+    "/twitter/tweet/replies": () => json({ tweets: [
+      { id: "m1", text: "ふつう", likeCount: 1, extendedEntities: { media: [{ type: "video" }] } },
+      { id: "m2", text: "配列でない", likeCount: 1, extendedEntities: { media: "x" } },
+      { id: "m3", text: "null が混ざる", likeCount: 1, extendedEntities: { media: [null, { type: "photo" }] } },
+      { id: "m4", text: "入れ物が null", likeCount: 1, extendedEntities: null },
+    ], has_next_page: false }),
+  });
+  const got = await fetchReactions("100", null, null, { fetch: f, sleep: noSleep });
+  assert.deepEqual(got.tweets.map((t) => [t.id, t.media]), [["m1", "video"], ["m2", null], ["m3", "image"], ["m4", null]]);
+  assert.deepEqual(got.errors, []);
+});
+
 test("シェアを探す文字列: ホスト名とパスまで（同じサイトのほかの作品を混ぜない）。おかしな文字なら探さない（PR #347 の ai-review の指摘）", () => {
   assert.equal(shareKeyOf("https://geode-wari.pages.dev/"), "geode-wari.pages.dev");
   assert.equal(shareKeyOf("https://www.ekotobagames.com/games/geode/?ref=x#top"), "ekotobagames.com/games/geode");
@@ -98,7 +112,11 @@ test("反応のまとめ: 形の違う所は捨て、長さを切る。アイデ
   }, 120, { video: 2, image: 83 });
   assert.ok(!("none" in rx));
   if ("none" in rx) return;
-  assert.deepEqual(rx.moments.map((m) => [m.what, m.count, m.examples]), [["復活演出", 7, ["脳汁"]], ["大当たり", 18, []], ["1億", 0, []], ["そろった", 5, []]]);
+  // 件数の多い順に並べる（PR #347 の ai-review の指摘）
+  assert.deepEqual(rx.moments.map((m) => [m.what, m.count, m.examples]), [["大当たり", 18, []], ["復活演出", 7, ["脳汁"]], ["そろった", 5, []], ["1億", 0, []]]);
+  // 9件目以降に件数の多い瞬間があっても落とさない
+  const many = parseReaction({ moments: [...Array.from({ length: 9 }, (_, i) => ({ what: `m${i}`, count: 1 })), { what: "最多", count: 50 }] }, 10, { video: 0, image: 0 });
+  if (!("none" in many)) assert.deepEqual([many.moments.length, many.moments[0].what], [8, "最多"]);
   assert.deepEqual(rx.tips, []);
   assert.equal(rx.takeaway, "");
   assert.equal(reactionText(rx), " / 反応で語られた瞬間: 大当たり（18件）・復活演出（7件）・そろった（5件） / シェアの形: 数字入りの定型文と画像");

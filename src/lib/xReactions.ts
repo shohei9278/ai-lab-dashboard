@@ -18,7 +18,7 @@ export type ReactionTweet = {
 
 export const twitterApiConfigured = () => !!process.env.TWITTERAPI_IO_KEY;
 
-type RawTweet = { id?: unknown; text?: unknown; likeCount?: unknown; extendedEntities?: { media?: { type?: string }[] } };
+type RawTweet = { id?: unknown; text?: unknown; likeCount?: unknown; extendedEntities?: unknown };
 type Page = { tweets?: unknown; has_next_page?: unknown; next_cursor?: unknown };
 export type ReactionDeps = { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void> };
 
@@ -44,8 +44,10 @@ async function call(path: string, params: Record<string, string>, deps: Reaction
   throw new Error("反応の読み取りが混み合っていて、読めませんでした");
 }
 
+// 画像・動画の情報が変な形（配列でない・null が混ざる など）なら、画像・動画なしとして扱う（読み取りを止めない。PR #347 の ai-review の指摘）
 const mediaOf = (t: RawTweet): ReactionTweet["media"] => {
-  const m = t.extendedEntities?.media ?? [];
+  const raw: unknown = typeof t.extendedEntities === "object" && t.extendedEntities !== null ? (t.extendedEntities as { media?: unknown }).media : null;
+  const m = Array.isArray(raw) ? raw.filter((x): x is { type?: unknown } => typeof x === "object" && x !== null) : [];
   return m.some((x) => x.type === "video" || x.type === "animated_gif") ? "video" : m.length ? "image" : null;
 };
 
