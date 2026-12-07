@@ -34,7 +34,7 @@ export function PlayVideos({ projectId, videos }: { projectId: number; videos: P
     setSending(v.id);
     setDraftError(null);
     try {
-      const res = await fetch("/api/sns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "add", projectId, text: v.caption, platform, angle: "遊ぶ様子の動画" }) }).catch(() => null);
+      const res = await fetch("/api/sns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "add", projectId, text: v.caption, platform, angle: "遊ぶ様子の動画", media: "video" }) }).catch(() => null);
       if (!res?.ok) {
         const data = res ? await res.json().catch(() => ({})) : {};
         setDraftError((data as { error?: string }).error ?? "下書きにできませんでした");

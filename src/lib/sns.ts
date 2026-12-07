@@ -1,6 +1,6 @@
 import { viralHints } from "./viralPosts";
 import { limitTags, tagHints, tagRule } from "./hashtags";
-import { badPostsText } from "./postStats";
+import { badPostsText, type PostMedia } from "./postStats";
 import crypto from "node:crypto";
 import { callJson, isObj, isStr } from "./ai";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
@@ -39,9 +39,10 @@ export function listPosts(projectId: number): SnsPost[] {
 
 const newCode = () => crypto.randomBytes(4).toString("hex").slice(0, 6);
 
-export function addPost(projectId: number, text: string, author: "ai" | "human", angle: string | null = null, platform = "x"): number {
+// media: 投稿に付けるもの（video = 遊ぶ様子の動画 / image = 静止画 / none = 文字だけ）。分からなければ null（効いた手の集計の添付の型。提案箱 #175）
+export function addPost(projectId: number, text: string, author: "ai" | "human", angle: string | null = null, platform = "x", media: PostMedia | null = null): number {
   return Number(
-    db().prepare("INSERT INTO sns_posts (project_id, code, angle, text, author, platform) VALUES (?, ?, ?, ?, ?, ?)").run(projectId, newCode(), angle, text, author, platform).lastInsertRowid,
+    db().prepare("INSERT INTO sns_posts (project_id, code, angle, text, author, platform, media) VALUES (?, ?, ?, ?, ?, ?, ?)").run(projectId, newCode(), angle, text, author, platform, media).lastInsertRowid,
   );
 }
 
@@ -336,7 +337,7 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   // 行を作ってから専用リンクを決め、長さを確かめ、送る前に「出した」にするまでを、1つのまとまりで行う（途中で失敗したら行は残らない）
   // 「出した」にしておくのは、送っている間に、ふだんの自動投稿がこの行を下書きとして拾って文だけで出さないため（出せなければ消す）
   const made = db().transaction((): { id: number; link: string } | null => {
-    const rowId = addPost(p.id, text, "ai", "遊ぶ様子の動画", "x");
+    const rowId = addPost(p.id, text, "ai", "遊ぶ様子の動画", "x", "video");
     const link = postLink(p.id, getPost(rowId).code);
     if (!link || !def.fits(text, link)) {
       db().prepare("DELETE FROM sns_posts WHERE id = ?").run(rowId);
@@ -450,7 +451,8 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
       if (hint) throw new Error(msg);
       return null;
     }
-    db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ? WHERE id = ?").run(posted.url, draft.id);
+    // 自動の投稿は画像・動画を付けないので、添付は文字だけ（効いた手の集計の添付の型。提案箱 #175）
+    db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, draft.id);
     // 実際にかかった費用で記録する（Buffer 経由の X は 0。bufferPost.ts）
     record(posted.costUsd ?? def.costUsd, null);
     if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));

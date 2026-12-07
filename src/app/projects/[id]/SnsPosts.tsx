@@ -40,6 +40,7 @@ export function SnsPosts({ projectId, posts, convNoun, ready, imageUrl, account 
   const [hint, setHint] = useState("");
   const [own, setOwn] = useState("");
   const [ownPlatform, setOwnPlatform] = useState("x");
+  const [ownMedia, setOwnMedia] = useState("");
 
   async function act(label: string, body: Record<string, unknown>) {
     setBusy(label);
@@ -107,8 +108,15 @@ export function SnsPosts({ projectId, posts, convNoun, ready, imageUrl, account 
           <select value={ownPlatform} onChange={(e) => setOwnPlatform(e.target.value)} className="rounded-lg border border-line bg-surface px-2 py-1 text-sm" aria-label="投稿先">
             {Object.entries(PLATFORMS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
+          {/* 投稿に付けるもの（効いた手の集計を、動画・画像・文字だけで分けるため。提案箱 #175） */}
+          <select value={ownMedia} onChange={(e) => setOwnMedia(e.target.value)} className="rounded-lg border border-line bg-surface px-2 py-1 text-sm" aria-label="付けるもの">
+            <option value="">付けるもの（未選択）</option>
+            <option value="video">遊ぶ様子の動画</option>
+            <option value="image">静止画</option>
+            <option value="none">文字だけ</option>
+          </select>
           <textarea value={own} onChange={(e) => setOwn(e.target.value)} rows={2} maxLength={1000} className="block w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm" aria-label="自分で書く投稿" />
-          <ActionButton disabled={!!busy || !own.trim()} onClick={async () => { if (await act("保存しています…", { action: "add", projectId, text: own, platform: ownPlatform })) setOwn(""); }}>下書きに追加</ActionButton>
+          <ActionButton disabled={!!busy || !own.trim()} onClick={async () => { if (await act("保存しています…", { action: "add", projectId, text: own, platform: ownPlatform, media: ownMedia || undefined })) setOwn(""); }}>下書きに追加</ActionButton>
         </div>
       </details>
 
