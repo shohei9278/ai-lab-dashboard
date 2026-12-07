@@ -185,10 +185,11 @@ export async function postX(text: string, deps: BufferDeps = {}): Promise<XPostR
 
 // Buffer の投稿を読み直して、X に出ていれば投稿のURL（normalizeXLink でそろえた形）を返す。まだ・失敗・読めないときは null
 // 90秒で URL が返らなかった投稿の URL を、あとで埋めるのに使う（postReactions.ts の fillBufferLinks。提案箱 #172）
-export async function readBufferLink(id: string, f: typeof fetch = fetch): Promise<string | null> {
+// timeoutMs: 1回の問い合わせを打ち切る時間（読み直し全体の残り時間を渡せるように）
+export async function readBufferLink(id: string, f: typeof fetch = fetch, timeoutMs = LOOKUP_TIMEOUT_MS): Promise<string | null> {
   if (!bufferConfigured()) return null;
   try {
-    const row = one((await gql<{ post: PostRow | PostRow[] }>(READ, { id }, f, LOOKUP_TIMEOUT_MS)).post);
+    const row = one((await gql<{ post: PostRow | PostRow[] }>(READ, { id }, f, Math.min(timeoutMs, LOOKUP_TIMEOUT_MS))).post);
     return row?.status === "sent" && row.externalLink ? normalizeXLink(row.externalLink) : null;
   } catch {
     return null;

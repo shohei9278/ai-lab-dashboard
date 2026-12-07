@@ -86,3 +86,32 @@ test("URL が返らなかった投稿: 番号を残して回数に数え、あ�
     assert.ok(!again.calls.some((c) => c.variables.id === "bp-late"));
   });
 });
+
+test("URL の読み直し: 1回に使う時間に上限があり、残りは次の回に、前に読めなかった投稿から読む", async () => {
+  await withKey(async () => {
+    const pid = addProject("石割り（読み直しの時間）");
+    const add = (bid: string) => Number(db().prepare("INSERT INTO sns_posts (project_id, code, text, author, status, platform, posted_at, buffer_post_id) VALUES (?, ?, 'x', 'ai', 'posted', 'x', datetime('now'), ?)").run(pid, `c-${bid}`, bid).lastInsertRowid);
+    add("bp-a"); add("bp-b"); add("bp-c");
+    // Buffer が応えず、1回の問い合わせに20秒かかる
+    let t = 0;
+    const slow = () => {
+      const read: string[] = [];
+      const f = (async (_url: string, init: { body: string }) => {
+        t += 20_000;
+        read.push((JSON.parse(init.body) as Call).variables.id as string);
+        return new Response(JSON.stringify({ data: { post: { status: "sending", externalLink: null, error: null } } }), { status: 200 });
+      }) as unknown as typeof fetch;
+      return { f, read };
+    };
+    const first = slow();
+    assert.equal(await fillBufferLinks(first.f, { budgetMs: 30_000, now: () => t }), 0);
+    assert.deepEqual(first.read, ["bp-a", "bp-b"]);
+    // 次の回は、まだ読んでいない投稿から
+    const second = slow();
+    await fillBufferLinks(second.f, { budgetMs: 30_000, now: () => t });
+    assert.deepEqual(second.read, ["bp-c", "bp-a"]);
+    // 送れていれば埋まる（時間内に読めた分だけ）
+    const done = fakeBuffer(sent);
+    assert.equal(await fillBufferLinks(done.f, { budgetMs: 30_000, now: () => t }), 3);
+  });
+});
