@@ -18,6 +18,10 @@ export type ReactionTweet = {
 
 export const twitterApiConfigured = () => !!process.env.TWITTERAPI_IO_KEY;
 
+// 支払い（入金の残り）・鍵の問題で使えない（401・402・403）。待っても直らないので、読んだ結果としては扱わない
+// （12/7 に、お試し分を使い切って 402 になった投稿を「反応なし」と記録してしまった）
+export class TwitterApiUnavailable extends Error {}
+
 type RawTweet = { id?: unknown; text?: unknown; likeCount?: unknown; extendedEntities?: unknown };
 type Page = { tweets?: unknown; has_next_page?: unknown; next_cursor?: unknown };
 export type ReactionDeps = { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void> };
@@ -37,6 +41,7 @@ async function call(path: string, params: Record<string, string>, deps: Reaction
     g.__twitterApiLast = Date.now();
     const res = await f(u, { headers: { "X-API-Key": process.env.TWITTERAPI_IO_KEY ?? "" }, signal: AbortSignal.timeout(30_000) });
     if (res.ok) return ((await res.json().catch(() => ({}))) ?? {}) as Page;
+    if (res.status === 401 || res.status === 402 || res.status === 403) throw new TwitterApiUnavailable(`twitterapi.io を使えません（${res.status}。入金の残りか鍵を確かめてください）`);
     if (res.status !== 503 && res.status !== 429) throw new Error(`反応を読めませんでした（${res.status}）`);
     const after = Number(res.headers.get("retry-after"));
     await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 30) * 1000 : 10_000);
@@ -63,6 +68,7 @@ async function pages(path: string, params: Record<string, string>, max: number, 
     try {
       page = await call(path, { ...params, cursor }, deps);
     } catch (e) {
+      if (e instanceof TwitterApiUnavailable) throw e;
       return { tweets: out, costUsd, error: e instanceof Error ? e.message : String(e) };
     }
     const list = typeof page === "object" && page !== null && Array.isArray(page.tweets) ? page.tweets : null;
@@ -105,4 +111,53 @@ export async function fetchReactions(tweetId: string, link: string | null, autho
   const seen = new Set<string>([tweetId]);
   const tweets = reads.flatMap((r) => r.tweets).filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true)));
   return { tweets, costUsd: reads.reduce((n, r) => n + r.costUsd, 0), errors: reads.flatMap((r) => (r.error ? [r.error] : [])) };
+}
+
+// ---- 話題の投稿・「欲しい」の声の検索（12/7 に運営者が決めた。X の公式の検索の代わり） ----
+// X の公式の検索の書き方（-is:retweet・-is:reply）を、twitterapi.io の検索（X のウェブ検索の書き方）に直す。ほかの書き方（OR・かっこ・lang:・url:・#）はそのまま通じる
+export function toWebQuery(q: string): string {
+  return q.replace(/-is:retweet\b/g, "-filter:retweets").replace(/-is:reply\b/g, "-filter:replies");
+}
+// 公式の検索の結果と同じ形（xPost.ts の XSearchPost）
+type SearchPost = {
+  id: string; text: string; created_at?: string;
+  public_metrics: { like_count: number; retweet_count: number; reply_count: number; quote_count: number; bookmark_count?: number; impression_count?: number };
+};
+type RawSearchTweet = { id?: unknown; text?: unknown; createdAt?: unknown; likeCount?: unknown; retweetCount?: unknown; replyCount?: unknown; quoteCount?: unknown; bookmarkCount?: unknown; viewCount?: unknown };
+const n0 = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+const unix = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+
+// since〜until（ISO）の投稿を、話題の順（Top）に max 件まで読む（1ページ約20件）。費用は読めたページごとに数える
+// 途中で失敗したら、そこまでの分と理由を返す
+export async function searchTopPosts(query: string, since: string, until: string | undefined, max: number, deps: ReactionDeps = {}): Promise<{ posts: SearchPost[]; costUsd: number; error?: string }> {
+  const time = `since_time:${unix(since)}${until ? ` until_time:${unix(until)}` : ""}`;
+  const out: SearchPost[] = [];
+  let cursor = "";
+  let costUsd = 0;
+  const maxPages = Math.max(1, Math.ceil(max / 20));
+  for (let i = 0; i < maxPages && out.length < max; i++) {
+    let page: Page;
+    try {
+      page = await call("/twitter/tweet/advanced_search", { query: `${toWebQuery(query)} ${time}`, queryType: "Top", cursor }, deps);
+    } catch (e) {
+      if (e instanceof TwitterApiUnavailable) throw e;
+      return { posts: out, costUsd, error: e instanceof Error ? e.message : String(e) };
+    }
+    const list = typeof page === "object" && page !== null && Array.isArray(page.tweets) ? (page.tweets as unknown[]) : null;
+    costUsd += Math.max((list?.length ?? 0) * TWITTERAPI_PER_TWEET_USD, TWITTERAPI_MIN_CALL_USD);
+    if (!list) return { posts: out, costUsd, error: "検索の返事の形が違いました" };
+    for (const raw of list) {
+      if (typeof raw !== "object" || raw === null) continue;
+      const t = raw as RawSearchTweet;
+      if (typeof t.id !== "string" || typeof t.text !== "string") continue;
+      const at = typeof t.createdAt === "string" ? Date.parse(t.createdAt) : NaN;
+      out.push({
+        id: t.id, text: t.text, created_at: Number.isFinite(at) ? new Date(at).toISOString() : undefined,
+        public_metrics: { like_count: n0(t.likeCount), retweet_count: n0(t.retweetCount), reply_count: n0(t.replyCount), quote_count: n0(t.quoteCount), bookmark_count: n0(t.bookmarkCount), impression_count: n0(t.viewCount) },
+      });
+    }
+    if (!page.has_next_page || typeof page.next_cursor !== "string" || !page.next_cursor) break;
+    cursor = page.next_cursor;
+  }
+  return { posts: out.slice(0, max), costUsd };
 }

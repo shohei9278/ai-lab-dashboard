@@ -1,7 +1,7 @@
 import { callJson, isObj } from "./ai";
 import { db, getSettings } from "./db";
 import { logEvent } from "./loop";
-import { X_READ_COST_USD, searchEach } from "./xPost";
+import { recordSearchCosts, searchEach, type SearchVia } from "./xPost";
 import { external } from "./untrusted";
 
 // 「こういうの欲しい」の声
@@ -43,9 +43,13 @@ export async function searchWants(since: string): Promise<{ read: number; added:
   const s = getSettings();
   if (s.wantsPerQuery <= 0) return { read: 0, added: 0 };
   let read = 0;
+  // 実際にかかった、読み取り先（twitterapi.io・X の公式）ごとの費用（xPost.ts の searchEach）
+  let costs: { via: SearchVia; usd: number }[] = [];
   try {
     const all: { id: string; text: string; created_at?: string; likes: number; reposts: number; bookmarks: number; replies: number }[] = [];
     const found = await searchEach(WANT_QUERIES, s.wantsPerQuery, since, (n) => { read += n; });
+    costs = found.costs;
+    if (found.note) logEvent(null, "system", "wants-error", found.note);
     // 途中で失敗しても、それまでに読めた分は選り分ける（前回の日時は進むので、ここで捨てると二度と読まない）
     if (found.error) logEvent(null, "system", "wants-error", `「欲しい」の声の検索が途中で失敗（読めた${read}件は選り分けます）: ${found.error}`);
     for (const p of found.posts) {
@@ -97,7 +101,7 @@ export async function searchWants(since: string): Promise<{ read: number; added:
     logEvent(null, "system", "wants-search", `Xで「欲しい」の声を検索: ${read}件を読み、${cands.length}件をAIが見て、${added}件を残しました`);
     return { read, added, error: found.error };
   } finally {
-    if (read) db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, ?, 'x-api', 0, 0, ?, NULL)").run("Xで「欲しい」の声を検索", read * X_READ_COST_USD);
+    recordSearchCosts("Xで「欲しい」の声を検索", costs);
   }
 }
 

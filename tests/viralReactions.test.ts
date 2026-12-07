@@ -135,7 +135,7 @@ test("反応を読む対象: いいねが多く、取り込んで30日以内で�
   const b = add(2, VIRAL_REACTION_MIN_LIKES * 10);
   add(3, VIRAL_REACTION_MIN_LIKES - 1);
   add(4, VIRAL_REACTION_MIN_LIKES * 20, 31);
-  add(5, VIRAL_REACTION_MIN_LIKES * 30, 1, { reaction: { at: "", n: 0, none: true } });
+  add(5, VIRAL_REACTION_MIN_LIKES * 30, 1, { reaction: { at: "", n: 0, none: true, checked: true } }); // 読めて少なかったと確かめた投稿
   assert.deepEqual(reactionTargets(10).map((r) => r.id), [b, a]);
 });
 

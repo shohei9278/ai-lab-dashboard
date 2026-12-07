@@ -1,7 +1,7 @@
 import { isOwner } from "@/lib/viewer";
 import Link from "next/link";
 import { db, getSettings } from "@/lib/db";
-import { searchReads } from "@/lib/viralPosts";
+import { searchYen } from "@/lib/viralPosts";
 import { getModel, modelInfo } from "@/lib/models";
 import { CONV, autoPublishStats } from "@/lib/loop";
 import { WAIT_LABEL, overview, waitingItems } from "@/lib/overview";
@@ -20,7 +20,7 @@ import { OwnerActions } from "./office/OwnerActions";
 import { adhocRunning } from "@/lib/adhoc";
 import { members } from "@/lib/weekly";
 import { allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock } from "@/lib/loop";
-import { xConfigured } from "@/lib/xPost";
+import { searchConfigured } from "@/lib/xPost";
 
 export const dynamic = "force-dynamic";
 
@@ -130,7 +130,7 @@ export default async function Home() {
               ideaBlocked={newProjectBlock()}
               ideaAllDeep={allToolsDeep()}
               ideaPriority={ideaPriorityNow()}
-              viral={{ ready: xConfigured(), yen: Math.round(searchReads(s) * 0.005 * 150) }}
+              viral={{ ready: searchConfigured(), yen: searchYen(s) }}
             />
           ) : undefined}
         />

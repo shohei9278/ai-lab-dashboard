@@ -68,8 +68,9 @@ export function AddViral() {
 }
 
 // 定期の検索の設定と、今すぐ検索するボタン（件数は検索1つあたり。1回の費用は 検索の数 × 件数 で決まる）
-export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wantsPerQuery, viralQueries, wantQueries, ready }: {
-  enabled: boolean; everyDays: number; hour: number; perQuery: number; lagDays: number; wantsPerQuery: number; viralQueries: number; wantQueries: number; ready: boolean;
+// readUsd: 1件読むごとの費用の目安（読み取り先で変わる。xPost.ts の searchReadCostUsd）
+export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wantsPerQuery, viralQueries, wantQueries, ready, readUsd }: {
+  enabled: boolean; everyDays: number; hour: number; perQuery: number; lagDays: number; wantsPerQuery: number; viralQueries: number; wantQueries: number; ready: boolean; readUsd: number;
 }) {
   const { refresh } = useRouterRefresh();
   const [on, setOn] = useState(enabled);
@@ -83,7 +84,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
     await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
     refresh();
   };
-  const yenOf = (posts: number) => Math.round(posts * 0.005 * 150);
+  const yenOf = (posts: number) => Math.max(1, Math.round(posts * readUsd * 150));
   const yen = yenOf(viralQueries * n + (w > 0 ? wantQueries * w : 0));
   return (
     <div className="space-y-2 text-sm">
