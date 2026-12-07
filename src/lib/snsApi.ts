@@ -10,7 +10,7 @@ import { bufferConfigured, postX } from "./bufferPost";
 
 export type AutoPlatform = "x" | "threads" | "bluesky";
 
-export type Posted = { url: string | null; costUsd?: number; note?: string };
+export type Posted = { url: string | null; costUsd?: number; note?: string; bufferId?: string };
 
 type Def = {
   label: string;

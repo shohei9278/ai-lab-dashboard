@@ -29,7 +29,8 @@ export type BufferDeps = {
 
 // 出した結果。url は、時間切れ・結果不明で X の投稿のURLが分からなかったときは null（専用リンクからの訪問は数えられる）
 // costUsd: 実際にかかった費用（Buffer 経由は 0）。note: 記録に残すこと（出し直した理由・時間切れ・結果不明など）
-export type XPostResult = { url: string | null; costUsd: number; via: "buffer" | "x-api"; note?: string };
+// bufferId: Buffer が受け付けた投稿の番号（URL が分からなかったときだけ。あとで読み直して URL を埋める。提案箱 #172）
+export type XPostResult = { url: string | null; costUsd: number; via: "buffer" | "x-api"; note?: string; bufferId?: string };
 
 // 読むだけの問い合わせ（チャンネルの確認・投稿の状態）。timeoutMs を渡したら、その時間で打ち切る。失敗はエラーにする
 // 投稿を作る問い合わせは、返事の形を見て扱いを決めるので createRaw を使う
@@ -179,5 +180,17 @@ export async function postX(text: string, deps: BufferDeps = {}): Promise<XPostR
     if (row.status === "error") throw new Error(`Buffer から X への投稿に失敗しました: ${(row.error?.message ?? "").slice(0, 200)}`);
     if (row.status === "sent" && row.externalLink) return { url: normalizeXLink(row.externalLink), costUsd: 0, via: "buffer" };
   }
-  return { url: null, costUsd: 0, via: "buffer", note: `Buffer は受け付けましたが、${Math.round(waitMs / 1000)}秒たっても X の投稿のURLが返ってきませんでした（Buffer の投稿 ${id}。反応の取り込みはできませんが、専用リンクからの訪問は数えます）` };
+  return { url: null, costUsd: 0, via: "buffer", bufferId: id, note: `Buffer は受け付けましたが、${Math.round(waitMs / 1000)}秒たっても X の投稿のURLが返ってきませんでした（Buffer の投稿 ${id}。反応の取り込みはできませんが、専用リンクからの訪問は数えます）` };
+}
+
+// Buffer の投稿を読み直して、X に出ていれば投稿のURL（normalizeXLink でそろえた形）を返す。まだ・失敗・読めないときは null
+// 90秒で URL が返らなかった投稿の URL を、あとで埋めるのに使う（postReactions.ts の fillBufferLinks。提案箱 #172）
+export async function readBufferLink(id: string, f: typeof fetch = fetch): Promise<string | null> {
+  if (!bufferConfigured()) return null;
+  try {
+    const row = one((await gql<{ post: PostRow | PostRow[] }>(READ, { id }, f, LOOKUP_TIMEOUT_MS)).post);
+    return row?.status === "sent" && row.externalLink ? normalizeXLink(row.externalLink) : null;
+  } catch {
+    return null;
+  }
 }

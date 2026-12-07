@@ -1,5 +1,6 @@
 import { db, getSettings } from "./db";
 import { logEvent } from "./loop";
+import { bufferConfigured, readBufferLink } from "./bufferPost";
 import { threadsFetch, threadsToken } from "./snsApi";
 import { X_READ_COST_USD, tweetMetrics, xConfigured } from "./xPost";
 
@@ -102,6 +103,22 @@ async function x(targets: Target[]): Promise<number> {
   return n;
 }
 
+// Buffer で出して90秒で URL が返らなかった X の投稿を、Buffer で読み直して URL を埋める（反応の取り込み・成績・切り口の集計に入るように。提案箱 #172）
+// 出してから7日を過ぎたものは読まない（Buffer の読み込みは無料）
+export async function fillBufferLinks(f: typeof fetch = fetch): Promise<number> {
+  if (!bufferConfigured()) return 0;
+  const rows = db().prepare(`SELECT id, buffer_post_id FROM sns_posts WHERE platform = 'x' AND status = 'posted' AND post_url IS NULL
+    AND buffer_post_id IS NOT NULL AND posted_at IS NOT NULL AND julianday('now') - julianday(posted_at) <= 7`).all() as { id: number; buffer_post_id: string }[];
+  let n = 0;
+  for (const r of rows) {
+    const url = await readBufferLink(r.buffer_post_id, f);
+    if (!url) continue;
+    db().prepare("UPDATE sns_posts SET post_url = ? WHERE id = ? AND post_url IS NULL").run(url, r.id);
+    n++;
+  }
+  return n;
+}
+
 // 5分ごとの見回りから呼ぶ。1時間に1回だけ動く
 export async function syncReactions(): Promise<number> {
   const s = getSettings();
@@ -117,6 +134,11 @@ export async function syncReactions(): Promise<number> {
       logEvent(null, "system", "reactions-error", `投稿の反応の取り込みでエラー（${platform}）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
   };
+  try {
+    await fillBufferLinks();
+  } catch (e) {
+    logEvent(null, "system", "reactions-error", `Buffer の投稿のURLの読み直しでエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+  }
   await run("bluesky", bluesky);
   if (process.env.THREADS_ACCESS_TOKEN) await run("threads", threads);
   if (xConfigured()) await run("x", x);

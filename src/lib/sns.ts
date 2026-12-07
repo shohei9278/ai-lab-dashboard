@@ -208,7 +208,7 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
   // X は、運営者が画像・動画を付けて手で投稿するのを待っている案件を飛ばす（xWaitsForHand）
   const p = candidates.find((c) => (!c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000) && !(platform === "x" && xWaitsForHand(c.id)));
   if (!p || !publicUrl(p.id)) return null;
-  return postProject(p, platform);
+  return (await postProject(p, platform))?.url ?? null;
 }
 
 // 公開した直後に、無料の場所（Threads・Bluesky）へ、1日の上限を待たずに1件投稿する。X（有料）にも1件出す（postXOnPublish。12/4 に運営者が決めた）
@@ -288,7 +288,7 @@ export const wantsMedia = (angle: string) => /動画|映像|実画面|実際の�
 export const wantsVideo = (angle: string) => /動画|映像|録画|(?<![A-Za-z])GIF(?![A-Za-z])/i.test(angle);
 export const claimsMedia = (text: string) => /動画|映像|実際の画面|実画面|添付|録画|スクショ|スクリーンショット|(?<![A-Za-z])GIF(?![A-Za-z])|(?:この|こちらの|下の|上の|以下の)(?:画像|写真)/i.test(text);
 
-export async function postPromo(projectId: number, platform: AutoPlatform, hint: string): Promise<string | null> {
+export async function postPromo(projectId: number, platform: AutoPlatform, hint: string): Promise<{ id: number; url: string } | null> {
   const p = getProject(projectId);
   if (!p?.public_slug || !publicUrl(p.id)) throw new Error("公開中の案件ではありません");
   if (p.human_review === "bad" || p.sns_paused) throw new Error("この案件は投稿を止めています");
@@ -362,7 +362,7 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
     record(0, msg);
     return drop(msg);
   }
-  db().prepare("UPDATE sns_posts SET post_url = ? WHERE id = ?").run(posted.url, id);
+  db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ? WHERE id = ?").run(posted.url, posted.bufferId ?? null, id);
   record(posted.costUsd, null);
   if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
   logEvent(p.id, "ai", "sns-post", `${def.label}に動画付きで自動で投稿: ${text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
@@ -388,7 +388,8 @@ export const plannedToday = () => getSettings().dailyPlan && !!db().prepare("SEL
 export const safetyQuota = (platform: string) => ({ used: aiPostsLast24h(platform), cap: getSettings().postSafetyPerDay });
 
 // 計画がない日の、決まった間隔の投稿の数と最後の時刻
-export const recentAutoPosts = (platform: string) => db().prepare("SELECT COUNT(*) AS n, MAX(posted_at) AS last FROM sns_posts WHERE platform = ? AND status = 'posted' AND author = 'ai' AND post_url IS NOT NULL AND posted_at >= datetime('now', '-24 hours')").get(platform) as { n: number; last: string | null };
+// Buffer で出して URL が返らなかった投稿（buffer_post_id がある）も数える（提案箱 #172）。運営者が手で出したことにした下書き（URL も Buffer の番号もない）は数えない
+export const recentAutoPosts = (platform: string) => db().prepare("SELECT COUNT(*) AS n, MAX(posted_at) AS last FROM sns_posts WHERE platform = ? AND status = 'posted' AND author = 'ai' AND (post_url IS NOT NULL OR buffer_post_id IS NOT NULL) AND posted_at >= datetime('now', '-24 hours')").get(platform) as { n: number; last: string | null };
 
 // 今いちばん効いている投稿の上限（画面の表示と判定をそろえる）
 export function postQuota(platform: string): { used: number; cap: number; planned: boolean } {
@@ -398,7 +399,8 @@ export function postQuota(platform: string): { used: number; cap: number; planne
 
 // beforeSend: 投稿を送る直前に確かめる条件（公開したときの宣伝は、下書きを書いている間に22時を過ぎたら送らない。PR #285 の ai-review の指摘）。
 // false なら送らずに null（下書きは残し、翌朝のふだんの自動投稿が使う）
-async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string, beforeSend?: () => boolean): Promise<string | null> {
+// 戻り値: 出した投稿の行の番号と URL（呼ぶ側が URL で行を探さないように。URL が分からなかったときは専用リンクになるため。提案箱 #172）
+async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string, beforeSend?: () => boolean): Promise<{ id: number; url: string } | null> {
   const def = AUTO_PLATFORMS[platform];
   const apiId = `${platform}-api`;
   // 切り口の指定があれば新しく書かせる。なければ、まだ投稿していないAIの下書きを使い、なければ1件書かせる
@@ -452,13 +454,13 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
       return null;
     }
     // 自動の投稿は画像・動画を付けないので、添付は文字だけ（効いた手の集計の添付の型。提案箱 #175）
-    db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, draft.id);
+    db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id);
     // 実際にかかった費用で記録する（Buffer 経由の X は 0。bufferPost.ts）
     record(posted.costUsd ?? def.costUsd, null);
     if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
     logEvent(p.id, "ai", "sns-post", `${def.label}に自動で投稿: ${draft.text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
     // 投稿のURLが分からなかったとき（Buffer の時間切れ）は、出したことが分かるよう、専用リンクを返す（null は「出さなかった」の意味なので返さない）
-    return posted.url ?? link;
+    return { id: draft.id, url: posted.url ?? link };
   } finally {
     if (platform === "x") xSending.delete(p.id);
   }
