@@ -22,6 +22,14 @@ export const twitterApiConfigured = () => !!process.env.TWITTERAPI_IO_KEY;
 // （12/7 に、お試し分を使い切って 402 になった投稿を「反応なし」と記録してしまった）
 export class TwitterApiUnavailable extends Error {}
 
+// 使えないと分かったら、しばらく（TWITTERAPI_PAUSE_MS）反応の読み取りと検索の両方で使わない（サーバーの中だけで覚える。PR #348 の ai-review の指摘）
+export const TWITTERAPI_PAUSE_MS = 6 * 3_600_000;
+const gp = globalThis as unknown as { __twitterApiPausedUntil?: number };
+export const pauseTwitterApi = (now = Date.now()) => { gp.__twitterApiPausedUntil = now + TWITTERAPI_PAUSE_MS; };
+export const twitterApiPaused = (now = Date.now()) => (gp.__twitterApiPausedUntil ?? 0) > now;
+// 鍵があり、止めていない（読みに行ってよい）
+export const twitterApiUsable = (now = Date.now()) => twitterApiConfigured() && !twitterApiPaused(now);
+
 type RawTweet = { id?: unknown; text?: unknown; likeCount?: unknown; extendedEntities?: unknown };
 type Page = { tweets?: unknown; has_next_page?: unknown; next_cursor?: unknown };
 export type ReactionDeps = { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void> };
@@ -59,7 +67,8 @@ const mediaOf = (t: RawTweet): ReactionTweet["media"] => {
 // 何ページかまで読む（途中で失敗したら、そこまでの分を返す）
 // 費用は、読めたページごとに「返った件数 × 1件の値段」と「1回の最低料金」の大きいほうを足す（PR #347 の ai-review の指摘）
 // 返事の形が崩れたページ（tweets が配列でない など）は、そこで読むのをやめ、読めた分と費用は残す（PR #347 の ai-review の指摘）
-async function pages(path: string, params: Record<string, string>, max: number, kind: ReactionTweet["kind"], deps: ReactionDeps): Promise<{ tweets: ReactionTweet[]; costUsd: number; error?: string }> {
+// 支払い・鍵の問題（TwitterApiUnavailable）は、投げずに unavailable で返す（それまでに読めた分と費用を残す。PR #348 の ai-review の指摘）
+async function pages(path: string, params: Record<string, string>, max: number, kind: ReactionTweet["kind"], deps: ReactionDeps): Promise<{ tweets: ReactionTweet[]; costUsd: number; error?: string; unavailable?: string }> {
   const out: ReactionTweet[] = [];
   let cursor = "";
   let costUsd = 0;
@@ -68,7 +77,7 @@ async function pages(path: string, params: Record<string, string>, max: number, 
     try {
       page = await call(path, { ...params, cursor }, deps);
     } catch (e) {
-      if (e instanceof TwitterApiUnavailable) throw e;
+      if (e instanceof TwitterApiUnavailable) return { tweets: out, costUsd, error: e.message, unavailable: e.message };
       return { tweets: out, costUsd, error: e instanceof Error ? e.message : String(e) };
     }
     const list = typeof page === "object" && page !== null && Array.isArray(page.tweets) ? page.tweets : null;
@@ -98,19 +107,24 @@ export function shareKeyOf(link: string | null): string | null {
 
 // 投稿への反応を読む（返信・引用は3ページ（約60件）まで、作品のリンクを含むほかの人の投稿は2ページ（約40件）まで）
 // link: 本文のリンク先（なければ・おかしな文字を含めば、シェアは探さない）。author: 投稿者の名前（@なし。シェアの検索から本人の投稿を外す）
-export async function fetchReactions(tweetId: string, link: string | null, author: string | null, deps: ReactionDeps = {}): Promise<{ tweets: ReactionTweet[]; costUsd: number; errors: string[] }> {
-  const reads = [
-    await pages("/twitter/tweet/replies", { tweetId }, 3, "reply", deps),
-    await pages("/twitter/tweet/quotes", { tweetId }, 3, "quote", deps),
-  ];
+// 支払い・鍵の問題が起きたら、残りの窓口は読まずに unavailable を返す（読めた分と費用は返す）
+export async function fetchReactions(tweetId: string, link: string | null, author: string | null, deps: ReactionDeps = {}): Promise<{ tweets: ReactionTweet[]; costUsd: number; errors: string[]; unavailable?: string }> {
   const key = shareKeyOf(link);
-  if (key) {
-    const safeAuthor = author && /^\w{1,15}$/.test(author) ? author : null;
-    reads.push(await pages("/twitter/tweet/advanced_search", { query: `url:"${key}"${safeAuthor ? ` -from:${safeAuthor}` : ""}`, queryType: "Top" }, 2, "share", deps));
+  const safeAuthor = author && /^\w{1,15}$/.test(author) ? author : null;
+  const plan: [string, Record<string, string>, number, ReactionTweet["kind"]][] = [
+    ["/twitter/tweet/replies", { tweetId }, 3, "reply"],
+    ["/twitter/tweet/quotes", { tweetId }, 3, "quote"],
+    ...(key ? [["/twitter/tweet/advanced_search", { query: `url:"${key}"${safeAuthor ? ` -from:${safeAuthor}` : ""}`, queryType: "Top" }, 2, "share"] as [string, Record<string, string>, number, ReactionTweet["kind"]]] : []),
+  ];
+  const reads: Awaited<ReturnType<typeof pages>>[] = [];
+  for (const [path, params, max, kind] of plan) {
+    const r = await pages(path, params, max, kind, deps);
+    reads.push(r);
+    if (r.unavailable) break;
   }
   const seen = new Set<string>([tweetId]);
   const tweets = reads.flatMap((r) => r.tweets).filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true)));
-  return { tweets, costUsd: reads.reduce((n, r) => n + r.costUsd, 0), errors: reads.flatMap((r) => (r.error ? [r.error] : [])) };
+  return { tweets, costUsd: reads.reduce((n, r) => n + r.costUsd, 0), errors: reads.flatMap((r) => (r.error ? [r.error] : [])), unavailable: reads.find((r) => r.unavailable)?.unavailable };
 }
 
 // ---- 話題の投稿・「欲しい」の声の検索（12/7 に運営者が決めた。X の公式の検索の代わり） ----
@@ -129,7 +143,8 @@ const unix = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
 // since〜until（ISO）の投稿を、話題の順（Top）に max 件まで読む（1ページ約20件）。費用は読めたページごとに数える
 // 途中で失敗したら、そこまでの分と理由を返す
-export async function searchTopPosts(query: string, since: string, until: string | undefined, max: number, deps: ReactionDeps = {}): Promise<{ posts: SearchPost[]; costUsd: number; error?: string }> {
+// 支払い・鍵の問題は、投げずに unavailable で返す（読めた分と費用を残す。PR #348 の ai-review の指摘）
+export async function searchTopPosts(query: string, since: string, until: string | undefined, max: number, deps: ReactionDeps = {}): Promise<{ posts: SearchPost[]; costUsd: number; error?: string; unavailable?: string }> {
   const time = `since_time:${unix(since)}${until ? ` until_time:${unix(until)}` : ""}`;
   const out: SearchPost[] = [];
   let cursor = "";
@@ -140,7 +155,7 @@ export async function searchTopPosts(query: string, since: string, until: string
     try {
       page = await call("/twitter/tweet/advanced_search", { query: `${toWebQuery(query)} ${time}`, queryType: "Top", cursor }, deps);
     } catch (e) {
-      if (e instanceof TwitterApiUnavailable) throw e;
+      if (e instanceof TwitterApiUnavailable) return { posts: out.slice(0, max), costUsd, error: e.message, unavailable: e.message };
       return { posts: out, costUsd, error: e instanceof Error ? e.message : String(e) };
     }
     const list = typeof page === "object" && page !== null && Array.isArray(page.tweets) ? (page.tweets as unknown[]) : null;

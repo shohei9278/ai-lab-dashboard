@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { db } from "./db";
-import { TWITTERAPI_PER_TWEET_USD, TwitterApiUnavailable, searchTopPosts, twitterApiConfigured, type ReactionDeps } from "./xReactions";
+import { TWITTERAPI_PER_TWEET_USD, pauseTwitterApi, searchTopPosts, twitterApiUsable, type ReactionDeps } from "./xReactions";
 
 // X（旧Twitter）に、運営のアカウントとして投稿する（API の従量課金。2026年時点で、リンク付きの投稿は1件 $0.20）
 // キーは .env.local（サーバーでは環境変数）に入れる。X の Developer Console で、アプリに Read and write の権限を付けてから発行する
@@ -217,7 +217,8 @@ export const clampPerQuery = (n: number) => Math.max(10, Math.min(100, Math.roun
 // 検索に使う読み取り先（12/7 に運営者が決めた）。外の読み取りサービス twitterapi.io の鍵があればそれを使い（X の公式の約30分の1の値段）、なければ X の公式
 // via: 費用の記録（ai_calls の model_id）に使う名前
 export type SearchVia = "twitterapi-io" | "x-api";
-export const searchVia = (): SearchVia | null => (twitterApiConfigured() ? "twitterapi-io" : xConfigured() ? "x-api" : null);
+// twitterapi.io を使えないと分かって止めている間は、X の公式で読む（反応の読み取りと止める印を共有する。PR #348 の ai-review の指摘）
+export const searchVia = (): SearchVia | null => (twitterApiUsable() ? "twitterapi-io" : xConfigured() ? "x-api" : null);
 export const searchConfigured = () => searchVia() !== null;
 // 1件読むごとの費用の目安（画面の見積もりに使う。twitterapi.io は呼び出しごとの最低料金もあるので、実際は少し上下する）
 export const searchReadCostUsd = () => (searchVia() === "twitterapi-io" ? TWITTERAPI_PER_TWEET_USD : X_READ_COST_USD);
@@ -240,16 +241,19 @@ export async function searchEach(queries: string[], perQuery: number, since: str
   for (const [i, q] of queries.entries()) {
     try {
       if (via === "twitterapi-io") {
-        try {
-          const r = await searchTopPosts(q, since, until, clampPerQuery(perQuery), deps);
-          add("twitterapi-io", r.costUsd);
-          take(r.posts);
+        const r = await searchTopPosts(q, since, until, clampPerQuery(perQuery), deps);
+        // 支払い・鍵の問題でも、読めた分と費用は先に取り込む（PR #348 の ai-review の指摘）
+        add("twitterapi-io", r.costUsd);
+        take(r.posts);
+        if (r.unavailable) {
+          // しばらく使わない（このあとの英語・「欲しい」の声の検索や、反応の読み取りも）
+          pauseTwitterApi();
+          if (!xConfigured()) throw new Error(r.unavailable);
+          via = "x-api";
+          note = `${r.unavailable.slice(0, 120)}。${i + 1}種類目から X の公式で読みました`;
+        } else {
           if (r.error) throw new Error(r.error);
           continue;
-        } catch (e) {
-          if (!(e instanceof TwitterApiUnavailable) || !xConfigured()) throw e;
-          via = "x-api";
-          note = `${e.message.slice(0, 120)}。${i + 1}種類目から X の公式で読みました`;
         }
       }
       const r = await searchRecent(q, undefined, clampPerQuery(perQuery), since, until);

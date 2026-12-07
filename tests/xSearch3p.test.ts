@@ -2,15 +2,17 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { TWITTERAPI_MIN_CALL_USD, TWITTERAPI_PER_TWEET_USD, TwitterApiUnavailable, searchTopPosts, toWebQuery } from "../src/lib/xReactions";
+import { TWITTERAPI_MIN_CALL_USD, TWITTERAPI_PAUSE_MS, TWITTERAPI_PER_TWEET_USD, fetchReactions, pauseTwitterApi, searchTopPosts, toWebQuery, twitterApiPaused } from "../src/lib/xReactions";
 import { X_READ_COST_USD, searchConfigured, searchEach, searchReadCostUsd, searchVia } from "../src/lib/xPost";
-import { backfillViralReactions, reactionTargets, type ViralAnalysis } from "../src/lib/viralPosts";
+import { backfillViralReactions, reactionTargets, readReaction, type ViralAnalysis } from "../src/lib/viralPosts";
 
 // 話題の投稿・「欲しい」の声の検索を、twitterapi.io で読む（12/7 に運営者が決めた。鍵がなければ X の公式）
 // 支払い・鍵の問題（401・402・403）で使えないときは、読んだ結果として扱わない（12/7 に、402 を「反応なし」と記録してしまった）
 
 const X_ENV = { X_API_KEY: "k", X_API_SECRET: "s", X_ACCESS_TOKEN: "t", X_ACCESS_SECRET: "ts" };
 const noSleep = async () => {};
+// 止める印を消す（前のテストで止めた分を戻す）
+const unpause = () => pauseTwitterApi(Date.now() - TWITTERAPI_PAUSE_MS - 1);
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
 const raw = (id: string, likes: number) => ({ id, text: `t${id}`, createdAt: "Tue Dec 02 07:00:30 +0000 2026", likeCount: likes, retweetCount: 2, replyCount: 3, quoteCount: 1, bookmarkCount: 9, viewCount: 1000 });
 
@@ -59,11 +61,25 @@ test("twitterapi.io の検索: 期間を書き方に足し、話題の順に読�
   const one = fakeFetch(() => json({ tweets: Array.from({ length: 20 }, (_, i) => raw(`a${i}`, i)), has_next_page: true, next_cursor: "c" }));
   assert.equal((await searchTopPosts("q", "2026-12-01T00:00:00Z", undefined, 10, { fetch: one.f, sleep: noSleep })).posts.length, 10);
   assert.equal(one.calls.length, 1);
-  // 支払いの問題
-  await assert.rejects(searchTopPosts("q", "2026-12-01T00:00:00Z", undefined, 10, { fetch: fakeFetch(() => json({}, 402)).f, sleep: noSleep }), TwitterApiUnavailable);
+  // 支払いの問題: 投げずに知らせ、それまでに読めた分と費用は返す（PR #348 の ai-review の指摘）
+  const mid = fakeFetch((u) => (u.searchParams.get("cursor") ? json({}, 402) : json({ tweets: [raw("1", 5)], has_next_page: true, next_cursor: "c" })));
+  const r2 = await searchTopPosts("q", "2026-12-01T00:00:00Z", undefined, 40, { fetch: mid.f, sleep: noSleep });
+  assert.deepEqual(r2.posts.map((p) => p.id), ["1"]);
+  assert.match(r2.unavailable ?? "", /402/);
+  assert.ok(r2.costUsd > 0);
 });
 
-test("読み取り先: twitterapi.io の鍵があればそれ、なければ X の公式。どちらもなければ検索しない", () => {
+test("反応を読む: 支払いの問題が起きたら残りの窓口は読まず、読めた分と費用を返す（PR #348 の ai-review の指摘）", async () => {
+  const { f, calls } = fakeFetch((u) => (u.pathname === "/twitter/tweet/replies" ? json({ tweets: [{ id: "r1", text: "a", likeCount: 1 }], has_next_page: false }) : json({}, 402)));
+  const got = await fetchReactions("100", "https://example.com", null, { fetch: f, sleep: noSleep });
+  assert.deepEqual(got.tweets.map((t) => t.id), ["r1"]);
+  assert.match(got.unavailable ?? "", /402/);
+  assert.ok(got.costUsd > 0);
+  assert.equal(calls.some((u) => u.pathname === "/twitter/tweet/advanced_search"), false, "残りの窓口は読まない");
+});
+
+test("読み取り先: twitterapi.io の鍵があればそれ、なければ X の公式。どちらもなければ検索しない。止めている間は X の公式", () => {
+  unpause();
   withEnv({ TWITTERAPI_IO_KEY: undefined, X_API_KEY: undefined, X_API_SECRET: undefined, X_ACCESS_TOKEN: undefined, X_ACCESS_SECRET: undefined }, () => {
     assert.equal(searchVia(), null);
     assert.equal(searchConfigured(), false);
@@ -75,10 +91,14 @@ test("読み取り先: twitterapi.io の鍵があればそれ、なければ X �
   withEnv({ TWITTERAPI_IO_KEY: "k3", ...X_ENV }, () => {
     assert.equal(searchVia(), "twitterapi-io");
     assert.equal(searchReadCostUsd(), TWITTERAPI_PER_TWEET_USD);
+    pauseTwitterApi();
+    assert.equal(searchVia(), "x-api");
+    unpause();
   });
 });
 
-test("検索: twitterapi.io が支払いの問題で使えなくなったら、そこから先は X の公式で読み、読み取り先ごとに費用を返す", async () => {
+test("検索: twitterapi.io が支払いの問題で使えなくなったら、そこから先は X の公式で読み、読み取り先ごとに費用を返す。次の検索でも使わない", async () => {
+  unpause();
   await withEnv({ TWITTERAPI_IO_KEY: "k3", ...X_ENV }, async () => {
     let n3p = 0;
     const real = globalThis.fetch;
@@ -97,11 +117,18 @@ test("検索: twitterapi.io が支払いの問題で使えなくなったら、�
       const by = Object.fromEntries(r.costs.map((c) => [c.via, c.usd]));
       assert.ok(by["twitterapi-io"] > 0);
       assert.equal(by["x-api"], 2 * X_READ_COST_USD);
+      // 止める印は、次の検索（英語・「欲しい」の声）でも効く（PR #348 の ai-review の指摘）
+      assert.equal(twitterApiPaused(), true);
+      const before = n3p;
+      const next = await searchEach(["q4"], 10, "2026-12-01T00:00:00Z", () => {}, undefined, { sleep: noSleep });
+      assert.equal(n3p, before, "twitterapi.io は読みに行かない");
+      assert.deepEqual(next.costs.map((c) => c.via), ["x-api"]);
     } finally {
       globalThis.fetch = real;
     }
   });
   // X の公式の鍵がなければ、失敗として返す（読めた分は返す）
+  unpause();
   await withEnv({ TWITTERAPI_IO_KEY: "k3", X_API_KEY: undefined }, async () => {
     const r = await searchEach(["q1"], 10, "2026-12-01T00:00:00Z", () => {}, undefined, { fetch: fakeFetch(() => json({}, 402)).f, sleep: noSleep });
     assert.match(r.error ?? "", /twitterapi\.io を使えません/);
@@ -114,6 +141,7 @@ const add = (n: number, likes: number, extra: Record<string, unknown> = {}) =>
 const reactionOf = (id: number) => (JSON.parse((db().prepare("SELECT analysis FROM viral_posts WHERE id = ?").get(id) as { analysis: string }).analysis) as ViralAnalysis).reaction;
 
 test("反応: 支払い・鍵の問題では「なし」と決めずに止め、どの窓口も読めなければ次の日に読み直す。前に失敗を「なし」と記録した投稿はもう1回読む", async () => {
+  unpause();
   db().prepare("DELETE FROM viral_posts").run();
   db().prepare("DELETE FROM events WHERE kind = 'viral-reaction'").run();
   // 前に、読み取りの失敗を「反応0件のなし」と記録した投稿（確かめた印がない）と、読めて少なかったと確かめた投稿
@@ -126,6 +154,10 @@ test("反応: 支払い・鍵の問題では「なし」と決めずに止め、
     const broken = fakeFetch(() => json({}, 500));
     assert.equal(await backfillViralReactions({ fetch: broken.f, sleep: noSleep, call: (async () => ({})) as never }), 0);
     assert.equal("checked" in (reactionOf(legacy) ?? {}), false);
+    // 次の日まで待つ（同じ日には選ばない。PR #348 の ai-review の指摘）
+    assert.deepEqual(reactionTargets(10).map((r) => r.id), [fresh]);
+    db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.reactionRetryAt', datetime('now', '-1 minutes')) WHERE id = ?").run(legacy);
+    assert.deepEqual(reactionTargets(10).map((r) => r.id), [legacy, fresh]);
     // 支払いの問題: 「なし」にせず、しばらく読みに行かない
     const pay = fakeFetch(() => json({}, 402));
     assert.equal(await backfillViralReactions({ fetch: pay.f, sleep: noSleep, call: (async () => ({})) as never }), 0);
@@ -134,4 +166,21 @@ test("反応: 支払い・鍵の問題では「なし」と決めずに止め、
     assert.equal(await backfillViralReactions({ fetch: again.f, sleep: noSleep }), 0);
     assert.equal(again.calls.length, 0, "止めている間は読みに行かない");
   });
+});
+
+test("反応: 一部の窓口だけ読めて少なかったときは「なし」にせず読み直す。まとめに失敗したときは、読めた件数と一緒に「まとめ失敗」と残す（PR #348 の ai-review の指摘）", async () => {
+  unpause();
+  db().prepare("DELETE FROM viral_posts").run();
+  const row = (id: number) => db().prepare("SELECT * FROM viral_posts WHERE id = ?").get(id) as Parameters<typeof readReaction>[0];
+  const a = add(11, 9000);
+  // 返信は3件読めたが、引用は読めなかった
+  const partial = fakeFetch((u) => (u.pathname === "/twitter/tweet/replies" ? json({ tweets: [1, 2, 3].map((i) => ({ id: `r${i}`, text: `返信${i}`, likeCount: i })), has_next_page: false }) : json({}, 500)));
+  await assert.rejects(readReaction(row(a), { fetch: partial.f, sleep: noSleep }), /反応を読めませんでした/);
+  assert.equal(reactionOf(a), undefined);
+  // 6件読めたが、まとめの AI の答えを読めなかった
+  const b = add(12, 9000);
+  const six = fakeFetch((u) => (u.pathname === "/twitter/tweet/replies" ? json({ tweets: [1, 2, 3, 4, 5, 6].map((i) => ({ id: `s${i}`, text: `反応${i}`, likeCount: i })), has_next_page: false }) : json({ tweets: [] })));
+  await readReaction(row(b), { fetch: six.f, sleep: noSleep, call: (async () => { throw new Error("読めない"); }) as never });
+  const rx = reactionOf(b) as Record<string, unknown>;
+  assert.deepEqual([rx.n, rx.none, rx.summaryFailed], [6, true, true]);
 });
