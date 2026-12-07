@@ -10,6 +10,7 @@ import { searchConfigured, searchReadCostUsd, searchVia } from "@/lib/xPost";
 import { WANT_QUERIES, listWants } from "@/lib/userWants";
 import Link from "next/link";
 import { AddViral, DeleteViral, DeleteWant, SearchControls, ViralBookmarklet } from "./ViralActions";
+import { TrendCard } from "./TrendCard";
 
 export const dynamic = "force-dynamic";
 
@@ -64,6 +65,9 @@ export default async function ViralPage() {
           <SearchControls enabled={s.viralSearch} everyDays={s.viralEveryDays} hour={VIRAL_SEARCH_HOUR} perQuery={s.viralPerQuery} lagDays={s.viralLagDays} wantsPerQuery={s.wantsPerQuery} viralQueries={VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length} wantQueries={WANT_QUERIES.length} ready={ready} readUsd={searchReadCostUsd()} />
         </section>
       </div>
+
+      {/* 伸びるものの傾向は AI の出力（反応から作った文が入りうる）なので、運営者だけに見せる（CLAUDE.md の来訪者の決まり。PR #349 の ai-review の指摘） */}
+      {owner && <TrendCard />}
 
       <section className="space-y-2">
         <h2 className="font-bold">「欲しい」の声（{wants.length}件）</h2>
