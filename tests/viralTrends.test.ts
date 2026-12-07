@@ -215,9 +215,9 @@ test("使う: 週のまとめを、数字の表（短い版）と仮説の型と
   const idea = trendUseText("idea");
   assert.match(idea, /伸びるものの傾向（週ごとのまとめ。参考。合う案にだけ活かす/);
   assert.match(idea, /面白さの置き場:/);
-  assert.match(idea, /型（仮説）:\n1\. 見せ合う（自分たちとの差: 自分たち 13\/22件 \/ 次に試せること: 結果に数字を入れる）/);
-  // 短い版: 細かい表と自分たちの成績は省く。AI が書いた根拠の数字は渡さない
-  assert.doesNotMatch(idea, /置き場ごとの伸びた投稿|自分たちの置き場ごとの成績|25件中13件/);
+  assert.match(idea, /型（仮説）:\n1\. 見せ合う（次に試せること: 結果に数字を入れる）/);
+  // 短い版: 細かい表と自分たちの成績は省く。AI が書いた根拠の数字と「自分たちとの差」は渡さない（PR #350 の ai-review の指摘）
+  assert.doesNotMatch(idea, /置き場ごとの伸びた投稿|自分たちの置き場ごとの成績|25件中13件|13\/22件|自分たちとの差:/);
   assert.match(trendUseText("score"), /合わないことだけで減点しない/);
   assert.match(trendUseText("design"), /遊び方・演出・結果の見せ方・シェアの形に活かす/);
   // 古いまとめは渡さない

@@ -336,6 +336,7 @@ const TREND_USE_HEAD: Record<TrendUse, string> = {
 export function trendUseText(use: TrendUse, now = Date.now()): string {
   const t = latestTrend();
   if (!t || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000) return "";
-  const pats = t.summary.patterns.map((p, i) => `${i + 1}. ${p.what}（自分たちとの差: ${p.ours} / 次に試せること: ${p.suggestion}）`).join("\n");
-  return `\n\n伸びるものの傾向（週ごとのまとめ。参考。${TREND_USE_HEAD[use]}）。根拠はコードで数えた下の表で、型は AI がそこから読んだ仮説:\n${external(`${statsText(t.stats, { compact: true })}\n\n型（仮説）:\n${pats}`)}`;
+  // AI が書いた「自分たちとの差」（ours）は、照らし合わせていない数字が入るので渡さない。差は、コードで数えた表の「伸びた投稿」と「自分たち」の並びから読ませる（PR #350 の ai-review の指摘）
+  const pats = t.summary.patterns.map((p, i) => `${i + 1}. ${p.what}（次に試せること: ${p.suggestion}）`).join("\n");
+  return `\n\n伸びるものの傾向（週ごとのまとめ。参考。${TREND_USE_HEAD[use]}）。根拠はコードで数えた下の表（自分たちとの差も、表の「伸びた投稿」と「自分たち」の並びで見る）で、型は AI がそこから読んだ仮説:\n${external(`${statsText(t.stats, { compact: true })}\n\n型（仮説）:\n${pats}`)}`;
 }
