@@ -4,7 +4,7 @@ import { test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import { dataDir, db } from "../src/lib/db";
-import { OWN_TAG_TRIES, TREND_MIN_OWN, TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, latestTrend, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
+import { OWN_TAG_TRIES, TREND_MIN_OWN, TREND_MIN_VIRAL, TREND_TOP_LIKES, backfillOwnTags, hasStatClaim, latestTrend, TREND_USE_DAYS, trendUseText, maybeWeeklyTrend, parseTrendSummary, statsText, tagOwnProject, trendStats, untaggedOwn, writeTrend } from "../src/lib/viralTrends";
 
 const P = (what: string) => ({ what, evidence: "25件中13件（52%）", ours: "自分たち 13/22件", suggestion: "結果に数字を入れる" });
 const GOOD = { patterns: [P("見せ合う"), P("開くたびに違う"), P("演出")], summary: "まとめ" };
@@ -13,7 +13,7 @@ const GOOD = { patterns: [P("見せ合う"), P("開くたびに違う"), P("演�
 
 const addViral = (n: number, likes: number, a: Record<string, unknown>) =>
   db().prepare("INSERT INTO viral_posts (tweet_id, url, source, status, likes, bookmarks, at, page_shot, analysis) VALUES (?, ?, 'search', 'ok', ?, ?, datetime('now', '-1 days'), 1, ?)")
-    .run(`840000000${String(n).padStart(5, "0")}`, `https://x.com/i/web/status/${n}`, likes, Math.round(likes / 2), JSON.stringify({ genre: "g", format: "f", hook: "h", visual: "v", why: "w", takeaway: "t", angle: "a", ...a }));
+    .run(`840000000${String(n).padStart(5, "0")}`, `https://x.com/i/web/status/${n}`, likes, Math.round(likes / 2), JSON.stringify({ genre: "g", format: "f", hook: "h", visual: "v", why: "w", takeaway: "t", angle: "a", scaleV: 2, ...a }));
 const addOwn = (title: string, tags: Record<string, unknown> | null = null, visits: number | null = 10, plays = 3) => {
   const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, genre, published_at, fun_tags) VALUES (?, 't', 'p', '石を割って中身を見る遊び', 'h', 'r', 'live', 'claude', 'tool', 'auto', 'spread', 'ガチャ', datetime('now', '-3 days'), ?)")
     .run(title, tags ? JSON.stringify(tags) : null).lastInsertRowid);
@@ -120,7 +120,14 @@ test("数える: 伸びた投稿と自分たちを、置き場・見た目・型
   assert.match(text, /伸びた投稿（話題の投稿として取り込んだもの）: 4件/);
   assert.equal(st.viral.byFun.content.bookmarkN, 1);
   assert.match(text, /中身 2\/4件（50%）/);
-  assert.match(text, /演出: 伸びた投稿 1\/4件（25%）/);
+  // 演出・手ざわりは、付け方が違うので数字を出さない（PR #350 の ai-review の指摘）
+  assert.match(text, /- 演出: 比べない（伸びた投稿は画面を見て付けていないため）/);
+  assert.match(text, /- 手ざわり: 比べない/);
+  assert.doesNotMatch(text, /演出: 伸びた投稿|手ざわり: 伸びた投稿/);
+  assert.match(text, /- 本物の再現・本物の数字: 伸びた投稿 1\/4件（25%）/);
+  // 付け方の違いを書き添える（PR #350 の ai-review の指摘）
+  assert.match(text, /付け方の違い: 伸びた投稿の型は、投稿の文とまとめから付けたものが多い/);
+  assert.doesNotMatch(text, /本物の再現・本物の数字［/);
   assert.match(text, /言葉・発想: 1件（数字が入っている0件）・まだ数字なし/);
   assert.match(text, /不明の瞬間（2件・いいね数不明）/);
   assert.match(text, /ブックマーク÷いいね 平均50\.0%（分かった1件）/);
@@ -204,4 +211,92 @@ test("自分たちの印: 見た目は、いちばん新しい版の画面だけ
   const t2 = await tagOwnProject(untaggedOwn(1)[0], call);
   assert.equal(images, 1);
   assert.equal(t2.polish, "high");
+});
+
+test("使う: 週のまとめを、数字の表（短い版）と仮説の型としてアイデア出し・採点・設計書に渡す。古い・ないときは渡さない", async () => {
+  reset();
+  assert.equal(trendUseText("idea"), "");
+  addViral(1, TREND_TOP_LIKES * 2, { fun: "look", polish: "high", traits: ["touch"] });
+  addOwn("自分の", { fun: "content", polish: null, traits: ["real"] });
+  await writeTrend((async () => GOOD) as never);
+  const idea = trendUseText("idea");
+  assert.match(idea, /伸びるものの傾向（週ごとのまとめ。参考。合う案にだけ活かす/);
+  assert.match(idea, /面白さの置き場:/);
+  assert.match(idea, /型（仮説）:\n1\. 見せ合う（次に試せること: 結果に数字を入れる）/);
+  // 短い版: 細かい表と自分たちの成績は省く。AI が書いた根拠の数字と「自分たちとの差」は渡さない（PR #350 の ai-review の指摘）
+  assert.doesNotMatch(idea, /置き場ごとの伸びた投稿|自分たちの置き場ごとの成績|25件中13件|13\/22件|自分たちとの差:/);
+  assert.match(trendUseText("score"), /合わないことだけで減点しない/);
+  // 型・次に試せることに集計の数字が入っている型は渡さない（提案そのものの数字は残す。PR #350 の ai-review の指摘）
+  await writeTrend((async () => ({ patterns: [P("見せ合う"), { ...P("伸びた投稿の半数で見られる見せ合い"), what: "伸びた投稿の半数で見られる見せ合い" }, { ...P("x"), what: "開くたびに違う", suggestion: "上位の28%と同じく、毎回変える" }, { ...P("x"), what: "結果を3種類にする", suggestion: "10秒で終わる1回にする" }], summary: "" })) as never);
+  const filtered = trendUseText("idea");
+  assert.match(filtered, /1\. 見せ合う/);
+  assert.match(filtered, /2\. 結果を3種類にする（次に試せること: 10秒で終わる1回にする）/);
+  assert.doesNotMatch(filtered, /半数|28%/);
+  // 比べないとした型（演出・手ざわり）が出てくる型は渡さない。ほかの型は残る（PR #350 の ai-review の指摘）
+  await writeTrend((async () => ({ patterns: [P("見せ合う"), { ...P("x"), what: "演出を作り込んでも伸びない", suggestion: "演出の時間を減らす" }, { ...P("x"), what: "当たる驚き", suggestion: "手ざわりより中身を主役にする" }, P("開くたびに違う")], summary: "" })) as never);
+  const noScreen = trendUseText("idea");
+  assert.match(noScreen, /1\. 見せ合う/);
+  assert.match(noScreen, /2\. 開くたびに違う/);
+  assert.doesNotMatch(noScreen, /演出の時間を減らす|手ざわりより/);
+  // 根拠の欄にだけ出てくる型も渡さない（PR #350 の ai-review の指摘）
+  await writeTrend((async () => ({ patterns: [P("見せ合う"), { ...P("x"), what: "結果をすぐ出す", ours: "自分たちは演出に時間をかけすぎている", suggestion: "当たりが出たらすぐ結果を表示する" }, P("開くたびに違う")], summary: "" })) as never);
+  const evid = trendUseText("idea");
+  assert.match(evid, /1\. 見せ合う/);
+  assert.match(evid, /2\. 開くたびに違う/);
+  assert.doesNotMatch(evid, /結果をすぐ出す/);
+  // 物差しの説明にある具体例（暗転・効果音）も拾う（PR #350 の ai-review の指摘）
+  await writeTrend((async () => ({ patterns: [P("見せ合う"), { ...P("x"), what: "結果を速く出す", evidence: "伸びた投稿では暗転が少ない", suggestion: "当たり時の暗転を省く" }, { ...P("x"), what: "静かな画面", suggestion: "効果音を減らす" }, P("開くたびに違う")], summary: "" })) as never);
+  const ex = trendUseText("idea");
+  assert.match(ex, /2\. 開くたびに違う/);
+  assert.doesNotMatch(ex, /暗転|効果音/);
+  assert.equal(hasStatClaim("13/22件"), true);
+  assert.equal(hasStatClaim("五割の作品"), true);
+  assert.equal(hasStatClaim("結果を3種類にする"), false);
+  assert.match(trendUseText("design"), /遊び方・演出・結果の見せ方・シェアの形に活かす/);
+  // 古いまとめは渡さない
+  db().prepare("UPDATE viral_trends SET at = datetime('now', ?)").run(`-${TREND_USE_DAYS + 1} days`);
+  assert.equal(trendUseText("idea"), "");
+});
+
+test("物差しの版: 古い版で付けた投稿は数えず、付け直しを待ってからまとめる。古い版のまとめは使わず、日を待たずに作り直す（12/7 に「演出」を足した）", async () => {
+  reset();
+  for (let i = 0; i < TREND_MIN_VIRAL; i++) addViral(300 + i, 100, { fun: "look", traits: ["staging"] });
+  for (let i = 0; i < TREND_MIN_OWN; i++) addOwn(`版${i}`, { fun: "look", polish: null, traits: ["staging"] });
+  // 古い版の投稿（版の印がない）
+  addViral(399, 100, { fun: "look", traits: [], scaleV: undefined });
+  db().prepare("UPDATE viral_posts SET analysis = json_remove(analysis, '$.scaleV') WHERE tweet_id = '84000000000399'").run();
+  assert.equal(trendStats().viral.all.n, TREND_MIN_VIRAL, "古い版の投稿は数えない");
+  let calls = 0;
+  const call = (async () => { calls++; return GOOD; }) as never;
+  await withKey(async () => {
+    assert.equal(await maybeWeeklyTrend(Date.now(), call), false, "付け直しを待つ");
+    db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.scaleV', 2) WHERE tweet_id = '84000000000399'").run();
+    // 古い版のまとめ（版の印がない）があっても、日を待たずに作り直す。古い版のまとめは使わない
+    db().prepare("INSERT INTO viral_trends (stats, summary) VALUES (?, ?)").run(JSON.stringify({ at: "", viral: { all: { n: 1 } }, own: { all: { n: 1 } } }), JSON.stringify(GOOD));
+    assert.equal(trendUseText("idea"), "");
+    assert.equal(await maybeWeeklyTrend(Date.now(), call), true);
+    assert.equal(calls, 1);
+    assert.notEqual(trendUseText("idea"), "");
+  });
+});
+
+test("物差しの版: 自分たちの印も版で見る（版のない印は版2とみなし、古い版の印は付け直す対象にして数えない。PR #350 の ai-review の指摘）", () => {
+  reset();
+  const n0 = trendStats().own.all.n;
+  const cur = addOwn("版なし（版2とみなす）", { fun: "look", polish: null, traits: ["touch"] });
+  const old = addOwn("古い版", { fun: "look", polish: null, traits: ["touch"], scaleV: 1 });
+  const ids = untaggedOwn(10).map((p) => p.id);
+  assert.equal(ids.includes(old), true);
+  assert.equal(ids.includes(cur), false);
+  assert.equal(trendStats().own.all.n, n0 + 1);
+  // 付け直せば数える
+  db().prepare("UPDATE projects SET fun_tags = json_set(fun_tags, '$.scaleV', 2) WHERE id = ?").run(old);
+  assert.equal(trendStats().own.all.n, n0 + 2);
+});
+
+test("物差しの版: 付け直しで型が分からなかった投稿は数えない", () => {
+  reset();
+  addViral(1, 100, { fun: "look", traits: [] });
+  addViral(2, 100, { fun: "look", traits: ["touch"], traitsUnknown: true });
+  assert.equal(trendStats().viral.all.n, 1);
 });

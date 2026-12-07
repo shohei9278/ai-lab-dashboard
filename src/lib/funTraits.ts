@@ -36,6 +36,11 @@ export const FUN_TRAITS = {
   staging: "演出（当たり・レア・逆転などの場面で、カットイン・暗転・光・効果音などの派手な演出が出て、その瞬間を録画して見せたくなる）",
 } as const;
 export type FunTrait = keyof typeof FUN_TRAITS;
+// 物差しの版。型を足したら上げる（古い版で付けた記録は付け直し、古い版で作った週のまとめは使わない）
+// 1: 11の型（12/7 の昼）。2: 「演出」（staging）を足した（12/7。伸びた投稿の型を「演出」を足す前に付けていたので、比べると演出が0件に見え、
+//    「演出を減らす」という逆の結論が出た）
+// 自分たちの案件の印（viralTrends.ts）は、最初から版2の物差しで付けている
+export const FUN_SCALE_VERSION = 2;
 
 // 決めた値だけを通す（in だと constructor などの組み込みの名前も通るので、自分の項目かで見る）
 export const parseFunPlace = (v: unknown): FunPlace | null => (typeof v === "string" && Object.hasOwn(FUN_PLACES, v) ? (v as FunPlace) : null);

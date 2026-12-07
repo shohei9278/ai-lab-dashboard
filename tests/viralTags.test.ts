@@ -27,9 +27,12 @@ test("物差し: 決めた値だけを通す（組み込みの名前・知らな
 
 test("1件ずつの分析: 見た目の作り込みは、実際の画面を見たときだけ残す", () => {
   const v = { fun: "content", polish: "low", traits: ["real", "varies", "nope"] };
-  assert.deepEqual(analysisTags(v, true), { fun: "content", polish: "low", traits: ["real", "varies"] });
-  assert.deepEqual(analysisTags(v, false), { fun: "content", polish: null, traits: ["real", "varies"] });
-  assert.deepEqual(analysisTags({}, true), { fun: null, polish: null, traits: [] });
+  assert.deepEqual(analysisTags(v, true), { fun: "content", polish: "low", traits: ["real", "varies"], scaleV: 2 });
+  assert.deepEqual(analysisTags(v, false), { fun: "content", polish: null, traits: ["real", "varies"], scaleV: 2 });
+  assert.deepEqual(analysisTags({}, true), { fun: null, polish: null, traits: [], scaleV: 2, traitsUnknown: true });
+  // 型の答えがはっきりしない（配列でない・知らない名前だけ）ときは「型が分からない」。はっきり空の配列は「型なし」（PR #350 の ai-review の指摘）
+  assert.equal(analysisTags({ fun: "look", traits: ["nope"] }, true).traitsUnknown, true);
+  assert.equal(analysisTags({ fun: "look", traits: [] }, true).traitsUnknown, undefined);
 });
 
 test("付け直しの対象: 画面を撮れていて、見た目の作り込みをまだ記録していない投稿だけ（いいねの多い順・試したものは除く）", () => {
@@ -86,7 +89,7 @@ test("付け直しの2つの処理が同じ投稿を同時に扱っても、相�
   add(31, 1, 1);
   const id = (db().prepare("SELECT id FROM viral_posts WHERE tweet_id = ?").get("810000000000031") as { id: number }).id;
   // 画面の側が先に見た目を付け、文の側があとから（古いまとめを読んだまま）保存する
-  db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.polish', 'high', '$.fun', 'look', '$.traits', json('[\"touch\"]')) WHERE id = ?").run(id);
+  db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.polish', 'high', '$.fun', 'look', '$.traits', json('[\"touch\"]'), '$.scaleV', 2) WHERE id = ?").run(id);
   applyViralTags([id], [{ id, fun: "words", traits: ["relatable"] }]);
   let v = JSON.parse(row(31).analysis) as Record<string, unknown>;
   assert.deepEqual([v.polish, v.fun, v.traits], ["high", "look", ["touch"]], "保存の時点で置き場が付いていれば書かない");
@@ -132,4 +135,37 @@ test("文からの置き場と型: AI が答えたが形が違ったときは空
   assert.equal(pending(), 0);
   const v = JSON.parse(row(43).analysis) as Record<string, unknown>;
   assert.deepEqual([v.fun, v.traits], [null, []]);
+});
+
+test("古い版の物差しで付けた投稿は、型だけを今の物差しで付け直す（置き場はそのまま。12/7 に「演出」を足した）", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  add(51, 1, 1, { fun: "look", traits: ["touch"], polish: "high" });
+  add(52, 1, 1, { fun: "content", traits: ["real"], scaleV: 2 });
+  const id = (n: number) => (db().prepare("SELECT id FROM viral_posts WHERE tweet_id = ?").get(`8100000000${String(n).padStart(5, "0")}`) as { id: number }).id;
+  applyViralTags([id(51), id(52)], [{ id: id(51), fun: "words", traits: ["touch", "staging"] }, { id: id(52), fun: "words", traits: ["staging"] }]);
+  const a = JSON.parse(row(51).analysis) as Record<string, unknown>;
+  assert.deepEqual([a.fun, a.traits, a.polish, a.scaleV], ["look", ["touch", "staging"], "high", 2]);
+  // 今の版で付けた投稿は触らない
+  const b = JSON.parse(row(52).analysis) as Record<string, unknown>;
+  assert.deepEqual([b.fun, b.traits], ["content", ["real"]]);
+});
+
+test("付け直しで答えが欠けた・知らない型の名前だけのときは前の型のまま2回までやり直し、だめなら「型が分からない」として数えない（PR #350 の ai-review の指摘）", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  add(61, 1, 1, { fun: "look", traits: ["touch"] });
+  add(62, 1, 1, { fun: "look", traits: ["touch"] });
+  const id = (n: number) => (db().prepare("SELECT id FROM viral_posts WHERE tweet_id = ?").get(`8100000000${String(n).padStart(5, "0")}`) as { id: number }).id;
+  const tags = (n: number) => JSON.parse(row(n).analysis) as Record<string, unknown>;
+  // 1回目: 61 は答えなし、62 は知らない名前だけ
+  applyViralTags([id(61), id(62)], [{ id: id(62), traits: ["nope"] }]);
+  for (const n of [61, 62]) assert.deepEqual([tags(n).traits, tags(n).scaleV, tags(n).retagTries], [["touch"], undefined, 1]);
+  // 2回目: 61 は今度ははっきり空の配列（型なし）、62 はまた答えなし
+  applyViralTags([id(61), id(62)], [{ id: id(61), traits: [] }]);
+  assert.deepEqual([tags(61).traits, tags(61).scaleV, tags(61).retagTries, tags(61).traitsUnknown], [[], 2, undefined, undefined]);
+  // 打ち切るときは、やり直しの回数を消す（次に版を上げたとき、またやり直せるように。PR #350 の ai-review の指摘）
+  assert.deepEqual([tags(62).traits, tags(62).scaleV, tags(62).traitsUnknown, tags(62).retagTries], [["touch"], 2, true, undefined]);
+  // 初めて付けるときも、型の答えがはっきりしなければ「型が分からない」
+  add(63, 1, 1);
+  applyViralTags([id(63)], [{ id: id(63), fun: "look" }]);
+  assert.deepEqual([tags(63).fun, tags(63).scaleV, tags(63).traitsUnknown], ["look", 2, true]);
 });
