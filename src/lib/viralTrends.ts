@@ -364,8 +364,9 @@ export function trendUseText(use: TrendUse, now = Date.now()): string {
   if (!t || t.stats.scaleV !== FUN_SCALE_VERSION || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000) return "";
   // AI が書いた「自分たちとの差」（ours）は、照らし合わせていない数字が入るので渡さない。差は、コードで数えた表の「伸びた投稿」と「自分たち」の並びから読ませる（PR #350 の ai-review の指摘）
   // 型・次に試せることに集計の数字（〇件・〇%・〇割・半数 など）が入っているものも渡さない（PR #350 の ai-review の指摘）
-  // 比べないとした型（演出・手ざわり）が出てくる型も渡さない（指示を破って「演出を減らす」と書いても、渡す前に止める。PR #350 の ai-review の指摘）
-  const pats = t.summary.patterns.filter((p) => !hasStatClaim(p.what) && !hasStatClaim(p.suggestion) && !mentionsScreenTrait(p.what) && !mentionsScreenTrait(p.suggestion))
+  // 比べないとした型（演出・手ざわり）が出てくる型も渡さない（指示を破って「演出を減らす」と書いても、渡す前に止める。
+  // 渡さない根拠の欄（evidence・ours）にだけ出てくる型も、その差を根拠にした提案なので外す。PR #350 の ai-review の指摘）
+  const pats = t.summary.patterns.filter((p) => !hasStatClaim(p.what) && !hasStatClaim(p.suggestion) && ![p.what, p.suggestion, p.evidence, p.ours].some(mentionsScreenTrait))
     .map((p, i) => `${i + 1}. ${p.what}（次に試せること: ${p.suggestion}）`).join("\n");
   return `\n\n伸びるものの傾向（週ごとのまとめ。参考。${TREND_USE_HEAD[use]}）。根拠はコードで数えた下の表（自分たちとの差も、表の「伸びた投稿」と「自分たち」の並びで見る）で、型は AI がそこから読んだ仮説:\n${external(`${statsText(t.stats, { compact: true })}\n\n型（仮説）:\n${pats}`)}`;
 }
