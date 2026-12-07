@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { FUN_TRAITS, funScaleText, parseFunPlace, parsePolish, parseTraits } from "../src/lib/funTraits";
-import { VIRAL_AUTO_SHOT_SINCE, analysisTags, backfillViralShots, retagRows } from "../src/lib/viralPosts";
+import { VIRAL_AUTO_SHOT_SINCE, analysisTags, applyViralTags, backfillViralShots, markTagTried, retagRows } from "../src/lib/viralPosts";
 
 // 話題の投稿の、面白さの置き場・見た目の作り込み・型（12/7 に運営者が決めた。funTraits.ts）
 
@@ -64,4 +64,36 @@ test("付け直しに失敗しても、画面を撮れた印は残し（アイ�
   assert.equal(a.fun, "look");
   assert.deepEqual(a.traits, ["touch"]);
   assert.equal(retagRows(10).length, 0);
+});
+
+test("文からの置き場と型: 答えは1件ずつ形と番号を確かめ、合わないものは無視し、答えのない投稿は空で埋める（PR #346 の ai-review の指摘）", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  add(21, 1, 1);
+  add(22, 1, 1, { polish: "high" });
+  add(23, 1, 0);
+  const id = (n: number) => (db().prepare("SELECT id FROM viral_posts WHERE tweet_id = ?").get(`8100000000${String(n).padStart(5, "0")}`) as { id: number }).id;
+  const [a, b, c] = [id(21), id(22), id(23)];
+  applyViralTags([a, b, c], [null, "x", 3, [], { id: 99999, fun: "look" }, { id: String(a), fun: "look", traits: ["touch", "toString"] }, { id: b, fun: "constructor", traits: "real" }, { id: a, fun: "words" }]);
+  const tags = (n: number) => { const v = JSON.parse(row(n).analysis) as Record<string, unknown>; return [v.fun, v.traits, v.polish]; };
+  assert.deepEqual(tags(21), ["look", ["touch"], undefined]);
+  assert.deepEqual(tags(22), [null, [], "high"], "見た目は触らない");
+  assert.deepEqual(tags(23), [null, [], undefined], "答えがなくても空で埋める");
+});
+
+test("付け直しの2つの処理が同じ投稿を同時に扱っても、相手が付けた値を消さない（PR #346 の ai-review の指摘）", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  add(31, 1, 1);
+  const id = (db().prepare("SELECT id FROM viral_posts WHERE tweet_id = ?").get("810000000000031") as { id: number }).id;
+  // 画面の側が先に見た目を付け、文の側があとから（古いまとめを読んだまま）保存する
+  db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.polish', 'high', '$.fun', 'look', '$.traits', json('[\"touch\"]')) WHERE id = ?").run(id);
+  applyViralTags([id], [{ id, fun: "words", traits: ["relatable"] }]);
+  let v = JSON.parse(row(31).analysis) as Record<string, unknown>;
+  assert.deepEqual([v.polish, v.fun, v.traits], ["high", "look", ["touch"]], "保存の時点で置き場が付いていれば書かない");
+  // 文の側が先に置き場と型を付け、画面の側があとで失敗して、試した印を付ける
+  add(32, 1, 1);
+  const id2 = (db().prepare("SELECT id FROM viral_posts WHERE tweet_id = ?").get("810000000000032") as { id: number }).id;
+  applyViralTags([id2], [{ id: id2, fun: "content", traits: ["real"] }]);
+  markTagTried({ id: id2 });
+  v = JSON.parse(row(32).analysis) as Record<string, unknown>;
+  assert.deepEqual([v.fun, v.traits, v.tagTried, v.why], ["content", ["real"], true, "w32"]);
 });

@@ -180,9 +180,10 @@ async function readImage(x: Response): Promise<{ type: string; body: Buffer } | 
 type AnalyzeOpts = { needShot?: boolean; retag?: boolean };
 
 // 付け直しを試した印を付ける（前のまとめはそのまま）
-function markTagTried(r: Pick<ViralPost, "id" | "analysis">) {
-  const prev = r.analysis ? (JSON.parse(r.analysis) as ViralAnalysis) : null;
-  if (prev) db().prepare("UPDATE viral_posts SET analysis = ? WHERE id = ?").run(JSON.stringify({ ...prev, tagTried: true }), r.id);
+// 読んだ時点のまとめで丸ごと上書きせず、データベースの中の今のまとめに印だけを書き足す（文から置き場と型を付ける処理と
+// 同じ投稿を同時に扱っても、相手が付けた値を消さないように。PR #346 の ai-review の指摘）
+export function markTagTried(r: Pick<ViralPost, "id">) {
+  db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.tagTried', json('true')) WHERE id = ? AND analysis IS NOT NULL").run(r.id);
 }
 
 // AI のまとめから、面白さの置き場・見た目の作り込み・型を取り出す（決めた値だけ。見た目は、実際の画面を見たときだけ残す）
@@ -565,8 +566,7 @@ export async function backfillViralTags(): Promise<number> {
   const rows = db().prepare(`SELECT id, text, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ${VIRAL_TAG_BATCH}`)
     .all() as { id: number; text: string | null; analysis: string }[];
   if (!rows.length) return 0;
-  type Tag = { id: number; fun?: unknown; traits?: unknown };
-  const out = await callJson<{ items: Tag[] }>({
+  const out = await callJson<{ items: unknown[] }>({
     purpose: "話題の投稿の分析（置き場と型の追加）",
     modelId: hasKey("anthropic") ? VIRAL_ANALYZE_MODEL : undefined,
     system: `Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど）の投稿の本文と分析を読み、作ったもの自体を次の物差しで記録します（週ごとに全体をまとめ、伸びるものの傾向を見るため）。
@@ -574,15 +574,29 @@ ${funScaleText().split("\n").filter((l) => !l.startsWith("- polish")).join("\n")
 本文と分析から読み取れることだけで決める。分からなければ fun は空、traits は空の配列にする。
 形式: {"items":[{"id":番号,"fun":"look など（分からなければ空）","traits":["one_verb"]}]}`,
     user: external(rows.map((r) => { const a = JSON.parse(r.analysis) as ViralAnalysis; return `【${r.id}】${a.app ? `何か: ${a.app} / ` : ""}ジャンル: ${a.genre} / 形: ${a.format} / 見せ方: ${a.visual}\n本文: ${(r.text ?? "").slice(0, 300)}`; }).join("\n\n")),
-    validate: (v): v is { items: Tag[] } => isObj(v) && Array.isArray(v.items),
+    validate: (v): v is { items: unknown[] } => isObj(v) && Array.isArray(v.items),
   });
-  const upd = db().prepare("UPDATE viral_posts SET analysis = ? WHERE id = ?");
-  // 答えがなかった投稿も空で埋める（次の見回りで同じ投稿を読み直さないように）。見た目（polish）は触らない
-  for (const r of rows) {
-    const t = out.items.find((x) => Number(x.id) === r.id);
-    upd.run(JSON.stringify({ ...(JSON.parse(r.analysis) as ViralAnalysis), fun: parseFunPlace(t?.fun), traits: parseTraits(t?.traits) }), r.id);
-  }
+  applyViralTags(rows.map((r) => r.id), out.items);
   return rows.length;
+}
+
+// AI の答えを、今回の対象の投稿に書き足す（backfillViralTags。テストのため分けている）
+// - 答えは1件ずつ、形（オブジェクト）と番号（今回の対象の整数）を確かめ、合わないものは無視する（PR #346 の ai-review の指摘）
+// - 答えがなかった投稿も空で埋める（次の見回りで同じ投稿を読み直さないように）
+// - 読んだ時点のまとめで丸ごと上書きせず、データベースの中の今のまとめに、置き場と型だけを書き足す。保存の時点で置き場がもう付いていれば書かない
+//   （画面を撮り直して付け直す処理が、同じ投稿を同時に扱っても、相手が付けた値を消さないように。PR #346 の ai-review の指摘）。見た目（polish）は触らない
+export function applyViralTags(ids: number[], items: unknown[]): void {
+  const answers = new Map<number, Record<string, unknown>>();
+  for (const x of items) {
+    if (!isObj(x)) continue;
+    const id = typeof x.id === "number" ? x.id : typeof x.id === "string" && /^\d+$/.test(x.id) ? Number(x.id) : NaN;
+    if (Number.isInteger(id) && ids.includes(id) && !answers.has(id)) answers.set(id, x);
+  }
+  const upd = db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.fun', ?, '$.traits', json(?)) WHERE id = ? AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL");
+  for (const id of ids) {
+    const t = answers.get(id);
+    upd.run(parseFunPlace(t?.fun), JSON.stringify(parseTraits(t?.traits)), id);
+  }
 }
 
 // 運営者が貼った投稿のうち、いいねの数と関係なく先に渡す数（新しい順。いいねが少なくても面白そうな投稿も貼るので、渡す8件すべてを使ってよい。12/4 に運営者が決めた）
