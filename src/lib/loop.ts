@@ -3574,6 +3574,11 @@ export function cutoffDue(p: ProjectRow, now = Date.now()): { days: number; visi
   return projectTotals(p.id).visits < line.visits ? line : null;
 }
 
+// 人がその段（公開から days 日）の打ち切りの撤退を見送ったか（判断待ちに残した段 cutoff で見る）
+export function cutoffDeclined(projectId: number, days: number): boolean {
+  return !!db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'decision' AND status = 'rejected' AND json_extract(payload, '$.cutoff') = ?").get(projectId, days);
+}
+
 function classifyEnd(p: ProjectRow): string {
   const s = getSettings();
   const t = projectTotals(p.id);
@@ -3752,10 +3757,11 @@ export async function maybeAutoJudge(projectId: number) {
   // 打ち切り: 公開から7日で線の半分・14日で「届かなかった」線に届かないものは、AI の判断を待たずに撤退にする（12/7 に運営者が決めた。judgeBasis.ts）
   // 朝会が始めた試しが開いている間は、試しの判定日時が過ぎるまで待つ（試しの答えが出る前に打ち切らない）
   const publishedAt = p.published_at ?? backfillPublishedAt(p);
+  // 人が同じ段（7日・14日）の打ち切りを見送っていたら、その段では頼み直さず、ふだんの判断の流れに戻す（次の段では改めて頼む。PR #345 の ai-review の指摘）
   const cut = publishedAt ? cutoffDue({ ...p, published_at: publishedAt }) : null;
-  if (cut && openTrialJudgeAtMs(projectId) <= Date.now()) {
+  if (cut && !cutoffDeclined(projectId, cut.days) && openTrialJudgeAtMs(projectId) <= Date.now()) {
     const days = Math.floor(daysSinceUtc(publishedAt));
-    await concludeOrAsk(projectId, `公開から${days}日たっても訪問が${projectTotals(projectId).visits}人で、${cut.days}日の線（${cut.visits}人）に届かなかった（打ち切り）`);
+    await concludeOrAsk(projectId, `公開から${days}日たっても訪問が${projectTotals(projectId).visits}人で、${cut.days}日の線（${cut.visits}人）に届かなかった（打ち切り）`, "", "system", { cutoff: cut.days });
     return true;
   }
   const all = projectTotals(projectId);
@@ -4011,13 +4017,15 @@ export async function retryMissingLessons(): Promise<number> {
 }
 
 // 結論を付ける。全自動の自動モードの案件だけ承認なしで撤退にし、それ以外は撤退の判断を人に回す（設定の「全自動」に合わせる）
-export async function concludeOrAsk(projectId: number, why: string, note = "", by: "system" | "ai" = "system"): Promise<"killed" | "asked"> {
+// extra: 人に回すときの判断待ちに、一緒に残す値（打ち切りの段（cutoff）など）
+export async function concludeOrAsk(projectId: number, why: string, note = "", by: "system" | "ai" = "system", extra: Record<string, unknown> = {}): Promise<"killed" | "asked"> {
   const p = getProject(projectId)!;
   if (p.mode === "auto" && getSettings().fullAuto) {
     await concludeProject(projectId, why, note, by);
     return "killed";
   }
-  askDecision(projectId, DECISION_LABEL.kill, `${why}（全自動の案件ではないため、撤退の判断をお願いしています）`, { decision: "kill", reason: why, confidence: 0.6, next_action: "撤退して、教訓を残す" } satisfies Decision);
+  const decision: Decision = { decision: "kill", reason: why, confidence: 0.6, next_action: "撤退して、教訓を残す" };
+  askDecision(projectId, DECISION_LABEL.kill, `${why}（全自動の案件ではないため、撤退の判断をお願いしています）`, { ...decision, ...extra });
   return "asked";
 }
 

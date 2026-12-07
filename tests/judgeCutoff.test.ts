@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { EARLY_CUTOFF_DAYS, JUDGE_CUTOFF_DAYS, aimJudgeLine, cutoffLineFor, unreachedVisits } from "../src/lib/judgeBasis";
-import { cutoffDue, getProject, maybeAutoJudge } from "../src/lib/loop";
+import { cutoffDeclined, cutoffDue, getProject, maybeAutoJudge } from "../src/lib/loop";
 
 // 打ち切り（12/7 に運営者が決めた）: 広がる以外は、公開から7日で線の半分・14日で「届かなかった」線に届かなければ、AI の判断を待たずに撤退にする
 const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
@@ -90,6 +90,34 @@ test("打ち切り: 全自動の案件は AI を呼ばずに撤退にし、そ�
     db().prepare("INSERT INTO plan_trials (plan_id, project_id, question, change, metric, judge_at, hours, min_visits, status) VALUES (0, ?, 'q', 'c', 'visits', ?, 48, 10, 'open')").run(trial, utc(Date.now() + 86_400_000));
     assert.equal(await maybeAutoJudge(trial), false);
     assert.equal(getProject(trial)!.stage, "live");
+  } finally {
+    saveSettings({ fullAuto: keep.fullAuto });
+  }
+});
+
+test("打ち切り: 人が見送った段では頼み直さず、次の段では改めて頼む（PR #345 の ai-review の指摘）", async () => {
+  const keep = getSettings();
+  saveSettings({ fullAuto: true });
+  try {
+    // 7日の段（訪問5人 < 10人）。前に判断したばかりなので、ふだんの判断には入らない
+    const id = add({ days: EARLY_CUTOFF_DAYS + 1, visits: 5, mode: "manual", judgedDaysAgo: 0 });
+    const asks = () => db().prepare("SELECT status, json_extract(payload, '$.cutoff') AS cutoff FROM approvals WHERE project_id = ? ORDER BY id").all(id) as { status: string; cutoff: number }[];
+    const decline = () => {
+      db().prepare("UPDATE approvals SET status = 'rejected' WHERE project_id = ? AND status = 'pending'").run(id);
+      db().prepare("UPDATE projects SET stage = 'live' WHERE id = ?").run(id);
+    };
+    assert.equal(await maybeAutoJudge(id), true);
+    assert.deepEqual(asks(), [{ status: "pending", cutoff: EARLY_CUTOFF_DAYS }]);
+    decline();
+    assert.equal(cutoffDeclined(id, EARLY_CUTOFF_DAYS), true);
+    assert.equal(cutoffDeclined(id, JUDGE_CUTOFF_DAYS), false);
+    // 同じ段では頼み直さない（ふだんの判断の流れに戻る）
+    assert.equal(await maybeAutoJudge(id), false);
+    assert.equal(asks().length, 1);
+    // 14日の段になったら、改めて頼む
+    db().prepare("UPDATE projects SET published_at = datetime('now', ?) WHERE id = ?").run(`-${JUDGE_CUTOFF_DAYS + 1} days`, id);
+    assert.equal(await maybeAutoJudge(id), true);
+    assert.deepEqual(asks(), [{ status: "rejected", cutoff: EARLY_CUTOFF_DAYS }, { status: "pending", cutoff: JUDGE_CUTOFF_DAYS }]);
   } finally {
     saveSettings({ fullAuto: keep.fullAuto });
   }
