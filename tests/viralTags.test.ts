@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { FUN_TRAITS, funScaleText, parseFunPlace, parsePolish, parseTraits } from "../src/lib/funTraits";
-import { VIRAL_AUTO_SHOT_SINCE, analysisTags, applyViralTags, backfillViralShots, markTagTried, retagRows } from "../src/lib/viralPosts";
+import { AiOutputError } from "../src/lib/ai";
+import { VIRAL_AUTO_SHOT_SINCE, analysisTags, applyViralTags, backfillViralShots, backfillViralTags, keepPrevTags, markTagTried, retagRows, type ViralAnalysis } from "../src/lib/viralPosts";
 
 // 話題の投稿の、面白さの置き場・見た目の作り込み・型（12/7 に運営者が決めた。funTraits.ts）
 
@@ -96,4 +97,39 @@ test("付け直しの2つの処理が同じ投稿を同時に扱っても、相�
   markTagTried({ id: id2 });
   v = JSON.parse(row(32).analysis) as Record<string, unknown>;
   assert.deepEqual([v.fun, v.traits, v.tagTried, v.why], ["content", ["real"], true, "w32"]);
+});
+
+test("画面での付け直しで AI が置き場・型・見た目を書かなかったときは、前の値を残す（空の配列をはっきり返したときはそれを使う。PR #346 の ai-review の指摘）", () => {
+  const base: ViralAnalysis = { genre: "g", format: "f", hook: "h", visual: "v", why: "w", takeaway: "t", angle: "a" };
+  const prev: ViralAnalysis = { ...base, fun: "look", traits: ["touch"], polish: "high" };
+  const fresh = (v: Record<string, unknown>, saw = true) => keepPrevTags({ ...base, ...analysisTags(v, saw) }, v, prev);
+  // 書かなかった
+  assert.deepEqual(pick(fresh({})), ["look", ["touch"], "high"]);
+  // 決めた値でなかった・配列でなかった
+  assert.deepEqual(pick(fresh({ fun: "constructor", traits: "real", polish: "big" })), ["look", ["touch"], "high"]);
+  // はっきり返した値は、新しい値を使う（空の配列も）
+  assert.deepEqual(pick(fresh({ fun: "content", traits: [], polish: "low" })), ["content", [], "low"]);
+  // 前のまとめがなければ、そのまま
+  assert.deepEqual(pick(keepPrevTags({ ...base, ...analysisTags({}, true) }, {}, null)), [null, [], null]);
+});
+const pick = (a: ViralAnalysis) => [a.fun, a.traits, a.polish];
+
+test("文からの置き場と型: AI が答えたが形が違ったときは空のまま先へ進め、呼び出しの失敗はやり直す（PR #346 の ai-review の指摘）", async () => {
+  const pending = () => (db().prepare("SELECT COUNT(*) AS n FROM viral_posts WHERE json_type(analysis, '$.fun') IS NULL").get() as { n: number }).n;
+  db().prepare("DELETE FROM viral_posts").run();
+  add(41, 1, 1);
+  add(42, 1, 1);
+  // 呼び出し自体の失敗は、投げ直して、次の見回りでやり直す（印を付けない）
+  await assert.rejects(backfillViralTags((async () => { throw new Error("通信の失敗"); }) as never), /通信の失敗/);
+  assert.equal(pending(), 2);
+  // 答えたが、items がない
+  assert.equal(await backfillViralTags((async () => ({ note: "x" })) as never), 2);
+  assert.equal(pending(), 0);
+  // 答えたが、2回とも読み取れなかった
+  db().prepare("DELETE FROM viral_posts").run();
+  add(43, 1, 1);
+  assert.equal(await backfillViralTags((async () => { throw new AiOutputError("AIの出力を読み取れませんでした（2回失敗）"); }) as never), 1);
+  assert.equal(pending(), 0);
+  const v = JSON.parse(row(43).analysis) as Record<string, unknown>;
+  assert.deepEqual([v.fun, v.traits], [null, []]);
 });

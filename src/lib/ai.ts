@@ -9,6 +9,8 @@ import { withExternalRule } from "./untrusted";
 import { wellFormed, wellFormedParts } from "./wellFormed";
 
 export class GuardError extends Error {}
+// AI は答えたが、出力を JSON として読めなかった・形が違った（2回とも）。通信の失敗（呼び出しの失敗）とは分けて扱えるように
+export class AiOutputError extends Error {}
 
 // 緊急停止中か、今月の予算の上限に達しているか（AIを呼べない間。解けばまた呼べる）
 // 裏で順に進める待ち（話題の投稿・デザインの参考）は、この間は始めず、失敗にもせずに待ちのまま残す
@@ -72,7 +74,7 @@ async function callJsonRaw<T>(opts: JsonOpts<T>): Promise<T> {
     if (r.error) throw new Error(`AIの呼び出しに失敗しました: ${r.error.slice(0, 200)}`);
     if (ok) return parsed as T;
   }
-  throw new Error("AIの出力を読み取れませんでした（2回失敗）");
+  throw new AiOutputError("AIの出力を読み取れませんでした（2回失敗）");
 }
 
 // 長い出力（ページのHTMLなど）や、画像を見せる呼び出し用。Claude だけで、出力は文字のまま返す

@@ -1,4 +1,4 @@
-import { GuardError, aiPaused, callClaude, callJson, isObj, isStr, type ClaudeContent } from "./ai";
+import { AiOutputError, GuardError, aiPaused, callClaude, callJson, isObj, isStr, type ClaudeContent } from "./ai";
 import { hasKey } from "./models";
 import { db, getSettings, saveSettings } from "./db";
 import { logEvent, newProjectBlock } from "./loop";
@@ -286,8 +286,23 @@ ${funScaleText()}
     else db().prepare("UPDATE viral_posts SET page_shot = 0 WHERE id = ?").run(r.id);
     return;
   }
+  // 保存の直前に、データベースの今のまとめを読み、AI が書かなかった置き場・型・見た目は今の値を残す（読むのと書くのの間で待たない）
+  const cur = db().prepare("SELECT analysis FROM viral_posts WHERE id = ?").get(r.id) as { analysis: string | null } | undefined;
+  const kept = keepPrevTags(a, v, cur?.analysis ? (JSON.parse(cur.analysis) as ViralAnalysis) : null);
   // 外のサービスの上限で撮れなかったときは、撮れなかった印を付けない（空のまま。撮り直しが、次の日に撮る）
-  db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ?, shot_by = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(a), shot ? 1 : got?.kind === "limit" ? null : 0, shot ? "microlink" : null, r.id);
+  db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ?, shot_by = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(kept), shot ? 1 : got?.kind === "limit" ? null : 0, shot ? "microlink" : null, r.id);
+}
+
+// 新しいまとめで、AI が置き場・見た目を書かなかった（決めた値でなかった）・型を配列で返さなかったときは、前のまとめの値を残す
+// （文から先に付けた値を、画面での付け直しが空で上書きしないように。AI が空の配列をはっきり返したときは、それを使う。PR #346 の ai-review の指摘）
+export function keepPrevTags(a: ViralAnalysis, v: Record<string, unknown>, prev: ViralAnalysis | null): ViralAnalysis {
+  if (!prev) return a;
+  return {
+    ...a,
+    fun: a.fun ?? prev.fun ?? null,
+    polish: a.polish ?? prev.polish ?? null,
+    traits: Array.isArray(v.traits) ? a.traits : prev.traits ?? a.traits,
+  };
 }
 
 // ---- アイデアを出す日の検索 ----
@@ -561,22 +576,32 @@ export async function backfillViralApps(): Promise<number> {
 // 面白さの置き場と型を足す前にまとめた投稿に、保存してあるまとめと本文から付ける（1回に20件まで。5分ごとの見回りから呼ぶ。12/7 に運営者が決めた）
 // 見た目の作り込み（polish）は、実際の画面を見ないと分からないので付けない（画面を撮れた投稿は、backfillViralShots が撮り直して付ける）
 export const VIRAL_TAG_BATCH = 20;
-export async function backfillViralTags(): Promise<number> {
+// call: AI の呼び出し（テストで差し替える）
+export async function backfillViralTags(call: typeof callJson = callJson): Promise<number> {
   if (aiPaused()) return 0;
   const rows = db().prepare(`SELECT id, text, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ${VIRAL_TAG_BATCH}`)
     .all() as { id: number; text: string | null; analysis: string }[];
   if (!rows.length) return 0;
-  const out = await callJson<{ items: unknown[] }>({
-    purpose: "話題の投稿の分析（置き場と型の追加）",
-    modelId: hasKey("anthropic") ? VIRAL_ANALYZE_MODEL : undefined,
-    system: `Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど）の投稿の本文と分析を読み、作ったもの自体を次の物差しで記録します（週ごとに全体をまとめ、伸びるものの傾向を見るため）。
+  // AI は答えたが形が違った（2回とも）ときは、空の答えとして先へ進める（同じ投稿を5分ごとに送り続けないように）。
+  // 呼び出し自体の失敗（通信など）は、次の見回りでやり直す（PR #346 の ai-review の指摘）
+  let out: Record<string, unknown>;
+  try {
+    out = await call<Record<string, unknown>>({
+      purpose: "話題の投稿の分析（置き場と型の追加）",
+      modelId: hasKey("anthropic") ? VIRAL_ANALYZE_MODEL : undefined,
+      system: `Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど）の投稿の本文と分析を読み、作ったもの自体を次の物差しで記録します（週ごとに全体をまとめ、伸びるものの傾向を見るため）。
 ${funScaleText().split("\n").filter((l) => !l.startsWith("- polish")).join("\n")}
 本文と分析から読み取れることだけで決める。分からなければ fun は空、traits は空の配列にする。
 形式: {"items":[{"id":番号,"fun":"look など（分からなければ空）","traits":["one_verb"]}]}`,
-    user: external(rows.map((r) => { const a = JSON.parse(r.analysis) as ViralAnalysis; return `【${r.id}】${a.app ? `何か: ${a.app} / ` : ""}ジャンル: ${a.genre} / 形: ${a.format} / 見せ方: ${a.visual}\n本文: ${(r.text ?? "").slice(0, 300)}`; }).join("\n\n")),
-    validate: (v): v is { items: unknown[] } => isObj(v) && Array.isArray(v.items),
-  });
-  applyViralTags(rows.map((r) => r.id), out.items);
+      user: external(rows.map((r) => { const a = JSON.parse(r.analysis) as ViralAnalysis; return `【${r.id}】${a.app ? `何か: ${a.app} / ` : ""}ジャンル: ${a.genre} / 形: ${a.format} / 見せ方: ${a.visual}\n本文: ${(r.text ?? "").slice(0, 300)}`; }).join("\n\n")),
+      validate: (v): v is Record<string, unknown> => isObj(v),
+    });
+  } catch (e) {
+    if (!(e instanceof AiOutputError)) throw e;
+    out = {};
+    logEvent(null, "system", "viral-error", `話題の投稿の置き場と型を読み取れなかったので、${rows.length}件を空のまま進めました`);
+  }
+  applyViralTags(rows.map((r) => r.id), Array.isArray(out.items) ? out.items : []);
   return rows.length;
 }
 
