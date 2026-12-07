@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { GuardError, aiPaused, callClaude, callJson, isObj, type ClaudeContent } from "./ai";
 import { db } from "./db";
-import { FUN_PLACES, FUN_TRAITS, POLISH_LEVELS, funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
+import { FUN_PLACES, FUN_SCALE_VERSION, FUN_TRAITS, POLISH_LEVELS, funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
 import { logEvent } from "./loop";
 import { hasKey } from "./models";
 import { screenshotPath } from "./toolTest";
@@ -79,7 +79,7 @@ ${funScaleText()}
   // 型が配列で返っていないときも失敗（「どの型もない」とはっきり答えたのと区別する。PR #349 の ai-review の指摘）
   // 空でない配列から決めた型が1つも取れなかったとき（知らない名前だけ）も失敗（はっきり空の配列を返したときだけ「型なし」。PR #349 の ai-review の指摘）
   const failed = !tags.fun || !Array.isArray(v.traits) || (v.traits.length > 0 && tags.traits.length === 0);
-  db().prepare(`UPDATE projects SET fun_tags = ? WHERE id = ? AND (fun_tags IS NULL OR ${RETRY_SQL})`).run(JSON.stringify({ ...tags, ...(failed ? { failed: true } : {}), at: new Date().toISOString() }), p.id);
+  db().prepare(`UPDATE projects SET fun_tags = ? WHERE id = ? AND (fun_tags IS NULL OR ${RETRY_SQL})`).run(JSON.stringify({ ...tags, ...(failed ? { failed: true } : {}), scaleV: FUN_SCALE_VERSION, at: new Date().toISOString() }), p.id);
   return tags;
 }
 
@@ -116,7 +116,10 @@ export async function backfillOwnTags(call: typeof callClaude = callClaude): Pro
 // ---- 数える ----
 
 // 置き場が分かった（決めた値の）話題の投稿だけを数える（不明の投稿は、割合の分母にも、まとめ始める件数にも入れない。PR #349 の ai-review の指摘）
-const FUN_KNOWN_SQL = `json_extract(analysis, '$.fun') IN (${Object.keys(FUN_PLACES).map((k) => `'${k}'`).join(", ")})`;
+// 今の物差しの版で付けた投稿だけを数える（古い版の投稿は、足した型を持たないので、比べると0件に見える）
+const FUN_KNOWN_SQL = `json_extract(analysis, '$.fun') IN (${Object.keys(FUN_PLACES).map((k) => `'${k}'`).join(", ")}) AND COALESCE(json_extract(analysis, '$.scaleV'), 1) >= ${FUN_SCALE_VERSION}`;
+// 今の物差しで付け直しを待っている話題の投稿の数（viralPosts.ts の backfillViralTags が付け直す）
+const pendingViralRetag = () => (db().prepare(`SELECT COUNT(*) AS n FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND (json_type(analysis, '$.fun') IS NULL OR COALESCE(json_extract(analysis, '$.scaleV'), 1) < ${FUN_SCALE_VERSION})`).get() as { n: number }).n;
 
 // 伸びた投稿の線（いいね）。上位はこれ以上（12/7 の比べ方と同じ）
 export const TREND_TOP_LIKES = 10_000;
@@ -139,6 +142,7 @@ function group(rows: Tags[]): Group {
 
 export type TrendStats = {
   at: string;
+  scaleV?: number; // 数えたときの物差しの版（古い版のまとめは使わず、作り直す）
   viral: { all: Group; top: Group; topLikes: number; byFun: Record<string, { n: number; top: number; polish: Record<string, number>; polishKnown: number; bookmarkRatio: number; bookmarkN: number }> };
   reactions: { posts: number; moments: { what: string; count: number; likes: number | null }[]; shareForms: string[] };
   own: { all: Group; outcomes: Record<string, { n: number; measured: number; visits: number; plays: number; shares: number }> };
@@ -198,6 +202,7 @@ export function trendStats(): TrendStats {
   }
   return {
     at: new Date().toISOString(),
+    scaleV: FUN_SCALE_VERSION,
     viral: { all: group(vrows.map((r) => tagsOf(r.a))), top: group(vrows.filter((r) => r.likes >= TREND_TOP_LIKES).map((r) => tagsOf(r.a))), topLikes: TREND_TOP_LIKES, byFun },
     reactions: { posts: rposts, moments: moments.slice(0, 30), shareForms: shareForms.slice(0, 12) },
     own: { all: group(own.map((r) => r.t)), outcomes },
@@ -303,8 +308,11 @@ export function latestTrend(): { id: number; at: string; stats: TrendStats; summ
 // 自分たちの案件に印がまだ残っていれば、先に印をつけ終えてからまとめる（比べる相手が欠けないように）
 export async function maybeWeeklyTrend(now = Date.now(), call: typeof callJson = callJson): Promise<boolean> {
   if (aiPaused() || !hasKey("anthropic") || g.__aiLabTrend) return false;
-  const last = db().prepare("SELECT at FROM viral_trends ORDER BY id DESC LIMIT 1").get() as { at: string } | undefined;
-  if (last && now - Date.parse(`${last.at.replace(" ", "T")}Z`) < TREND_EVERY_DAYS * 86_400_000) return false;
+  const last = latestTrend();
+  // 前のまとめから日が浅ければまとめない。ただし、古い版の物差しで作ったまとめなら、日を待たずに作り直す
+  if (last && last.stats.scaleV === FUN_SCALE_VERSION && now - Date.parse(`${last.at.replace(" ", "T")}Z`) < TREND_EVERY_DAYS * 86_400_000) return false;
+  // 話題の投稿の付け直しが終わるまで待つ（古い版の投稿を数えずにまとめると、件数が少なくなる）
+  if (pendingViralRetag() > 0) return false;
   // 自分たちの印がそろうまで待ち、有効な印が TREND_MIN_OWN 件に満たなければ、比べる相手がいないのでまとめない（PR #349 の ai-review の指摘）
   if (pendingOwn() > 0 || validOwn() < TREND_MIN_OWN) return false;
   // まとめに失敗したら、1日あけてからやり直す（5分ごとの見回りで AI を呼び続けないように）
@@ -338,7 +346,8 @@ const TREND_USE_HEAD: Record<TrendUse, string> = {
 export const hasStatClaim = (s: string) => /\d[\d,.]*\s*(%|％|件|割|パーセント)|半数|大半|過半|ほとんどの(投稿|作品)|[〇一二三四五六七八九十]割/.test(s);
 export function trendUseText(use: TrendUse, now = Date.now()): string {
   const t = latestTrend();
-  if (!t || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000) return "";
+  // 古い版の物差しで作ったまとめは使わない（12/7 の最初のまとめは、伸びた投稿に「演出」が付いていない版で作られ、「演出を減らす」と出た）
+  if (!t || t.stats.scaleV !== FUN_SCALE_VERSION || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000) return "";
   // AI が書いた「自分たちとの差」（ours）は、照らし合わせていない数字が入るので渡さない。差は、コードで数えた表の「伸びた投稿」と「自分たち」の並びから読ませる（PR #350 の ai-review の指摘）
   // 型・次に試せることに集計の数字（〇件・〇%・〇割・半数 など）が入っているものも渡さない（PR #350 の ai-review の指摘）
   const pats = t.summary.patterns.filter((p) => !hasStatClaim(p.what) && !hasStatClaim(p.suggestion))

@@ -7,7 +7,7 @@ import { WANT_QUERIES, searchWants } from "./userWants";
 import { external } from "./untrusted";
 import { safeGet } from "./pageShot";
 import { microlinkAvailable, microlinkShot } from "./microlinkShot";
-import { funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
+import { FUN_SCALE_VERSION, funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
 import { TWITTERAPI_PAUSE_MS, TwitterApiUnavailable, fetchReactions, pauseTwitterApi, twitterApiUsable, type ReactionDeps, type ReactionTweet } from "./xReactions";
 
 // 話題の個人開発の投稿
@@ -33,7 +33,8 @@ export type ViralReaction = {
 } | { at: string; n: number; none: true; checked?: true; summaryFailed?: true };
 // summaryFailed: 反応は n 件読めたが、AI のまとめを読み取れなかった（「反応がなかった」とは別。PR #348 の ai-review の指摘）
 // checked: 反応を実際に読めて、少なかったと確かめた印（12/7 に足した。これがない「反応0件のなし」は、前に読み取りの失敗を「なし」と記録したもので、もう1回読み直す）
-export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string; fun?: FunPlace | null; polish?: PolishLevel | null; traits?: FunTrait[]; tagTried?: boolean; reaction?: ViralReaction };
+export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string; fun?: FunPlace | null; polish?: PolishLevel | null; traits?: FunTrait[]; scaleV?: number; tagTried?: boolean; reaction?: ViralReaction };
+// scaleV: 置き場・型を付けた物差しの版（funTraits.ts の FUN_SCALE_VERSION。ないものは版1）
 export type ViralPost = {
   id: number; at: string; tweet_id: string; url: string; source: "manual" | "search"; status: "queued" | "ok" | "error"; error: string | null;
   author: string | null; text: string | null; posted_at: string | null;
@@ -198,9 +199,11 @@ export function markTagTried(r: Pick<ViralPost, "id">) {
 }
 
 // AI のまとめから、面白さの置き場・見た目の作り込み・型を取り出す（決めた値だけ。見た目は、実際の画面を見たときだけ残す）
-export function analysisTags(v: Record<string, unknown>, sawPage: boolean): Pick<ViralAnalysis, "fun" | "polish" | "traits"> {
-  return { fun: parseFunPlace(v.fun), polish: sawPage ? parsePolish(v.polish) : null, traits: parseTraits(v.traits) };
+export function analysisTags(v: Record<string, unknown>, sawPage: boolean): Pick<ViralAnalysis, "fun" | "polish" | "traits" | "scaleV"> {
+  return { fun: parseFunPlace(v.fun), polish: sawPage ? parsePolish(v.polish) : null, traits: parseTraits(v.traits), scaleV: FUN_SCALE_VERSION };
 }
+// 今の物差しで付け直す必要がある（置き場がまだない・古い版で付けた）投稿の条件
+export const RETAG_SQL = `(json_type(analysis, '$.fun') IS NULL OR COALESCE(json_extract(analysis, '$.scaleV'), 1) < ${FUN_SCALE_VERSION})`;
 
 async function analyze(r: ViralPost, opts: AnalyzeOpts = {}): Promise<"limit" | void> {
   const res = await fetch(`https://api.fxtwitter.com/status/${r.tweet_id}`, { headers: { "User-Agent": "ai-product-lab (viral reader)" }, signal: AbortSignal.timeout(20_000) });
@@ -599,7 +602,7 @@ export const VIRAL_TAG_BATCH = 20;
 // call: AI の呼び出し（テストで差し替える）
 export async function backfillViralTags(call: typeof callJson = callJson): Promise<number> {
   if (aiPaused()) return 0;
-  const rows = db().prepare(`SELECT id, text, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ${VIRAL_TAG_BATCH}`)
+  const rows = db().prepare(`SELECT id, text, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND ${RETAG_SQL} ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ${VIRAL_TAG_BATCH}`)
     .all() as { id: number; text: string | null; analysis: string }[];
   if (!rows.length) return 0;
   // AI は答えたが形が違った（2回とも）ときは、空の答えとして先へ進める（同じ投稿を5分ごとに送り続けないように）。
@@ -637,10 +640,13 @@ export function applyViralTags(ids: number[], items: unknown[]): void {
     const id = typeof x.id === "number" ? x.id : typeof x.id === "string" && /^\d+$/.test(x.id) ? Number(x.id) : NaN;
     if (Number.isInteger(id) && ids.includes(id) && !answers.has(id)) answers.set(id, x);
   }
-  const upd = db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.fun', ?, '$.traits', json(?)) WHERE id = ? AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL");
+  // 置き場がまだない投稿: 置き場と型を付ける。古い版の物差しで付けた投稿: 型だけを付け直す（置き場は前のまま。画面を見て付けたものを、文から付けた値で上書きしない）
+  const fresh = db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.fun', ?, '$.traits', json(?), '$.scaleV', ?) WHERE id = ? AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NULL");
+  const retag = db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.traits', json(?), '$.scaleV', ?) WHERE id = ? AND analysis IS NOT NULL AND json_type(analysis, '$.fun') IS NOT NULL AND COALESCE(json_extract(analysis, '$.scaleV'), 1) < ?");
   for (const id of ids) {
     const t = answers.get(id);
-    upd.run(parseFunPlace(t?.fun), JSON.stringify(parseTraits(t?.traits)), id);
+    const traits = JSON.stringify(parseTraits(t?.traits));
+    if (!fresh.run(parseFunPlace(t?.fun), traits, FUN_SCALE_VERSION, id).changes) retag.run(traits, FUN_SCALE_VERSION, id, FUN_SCALE_VERSION);
   }
 }
 

@@ -13,7 +13,7 @@ const GOOD = { patterns: [P("見せ合う"), P("開くたびに違う"), P("演�
 
 const addViral = (n: number, likes: number, a: Record<string, unknown>) =>
   db().prepare("INSERT INTO viral_posts (tweet_id, url, source, status, likes, bookmarks, at, page_shot, analysis) VALUES (?, ?, 'search', 'ok', ?, ?, datetime('now', '-1 days'), 1, ?)")
-    .run(`840000000${String(n).padStart(5, "0")}`, `https://x.com/i/web/status/${n}`, likes, Math.round(likes / 2), JSON.stringify({ genre: "g", format: "f", hook: "h", visual: "v", why: "w", takeaway: "t", angle: "a", ...a }));
+    .run(`840000000${String(n).padStart(5, "0")}`, `https://x.com/i/web/status/${n}`, likes, Math.round(likes / 2), JSON.stringify({ genre: "g", format: "f", hook: "h", visual: "v", why: "w", takeaway: "t", angle: "a", scaleV: 2, ...a }));
 const addOwn = (title: string, tags: Record<string, unknown> | null = null, visits: number | null = 10, plays = 3) => {
   const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, genre, published_at, fun_tags) VALUES (?, 't', 'p', '石を割って中身を見る遊び', 'h', 'r', 'live', 'claude', 'tool', 'auto', 'spread', 'ガチャ', datetime('now', '-3 days'), ?)")
     .run(title, tags ? JSON.stringify(tags) : null).lastInsertRowid);
@@ -232,4 +232,26 @@ test("使う: 週のまとめを、数字の表（短い版）と仮説の型と
   // 古いまとめは渡さない
   db().prepare("UPDATE viral_trends SET at = datetime('now', ?)").run(`-${TREND_USE_DAYS + 1} days`);
   assert.equal(trendUseText("idea"), "");
+});
+
+test("物差しの版: 古い版で付けた投稿は数えず、付け直しを待ってからまとめる。古い版のまとめは使わず、日を待たずに作り直す（12/7 に「演出」を足した）", async () => {
+  reset();
+  for (let i = 0; i < TREND_MIN_VIRAL; i++) addViral(300 + i, 100, { fun: "look", traits: ["staging"] });
+  for (let i = 0; i < TREND_MIN_OWN; i++) addOwn(`版${i}`, { fun: "look", polish: null, traits: ["staging"] });
+  // 古い版の投稿（版の印がない）
+  addViral(399, 100, { fun: "look", traits: [], scaleV: undefined });
+  db().prepare("UPDATE viral_posts SET analysis = json_remove(analysis, '$.scaleV') WHERE tweet_id = '84000000000399'").run();
+  assert.equal(trendStats().viral.all.n, TREND_MIN_VIRAL, "古い版の投稿は数えない");
+  let calls = 0;
+  const call = (async () => { calls++; return GOOD; }) as never;
+  await withKey(async () => {
+    assert.equal(await maybeWeeklyTrend(Date.now(), call), false, "付け直しを待つ");
+    db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.scaleV', 2) WHERE tweet_id = '84000000000399'").run();
+    // 古い版のまとめ（版の印がない）があっても、日を待たずに作り直す。古い版のまとめは使わない
+    db().prepare("INSERT INTO viral_trends (stats, summary) VALUES (?, ?)").run(JSON.stringify({ at: "", viral: { all: { n: 1 } }, own: { all: { n: 1 } } }), JSON.stringify(GOOD));
+    assert.equal(trendUseText("idea"), "");
+    assert.equal(await maybeWeeklyTrend(Date.now(), call), true);
+    assert.equal(calls, 1);
+    assert.notEqual(trendUseText("idea"), "");
+  });
 });
