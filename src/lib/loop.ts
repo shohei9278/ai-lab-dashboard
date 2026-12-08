@@ -6,7 +6,7 @@ import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
 import { ideaViral, viralHints, viralIdeaText, viralRefText, viralUsedOf, type IdeaViral } from "./viralPosts";
 import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
-import { autoWork, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
+import { autoWork, hasTool, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
 import { redesignWaiting, versionDesign } from "./redesign";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
@@ -995,13 +995,13 @@ export function devWaiting(all = allToolsDeep()): number {
   return (db().prepare(`SELECT COUNT(*) AS n FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'dev' AND a.status = 'pending' AND p.demo = 0${all ? "" : " AND p.deep = 1"}`).get() as { n: number }).n;
 }
 
-// 前の設計書（今の版のツールの元になったもの。今の版の設計書がなければ、いちばん新しい開発待ちのもの）
+// 前の設計書（今の版のツールの元になったもの。まだツールがない案件だけ、いちばん新しい開発待ちのもの）
 // 前は、いつもいちばん新しい開発待ちのものだった。作り直した版を却下して元の版に戻したあとの小さな直しに、却下した設計書が渡り、
 // 毎日の計画の直しなら、却下した作り直しが人の承認なしで公開されるおそれがあった（12/8。PR #359）
 export function lastDevDesign(projectId: number): string | null {
   const now = getProject(projectId);
-  const design = now ? versionDesign(projectId, now.lp_version) : null;
-  if (design) return design;
+  // ツールがあるのに設計書がない版（AI が書いた版など）では、null を返す。却下した設計書で代えない（PR #359 の ai-review の指摘）
+  if (now && hasTool(now.lp)) return versionDesign(projectId, now.lp_version);
   const r = db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev' ORDER BY id DESC LIMIT 1").get(projectId) as { payload: string | null } | undefined;
   return r?.payload ? ((JSON.parse(r.payload) as { design?: string }).design ?? null) : null;
 }

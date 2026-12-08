@@ -12,8 +12,9 @@ const pendingPublish = (issues: string[]) => {
   const id = Number(db().prepare(
     "INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep, deep_plan, aim, lp, lp_version) VALUES ('余白の重心検査', '学生', 'p', '目測ゲーム', 'h', 'r', 'lp', 'claude', 'tool', 1, '演出', 'spread', ?, 1)",
   ).run(lp).lastInsertRowid);
-  // AIを呼ばずに試すため、前の設計書を置いておく
-  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, payload) VALUES (?, 'dev', '前', '前', 'approved', ?)").run(id, JSON.stringify({ design: "## 一言で\n目測ゲーム", instruction: null }));
+  // AIを呼ばずに試すため、今の版のツールを入れた開発待ちに、設計書を置いておく
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp) SELECT id, lp_version, lp FROM projects WHERE id = ?").run(id);
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, payload, decided_at) VALUES (?, 'dev', '前', '前', 'approved', ?, datetime('now', '-1 hour'))").run(id, JSON.stringify({ design: "## 一言で\n目測ゲーム", instruction: null }));
   const a = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, payload) VALUES (?, 'publish', '公開', '理由', 'pending', ?)").run(id, JSON.stringify({ review: { ok: false, issues } })).lastInsertRowid);
   return { id, a };
 };

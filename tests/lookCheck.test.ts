@@ -71,10 +71,10 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
     }
     // 運営者の修正の指示: 「指示した所だけ変える」なら前の設計書のまま（AI を呼ばない）。外したら、指示を渡して設計書から書き直す（12/8。#90 を 3D で作り直すため）
     const redo = addTool();
-    db().prepare("UPDATE projects SET stage = 'live', deep = 1, lp = '{}', public_slug = 'p', public_version = 1 WHERE id = ?").run(redo);
+    db().prepare("UPDATE projects SET stage = 'live', deep = 1, public_slug = 'p', public_version = 1 WHERE id = ?").run(redo);
     saveDevRequest(redo, "## やらないこと\n3D表示", null);
     const last = () => JSON.parse((db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev' ORDER BY id DESC LIMIT 1").get(redo) as { payload: string }).payload) as { design: string; instruction: string };
-    const done = () => db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ?").run(redo);
+    const done = () => db().prepare("UPDATE approvals SET status = 'approved', decided_at = datetime('now', '-1 hour') WHERE project_id = ?").run(redo);
     done(); sent = "";
     await requestRevision(redo, "ボタンを大きく", true);
     assert.deepEqual([sent, last()], ["", { design: "## やらないこと\n3D表示", instruction: "ボタンを大きく" }]);
@@ -87,7 +87,6 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
     assert.deepEqual([momentOf(P(redo)), P(redo).solution], [M, "立体の物理で割る"]);
     // 開発待ちのカードから直すときは、今の版の設計書ではなく、そのカードの設計書を直す
     const pendingId = () => (db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending'").get(redo) as { id: number }).id;
-    db().prepare("UPDATE approvals SET decided_at = datetime('now', '-1 day') WHERE project_id = ? AND status = 'approved'").run(redo);
     assert.equal(lastDevDesign(redo), "## やらないこと\n3D表示");
     await decide(pendingId(), "revise", "破片を増やす");
     assert.match(sent, /前の設計書:[^"]*立体で割る/);

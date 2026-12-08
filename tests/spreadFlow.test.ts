@@ -509,7 +509,9 @@ test("設計書から作り直した版か: 版ができるまでに最後に入
   version(6, 0, "第3版");
   assert.deepEqual([designDiffers(id, 6, 3), designDiffers(id, 6, 2), designDiffers(id, 6, 4)], [false, false, true]);
   // 戻したあとの小さな直しには、却下した設計書や、返事待ちの設計書ではなく、今の版の設計書を渡す
-  const given = (v: number) => { db().prepare("UPDATE projects SET lp_version = ? WHERE id = ?").run(v, id); return lastDevDesign(id); };
+  const given = (v: number) => { db().prepare("UPDATE projects SET lp_version = @v, lp = (SELECT lp FROM lp_versions WHERE project_id = @id AND version = @v) WHERE id = @id").run({ v, id }); return lastDevDesign(id); };
   assert.deepEqual([given(3), given(6), given(4), given(5)], ["平面", "平面", "立体", "立体"]);
-  assert.equal(given(1), "次", "今の版の設計書がなければ、いちばん新しい開発待ちのもの");
+  assert.equal(given(1), null, "設計書のない版では、却下した設計書で代えない（PR #359 の ai-review の指摘）");
+  db().prepare("UPDATE projects SET lp = NULL WHERE id = ?").run(id);
+  assert.equal(lastDevDesign(id), "次", "まだツールがない案件だけ、いちばん新しい開発待ちのもの");
 });
