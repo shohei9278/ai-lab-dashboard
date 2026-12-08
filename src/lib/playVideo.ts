@@ -133,7 +133,7 @@ export function latestPlayMedia(projectId: number, version: number): { video: st
 }
 
 // ffmpeg を裏で動かす（同期で待つと、その間ほかのリクエストを受けられない。PR #310 の ai-review の指摘）。時間を超えたら止める
-function ffmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
+export function ffmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn("ffmpeg", ["-y", "-loglevel", "error", "-threads", "1", ...args]);
     let err = "";
