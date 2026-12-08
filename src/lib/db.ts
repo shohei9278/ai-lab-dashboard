@@ -927,6 +927,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["lp_versions", "check_verdict", "TEXT"], // 答え合わせの結果（better / worse / flat / unclear）。空は待ち
   ["lp_versions", "check_result", "TEXT"], // 答え合わせの数字と、判断できなかった理由・同じ期間の届け方
   ["lp_versions", "check_decided_at", "TEXT"],
+  ["lp_versions", "look", "TEXT"], // 公開前に、遊んでいる画面で見た目を確かめた結果（JSON。「広がる」の新しいツールだけ。lookCheck.ts）
   ["play_scripts", "failed_version", "INTEGER"], // この台本を引き継いだ動画が、AI の確かめに落ちた版（その版では、この手順のままではもう使わない。playVideo.ts）
   ["plan_tasks", "improve_check", "TEXT"], // 朝会の「ページを直す」予定に、朝会が決めた答え合わせ（JSON。improveCheck.ts）
   ["plan_tasks", "plain_facts", "TEXT"], // 普通の投稿の予定: 朝会が見た数字（直近7日の日ごとの数字・宣伝の投稿の成績）。投稿のときに、今の数字と一緒に材料にする（plan.ts）
@@ -1006,6 +1007,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
   ["projects", "fun_tags", "TEXT"], // 面白さの置き場・見た目の作り込み・型（funTraits.ts の物差し。JSON。「広がる」の案件だけ。説明と最初の画面から AI が付ける。viralTrends.ts）
+  ["projects", "moment", "TEXT"], // 設計書で決めた売りの瞬間（JSON。「広がる」のツールだけ。公開前の確かめに使う。lookCheck.ts の Moment）
   ["projects", "fun_place", "TEXT"], // アイデアのときに割り当てた面白さの置き場（funTraits.ts の FUN_PLACES のキー。「広がる」の案だけ。設計書に渡す）
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）
   ["viral_posts", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない投稿を先に渡す（viralPosts.ts の ideaViral）
@@ -1416,6 +1418,7 @@ export type ProjectRow = {
   first_test: string | null;
   want_id: number | null;
   viral_refs: string | null;
+  moment: string | null; // 設計書で決めた売りの瞬間（JSON。lookCheck.ts）
   fun_place: string | null; // アイデアのときに割り当てた面白さの置き場（funTraits.ts）
   fun_tags: string | null; // 面白さの置き場・見た目の作り込み・型（JSON。viralTrends.ts）
   published_at: string | null;

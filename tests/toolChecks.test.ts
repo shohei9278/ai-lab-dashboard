@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch } from "../src/lib/freePage";
 import { db } from "../src/lib/db";
-import { TOOL_MIN_FPS, fpsResult, frameRate, testIssues, testTool, uses3d } from "../src/lib/toolTest";
+import { TOOL_MIN_FPS, fpsResult, frameRate, testIssues, resultScene, testTool, uses3d } from "../src/lib/toolTest";
 import { checkToolErrors, toolErrors } from "../src/lib/funnel";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { parseToolError, toolErrorDetail } from "../lp-site/src/lp/toolErrors";
@@ -165,6 +165,40 @@ test("本番のエラー: 記録の形を確かめ、案件ごとにまとめ、
   add(1, "TypeError.L5", 9); // 公開中でない版は見ない
   checkToolErrors(p());
   assert.equal(logged().length, 2);
+});
+
+test("公開前の自動テスト: 結果が出たあとの画面は、押す所が1つ見えていればよい。遊んでいる途中は、これまでどおり1画面に入れる（12/8 に運営者が決めた）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  // 割ると、結果の下に長い説明とボタンが出る（result: 結果の知らせを出すか。again: 「もう一度」が最初の画面に見えるか）
+  const tool = (result: string, again: boolean) => `<button type="button" id="a">割る</button><div id="r"></div><script>document.getElementById("a").onclick = function () { this.remove(); document.getElementById("r").innerHTML = '${again ? '<button type="button">もう一度</button>' : ""}<div style="height:900px">金が出た</div><button type="button">保存</button>'; ${result} };</script>`;
+  const off = async (html: string, name: string) => (await testTool(html, name, { short: true })).offscreen;
+  assert.deepEqual(await off(tool('window.labShare("金が出た");', true), "test-result-ok"), []);
+  assert.deepEqual(await off(tool("", true), "test-result-none"), ["保存"], "結果の知らせがなければ、遊んでいる途中とみなす");
+  assert.deepEqual(await off(tool('window.labShare("途中", { quiet: true });', true), "test-result-quiet"), ["保存"], "静かな知らせは、結果ではない");
+  assert.deepEqual(await off(tool('window.labShare("金が出た");', false), "test-result-hidden"), ["保存"], "最初の画面に押す所が1つもない");
+  // 「もう一度」で遊びに戻ったら、また1画面に入れる。結果の画面で「コピー」を押しただけなら、結果の画面のまま（PR #357 の ai-review の指摘）
+  const again = (back: boolean) => `<button type="button" id="a">割る</button><div id="r" hidden><button type="button" id="b">${back ? "もう一度" : "コピー"}</button><p>金が出た</p><p>3回目で割れた</p><div style="height:900px"></div><button type="button">保存</button></div><div id="p" hidden><button type="button">構える</button><div style="height:900px"></div><button type="button">たたく</button></div><script>
+    var $ = function (i) { return document.getElementById(i); };
+    $("a").onclick = function () { $("a").hidden = true; $("r").hidden = false; window.labShare("金が出た"); };
+    $("b").onclick = function () { ${back ? '$("r").hidden = true; $("p").hidden = false;' : '$("b").textContent = "コピーしました";'} };</script>`;
+  assert.deepEqual(await off(again(true), "test-result-again"), ["たたく"]);
+  assert.deepEqual(await off(again(false), "test-result-copy"), []);
+});
+
+test("結果の画面か: 結果の知らせで新しく出た文字の半分以上が見えている間だけ。遊びに戻ったら外し、次の結果でまた始める", () => {
+  const at = resultScene();
+  assert.equal(at({ result: false, lines: ["割る"] }), false);
+  assert.equal(at({ result: true, lines: ["金", "3回目", "コピー"] }), true);
+  assert.equal(at({ result: false, lines: ["金", "3回目", "コピーしました"] }), true);
+  assert.equal(at({ result: true, lines: ["金", "3回目", "コピーしました"] }), true, "同じ結果の知らせがもう一度来た");
+  assert.equal(at({ result: false, lines: ["割る"] }), false);
+  assert.equal(at({ result: false, lines: ["金", "割る"] }), false, "戻ったあとは、前の結果の文字で結果の画面とみなさない");
+  assert.equal(at({ result: true, lines: ["銀", "割る"] }), true);
+  const picture = resultScene(); // 絵だけの結果（新しい文字がない）
+  picture({ result: false, lines: ["割る"] });
+  assert.deepEqual([picture({ result: true, lines: ["割る"] }), picture({ result: false, lines: ["割る"] })], [true, false]);
 });
 
 test("公開前の自動テスト: 何も押す前の1画面を撮り、一覧のカードとシェア画像に使えるようにする", async (t) => {
