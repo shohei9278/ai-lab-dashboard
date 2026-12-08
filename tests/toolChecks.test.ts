@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch } from "../src/lib/freePage";
 import { db } from "../src/lib/db";
-import { testIssues, testTool } from "../src/lib/toolTest";
+import { TOOL_MIN_FPS, testIssues, testTool, uses3d } from "../src/lib/toolTest";
 import { checkToolErrors, toolErrors } from "../src/lib/funnel";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { parseToolError, toolErrorDetail } from "../lp-site/src/lp/toolErrors";
@@ -179,4 +179,45 @@ test("公開前の自動テスト: 何も押す前の1画面を撮り、一覧�
   const size = pngSize(fs.readFileSync(path.join(dataDir("screenshots"), r.firstShot!)));
   // スマホの1画面（375×812）を2倍で撮る
   assert.deepEqual(size, { width: 750, height: 1624 });
+});
+
+// 3D の場面（n 個の物。shadow があれば影も付ける）を回し続ける three.js のツール
+const scene3d = (n: number, shadow: boolean) => `<canvas id="c" style="display:block;width:100%;height:420px"></canvas><button type="button" onclick="this.textContent='回した'">回す</button><script>
+var c = document.getElementById("c"), r = new THREE.WebGLRenderer({ canvas: c, antialias: true });
+r.setPixelRatio(devicePixelRatio); r.setSize(c.clientWidth, c.clientHeight, false);
+var s = new THREE.Scene(), cam = new THREE.PerspectiveCamera(55, c.clientWidth / c.clientHeight, 0.1, 200), objs = [];
+cam.position.set(0, 6, 14); cam.lookAt(0, 0, 0);
+var dl = new THREE.DirectionalLight(0xffffff, 2); dl.position.set(5, 10, 5); s.add(new THREE.AmbientLight(0xffffff, 0.6), dl);
+if (${shadow}) { r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap; dl.castShadow = true; dl.shadow.mapSize.set(2048, 2048); }
+var g = new THREE.SphereGeometry(0.35, 32, 16);
+for (var i = 0; i < ${n}; i++) { var m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(i / ${n}, 0.7, 0.5) })); m.position.set((Math.random() - 0.5) * 16, (Math.random() - 0.3) * 8, (Math.random() - 0.5) * 12); m.castShadow = m.receiveShadow = ${shadow}; s.add(m); objs.push(m); }
+(function f() { for (var j = 0; j < objs.length; j++) { objs[j].rotation.y += 0.03; } r.render(s, cam); requestAnimationFrame(f); })();
+</script><script type="application/json" id="lab-libs">["three"]</script>`;
+
+test("公開前の自動テスト: 3D のツールは描く速さを測り、遅すぎると直しの指摘を返す（サーバーに GPU がなく、宣伝の動画がカクカクになる。12/8 に運営者が決めた）", async (t) => {
+  // 3D かどうか: three.js（THREE）か、WebGL を自分で使うもの
+  assert.equal(uses3d("<script>var s = new THREE.Scene();</script>"), true);
+  assert.equal(uses3d("<script>var gl = c.getContext('webgl2');</script>"), true);
+  assert.equal(uses3d("<script>var g = c.getContext('2d'); var THREEish = 1; x.THREE = 2;</script>"), false);
+  // 指摘の文: 遅いときだけ返す
+  const base = { ok: false, errors: [], clicked: 1, changed: true, overflow: false, used: true, at: "" };
+  assert.ok(testIssues({ ...base, fps: { value: 3.3, ok: false } }).some((x) => /3D の描画が重く/.test(x) && /1秒に3\.3コマ/.test(x) && /shadowMap/.test(x)));
+  assert.equal(testIssues({ ...base, fps: { value: 24, ok: true } }).some((x) => /3D/.test(x)), false);
+
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  const light = await testTool(scene3d(1, false), "test-3d-light");
+  if (!light.fps) return t.skip(`WebGL を使えないブラウザ: ${light.errors.join(" / ")}`);
+  assert.equal(light.fps.ok, true, `軽い場面が遅いと出た（${light.fps.value}コマ）`);
+  assert.ok(light.fps.value >= TOOL_MIN_FPS);
+  assert.equal(testIssues(light).some((x) => /3D/.test(x)), false);
+  // 物400個・影あり（手元で約5コマ。12/8 に本番で測った物800個は約3コマ・物150個は約20コマ。800個はテストに15秒かかるので減らした）
+  const heavy = await testTool(scene3d(400, true), "test-3d-heavy");
+  assert.ok(heavy.fps, "3D のツールなのに測っていない");
+  assert.equal(heavy.fps.ok, false, `重い場面が速いと出た（${heavy.fps.value}コマ）`);
+  assert.equal(heavy.ok, false);
+  assert.ok(testIssues(heavy).some((x) => /3D の描画が重く/.test(x)));
+  // 3D でないツールは測らない
+  assert.equal((await testTool(`<button type="button" onclick="this.textContent='押した'">押す</button>`, "test-3d-none")).fps, undefined);
 });

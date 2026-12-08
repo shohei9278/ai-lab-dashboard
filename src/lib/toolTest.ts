@@ -17,6 +17,9 @@ import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 //   （#72 で、強く振っても雪がほとんど舞わなかった。運営者が実機で見つけたものを、公開前に見つけられるように）
 // - 遊びの短いページのツール（short）は、決まった高さ（640px）の画面で、押す所が画面の下に出ていないか
 //   （X などのアプリの中で、いちばん下の操作が隠れた。運営者が見つけたものを、公開前に見つけられるように）
+// - 3D（WebGL）のツールは、1秒に描ける画面の数を測る。サーバーには GPU がなく、CPU で代わりに描く（SwiftShader）ので、
+//   重い場面は、テストの画面も宣伝の動画の録画も、1秒に数コマになる（12/8 に本番で測った。物800個・影あり・粒2万で約3コマ、物150個・影ありで約20〜25コマ）。
+//   遅すぎるものは、直しの指摘として返す（運営者が決めた。実際のスマホは GPU で描くので速いが、いちばん効く届け方の動画がカクカクになる）
 // ブラウザが無い環境（サーバーなど）では、テストを飛ばして理由を返す
 
 export type ToolTest = {
@@ -29,6 +32,7 @@ export type ToolTest = {
   used?: boolean; // 「使った」の知らせが出たか（この確かめを足す前のテストの結果には無い）
   motion?: { idle: number; shake: number; ok: boolean }; // 振って遊ぶツールで、振らずに待ったとき・振ったときに変わった画面の割合（0〜1）
   offscreen?: string[]; // 短いページのツールで、決まった高さの画面の下に出ていた押す所の名前
+  fps?: { value: number; ok: boolean }; // 3D（WebGL）のツールで、テストのブラウザが1秒に描けた画面の数（開いてすぐと、押したあとの遅い方）。ok は TOOL_MIN_FPS 以上か
   screenshot?: string; // dataDir("screenshots") の中のファイル名（押したあとのページ全体）
   firstShot?: string; // 開いてすぐ、何も押す前の1画面（dataDir("screenshots") の中のファイル名）。一覧のカードとシェア画像に使う
   firstShotError?: string; // 何も押す前の1画面を撮れなかったときの理由（撮れないとカードはイラストのままになるので、記録に残す。テストの合否には入れない）
@@ -39,6 +43,16 @@ export type ToolTest = {
 // 両方の確かめで食い違わないよう、ここにまとめる（PR #125 の ai-review の指摘）
 const PRESSABLE = "button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio], a[href^='#']";
 const CONTROLS = `${PRESSABLE}, input:not([type=hidden]), select, textarea`;
+
+// 3D のツールで、これより少ないと「重い」と返す1秒の画面の数（12/8 に本番で測った。重い場面は約3コマ、物150個・影ありの中くらいは約20〜25コマ。
+// 同じときに動いているほかの作業で少し遅くなっても、中くらいの場面を止めないよう、低めにしている）
+export const TOOL_MIN_FPS = 10;
+// 3D（WebGL）を使うツールか（three.js か、WebGL を自分で使う）
+export const uses3d = (html: string) => /(?<![.\w$])THREE\b|getContext\(\s*["'`](?:webgl2?|experimental-webgl)["'`]/.test(html);
+// 1秒の間に描けた画面の数。ページの画面の書き換えの合図（requestAnimationFrame）を数える。ツールの描画が重いと、同じ1秒に入る数が減る
+// （ブラウザに渡す関数の中で名前を付けた関数を作らないよう、文字で渡す。下の offscreenTargets と同じ理由）
+const FRAME_RATE_JS = `new Promise(function (res) { var n = 0, t0 = performance.now(); requestAnimationFrame(function f() { n++; var dt = performance.now() - t0; if (dt < 1000) requestAnimationFrame(f); else res(Math.round(n * 10000 / dt) / 10); }); })`;
+const frameRate = (page: Page) => (page.evaluate(FRAME_RATE_JS) as Promise<number>).catch(() => undefined);
 
 async function launch(): Promise<Browser | string> {
   return (await launchBrowser()) ?? "テスト用のブラウザ（Chrome）が見つからないため、自動テストを飛ばしました";
@@ -77,6 +91,9 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     });
     const offscreen = new Set<string>();
     if (opts.short) for (const x of await offscreenTargets(page)) offscreen.add(x);
+    // 3D のツールは、開いてすぐの描く速さを測る（押したあとにも測り、遅い方を使う。始めるボタンを押してから重くなるツールがあるため）
+    const is3d = uses3d(html);
+    const fps0 = is3d ? await frameRate(page) : undefined;
 
     // 空の入力欄に、それらしい値を入れる
     await page.evaluate(() => {
@@ -109,6 +126,9 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
       } catch {}
     }
     await page.waitForTimeout(300);
+    const fps1 = is3d ? await frameRate(page) : undefined;
+    const fpsValues = [fps0, fps1].filter((x): x is number => typeof x === "number");
+    const fps = fpsValues.length ? { value: Math.min(...fpsValues), ok: Math.min(...fpsValues) >= TOOL_MIN_FPS } : undefined;
     const after = await page.evaluate(() => document.body.innerText);
     // スマホの表示では画面の幅が中身に合わせて広がることがあるので、決まった幅（375px）と比べる
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > 377);
@@ -122,8 +142,8 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     // 振って遊ぶツールは、開き直して、センサーを使うまで進めてから振る動きを流す（上の順に押す流れでは、一覧などが開いてセンサーまで届かないことがある）
     const motion = /labMotion|labmotion/.test(html) ? await motionCheck(ctx, html, opts) : undefined;
     return {
-      ok: uniq.length === 0 && changed && !overflow && used && (motion?.ok ?? true) && off.length === 0,
-      errors: uniq, clicked, changed, overflow, used, ...(motion ? { motion } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
+      ok: uniq.length === 0 && changed && !overflow && used && (motion?.ok ?? true) && off.length === 0 && (fps?.ok ?? true),
+      errors: uniq, clicked, changed, overflow, used, ...(motion ? { motion } : {}), ...(fps ? { fps } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
     };
   } catch (e) {
     return { ok: false, errors: [`テストの途中で失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`], clicked: 0, changed: false, overflow: false, ...shot, at };
@@ -254,6 +274,7 @@ export function testIssues(t: ToolTest): string[] {
     ...(t.overflow ? ["スマホ幅（375px）で、横にはみ出している"] : []),
     ...(t.motion && !t.motion.ok ? [`スマホを振る動き（labmotion）を流しても、画面がほとんど変わらない（振らずに待ったときに変わった画面 ${pct(t.motion.idle)}・振ったとき ${pct(t.motion.shake)}）。振りの強さは、1つ前に届いた値との差で測らず、重力をならした値からのずれで測る`] : []),
     ...(t.offscreen?.length ? [`高さ${PLAY_MIN_HEIGHT}pxの画面で、押す所（${t.offscreen.map((x) => `「${x}」`).join("・")}）が画面の下に出ていて、スクロールしないと押せない。絵や盤面を画面の高さにも合わせて縮め、遊ぶのに要るものを1画面に入れる`] : []),
+    ...(t.fps && !t.fps.ok ? [`3D の描画が重く、GPU のないテストのブラウザで1秒に${t.fps.value}コマしか描けない（${TOOL_MIN_FPS}コマ未満）。宣伝の動画も同じブラウザで撮るので、カクカクになる。見せたい物と遊びは残したまま、物の数・影（shadowMap）・粒（Points）の数・細かい形（球などの分割数）を減らし、setPixelRatio は Math.min(devicePixelRatio, 2) までにして軽くする`] : []),
     ...(t.clicked > 0 && t.used === false ? ["操作しても「使った」と数えられない（画面全体のクリック・入力の知らせを止めない（stopPropagation などを window や document に付けない）。押す所は button 要素にする）"] : []),
   ];
 }
