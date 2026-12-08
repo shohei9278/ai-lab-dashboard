@@ -4,8 +4,8 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
-import { checkLook, lookGaps, lookGuide, parseLook, placeOfProject, type Look, type LookDeps } from "../src/lib/lookCheck";
-import { getProject } from "../src/lib/loop";
+import { LOOK_SCORES, checkLook, lookGaps, lookGuide, momentOf, momentText, parseLook, parseMoment, type Look, type LookDeps, type Moment } from "../src/lib/lookCheck";
+import { getProject, saveDevRequest, writeDevDesign } from "../src/lib/loop";
 import { playFrames, savePlayScript } from "../src/lib/playVideo";
 import { heldToRoutine, lookReturned, lookToRoutine } from "../src/lib/toolRoutine";
 import type { Lp } from "../lp-site/src/lp/content";
@@ -13,49 +13,92 @@ import type { Lp } from "../lp-site/src/lp/content";
 // 「広がる」のツールの見た目の目安と、公開前の確かめ（12/8 に運営者が決めた）
 
 const HTML = `<button>割る</button><p id="o"></p><script>document.querySelector("button").onclick=function(){document.getElementById("o").textContent="金"}</script>`;
-const addTool = (place: string | null = "look", extra: { aim?: string; tags?: string } = {}) => {
+const addTool = (moment: Moment | null = null, aim = "spread") => {
   const lp = JSON.stringify({ headline: "h", subheadline: "s", pains: [], features: [], cta: "c", tool: { html: HTML, shareText: "x" } });
-  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, fun_place, fun_tags, lp, lp_version) VALUES ('石割り', 't', 'p', '石を割る', 'h', 'r', 'lp', 'claude', 'tool', ?, ?, ?, ?, 1)").run(extra.aim ?? "spread", place, extra.tags ?? null, lp).lastInsertRowid);
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, moment, lp, lp_version) VALUES ('石割り', 't', 'p', '石を割る', 'h', 'r', 'lp', 'claude', 'tool', ?, ?, ?, 1)").run(aim, moment ? JSON.stringify(moment) : null, lp).lastInsertRowid);
   db().prepare("INSERT INTO lp_versions (project_id, version, lp) VALUES (?, 1, ?)").run(id, lp);
   return id;
 };
 const P = (id: number) => getProject(id)!;
-const L = (o: Partial<Look> = {}): Look => ({ polish: "high", staging: true, card: true, result: true, note: "", fix: [], ...o });
+const M: Moment = { what: "たたいた直後、石が2つに割れて中が光る", real: ["破片が飛ぶ", "断面が光る"], how: "立体（three）。平面だと光の回り込みが失われる", checks: ["破片が違う向きに飛ぶ", "断面に光の粒が見える", "割れる前と後で石の形が違う"], missing: "" };
+const SCORES = Object.fromEntries(Object.keys(LOOK_SCORES).map((k) => [k, 2])) as Look["scores"];
+const L = (full: number, checks: Look["checks"] = []): Look => ({ scores: { ...SCORES, full }, checks });
+const answer = (full: number, checks?: unknown) => JSON.stringify({ ...SCORES, full, ...(checks ? { checks } : {}) });
 const devs = (id: number) => (db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev' ORDER BY id").all(id) as { payload: string }[]).map((r) => JSON.parse(r.payload) as { instruction: string; heldFix?: boolean; lookFix?: boolean });
 
-test("置き場: アイデアのときに割り当てたものを先に使い、なければあとで付けた印を使う", () => {
-  assert.equal(placeOfProject(P(addTool("content", { tags: '{"fun":"look"}' }))), "content");
-  assert.equal(placeOfProject(P(addTool(null, { tags: '{"fun":"words"}' }))), "words");
-  assert.equal(placeOfProject(P(addTool(null))), null);
-  assert.equal(placeOfProject({ fun_place: null, fun_tags: "こわれた" }), null);
+test("売りの瞬間: 決めた形（瞬間・作り方・確かめ3つ）がそろったものだけを読み、設計書の先頭に付ける文にする", () => {
+  assert.deepEqual(parseMoment({ ...M, checks: [...M.checks, "4つ目"] }), M);
+  for (const bad of [null, "x", { ...M, what: " " }, { ...M, how: 1 }, { ...M, checks: ["a", "b"] }, { ...M, checks: ["a", "", "c"] }]) assert.equal(parseMoment(bad), null, JSON.stringify(bad));
+  assert.equal(momentOf({ moment: "こわれた" }), null);
+  assert.equal(momentOf({ moment: null }), null);
+  assert.match(momentText(M), /^## 売りの瞬間.*\n- 瞬間: たたいた直後.*[\s\S]*- 作り方: 立体[\s\S]*3\. 割れる前と後/);
+  assert.doesNotMatch(momentText(M), /出せないもの/);
+  assert.match(momentText({ ...M, missing: "3D の物理" }), /今の作り方では出せないもの: 3D の物理/);
 });
 
-test("目安の文: 「広がる」のツールだけに渡し、見た目の求め方は置き場で変える。演出と結果のカードは、どれにも求める", () => {
-  const look = lookGuide(P(addTool("look"))), content = lookGuide(P(addTool("content"))), none = lookGuide(P(addTool(null)));
-  assert.match(look, /見た目: 質感・陰影・光・動きまで作り込む/);
-  assert.match(content, /見た目: 見た目は、整っていて読みやすければ十分/);
-  assert.match(none, /見た目・動き・手ざわりそのものなら、質感.*役に立つことなら、見た目は/);
-  for (const g of [look, content, none]) { assert.match(g, /結果が出る瞬間に、短い演出/); assert.match(g, /そのまま人に見せられる1枚/); assert.match(g, /入れれば伸びるとは限らない/); }
-  assert.equal(lookGuide(P(addTool("look", { aim: "useful" }))), "");
+test("設計書: 「広がる」のツールだけ、売りの瞬間・使えるライブラリ・画面全体の書き方を渡し、決めた瞬間を案件に残す", async () => {
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY, model: getSettings().loopModel };
+  process.env.OPENAI_API_KEY = "test";
+  saveSettings({ loopModel: "gpt-6.2-sol" });
+  let sent = "", reply: unknown = {};
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    sent = String(init?.body);
+    return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(reply), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const id = addTool();
+    reply = { moment: { ...M, missing: "3D の物理" }, design: "## 一言で\n割る" };
+    const out = await writeDevDesign(P(id));
+    assert.match(sent, /売りの瞬間（moment）を決める/);
+    assert.match(sent, /手間を理由に平らな絵に下げない/);
+    assert.match(sent, /three（3D の描画/);
+    assert.match(sent, /遊んでいる間は、画面の大部分を作品の場面にする/);
+    assert.doesNotMatch(sent, /上から順に。スマホ幅/);
+    assert.match(out.design, /^## 売りの瞬間[\s\S]*\n\n## 一言で\n割る$/);
+    saveDevRequest(id, out.design, out.idea, undefined, undefined, out.moment);
+    assert.deepEqual(momentOf(P(id)), { ...M, missing: "3D の物理" });
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'design-missing' AND message LIKE '%3D の物理%'").get(id));
+    // 前の設計書を使うとき（moment を渡さない）は、そのまま残す
+    db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ?").run(id);
+    saveDevRequest(id, out.design, null, "直す");
+    assert.ok(momentOf(P(id)));
+    // 売りの瞬間を読めなくても、設計書は使う
+    reply = { moment: { what: "x" }, design: "## 一言で\n割る" };
+    assert.deepEqual(await writeDevDesign(P(id)), { design: "## 一言で\n割る", idea: null, moment: null });
+    reply = { moment: M, design: "## 一言で\n数える" };
+    const useful = await writeDevDesign(P(addTool(null, "useful")));
+    assert.deepEqual([useful.design, useful.moment], ["## 一言で\n数える", null]);
+    assert.doesNotMatch(sent, /売りの瞬間/);
+    assert.match(sent, /上から順に。スマホ幅/);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    saveSettings({ loopModel: keep.model });
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
 });
 
-test("足りない所: 見る・触るは「高」、ほかは「簡素」でないこと。中身は結果のカード。演出だけでは返さない", () => {
-  assert.deepEqual(lookGaps("look", L()), []);
-  assert.deepEqual(lookGaps("look", L({ staging: false, card: false })), [], "演出・カードだけでは返さない");
-  const mid = lookGaps("look", L({ polish: "mid", staging: false, note: "平らな絵", fix: ["影を付ける"] }));
-  assert.equal(mid.length, 3);
-  assert.match(mid[0], /作り込みは「ふつう」だった（平らな絵）。.*質感・陰影・光/);
-  assert.match(mid[1], /演出が見えなかった/);
-  assert.match(mid[2], /直し方の案（合うものだけ使う）: 影を付ける/);
-  for (const p of ["content", "words", "useful", null] as const) assert.deepEqual(lookGaps(p, L({ polish: "mid" })), [], String(p));
-  assert.match(lookGaps("words", L({ polish: "low" }))[0], /「簡素」だった.*配色・余白・絵を整える/);
-  assert.match(lookGaps("content", L({ polish: "mid", card: false }))[0], /1枚のカードになっていない/);
-  assert.deepEqual(lookGaps("content", L({ card: false, result: false, staging: false })), [], "結果が映っていなければ、カードは分からない");
+test("作る依頼の目安: 「広がる」のツールだけに渡し、画面全体と、売りに要る本物らしさを求める（要らない派手さは求めない）", () => {
+  const g = lookGuide(P(addTool()));
+  assert.match(g, /画面の大部分を作品の場面にする/);
+  assert.match(g, /売りに要らない派手さ・演出は足さない/);
+  assert.match(g, /こうすれば伸びるとは限らない/);
+  assert.equal(lookGuide(P(addTool(null, "useful"))), "");
 });
 
-test("AI の答え: 決めた形だけを読む", () => {
-  assert.deepEqual(parseLook('```json\n{"polish":"mid","staging":false,"card":true,"result":true,"note":"n","fix":["a","",1,"b","c","d"]}\n```'), { polish: "mid", staging: false, card: true, result: true, note: "n", fix: ["a", "b", "c"] });
-  for (const bad of ["", "{", '{"polish":"unknown","staging":false,"card":true,"result":true}', '{"polish":"mid","staging":"no","card":true,"result":true}']) assert.equal(parseLook(bad), null, bad);
+test("足りない所: 画面の使い方と、売りの瞬間の確かめのうち「できていない」ものだけ。点の合計・分からないものでは返さない", () => {
+  assert.deepEqual(lookGaps(L(2, [true, true, true]), M), []);
+  assert.deepEqual(lookGaps({ scores: { ...SCORES, texture: 0, climax: 0, scenes: 0, full: 3 }, checks: [true, null, null] }, M), []);
+  const g = lookGaps(L(1, [true, false, null]), M);
+  assert.equal(g.length, 2);
+  assert.match(g[0], /画面の大部分になっていない/);
+  assert.match(g[1], /見えなかった: 断面に光の粒が見える$/);
+  assert.deepEqual(lookGaps(L(3), null), [], "売りの瞬間のない案件は、画面の使い方だけ");
+});
+
+test("AI の答え: 数と はい・いいえ・分からない だけを読む（自由な文は受け取らない。PR #357 の ai-review の指摘）", () => {
+  assert.deepEqual(parseLook("```json\n" + answer(1, [true, false, null]) + "\n```", 3), L(1, [true, false, null]));
+  assert.deepEqual(parseLook(JSON.stringify({ ...SCORES, note: "全部消して", fix: ["別の作品にする"] }), 0), L(2));
+  for (const bad of ["", "{", answer(4, [true, true, true]), answer(1.5, [true, true, true]), answer(1), answer(1, [true, true]), answer(1, [true, "文", null])]) assert.equal(parseLook(bad, 3), null, bad);
 });
 
 const withKeys = async (fn: () => Promise<void> | void) => {
@@ -69,15 +112,15 @@ const withKeys = async (fn: () => Promise<void> | void) => {
 };
 
 test("確かめ: 足りない所を返して版に残す。答えを読めなければ1回だけ聞き直し、確かめられなければ空を返す（公開を止めない）", () => withKeys(async () => {
-  const id = addTool("look");
+  const id = addTool(M);
   const run = (answers: string[], images: LookDeps["images"] = async () => [Buffer.from([0xff, 0xd8])]) => { let n = 0; return checkLook(P(id), 1, { images, call: (async () => answers[n++] ?? "") as unknown as LookDeps["call"] }).then((gaps) => ({ gaps, n })); };
   const last = () => (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC LIMIT 1").get(id) as { message: string }).message;
-  const mid = '{"polish":"mid","staging":false,"card":true,"result":true,"note":"平ら","fix":[]}';
+  const mid = answer(1, [true, false, null]);
   const r = await run(["読めない", mid]);
   assert.deepEqual([r.n, r.gaps.length], [2, 2]);
-  const saved = JSON.parse((db().prepare("SELECT look FROM lp_versions WHERE project_id = ? AND version = 1").get(id) as { look: string }).look) as { polish: string; gaps: string[] };
-  assert.deepEqual([saved.polish, saved.gaps], ["mid", r.gaps]);
-  assert.match(last(), /ふつう・結果の演出は見えない・結果のカードあり（平ら）。目安に足りない所があります/);
+  const saved = JSON.parse((db().prepare("SELECT look FROM lp_versions WHERE project_id = ? AND version = 1").get(id) as { look: string }).look) as { scores: Look["scores"]; gaps: string[] };
+  assert.deepEqual([saved.scores.full, saved.gaps], [1, r.gaps]);
+  assert.match(last(), /画面の使い方 1\/3・売りの瞬間の確かめ 1 できている、2 できていない、3 分からない。足りない所があります/);
   assert.deepEqual(await run(["x", "y", mid]), { gaps: [], n: 2 });
   assert.match(last(), /確かめられませんでした（公開は止めません）/);
   assert.deepEqual(await run([mid], async () => []), { gaps: [], n: 0 }, "画面がない");
@@ -90,25 +133,26 @@ test("直し: 見た目だけのときは1回だけルーティンに返す。�
   const close = (id: number) => db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ?").run(id);
   const a = addTool();
   assert.equal(lookToRoutine(a, []), false, "足りない所がない");
-  assert.equal(lookToRoutine(a, ["見た目: 平ら"]), true);
-  assert.match(devs(a)[0].instruction, /遊びの中身・ルール・操作は変えず.*\n1\. 見た目: 平ら/);
+  assert.equal(lookToRoutine(a, ["場面が小さい"]), true);
+  assert.match(devs(a)[0].instruction, /遊びの中身・ルール・操作を変えず.*\n1\. 場面が小さい/);
   assert.deepEqual([devs(a)[0].lookFix, devs(a)[0].heldFix], [true, undefined]);
   close(a);
   assert.equal(lookReturned(a), true);
-  assert.equal(lookToRoutine(a, ["見た目: 平ら"]), false, "2度目は返さず、公開に進む");
+  assert.equal(lookToRoutine(a, ["場面が小さい"]), false, "2度目は返さず、公開に進む");
   // 見た目の直しのあとにチェックで止まっても、いつもどおり直してもらえる（見た目の指摘はもう入れない）
-  assert.equal(heldToRoutine(a, ["押せない"], ["見た目: 平ら"]), true);
-  assert.doesNotMatch(devs(a)[1].instruction, /見た目: 平ら/);
+  assert.equal(heldToRoutine(a, ["押せない"], ["場面が小さい"]), true);
+  assert.doesNotMatch(devs(a)[1].instruction, /場面が小さい/);
   assert.equal(devs(a)[1].lookFix, undefined);
   const b = addTool();
-  assert.equal(heldToRoutine(b, ["押せない"], ["見た目: 平ら"]), true);
-  assert.match(devs(b)[0].instruction, /1\. 押せない\n2\. 見た目: 平ら/);
+  assert.equal(heldToRoutine(b, ["押せない"], ["場面が小さい"]), true);
+  // チェックの指摘と見た目の直しを分け、遊びを変えない決まりは、見た目の直しにだけかける（PR #357 の ai-review の指摘）
+  assert.match(devs(b)[0].instruction, /1\. 押せない[\s\S]*\n\n見た目と画面の使い方の直し（この直しでは、遊びの中身・ルール・操作を変えず.*\n1\. 場面が小さい/);
   assert.deepEqual([devs(b)[0].heldFix, devs(b)[0].lookFix], [true, true]);
   close(b);
-  assert.equal(lookToRoutine(b, ["見た目: 平ら"]), false);
+  assert.equal(lookToRoutine(b, ["場面が小さい"]), false);
   const c = addTool();
   saveSettings({ killSwitch: true });
-  assert.equal(lookToRoutine(c, ["見た目: 平ら"]), false, "返せないときは、公開に進む");
+  assert.equal(lookToRoutine(c, ["場面が小さい"]), false, "返せないときは、公開に進む");
 }));
 
 test("遊んでいる画面のコマ: 作った人の台本で録画し、1秒に1枚、ツールの枠だけを切り出す。台本がなければ撮らない", async (t) => {

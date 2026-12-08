@@ -108,7 +108,11 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     // 枠の中のスクリプトは、親の画面に「使った」を知らせる。テストでは枠に入れないので、自分あての知らせを受け取って数える
     // （setContent では addInitScript が効かないため、開いたあとに受け取り口を付ける。操作はこのあとに行う）
     await page.evaluate(() => {
-      addEventListener("message", (e) => { if ((e.data as { __lab?: string } | null)?.__lab === "use") (window as unknown as { __labUsed?: boolean }).__labUsed = true; });
+      addEventListener("message", (e) => { if ((e.data as { __lab?: string } | null)?.__lab === "use") (window as unknown as { __labUsed?: boolean }).__labUsed = true;
+        // 結果が出た知らせ（window.labResult・labShare）。このあとの画面は、押す所がすべて1画面に入っていなくてもよい（offscreenTargets）
+        // 静かな知らせ（quiet。遊んでいる途中にシェアの文を更新するだけ）は、結果に数えない
+        const d = e.data as { __lab?: string; quiet?: boolean } | null;
+        if (d?.__lab === "result" || (d?.__lab === "share-text" && !d.quiet)) (window as unknown as { __labResult?: boolean }).__labResult = true; });
     });
     const offscreen = new Set<string>();
     if (opts.short) for (const x of await offscreenTargets(page)) offscreen.add(x);
@@ -177,11 +181,13 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
 async function offscreenTargets(page: Page): Promise<string[]> {
   return page.evaluate((sel) => {
     const out: string[] = [];
+    let shown = 0; // 最初の1画面に見えている押す所の数
     if (Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) <= innerHeight + 1) return out;
     for (const el of Array.from(document.querySelectorAll(sel))) {
       const r = el.getBoundingClientRect();
       // ページのいちばん上から見た位置で比べる（押す操作で自動でスクロールしたあとでも、見逃さないように）
-      if (!r.width || !r.height || r.bottom + (window.scrollY || document.body.scrollTop || 0) <= innerHeight + 1) continue;
+      if (!r.width || !r.height) continue;
+      const below = r.bottom + (window.scrollY || document.body.scrollTop || 0) > innerHeight + 1;
       let skip = false;
       for (let p: Element | null = el; p && p !== document.documentElement; p = p.parentElement) {
         const st = getComputedStyle(p);
@@ -189,9 +195,11 @@ async function offscreenTargets(page: Page): Promise<string[]> {
         if (p !== el && p !== document.body && (st.overflowY === "auto" || st.overflowY === "scroll") && p.scrollHeight > p.clientHeight + 1) { skip = true; break; }
       }
       // 名前は、入力で変わる値より、決まった名前（aria-label・placeholder）を先にする
-      if (!skip) out.push(((el as HTMLElement).innerText || el.getAttribute("aria-label") || el.getAttribute("placeholder") || (el as HTMLInputElement).value || el.tagName.toLowerCase()).trim().slice(0, 20));
+      if (!skip && !below) shown++;
+      if (!skip && below) out.push(((el as HTMLElement).innerText || el.getAttribute("aria-label") || el.getAttribute("placeholder") || (el as HTMLInputElement).value || el.tagName.toLowerCase()).trim().slice(0, 20));
     }
-    return out;
+    // 結果が出たあとは、押す所が1つでも最初の画面に見えていればよい（ほかはスクロールして見る形でよい。12/8 に運営者が決めた）
+    return (window as unknown as { __labResult?: boolean }).__labResult && shown > 0 ? [] : out;
   }, CONTROLS);
 }
 
@@ -291,7 +299,7 @@ export function testIssues(t: ToolTest): string[] {
     ...(t.clicked === 0 ? ["押せるボタンや入力欄が見つからない"] : []),
     ...(t.overflow ? ["スマホ幅（375px）で、横にはみ出している"] : []),
     ...(t.motion && !t.motion.ok ? [`スマホを振る動き（labmotion）を流しても、画面がほとんど変わらない（振らずに待ったときに変わった画面 ${pct(t.motion.idle)}・振ったとき ${pct(t.motion.shake)}）。振りの強さは、1つ前に届いた値との差で測らず、重力をならした値からのずれで測る`] : []),
-    ...(t.offscreen?.length ? [`高さ${PLAY_MIN_HEIGHT}pxの画面で、押す所（${t.offscreen.map((x) => `「${x}」`).join("・")}）が画面の下に出ていて、スクロールしないと押せない。絵や盤面を画面の高さにも合わせて縮め、遊ぶのに要るものを1画面に入れる`] : []),
+    ...(t.offscreen?.length ? [`高さ${PLAY_MIN_HEIGHT}pxの画面で、押す所（${t.offscreen.map((x) => `「${x}」`).join("・")}）が画面の下に出ていて、スクロールしないと押せない。遊びの場面は画面いっぱいのまま、ボタンを場面の上に重ねるなどして、遊ぶのに要るものを1画面に入れる`] : []),
     ...(t.fps?.error !== undefined ? [`3D の描く速さを測れなかった（${t.fps.error}）。操作の途中で、ページを移る・読み込み直すことをしない`] : []),
     ...(t.fps && t.fps.value !== null && t.fps.value < TOOL_MIN_FPS ? [`3D の描画が重く、GPU のないテストのブラウザで1秒に${t.fps.value}コマしか描けない（${TOOL_MIN_FPS}コマ未満）。宣伝の動画も同じブラウザで撮るので、カクカクになる。見せたい物と遊びは残したまま、物の数・影（shadowMap）・粒（Points）の数・細かい形（球などの分割数）を減らし、setPixelRatio は Math.min(devicePixelRatio, 2) までにして軽くする`] : []),
     ...(t.clicked > 0 && t.used === false ? ["操作しても「使った」と数えられない（画面全体のクリック・入力の知らせを止めない（stopPropagation などを window や document に付けない）。押す所は button 要素にする）"] : []),

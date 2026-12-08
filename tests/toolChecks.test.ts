@@ -167,6 +167,19 @@ test("本番のエラー: 記録の形を確かめ、案件ごとにまとめ、
   assert.equal(logged().length, 2);
 });
 
+test("公開前の自動テスト: 結果が出たあとの画面は、押す所が1つ見えていればよい。遊んでいる途中は、これまでどおり1画面に入れる（12/8 に運営者が決めた）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  // 割ると、結果の下に長い説明とボタンが出る（result: 結果の知らせを出すか。again: 「もう一度」が最初の画面に見えるか）
+  const tool = (result: string, again: boolean) => `<button type="button" id="a">割る</button><div id="r"></div><script>document.getElementById("a").onclick = function () { this.remove(); document.getElementById("r").innerHTML = '${again ? '<button type="button">もう一度</button>' : ""}<div style="height:900px">金が出た</div><button type="button">保存</button>'; ${result} };</script>`;
+  const off = async (html: string, name: string) => (await testTool(html, name, { short: true })).offscreen;
+  assert.deepEqual(await off(tool('window.labShare("金が出た");', true), "test-result-ok"), []);
+  assert.deepEqual(await off(tool("", true), "test-result-none"), ["保存"], "結果の知らせがなければ、遊んでいる途中とみなす");
+  assert.deepEqual(await off(tool('window.labShare("途中", { quiet: true });', true), "test-result-quiet"), ["保存"], "静かな知らせは、結果ではない");
+  assert.deepEqual(await off(tool('window.labShare("金が出た");', false), "test-result-hidden"), ["保存"], "最初の画面に押す所が1つもない");
+});
+
 test("公開前の自動テスト: 何も押す前の1画面を撮り、一覧のカードとシェア画像に使えるようにする", async (t) => {
   const { default: fs } = await import("node:fs");
   const { default: path } = await import("node:path");

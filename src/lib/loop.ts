@@ -7,7 +7,7 @@ import type { Room } from "./officeShared";
 import { ideaViral, viralHints, viralIdeaText, viralRefText, viralUsedOf, type IdeaViral } from "./viralPosts";
 import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
 import { autoWork, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
-import { checkLook, lookGuide } from "./lookCheck";
+import { checkLook, lookGuide, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
@@ -1055,40 +1055,61 @@ export function applyIdeaRevision(projectId: number, idea: IdeaRevision | null):
   return changed;
 }
 
-async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null }> {
+// 「広がる」のツールは、先に「売りの瞬間」を決めさせ、そこから作り方と画面を決めさせる（12/8 に運営者が決めた。形と確かめ方は lookCheck.ts の Moment）
+// 必要な作り込みは作品ごとに違うので、一律の点数では決めない（猫を撫でるなら毛並み、割るなら破片と重さ、当てるなら中身の正しさ）
+// 前は「画面（上から順に並び）」と書かせ、使えるライブラリも伝えていなかった。#90 の設計書は、題字・案内・遊ぶ枠・ボタン・注記を縦に並べ、「やらないこと: 3D表示」と書いていた
+const SPREAD_SCREEN_HEAD = "## 画面（始まり・遊んでいる途中・結果の、3つの場面で書く。遊んでいる間は、画面の大部分を作品の場面にする。題字・説明・数字・ボタンは、隠すか、場面の上に少しだけ重ねる。見出し・遊びの枠・ボタン・注記を縦に並べない。読む・選ぶのが中心の作品も、いま読む・選ぶものだけが画面にあるようにする）";
+const momentRule = () => `
+設計書（design）を書く前に、売りの瞬間（moment）を決める。設計書は、この瞬間がいちばんよくなるように書く（moment の中身は設計書の先頭に付くので、design には書かない）。
+- what: この作品でいちばん気持ちいい・人に見せたい瞬間を1つだけ。何をした直後に、何が起きるか（1文）
+- real: 現実なら（現実にないものなら、よくできた映像なら）、その瞬間に何が見え、何が聞こえるか。具体的に3〜5つ。作りやすさは考えずに書く
+- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 人が用意した画像を動かす（下に画像があるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データが売りなら、立体や物理を使わず、その分を中身にかける
+- checks: できたかどうかが、遊んでいる画面を見れば分かる項目をちょうど3つ（「気持ちよい」ではなく「破片が1つずつ違う向きに飛ぶ」のように、見えるもので書く）
+- missing: 使える作り方では出せない real と、出すのに要るもの（例: 3D の物理・毛並みの写真）。なければ空の文字
+使えるライブラリ（外から読み込まず、ページが埋め込む。使うなら how に名前を書く）: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].use}）`).join(" / ")}`;
+
+export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null; moment: Moment | null }> {
+  const spread = p.aim === "spread" && p.kind === "tool";
+  // 出力の形に足す、売りの瞬間（「広がる」のツールだけ）
+  const momentOut = spread ? '"moment":{"what":"","real":["",""],"how":"","checks":["","",""],"missing":""},' : "";
   const titleNote = p.public_slug ? "名前（title）は公開中なので変えない" : "名前（title）は、今の名前が直した中身と食い違うとき（例: 選べなくなったのに「自分だけの」と付いている）だけ変える";
   const ideaRule = comment
     ? `\n運営者の指示で、ツールで何をするか・何ができるかが変わり、下の「アイデア」（名前・${problemLabel(p.aim)}・何ができるか・作り込む所・仮説）と食い違うようになるときは、idea に直した値を書く。食い違う項目だけを書き、食い違わない項目は書かない。食い違いがなければ idea は null。誰向けとねらいは変えない。${titleNote}。直した値は、元の文の書き方（無料・登録なしなどの決まり、長さ）に合わせる。
-出力はJSONのみ: {"design":"設計書（Markdown）","idea":null または {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）}`
-    : `\n出力はJSONのみ: {"design":"設計書（Markdown）"}`;
-  const out = await callJson<{ design: string; idea?: unknown }>({
+出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）","idea":null または {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）}`
+    : `\n出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）"}`;
+  const out = await callJson<{ design: string; idea?: unknown; moment?: unknown }>({
     purpose: p.deep ? "じっくり案件の設計" : "ツールの設計",
     projectId: p.id,
     system: `あなたは小さなWebツールの設計担当です。${p.deep ? "じっくり案件の" : ""}ツールの設計書を書きます。ツールは開発担当（Claude Code）が、この設計書をもとに、ブラウザで確かめながら作ります。
 ツールは、紹介ページの中の枠に埋め込まれる1つのHTMLの断片で、外部との通信・保存の領域は使えません（作る側の決まりは別に渡します）。${toolSendsNote(p) ? `ただし、人が許した仕組み（下の「人が用意したもの」・ここに書くもの）は、ページが用意した窓口で使える前提で設計する。\n${toolSendsNote(p)}` : ""}
 設計書には、次の見出しで書く（Markdown。全体で${DEV_DESIGN_MAX.toLocaleString("en-US")}文字以内）:
 ## 一言で（何をするツールか。1〜2文）
-## 画面（上から順に。スマホ幅360pxでの並び）
+${spread ? SPREAD_SCREEN_HEAD : "## 画面（上から順に。スマホ幅360pxでの並び）"}
 ## 遊び方・使い方（操作の順番。最初の3秒で何をすればよいか分かること）
 ## 演出・手ざわり（動き・音・反応。どこに手をかけるか）
 ## 結果の見せ方とシェア（結果の画面・シェアの一文。結果の種類が決まっているなら、その名前の一覧）
 ## データ（使うデータとその使い方。要らなければ「なし」）
 ## 作り込むところ・やらないこと（時間をかける所と、今回は入れないもの）
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
-実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${ideaRule}`,
-    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}${lookGuide(p) ? `\n見た目と演出の目安（設計書の「演出・手ざわり」「結果の見せ方とシェア」に、この作品でどうするかを具体的に書く）:\n${lookGuide(p)}` : ""}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
+実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${spread ? momentRule() : ""}${ideaRule}`,
+    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
     validate: (v): v is { design: string; idea?: unknown } => isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined)),
   });
   // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
-  return { design: out.design.trim().slice(0, DEV_DESIGN_MAX), idea: comment ? parseIdeaRevision(out.idea) ?? null : null };
+  // 売りの瞬間は、読めた形のときだけ設計書の先頭に付ける（読めなくても、設計書は使う）
+  const moment = spread ? parseMoment(out.moment) : null;
+  return { design: `${moment ? `${momentText(moment)}\n\n` : ""}${out.design.trim().slice(0, DEV_DESIGN_MAX)}`, idea: comment ? parseIdeaRevision(out.idea) ?? null : null, moment };
 }
 
 // 開発待ちを残す。指示でツールの中身が変わったなら、案件の中身も合わせる（設計書と、解決策・名前などが食い違わないように）
 // 案件の書き換え・経過・開発待ちの保存は、1つのトランザクションにする。途中で失敗すると、案件の中身だけ変わって、
 // 設計書は前のまま（失敗したら元の開発待ちに戻す）という食い違いが残るため（PR #109 の ai-review の指摘）
-export function saveDevRequest(projectId: number, design: string, idea: IdeaRevision | null, instruction?: string, comment?: string) {
+export function saveDevRequest(projectId: number, design: string, idea: IdeaRevision | null, instruction?: string, comment?: string, moment?: Moment | null) {
   db().transaction(() => {
     applyIdeaRevision(projectId, idea);
+    // 設計書を書いた（書き直した）ときは、売りの瞬間も入れ替える（公開前の確かめに使う。lookCheck.ts）。前の設計書を使うときは、そのまま
+    if (moment !== undefined) db().prepare("UPDATE projects SET moment = ? WHERE id = ?").run(moment ? JSON.stringify(moment) : null, projectId);
+    if (moment?.missing) logEvent(projectId, "ai", "design-missing", `設計書: 売りの瞬間を出すのに、使える作り方では足りないもの: ${moment.missing}`);
     // 名前を直したときは、カードにも新しい名前を出す
     const p = getProject(projectId)!;
     const first = !p.lp;
@@ -1112,8 +1133,8 @@ async function requestDev(projectId: number, instruction?: string, comment?: str
   const prev = lastDevDesign(projectId);
   const out = !prev || comment
     ? await whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev))
-    : { design: prev, idea: null };
-  saveDevRequest(projectId, out.design, out.idea, instruction, comment);
+    : { design: prev, idea: null, moment: undefined };
+  saveDevRequest(projectId, out.design, out.idea, instruction, comment, out.moment);
 }
 
 // Claude Code に貼る依頼文の「画像（素材）」: 入れてある画像と、ツールでの使い方（運営者の依頼。#72 を、AIで作った景色の画像で作るため）
@@ -1152,7 +1173,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
     `## 画像（素材）\n${imagesNote(projectId)}`,
     needsNote(p) ? `## 人が用意したもの（人の作業待ちで「済み」にしたもの）\n${needsNote(p)}\n素材の場所・使い方など、ここに書いていないことは、作る前に運営者に聞く。` : "",
     `## 作るときの決まり（AIが書くときと同じ。ただし Claude Code で作るときは、コードの長さは${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）\n${rules}`,
-    lookGuide(p) ? `## 見た目と演出の目安\n${lookGuide(p)}\n入れたあと、公開の前に、遊んでいる画面（動画の台本で録画したコマ）を AI が見て確かめる。足りなければ、1回だけ直しを頼む。` : "",
+    lookGuide(p) ? `## 見た目と演出の目安\n${lookGuide(p)}\n入れたあと、公開の前に、遊んでいる画面（動画の台本で録画したコマ）を AI が見て、設計書の「売りの瞬間」の確かめと、画面の使い方を見る。足りなければ、1回だけ直しを頼む。動画の台本は、売りの瞬間が映るように書く。` : "",
     `## 遊ぶ様子の動画の台本（任意。ねらいが「広がる」のツールは付ける）\nSNS に載せる縦長の動画（${PLAY_SECONDS_MAX}秒まで・スマホ幅360px・高さ510pxの枠で本物のツールを操作して録画する）の台本を、ツールの HTML の中に <script type="application/json" id="lab-play">{"hook":"動画の上の一言（${PLAY_HOOK_MAX}文字以内。20文字くらいまでが読みやすい。なくてもよい）","steps":[...]}</script> として入れる。入れると、本番の動画づくりで、AIが台本を書く代わりにこの手順で録画する（投稿文の案はAIが書く。この要素は公開するツールからは除く）。手順の書き方:\n${PLAY_STEP_RULES}\n手順の値は決まりの範囲の中で書く（範囲の外・形の違う手順があると、ツールを入れるときに断られる）。ai-lab のリポジトリで \`npx tsx scripts/play-check.mts <ツールのHTML>\` を実行すると、本番と同じ仕組みで録画して、どの手順ができたか・最初・途中・最後のコマを出すので、最後の結果まで映ることを確かめてから入れる`,
     `## できたら\n1つのHTMLの断片（<html><head><body> は書かない）・${TOOL_HTML_MAX.toLocaleString("en-US")}文字以内にして、スマホ幅でブラウザで動かして確かめてから、案件の判断待ちの「ツールのHTMLを入れる」から入れる。入れると、いつもどおりチェック・動作の確かめ・紹介ページ・公開の判断に進む。`,
   ].filter(Boolean).join("\n\n");
@@ -1613,11 +1634,13 @@ type DeepData = { spec: DeepSpec; rows: DeepRow[] };
 
 // 短いページ（遊び・毎日のお題のツール）は、公開ページでツールを画面の高さいっぱいの枠に出す（ShortToolView）
 // 枠の高さはスマホで600px前後しかなく、幅だけに合わせて大きな絵を描くと、ボタンやその下の一言が枠の下に隠れる（#66 で運営者が見つけた）
+// 12/8: 「ほかの部分の高さを引いた残りに縮める」と書いていたので、題字・説明・ボタンの場所を先に取り、遊びの場面が小さくなっていた（#89 は場面の高さから410pxを引いていた）。
+// 伸びた作品10件中9件は、遊びの場面が画面の大部分だった（自分たちは15件中3件）。場面を先に取り、結果の画面はスクロールしてよいことにした（運営者が決めた）
 // なぞる・ドラッグする所に touch-action を付けないと、なぞる途中で枠の中がスクロールする（提案箱 #113。#73 で運営者が見つけた）
 export const FIT_SCREEN_RULE = `- このツールは、公開ページで画面いっぱいの枠に出る（上に高さ28pxの細い帯（サイト名・ツール名・メニュー）があり、その下が枠になる）。枠の高さは 640px 以上として作られる（見える高さがそれより低い画面では、ページが枠ごと縮めて収める）。X などのアプリの中では、投稿を出し入れするたびに見える高さが変わるので、resize のたびに配置し直す（canvas の大きさも測り直す）。遊ぶのに要るもの（操作する所・押すボタン・その下に出す一言や合図）は、枠の中をスクロールしなくても1画面に入れる
-- 絵・盤面・canvas など大きな部分は、幅だけでなく画面の高さにも合わせて縮める（例: width: min(100%, calc(100dvh - ほかの部分の高さの合計))。古いブラウザのために、同じ指定を 100vh でも先に書く）。低い画面（@media (max-height: 600px) など）では、余白や説明の文を減らす
+- 遊びの場面（絵・盤面・canvas）に、先に画面いっぱいを使う。題字・説明・数字・ボタンは、場面の上に小さく重ねるか、遊んでいる間は隠す（題字や説明の高さを引いた残りに、場面を縮めない）。場面は幅と高さの両方に合わせる（100dvh。古いブラウザのために、同じ指定を 100vh でも先に書く）。重ねるボタンは、場面の中の触る所・見せたい所を隠さない。読む・選ぶのが中心のツールは、いま読む・選ぶものに画面を使う。低い画面（@media (max-height: 600px) など）では、余白や説明の文を減らす
 - 指でなぞる・ドラッグして遊ぶ所（canvas・盤面・動かす要素）には CSS で touch-action: none を付ける。付けないと、スマホでなぞっている途中に枠の中がスクロールして、絵や位置がずれる（提案箱 #113。#73 で丸を描く途中にずれた。canvas だけは枠の側でも付けている）
-- 結果の画面も、主な結果と、保存・もう一度などのボタンが1画面に入るようにする`;
+- 結果の画面は、主な結果と、「もう一度」などの主なボタン1つが、最初に見えるようにする。ほかのボタンやくわしい説明は、下にスクロールして見る形でよい（全部を1画面に詰め込まない）`;
 
 // スマホの動きの受け取り方と、振りの強さの測り方
 // #72 で、1つ前の値との差で振りを測ったら、知らせの間隔（約16ms）では差が小さく、強く振っても雪がほとんど舞わなかった（運営者が実機で見つけた）
