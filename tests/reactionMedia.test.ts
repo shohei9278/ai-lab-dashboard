@@ -93,6 +93,11 @@ test("アイデア出しに渡す投稿: リンク先の画面を撮れていな
   const text = viralIdeaText(list);
   assert.match(text, /遊んでいる画面の見せ方（実際の画像・動画から）: 真上から、猫が画面の大部分 \/ 動き: 触った所の毛が動く \/ シェアされる瞬間: 手が触れた瞬間/);
   assert.doesNotMatch(text, /光と質感/);
+  // 見せ方・活かせることも渡す。遊んでいる画面の記録がある投稿では、見せ方はその記録だけにする（12/8 に見つけた渡し忘れ）
+  const line = (id: number) => text.split("\n").find((x) => x.includes(`【投稿${id}】`)) ?? "";
+  assert.match(line(shot), /切り口: a \/ 見せ方: v \/ 活かせること: t/);
+  assert.match(line(play), /切り口: a \/ 活かせること: t/);
+  assert.doesNotMatch(line(play), /見せ方: v/);
   assert.deepEqual([playText(undefined), playText({ none: true })], ["", ""]);
 });
 
