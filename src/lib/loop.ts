@@ -30,7 +30,7 @@ import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, 
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 // 伸びるものの傾向の週のまとめを、アイデア出し・採点・設計書に渡す（12/7 に運営者が決めた。viralTrends.ts）
 import { funPlacePlan, trendUseText } from "./viralTrends";
-import { FUN_PLACES, FUN_PLACE_RULE, FUN_PLACE_SCORE_RULE, attachFunPlaces, funPlaceDesignText, parseFunPlace, type FunPlace } from "./funTraits";
+import { FUN_PLACES, FUN_PLACE_RULE, FUN_PLACE_SCORE_RULE, attachFunPlaces, funPlaceDesignText, parseFunPlace, shuffled, type FunPlace } from "./funTraits";
 import { seasonalContext } from "./season";
 import { trendsText } from "./trends";
 import { withIllustration } from "./illustration";
@@ -4305,7 +4305,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   // 実験枠（過去の数字を渡さない）と、運営者がテーマ・ジャンル・使う仕組みを選んだ回（選んだものとぶつかる）では割り当てない
   // 同じ社に同じ置き場が続かないよう、順番を混ぜて配る
   const spreadSlots = dealt.map((d) => d.filter((a) => a === "spread").length);
-  const placePool = opts.theme || opts.genre || opts.mechanism ? [] : funPlacePlan(spreadSlots.reduce((a, b) => a + b, 0)).sort(() => Math.random() - 0.5);
+  const placePool = opts.theme || opts.genre || opts.mechanism ? [] : shuffled(funPlacePlan(spreadSlots.reduce((a, b) => a + b, 0)));
   const placesFor = spreadSlots.map((n) => placePool.splice(0, n));
   if (!practice && placesFor.some((x) => x.length)) logEvent(null, "system", "idea-places", `「広がる」の案に、面白さの置き場を割り当てました: ${placesFor.map((x, i) => (x.length ? `${modelLabel(authors[i])} ${x.map((k) => FUN_PLACES[k].split("（")[0]).join("・")}` : "")).filter(Boolean).join(" / ")}`);
   const batchId = `${Date.now()}`;

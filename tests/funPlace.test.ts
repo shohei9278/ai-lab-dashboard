@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, type ProjectRow } from "../src/lib/db";
-import { FUN_PLACES, FUN_PLACE_FLOOR, FUN_PLACE_MIN_TOP, FUN_SCALE_VERSION, attachFunPlaces, dealFunPlaces, funPlaceDesignText, funPlaceShares, type FunPlace } from "../src/lib/funTraits";
+import { FUN_PLACES, FUN_PLACE_FLOOR, FUN_PLACE_MIN_TOP, FUN_SCALE_VERSION, attachFunPlaces, dealFunPlaces, funPlaceDesignText, funPlaceShares, shuffled, type FunPlace } from "../src/lib/funTraits";
 import { askIdeas, insertProject, type Idea } from "../src/lib/loop";
 import { TREND_USE_DAYS, funPlacePlan } from "../src/lib/viralTrends";
 
@@ -12,11 +12,17 @@ const TOP = { content: 15, look: 10, useful: 3, words: 3 }; // 12/8 の本番の
 const count = (xs: FunPlace[]) => Object.fromEntries((Object.keys(FUN_PLACES) as FunPlace[]).map((k) => [k, xs.filter((x) => x === k).length]));
 
 test("割合: よく伸びた投稿の置き場の割合から取り、少ない置き場にも下限を残す。件数が足りなければ割り当てない", () => {
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} と ${b}`);
+  // 合計は1で、どの置き場も下限以上（PR #356 の ai-review の指摘）
+  for (const c of [TOP, { content: 30 }, { content: 28, look: 1, words: 1 }, { content: 10, look: 10, words: 10, useful: 10 }, { content: 50, look: 6, words: 7, useful: 0 }] as Record<string, number>[]) {
+    const v = Object.values(funPlaceShares(c)!);
+    near(v.reduce((a, b) => a + b, 0), 1);
+    assert.ok(v.every((x) => x >= FUN_PLACE_FLOOR - 1e-9), JSON.stringify(v));
+  }
   const s = funPlaceShares(TOP)!;
-  assert.ok(Math.abs(Object.values(s).reduce((a, b) => a + b, 0) - 1) < 1e-9);
-  assert.ok(s.content > s.look && s.look > s.words && s.words === s.useful);
-  const zero = funPlaceShares({ content: 30 })!;
-  assert.ok(zero.words >= FUN_PLACE_FLOOR / 1.3 - 1e-9, "1件もない置き場も試し続ける");
+  near(s.words, FUN_PLACE_FLOOR); near(s.useful, FUN_PLACE_FLOOR);
+  near(s.content / s.look, 15 / 10);
+  near(funPlaceShares({ content: 30 })!.content, 1 - 3 * FUN_PLACE_FLOOR);
   assert.equal(funPlaceShares({ content: FUN_PLACE_MIN_TOP - 1, unknown: 50 }), null, "置き場の分からない投稿は数えない");
   assert.equal(funPlaceShares({}), null);
 });
@@ -46,14 +52,23 @@ test("使えるまとめがあるときだけ割り当てる。見るだけの�
   db().prepare("DELETE FROM viral_trends").run(); // 置き場の件数だけの仮のまとめを、ほかのテストに残さない
 });
 
-test("案に付ける: 案が書いた置き場が割り当てにあればそれを、なければ残りを順に付ける。割り当てのない案が書いた置き場は消す", () => {
+test("案に付ける: 案が書いた置き場が割り当てと合うときだけ付け、合わない案に余った置き場を付けない（PR #356 の ai-review の指摘）", () => {
   const isSpread = (x: { aim: string }) => x.aim === "spread";
   const at = (ideas: { aim: string; fun_place?: unknown }[], places: FunPlace[]) => attachFunPlaces(ideas, places, isSpread).map((x) => x.fun_place);
   assert.deepEqual(at([{ aim: "spread", fun_place: "words" }, { aim: "spread", fun_place: "content" }], ["content", "words"]), ["words", "content"]);
-  assert.deepEqual(at([{ aim: "spread" }, { aim: "spread", fun_place: "content" }], ["content", "words"]), ["words", "content"]);
-  assert.deepEqual(at([{ aim: "spread", fun_place: "look" }, { aim: "useful", fun_place: "content" }], ["content"]), ["content", undefined]);
+  assert.deepEqual(at([{ aim: "spread", fun_place: "content" }, { aim: "spread", fun_place: "content" }], ["content", "words"]), ["content", undefined]);
+  assert.deepEqual(at([{ aim: "spread", fun_place: "content" }, { aim: "spread", fun_place: "content" }], ["content", "content"]), ["content", "content"]);
+  assert.deepEqual(at([{ aim: "spread" }, { aim: "spread", fun_place: "look" }, { aim: "useful", fun_place: "content" }], ["content", "words"]), [undefined, undefined, undefined]);
   assert.deepEqual(at([{ aim: "spread", fun_place: "look" }], []), [undefined]);
-  assert.deepEqual(at([{ aim: "spread" }, { aim: "spread" }], ["content"]), ["content", undefined], "枠を超えた案には付けない");
+});
+
+test("混ぜ方: 中身は変えず、どの並びも同じ割合で出る（PR #356 の ai-review の指摘）", () => {
+  const src = ["a", "b", "c"];
+  // 乱数の取りうる組み合わせ（3通り×2通り）を全部試すと、6つの並びが1回ずつ出る
+  const all = [0, 1, 2].flatMap((x) => [0, 1].map((y) => { const r = [(x + 0.5) / 3, (y + 0.5) / 2]; return shuffled(src, () => r.shift()!).join(""); }));
+  assert.equal(new Set(all).size, 6);
+  assert.deepEqual(src, ["a", "b", "c"]);
+  assert.deepEqual(shuffled([]), []);
 });
 
 const idea = (title: string, extra: Record<string, unknown> = {}) => ({ title, target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, aim: "spread", kind: "tool", genre: "g", deep: "作り込む", ...extra });
@@ -68,7 +83,7 @@ test("アイデア出し: 割り当てた枠だけに置き場と守り方を渡
     return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   try {
-    ideas = [idea("当てる", { fun_place: "content" }), idea("道具", { aim: "useful" }), idea("一言")];
+    ideas = [idea("当てる", { fun_place: "content" }), idea("道具", { aim: "useful" }), idea("一言", { fun_place: "words" })];
     const got = await askIdeas("", 3, "gpt-6.2-sol", [], false, ["spread", "useful", "spread"], false, undefined, undefined, [], { viral: [], wants: [] }, ["content", "words"]);
     assert.deepEqual(got.map((x) => [x.title, x.fun_place]), [["当てる", "content"], ["道具", undefined], ["一言", "words"]]);
     assert.match(sent[0], /1件目=spread（[^）]*）・面白さの置き場=content（中身/);

@@ -69,11 +69,16 @@ const emptyPlaces = (): FunPlaceShares => ({ look: 0, content: 0, words: 0, usef
 export function funPlaceShares(counts: Record<string, number>): FunPlaceShares | null {
   const total = PLACE_KEYS.reduce((n, k) => n + (counts[k] ?? 0), 0);
   if (total < FUN_PLACE_MIN_TOP) return null;
-  const raised = PLACE_KEYS.map((k) => Math.max(FUN_PLACE_FLOOR, (counts[k] ?? 0) / total));
-  const sum = raised.reduce((a, b) => a + b, 0);
-  const out = emptyPlaces();
-  PLACE_KEYS.forEach((k, i) => { out[k] = raised[i] / sum; });
-  return out;
+  // 下限に届かない置き場を下限で決め、残りをほかの置き場に件数の割合で分ける。分けたあとに下限を割る置き場が出たら、それも下限で決める（PR #356 の ai-review の指摘）
+  const low = new Set<FunPlace>();
+  for (;;) {
+    const rest = PLACE_KEYS.filter((k) => !low.has(k));
+    const restCount = rest.reduce((n, k) => n + (counts[k] ?? 0), 0);
+    const share = (k: FunPlace) => ((counts[k] ?? 0) / restCount) * (1 - FUN_PLACE_FLOOR * low.size);
+    const under = rest.filter((k) => share(k) < FUN_PLACE_FLOOR);
+    if (!under.length) return Object.fromEntries(PLACE_KEYS.map((k) => [k, low.has(k) ? FUN_PLACE_FLOOR : share(k)])) as FunPlaceShares;
+    for (const k of under) low.add(k);
+  }
 }
 
 // n 件分の置き場を、直近に割り当てた件数（done）と合わせて割合に近づくように、足りないものから順に決める
@@ -89,15 +94,25 @@ export function dealFunPlaces(n: number, shares: FunPlaceShares, done: Partial<F
   return out;
 }
 
-// 案に、割り当てた置き場を付ける（places は「広がる」の枠の順）。案が書いた置き場が割り当てにあればそれを、なければ残りを順に付ける
-// 割り当てのない回・「広がる」でない案・枠を超えた案には付けない（案が自分で書いた置き場も消す）
+// 案に、割り当てた置き場を付ける。案が書いた置き場が、まだ使っていない割り当てにあるときだけ付ける
+// 合わない案（書いていない・割り当てにない・同じ置き場が割り当てより多い）に、余った置き場を付けない。中身の案が「言葉」の案として採点・設計書に渡らないように（PR #356 の ai-review の指摘）
+// 割り当てのない回・「広がる」でない案が自分で書いた置き場も消す
 export function attachFunPlaces<T extends { fun_place?: unknown }>(ideas: T[], places: FunPlace[], isSpread: (x: T) => boolean): (T & { fun_place?: FunPlace })[] {
   const left = [...places];
-  const got = ideas.map((x) => {
+  return ideas.map((x) => {
     const at = isSpread(x) ? left.indexOf(parseFunPlace(x.fun_place) as FunPlace) : -1;
-    return at >= 0 ? left.splice(at, 1)[0] : undefined;
+    return { ...x, fun_place: at >= 0 ? left.splice(at, 1)[0] : undefined };
   });
-  return ideas.map((x, i) => ({ ...x, fun_place: got[i] ?? (isSpread(x) ? left.shift() : undefined) }));
+}
+
+// 順番を偏りなく混ぜる（後ろから順に、それより前のどれかと入れ替える）。rand: テストで差し替える
+export function shuffled<T>(xs: readonly T[], rand: () => number = Math.random): T[] {
+  const out = [...xs];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
 }
 
 // アイデア出しの AI に渡す、割り当ての守り方
