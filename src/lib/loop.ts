@@ -39,7 +39,7 @@ import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineF
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
-import { BOTTLENECK_LABEL, finishRoutineImprove, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
+import { BOTTLENECK_LABEL, finishRoutineImprove, markRoutinePublished, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
@@ -49,7 +49,7 @@ import { notifyEvent, notifyHuman } from "./liveNotify";
 import { researchText } from "./research";
 import { budgetState } from "./budget";
 import { deepAllowance, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
-import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
+import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory, type SwitchHooks } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
 import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, redactShown, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 import { TOOL_LIBS, TOOL_LIBS_MAX, TOOL_LIB_NAMES, toolLibNames } from "../../lp-site/src/lp/toolLibs";
@@ -2373,18 +2373,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   // ルーティンに頼んだ朝の計画の直しは、自動の改善と同じ決まりで、人の承認なしで差し替える（12/6 に運営者が決めた）
   // チェック（ブラウザでの自動テストを含む）を通り、その場で AI を呼ぶツールのコードが変わっていないときだけ。それ以外は、下のふだんの流れ（ルーティンに直してもらう・人の承認）
   if (opts.improve && p.public_slug && review.ok && improvedToolReady(projectId, version)) {
-    const r = await publishImproved(projectId, version, opts.improve.plan);
-    // 公開中の版が替わったら、頼んだ朝の計画の予定を「済み」にし、それを待っていた試しを数え始める（提案箱 #184。plan.ts）
-    // 人の承認に回った・公開中の版が替わらなかったときは、予定は承認待ち（held）のまま
-    // 公開したあとの完了の処理の失敗は、取り込みの失敗ではない（開発待ちに戻さない。startDevUpload の catch に届かないよう、ここで受け止める）
-    // 公開した版の番号は開発待ちに残っているので、5分ごとの見回り（plan.ts の retryRoutineImproves）が完了の処理だけをやり直す（PR #353 のレビューの指摘）
-    if (r.kind === "published" && opts.improve.taskId && r.version) {
-      try {
-        finishRoutineImprove(opts.improve.taskId, r.version);
-      } catch (e) {
-        logEvent(projectId, "system", "plan-task-error", `第${r.version}版は公開しましたが、朝の計画の予定を済みにする処理でエラー（見回りでやり直します）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
-      }
-    }
+    await publishRoutineImprove(projectId, version, opts.improve);
     return;
   }
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）
@@ -3065,12 +3054,12 @@ async function autoImprove(projectId: number, d: Decision): Promise<ImproveOutco
 }
 
 // 直した版を、人の承認なしで公開中の版と差し替え、答え合わせを始める（自動の改善と、ルーティンに頼んだ朝の計画の直しで使う）
-async function publishImproved(projectId: number, version: number, plan: ImproveCheck): Promise<ImproveOutcome> {
+async function publishImproved(projectId: number, version: number, plan: ImproveCheck, hooks?: SwitchHooks): Promise<ImproveOutcome> {
   db().prepare("UPDATE projects SET improve_count = improve_count + 1, growth_count = growth_count + growth_phase WHERE id = ?").run(projectId);
   setStage(projectId, "live");
   logEvent(projectId, "system", "auto-improve", `自動で${getProject(projectId)!.kind === "tool" ? "ツール" : "LP"}を改善し、第${version}版で集客を再開（人の承認なし）`);
   // すでに公開中なら、新しい版に差し替える
-  if (getProject(projectId)!.public_slug) await announcePublish(projectId);
+  if (getProject(projectId)!.public_slug) await announcePublish(projectId, hooks);
   // 公開中の版が新しい版に替わったときだけ、その時刻から答え合わせを始める（承認待ちになった版・公開サイトに出していない案件には付けない。PR #208 の ai-review の指摘）
   if (getProject(projectId)!.public_version !== version) {
     // 公開中の版が替わらなかったときは「公開した」と記録しない（翌朝のAIが、直した結果と読み違えないように。PR #208 の ai-review の指摘）
@@ -3078,6 +3067,44 @@ async function publishImproved(projectId: number, version: number, plan: Improve
   }
   saveCheck(projectId, version, { ...plan, at: new Date().toISOString() });
   return { kind: "published", detail: `第${version}版に直して公開した`, version };
+}
+
+// ルーティンに頼んだ朝の計画の直しを、人の承認なしで差し替えて公開する（prepareLp から呼ぶ。publish はテストで差し替える）
+// 公開中の版を切り替えた時点を境に、エラーの扱いを分ける（PR #353 のレビューの指摘）
+// - 切り替える前の失敗: これまでどおり投げる（startDevUpload の catch が開発待ちに戻し、同じHTMLを入れ直せる）
+// - 切り替えたあとの失敗（答え合わせの記録・予定・教訓・試しの完了の処理・エラーの記録）: 投げない。公開した版と開発待ちの承認はそのまま
+// 頼んだ予定の番号（taskId）があれば、公開した版の番号を、切り替えと同じトランザクションで開発待ちに残す（plan.ts の markRoutinePublished）
+// 予定を「済み」にし、それを待っていた試しを数え始める処理は、その記録から5分ごとの見回り（plan.ts の retryRoutineImproves）がやり直せる
+// 人の承認に回った・公開中の版が替わらなかったときは、予定は承認待ち（held）のまま
+export async function publishRoutineImprove(projectId: number, version: number, improve: { plan: ImproveCheck; taskId?: number },
+  publish: (projectId: number, version: number, plan: ImproveCheck, hooks: SwitchHooks) => Promise<ImproveOutcome> = publishImproved) {
+  const taskId = improve.taskId;
+  let switched = false;
+  const hooks: SwitchHooks = {
+    inSwitch: (v) => { if (taskId && v === version) markRoutinePublished(taskId, v); },
+    switched: (v) => { if (v === version) switched = true; },
+  };
+  try {
+    await publish(projectId, version, improve.plan, hooks);
+  } catch (e) {
+    if (!switched) throw e;
+    safeLogEvent(projectId, "publish-error", `第${version}版は公開しましたが、そのあとの処理でエラー（開発待ちには戻しません）: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (!switched || !taskId) return;
+  try {
+    finishRoutineImprove(taskId, version);
+  } catch (e) {
+    safeLogEvent(projectId, "plan-task-error", `第${version}版は公開しましたが、朝の計画の予定を済みにする処理でエラー（見回りでやり直します）: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+// エラーの記録そのものが失敗しても投げない（公開したあとの処理から呼ぶ）
+function safeLogEvent(projectId: number, type: string, text: string) {
+  try {
+    logEvent(projectId, "system", type, text.slice(0, 500));
+  } catch {
+    // 記録できなくても、公開した版と開発待ちの承認はそのままにする
+  }
 }
 
 // ---- 4. 教訓メモ ----
@@ -3510,10 +3537,10 @@ export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = ca
 }
 
 // 公開の承認・自動改善のあと: 公開用サイトにLPを載せる。設定がなければ手動公開の前提で記録だけ残す
-async function announcePublish(projectId: number) {
+async function announcePublish(projectId: number, hooks?: SwitchHooks) {
   const p = getProject(projectId)!;
   try {
-    if (await publishLp(p)) {
+    if (await publishLp(p, hooks)) {
       logEvent(projectId, "system", "publish", `第${p.lp_version}版の${p.kind === "tool" ? "ツール" : "LP"}を公開しました: ${publicUrl(projectId) ?? slugOf(projectId)}`);
       db().prepare("UPDATE projects SET published_at = COALESCE(published_at, datetime('now')) WHERE id = ?").run(projectId);
       // 初めて公開したときは、企画で決めた最初の届け方を、運営者がやること（提案箱）に入れる

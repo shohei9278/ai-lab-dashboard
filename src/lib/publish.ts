@@ -63,8 +63,21 @@ export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id
   return { ...content, tool: { ...tool, ...(ai ? { ai } : {}), ...(shared ? { shared } : {}), ...(api?.length ? { api } : {}), ...(record ? { record: true } : {}) } };
 }
 
+// 公開中の版を切り替えるときに、同じトランザクションで一緒に確定する処理（inSwitch）と、確定したあとに知らせる先（switched）
+// ルーティンに頼んだ朝の計画の直しは、切り替えと同時に、公開した版の番号を開発待ちに残す（PR #353 のレビューの指摘。loop.ts の publishRoutineImprove）
+export type SwitchHooks = { inSwitch?: (version: number) => void; switched?: (version: number) => void };
+
+// 手元の記録の、公開中の版を切り替える。inSwitch が失敗したら切り替えも戻す
+export function switchPublicVersion(projectId: number, version: number, hooks: SwitchHooks = {}) {
+  db().transaction(() => {
+    db().prepare("UPDATE projects SET public_slug = ?, public_version = ? WHERE id = ?").run(slugOf(projectId), version, projectId);
+    hooks.inSwitch?.(version);
+  })();
+  hooks.switched?.(version);
+}
+
 // 今のLPの版を公開する（すでに公開中なら新しい版に差し替える）
-export async function publishLp(p: ProjectRow) {
+export async function publishLp(p: ProjectRow, hooks: SwitchHooks = {}) {
   if (!publishingConfigured() || p.demo || !p.lp) return false;
   // 動くツールは、一覧のカードとシェア画像に本物の画面を使う。上げられなくても公開は止めない（イラストのカードのまま）
   const shot = await uploadToolShot(p, p.lp_version).catch(() => null);
@@ -85,7 +98,7 @@ export async function publishLp(p: ProjectRow) {
     updated_at: new Date().toISOString(),
   });
   if (error) throw new Error(`LPの公開に失敗しました: ${error.message}`);
-  db().prepare("UPDATE projects SET public_slug = ?, public_version = ? WHERE id = ?").run(slugOf(p.id), p.lp_version, p.id);
+  switchPublicVersion(p.id, p.lp_version, hooks);
   return true;
 }
 
