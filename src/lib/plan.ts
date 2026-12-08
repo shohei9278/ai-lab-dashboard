@@ -10,6 +10,7 @@ import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPla
 import { unsupportedNumbers } from "./numberCheck";
 import { jstDay, postPromo, postVideoPromo, promoVideo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
 import { makePlayVideo } from "./playVideo";
+import { bufferConfigured } from "./bufferPost";
 import { autopilotLevel } from "./autopilot";
 import { viralHints } from "./viralPosts";
 import { budgetState } from "./budget";
@@ -588,7 +589,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 既存のツールの集客の実験（focus）: ネックが reach か use で、すでに登録・利用が出た公開中の案件があるときは、新しい案件を増やすより、その1件の紹介の仕方を変えて比べる試しを focus: true で作ってよい（そのときは pause_new も true にして、新しい案件づくりを休む）。訪問が少ない（reach）なら投稿の切り口・場所・見せ方を、訪問はあるが使われない（use）なら improve でツールの最初の画面を変える。比べる投稿は、場所と時間帯をそろえる
 - trial_results: 材料の「判定日時が来た試し」それぞれの結論。[{"id":試しの番号,"verdict":"win|lose|unclear","branch":当たった条件の番号,"result":"数字を根拠にした理由（件数が少なければそう書く）"}]。branch は、試しを始めるときに決めた次の手（材料の「先に決めた次の手」）のうち、今の数字が当たる条件の番号（1始まり。どれにも当たらなければ 0 にして、result にわけを書く）。当たった条件の次の手は、今日の tasks か trials に入れる（入れないなら、そのわけを result に書く）。判定日時が来ていない試しには、結論を出さない。変えたことが宣伝の投稿の試しは、見る数字のうち投稿から来た分（材料の「この間の投稿の専用リンクから」）が0なら、全体の数字で条件に当たっても win にせず、そう result に書く
 - replies: 運営者が提案箱に入れた提案（材料の「運営者からの提案」）それぞれへの返事。どう受け止め、今日の計画にどう反映したか（反映できないなら理由）を1〜2文で
-- 自動の投稿は文だけで、画像・動画は付けられない。画像・動画（遊ぶ様子の実画面の動画など）を見せたい宣伝は、tasks に入れても自動では出さず、運営者への頼み（提案箱）に回る。文だけで伝わる切り口を tasks に入れ、画像・動画は本当に効くときだけ使う
+- ${mediaPromoRule()}
 - requests: あなた（AI）は自分ではできないが、運営者（人）がやると効きそうなことを0〜2件頼める。季節が合わず今は集客しても届かない案件があれば「#番号を○月まで集客お休みにしてほしい」と頼んでもよい（お休みにできるのは運営者だけ）。例: 対象の人が集まるコミュニティに参加して自分の言葉で紹介する / アカウントのプロフィールの文や固定の投稿を変える / 知り合いに見てもらって感想を聞く。有料のサービス・ツール・広告などの契約が効きそうなら、それも頼んでよい（決めるのは運営者。how に、月にいくらかかるか・何の数字がどう変わる見込みか・やめる条件を書く。料金や規約が確かでなければ「要確認」と書く）。title は短く、how は具体的な手順、why は数字の根拠。返事がまだのお願い・断られたお願いと同じものは出さない。なければ空の配列
 守ること:
 - 材料にある数字だけを使う。件数が少ないときは certainty を low にし、「まだ偶然の可能性が高い」と書く
@@ -856,13 +857,32 @@ export function mediaPostHow(projectId: number, title: string, angle: string): s
   return `${first}${page}の「遊ぶ様子の動画」で、動画を保存し、その動画の「投稿の下書きにする」で、動画に合わせた投稿文を専用リンク付きで下書きに入れる。下の「SNSで広める」でその下書きを動画と一緒に手で投稿し、投稿したら記録する（「AIに下書きを3つ作らせる」は、動画に触れない文になるので使わない）。${tail}`.slice(0, 600);
 }
 
+// X で動画を見せたい宣伝を、Buffer で自動で出せるか（runTask と計画の指示で同じ判定を使う。提案箱 #185）
+// Buffer のキーがあり、自動投稿がオンで、X の宣伝が許されていて、安全装置と月の予算に当たらないとき
+// 案件を決めずに見る（計画の指示）ときは、X の宣伝を止めていても、遊ぶツールの例外の枠が残っていれば出せるとみなす
+export function xVideoAutoOn(projectId?: number | null): boolean {
+  const s = getSettings();
+  const allowed = projectId ? postAllowed("x", "promo", projectId) : postAllowed("x", "promo") || (xPlayPromoOn() && xPlayPromoLeft() > 0);
+  return bufferConfigured() && s.autoPost && allowed
+    && safetyQuota("x").used < safetyQuota("x").cap && monthSpendUsd() * s.usdJpy < s.monthlyBudgetJpy;
+}
+
+// 計画の指示の、画像・動画の宣伝の決まり。X の動画の宣伝を自動で出せる日は、そう書く（出せない日は、文だけと書く）
+export function mediaPromoRule(): string {
+  if (!xVideoAutoOn()) return "自動の投稿は文だけで、画像・動画は付けられない。画像・動画（遊ぶ様子の実画面の動画など）を見せたい宣伝は、tasks に入れても自動では出さず、運営者への頼み（提案箱）に回る。文だけで伝わる切り口を tasks に入れ、画像・動画は本当に効くときだけ使う";
+  // X の宣伝を止めていて、遊ぶツールの例外の枠だけで出せる日は、対象の案件を書く（対象外の案件を選ぶと、実行時に運営者への頼みに回るため。PR #352 のレビューの指摘）
+  const target = postAllowed("x", "promo") ? "公開中のツールの案件"
+    : `公開中のツールのうち、遊ぶツール（ねらいが 広がる・また来てもらう）の案件だけ。X の宣伝は運営者が止めていて、例外の枠（直近7日で${X_PLAY_PROMO_PER_WEEK}件まで・いま あと${xPlayPromoLeft()}件）で出すため、それ以外の案件の動画の宣伝は運営者への頼み（提案箱）に回る`;
+  return `X で遊ぶ様子の動画を見せる宣伝（${target}・platform が x・angle に「動画」と書く）は、自動で動画付きで出せる: 確かめを通った動画があれば Buffer で動画付きで出し、なければその場で作ってから出す（作るのは1日${VIDEO_ON_DEMAND_PER_DAY}本まで・1本 約20円。上限を超えた・作れなかったときは運営者への頼み（提案箱）に回る）。画像だけを見せたい宣伝と、X 以外の場所で画像・動画を見せたい宣伝は、自動では出せず、tasks に入れても運営者への頼み（提案箱）に回る。それ以外の自動の投稿は文だけ`;
+}
+
 // 画像・動画を付けた宣伝を、運営者に頼む（提案箱。案件の画面の「遊ぶ様子の動画」から落として、手で投稿してもらう）
 export function askMediaPost(projectId: number, platform: AutoPlatform, angle: string, planId: number | null = null): number | null {
   const title = (db().prepare("SELECT title FROM projects WHERE id = ?").get(projectId) as { title: string } | undefined)?.title ?? "";
   return addProposal({
     title: `#${projectId} の宣伝を、画像・動画を付けて${AUTO_PLATFORMS[platform]?.label ?? platform}に出す`,
     how: mediaPostHow(projectId, title, angle),
-    why: "朝会が、画像・動画を見せたい宣伝として予定に入れた。自動の投稿は文だけで、画像・動画は付けられない（12/4 に、画像・動画の宣伝は運営者の手で出すと決めた）",
+    why: "朝会が、画像・動画を見せたい宣伝として予定に入れた。自動で出せるのは X の動画の宣伝（Buffer で動画付き）だけで、画像だけの宣伝・X 以外の場所・自動で出せなかった動画の宣伝は、運営者の手で出す（12/4・12/6 に運営者が決めた）",
     target: "human", source: "plan", proposer: null, scene: "朝会", planId, projectId,
   });
 }
@@ -890,8 +910,7 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
   if (t.kind === "promo" && t.project_id && wantsMedia(t.angle ?? "")) {
     // X で動画を見せたい宣伝は、確かめを通った動画があり、Buffer で出せて、ふだんの自動投稿の決まり（オン・宣伝の許し・安全装置・予算）に当たらなければ、自動で出す（12/6 に運営者が決めた）
     // 出せなかったときは、今までどおり運営者に頼む
-    if (platform === "x" && wantsVideo(t.angle ?? "") && s.autoPost && postAllowed("x", "promo", t.project_id)
-      && safetyQuota("x").used < safetyQuota("x").cap && monthSpendUsd() * s.usdJpy < s.monthlyBudgetJpy) {
+    if (platform === "x" && wantsVideo(t.angle ?? "") && xVideoAutoOn(t.project_id)) {
       // 使える動画がなければ、その場で作り、確かめを通ったら出す（1日の上限まで。12/6 に運営者が決めた）
       if (!promoVideo(t.project_id)) {
         const started = startVideoForPromo(t.project_id, t.angle ?? "", t.angle_type ?? null, t.plan_id);
