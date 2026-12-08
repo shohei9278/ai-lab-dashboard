@@ -114,11 +114,23 @@ test("画像・動画: 計画の指示は、X の動画の宣伝を自動で出�
     assert.match(rule, /X で遊ぶ様子の動画を見せる宣伝.*Buffer で動画付きで出し、なければその場で作ってから出す/);
     assert.match(rule, /画像だけを見せたい宣伝と、X 以外の場所.*運営者への頼み/);
     assert.doesNotMatch(rule, /画像・動画は付けられない/);
+    assert.doesNotMatch(rule, /遊ぶツール（ねらいが/);
+    // X の宣伝を止めていて、遊ぶツールの例外の枠だけで出せる日は、対象の案件を限ると書く（PR #352 のレビューの指摘）
+    saveSettings({ promoOff: "x", xPlayPromo: true });
+    assert.equal(xVideoAutoOn(), true);
+    const playOnly = mediaPromoRule();
+    assert.match(playOnly, /X で遊ぶ様子の動画を見せる宣伝（公開中のツールのうち、遊ぶツール（ねらいが 広がる・また来てもらう）の案件だけ/);
+    assert.match(playOnly, /それ以外の案件の動画の宣伝は運営者への頼み/);
+    // 例外の枠もオフなら、文だけと書く
+    saveSettings({ xPlayPromo: false });
+    assert.equal(xVideoAutoOn(), false);
+    assert.match(mediaPromoRule(), /自動の投稿は文だけで、画像・動画は付けられない/);
+    saveSettings({ promoOff: "" });
     // 自動投稿がオフの日は、今までどおり文だけと書く
     saveSettings({ autoPost: false });
     assert.match(mediaPromoRule(), /自動の投稿は文だけで、画像・動画は付けられない/);
   } finally {
     if (keepKey === undefined) delete process.env.BUFFER_API_KEY; else process.env.BUFFER_API_KEY = keepKey;
-    saveSettings({ autoPost: keep.autoPost, promoOff: keep.promoOff, killSwitch: keep.killSwitch });
+    saveSettings({ autoPost: keep.autoPost, promoOff: keep.promoOff, killSwitch: keep.killSwitch, xPlayPromo: keep.xPlayPromo });
   }
 });
