@@ -13,7 +13,7 @@ import { versionLp } from "./versions";
 import { recordToMp4 } from "./videoRender";
 import { limitTags, tagHints, tagRule } from "./hashtags";
 import { wrapToolHtml } from "../../lp-site/src/lp/toolHtml";
-import type { ToolImages } from "../../lp-site/src/lp/content";
+import { TOOL_HTML_MAX, type ToolImages } from "../../lp-site/src/lp/content";
 import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 
 // 動くツールを遊ぶ様子の、縦長の短い動画（SNSに投稿するため）
@@ -25,7 +25,8 @@ import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 // wait の fast: 早送りで待つ（2〜FAST_MAX 倍）。ツールの中では ms の時間が進み、動画では ms÷fast の長さで済む（焼ける・育つなど、待つ場面が長いゲーム用）
 export type PlayStep = { do: "click" | "fill" | "wait" | "drag"; target?: string; value?: string; ms?: number; fast?: number; dx?: number; dy?: number; from?: [number, number] };
 export type PlayScript = { hook: string; steps: PlayStep[]; caption: string };
-export type PlayCheck = { ok: boolean; issues: string[]; skipped?: string };
+// inherited: 前の版の台本（作った人が書いたもの）で録画したか。used は確かめに通った、failed は落ちたので AI が書き直した（同じ版では、もう前の版の台本を使わない）
+export type PlayCheck = { ok: boolean; issues: string[]; skipped?: string; inherited?: "used" | "failed" };
 export type PlayVideoRow = { id: number; at: string; project_id: number; version: number; file: string; hook: string; caption: string; script: string; check_json: string | null; ok: number };
 
 export const PLAY_STEPS_MAX = 10;
@@ -55,6 +56,9 @@ const stepSeconds = (s: PlayStep) => (s.do === "wait" ? ((s.ms ?? 800) / (s.fast
 const clamp = (v: unknown, lo: number, hi: number, d: number) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
 // 動画全体の長さの見積もり（最初の0.7秒と、結果を読ませる最後の2.2秒を含む）
 export const playSeconds = (steps: PlayStep[]) => 0.7 + steps.reduce((t, s) => t + stepSeconds(s), 0) + 2.2;
+// 録画の時間の決まり（台本を書く AI と、コマを確かめる AI に同じものを渡す。数字は上の見積もりから取る）
+// 前は、時間の見積もりをどちらにも渡していなかった。書く AI の台本は超えた分が黙って切られ、確かめる AI は「4秒待つ」「5問すべて答える」など、できない直しを求めていた（12/8 に落ちた動画を調べて分かった）
+export const PLAY_TIME_RULE = `動画は${PLAY_SECONDS_MAX}秒まで（始まりの0.7秒と、終わりに結果を見せる2.2秒を含む）。手順の長さの見積もりは、click ${stepSeconds({ do: "click" })}秒・fill ${stepSeconds({ do: "fill" })}秒＋1文字0.07秒・drag ${stepSeconds({ do: "drag" })}秒・wait は ms のとおり・早送りの wait は ms÷fast に（1＋0.06×fast）を掛けた長さ。合計が${PLAY_SECONDS_MAX}秒を超えると、超えた手順から先は切られる。早送りでない wait は1回3000msまで`;
 
 // AIの台本を、決めた形にそろえる（読めない・押す所がないものは null）。長さが上限を超える分の手順は切る
 export function parsePlayScript(v: unknown): PlayScript | null {
@@ -217,6 +221,21 @@ export function givenPlayScript(projectId: number, html: string): GivenPlay | nu
   return typeof g === "string" ? null : g;
 }
 
+// 今の HTML に結び付いた台本がないときに使う、前の版の台本（作った人が書いた、いちばん新しいもの）
+// ツールを1文字でも直すと台本との結び付きが切れ、AI が一から書き直していた。集客中の5件すべてで切れていて、元の台本なら結果まで映るツールでも落ちていた（12/8 に分かった）
+// 同じ版で、前の版の台本が確かめに落ちていたら使わない（同じ台本で落ち続けて、費用がかかるのを防ぐ）
+export function inheritedPlayScript(projectId: number, version: number, html: string): GivenPlay | null {
+  if (db().prepare("SELECT 1 FROM play_videos WHERE project_id = ? AND version = ? AND json_extract(check_json, '$.inherited') = 'failed'").get(projectId, version)) return null;
+  const r = db().prepare("SELECT script FROM play_scripts WHERE project_id = ? AND html_hash != ? ORDER BY at DESC, rowid DESC LIMIT 1").get(projectId, htmlHash(html)) as { script: string } | undefined;
+  if (!r) return null;
+  const g = parseGivenPlay(JSON.parse(r.script));
+  return typeof g === "string" ? null : g;
+}
+
+// AI が手順を書くときは、ツールの全文を渡す（前は先頭の3万文字だけで、4万〜7万文字のツールの結果の出し方などが見えていなかった）
+// 手順が決まっていて一言と投稿文だけを書くときは、先頭だけで足りる（費用を抑える）
+export const playHtmlFor = (html: string, stepsFixed: boolean) => html.slice(0, stepsFixed ? 30_000 : TOOL_HTML_MAX);
+
 // given: Claude Code が書いた台本。手順はそのまま使い、AIは一言（なければ）と投稿文の案だけを書く
 // prev: 前の台本（録画して問題があったとき、どこを直すかが分かるように渡す）
 // hint: 運営者が作り直しのときに書いた指示（任意）。台本（手順・一言・投稿文）に反映させる
@@ -234,10 +253,11 @@ async function writePlayScript(p: ProjectRow, html: string, issues: string[] = [
     system: `あなたは短い縦長の動画（Xのタイムラインで流れる、10〜15秒ほど）の台本を書く担当です。動くツールを実際に遊ぶ様子を録画して、見た人が1秒で何をするものか分かり、遊んでみたくなる動画にします。
 ツールのHTMLを読み、押すボタン・入れる値の順番（steps）を書きます。
 ${PLAY_STEP_RULES}
+- ${PLAY_TIME_RULE}
 - hook: 動画の上に大きく出す一言（20文字以内）。何をするものか・何が起きるかが一言で分かるもの。誇大な表現・実在の人物や作品の名前は使わない
 - caption: 投稿の本文の案（120文字以内。リンクは付けない（あとで付ける）。${tagRule(PLAY_TAG_MAX)}）
 出力はJSONのみ: {"hook":"","steps":[{"do":"click","target":"回す"},{"do":"wait","ms":1500}],"caption":""}（ドラッグの例: {"do":"drag","target":"#board","from":[0.2,0.8],"dx":0.3,"dy":-0.3}。早送りの例: {"do":"wait","ms":8000,"fast":4}）`,
-    user: `ツール名: ${p.title}\n対象: ${p.target}\n何ができるか: ${p.solution}${tagHints()}\n\nツールのHTML:\n${external(html.slice(0, 30_000))}${fixed}${before}${issues.length ? `\n\n前の台本で録画したら、次の問題があった。直した台本を書く:\n${issues.map((x) => `- ${x}`).join("\n")}` : ""}${hint ? `\n\n運営者からの指示（台本に反映する${given ? "。手順は変えられないので、一言と投稿文に反映する" : ""}）: ${hint}` : ""}`,
+    user: `ツール名: ${p.title}\n対象: ${p.target}\n何ができるか: ${p.solution}${tagHints()}\n\nツールのHTML:\n${external(playHtmlFor(html, !!given))}${fixed}${before}${issues.length ? `\n\n前の台本で録画したら、次の問題があった。直した台本を書く:\n${issues.map((x) => `- ${x}`).join("\n")}` : ""}${hint ? `\n\n運営者からの指示（台本に反映する${given ? "。手順は変えられないので、一言と投稿文に反映する" : ""}）: ${hint}` : ""}`,
     validate: (v): v is PlayScript => parsePlayScript(v) !== null,
   }).then((v) => parsePlayScript(v)!);
   return given ? { ...script, steps: given.steps, hook: keepHook ? given.hook! : script.hook } : script;
@@ -318,7 +338,8 @@ export async function renderPlay(script: PlayScript, toolHtml: string, opts: { d
   const browser = await launch();
   if (typeof browser === "string") throw new Error(browser);
   try {
-    const ctx = await browser.newContext({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1, locale: "ja-JP" });
+    // スマホと同じく、指で触る画面として開く（hover のない画面）。前はパソコンとして開いていて、スマホでは出ないキーボードの説明が映り、#86 の動画が確かめに落ちていた（12/8 に分かった）
+    const ctx = await browser.newContext({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1, locale: "ja-JP", hasTouch: true });
     const page = await ctx.newPage();
     // 早送りで待つ台本のときだけ、ページの時計（時刻・タイマー・アニメーションの合図）を、こちらで進められるものに替える
     // 替えても時間はふつうに流れ、早送りの間だけ、こちらで先へ進める（ツールの枠の中にも効く）
@@ -434,9 +455,12 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       };
       const recorded = () => (Date.now() - start - held) / 1000;
       await page.waitForTimeout(700);
+      let endHold = 2.2; // 最後に止める長さ（秒）
       for (const [i, step] of script.steps.entries()) {
         if (recorded() + stepSeconds(step) + 2.2 > PLAY_SECONDS_MAX) {
-          failed.push(`${PLAY_SECONDS_MAX}秒に収めるため、${i + 1}番目から先の手順を切った`);
+          // 残りが待つ手順だけなら、失敗にしない。残りの時間いっぱいまで待って終え、結果が映ったかは、最後のコマで確かめる（#83 では、結果が出ているのに最後の1.5秒の待ちが切れただけで落ちる。12/8 に分かった）
+          if (script.steps.slice(i).every((s) => s.do === "wait")) endHold = PLAY_SECONDS_MAX;
+          else failed.push(`${PLAY_SECONDS_MAX}秒に収めるため、${i + 1}番目から先の手順を切った`);
           break;
         }
         try {
@@ -481,7 +505,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       if (shots.length < 2) await midShot(hold);
       await page.evaluate(() => { document.getElementById("finger")!.style.opacity = "0"; });
       // 結果を読めるよう、最後に止める（残りの時間まで。動画は最後に15秒で切るので、結果を見せる場面が切れないよう短くする）
-      await page.waitForTimeout(Math.max(300, Math.min(2200, (PLAY_SECONDS_MAX - recorded()) * 1000)));
+      await page.waitForTimeout(Math.max(300, Math.min(endHold * 1000, (PLAY_SECONDS_MAX - recorded()) * 1000)));
       await hold(checkShot);
     }, out, () => browser.close(), { maxSeconds: PLAY_SECONDS_MAX });
     return { done, failed, shots };
@@ -490,18 +514,26 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
   }
 }
 
+// コマを確かめる AI への指示。録画でできることと、台本を書く AI に渡している終わり方の決まり（PLAY_STEP_RULES）も伝える
+export const playCheckSystem = () => `あなたは短い縦長の動画（Xのタイムラインで流れる）の編集者です。動くツールを遊ぶ様子を録画した動画の、最初・途中・最後のコマを見て、次に当てはまる問題だけを挙げます（好みの問題は挙げない）。
+- 最初のコマと上の一言で、何をするものかが分からない
+- 最後のコマで、遊んだ結果（答え・オチ・できあがったもの）が見えていない（エラー・空の画面・押す前のまま）
+- 文字が小さすぎて読めない・はみ出している・重なっている
+録画の決まり（直し方は、この中でできることだけを書く）:
+- ${PLAY_TIME_RULE}
+- 使える手順は click・fill・drag・wait（早送りは fast を2〜${FAST_MAX}、ms は${FAST_WAIT_MAX}まで）だけで、${PLAY_STEPS_MAX}個まで。ツールの見た目を変える・要素を隠す・画面を切り取ることはできない
+- 早送りを使っても${PLAY_SECONDS_MAX}秒では最後の結果まで届かないツール（何問も答える・何面も進む など）は、いちばん見せたい場面（1回分の答えや判定・できあがっていく様子）がはっきり見えて終わっていれば、結果が見えていないとはしない。早送りや手順の入れ替えで最後まで届くなら、その直し方を書く
+- ツールの枠は幅${PHONE_W}px・高さ${(1920 - TOP - BOTTOM) / SCALE}pxで、下の端より下は映らない。遊び方や結果が分かるのに関わらない小さな注意書きが、下の端で切れているだけなら挙げない
+問題がなければ issues は空。
+出力はJSONのみ: {"issues":["問題と、台本をどう直すか"]}`;
+
 // 録画のコマ（最初・途中・最後）をAIに見せて、伝わるかを確かめる（Claude のキーがなければ確かめを飛ばす）
 async function checkPlay(p: ProjectRow, script: PlayScript, shots: Buffer[]): Promise<PlayCheck> {
   if (!claudeModelId()) return { ok: true, issues: [], skipped: "Claude のキーがないため、コマの確かめを飛ばしました" };
   const out = await callClaude({
     purpose: "遊ぶ様子の動画の確かめ",
     projectId: p.id,
-    system: `あなたは短い縦長の動画（Xのタイムラインで流れる）の編集者です。動くツールを遊ぶ様子を録画した動画の、最初・途中・最後のコマを見て、次に当てはまる問題だけを挙げます（好みの問題は挙げない）。
-- 最初のコマと上の一言で、何をするものかが分からない
-- 最後のコマで、遊んだ結果（答え・オチ・できあがったもの）が見えていない（エラー・空の画面・押す前のまま）
-- 文字が小さすぎて読めない・はみ出している・重なっている
-問題がなければ issues は空。
-出力はJSONのみ: {"issues":["問題と、台本をどう直すか"]}`,
+    system: playCheckSystem(),
     content: [
       { type: "text", text: `ツール名: ${p.title}\n上の一言: ${script.hook}\n台本: ${script.steps.map((s) => (s.do === "wait" ? `待つ${s.ms}ms${s.fast ? `（${s.fast}倍の早送り）` : ""}` : s.do === "drag" ? `動かす「${s.target}」` : `${s.do === "fill" ? "入力" : "押す"}「${s.target}」${s.value ? `に「${s.value}」` : ""}`)).join(" → ")}` },
       ...shots.flatMap((b, i) => [{ type: "text" as const, text: ["最初", "途中", "最後"][i] ?? `${i + 1}枚目` }, { type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b.toString("base64") } }]),
@@ -541,7 +573,10 @@ export function makePlayVideo(projectId: number, hint?: string): Promise<number>
   return run;
 }
 
-async function makeOnce(projectId: number, step: (status: string) => void = () => {}, hint?: string): Promise<number> {
+// deps: テストで、AI と録画を差し替える
+export type PlayDeps = { write: typeof writePlayScript; render: typeof renderPlay; check: typeof checkPlay };
+export async function makeOnce(projectId: number, step: (status: string) => void = () => {}, hint?: string, deps: Partial<PlayDeps> = {}): Promise<number> {
+  const { write, render, check: look } = { write: writePlayScript, render: renderPlay, check: checkPlay, ...deps };
   const p = getProject(projectId);
   if (!p || p.kind !== "tool") throw new Error("動くツールの案件だけ、遊ぶ様子の動画を作れます");
   const lp = versionLp(p, p.lp_version);
@@ -558,8 +593,34 @@ async function makeOnce(projectId: number, step: (status: string) => void = () =
     // 作り直すときは、同じ版のいちばん新しい動画に残った指摘を、最初の台本から渡す（前の指摘が次の台本に伝わらず、同じ問題が続いていたため。運営者が決めた）
     const prevIssues = lastPlayIssues(p.id, p.lp_version);
     if (prevIssues.length || hint) logEvent(p.id, "human", "play-video", `遊ぶ様子の動画を作り直します${prevIssues.length ? `（前の動画の指摘${prevIssues.length}件を台本に渡します）` : ""}${hint ? `。運営者の指示: ${hint}` : ""}`);
+    // 今の版の台本がなければ、前の版の台本（作った人が書いたもの）を、今の版で録画してみる（AI は呼ばない）。すべての手順ができたら、その手順を使う
+    // できなければ（ツールが変わって押す所がないなど）、その台本とできなかった手順を渡して、AI に書き直させる。運営者の指示があるときも、手順に反映できるよう、元にして書き直させる
+    const old = given ? null : inheritedPlayScript(p.id, p.lp_version, tool.html);
+    let inherited: PlayCheck["inherited"];
+    let base: PlayScript | undefined;
+    let notes0: string[] = [];
+    if (old) {
+      const oldScript: PlayScript = { hook: old.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: old.steps, caption: "" };
+      if (hint?.trim()) base = oldScript;
+      else {
+        step("前の版の台本が、今の版でも動くか試しています");
+        const trial = `play-${p.id}-${Date.now()}${String(Math.floor(Math.random() * 1e6)).padStart(6, "0")}.mp4`;
+        made.push(trial);
+        const r = await render(oldScript, tool.html, opts, p.title, playVideoPath(trial)!);
+        removePlayFiles(trial);
+        if (r.done > 0 && !r.failed.length) {
+          inherited = "used";
+          logEvent(p.id, "system", "play-video", "前の版のときに、ツールを作った人（Claude Code）が書いた台本が今の版でも動いたので、その手順で録画します");
+        } else {
+          base = oldScript;
+          notes0 = r.failed;
+          logEvent(p.id, "system", "play-video", `前の版の台本は今の版に合わないため、AIが書き直します: ${r.failed.join(" / ").slice(0, 300)}`);
+        }
+      }
+    }
     step("台本を書いています");
-    let script = await writePlayScript(p, tool.html, prevIssues, { ...(given ? { given } : {}), hint });
+    // 前の版の台本の手順を使うときは、前の動画（別の台本）に残った指摘は渡さない
+    let script = await write(p, tool.html, inherited ? [] : [...notes0, ...prevIssues], { ...(given ? { given } : inherited ? { given: old! } : {}), ...(base ? { prev: base } : {}), hint });
     let file = "";
     let check: PlayCheck = { ok: false, issues: [] };
     for (let round = 0; round < 2; round++) {
@@ -567,22 +628,25 @@ async function makeOnce(projectId: number, step: (status: string) => void = () =
       file = `play-${p.id}-${Date.now()}${String(Math.floor(Math.random() * 1e6)).padStart(6, "0")}.mp4`;
       made.push(file);
       step(round === 0 ? "遊ぶ様子を録画しています" : "撮り直しています");
-      const r = await renderPlay(script, tool.html, opts, p.title, playVideoPath(file)!);
+      const r = await render(script, tool.html, opts, p.title, playVideoPath(file)!);
       // 最後の画面（遊んだ結果）を、動画と並べて残す（X の宣伝に付ける画像）
       const last = r.shots.at(-1);
       if (r.done > 0 && last) fs.writeFileSync(playShotPath(file)!, last);
       if (r.done > 0) step("録画したコマを確かめています");
       const notes = [...r.failed, ...(r.done === 0 ? ["台本の操作が1つもできなかった（押す所の文字やセレクタが、HTMLと合っていない）"] : [])];
-      check = r.done === 0 ? { ok: false, issues: notes } : await checkPlay(p, script, r.shots);
+      check = r.done === 0 ? { ok: false, issues: notes } : await look(p, script, r.shots);
       if (r.done > 0 && notes.length) check = { ...check, ok: false, issues: [...notes, ...check.issues] };
       if (check.ok || round === 1) break;
       removePlayFiles(file);
       // 1回目の確かめの指摘も経過に残す（最後の回の指摘しか残らず、撮り直しで何が変わったかを追えなかったため。#66 の動画）
       logEvent(p.id, "ai", "play-video", `遊ぶ様子の動画の1回目の確かめで問題があったため、撮り直します: ${check.issues.join(" / ").slice(0, 300)}`);
-      // ツールを作った人が確かめた台本があるときは、撮り直しでも手順は変えない（AIは一言と投稿文の案だけを書き直す）
+      // 今の版を作った人が確かめた台本があるときは、撮り直しでも手順は変えない（AIは一言と投稿文の案だけを書き直す）
       // #66 では、見た目の指摘を直そうとしたAIが「ふたを開ける」を使えない手順に書き換え、最後まで届かなくなった
-      script = await writePlayScript(p, tool.html, check.issues, given ? { given, prev: script, hint } : { prev: script, hint });
+      // 前の版の台本は、今の版で確かめたものではないので、確かめに落ちたら、AI に手順も直させる
+      if (inherited) inherited = "failed";
+      script = await write(p, tool.html, check.issues, given ? { given, prev: script, hint } : { prev: script, hint });
     }
+    if (inherited) check = { ...check, inherited };
     const id = Number(db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, check_json, ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .run(p.id, p.lp_version, file, script.hook, script.caption, JSON.stringify(script), JSON.stringify(check), check.ok ? 1 : 0).lastInsertRowid);
     saved = true;
