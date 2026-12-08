@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { GuardError, aiPaused, callClaude, callJson, isObj, type ClaudeContent } from "./ai";
 import { db } from "./db";
-import { FUN_PLACES, FUN_SCALE_VERSION, FUN_TRAITS, POLISH_LEVELS, funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
+import { FUN_PLACES, FUN_SCALE_VERSION, FUN_TRAITS, POLISH_LEVELS, dealFunPlaces, funPlaceShares, funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
 import { logEvent } from "./loop";
 import { hasKey } from "./models";
 import { screenshotPath } from "./toolTest";
@@ -360,10 +360,27 @@ const TREND_USE_HEAD: Record<TrendUse, string> = {
 };
 // 集計の数字を書いた文か（件数・割合・〇割・半数・大半 など）。「結果を3種類にする」「10秒で終わる」のような、提案そのものの数字は含まない
 export const hasStatClaim = (s: string) => /\d[\d,.]*\s*(%|％|件|割|パーセント)|半数|大半|過半|ほとんどの(投稿|作品)|[〇一二三四五六七八九十]割/.test(s);
-export function trendUseText(use: TrendUse, now = Date.now()): string {
+// いま使ってよいまとめ（なければ null）
+// 古い版の物差しで作ったまとめは使わない（12/7 の最初のまとめは、伸びた投稿に「演出」が付いていない版で作られ、「演出を減らす」と出た）
+function usableTrend(now: number) {
   const t = latestTrend();
-  // 古い版の物差しで作ったまとめは使わない（12/7 の最初のまとめは、伸びた投稿に「演出」が付いていない版で作られ、「演出を減らす」と出た）
-  if (!t || t.stats.scaleV !== FUN_SCALE_VERSION || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000) return "";
+  return !t || t.stats.scaleV !== FUN_SCALE_VERSION || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000 ? null : t;
+}
+
+// 「広がる」の案 n 件に割り当てる面白さの置き場（funTraits.ts）。使えるまとめがない・よく伸びた投稿が少ないときは空（割り当てない）
+// 直近7日に割り当てた案（見るだけの案は除く）と合わせて、よく伸びた投稿の割合に近づける
+export function funPlacePlan(n: number, now = Date.now()): FunPlace[] {
+  const shares = n > 0 ? funPlaceShares(usableTrend(now)?.stats.viral.top.fun ?? {}) : null;
+  if (!shares) return [];
+  const rows = db().prepare("SELECT json_extract(payload, '$.fun_place') AS k, COUNT(*) AS n FROM idea_candidates WHERE practice = 0 AND at >= datetime(?, '-7 days') GROUP BY k").all(new Date(now).toISOString()) as { k: unknown; n: number }[];
+  const done: Partial<Record<FunPlace, number>> = {};
+  for (const r of rows) { const k = parseFunPlace(r.k); if (k) done[k] = r.n; }
+  return dealFunPlaces(n, shares, done);
+}
+
+export function trendUseText(use: TrendUse, now = Date.now()): string {
+  const t = usableTrend(now);
+  if (!t) return "";
   // AI が書いた「自分たちとの差」（ours）は、照らし合わせていない数字が入るので渡さない。差は、コードで数えた表の「伸びた投稿」と「自分たち」の並びから読ませる（PR #350 の ai-review の指摘）
   // 型・次に試せることに集計の数字（〇件・〇%・〇割・半数 など）が入っているものも渡さない（PR #350 の ai-review の指摘）
   // 比べないとした型（演出・手ざわり）が出てくる型も渡さない（指示を破って「演出を減らす」と書いても、渡す前に止める。
