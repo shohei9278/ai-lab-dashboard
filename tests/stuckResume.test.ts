@@ -78,7 +78,8 @@ test("途中で止まった案件（PR #94 の ai-review の指摘）: 何が止
   assert.match(pp.then, /紹介ページだけを直し直します/);
   // ツールの指摘の修正で止まった（じっくり案件）: 前の設計書があれば、開発待ちを出すだけ（AIは呼ばない）
   const tool = madeDeep();
-  approval(tool, "dev", "approved", { design: "設計" });
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp) SELECT id, lp_version, lp FROM projects WHERE id = ?").run(tool);
+  db().prepare("UPDATE approvals SET decided_at = datetime('now', '-1 hour') WHERE id = ?").run(approval(tool, "dev", "approved", { design: "設計" }));
   approval(tool, "publish", "revised", { review: { ok: false, issues: ["結果が出ない"] } }, "1. 結果が出ない");
   const pt = resumePlan(getProject(tool)!);
   assert.equal(pt.kind, "revise");

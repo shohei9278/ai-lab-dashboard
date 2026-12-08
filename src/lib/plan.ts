@@ -805,8 +805,8 @@ export function videoOnDemandToday(): number {
 }
 // 作り始めたら true。作らない（上限・ツールでない・作っている途中・節約・緊急停止）ときは false（呼ぶ側が運営者に頼む）
 // 1日の上限は、作り始めた記録（play-video-promo）で数える。出せなかったときの記録は別の種類（play-video-promo-ask）にして数えない
-// deps: テストで差し替える（動画を作る・今の時刻・Buffer で出す）
-export type VideoForPromoDeps = { make?: (id: number) => Promise<number>; now?: () => number; post?: typeof postVideoPromo };
+// end: 出したか・出さなかったかが決まったときに1回呼ぶ（頼んだ予定の結果を付ける。runTask）。ほかは、テストで差し替える（動画を作る・今の時刻・Buffer で出す）
+export type VideoForPromoDeps = { make?: (id: number) => Promise<number>; now?: () => number; post?: typeof postVideoPromo; end?: (r: TaskResult) => void };
 export function startVideoForPromo(projectId: number, angle: string, angleType: string | null, planId: number | null, deps: VideoForPromoDeps = {}): boolean {
   const make = deps.make ?? makePlayVideo;
   const nowMs = deps.now ?? Date.now;
@@ -822,15 +822,25 @@ export function startVideoForPromo(projectId: number, angle: string, angleType: 
     return false; // この案件の動画を、いま作っている（順番待ちを含む）
   }
   logEvent(projectId, "system", "play-video-promo", `動画の宣伝に使える動画がないので、遊ぶ様子の動画を作ります（確かめを通ったら、Buffer で動画付きで出します）: ${angle.slice(0, 120)}`);
+  // 予定の記録に失敗しても、出した投稿を「出せなかった」と扱って運営者に頼み直さない
+  const end = (r: TaskResult) => {
+    try {
+      deps.end?.(r);
+    } catch (e) {
+      logEvent(projectId, "system", "plan-task-error", `動画の宣伝の結果を、予定に付けられませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    }
+  };
   const ask = (why: string) => {
     logEvent(projectId, "system", "play-video-promo-ask", `作った動画で宣伝を出せなかったため、運営者に頼みます: ${why}`.slice(0, 300));
     askMediaPost(projectId, "x", angle, planId);
+    end({ status: "skipped", result: `動画付きで出せなかったので、運営者に頼みました（提案箱）: ${why}` });
   };
   void run.then(async () => {
     if (!promoVideo(projectId)) return ask("確かめで問題が残った");
     const now = getSettings();
     if (!inPublishHours(nowMs())) {
       logEvent(projectId, "system", "play-video-promo-ask", "動画はできましたが、投稿してよい時間の外なので、出さずに残します（次に動画の宣伝が選ばれたときに使います）");
+      end({ status: "skipped", result: "動画はできたが、投稿してよい時間の外なので出さなかった（次に動画の宣伝が選ばれたときに使う）" });
       return;
     }
     if (!now.autoPost || now.killSwitch || !postAllowed("x", "promo", projectId) || safetyQuota("x").used >= safetyQuota("x").cap || monthSpendUsd() * now.usdJpy >= now.monthlyBudgetJpy) {
@@ -838,7 +848,13 @@ export function startVideoForPromo(projectId: number, angle: string, angleType: 
     }
     const v = await post(projectId);
     if (!v) return ask("Buffer で出せなかった");
-    if (angleType) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(angleType, v.id);
+    // 出したあとの記録に失敗しても、出せなかったことにしない（出した投稿を、運営者にもう一度頼まないように。PR #359 の ai-review の指摘）
+    try {
+      if (angleType) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(angleType, v.id);
+    } catch (e) {
+      logEvent(projectId, "system", "plan-task-error", `動画の宣伝に、切り口の型を付けられませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    }
+    end({ status: "done", result: v.text, url: v.url });
   }).catch((e) => ask((e instanceof Error ? e.message : String(e)).slice(0, 200)));
   return true;
 }
@@ -852,7 +868,7 @@ export function mediaPostHow(projectId: number, title: string, angle: string): s
   if (!wantsVideo(angle)) {
     return `画像だけの宣伝なので、公開中のツールを開いて画面を撮り（スクリーンショット）、その画像を付けて、${page}の「SNSで広める」から手で投稿し、投稿したら記録する（「AIに下書きを3つ作らせる」の文は画像に触れないので、必要なら画像に触れる一言を足す）。${tail}`.slice(0, 600);
   }
-  const hasVideo = !!db().prepare("SELECT 1 FROM play_videos WHERE project_id = ? AND ok = 1").get(projectId);
+  const hasVideo = promoVideo(projectId) !== null; // 自動の宣伝と同じ選び方（作り直す前の動画は数えない）
   const first = hasVideo ? "" : "まだ使える動画がないので、先に「動画を作る」（約20円）。";
   return `${first}${page}の「遊ぶ様子の動画」で、動画を保存し、その動画の「投稿の下書きにする」で、動画に合わせた投稿文を専用リンク付きで下書きに入れる。下の「SNSで広める」でその下書きを動画と一緒に手で投稿し、投稿したら記録する（「AIに下書きを3つ作らせる」は、動画に触れない文になるので使わない）。${tail}`.slice(0, 600);
 }
@@ -887,7 +903,9 @@ export function askMediaPost(projectId: number, platform: AutoPlatform, angle: s
   });
 }
 
-export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result: string; url?: string; version?: number }> {
+// 予定の結果。running は、動画を作っている途中（出したか・出さなかったかが決まったら、completeTask で付ける）
+export type TaskResult = { status: TaskStatus; result: string; url?: string; version?: number };
+export async function runTask(t: TaskRow): Promise<TaskResult> {
   const s = getSettings();
   // 計画を立てたあとで人が保留にした案件には、宣伝も改善もしない
   if (t.project_id && (db().prepare("SELECT stage FROM projects WHERE id = ?").get(t.project_id) as { stage: string } | undefined)?.stage === "hold") {
@@ -913,8 +931,9 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
     if (platform === "x" && wantsVideo(t.angle ?? "") && xVideoAutoOn(t.project_id)) {
       // 使える動画がなければ、その場で作り、確かめを通ったら出す（1日の上限まで。12/6 に運営者が決めた）
       if (!promoVideo(t.project_id)) {
-        const started = startVideoForPromo(t.project_id, t.angle ?? "", t.angle_type ?? null, t.plan_id);
-        if (started) return { status: "skipped", result: "使える動画がないので、動画を作っています（約20円）。確かめを通ったら、Buffer で動画付きで出します" };
+        const started = startVideoForPromo(t.project_id, t.angle ?? "", t.angle_type ?? null, t.plan_id, { end: (r) => completeTask(t, r) });
+        // 作っている間は「実行中」のままにする（前は「見送り」にしていて、#90 は投稿したのに、計画では見送り、試しは「届かなかった」で閉じていた。12/8 に運営者が見つけた）
+        if (started) return { status: "running", result: "使える動画がないので、動画を作っています（約20円）。確かめを通ったら、Buffer で動画付きで出します" };
       } else {
         const v = await postVideoPromo(t.project_id);
         if (v) {
@@ -987,12 +1006,22 @@ export async function runPlanTasks(): Promise<void> {
   if (!t) return;
   // 実行中に次の見回りで二重に実行しないよう、先に印を付ける
   db().prepare("UPDATE plan_tasks SET status = 'running', done_at = datetime('now') WHERE id = ? AND status = 'pending'").run(t.id);
-  let r: { status: TaskStatus; result: string; url?: string; version?: number };
+  let r: TaskResult;
   try {
     r = await runTask(t);
   } catch (e) {
     r = { status: "failed", result: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
   }
+  // 動画を作っている途中なら、途中だと分かる文だけを残す（先に結果が付いていたら、上書きしない）
+  if (r.status === "running") {
+    db().prepare("UPDATE plan_tasks SET result = ? WHERE id = ? AND status = 'running'").run(r.result.slice(0, 600), t.id);
+    return;
+  }
+  completeTask(t, r);
+}
+
+// 予定の結果を付け、教訓の使い方・試し・経過に残す（その場で終わる予定と、動画を作ってから出す予定の両方で使う）
+export function completeTask(t: TaskRow, r: TaskResult) {
   db().prepare("UPDATE plan_tasks SET status = ?, result = ?, result_url = ?, done_at = datetime('now') WHERE id = ?").run(r.status, r.result.slice(0, 600), r.url ?? null, t.id);
   // 教訓を見て変えた予定は、実際に行えたときだけ使い方を残す（ページの直しは公開した版、投稿はこの予定を、変えた先として番号で残す。lessons.ts）
   if (r.status === "done" && t.lessons) taskLessons(t, r.version ?? null);

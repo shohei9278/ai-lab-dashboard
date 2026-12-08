@@ -9,7 +9,12 @@ const addDeep = (lp: string | null = null) => Number(db().prepare(
 ).run(lp).lastInsertRowid);
 const pendingDev = (id: number) => db().prepare("SELECT * FROM approvals WHERE project_id = ? AND kind = 'dev' AND status = 'pending'").get(id) as { id: number; payload: string; proposal: string } | undefined;
 // AIを呼ばずに試すため、前の設計書を置いておく（設計書を直す指示がなければ、前の設計書をそのまま使う）
-const seedDesign = (id: number) => db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, payload) VALUES (?, 'dev', '前', '前', 'revised', ?)").run(id, JSON.stringify({ design: "## 一言で\n袋に詰める物理パズル", instruction: null }));
+// ツールがある案件では、今の版のツールを入れた開発待ち（approved）にする（今の版の設計書だけが渡る）
+const seedDesign = (id: number) => {
+  const p = getProject(id)!;
+  if (p.lp && !db().prepare("SELECT 1 FROM lp_versions WHERE project_id = ? AND version = ?").get(id, p.lp_version)) db().prepare("INSERT INTO lp_versions (project_id, version, lp) VALUES (?, ?, ?)").run(id, p.lp_version, p.lp);
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, payload, decided_at) VALUES (?, 'dev', '前', '前', ?, ?, datetime('now', '-1 hour'))").run(id, p.lp ? "approved" : "revised", JSON.stringify({ design: "## 一言で\n袋に詰める物理パズル", instruction: null }));
+};
 
 test("じっくり案件: 初めの値は 週3件・開発待ち3件まで（11/28 に開発待ちを2件から3件にした）", () => {
   const s = getSettings();
