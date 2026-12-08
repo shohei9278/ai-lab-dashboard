@@ -92,6 +92,7 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   const rules = toolRules(null);
   for (const n of TOOL_LIB_NAMES) assert.ok(rules.includes(`${n}（${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version}`), n);
   assert.match(rules, /lab-lib-wish/);
+  assert.match(rules, /入れ替えは collide の中でせず.*world\.fixedStep\(\) が終わってから removeBody・addBody する/); // PR #358 の ai-review の指摘
 });
 
 test("使いたいライブラリ: ツールの lab-lib-wish（同じ案件・同じ名前は1件）とアイデアの lib_wish を名前ごとに数える", () => {

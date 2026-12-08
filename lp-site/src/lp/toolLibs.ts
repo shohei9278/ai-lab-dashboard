@@ -62,7 +62,7 @@ export const TOOL_LIBS = {
   cannon: {
     npm: "cannon-es", version: "0.20.0", file: "dist/cannon-es.js", license: "MIT", global: "CANNON", wrap: "esm",
     idea: "立体の物が崩れる・倒れる・転がる・割れて散らばる遊び（重さと奥行きのある壊れ方。three と一緒に使う）",
-    use: "3D の物理（落ちる・倒れる・転がる・ぶつかる・積む）。window.CANNON（World・Body・Box・Sphere・Cylinder・Plane・ContactMaterial など）。描画はしないので、three と一緒に lab-libs に書き、毎コマ world.fixedStep() のあとで Body の position・quaternion を Mesh に写す。割れる物は、初めから破片に分けた形を用意しておき、強くぶつかった（collide の getImpactVelocityAlongNormal）ときに1つの Body を破片の Body に入れ替える。破片は Box・Sphere などの簡単な形で当たりを取る（ConvexPolyhedron どうし・Trimesh は重く、すり抜けやすい）。止まった物は allowSleep で休ませ、動く物は破片も含めて300個くらいまでにする",
+    use: "3D の物理（落ちる・倒れる・転がる・ぶつかる・積む）。window.CANNON（World・Body・Box・Sphere・Cylinder・Plane・ContactMaterial など）。描画はしないので、three と一緒に lab-libs に書き、毎コマ world.fixedStep() のあとで Body の position・quaternion を Mesh に写す。割れる物は、初めから破片に分けた形を用意しておき、強くぶつかった（collide の e.contact.getImpactVelocityAlongNormal()）ときに1つの Body を破片の Body に入れ替える。入れ替えは collide の中でせず（計算の途中で Body を足し引きすると壊れる）、割る物を1回だけ覚えておき、world.fixedStep() が終わってから removeBody・addBody する。破片は Box・Sphere などの簡単な形で当たりを取る（ConvexPolyhedron どうし・Trimesh は重く、すり抜けやすい）。止まった物は allowSleep で休ませ、動く物は破片も含めて300個くらいまでにする",
     sha256: "56f612dca79c83efb252aaaf5674d043b8fd3c8d2c986759f539ac266f7ff048",
     globalRef: /\bwindow\s*\.\s*CANNON\b/,
     bare: /(?<![.\w$])CANNON\s*(?:\.|;|,|\)|\}|$)/m,
