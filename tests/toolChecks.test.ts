@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch } from "../src/lib/freePage";
 import { db } from "../src/lib/db";
-import { testIssues, testTool } from "../src/lib/toolTest";
+import { TOOL_MIN_FPS, fpsResult, frameRate, testIssues, testTool, uses3d } from "../src/lib/toolTest";
 import { checkToolErrors, toolErrors } from "../src/lib/funnel";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { parseToolError, toolErrorDetail } from "../lp-site/src/lp/toolErrors";
@@ -179,4 +179,52 @@ test("公開前の自動テスト: 何も押す前の1画面を撮り、一覧�
   const size = pngSize(fs.readFileSync(path.join(dataDir("screenshots"), r.firstShot!)));
   // スマホの1画面（375×812）を2倍で撮る
   assert.deepEqual(size, { width: 750, height: 1624 });
+});
+
+// 立方体を回し続ける three.js のツール（window.THREE の書き方）
+const scene3d = `<canvas id="c" style="display:block;width:100%;height:300px"></canvas><button type="button" onclick="this.textContent='回した'">回す</button><script>
+var T = window.THREE, c = document.getElementById("c"), r = new T.WebGLRenderer({ canvas: c }), s = new T.Scene(), cam = new T.PerspectiveCamera(50, 1, 0.1, 100);
+cam.position.z = 3;
+var m = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial({ color: 0xff2020 })); s.add(m);
+(function f() { m.rotation.y += 0.03; r.render(s, cam); requestAnimationFrame(f); })();
+</script><script type="application/json" id="lab-libs">["three"]</script>`;
+
+test("3D のツールの描く速さ: 見分け方・線・遅い方を使うこと・測れないときの扱い（サーバーに GPU がなく、宣伝の動画がカクカクになる。12/8 に運営者が決めた）", async () => {
+  // 見分け方: three.js は宣言（lab-libs）で、WebGL は種類の名前で（書き方に左右されない。PR #354 の ai-review の指摘）
+  const libs = (n: string) => `<script type="application/json" id="lab-libs">["${n}"]</script>`;
+  assert.equal(uses3d(`<script>var s = new window.THREE.Scene();</script>${libs("three")}`), true);
+  assert.equal(uses3d(`<script>var T = THREE, s = new T.Scene();</script>${libs("three")}`), true);
+  assert.equal(uses3d(`<script>var gl = c.getContext ("webgl2");</script>`), true);
+  assert.equal(uses3d("<script>var k = 'webgl'; var gl = c.getContext(k);</script>"), true);
+  assert.equal(uses3d(`<script>var g = c.getContext("2d");</script>${libs("matter")}`), false);
+  // 線と、遅い方を使うこと（決まった数字で確かめる。速い環境でも落ちないように）
+  assert.deepEqual(fpsResult([{ value: 60 }, { value: TOOL_MIN_FPS }]), { value: TOOL_MIN_FPS, ok: true });
+  assert.deepEqual(fpsResult([{ value: 60 }, { value: TOOL_MIN_FPS - 0.1 }]), { value: TOOL_MIN_FPS - 0.1, ok: false });
+  assert.deepEqual(fpsResult([{ value: 3.3 }, { value: 60 }]), { value: 3.3, ok: false });
+  // 片方でも測れなければ、合格にしない
+  assert.deepEqual(fpsResult([{ value: 60 }, { error: "途中で移った" }]), { value: 60, ok: false, error: "途中で移った" });
+  assert.deepEqual(fpsResult([{ error: "a" }, { error: "b" }]), { value: null, ok: false, error: "a" });
+  // 合図が来ないまま待ち続けない（時間切れは 0 コマ）。測る途中の失敗は、理由を残す
+  const page = (evaluate: () => Promise<unknown>) => ({ evaluate }) as unknown as Parameters<typeof frameRate>[0];
+  assert.deepEqual(await frameRate(page(() => new Promise(() => {})), 20), { value: 0 });
+  assert.deepEqual(await frameRate(page(() => Promise.reject(new Error("移った\n詳しく")))), { error: "移った" });
+  assert.deepEqual(await frameRate(page(() => Promise.resolve(24))), { value: 24 });
+  // 直す AI への指摘
+  const base = { ok: false, errors: [], clicked: 1, changed: true, overflow: false, used: true, at: "" };
+  const about3d = (fps: ReturnType<typeof fpsResult>) => testIssues({ ...base, fps }).filter((x) => /3D/.test(x));
+  assert.match(about3d({ value: 3.3, ok: false }).join(), /3D の描画が重く.*1秒に3\.3コマ.*shadowMap/);
+  assert.match(about3d({ value: 60, ok: false, error: "途中で移った" }).join(), /^3D の描く速さを測れなかった（途中で移った）/);
+  assert.deepEqual(about3d({ value: 24, ok: true }), []);
+});
+
+test("公開前の自動テスト: 3D のツールだけ、本物のブラウザで描く速さを測る", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  // 速さは動かす環境で変わるので、値の大小では落とさない（線は上のテストで確かめている）
+  const r = await testTool(scene3d, "test-3d");
+  assert.ok(r.fps, "3D のツールなのに測っていない");
+  assert.equal(r.fps.error, undefined);
+  assert.ok(r.fps.value !== null && r.fps.value > 0, `描けていない（${r.fps.value}コマ）`);
+  assert.equal((await testTool(`<button type="button" onclick="this.textContent='押した'">押す</button>`, "test-3d-none")).fps, undefined);
 });
