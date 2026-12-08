@@ -4,8 +4,8 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
-import { LOOK_SCORES, checkLook, lookGaps, lookGuide, momentOf, momentText, parseLook, parseMoment, type Look, type LookDeps, type Moment } from "../src/lib/lookCheck";
-import { getProject, saveDevRequest, writeDevDesign } from "../src/lib/loop";
+import { LOOK_SCORES, checkLook, lookGaps, lookGuide, looksBeforePublish, momentOf, momentText, parseLook, parseMoment, type Look, type LookDeps, type Moment } from "../src/lib/lookCheck";
+import { decide, getProject, requestRevision, saveDevRequest, writeDevDesign } from "../src/lib/loop";
 import { playFrames, savePlayScript } from "../src/lib/playVideo";
 import { heldToRoutine, lookReturned, lookToRoutine } from "../src/lib/toolRoutine";
 import type { Lp } from "../lp-site/src/lp/content";
@@ -33,7 +33,7 @@ test("売りの瞬間: 決めた形（瞬間・作り方・確かめ3つ）が�
   assert.equal(momentOf({ moment: null }), null);
   assert.match(momentText(M), /^## 売りの瞬間.*\n- 瞬間: たたいた直後.*[\s\S]*- 作り方: 立体[\s\S]*3\. 割れる前と後/);
   assert.doesNotMatch(momentText(M), /出せないもの/);
-  assert.match(momentText({ ...M, missing: "3D の物理" }), /今の作り方では出せないもの: 3D の物理/);
+  assert.match(momentText({ ...M, missing: "毛並みの写真" }), /今の作り方では出せないもの: 毛並みの写真/);
 });
 
 test("設計書: 「広がる」のツールだけ、売りの瞬間・使えるライブラリ・画面全体の書き方を渡し、決めた瞬間を案件に残す", async () => {
@@ -47,17 +47,19 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
   }) as typeof fetch;
   try {
     const id = addTool();
-    reply = { moment: { ...M, missing: "3D の物理" }, design: "## 一言で\n割る" };
+    reply = { moment: { ...M, missing: "毛並みの写真" }, design: "## 一言で\n割る" };
     const out = await writeDevDesign(P(id));
     assert.match(sent, /売りの瞬間（moment）を決める/);
     assert.match(sent, /手間を理由に平らな絵に下げない/);
     assert.match(sent, /three（3D の描画/);
+    assert.match(sent, /立体の物理（three と cannon）/); // 12/8 に足した。前は「three には物理がない」を理由に平面を選んでいた
+    assert.match(sent, /cannon（3D の物理/);
     assert.match(sent, /遊んでいる間は、画面の大部分を作品の場面にする/);
     assert.doesNotMatch(sent, /上から順に。スマホ幅/);
     assert.match(out.design, /^## 売りの瞬間[\s\S]*\n\n## 一言で\n割る$/);
     saveDevRequest(id, out.design, out.idea, undefined, undefined, out.moment);
-    assert.deepEqual(momentOf(P(id)), { ...M, missing: "3D の物理" });
-    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'design-missing' AND message LIKE '%3D の物理%'").get(id));
+    assert.deepEqual(momentOf(P(id)), { ...M, missing: "毛並みの写真" });
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'design-missing' AND message LIKE '%毛並みの写真%'").get(id));
     // 前の設計書を使うとき（moment を渡さない）は、そのまま残す
     db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ?").run(id);
     saveDevRequest(id, out.design, null, "直す");
@@ -67,6 +69,27 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
       reply = { moment, design: "## 一言で\n割る" };
       await assert.rejects(writeDevDesign(P(id)), /AIの出力を読み取れませんでした/);
     }
+    // 運営者の修正の指示: 「指示した所だけ変える」なら前の設計書のまま（AI を呼ばない）。外したら、指示を渡して設計書から書き直す（12/8。#90 を 3D で作り直すため）
+    const redo = addTool();
+    db().prepare("UPDATE projects SET stage = 'live', deep = 1, lp = '{}', public_slug = 'p', public_version = 1 WHERE id = ?").run(redo);
+    saveDevRequest(redo, "## やらないこと\n3D表示", null);
+    const last = () => JSON.parse((db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev' ORDER BY id DESC LIMIT 1").get(redo) as { payload: string }).payload) as { design: string; instruction: string };
+    const done = () => db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ?").run(redo);
+    done(); sent = "";
+    await requestRevision(redo, "ボタンを大きく", true);
+    assert.deepEqual([sent, last()], ["", { design: "## やらないこと\n3D表示", instruction: "ボタンを大きく" }]);
+    done();
+    reply = { moment: M, design: "## 一言で\n立体で割る", idea: { solution: "立体の物理で割る" } };
+    await requestRevision(redo, "3D で作り直す", false);
+    assert.match(sent, /運営者の指示（この指示に沿って設計書を直す）: 3D で作り直す/);
+    assert.match(last().design, /^## 売りの瞬間[\s\S]*立体で割る$/);
+    assert.equal(last().instruction, "3D で作り直す");
+    assert.deepEqual([momentOf(P(redo)), P(redo).solution], [M, "立体の物理で割る"]);
+    assert.deepEqual([P(redo).redesign, looksBeforePublish(P(redo))], [1, true]);
+    // 見送ったら、作り直しの印を消す
+    await decide((db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending'").get(redo) as { id: number }).id, "reject");
+    assert.deepEqual([P(redo).redesign, looksBeforePublish(P(redo))], [0, false], "公開中のものの小さな直しは、見た目を確かめない");
+    assert.deepEqual([looksBeforePublish(P(id)), looksBeforePublish(P(addTool(null, "useful")))], [true, false]);
     reply = { moment: M, design: "## 一言で\n数える" };
     const useful = await writeDevDesign(P(addTool(null, "useful")));
     assert.deepEqual([useful.design, useful.moment], ["## 一言で\n数える", null]);

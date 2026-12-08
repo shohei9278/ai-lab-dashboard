@@ -7,7 +7,7 @@ import type { Room } from "./officeShared";
 import { ideaViral, viralHints, viralIdeaText, viralRefText, viralUsedOf, type IdeaViral } from "./viralPosts";
 import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
 import { autoWork, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
-import { checkLook, lookGuide, momentText, parseMoment, type Moment } from "./lookCheck";
+import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
@@ -1063,9 +1063,9 @@ const momentRule = () => `
 設計書（design）を書く前に、売りの瞬間（moment）を決める。設計書は、この瞬間がいちばんよくなるように書く（moment の中身は設計書の先頭に付くので、design には書かない）。
 - what: この作品でいちばん気持ちいい・人に見せたい瞬間を1つだけ。何をした直後に、何が起きるか（1文）
 - real: 現実なら（現実にないものなら、よくできた映像なら）、その瞬間に何が見え、何が聞こえるか。具体的に3〜5つ。作りやすさは考えずに書く
-- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 人が用意した画像を動かす（下に画像があるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データが売りなら、立体や物理を使わず、その分を中身にかける
+- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 立体の物理（three と cannon） / 人が用意した画像を動かす（下に画像があるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データが売りなら、立体や物理を使わず、その分を中身にかける
 - checks: できたかどうかが、遊んでいる画面を見れば分かる項目をちょうど3つ（「気持ちよい」ではなく「破片が1つずつ違う向きに飛ぶ」のように、見えるもので書く）
-- missing: 使える作り方では出せない real と、出すのに要るもの（例: 3D の物理・毛並みの写真）。なければ空の文字
+- missing: 使える作り方では出せない real と、出すのに要るもの（例: 毛並みの写真・本物の音の録音）。なければ空の文字
 使えるライブラリ（外から読み込まず、ページが埋め込む。使うなら how に名前を書く）: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].use}）`).join(" / ")}`;
 
 export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null; moment: Moment | null }> {
@@ -1135,6 +1135,11 @@ async function requestDev(projectId: number, instruction?: string, comment?: str
     ? await whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev))
     : { design: prev, idea: null, moment: undefined };
   saveDevRequest(projectId, out.design, out.idea, instruction, comment, out.moment);
+}
+// 運営者の指示で、設計書から作り直す。公開中のものは、作り直した版を公開したときに、判定をそこから数え直す（announcePublish）
+async function requestRedesign(projectId: number, instruction: string) {
+  await requestDev(projectId, instruction, instruction);
+  db().prepare("UPDATE projects SET redesign = 1 WHERE id = ? AND public_slug IS NOT NULL").run(projectId);
 }
 
 // Claude Code に貼る依頼文の「画像（素材）」: 入れてある画像と、ツールでの使い方（運営者の依頼。#72 を、AIで作った景色の画像で作るため）
@@ -2389,15 +2394,18 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   const p = getProject(projectId)!;
   holdIfMissing(p);
   const current = opts.keepTool && p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+  // 運営者が「指示した所だけ変える」を外して指示したら、設計書から書き直す。前は、外しても前の設計書をそのまま渡していて、
+  // #90 を 3D で作り直す指示が、前の設計書の「やらないこと: 3D表示」とぶつかるところだった（12/8 に運営者が作り直すと決めた）
+  const redesign = opts.byHuman && !opts.keepCore ? instruction : undefined;
   // じっくり案件のツールは、AIが1回で書かずに、ここ（Claude Code）で作る・直す。AIは設計書を書き、開発待ちにする
-  if (p.kind === "tool" && p.deep && opts.toolHtml === undefined && current === undefined) return requestDev(projectId, instruction);
+  if (p.kind === "tool" && p.deep && opts.toolHtml === undefined && current === undefined) return redesign ? requestRedesign(projectId, redesign) : requestDev(projectId, instruction);
   // 通常案件の新しいツールも、ルーティンに作ってもらう（AIは設計書を書き、開発待ちにする。ルーティンが作って入れる）
   if (opts.toolHtml === undefined && current === undefined && routineTurnForNew(p)) {
     db().prepare("UPDATE projects SET tool_maker = 'claude-code' WHERE id = ?").run(projectId);
     return requestDev(projectId, instruction);
   }
   // ルーティンが書いた通常案件のツールを直すときも、ルーティンに頼む（作った担当が直す。routineFixTurn）
-  if (opts.toolHtml === undefined && current === undefined && routineFixTurn(p)) return requestDev(projectId, instruction);
+  if (opts.toolHtml === undefined && current === undefined && routineFixTurn(p)) return redesign ? requestRedesign(projectId, redesign) : requestDev(projectId, instruction);
   const toolHtml = opts.toolHtml ?? current;
   const note = !instruction ? "最初の版" : opts.byHuman ? `あなたの指示: ${instruction}` : `指示: ${instruction}`;
   const made = current !== undefined ? "（ツールは今のまま、紹介ページだけ直した）" : toolHtml !== undefined ? "（ツールは Claude Code で作った）" : "";
@@ -2422,7 +2430,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   }
   // 「広がる」の新しいツールは、公開の前に、遊んでいる画面で見た目を確かめる（lookCheck.ts。12/8 に運営者が決めた）
   // 目安に足りなければ、1回だけルーティンに直してもらう（チェックの指摘もあれば、下で一緒に返す）。返せない・もう返したときは、見た目では止めずに先へ進む
-  const look = p.kind === "tool" && p.aim === "spread" && !p.public_slug && opts.toolHtml !== undefined ? await whileBuilding(projectId, "遊んでいる画面の見た目を確かめています", () => checkLook(p, version)) : [];
+  const look = looksBeforePublish(p) && opts.toolHtml !== undefined ? await whileBuilding(projectId, "遊んでいる画面の見た目を確かめています", () => checkLook(p, version)) : [];
   if (review.ok && lookToRoutine(projectId, look)) return;
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）
   const blocked = opts.auto ? autoPublishBlocked(p, review) : "対象外";
@@ -3263,6 +3271,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     if (action === "reject") {
       const p = getProject(pid)!;
       if (p.public_slug && p.public_version !== null && p.lp_version === p.public_version) {
+        db().prepare("UPDATE projects SET redesign = 0 WHERE id = ?").run(pid);
         if (p.stage !== "live") setStage(pid, "live");
         logEvent(pid, "system", "revert", `Claude Code での直しは見送り、公開中の第${p.public_version}版のまま集客を続けます`);
         return;
@@ -3341,7 +3350,7 @@ function rejectPublish(pid: number) {
   const live = db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ?").get(pid, p.public_version) as { lp: string } | undefined;
   if (!live) return setStage(pid, "rejected");
   db().prepare("UPDATE lp_versions SET note = COALESCE(note, '') || '（却下・公開せず）' WHERE project_id = ? AND version = ?").run(pid, p.lp_version);
-  db().prepare("UPDATE projects SET lp = ?, lp_version = ?, updated_at = datetime('now') WHERE id = ?").run(live.lp, p.public_version, pid);
+  db().prepare("UPDATE projects SET lp = ?, lp_version = ?, redesign = 0, updated_at = datetime('now') WHERE id = ?").run(live.lp, p.public_version, pid);
   setStage(pid, "live");
   logEvent(pid, "system", "revert", `第${p.lp_version}版は公開せず、公開中の第${p.public_version}版のまま集客を続けます`);
 }
@@ -3547,8 +3556,14 @@ export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = ca
 }
 
 // 公開の承認・自動改善のあと: 公開用サイトにLPを載せる。設定がなければ手動公開の前提で記録だけ残す
-async function announcePublish(projectId: number) {
+export async function announcePublish(projectId: number) {
   const p = getProject(projectId)!;
+  // 設計書から作り直した版は、前の版の日数・数字で判定しない（#90 は、前の版の訪問2人のまま3日がたつので、作り直した版を出した直後にお休みになるところだった。12/8）
+  // 集客中にしてから公開が終わるまでの間に判定が動かないよう、公開の前に数え直す。印は、公開できたときだけ消す（失敗したら、次に公開したときにまた数え直す）
+  if (p.redesign) {
+    db().prepare("UPDATE projects SET resumed_at = datetime('now'), judged_visits = ?, spread_hit = NULL WHERE id = ?").run(projectTotals(projectId).visits, projectId);
+    markSpreadBase(projectId);
+  }
   try {
     if (await publishLp(p)) {
       logEvent(projectId, "system", "publish", `第${p.lp_version}版の${p.kind === "tool" ? "ツール" : "LP"}を公開しました: ${publicUrl(projectId) ?? slugOf(projectId)}`);
@@ -3556,7 +3571,12 @@ async function announcePublish(projectId: number) {
       // 初めて公開したときは、企画で決めた最初の届け方を、運営者がやること（提案箱）に入れる
       // フォロワーがほぼいない自動投稿だけでは、判断に必要な訪問が集まらないため
       // ねらいが「広がる」の案件は、初めて公開したときに、投稿に使う遊ぶ様子の動画を裏で作っておく
-      if (!p.published_at) makePlayVideoOnPublish(p);
+      // 設計書から作り直したときも、前の版の動画は使えないので作る
+      if (!p.published_at || p.redesign) makePlayVideoOnPublish(p);
+      if (p.redesign) {
+        db().prepare("UPDATE projects SET redesign = 0 WHERE id = ?").run(projectId);
+        logEvent(projectId, "system", "redesign-live", `設計書から作り直した第${p.lp_version}版を公開したので、判定をここから数え直します`);
+      }
       // 初めて公開したときは、「広がる」の判定の起点（遊んだ人・シェアの数）も公開の時点にする（判定日時の起点と同じにするため。PR #225 の ai-review の指摘）
       if (!p.published_at) markSpreadBase(projectId);
       // ねらいが「広がる」の案件は、1日1本出すので運営者の手作業は頼まない（自分の投稿で広がるかを見る）

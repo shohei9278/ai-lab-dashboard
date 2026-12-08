@@ -31,7 +31,7 @@ export function RevisionForm({ id, isTool, isPublic }: { id: number; isTool: boo
         <input type="checkbox" className="mt-1" checked={keepCore} onChange={(e) => setKeepCore(e.target.checked)} />
         <span>
           指示した所だけ変える
-          <span className="block text-xs text-muted">外すと、指示をふまえてAIが全体を見直します（対象読者や仮説が変わることもあります）。</span>
+          <span className="block text-xs text-muted">外すと、指示をふまえてAIが全体を見直します（{isTool ? "Claude Code が作るツールは、設計書から書き直します。" : ""}対象読者や仮説が変わることもあります）。</span>
         </span>
       </label>
       <ActionButton

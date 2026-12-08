@@ -985,6 +985,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "shared_approved_ever", "INTEGER NOT NULL DEFAULT 0"], // みんなで共有する保存を使うツールとして、人が決まりを承認したことがあるか（toolAi.ts）
   ["projects", "hold_until", "TEXT"], // 集客に戻す日（日本時間 YYYY-MM-DD）
   ["check_evals", "beat_at", "TEXT"], // 評価が最後に例を1件終えた日時（動いているかの印）
+  ["projects", "redesign", "INTEGER NOT NULL DEFAULT 0"], // 1 = 公開中のツールを、運営者の指示で設計書から作り直している（公開したら、判定をそこから数え直して 0 に戻す。loop.ts の announcePublish）
   ["projects", "resumed_at", "TEXT"], // 保留から戻した日時（戻ってすぐ「日数がたった」と判断しないように）
   ["projects", "rethink_count", "INTEGER NOT NULL DEFAULT 0"], // 集客の見直しをした回数
   ["projects", "growth_focus", "TEXT"], // いまの集客の切り口・場所・対象（見直しで変わる）
@@ -1418,6 +1419,7 @@ export type ProjectRow = {
   first_test: string | null;
   want_id: number | null;
   viral_refs: string | null;
+  redesign: number; // 1 = 公開中のツールを、設計書から作り直している
   moment: string | null; // 設計書で決めた売りの瞬間（JSON。lookCheck.ts）
   fun_place: string | null; // アイデアのときに割り当てた面白さの置き場（funTraits.ts）
   fun_tags: string | null; // 面白さの置き場・見た目の作り込み・型（JSON。viralTrends.ts）
