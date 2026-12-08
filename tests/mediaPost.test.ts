@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { askMediaPost, mediaPostHow, runTask, type TaskRow } from "../src/lib/plan";
+import { askMediaPost, mediaPostHow, mediaPromoRule, runTask, xVideoAutoOn, type TaskRow } from "../src/lib/plan";
 import { claimsMedia, wantsMedia, wantsVideo } from "../src/lib/sns";
 
 // 画像・動画を見せたい宣伝は、自動では出さず運営者に頼む。画像・動画が付いているように書いた文は出さない（12/6 に運営者が決めた。自動の投稿は文だけ）
@@ -98,4 +98,27 @@ test("画像・動画: 画像だけを見せたい宣伝は、画面を撮って
   assert.match(how, /スクリーンショット/);
   assert.match(how, /切り口: 破った障子の完成見本の画像を添えて/);
   assert.doesNotMatch(mediaPostHow(id, "障子", "実画面のスクショを添える"), /動画を作る/);
+});
+
+test("画像・動画: 計画の指示は、X の動画の宣伝を自動で出せる日だけ、そう書く（runTask と同じ判定。提案箱 #185）", () => {
+  const keep = getSettings();
+  const keepKey = process.env.BUFFER_API_KEY;
+  try {
+    saveSettings({ autoPost: true, promoOff: "", killSwitch: false });
+    delete process.env.BUFFER_API_KEY;
+    assert.equal(xVideoAutoOn(), false);
+    assert.match(mediaPromoRule(), /自動の投稿は文だけで、画像・動画は付けられない/);
+    process.env.BUFFER_API_KEY = "test-key";
+    assert.equal(xVideoAutoOn(), true);
+    const rule = mediaPromoRule();
+    assert.match(rule, /X で遊ぶ様子の動画を見せる宣伝.*Buffer で動画付きで出し、なければその場で作ってから出す/);
+    assert.match(rule, /画像だけを見せたい宣伝と、X 以外の場所.*運営者への頼み/);
+    assert.doesNotMatch(rule, /画像・動画は付けられない/);
+    // 自動投稿がオフの日は、今までどおり文だけと書く
+    saveSettings({ autoPost: false });
+    assert.match(mediaPromoRule(), /自動の投稿は文だけで、画像・動画は付けられない/);
+  } finally {
+    if (keepKey === undefined) delete process.env.BUFFER_API_KEY; else process.env.BUFFER_API_KEY = keepKey;
+    saveSettings({ autoPost: keep.autoPost, promoOff: keep.promoOff, killSwitch: keep.killSwitch });
+  }
 });
