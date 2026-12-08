@@ -115,7 +115,9 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
         if (d?.__lab === "result" || (d?.__lab === "share-text" && !d.quiet)) (window as unknown as { __labResult?: boolean }).__labResult = true; });
     });
     const offscreen = new Set<string>();
-    if (opts.short) for (const x of await offscreenTargets(page)) offscreen.add(x);
+    const inResult = resultScene();
+    const lookOffscreen = async () => { for (const x of await offscreenTargets(page, inResult(await page.evaluate(SCENE_JS) as Scene))) offscreen.add(x); };
+    if (opts.short) await lookOffscreen();
     // 3D のツールは、開いてすぐの描く速さを測る（押したあとにも測り、遅い方を使う。始めるボタンを押してから重くなるツールがあるため）
     const fps0 = uses3d(html) ? await frameRate(page) : undefined;
 
@@ -133,7 +135,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     // 入力したあとに出てくるボタンも、押す前に確かめる（押すときは自動でスクロールされて、見逃すため。PR #125 の ai-review の指摘）
     if (opts.short) {
       await page.waitForTimeout(150);
-      for (const x of await offscreenTargets(page)) offscreen.add(x);
+      await lookOffscreen();
     }
     // 押せるものを順に押す（多すぎるときは最初の20個）
     const targets = page.locator(PRESSABLE);
@@ -146,7 +148,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
         await t.click({ timeout: 1000 });
         clicked++;
         await page.waitForTimeout(150);
-        if (opts.short) for (const x of await offscreenTargets(page)) offscreen.add(x);
+        if (opts.short) await lookOffscreen();
       } catch {}
     }
     await page.waitForTimeout(300);
@@ -174,12 +176,29 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
   }
 }
 
+// いま結果の画面か。結果の知らせが来たときに新しく出た文字を覚え、その半分以上が見えている間だけ、結果の画面とみなす
+// （「もう一度」で遊びに戻ったあとまで、結果の画面のゆるい見方を続けないように。PR #357 の ai-review の指摘）
+// 「コピー」→「コピーしました」のように一部の文字が変わっても、結果の画面のままとみなす。新しい文字がなければ（絵だけの結果など）、次の操作で遊びに戻ったとみなす
+export type Scene = { result: boolean; lines: string[] };
+const SCENE_JS = `(function () { var r = !!window.__labResult; window.__labResult = false; return { result: r, lines: document.body.innerText.split("\\n").map(function (x) { return x.trim(); }).filter(Boolean) }; })()`;
+export function resultScene(): (now: Scene) => boolean {
+  let prev: string[] = [], shown: string[] = [];
+  return ({ result, lines }) => {
+    const added = result ? lines.filter((x) => !prev.includes(x)) : [];
+    if (added.length) shown = added;
+    prev = lines;
+    const on = result || (shown.length > 0 && shown.filter((x) => lines.includes(x)).length * 2 >= shown.length);
+    if (!on) shown = [];
+    return on;
+  };
+}
+
 // 決まった高さの画面で、押す所（ボタンなど）が画面の下に出ていないか。名前を返す
 // 画面がはみ出してスクロールできるとき（中身が画面より高いとき）だけ見る。はみ出していなければ、画面の外に動かして隠した画面（切り替えの途中など）なので数えない
 // 中身をスクロールできる箱（一覧など）の中にあるものと、見えなくした画面（透明・hidden・aria-hidden・inert）の中にあるものも数えない
 // （ブラウザに渡す関数の中では、名前を付けた関数を作らない。テストで動かすときに、ブラウザにない補助の関数が差し込まれるため）
-async function offscreenTargets(page: Page): Promise<string[]> {
-  return page.evaluate((sel) => {
+async function offscreenTargets(page: Page, result: boolean): Promise<string[]> {
+  return page.evaluate(({ sel, result }) => {
     const out: string[] = [];
     let shown = 0; // 最初の1画面に見えている押す所の数
     if (Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) <= innerHeight + 1) return out;
@@ -199,8 +218,8 @@ async function offscreenTargets(page: Page): Promise<string[]> {
       if (!skip && below) out.push(((el as HTMLElement).innerText || el.getAttribute("aria-label") || el.getAttribute("placeholder") || (el as HTMLInputElement).value || el.tagName.toLowerCase()).trim().slice(0, 20));
     }
     // 結果が出たあとは、押す所が1つでも最初の画面に見えていればよい（ほかはスクロールして見る形でよい。12/8 に運営者が決めた）
-    return (window as unknown as { __labResult?: boolean }).__labResult && shown > 0 ? [] : out;
-  }, CONTROLS);
+    return result && shown > 0 ? [] : out;
+  }, { sel: CONTROLS, result });
 }
 
 // 振るテストの仕掛け: 枠の仕組みが window.labMotion を置くと、許可を「許可された」と答えて頼まれたかを覚えるものに替わる

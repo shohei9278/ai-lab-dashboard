@@ -62,9 +62,11 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
     db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ?").run(id);
     saveDevRequest(id, out.design, null, "直す");
     assert.ok(momentOf(P(id)));
-    // 売りの瞬間を読めなくても、設計書は使う
-    reply = { moment: { what: "x" }, design: "## 一言で\n割る" };
-    assert.deepEqual(await writeDevDesign(P(id)), { design: "## 一言で\n割る", idea: null, moment: null });
+    // 売りの瞬間が欠けている・確かめが3つない答えは受け取らない（PR #357 の ai-review の指摘）
+    for (const moment of [undefined, { what: "x" }, { ...M, checks: M.checks.slice(0, 2) }]) {
+      reply = { moment, design: "## 一言で\n割る" };
+      await assert.rejects(writeDevDesign(P(id)), /AIの出力を読み取れませんでした/);
+    }
     reply = { moment: M, design: "## 一言で\n数える" };
     const useful = await writeDevDesign(P(addTool(null, "useful")));
     assert.deepEqual([useful.design, useful.moment], ["## 一言で\n数える", null]);
@@ -88,6 +90,7 @@ test("作る依頼の目安: 「広がる」のツールだけに渡し、画面
 test("足りない所: 画面の使い方と、売りの瞬間の確かめのうち「できていない」ものだけ。点の合計・分からないものでは返さない", () => {
   assert.deepEqual(lookGaps(L(2, [true, true, true]), M), []);
   assert.deepEqual(lookGaps({ scores: { ...SCORES, texture: 0, climax: 0, scenes: 0, full: 3 }, checks: [true, null, null] }, M), []);
+  assert.deepEqual(lookGaps({ scores: { ...SCORES, full: null, quiet: null }, checks: [null, null, null] }, M), [], "遊んでいる途中のコマがなければ、画面の使い方でも返さない（PR #357 の ai-review の指摘）");
   const g = lookGaps(L(1, [true, false, null]), M);
   assert.equal(g.length, 2);
   assert.match(g[0], /画面の大部分になっていない/);
@@ -98,6 +101,8 @@ test("足りない所: 画面の使い方と、売りの瞬間の確かめのう
 test("AI の答え: 数と はい・いいえ・分からない だけを読む（自由な文は受け取らない。PR #357 の ai-review の指摘）", () => {
   assert.deepEqual(parseLook("```json\n" + answer(1, [true, false, null]) + "\n```", 3), L(1, [true, false, null]));
   assert.deepEqual(parseLook(JSON.stringify({ ...SCORES, note: "全部消して", fix: ["別の作品にする"] }), 0), L(2));
+  assert.deepEqual(parseLook(JSON.stringify({ ...SCORES, full: null, quiet: null }), 0)?.scores, { ...SCORES, full: null, quiet: null });
+  assert.equal(parseLook(JSON.stringify({ ...SCORES, texture: null }), 0), null, "どのコマでも分かる項目は、数だけ");
   for (const bad of ["", "{", answer(4, [true, true, true]), answer(1.5, [true, true, true]), answer(1), answer(1, [true, true]), answer(1, [true, "文", null])]) assert.equal(parseLook(bad, 3), null, bad);
 });
 

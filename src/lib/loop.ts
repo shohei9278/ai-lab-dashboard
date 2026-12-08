@@ -1093,10 +1093,10 @@ ${spread ? SPREAD_SCREEN_HEAD : "## 画面（上から順に。スマホ幅360px
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
 実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${spread ? momentRule() : ""}${ideaRule}`,
     user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
-    validate: (v): v is { design: string; idea?: unknown } => isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined)),
+    validate: (v): v is { design: string; idea?: unknown } => isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!spread || parseMoment((v as { moment?: unknown }).moment) !== null) && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined)),
   });
   // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
-  // 売りの瞬間は、読めた形のときだけ設計書の先頭に付ける（読めなくても、設計書は使う）
+  // 売りの瞬間は、設計書の先頭に付ける（「広がる」のツールで、欠けている・確かめが3つない答えは、上で受け取らずに書き直させる。公開前の確かめができなくなるため。PR #357 の ai-review の指摘）
   const moment = spread ? parseMoment(out.moment) : null;
   return { design: `${moment ? `${momentText(moment)}\n\n` : ""}${out.design.trim().slice(0, DEV_DESIGN_MAX)}`, idea: comment ? parseIdeaRevision(out.idea) ?? null : null, moment };
 }
