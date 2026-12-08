@@ -111,3 +111,94 @@ test("差し替えてよいか: 自動テストを飛ばさずに通り、その
   assert.equal(improvedToolReady(setup("<script>window.labApi.call('w')</script>", ok), 2), false);
   assert.equal(improvedToolReady(setup("<script>window.labRecord.save({})</script>", ok), 2), false);
 });
+
+// ルーティンが入れた直しを差し替えて公開したら、頼んだ朝の計画の予定を「済み」にし、試しを数え始める（提案箱 #184）
+test("ルーティンの直し: 予定の番号を開発待ちに残し、差し替えて公開したら予定を済みにして試しが数え始める。開発待ちの間は試しを閉じない", async () => {
+  const { finishRoutineImprove } = await import("../src/lib/plan");
+  const { startTrials } = await import("../src/lib/trials");
+  const keep = getSettings();
+  configure();
+  saveSettings({ toolRoutineNormal: true, killSwitch: false, fullAuto: true });
+  try {
+    const pid = addLiveTool();
+    const planId = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(`r184-${pid}`).lastInsertRowid);
+    const taskId = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, angle, status) VALUES (?, '09:30', 'improve', ?, '結果の画面に、もう一回のボタンを足す', 'running')").run(planId, pid).lastInsertRowid);
+    const trialId = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches) VALUES (?, ?, datetime('now'), 'もう一回が増えるか', 'ボタンを足す', 'conversions', datetime('now', '+2 days'), 48, 20, '[]')").run(planId, pid).lastInsertRowid);
+    const r = await planImprove(pid, "結果の画面に、もう一回のボタンを足す", null, taskId);
+    assert.equal(r.kind, "held");
+    db().prepare("UPDATE plan_tasks SET status = 'held', result = ? WHERE id = ?").run(r.detail, taskId);
+    const d = devs(pid);
+    assert.equal((JSON.parse(d[0].payload) as { plan_task_id: number }).plan_task_id, taskId);
+    const trial = () => db().prepare("SELECT status, started_at FROM plan_trials WHERE id = ?").get(trialId) as { status: string; started_at: string | null };
+    // 開発待ちがある間は、直しを待っているので、試しを閉じない
+    startTrials();
+    assert.deepEqual(trial(), { status: "open", started_at: null });
+    // 入れている途中（開発待ちを閉じた直後）も閉じない
+    db().prepare("UPDATE approvals SET status = 'approved', decided_at = datetime('now') WHERE project_id = ? AND kind = 'dev'").run(pid);
+    startTrials();
+    assert.equal(trial().status, "open");
+    // 差し替えて公開した: 予定が済みになり、試しが数え始める
+    finishRoutineImprove(taskId, 2);
+    const t = db().prepare("SELECT status, result, done_at FROM plan_tasks WHERE id = ?").get(taskId) as { status: string; result: string; done_at: string | null };
+    assert.equal(t.status, "done");
+    assert.equal(t.result, "第2版に直して公開した（ルーティン）");
+    assert.ok(t.done_at);
+    assert.equal(trial().status, "open");
+    assert.equal(trial().started_at, t.done_at);
+    // 2回目は何もしない（済みの予定は書き換えない）
+    finishRoutineImprove(taskId, 3);
+    assert.equal((db().prepare("SELECT result FROM plan_tasks WHERE id = ?").get(taskId) as { result: string }).result, "第2版に直して公開した（ルーティン）");
+    assert.equal((JSON.parse(devs(pid)[0].payload) as { published_version: number }).published_version, 2, "開発待ちに残した版の番号も書き換えない");
+  } finally {
+    unconfigure();
+    saveSettings({ toolRoutineNormal: keep.toolRoutineNormal, killSwitch: keep.killSwitch, fullAuto: keep.fullAuto });
+  }
+});
+
+test("ルーティンの直し: 開発待ちを閉じて30分を過ぎても予定が承認待ちのまま（人の承認に回った・入らなかった）なら、試しは届かなかったとして閉じる", async () => {
+  const { startTrials } = await import("../src/lib/trials");
+  const pid = addLiveTool();
+  const planId = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(`r184b-${pid}`).lastInsertRowid);
+  const taskId = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '09:30', 'improve', ?, 'held')").run(planId, pid).lastInsertRowid);
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status, decided_at) VALUES (?, 'dev', 'p', 'r', ?, 'approved', datetime('now'))").run(pid, JSON.stringify({ plan_task_id: taskId }));
+  const trialId = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches) VALUES (?, ?, datetime('now'), 'q', 'c', 'conversions', datetime('now', '+2 days'), 48, 20, '[]')").run(planId, pid).lastInsertRowid);
+  const status = () => (db().prepare("SELECT status FROM plan_trials WHERE id = ?").get(trialId) as { status: string }).status;
+  // 30分は、渡した時刻（now）から数える
+  startTrials(Date.now() + 29 * 60_000);
+  assert.equal(status(), "open");
+  startTrials(Date.now() + 31 * 60_000);
+  assert.equal(status(), "expired");
+});
+
+// 公開したあとの完了の処理が途中で失敗しても、予定・教訓・試しの更新はまとめて戻り、公開した版の番号で見回りがやり直す（PR #353 のレビューの指摘）
+test("ルーティンの直し: 公開後の完了の処理が失敗したら、予定は承認待ちのまま戻り、見回り（retryRoutineImproves）が公開した版で済みにする", async () => {
+  const { finishRoutineImprove, retryRoutineImproves } = await import("../src/lib/plan");
+  const pid = addLiveTool();
+  const planId = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(`r184c-${pid}`).lastInsertRowid);
+  const taskId = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '09:30', 'improve', ?, 'held')").run(planId, pid).lastInsertRowid);
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status, decided_at) VALUES (?, 'dev', 'p', 'r', ?, 'approved', datetime('now'))").run(pid, JSON.stringify({ plan_task_id: taskId }));
+  const trialId = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches) VALUES (?, ?, datetime('now'), 'q', 'c', 'conversions', datetime('now', '+2 days'), 48, 20, '[]')").run(planId, pid).lastInsertRowid);
+  const task = () => db().prepare("SELECT status FROM plan_tasks WHERE id = ?").get(taskId) as { status: string };
+  const trial = () => db().prepare("SELECT status, started_at FROM plan_trials WHERE id = ?").get(trialId) as { status: string; started_at: string | null };
+  // 試しを数え始める所で失敗させる
+  db().exec("CREATE TRIGGER fail_r184 BEFORE UPDATE ON plan_trials BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+  try {
+    assert.throws(() => finishRoutineImprove(taskId, 2), /test failure/);
+    assert.equal(task().status, "held");
+    assert.deepEqual(trial(), { status: "open", started_at: null });
+    retryRoutineImproves(); // まだ失敗する間は、承認待ちのまま
+    assert.equal(task().status, "held");
+  } finally {
+    db().exec("DROP TRIGGER fail_r184");
+  }
+  // 30分を過ぎても、公開した版の番号が残っているので、試しは閉じずに待つ
+  db().prepare("UPDATE approvals SET decided_at = datetime('now', '-31 minutes') WHERE project_id = ? AND kind = 'dev'").run(pid);
+  const { startTrials } = await import("../src/lib/trials");
+  startTrials();
+  assert.equal(trial().status, "open");
+  retryRoutineImproves();
+  const t = db().prepare("SELECT status, result, done_at FROM plan_tasks WHERE id = ?").get(taskId) as { status: string; result: string; done_at: string };
+  assert.equal(t.status, "done");
+  assert.equal(t.result, "第2版に直して公開した（ルーティン）");
+  assert.equal(trial().started_at, t.done_at);
+});
