@@ -4,7 +4,8 @@ import { badPostsText, type PostMedia } from "./postStats";
 import crypto from "node:crypto";
 import { callJson, isObj, isStr } from "./ai";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
-import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
+import { designDiffers } from "./redesign";
+import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
 import { unsupportedNumbers } from "./numberCheck";
@@ -280,12 +281,12 @@ export { firstChannelMedia };
 // 毎日の計画から呼ぶ: 決めた切り口で1件書いて投稿する。投稿のURLを返す（見送ったときは null）
 // 画像・動画を見せたい宣伝か（朝会の予定の切り口）・画像・動画が付いているように書いた文か（12/6 に運営者が決めた。自動の投稿は文だけで、画像・動画は付けられない）
 // GIF は英単語の一部（Gift など）では拾わない。写真を投稿に使う切り口も拾う（PR #329 の ai-review の指摘）
-export const wantsMedia = (angle: string) => /動画|映像|実画面|実際の画面|録画|画像|写真|スクショ|スクリーンショット|(?<![A-Za-z])GIF(?![A-Za-z])/i.test(angle);
+export const wantsMedia = (angle: string) => /動画|映像|実画面|実際の画面|録画|画像|写真|スクショ|スクリーンショット|(?<![A-Za-z])GIF(?![A-Za-z])/i.test(withoutDeniedMedia(angle));
 // 「画像」だけは、画像を扱うツールの説明にも出てくるので見ない（「添付」「実画面」で拾う。PR #329 の ai-review の指摘）
 // 投稿の中の画像を指す言い方（「こちらの画像」「下の写真」など）も拾う（PR #329 の ai-review の指摘）
 // 見せたいのが動画か（画像・写真・スクショだけなら false）。お願いの手順を、動画と画像で分けるのに使う
 // 「実画面」「実際の画面」は画像のこともあるので数えない（「実画面のスクショ」で動画を作らせない。PR #332 の ai-review の指摘）。迷うものは安い画像の手順に回す
-export const wantsVideo = (angle: string) => /動画|映像|録画|(?<![A-Za-z])GIF(?![A-Za-z])/i.test(angle);
+export const wantsVideo = (angle: string) => /動画|映像|録画|(?<![A-Za-z])GIF(?![A-Za-z])/i.test(withoutDeniedMedia(angle));
 export const claimsMedia = (text: string) => /動画|映像|実際の画面|実画面|添付|録画|スクショ|スクリーンショット|(?<![A-Za-z])GIF(?![A-Za-z])|(?:この|こちらの|下の|上の|以下の)(?:画像|写真)/i.test(text);
 
 export async function postPromo(projectId: number, platform: AutoPlatform, hint: string): Promise<{ id: number; url: string } | null> {
@@ -298,10 +299,12 @@ export async function postPromo(projectId: number, platform: AutoPlatform, hint:
 // 宣伝に使える動画（確かめを通ったいちばん新しい動画で、投稿文の案があり、ファイルが残っているもの）。なければ null
 // 動画のファイルが消えていたら、Buffer が取りに来ても動画がないので使わない（PR #337 の ai-review の指摘）
 // 新しい順に見て、使える最初の1本を返す（いちばん新しい動画のファイルが消えていても、1つ前が使えればそれを使う。PR #338 の ai-review の指摘）
+// 公開中の版と設計書が違う版の動画は使わない（作り直す前の動画で宣伝しない。平面の #90 の動画が、3D に作り直したあとも使われるところだった。12/8）
 export function promoVideo(projectId: number): { file: string; caption: string } | null {
-  const rows = db().prepare("SELECT file, caption FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").all(projectId) as { file: string; caption: string }[];
+  const live = getProject(projectId)?.public_version ?? null;
+  const rows = db().prepare("SELECT file, caption, version FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").all(projectId) as { file: string; caption: string; version: number }[];
   for (const v of rows) {
-    if (!v.caption?.trim()) continue;
+    if (!v.caption?.trim() || (live !== null && designDiffers(projectId, v.version, live))) continue;
     const file = playVideoPath(v.file);
     if (file && fs.existsSync(file)) return v;
   }

@@ -4,6 +4,7 @@ import { db, type ProjectRow } from "./db";
 import { logEvent } from "./loop";
 import { hasKey } from "./models";
 import { playFrames } from "./playVideo";
+import { redesignWaiting } from "./redesign";
 import { screenshotPath, type ToolTest } from "./toolTest";
 import { VIRAL_ANALYZE_MODEL } from "./viralPosts";
 import type { Lp } from "../../lp-site/src/lp/content";
@@ -52,7 +53,7 @@ export function lookGuide(p: Pick<ProjectRow, "aim" | "kind">): string {
 
 // ---- 公開前の確かめ ----
 // 確かめるのは、「広がる」の、まだ公開していないツールと、公開中でも設計書から作り直しているツール（小さな直しでは確かめない）
-export const looksBeforePublish = (p: Pick<ProjectRow, "aim" | "kind" | "public_slug" | "redesign">) => p.kind === "tool" && p.aim === "spread" && (!p.public_slug || p.redesign === 1);
+export const looksBeforePublish = (p: Pick<ProjectRow, "id" | "aim" | "kind" | "public_slug" | "public_version" | "lp_version">) => p.kind === "tool" && p.aim === "spread" && (!p.public_slug || redesignWaiting(p));
 // AI の答えは、数と「はい・いいえ・分からない」だけ。自由な文は受け取らない
 // （画面の文字に AI がつられて、見た目と関係のない指示がルーティンへの依頼に入らないように。PR #357 の ai-review の指摘）
 export const LOOK_SCORES = {

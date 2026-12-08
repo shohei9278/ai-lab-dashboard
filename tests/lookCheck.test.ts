@@ -85,10 +85,9 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
     assert.match(last().design, /^## 売りの瞬間[\s\S]*立体で割る$/);
     assert.equal(last().instruction, "3D で作り直す");
     assert.deepEqual([momentOf(P(redo)), P(redo).solution], [M, "立体の物理で割る"]);
-    assert.deepEqual([P(redo).redesign, looksBeforePublish(P(redo))], [1, true]);
-    // 見送ったら、作り直しの印を消す
+    // 見送った設計書では、作り直したとみなさない
     await decide((db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending'").get(redo) as { id: number }).id, "reject");
-    assert.deepEqual([P(redo).redesign, looksBeforePublish(P(redo))], [0, false], "公開中のものの小さな直しは、見た目を確かめない");
+    assert.equal(looksBeforePublish(P(redo)), false);
     assert.deepEqual([looksBeforePublish(P(id)), looksBeforePublish(P(addTool(null, "useful")))], [true, false]);
     reply = { moment: M, design: "## 一言で\n数える" };
     const useful = await writeDevDesign(P(addTool(null, "useful")));

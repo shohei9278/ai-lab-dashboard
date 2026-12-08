@@ -1,9 +1,12 @@
 import "./setup";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { askMediaPost, mediaPostHow, mediaPromoRule, runTask, xVideoAutoOn, type TaskRow } from "../src/lib/plan";
-import { claimsMedia, wantsMedia, wantsVideo } from "../src/lib/sns";
+import { playVideoPath } from "../src/lib/playVideo";
+import { claimsMedia, firstChannelMedia, wantsMedia, wantsVideo } from "../src/lib/sns";
 
 // 画像・動画を見せたい宣伝は、自動では出さず運営者に頼む。画像・動画が付いているように書いた文は出さない（12/6 に運営者が決めた。自動の投稿は文だけ）
 test("画像・動画: 見せたい宣伝の切り口と、付いているように書いた文を見分ける", () => {
@@ -71,7 +74,10 @@ test("画像・動画: 使える動画があれば、動画を作る手順は書
   try {
     db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, 'f.mp4', 'h', 'c', '{}', 0)").run(id);
     assert.match(mediaPostHow(id, "お餅", "のびる瞬間を動画で見せる"), /先に「動画を作る」/);
-    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 2, 'f.mp4', 'h', 'c', '{}', 1)").run(id);
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 2, ?, 'h', 'c', '{}', 1)").run(id, `play-${id}-1.mp4`);
+    const file = playVideoPath(`play-${id}-1.mp4`)!; // 自動の宣伝と同じく、ファイルが残っている動画だけを数える
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "mp4");
     const how = mediaPostHow(id, "お餅", "のびる瞬間を動画で見せる");
     assert.doesNotMatch(how, /動画を作る/);
     assert.match(how, /切り口: のびる瞬間を動画で見せる/);
@@ -133,4 +139,18 @@ test("画像・動画: 計画の指示は、X の動画の宣伝を自動で出�
     if (keepKey === undefined) delete process.env.BUFFER_API_KEY; else process.env.BUFFER_API_KEY = keepKey;
     saveSettings({ autoPost: keep.autoPost, promoOff: keep.promoOff, killSwitch: keep.killSwitch, xPlayPromo: keep.xPlayPromo });
   }
+});
+
+test("画像・動画を付けないと書いた宣伝: 付ける宣伝と読み違えない（「画像・動画は使わず」の #90 に動画が付いた。12/8 に運営者が見つけた）", () => {
+  const read = (t: string) => [wantsMedia(t), wantsVideo(t), firstChannelMedia(t)];
+  for (const t of [
+    "「テーブルクロスを一発で引き抜く遊びを作りました」と言い切り、成功の目標を「弁償額0円」と一行で見せてリンクを添える。画像・動画は使わず、確認していないプレイ結果は書かない。",
+    "動画なしで、一文とリンクだけ", "動画を付けない", "画像や動画は一切使わない", "動画ではなく、文字だけで言い切る", "遊ぶ様子の動画は添えず、文だけ", "実画面の動画・スクショなどは使用せず、一文で", "画像のない、文字だけの投稿", "GIFは不要",
+  ]) assert.deepEqual(read(t), [false, false, null], t);
+  // 片方だけを打ち消したときは、残ったほうで決める
+  assert.deepEqual(read("動画は使わず、結果の画像を1枚見せる"), [true, false, "image"]);
+  assert.deepEqual(read("画像ではなく、遊ぶ様子の動画を見せる"), [true, true, "video"]);
+  // 打ち消していない書き方は、これまでどおり
+  for (const t of ["動画を使わないと伝わらないので、動画を付ける", "動画なしでは伝わらない遊び。短く見せる", "結果を伏せた動画を見せ、答えは書かない", "音を使わず、動画で見せる"]) assert.equal(wantsVideo(t), true, t);
+  assert.equal(firstChannelMedia("未分類カード1枚を載せた画像を投稿する。答えは画像に書かず、同日の返信で出す"), "image");
 });

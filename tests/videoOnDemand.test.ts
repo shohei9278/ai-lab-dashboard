@@ -4,9 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { VIDEO_ON_DEMAND_PER_DAY, startVideoForPromo, videoOnDemandToday } from "../src/lib/plan";
+import { VIDEO_ON_DEMAND_PER_DAY, completeTask, startVideoForPromo, videoOnDemandToday, type TaskResult, type TaskRow } from "../src/lib/plan";
 import { playVideoPath } from "../src/lib/playVideo";
 import { promoVideo } from "../src/lib/sns";
+import { startTrials } from "../src/lib/trials";
 
 // 動画の宣伝で使える動画がないときに、その場で作る（12/6 に運営者が決めた。1日の上限つき）
 const addTool = (kind = "tool") => Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', ?, 'spread')").run(kind).lastInsertRowid);
@@ -41,6 +42,20 @@ test("使える動画: 確かめを通った動画を新しい順に見て、フ
   assert.equal(promoVideo(pid)?.file, newer);
   addVideo(pid, true, " "); // 投稿文の案が空のものは使わない
   assert.equal(promoVideo(pid)?.file, newer);
+});
+
+test("使える動画: 公開中の版と設計書が違う版の動画は使わない（平面の #90 の動画を、3D に作り直したあとの宣伝に使わない。12/8）", () => {
+  const pid = addTool();
+  const at = (version: number, design: string, days: number) => {
+    db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, payload, decided_at) VALUES (?, 'dev', 'p', 'r', 'approved', ?, datetime('now', ?))").run(pid, JSON.stringify({ design }), `-${days} days`);
+    db().prepare("DELETE FROM lp_versions WHERE project_id = ? AND version = ?").run(pid, version);
+    db().prepare("INSERT INTO lp_versions (project_id, version, lp, created_at) VALUES (?, ?, '{}', datetime('now', ?))").run(pid, version, `-${days} days`);
+  };
+  at(11, "平面", 3); at(12, "平面", 2); at(13, "立体", 1);
+  const file = addVideo(pid);
+  db().prepare("UPDATE play_videos SET version = 11 WHERE project_id = ?").run(pid);
+  const live = (v: number) => { db().prepare("UPDATE projects SET public_version = ? WHERE id = ?").run(v, pid); return promoVideo(pid)?.file ?? null; };
+  assert.deepEqual([live(11), live(12), live(13)], [file, file, null]);
 });
 
 test("動画をその場で作る: 動くツールでなければ・緊急停止・作っている途中なら作らない", () => {
@@ -128,6 +143,55 @@ test("動画をその場で作る: 作っている間に自動投稿の決まり
       assert.equal(posted, change ? 0 : 1, JSON.stringify(change));
       assert.equal(asks(pid), 1, JSON.stringify(change));
     }
+  } finally {
+    saveSettings({ autoPost: keep.autoPost, killSwitch: keep.killSwitch, promoOff: keep.promoOff, monthlyBudgetJpy: keep.monthlyBudgetJpy, budgetAutopilot: keep.budgetAutopilot });
+    clear();
+  }
+});
+
+test("動画を作ってから出す予定: 作っている間は実行中のまま試しを待たせ、出せたら「済み」、出せなければ理由を付けて「見送り」にする（#90 は投稿したのに、計画では見送りだった。12/8 に運営者が見つけた）", async () => {
+  const keep = getSettings();
+  const day = "2099-01-01";
+  try {
+    for (const [name, when, url] of [["出せた", NOON, "https://x.com/i/web/status/1"], ["時間の外", MIDNIGHT, ""], ["出せない", NOON, null]] as const) {
+      clear();
+      postable();
+      const pid = addTool();
+      db().prepare("DELETE FROM plan_trials").run();
+      const plan = (db().prepare("SELECT id FROM daily_plans WHERE day = ?").get(day) as { id: number } | undefined)?.id ?? Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(day).lastInsertRowid);
+      const id = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, project_id, angle, status, done_at) VALUES (?, '18:40', 'promo', 'x', ?, '動画で見せる', 'running', datetime('now'))").run(plan, pid).lastInsertRowid);
+      db().prepare("INSERT INTO plan_trials (plan_id, project_id, question, change, metric, judge_at, hours, min_visits) VALUES (?, ?, 'q', 'c', 'visits', datetime('now', '+2 days'), 24, 5)").run(plan, pid);
+      const task = () => db().prepare("SELECT * FROM plan_tasks WHERE id = ?").get(id) as TaskRow & { result_url: string | null };
+      const trial = () => db().prepare("SELECT status, started_at FROM plan_trials WHERE project_id = ?").get(pid) as { status: string; started_at: string | null };
+      const ends: TaskResult[] = [];
+      let made = () => {};
+      startVideoForPromo(pid, "動画で見せる", null, null, {
+        make: () => new Promise<number>((ok) => { made = () => { addVideo(pid); ok(1); }; }),
+        now: () => when,
+        post: async () => (url === null ? null : { id: 1, url, text: "出した文" }),
+        end: (r) => { ends.push(r); completeTask(task(), r); },
+      });
+      startTrials();
+      assert.deepEqual([task().status, trial().status, trial().started_at], ["running", "open", null], `${name}: 作っている途中`);
+      made();
+      await settle();
+      assert.equal(ends.length, 1, name);
+      if (name === "出せた") {
+        assert.deepEqual([task().status, task().result, task().result_url, trial().status], ["done", "出した文", url, "open"]);
+        assert.ok(trial().started_at, "投稿した時刻から試しを数え始める");
+      } else {
+        assert.deepEqual([task().status, trial().status], ["skipped", "expired"], name);
+        assert.match(task().result ?? "", name === "時間の外" ? /時間の外なので出さなかった/ : /運営者に頼みました.*Buffer で出せなかった/);
+      }
+    }
+    // 予定の記録に失敗しても、出した投稿を運営者に頼み直さない
+    clear();
+    postable();
+    const pid = addTool();
+    startVideoForPromo(pid, "動画で見せる", null, null, { make: async () => { addVideo(pid); return 1; }, now: () => NOON, post: async () => ({ id: 1, url: "u", text: "t" }), end: () => { throw new Error("記録の失敗"); } });
+    await settle();
+    assert.equal(asks(pid), 0);
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'plan-task-error' AND message LIKE '%記録の失敗%'").get(pid));
   } finally {
     saveSettings({ autoPost: keep.autoPost, killSwitch: keep.killSwitch, promoOff: keep.promoOff, monthlyBudgetJpy: keep.monthlyBudgetJpy, budgetAutopilot: keep.budgetAutopilot });
     clear();
