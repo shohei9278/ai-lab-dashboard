@@ -3560,7 +3560,9 @@ export async function announcePublish(projectId: number) {
   const p = getProject(projectId)!;
   // 設計書から作り直した版は、前の版の日数・数字で判定しない（#90 は、前の版の訪問2人のまま3日がたつので、作り直した版を出した直後にお休みになるところだった。12/8）
   // 集客中にしてから公開が終わるまでの間に判定が動かないよう、公開の前に数え直す。印は、公開できたときだけ消す（失敗したら、次に公開したときにまた数え直す）
-  if (p.redesign) {
+  // 作り直している間に、今の版をもう一度公開した（イラストの描き直しなど）ときは、作り直した版が出たとみなさない
+  const redesigned = p.redesign === 1 && p.lp_version !== p.public_version;
+  if (redesigned) {
     db().prepare("UPDATE projects SET resumed_at = datetime('now'), judged_visits = ?, spread_hit = NULL WHERE id = ?").run(projectTotals(projectId).visits, projectId);
     markSpreadBase(projectId);
   }
@@ -3572,8 +3574,8 @@ export async function announcePublish(projectId: number) {
       // フォロワーがほぼいない自動投稿だけでは、判断に必要な訪問が集まらないため
       // ねらいが「広がる」の案件は、初めて公開したときに、投稿に使う遊ぶ様子の動画を裏で作っておく
       // 設計書から作り直したときも、前の版の動画は使えないので作る
-      if (!p.published_at || p.redesign) makePlayVideoOnPublish(p);
-      if (p.redesign) {
+      if (!p.published_at || redesigned) makePlayVideoOnPublish(p);
+      if (redesigned) {
         db().prepare("UPDATE projects SET redesign = 0 WHERE id = ?").run(projectId);
         logEvent(projectId, "system", "redesign-live", `設計書から作り直した第${p.lp_version}版を公開したので、判定をここから数え直します`);
       }

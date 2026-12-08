@@ -460,6 +460,11 @@ test("広がる: 設計書から作り直した版を公開したら、判定を
     assert.ok(spreadJudgeAtMs(p)! > Date.now() + 2.9 * 86_400_000, "公開から3日後に判定する");
     assert.equal(await maybeAutoJudge(id), false);
     assert.equal(getProject(id)!.stage, "live");
+    // 作り直している間に、今の版をもう一度公開しても（イラストの描き直しなど）、数え直さず、印も残す
+    const same = old(1);
+    db().prepare("UPDATE projects SET lp_version = 4 WHERE id = ?").run(same);
+    await announcePublish(same);
+    assert.deepEqual([getProject(same)!.redesign, getProject(same)!.resumed_at], [1, null]);
     // ふつうの直しでは数え直さない（これまでどおり）
     const fix = old(0);
     await announcePublish(fix);
