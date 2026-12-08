@@ -879,7 +879,7 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
     // 朝会が決めた答え合わせ（予想・変える所・見る数字・いつ判断するか）も渡す（improveCheck.ts）
     let check: unknown = null;
     try { check = t.improve_check ? JSON.parse(t.improve_check) : null; } catch { check = null; }
-    const r = await planImprove(t.project_id, t.angle ?? "", check);
+    const r = await planImprove(t.project_id, t.angle ?? "", check, t.id);
     return r.kind === "published" ? { status: "done", result: `ページを直して公開しました: ${r.detail}`, version: r.version }
       : r.kind === "held" ? { status: "held", result: r.detail }
       : { status: "skipped", result: `直しませんでした（${r.detail}）` };
@@ -981,6 +981,18 @@ export async function runPlanTasks(): Promise<void> {
   const label = `${t.at_time} ${TASK_KIND_LABEL[t.kind]}${t.platform ? `（${AUTO_PLATFORMS[t.platform as AutoPlatform]?.label ?? t.platform}）` : ""}`;
   logEvent(t.project_id, r.status === "failed" ? "system" : "ai", r.status === "failed" ? "plan-task-error" : "plan-task",
     `今日の計画の予定「${label}」: ${r.status === "done" ? "済み" : r.status === "held" ? `承認待ち・未公開（${r.result.slice(0, 120)}）` : r.status === "failed" ? `失敗（${r.result.slice(0, 120)}）` : `見送り（${r.result.slice(0, 120)}）`}`);
+}
+
+// ルーティンに頼んだ朝の計画の直しが、人の承認なしで差し替えられて公開されたときに呼ぶ（loop.ts の prepareLp。提案箱 #184）
+// 承認待ち（held）のままだと、/plan と翌朝の材料が「未公開」と読み、直しを待っていた試しも「届かなかった」で閉じていた
+// 予定を「済み」にし、教訓を見て変えた予定なら使い方を残し、それを待っていた試しを数え始める
+export function finishRoutineImprove(taskId: number, version: number) {
+  const t = db().prepare("SELECT * FROM plan_tasks WHERE id = ? AND kind = 'improve' AND status = 'held'").get(taskId) as TaskRow | undefined;
+  if (!t) return;
+  db().prepare("UPDATE plan_tasks SET status = 'done', result = ?, done_at = datetime('now') WHERE id = ? AND status = 'held'").run(`第${version}版に直して公開した（ルーティン）`, t.id);
+  if (t.lessons) taskLessons(t, version);
+  startTrials();
+  logEvent(t.project_id, "ai", "plan-task", `今日の計画の予定「${t.at_time} ${TASK_KIND_LABEL[t.kind]}」: 済み（ルーティンが直した第${version}版を公開した）`);
 }
 
 // 人が予定を取りやめる

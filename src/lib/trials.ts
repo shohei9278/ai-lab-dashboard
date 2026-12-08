@@ -164,7 +164,12 @@ export function startTrials(now = Date.now()): void {
       logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」の変更が届いたので、数え始めます（${w.from}〜${w.to}の数字で、${jstDateTime(judge)}に判定）`);
       continue;
     }
-    const waiting = db().prepare("SELECT 1 FROM plan_tasks k JOIN daily_plans d ON d.id = k.plan_id WHERE k.plan_id = ? AND k.project_id = ? AND k.kind IN ('promo', 'improve') AND (k.status = 'running' OR (k.status = 'pending' AND d.day >= ?))").get(t.plan_id, t.project_id, today);
+    // ルーティンに頼んだ直し（承認待ち held）で、その予定の開発待ちがまだあるか、入れている途中（開発待ちを閉じてから30分以内）なら、待っているに数える（提案箱 #184）
+    // 公開できたら予定が「済み」になって数え始める（plan.ts の finishRoutineImprove）。人の承認に回った・入らなかったときは、30分を過ぎると閉じる
+    const waiting = db().prepare(`SELECT 1 FROM plan_tasks k JOIN daily_plans d ON d.id = k.plan_id WHERE k.plan_id = ? AND k.project_id = ? AND k.kind IN ('promo', 'improve')
+      AND (k.status = 'running' OR (k.status = 'pending' AND d.day >= ?)
+        OR (k.kind = 'improve' AND k.status = 'held' AND EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = k.project_id AND a.kind = 'dev'
+          AND json_extract(a.payload, '$.plan_task_id') = k.id AND (a.status = 'pending' OR (a.status = 'approved' AND a.decided_at >= datetime('now', '-30 minutes'))))))`).get(t.plan_id, t.project_id, today);
     if (waiting) continue;
     db().prepare("UPDATE plan_trials SET status = 'expired', result = ?, decided_at = datetime('now'), final_visits = 0, final_conversions = 0, final_post_visits = 0, final_post_conversions = 0 WHERE id = ? AND status = 'open'")
       .run("変えること（宣伝の投稿・直し）が届かなかった（見送り・失敗・承認待ちのまま）ので、始めずに閉じた", t.id);
