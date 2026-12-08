@@ -27,7 +27,10 @@ export default async function ViralPage() {
   const rows = listViral().map((r) => (owner ? r : { ...r, text: r.text ? HIDDEN : r.text, author: r.author ? HIDDEN : r.author, url: "" }));
   const ok = rows.filter((r) => r.status === "ok");
   const waiting = rows.filter((r) => r.status === "queued").length;
-  // リンク先の画面を撮った投稿の数（撮った投稿だけがアイデア出しに渡る）
+  // 遊んでいる画面を、反応の画像・動画から読めた投稿（12/8）。これか、リンク先の画面を撮った投稿だけが、アイデア出しに渡る
+  const played = (r: (typeof ok)[number]) => !!r.a?.play && !("none" in r.a.play);
+  const playN = ok.filter(played).length;
+  // リンク先の画面を撮った投稿の数
   const shotN = ok.filter((r) => r.page_shot === 1).length;
   // まだ撮っていない投稿のうち、撮り直しの対象（直近60日で、運営者が入れた投稿か、外のサービスで撮るようにしてから取り込んだ自動の検索の投稿）だけを、待ちとして数える
   const shotWait = ok.filter((r) => r.page_shot == null && r.shot_window).length;
@@ -102,7 +105,7 @@ export default async function ViralPage() {
 
       <section className="space-y-2">
         <h2 className="font-bold">集めた投稿（{ok.length}件{waiting ? `・まとめ中 ${waiting}件` : ""}）</h2>
-        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件（アイデア出しに渡すのはこの投稿だけ）{shotWait ? `・まだ撮っていない ${shotWait}件（枠が空いたときに順に撮ります）` : ""}・アイデア出しに渡したことがある投稿 {usedN}件</p>
+        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件・反応の画像や動画で遊んでいる画面を見た投稿 {playN}件（アイデア出しに渡すのは、どちらかがある投稿だけ）{shotWait ? `・まだ撮っていない ${shotWait}件（枠が空いたときに順に撮ります）` : ""}・アイデア出しに渡したことがある投稿 {usedN}件</p>
         {rows.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">まだありません。</div>
         ) : (
@@ -124,7 +127,7 @@ export default async function ViralPage() {
                   <span>表示 {num(r.views)}</span>
                   {r.images ? <span>画像 {r.images}枚</span> : null}
                 </div>
-                {r.status === "ok" && <ShotBadge shot={r.page_shot ?? null} old={!r.shot_window} autoBefore={!!r.auto_before} />}
+                {r.status === "ok" && <ShotBadge shot={r.page_shot ?? null} old={!r.shot_window} autoBefore={!!r.auto_before} played={played(r)} />}
                 {r.status === "ok" && <IdeaUsed at={r.idea_used_at ?? null} />}
                 {r.status === "queued" && <p className="text-xs text-muted">AIがまとめています…</p>}
                 {r.status === "error" && <p className="text-xs" style={{ color: "var(--critical)" }}>{r.error}</p>}
@@ -136,6 +139,8 @@ export default async function ViralPage() {
                     <dt className="text-muted">伸びた理由</dt><dd>{r.a.why}</dd>
                     <dt className="text-muted">言葉の型</dt><dd>{r.a.hook}</dd>
                     <dt className="text-muted">見せ方</dt><dd>{r.a.visual}</dd>
+                    {/* 他人の投稿の画像・動画から書いた文なので、運営者だけに見せる */}
+                    {owner && r.a.play && !("none" in r.a.play) && <><dt className="text-muted">遊んでいる画面</dt><dd className="space-y-1">{([["見せ方", r.a.play.eye], ["動き", r.a.play.motion], ["光と質感", r.a.play.surface], ["シェアされる瞬間", r.a.play.share], ["応用", r.a.play.apply]] as const).filter(([, v]) => v).map(([k, v]) => <p key={k}><span className="text-muted">{k}: </span>{v}</p>)}</dd></>}
                     <dt className="text-muted">活かせること</dt><dd>{r.a.takeaway}</dd>
                     <dt className="text-muted">切り口</dt><dd>{r.a.angle}</dd>
                   </dl>
@@ -152,9 +157,10 @@ export default async function ViralPage() {
 // リンク先の画面を撮ったかの印（撮った投稿だけがアイデア出しに渡る。12/4 に運営者が決めた）
 // old: 撮り直しの対象でない投稿（もう撮らないので、「枠が空いたときに撮る」と出さない）
 // autoBefore: 外のサービスで撮るようにする前に取り込んだ、自動の検索の投稿（撮らない。12/5 に運営者が決めた）
-function ShotBadge({ shot, old, autoBefore }: { shot: number | null; old: boolean; autoBefore: boolean }) {
+function ShotBadge({ shot, old, autoBefore, played }: { shot: number | null; old: boolean; autoBefore: boolean; played: boolean }) {
   const [label, color] =
-    shot === 1 ? ["📷 リンク先の画面を撮った（アイデア出しに渡す）", "var(--good)"]
+    played ? [`📷 反応の画像・動画で、遊んでいる画面を見た${shot === 1 ? "・リンク先の画面も撮った" : ""}（アイデア出しに渡す）`, "var(--good)"]
+    : shot === 1 ? ["📷 リンク先の画面を撮った（アイデア出しに渡す）", "var(--good)"]
     : shot === 0 ? ["画面は撮れなかった（リンクがない・開けなかった。アイデア出しには渡さない）", "var(--muted)"]
     : old && autoBefore ? ["画面は撮っていない（外のサービスで撮るようにする前に取り込んだ自動の検索の投稿なので、撮らない）", "var(--muted)"]
     : old ? [`画面は撮っていない（取り込んでから${VIRAL_SHOT_DAYS}日を過ぎたので、もう撮らない）`, "var(--muted)"]

@@ -3,7 +3,9 @@ import { GuardError, callClaude, isObj, type ClaudeContent } from "./ai";
 import { db, type ProjectRow } from "./db";
 import { logEvent } from "./loop";
 import { hasKey } from "./models";
+import { LOOK_SCORES } from "./lookScores";
 import { playFrames } from "./playVideo";
+import { playStats } from "./reactionMedia";
 import { redesignWaiting } from "./redesign";
 import { screenshotPath, type ToolTest } from "./toolTest";
 import { VIRAL_ANALYZE_MODEL } from "./viralPosts";
@@ -43,12 +45,19 @@ export const momentText = (m: Moment) => `## 売りの瞬間（ここにいち�
 
 // ---- 作る Claude Code に渡す目安（「広がる」のツールだけ。ほかは空） ----
 const FULL_RULE = "遊んでいる間は、画面の大部分を作品の場面にする。題字・説明・数字・ボタンは、隠すか、場面の上に少しだけ重ねる（見出し・遊びの枠・ボタン・注記を縦に並べない）";
+// 目安の根拠の数。反応の画像・動画から読んだ「見る・触る」の作品が10件たまったら、その記録から数える（それまでは、12/8 に手元で数えた数）
+function lookEvidence(): string {
+  const st = playStats();
+  return st.n >= 10
+    ? `Xで大きく伸びた「見る・触る」の作品${st.n}件の、遊んでいる画面を見ると、${st.full}件は、遊びの場面が画面の大部分だった`
+    : "いいね1万以上の「見る・触る」の作品10件を見ると、9件は、遊びの場面が画面の大部分だった（自分たちは15件中3件）";
+}
 export function lookGuide(p: Pick<ProjectRow, "aim" | "kind">): string {
   if (p.aim !== "spread" || p.kind !== "tool") return "";
   return `- 画面: ${FULL_RULE}
 - 作り込み: 設計書の「売りの瞬間」に要る本物らしさに、いちばん手をかける（撫でるなら毛並みと手、割るなら破片と重さ、当てるなら中身の正しさ）。売りに要らない派手さ・演出は足さない
 - 結果のある作品は、主な結果を、そのまま人に見せられる1枚にまとめる（作品の名前・その人の結果・一言。知らない人が見ても、何の結果か分かる）
-根拠（参考）: いいね1万以上の「見る・触る」の作品10件を見ると、9件は、遊びの場面が画面の大部分だった（自分たちは15件中3件）。伸びた作品だけの集計なので、こうすれば伸びるとは限らない`;
+根拠（参考）: ${lookEvidence()}。伸びた作品だけの集計なので、こうすれば伸びるとは限らない`;
 }
 
 // ---- 公開前の確かめ ----
@@ -56,15 +65,6 @@ export function lookGuide(p: Pick<ProjectRow, "aim" | "kind">): string {
 export const looksBeforePublish = (p: Pick<ProjectRow, "id" | "aim" | "kind" | "public_slug" | "public_version" | "lp_version">) => p.kind === "tool" && p.aim === "spread" && (!p.public_slug || redesignWaiting(p));
 // AI の答えは、数と「はい・いいえ・分からない」だけ。自由な文は受け取らない
 // （画面の文字に AI がつられて、見た目と関係のない指示がルーティンへの依頼に入らないように。PR #357 の ai-review の指摘）
-export const LOOK_SCORES = {
-  texture: "質感: 0=文字とボタンだけ / 1=平らな図形・単純なイラスト / 2=影やグラデーションのある丁寧な絵 / 3=光・影・素材感があり、本物らしい絵・写真・立体",
-  response: "動きの応え（触ったとき、画面がどれだけ応えるか）: 0=ほとんど変わらない / 1=数字や小さな部分だけ / 2=主役の物がはっきり動く・変形する / 3=主役に加えて、光・破片・画面全体の動きなどが重なる",
-  scenes: "場面の変化: 0=ずっと同じ / 1=結果の文字や枠が出るだけ / 2=結果で別の画面になる / 3=いくつもの場面に切り替わる",
-  climax: "結果の瞬間: 0=何も起きない / 1=静かに出る / 2=演出が1つある / 3=暗転・カットイン・光などが重なる",
-  world: "世界観: 0=標準の部品のまま / 1=配色はそろっている / 2=背景・文字・ボタンまで題材に合わせてある / 3=どのコマを切り取ってもその作品だと分かる",
-  full: "画面の使い方（遊んでいる途中のコマで見る）: 0=文字や表の中に遊びの部品がある / 1=見出し・遊びの枠・ボタンや説明が上下に並び、遊びの枠は画面の半分ほど / 2=遊びの場面が画面の大部分で、まわりに少し部品がある / 3=画面全体が1つの場面で、部品は場面の上に少しだけ重なる。読む・選ぶのが中心の作品は、いま読む・選ぶものを遊びの場面とみなす",
-  quiet: "余計なものの少なさ（遊んでいる途中に見える、遊びに直接要らない文字・数字・ボタン）: 0=とても多い / 1=5つ以上 / 2=2〜4つ / 3=0〜1つ",
-} as const;
 type ScoreKey = keyof typeof LOOK_SCORES;
 const SCORE_KEYS = Object.keys(LOOK_SCORES) as ScoreKey[];
 // 遊んでいる途中のコマで見る項目は、そのコマがなければ「分からない」（null）と答えさせる（台本がないと、開いてすぐと押したあとの2枚しかないことがある。PR #357 の ai-review の指摘）

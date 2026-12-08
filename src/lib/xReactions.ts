@@ -14,7 +14,9 @@ export const TWITTERAPI_GAP_MS = 5_500;
 export type ReactionTweet = {
   id: string; text: string; likes: number; kind: "reply" | "quote" | "share";
   media: "video" | "image" | null;
+  files?: MediaFile[]; // 付いている画像・動画の置き場所（X の置き場だけ。見るときだけ使い、DB には残さない。reactionMedia.ts）
 };
+export type MediaFile = { type: "video" | "image"; url: string };
 
 export const twitterApiConfigured = () => !!process.env.TWITTERAPI_IO_KEY;
 
@@ -64,6 +66,33 @@ const mediaOf = (t: RawTweet): ReactionTweet["media"] => {
   return m.some((x) => x.type === "video" || x.type === "animated_gif") ? "video" : m.length ? "image" : null;
 };
 
+// 画像・動画の置き場所。X の画像・動画の置き場（pbs.twimg.com・video.twimg.com）の https だけを使う
+// 画像は小さめの版。動画は mp4 のうち、いちばん軽いもの
+const onHost = (u: unknown, host: string): URL | null => {
+  try {
+    const x = new URL(String(u));
+    return x.protocol === "https:" && x.hostname === host ? x : null;
+  } catch {
+    return null;
+  }
+};
+export function filesOf(t: { extendedEntities?: unknown }): MediaFile[] {
+  const raw = typeof t.extendedEntities === "object" && t.extendedEntities !== null ? (t.extendedEntities as { media?: unknown }).media : null;
+  return (Array.isArray(raw) ? raw : []).flatMap((m): MediaFile[] => {
+    if (typeof m !== "object" || m === null) return [];
+    const x = m as { type?: unknown; media_url_https?: unknown; video_info?: { variants?: unknown } | null };
+    if (x.type === "video" || x.type === "animated_gif") {
+      const list = (Array.isArray(x.video_info?.variants) ? x.video_info.variants : []) as ({ content_type?: unknown; bitrate?: unknown; url?: unknown } | null)[];
+      const url = list.filter((v) => v?.content_type === "video/mp4").sort((a, b) => Number(a?.bitrate ?? 0) - Number(b?.bitrate ?? 0)).map((v) => onHost(v?.url, "video.twimg.com")).find(Boolean);
+      return url ? [{ type: "video", url: url.href }] : [];
+    }
+    const u = onHost(x.media_url_https, "pbs.twimg.com");
+    if (!u) return [];
+    u.searchParams.set("name", "small");
+    return [{ type: "image", url: u.href }];
+  });
+}
+
 // 何ページかまで読む（途中で失敗したら、そこまでの分を返す）
 // 費用は、読めたページごとに「返った件数 × 1件の値段」と「1回の最低料金」の大きいほうを足す（PR #347 の ai-review の指摘）
 // 返事の形が崩れたページ（tweets が配列でない など）は、そこで読むのをやめ、読めた分と費用は残す（PR #347 の ai-review の指摘）
@@ -85,7 +114,7 @@ async function pages(path: string, params: Record<string, string>, max: number, 
     if (!list) return { tweets: out, costUsd, error: "反応の返事の形が違いました" };
     for (const t of list) {
       if (typeof t !== "object" || t === null || typeof t.id !== "string" || typeof t.text !== "string") continue;
-      out.push({ id: t.id, text: t.text.slice(0, 500), likes: typeof t.likeCount === "number" ? t.likeCount : 0, kind, media: mediaOf(t) });
+      out.push({ id: t.id, text: t.text.slice(0, 500), likes: typeof t.likeCount === "number" ? t.likeCount : 0, kind, media: mediaOf(t), files: filesOf(t) });
     }
     if (!page.has_next_page || typeof page.next_cursor !== "string" || !page.next_cursor) break;
     cursor = page.next_cursor;
