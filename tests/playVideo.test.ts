@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
-import { FAST_MAX, FAST_WAIT_MAX, PLAY_SECONDS_MAX, PLAY_TIME_RULE, bandTitle, fastSlack, inheritedPlayScript, makeOnce, playCheckSystem, playHtmlFor, savePlayScript, PLAY_STEPS_MAX, keepGivenHook, lastPlayIssues, makePlayVideo, parsePlayCheck, parsePlayScript, playSeconds, playVideoPath, renderPlay, type GivenPlay, type PlayDeps, type PlayScript } from "../src/lib/playVideo";
+import { FAST_MAX, FAST_WAIT_MAX, PLAY_SECONDS_MAX, PLAY_TIME_RULE, bandTitle, fastSlack, inheritedPlayScript, makeOnce, playCheckSystem, playHtmlFor, savePlayScript, waitWithin, PLAY_STEPS_MAX, keepGivenHook, lastPlayIssues, makePlayVideo, parsePlayCheck, parsePlayScript, playSeconds, playVideoPath, renderPlay, type GivenPlay, type PlayDeps, type PlayScript } from "../src/lib/playVideo";
 
 test("遊ぶ様子の動画の台本: 決めた形にそろえ、押す所がない台本は使わない", () => {
   const s = parsePlayScript({
@@ -342,7 +342,7 @@ const fakes = (o: { render?: string[][]; check?: string[][] } = {}) => {
 };
 const saved = (id: number) => {
   const v = db().prepare("SELECT ok, script, check_json FROM play_videos WHERE id = ?").get(id) as { ok: number; script: string; check_json: string };
-  return { ok: v.ok, steps: (JSON.parse(v.script) as PlayScript).steps, check: JSON.parse(v.check_json) as { inherited?: string; issues: string[] } };
+  return { ok: v.ok, steps: (JSON.parse(v.script) as PlayScript).steps, issues: (JSON.parse(v.check_json) as { issues: string[] }).issues };
 };
 
 test("動画の台本の引き継ぎ: ツールを直したあとも、前の版の台本が今の版で動けば、その手順で録画する", async () => {
@@ -353,7 +353,8 @@ test("動画の台本の引き継ぎ: ツールを直したあとも、前の版
   assert.deepEqual(f.renders.map((r) => r.steps), [maker.steps, maker.steps], "AI を呼ぶ前に1回試し、同じ手順で録画する");
   assert.equal(f.writes.length, 1);
   assert.deepEqual(f.writes[0].given, maker);
-  assert.deepEqual([v.ok, v.steps, v.check.inherited], [1, maker.steps, "used"]);
+  assert.deepEqual([v.ok, v.steps], [1, maker.steps]);
+  assert.equal(inheritedPlayScript(pid, 2, "<p>v2</p>")?.failed, false);
 });
 
 test("動画の台本の引き継ぎ: 今の版で動かなければ、その台本とできなかった手順を渡して AI に書き直させる", async () => {
@@ -364,7 +365,7 @@ test("動画の台本の引き継ぎ: 今の版で動かなければ、その台
   assert.equal(f.writes[0].given, undefined);
   assert.deepEqual(f.writes[0].prev?.steps, maker.steps);
   assert.deepEqual(f.writes[0].issues, ["1番目の「割る」が見つからなかった"]);
-  assert.deepEqual([v.ok, v.steps, v.check.inherited], [1, [{ do: "click", target: "AIの手順1" }], undefined]);
+  assert.deepEqual([v.ok, v.steps], [1, [{ do: "click", target: "AIの手順1" }]]);
 });
 
 test("動画の台本の引き継ぎ: 確かめに落ちたら AI に手順も直させ、同じ版ではもう使わない", async () => {
@@ -374,9 +375,30 @@ test("動画の台本の引き継ぎ: 確かめに落ちたら AI に手順も�
   const v = saved(await makeOnce(pid, undefined, undefined, f.deps));
   assert.equal(f.writes[1].given, undefined, "撮り直しでは手順を決めつけない");
   assert.deepEqual(f.writes[1].issues, ["結果が見えない"]);
-  assert.deepEqual([v.ok, v.check.inherited, v.check.issues], [0, "failed", ["まだ見えない"]]);
-  assert.equal(inheritedPlayScript(pid, 2, "<p>v2</p>"), null);
-  assert.deepEqual(inheritedPlayScript(pid, 3, "<p>v3</p>"), maker, "次の版では、また試す");
+  assert.deepEqual([v.ok, v.issues], [0, ["まだ見えない"]]);
+  assert.equal(inheritedPlayScript(pid, 2, "<p>v2</p>")?.failed, true);
+  assert.equal(inheritedPlayScript(pid, 3, "<p>v3</p>")?.failed, false, "次の版では、また試す");
+  // もう一度作ると、試しの録画をせず、AI が書く
+  const again = fakes();
+  await makeOnce(pid, undefined, undefined, again.deps);
+  assert.deepEqual([again.renders.length, again.writes[0].given], [1, undefined]);
+  // 運営者の指示があるときは、落ちた台本でも、書き直しの元として渡す（PR #355 の ai-review の指摘）
+  const hinted = fakes();
+  await makeOnce(pid, undefined, "結果を長く見せる", hinted.deps);
+  assert.deepEqual([hinted.writes[0].given, hinted.writes[0].prev?.steps], [undefined, maker.steps]);
+  // 台本を入れ直したら、落ちた印は消える
+  savePlayScript(pid, "<p>v1</p>", maker);
+  assert.equal(inheritedPlayScript(pid, 2, "<p>v2</p>")?.failed, false);
+});
+
+test("動画の台本の引き継ぎ: 落ちたことは、撮り直しが途中で失敗しても残る（PR #355 の ai-review の指摘）", async () => {
+  const pid = toolProject("<p>v2</p>");
+  savePlayScript(pid, "<p>v1</p>", maker);
+  const f = fakes({ check: [["結果が見えない"]] });
+  const write = f.deps.write;
+  f.deps.write = async (...a) => { if (f.writes.length) throw new Error("AI の呼び出しに失敗"); return write(...a); };
+  await assert.rejects(makeOnce(pid, undefined, undefined, f.deps), /AI の呼び出しに失敗/);
+  assert.equal(inheritedPlayScript(pid, 2, "<p>v2</p>")?.failed, true);
 });
 
 test("動画の台本の引き継ぎ: 今の版の台本があればそれを使い、運営者の指示があれば、前の台本を元に AI が書き直す", async () => {
@@ -389,9 +411,8 @@ test("動画の台本の引き継ぎ: 今の版の台本があればそれを使
   const now: GivenPlay = { hook: "今の版", steps: [{ do: "click", target: "今のボタン" }] };
   savePlayScript(pid, "<p>v2</p>", now);
   const f = fakes({ check: [["直す所"]] });
-  const v = saved(await makeOnce(pid, undefined, undefined, f.deps));
+  await makeOnce(pid, undefined, undefined, f.deps);
   assert.deepEqual(f.writes.map((w) => w.given), [now, now], "今の版の台本は、撮り直しでも手順を変えない");
-  assert.equal(v.check.inherited, undefined);
 });
 
 test("動画の台本を書く AI には、手順を書くときツールの全文を渡す。時間の決まりは、書く AI と確かめる AI で同じ", () => {
@@ -404,6 +425,34 @@ test("動画の台本を書く AI には、手順を書くときツールの全�
   assert.match(sys, /幅360px・高さ510px/);
   assert.match(sys, /要素を隠す・画面を切り取ることはできない/);
   assert.match(sys, /いちばん見せたい場面.*結果が見えていないとはしない/);
+});
+
+test("遊ぶ様子の動画: 最後の早送りが15秒に収まらなくても、入る分は早送りし、最後のコマは切ったあとの動画から取る（PR #355 の ai-review の指摘）", async (t) => {
+  assert.deepEqual(waitWithin({ do: "wait", ms: 1500 }, 1), { do: "wait", ms: 1000 });
+  assert.deepEqual(waitWithin({ do: "wait", ms: 500 }, 1), { do: "wait", ms: 500 });
+  assert.deepEqual(waitWithin({ do: "wait", ms: 15_000, fast: 8 }, 1), { do: "wait", ms: Math.floor(8000 / fastSlack(8)), fast: 8 });
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  if (spawnSync("ffmpeg", ["-version"]).status !== 0) return t.skip("ffmpeg がない");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "play-cut-"));
+  const out = path.join(dir, "c.mp4");
+  // 始めてから16秒（ツールの中の時間）で、画面が緑になる。早送りしなければ、15秒の動画の中では緑にならない
+  const html = `<button>始める</button><script>document.querySelector("button").onclick=function(){setTimeout(function(){document.body.style.background="#00c000"},16000)}</script>`;
+  try {
+    const r = await renderPlay({ hook: "x", caption: "c", steps: [{ do: "click", target: "始める" }, { do: "wait", ms: 3000 }, { do: "wait", ms: 3000 }, { do: "wait", ms: 3000 }, { do: "wait", ms: 15_000, fast: 8 }] }, html, {}, "切る", out);
+    assert.deepEqual(r.failed, []);
+    assert.equal(r.shots.length, 3);
+    // 最後のコマは、動画の終わりのコマと同じ
+    const ref = path.join(dir, "ref.jpg");
+    spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-threads", "1", "-sseof", "-0.3", "-i", out, "-frames:v", "1", "-q:v", "3", ref]);
+    assert.ok(r.shots[2].equals(fs.readFileSync(ref)), "最後のコマが、動画の終わりのコマと違う");
+    const px = spawnSync("ffmpeg", ["-loglevel", "error", "-i", ref, "-vf", "crop=2:2:540:1500,scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).stdout;
+    assert.ok(px[1] > 140 && px[0] < 90 && px[2] < 90, `早送りが届いていない（最後のコマの色 ${[...px].join(",")}）`);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["c.mp4", "ref.jpg"], "取り出したコマのファイルを残さない");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("遊ぶ様子の動画: スマホと同じく指で触る画面として録画する（パソコン向けの説明が映らない。#86）", async (t) => {
