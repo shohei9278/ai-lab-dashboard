@@ -449,10 +449,15 @@ test("広がる: 設計書から作り直した版を公開したら、判定を
     return id;
   };
   try {
-    // 公開に失敗したら、印を残す（次に公開したときに、また数え直す）
+    // 公開に失敗したら、印を残し、判定の起点と数字は変えない。公開できるまでは判定しない（PR #358 の ai-review の指摘）
     const id = old(1);
+    const origin = () => { const p = getProject(id)!; return [p.redesign, p.resumed_at, p.judged_visits, p.spread_base_at, spreadJudgeAtMs(p)]; };
+    const was = origin();
     await announcePublish(id);
-    assert.equal(getProject(id)!.redesign, 1);
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'publish-error'").get(id));
+    assert.deepEqual(origin(), was);
+    assert.equal(await maybeAutoJudge(id), false);
+    assert.equal(getProject(id)!.stage, "live");
     fail = false;
     await announcePublish(id);
     const p = getProject(id)!;

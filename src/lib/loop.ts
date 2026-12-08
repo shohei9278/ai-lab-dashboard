@@ -3555,17 +3555,14 @@ export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = ca
   }
 }
 
+// 設計書から作り直した版ができていて、まだ公開できていないか。この間は判定しない（maybeAutoJudge）
+// 作り直している間に、今の版をもう一度公開した（イラストの描き直しなど）ときは、作り直した版が出たとみなさない
+const redesignWaiting = (p: Pick<ProjectRow, "redesign" | "lp_version" | "public_version">) => p.redesign === 1 && p.lp_version !== p.public_version;
+
 // 公開の承認・自動改善のあと: 公開用サイトにLPを載せる。設定がなければ手動公開の前提で記録だけ残す
 export async function announcePublish(projectId: number) {
   const p = getProject(projectId)!;
-  // 設計書から作り直した版は、前の版の日数・数字で判定しない（#90 は、前の版の訪問2人のまま3日がたつので、作り直した版を出した直後にお休みになるところだった。12/8）
-  // 集客中にしてから公開が終わるまでの間に判定が動かないよう、公開の前に数え直す。印は、公開できたときだけ消す（失敗したら、次に公開したときにまた数え直す）
-  // 作り直している間に、今の版をもう一度公開した（イラストの描き直しなど）ときは、作り直した版が出たとみなさない
-  const redesigned = p.redesign === 1 && p.lp_version !== p.public_version;
-  if (redesigned) {
-    db().prepare("UPDATE projects SET resumed_at = datetime('now'), judged_visits = ?, spread_hit = NULL WHERE id = ?").run(projectTotals(projectId).visits, projectId);
-    markSpreadBase(projectId);
-  }
+  const redesigned = redesignWaiting(p);
   try {
     if (await publishLp(p)) {
       logEvent(projectId, "system", "publish", `第${p.lp_version}版の${p.kind === "tool" ? "ツール" : "LP"}を公開しました: ${publicUrl(projectId) ?? slugOf(projectId)}`);
@@ -3576,7 +3573,12 @@ export async function announcePublish(projectId: number) {
       // 設計書から作り直したときも、前の版の動画は使えないので作る
       if (!p.published_at || redesigned) makePlayVideoOnPublish(p);
       if (redesigned) {
-        db().prepare("UPDATE projects SET redesign = 0 WHERE id = ?").run(projectId);
+        // 作り直した版は、前の版の日数・数字で判定しない（#90 は、前の版の訪問2人のまま3日がたつので、作り直した版を出した直後にお休みになるところだった。12/8）
+        // 公開できてから数え直す（失敗したら、前の版の判定の起点を変えない。PR #358 の ai-review の指摘）
+        db().transaction(() => {
+          db().prepare("UPDATE projects SET redesign = 0, resumed_at = datetime('now'), judged_visits = ?, spread_hit = NULL WHERE id = ?").run(projectTotals(projectId).visits, projectId);
+          markSpreadBase(projectId);
+        })();
         logEvent(projectId, "system", "redesign-live", `設計書から作り直した第${p.lp_version}版を公開したので、判定をここから数え直します`);
       }
       // 初めて公開したときは、「広がる」の判定の起点（遊んだ人・シェアの数）も公開の時点にする（判定日時の起点と同じにするため。PR #225 の ai-review の指摘）
@@ -3772,7 +3774,7 @@ export function earlyJudgeDue(p: ProjectRow, rows: Pick<MetricRow, "day" | "sign
 export async function maybeAutoJudge(projectId: number) {
   const p = getProject(projectId)!;
   const pending = db().prepare("SELECT COUNT(*) AS n FROM approvals WHERE project_id = ? AND status = 'pending'").get(projectId) as { n: number };
-  if (p.stage !== "live" || pending.n > 0) return false;
+  if (p.stage !== "live" || pending.n > 0 || redesignWaiting(p)) return false;
   const s = getSettings();
   // ねらいが「広がる」の案件（育てる段階に入る前）は、決めた日数たったら、遊んだ人・シェアの数と利用率で見る
   // 当たり（遊んだ人・シェアが基準以上か、訪問が下限以上で利用率が目標以上）なら今の判断の流れ（続ける・育てる）へ
