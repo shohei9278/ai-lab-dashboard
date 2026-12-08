@@ -76,6 +76,15 @@ export function switchPublicVersion(projectId: number, version: number, hooks: S
   hooks.switched?.(version);
 }
 
+// 公開サイトにいま出ている版の番号（出ていない・公開用サイトの設定がないときは null。読めなければ投げる）
+// ルーティンの直しで、公開サイトに書き込んだあと手元の切り替えが失敗したかを、見回りが照らすのに使う（plan.ts の retryRoutineImproves。PR #353 のレビューの指摘）
+export async function liveSiteVersion(projectId: number): Promise<number | null> {
+  if (!publishingConfigured()) return null;
+  const { data, error } = await sb().from("lps").select("version, status").eq("slug", slugOf(projectId)).maybeSingle();
+  if (error) throw new Error(`公開中のページを読めませんでした: ${error.message}`);
+  return data && data.status === "published" && data.version != null ? Number(data.version) : null;
+}
+
 // 今のLPの版を公開する（すでに公開中なら新しい版に差し替える）
 export async function publishLp(p: ProjectRow, hooks: SwitchHooks = {}) {
   if (!publishingConfigured() || p.demo || !p.lp) return false;

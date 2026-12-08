@@ -183,7 +183,7 @@ test("ルーティンの直し: 公開後の完了の処理が失敗したら、
     assert.throws(() => finishRoutineImprove(taskId, 2), /test failure/);
     assert.equal(task().status, "held");
     assert.deepEqual(trial(), { status: "open", started_at: null });
-    retryRoutineImproves(); // まだ失敗する間は、承認待ちのまま
+    await retryRoutineImproves(); // まだ失敗する間は、承認待ちのまま
     assert.equal(task().status, "held");
   } finally {
     db().exec("DROP TRIGGER fail_r184");
@@ -193,7 +193,7 @@ test("ルーティンの直し: 公開後の完了の処理が失敗したら、
   const { startTrials } = await import("../src/lib/trials");
   startTrials();
   assert.equal(trial().status, "open");
-  retryRoutineImproves();
+  await retryRoutineImproves();
   const t = db().prepare("SELECT status, result, done_at FROM plan_tasks WHERE id = ?").get(taskId) as { status: string; result: string; done_at: string };
   assert.equal(t.status, "done");
   assert.equal(t.result, "第2版に直して公開した（ルーティン）");
@@ -246,7 +246,7 @@ test("ルーティンの直し: 切り替えたあとにエラーの記録・完
     db().exec("DROP TRIGGER fail_r184e_events");
     db().exec("DROP TRIGGER fail_r184e_tasks");
   }
-  retryRoutineImproves();
+  await retryRoutineImproves();
   assert.equal(state().task, "done");
 });
 
@@ -264,4 +264,86 @@ test("ルーティンの直し: 公開した版の番号を残せなければ、
     db().exec("DROP TRIGGER fail_r184f");
   }
   assert.deepEqual(state(), { publicVersion: 1, published: undefined, approval: "approved", devs: 1, task: "held" });
+});
+
+// 公開サイトへの書き込みは確定したのに、手元の切り替え（と公開した版の番号の記録）が失敗したとき（PR #353 のレビューの指摘）
+// 公開サイトに書き込む前に残した印（publishing_version）から、見回りが公開サイトの版を照らして、手元の切り替え・答え合わせ・予定の完了をやり直す
+const payloadOf = (pid: number) => JSON.parse((db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev'").get(pid) as { payload: string }).payload) as { publishing_version?: number; publishing_at?: string; published_version?: number };
+const ageMarker = (pid: number, min: number) => db().prepare("UPDATE approvals SET payload = json_set(payload, '$.publishing_at', datetime('now', ?)) WHERE project_id = ? AND kind = 'dev'").run(`-${min} minutes`, pid);
+
+test("ルーティンの直し: 公開サイトに書き込んだあとで手元の切り替えが失敗しても、見回りが公開サイトの版を照らして、切り替え・答え合わせ・予定の完了をやり直す", async () => {
+  const { publishRoutineImprove } = await import("../src/lib/loop");
+  const { retryRoutineImproves } = await import("../src/lib/plan");
+  const { switchPublicVersion } = await import("../src/lib/publish");
+  const { pid, taskId, state } = routineSetup("r184g");
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp) VALUES (?, 2, ?)").run(pid, LP);
+  db().prepare("UPDATE approvals SET payload = json_set(payload, '$.improve', json(?)) WHERE project_id = ? AND kind = 'dev'").run(JSON.stringify({ plan: { why: "w", part: "p", metric: "use", minVisits: 20, days: 3, defaulted: [], before: 1 } }), pid);
+  let site = 1;
+  // 公開サイトへの書き込みは成功し、手元の切り替え（公開した版の番号の記録）が失敗する。announcePublish と同じく、エラーは受け流す
+  db().exec("CREATE TRIGGER fail_r184g BEFORE UPDATE ON approvals WHEN json_extract(NEW.payload, '$.published_version') IS NOT NULL BEGIN SELECT RAISE(ABORT, 'mark failure'); END");
+  try {
+    await publishRoutineImprove(pid, 2, { plan: PLAN, taskId }, async (id, v, _plan, hooks) => {
+      site = v;
+      try { switchPublicVersion(id, v, hooks); } catch { /* announcePublish が受け流す */ }
+      return { kind: "held", detail: "" };
+    });
+  } finally {
+    db().exec("DROP TRIGGER fail_r184g");
+  }
+  // 公開サイトは第2版なのに、手元は第1版・予定は承認待ちのまま。書き込む前の印だけが残っている
+  assert.deepEqual(state(), { publicVersion: 1, published: undefined, approval: "approved", devs: 1, task: "held" });
+  assert.equal(payloadOf(pid).publishing_version, 2);
+  const readSite = async () => site;
+  // 印を付けてすぐは、公開の途中かもしれないので触らない
+  await retryRoutineImproves(readSite);
+  assert.equal(state().task, "held");
+  // 10分を過ぎたら、公開サイトの版を照らしてそろえる
+  ageMarker(pid, 11);
+  await retryRoutineImproves(readSite);
+  assert.deepEqual(state(), { publicVersion: 2, published: 2, approval: "approved", devs: 1, task: "done" });
+  assert.ok((db().prepare("SELECT improve_check FROM lp_versions WHERE project_id = ? AND version = 2").get(pid) as { improve_check: string | null }).improve_check);
+});
+
+test("ルーティンの直し: 書き込む前の印があっても、公開サイトの版が違うまま30分を過ぎたら、出なかったとして印を消す（予定は承認待ちのまま）", async () => {
+  const { markRoutinePublishing, retryRoutineImproves } = await import("../src/lib/plan");
+  const { pid, taskId, state } = routineSetup("r184h");
+  markRoutinePublishing(taskId, 2);
+  const readSite = async () => 1;
+  ageMarker(pid, 11);
+  await retryRoutineImproves(readSite);
+  assert.equal(payloadOf(pid).publishing_version, 2);
+  ageMarker(pid, 31);
+  await retryRoutineImproves(readSite);
+  assert.equal(payloadOf(pid).publishing_version, undefined);
+  assert.deepEqual(state(), { publicVersion: 1, published: undefined, approval: "approved", devs: 1, task: "held" });
+  // 公開サイトを読めないときは、印を残して次の見回りを待つ（投げない）
+  markRoutinePublishing(taskId, 2);
+  ageMarker(pid, 31);
+  await retryRoutineImproves(async () => { throw new Error("read failure"); });
+  assert.equal(payloadOf(pid).publishing_version, 2);
+});
+
+test("ルーティンの直し: 見回りで完了の処理とエラーの記録が両方失敗しても投げず、次の予定と、ふだんの計画の処理へ進む", async () => {
+  const { markRoutinePublished, retryRoutineImproves, runPlanTasks } = await import("../src/lib/plan");
+  const a = routineSetup("r184i");
+  const b = routineSetup("r184j");
+  markRoutinePublished(a.taskId, 2);
+  markRoutinePublished(b.taskId, 2);
+  const keep = getSettings();
+  saveSettings({ dailyPlan: false });
+  db().exec(`CREATE TRIGGER fail_r184i_task BEFORE UPDATE ON plan_tasks WHEN OLD.id = ${a.taskId} BEGIN SELECT RAISE(ABORT, 'task failure'); END`);
+  db().exec("CREATE TRIGGER fail_r184i_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'log failure'); END");
+  try {
+    await retryRoutineImproves(async () => null);
+    assert.equal(a.state().task, "held");
+    assert.equal(b.state().task, "done");
+    // ふだんの計画の処理（runPlanTasks）も、見回りの失敗で止まらない
+    await runPlanTasks();
+  } finally {
+    db().exec("DROP TRIGGER fail_r184i_task");
+    db().exec("DROP TRIGGER fail_r184i_events");
+    saveSettings({ dailyPlan: keep.dailyPlan });
+  }
+  await retryRoutineImproves(async () => null);
+  assert.equal(a.state().task, "done");
 });

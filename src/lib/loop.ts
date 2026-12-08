@@ -39,7 +39,7 @@ import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineF
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
-import { BOTTLENECK_LABEL, finishRoutineImprove, markRoutinePublished, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
+import { BOTTLENECK_LABEL, finishRoutineImprove, markRoutinePublished, markRoutinePublishing, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
@@ -3073,7 +3073,8 @@ async function publishImproved(projectId: number, version: number, plan: Improve
 // 公開中の版を切り替えた時点を境に、エラーの扱いを分ける（PR #353 のレビューの指摘）
 // - 切り替える前の失敗: これまでどおり投げる（startDevUpload の catch が開発待ちに戻し、同じHTMLを入れ直せる）
 // - 切り替えたあとの失敗（答え合わせの記録・予定・教訓・試しの完了の処理・エラーの記録）: 投げない。公開した版と開発待ちの承認はそのまま
-// 頼んだ予定の番号（taskId）があれば、公開した版の番号を、切り替えと同じトランザクションで開発待ちに残す（plan.ts の markRoutinePublished）
+// 頼んだ予定の番号（taskId）があれば、公開サイトに書き込む前に公開しようとしている版の番号を（markRoutinePublishing）、
+// 公開した版の番号を切り替えと同じトランザクションで（markRoutinePublished）、開発待ちに残す
 // 予定を「済み」にし、それを待っていた試しを数え始める処理は、その記録から5分ごとの見回り（plan.ts の retryRoutineImproves）がやり直せる
 // 人の承認に回った・公開中の版が替わらなかったときは、予定は承認待ち（held）のまま
 export async function publishRoutineImprove(projectId: number, version: number, improve: { plan: ImproveCheck; taskId?: number },
@@ -3084,6 +3085,9 @@ export async function publishRoutineImprove(projectId: number, version: number, 
     inSwitch: (v) => { if (taskId && v === version) markRoutinePublished(taskId, v); },
     switched: (v) => { if (v === version) switched = true; },
   };
+  // 公開サイトに書き込む前に、公開しようとしている版の番号を残す（書き込んだあとで手元の切り替えが失敗しても、見回りが照らしてやり直せるように）
+  // 残せなければ、公開サイトに書き込む前の失敗として投げる（開発待ちに戻す）
+  if (taskId) markRoutinePublishing(taskId, version);
   try {
     await publish(projectId, version, improve.plan, hooks);
   } catch (e) {
