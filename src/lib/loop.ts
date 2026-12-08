@@ -2376,7 +2376,15 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
     const r = await publishImproved(projectId, version, opts.improve.plan);
     // 公開中の版が替わったら、頼んだ朝の計画の予定を「済み」にし、それを待っていた試しを数え始める（提案箱 #184。plan.ts）
     // 人の承認に回った・公開中の版が替わらなかったときは、予定は承認待ち（held）のまま
-    if (r.kind === "published" && opts.improve.taskId && r.version) finishRoutineImprove(opts.improve.taskId, r.version);
+    // 公開したあとの完了の処理の失敗は、取り込みの失敗ではない（開発待ちに戻さない。startDevUpload の catch に届かないよう、ここで受け止める）
+    // 公開した版の番号は開発待ちに残っているので、5分ごとの見回り（plan.ts の retryRoutineImproves）が完了の処理だけをやり直す（PR #353 のレビューの指摘）
+    if (r.kind === "published" && opts.improve.taskId && r.version) {
+      try {
+        finishRoutineImprove(opts.improve.taskId, r.version);
+      } catch (e) {
+        logEvent(projectId, "system", "plan-task-error", `第${r.version}版は公開しましたが、朝の計画の予定を済みにする処理でエラー（見回りでやり直します）: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+      }
+    }
     return;
   }
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）

@@ -164,3 +164,36 @@ test("ルーティンの直し: 開発待ちを閉じて30分を過ぎても予�
   startTrials();
   assert.equal((db().prepare("SELECT status FROM plan_trials WHERE id = ?").get(trialId) as { status: string }).status, "expired");
 });
+
+// 公開したあとの完了の処理が途中で失敗しても、予定・教訓・試しの更新はまとめて戻り、公開した版の番号で見回りがやり直す（PR #353 のレビューの指摘）
+test("ルーティンの直し: 公開後の完了の処理が失敗したら、予定は承認待ちのまま戻り、見回り（retryRoutineImproves）が公開した版で済みにする", async () => {
+  const { finishRoutineImprove, retryRoutineImproves } = await import("../src/lib/plan");
+  const pid = addLiveTool();
+  const planId = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(`r184c-${pid}`).lastInsertRowid);
+  const taskId = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '09:30', 'improve', ?, 'held')").run(planId, pid).lastInsertRowid);
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status, decided_at) VALUES (?, 'dev', 'p', 'r', ?, 'approved', datetime('now'))").run(pid, JSON.stringify({ plan_task_id: taskId }));
+  const trialId = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches) VALUES (?, ?, datetime('now'), 'q', 'c', 'conversions', datetime('now', '+2 days'), 48, 20, '[]')").run(planId, pid).lastInsertRowid);
+  const task = () => db().prepare("SELECT status FROM plan_tasks WHERE id = ?").get(taskId) as { status: string };
+  const trial = () => db().prepare("SELECT status, started_at FROM plan_trials WHERE id = ?").get(trialId) as { status: string; started_at: string | null };
+  // 試しを数え始める所で失敗させる
+  db().exec("CREATE TRIGGER fail_r184 BEFORE UPDATE ON plan_trials BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+  try {
+    assert.throws(() => finishRoutineImprove(taskId, 2), /test failure/);
+    assert.equal(task().status, "held");
+    assert.deepEqual(trial(), { status: "open", started_at: null });
+    retryRoutineImproves(); // まだ失敗する間は、承認待ちのまま
+    assert.equal(task().status, "held");
+  } finally {
+    db().exec("DROP TRIGGER fail_r184");
+  }
+  // 30分を過ぎても、公開した版の番号が残っているので、試しは閉じずに待つ
+  db().prepare("UPDATE approvals SET decided_at = datetime('now', '-31 minutes') WHERE project_id = ? AND kind = 'dev'").run(pid);
+  const { startTrials } = await import("../src/lib/trials");
+  startTrials();
+  assert.equal(trial().status, "open");
+  retryRoutineImproves();
+  const t = db().prepare("SELECT status, result, done_at FROM plan_tasks WHERE id = ?").get(taskId) as { status: string; result: string; done_at: string };
+  assert.equal(t.status, "done");
+  assert.equal(t.result, "第2版に直して公開した（ルーティン）");
+  assert.equal(trial().started_at, t.done_at);
+});

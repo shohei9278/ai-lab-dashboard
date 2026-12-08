@@ -952,6 +952,8 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
 
 // 5分ごとの見回りから呼ぶ。時刻が来た予定を、1回に1件だけ実行する（投稿が固まらないように）
 export async function runPlanTasks(): Promise<void> {
+  // 公開できたのに完了の処理が残った、ルーティンの直しの予定を先に済ませる（DBだけの処理なので、計画や緊急停止の設定に関わらず）
+  retryRoutineImproves();
   const s = getSettings();
   if (!s.dailyPlan || s.killSwitch) return;
   const now = jstNow();
@@ -986,13 +988,37 @@ export async function runPlanTasks(): Promise<void> {
 // ルーティンに頼んだ朝の計画の直しが、人の承認なしで差し替えられて公開されたときに呼ぶ（loop.ts の prepareLp。提案箱 #184）
 // 承認待ち（held）のままだと、/plan と翌朝の材料が「未公開」と読み、直しを待っていた試しも「届かなかった」で閉じていた
 // 予定を「済み」にし、教訓を見て変えた予定なら使い方を残し、それを待っていた試しを数え始める
+// 先に、公開した版の番号を開発待ち（plan_task_id）に残す。完了の処理が途中で失敗しても、見回り（retryRoutineImproves）がその版でやり直せるように（PR #353 のレビューの指摘）
 export function finishRoutineImprove(taskId: number, version: number) {
-  const t = db().prepare("SELECT * FROM plan_tasks WHERE id = ? AND kind = 'improve' AND status = 'held'").get(taskId) as TaskRow | undefined;
-  if (!t) return;
-  db().prepare("UPDATE plan_tasks SET status = 'done', result = ?, done_at = datetime('now') WHERE id = ? AND status = 'held'").run(`第${version}版に直して公開した（ルーティン）`, t.id);
-  if (t.lessons) taskLessons(t, version);
-  startTrials();
-  logEvent(t.project_id, "ai", "plan-task", `今日の計画の予定「${t.at_time} ${TASK_KIND_LABEL[t.kind]}」: 済み（ルーティンが直した第${version}版を公開した）`);
+  db().prepare("UPDATE approvals SET payload = json_set(payload, '$.published_version', ?) WHERE kind = 'dev' AND json_valid(payload) AND json_extract(payload, '$.plan_task_id') = ?").run(version, taskId);
+  completeRoutineImprove(taskId, version);
+}
+
+// 予定・教訓・試しの更新を1つのトランザクションで行う（途中で失敗したら全部戻し、予定は承認待ちのまま残るので、同じ版でやり直せる）
+function completeRoutineImprove(taskId: number, version: number) {
+  const done = db().transaction(() => {
+    const t = db().prepare("SELECT * FROM plan_tasks WHERE id = ? AND kind = 'improve' AND status = 'held'").get(taskId) as TaskRow | undefined;
+    if (!t) return null;
+    db().prepare("UPDATE plan_tasks SET status = 'done', result = ?, done_at = datetime('now') WHERE id = ? AND status = 'held'").run(`第${version}版に直して公開した（ルーティン）`, t.id);
+    if (t.lessons) taskLessons(t, version);
+    startTrials();
+    return t;
+  })();
+  if (done) logEvent(done.project_id, "ai", "plan-task", `今日の計画の予定「${done.at_time} ${TASK_KIND_LABEL[done.kind]}」: 済み（ルーティンが直した第${version}版を公開した）`);
+}
+
+// 5分ごとの見回りから呼ぶ: 公開できたのに完了の処理が失敗して承認待ちのまま残った予定を、公開した版の番号でやり直す（PR #353 のレビューの指摘）
+export function retryRoutineImproves() {
+  const rows = db().prepare(`SELECT k.id AS id, json_extract(a.payload, '$.published_version') AS version FROM plan_tasks k JOIN approvals a ON a.kind = 'dev' AND a.project_id = k.project_id
+    AND json_valid(a.payload) AND json_extract(a.payload, '$.plan_task_id') = k.id AND json_extract(a.payload, '$.published_version') IS NOT NULL
+    WHERE k.kind = 'improve' AND k.status = 'held'`).all() as { id: number; version: number }[];
+  for (const r of rows) {
+    try {
+      completeRoutineImprove(r.id, Number(r.version));
+    } catch (e) {
+      logEvent(null, "system", "plan-task-error", `ルーティンの直しの完了の処理（予定 ${r.id}・第${r.version}版）のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+    }
+  }
 }
 
 // 人が予定を取りやめる
