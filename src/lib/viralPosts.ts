@@ -959,9 +959,14 @@ export function reactionText(rx: ViralReaction | undefined): string {
   return `${top ? ` / 反応で語られた瞬間: ${top}` : ""}${rx.share_form ? ` / シェアの形: ${rx.share_form}` : ""}`;
 }
 
+// 見せ方（最初の画面と投稿から読んだもの）と、活かせること。まとめには書いていたのに、アイデア出しの文に入っていなかった
+// （12/8 に運営者が「渡し忘れてるものとかないよね」と聞き、実際に送る文を組み立てて見つけた）
+// 遊んでいる画面の記録がある投稿では、見せ方はその記録に任せる（同じことを2度渡さない）
+const ideaLookText = (a: ViralAnalysis) => `${a.visual && !playText(a.play) ? ` / 見せ方: ${a.visual}` : ""}${a.takeaway ? ` / 活かせること: ${a.takeaway}` : ""}`;
+
 export function viralIdeaText(ideaList: IdeaViral[]): string {
   if (!ideaList.length) return "";
-  return `\n\n最近Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど。参考にしてよいが、合わなければ使わない。何が受けたか・どんな気持ちに応えたか・使われる仕組みは、別の対象者や別の題材に応用してよい。ただし同じものを作らない。名前・見た目・機能の組み合わせをそのまま写さない。［運営者が選んだ］は、運営者が面白いと思って選んだ投稿で、合うときは重く見てよいが、合わなければ使わない。切り口を実際に借りた案だけ、viral_used に投稿の番号を書く。何も借りない案があってよい）:\n${external(ideaList.map((a) => `- 【投稿${a.id}】${a.manual ? "［運営者が選んだ］" : ""}${a.aim ? `［${VIRAL_AIMS[a.aim]}］` : ""}${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}${reactionText(a.reaction)}${playText(a.play)}`).join("\n"))}`;
+  return `\n\n最近Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど。参考にしてよいが、合わなければ使わない。何が受けたか・どんな気持ちに応えたか・使われる仕組みは、別の対象者や別の題材に応用してよい。ただし同じものを作らない。名前・見た目・機能の組み合わせをそのまま写さない。［運営者が選んだ］は、運営者が面白いと思って選んだ投稿で、合うときは重く見てよいが、合わなければ使わない。切り口を実際に借りた案だけ、viral_used に投稿の番号を書く。何も借りない案があってよい）:\n${external(ideaList.map((a) => `- 【投稿${a.id}】${a.manual ? "［運営者が選んだ］" : ""}${a.aim ? `［${VIRAL_AIMS[a.aim]}］` : ""}${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}${ideaLookText(a)}${reactionText(a.reaction)}${playText(a.play)}`).join("\n"))}`;
 }
 
 export function viralHints(kind: "idea" | "sns" | "page" | "tool"): string {
