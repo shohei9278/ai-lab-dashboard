@@ -3,13 +3,13 @@
 import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 import { jstDateTime } from "@/lib/format";
 
-type Test = { ok: boolean; skipped?: string; errors: string[]; clicked: number; changed: boolean; overflow: boolean; used?: boolean; fps?: { value: number; ok: boolean }; screenshot?: string; firstShotError?: string; at: string };
+type Test = { ok: boolean; skipped?: string; errors: string[]; clicked: number; changed: boolean; overflow: boolean; used?: boolean; fps?: { value: number | null; ok: boolean; error?: string }; screenshot?: string; firstShotError?: string; at: string };
 
 // 動くツールの、ブラウザでの自動テストの結果（スマホ幅で開いて、ボタンなどを押してみる）
 export function ToolTestCard({ id, version, test, author }: { id: number; version: number; test: Test | null; author: { label: string; rewrites: number | null } | null }) {
   const { run, busy, error } = useLoopAction();
   const issues = test && !test.skipped
-    ? [...test.errors, ...(test.clicked > 0 && !test.changed ? ["押しても画面が変わらない"] : []), ...(test.clicked === 0 ? ["押せる所が見つからない"] : []), ...(test.overflow ? ["スマホ幅で横にはみ出している"] : []), ...(test.clicked > 0 && test.used === false ? ["操作しても「使った」と数えられない（計測に届かない）"] : []), ...(test.fps && !test.fps.ok ? [`3D の描画が重い（GPU のないテストのブラウザで1秒に${test.fps.value}コマ。宣伝の動画がカクカクになる）`] : [])]
+    ? [...test.errors, ...(test.clicked > 0 && !test.changed ? ["押しても画面が変わらない"] : []), ...(test.clicked === 0 ? ["押せる所が見つからない"] : []), ...(test.overflow ? ["スマホ幅で横にはみ出している"] : []), ...(test.clicked > 0 && test.used === false ? ["操作しても「使った」と数えられない（計測に届かない）"] : []), ...(test.fps && !test.fps.ok ? [test.fps.error !== undefined ? `3D の描く速さを測れなかった（${test.fps.error}）` : `3D の描画が重い（GPU のないテストのブラウザで1秒に${test.fps.value}コマ。宣伝の動画がカクカクになる）`] : [])]
     : [];
   return (
     <section className="card space-y-3 p-4">
