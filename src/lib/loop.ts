@@ -29,7 +29,8 @@ import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverAp
 import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 // 伸びるものの傾向の週のまとめを、アイデア出し・採点・設計書に渡す（12/7 に運営者が決めた。viralTrends.ts）
-import { trendUseText } from "./viralTrends";
+import { funPlacePlan, trendUseText } from "./viralTrends";
+import { FUN_PLACES, FUN_PLACE_RULE, FUN_PLACE_SCORE_RULE, attachFunPlaces, funPlaceDesignText, parseFunPlace, shuffled, type FunPlace } from "./funTraits";
 import { seasonalContext } from "./season";
 import { trendsText } from "./trends";
 import { withIllustration } from "./illustration";
@@ -90,6 +91,7 @@ export type Idea = {
   missing_declared?: boolean; // 足りない仕組みに何か書いてあったか（保存するときに付ける。形が正しくなくても true。explore.ts の normalizeIdeaMissing）
   aim?: Aim; // ねらい（aims.ts）。形（kind）はねらいから決まる
   genre?: string; // ジャンル（短い言葉）
+  fun_place?: FunPlace; // 割り当てた面白さの置き場（「広がる」の案だけ。funTraits.ts の attachFunPlaces で付ける）
 };
 
 // 出し方ごとの呼び方と、成果の数え方
@@ -401,7 +403,7 @@ export function ideaMaterials(withWants: boolean, mark = true, withViral = true)
 }
 
 // materials: その回のはじめに選んだ投稿と声。渡されなければ、ここで一度だけ選び、文と番号の確かめの両方に同じものを使う（PR #312 の ai-review の指摘）
-export async function askIdeas(theme: string, count: number, modelId?: string, alsoExisting: string[] = [], deepOnly = false, aims: Aim[] = [], explore = false, genreOnce?: string, mechanism?: IdeaMechanism, exploreMissing: boolean[] = [], materials?: IdeaMaterials): Promise<Idea[]> {
+export async function askIdeas(theme: string, count: number, modelId?: string, alsoExisting: string[] = [], deepOnly = false, aims: Aim[] = [], explore = false, genreOnce?: string, mechanism?: IdeaMechanism, exploreMissing: boolean[] = [], materials?: IdeaMaterials, places: FunPlace[] = []): Promise<Idea[]> {
   const s = getSettings();
   const mats = materials ?? (explore ? { viral: [], wants: [] } : ideaMaterials(wantsAimed(aims)));
   // ツールを全部じっくり案件として作るときは、AI に「ふつうの tool か、じっくり案件か」を選ばせない（allToolsDeep。11/28 に運営者が決めた）
@@ -410,6 +412,9 @@ export async function askIdeas(theme: string, count: number, modelId?: string, a
     ? `- tool は、全部じっくり案件として作る: AIが設計書を書き、開発担当（Claude Code）がブラウザで確かめながら時間をかけて作り込む（直近7日の件数の上限はない。開発待ちがたまっているあいだは、新しいツールの案件を作らない）。コードは${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで、Google Fonts が使える。小さく縮めずに、deep に何を作り込むか（見せ方・演出・データの大きさなど）を必ず書く`
     : `- じっくり案件（tool のみ）: ふつうの tool の制限（40,000文字まで・データは代表的なものだけ・フォントなし・AIが1回で書き上げる）を外し、時間をかけて作り込む枠（直近7日で${s.deepPerWeek}件まで）。AIが設計書を書き、開発担当（Claude Code）がブラウザで確かめながら作る。コードは${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで、Google Fonts が使える。制限のせいで小さく縮めるしかない案は、縮めずに deep に何を作り込むか（見せ方・演出・データの大きさなど）を書いて出してよい。deep は、ふつうの tool では面白さが出ない案だけに書く`;
   if (aims.length) count = aims.length;
+  // 「広がる」の枠に、割り当てた置き場を順に当てる（places は「広がる」の枠の順）
+  let placeAt = 0;
+  const placeOf = aims.map((a) => (a === "spread" ? places[placeAt++] : undefined));
   const genres = ideaGenresFor(s.ideaGenres, genreOnce);
   // 最近14日の案件のジャンル（重なりを除いて全部、新しい順）
   const recentGenres = (db().prepare("SELECT genre, MAX(id) AS last FROM projects WHERE demo = 0 AND genre IS NOT NULL AND created_at >= datetime('now', '-14 days') GROUP BY genre ORDER BY last DESC").all() as { genre: string }[]).map((r) => r.genre);
@@ -446,7 +451,7 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
 - useful・demand: まず「誰の、どんな困りごとか」を決め、次に「その人に最初にどう届けるか」を決める
 - spread: まず「1秒で分かって触りたくなる仕掛け」と「人に見せたくなる結果・オチ」を決め、次に「どんな投稿（短い動画の最初の1秒・結果の画像）で広がるか」を決める。target にはそれを面白がる人、problem には、その人のどんな気持ち（あるある・好奇心・見せたい気持ちなど）に刺さるかを書く（困りごとでなくてよい）
 - return: まず「毎日変わる理由」と「明日も来たくなる仕組み」を決め、次に届け方を決める。problem には、毎日来る動機を書く
-条件:
+${places.length ? `${FUN_PLACE_RULE}\n` : ""}条件:
 - 既にある案件が特定の時期や行事に偏っているときは、件数のうち1件以上はそれとは別の題材にする
 - 医療・法律・金融など、規制が強い領域や専門資格が必要な領域は避ける（tool でも、診断の形で助言をしない）
 - 誇大な約束はしない
@@ -461,9 +466,9 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
 - 最初の利用者にどう届くかも、一緒に考える。広告は使わず、フォロワーがほぼいないSNSアカウント（X・Threads・Bluesky への自動投稿ができる）と、運営者の手作業でできる範囲で。「SNSで宣伝する」のような曖昧な書き方ではなく、その対象者がすでに集まっている具体的な場所（検索される言葉・ハッシュタグ・コミュニティ・時期の話題など）と、そこでの見せ方を書く。他人の投稿やQ&Aサイトの質問に、宣伝のための返信・回答をする案や、知らない人へのDM・個別の勧誘は出さない（スパム扱いされやすいため）
 - 自分の投稿だけ（フォロワーほぼ0では、ほとんど表示されない）にせず、運営者が手でできる直接の接点を最低1つ、数つきで channel に入れる（first_test には書かない）。例: 対象の人が集まるコミュニティ・グループの管理者に、紹介してよいか相談する（2か所）/ 対象に当てはまる知人に使ってもらい、感想を聞く（3人）/ ルールで紹介が認められている場（自己紹介・成果物の共有の場など）に1回だけ載せる
 過去の教訓がある場合は必ず踏まえ、既にある案件と重複しないこと（撤退・お休みしたものも含む。題名が違っても、題材と遊び方・使い方（何を、どう操作して、何が起きるか）が同じなら重複とみなす）。教訓の確かさが「低」のものは仮説として扱い、それだけで題材や対象者を避けない。「最近出た案」と同じ題材・同じ困りごとの言い換えも出さない（別の対象者・別の困りごとを探す）。
-形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）","kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（運営者が手で行う直接の接点も、ここに数つきで書く）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"days":訪問が少なくても判断する日数,"why":"この案件だけ日数を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない。判断に入る訪問は目標の率から決まるので書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"viral_used":[投稿の番号]（伸びた投稿から切り口を実際に借りたときだけ。借りていなければ空の配列。何も借りない案があってよい）,"alternative":"代わりになる既存の無料サービスの名前と、それとの違い","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るとき・使うとねらいに明らかに効くときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store は、みんなの投票（決めた選択肢から選んだ人数）・スコアの順位・遊んだ人数を見せるとき（自由な文は保存できない。人が許すまで作り始めない）。api は、外のサービスのデータを呼ぶとき（下の API の決まりを api に書く。人が承認するまで作り始めず、却下されたら案件は終わる））","what":"何が要るか（短く）","why":"なぜ要るか","api":{API の決まり（kind が api のときだけ）}}],${explore ? `"missing":[{"what":"今ない仕組みで、何が要るか","why":"ねらいにどう効くか","how":"どう作れば足りるか（ページの窓口・公開サイトのサーバー・データの置き場など）","human":"人の作業（契約・鍵・審査・お金など。なければ「なし」とだけ書く）"}]（今ない仕組みが要るときだけ）,` : ""}"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"},"lib_wish":{"name":"使いたいライブラリの名前（一覧にないもので、あるときだけ）","purpose":"何に使うか"}}]}`,
+形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）",${places.length ? `"fun_place":"割り当てた面白さの置き場のキー（割り当てのある案だけ）",` : ""}"kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（運営者が手で行う直接の接点も、ここに数つきで書く）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"days":訪問が少なくても判断する日数,"why":"この案件だけ日数を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない。判断に入る訪問は目標の率から決まるので書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"viral_used":[投稿の番号]（伸びた投稿から切り口を実際に借りたときだけ。借りていなければ空の配列。何も借りない案があってよい）,"alternative":"代わりになる既存の無料サービスの名前と、それとの違い","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るとき・使うとねらいに明らかに効くときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store は、みんなの投票（決めた選択肢から選んだ人数）・スコアの順位・遊んだ人数を見せるとき（自由な文は保存できない。人が許すまで作り始めない）。api は、外のサービスのデータを呼ぶとき（下の API の決まりを api に書く。人が承認するまで作り始めず、却下されたら案件は終わる））","what":"何が要るか（短く）","why":"なぜ要るか","api":{API の決まり（kind が api のときだけ）}}],${explore ? `"missing":[{"what":"今ない仕組みで、何が要るか","why":"ねらいにどう効くか","how":"どう作れば足りるか（ページの窓口・公開サイトのサーバー・データの置き場など）","human":"人の作業（契約・鍵・審査・お金など。なければ「なし」とだけ書く）"}]（今ない仕組みが要るときだけ）,` : ""}"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"},"lib_wish":{"name":"使いたいライブラリの名前（一覧にないもので、あるときだけ）","purpose":"何に使うか"}}]}`,
     // 仮説の基準と、判断で使う目標がずれないように揃える
-    user: `テーマ: ${theme ? `${theme}${SEASONAL_THEME_IDEA}` : "おまかせ"}\n件数: ${count}${aims.length ? `\n今回のねらい（この順に1件ずつ出す）: ${aims.map((a, i) => `${i + 1}件目=${a}（${AIMS[a].label}）`).join("、")}` : ""}\nジャンル: ${explore ? `これまで作ったジャンル（これ以外から選ぶ）: ${madeGenres().join("・") || "まだなし"}` : genres.length ? `運営者が選んだもの（合うものがなければ、ないジャンルを使ってよい）: ${genres.join("・")}` : `おまかせ（最近の案件のジャンル: ${recentGenres.join("・") || "まだなし"}。同じジャンルが続かないようにする）`}${explore ? `\n今回は${EXPLORE_LABEL}: まだ作ったことのないジャンルや形（遊び方・見た目・使う場面）を1つ選び、過去の成功に似せないこと。これまでの数字・効いた手・人気のジャンルは、わざと渡していない。題材や対象者も、既にある案件の言い換えにしない${EXPLORE_FREE_RULE}${exploreMissing.length ? `\n今回の各案（この順に）: ${exploreMissing.map((m, i) => `${i + 1}件目=${m ? "今ない仕組みを1つ以上使う案（missing に書く）" : "今ある仕組みで作れる案（missing は書かない）"}`).join("、")}` : ""}` : ""}${deepOnly ? "\n今回は運営者の依頼で、すべてをじっくり案件（kind は tool、deep に何を作り込むかを書く。大きなデータが要るときは deep_data も書く）で出すこと。ふつうの tool の制限では面白さが出ない題材を選ぶ" : ""}${mechanism ? `\n今回は運営者の依頼で、どの案も「${IDEA_MECHANISMS[mechanism]}」を使う案にすること。needs に kind が ${mechanism} のものを必ず書き${mechanism === "api" ? "、API の決まり（api）も添え" : ""}、その仕組みがねらいに明らかに効く使い方にする（飾りで使う案・使わない案は出さない。その仕組みが使えないときも遊べる・使える作りにする）` : ""}\n仮説の判定基準（形ごと。この基準を使うこと）:\n- lp: 訪問者の事前登録率 ${(s.targetSignupRate * 100).toFixed(1)}% 以上\n- tool: 訪問者のうち実際に使った人の割合 ${(s.targetUseRate * 100).toFixed(0)}% 以上（シェア数も参考にする）\n- 判断に入る基準（ねらいごと）: ${aimJudgeLine(s)}。この案件だけ違う時間がかかる理由（例: 週に1回しか使わない道具なので再訪に日がかかる）があれば、judge に書く（ねらいの基準の半分〜1.5倍まで。公開のあとは変えられない）。judge で変わるのは、訪問が少なくても判断する日数だけ（判断に入る訪問は、目標の率と最近の流入から自動で決まるので、judge では変えられない）。「広がる」では当たったあとの基準にだけ使い、最初の当たりの判定（公開から${s.spreadJudgeDays}日・遊んだ人${s.spreadHitPlays}人・シェア${s.spreadHitShares}件・利用率）は案件ごとには変えられない\n- spread は上の tool の基準に加えて、公開から${s.spreadJudgeDays}日の、遊んだ人の数とシェアの数も見る。return は、何日かあとにまた来た人がいるかも見る${explore ? "" : `\n\n参考のヒント（使わなくてよい。${theme ? "テーマ自体が季節や行事でなければ、" : ""}季節もの以外のアイデアも半分以上出すこと）\n時期のネタ:\n${seasonalContext(new Date(), s.trendNotes)}\n\n${trendsText() || "（いまの話題はまだ取得していません）"}\n\n過去の教訓（${LESSON_USE_RULE}。lessons_used に書く）:\n${lessons}${hitsText()}${hotIdeaHint()}`}${explore ? "" : postStatsIdeaText()}${explore ? "" : trendUseText("idea")}\n\n既にある案件:\n${existing}\n\n最近出た案（選ばれなかったものも含む。同じ題材は出さない）:\n${recent}${explore ? "" : `${viralIdeaText(mats.viral)}${wantsText(aims, mats.wants)}${planIdeaNote()}\n\n${outsideText()}（アイデア出しでは、実際の人が何に困ったか・何に反応したかを、題材や届け方の参考にする）\n${researchText()}`}`,
+    user: `テーマ: ${theme ? `${theme}${SEASONAL_THEME_IDEA}` : "おまかせ"}\n件数: ${count}${aims.length ? `\n今回のねらい（この順に1件ずつ出す）: ${aims.map((a, i) => `${i + 1}件目=${a}（${AIMS[a].label}）${placeOf[i] ? `・面白さの置き場=${placeOf[i]}（${FUN_PLACES[placeOf[i]!]}）` : ""}`).join("、")}` : ""}\nジャンル: ${explore ? `これまで作ったジャンル（これ以外から選ぶ）: ${madeGenres().join("・") || "まだなし"}` : genres.length ? `運営者が選んだもの（合うものがなければ、ないジャンルを使ってよい）: ${genres.join("・")}` : `おまかせ（最近の案件のジャンル: ${recentGenres.join("・") || "まだなし"}。同じジャンルが続かないようにする）`}${explore ? `\n今回は${EXPLORE_LABEL}: まだ作ったことのないジャンルや形（遊び方・見た目・使う場面）を1つ選び、過去の成功に似せないこと。これまでの数字・効いた手・人気のジャンルは、わざと渡していない。題材や対象者も、既にある案件の言い換えにしない${EXPLORE_FREE_RULE}${exploreMissing.length ? `\n今回の各案（この順に）: ${exploreMissing.map((m, i) => `${i + 1}件目=${m ? "今ない仕組みを1つ以上使う案（missing に書く）" : "今ある仕組みで作れる案（missing は書かない）"}`).join("、")}` : ""}` : ""}${deepOnly ? "\n今回は運営者の依頼で、すべてをじっくり案件（kind は tool、deep に何を作り込むかを書く。大きなデータが要るときは deep_data も書く）で出すこと。ふつうの tool の制限では面白さが出ない題材を選ぶ" : ""}${mechanism ? `\n今回は運営者の依頼で、どの案も「${IDEA_MECHANISMS[mechanism]}」を使う案にすること。needs に kind が ${mechanism} のものを必ず書き${mechanism === "api" ? "、API の決まり（api）も添え" : ""}、その仕組みがねらいに明らかに効く使い方にする（飾りで使う案・使わない案は出さない。その仕組みが使えないときも遊べる・使える作りにする）` : ""}\n仮説の判定基準（形ごと。この基準を使うこと）:\n- lp: 訪問者の事前登録率 ${(s.targetSignupRate * 100).toFixed(1)}% 以上\n- tool: 訪問者のうち実際に使った人の割合 ${(s.targetUseRate * 100).toFixed(0)}% 以上（シェア数も参考にする）\n- 判断に入る基準（ねらいごと）: ${aimJudgeLine(s)}。この案件だけ違う時間がかかる理由（例: 週に1回しか使わない道具なので再訪に日がかかる）があれば、judge に書く（ねらいの基準の半分〜1.5倍まで。公開のあとは変えられない）。judge で変わるのは、訪問が少なくても判断する日数だけ（判断に入る訪問は、目標の率と最近の流入から自動で決まるので、judge では変えられない）。「広がる」では当たったあとの基準にだけ使い、最初の当たりの判定（公開から${s.spreadJudgeDays}日・遊んだ人${s.spreadHitPlays}人・シェア${s.spreadHitShares}件・利用率）は案件ごとには変えられない\n- spread は上の tool の基準に加えて、公開から${s.spreadJudgeDays}日の、遊んだ人の数とシェアの数も見る。return は、何日かあとにまた来た人がいるかも見る${explore ? "" : `\n\n参考のヒント（使わなくてよい。${theme ? "テーマ自体が季節や行事でなければ、" : ""}季節もの以外のアイデアも半分以上出すこと）\n時期のネタ:\n${seasonalContext(new Date(), s.trendNotes)}\n\n${trendsText() || "（いまの話題はまだ取得していません）"}\n\n過去の教訓（${LESSON_USE_RULE}。lessons_used に書く）:\n${lessons}${hitsText()}${hotIdeaHint()}`}${explore ? "" : postStatsIdeaText()}${explore ? "" : trendUseText("idea")}\n\n既にある案件:\n${existing}\n\n最近出た案（選ばれなかったものも含む。同じ題材は出さない）:\n${recent}${explore ? "" : `${viralIdeaText(mats.viral)}${wantsText(aims, mats.wants)}${planIdeaNote()}\n\n${outsideText()}（アイデア出しでは、実際の人が何に困ったか・何に反応したかを、題材や届け方の参考にする）\n${researchText()}`}`,
     validate: (v): v is { ideas: Idea[] } => isObj(v) && Array.isArray(v.ideas) && v.ideas.length > 0 && v.ideas.every(isIdea),
   });
   // 「作り込むツールだけ」「使う仕組み」を頼んだときは、頼みに沿わない案を、ねらいごとの件数で切る前に外す
@@ -477,7 +482,7 @@ genre には、アイデアのジャンルを短い言葉で書く（例: ${GENR
   }
   // 「作り込むツールだけ」を頼んだときは、全部じっくりのときも、作り込む所を書いた tool の案だけを残す（書いていない案は頼みに沿っていないため。PR #231 の ai-review の指摘）
   // 借りた投稿の番号は、この回に渡した投稿のものだけを残す（書き違いの番号で、渡していない投稿のまとめが作る段階に渡らないように。PR #312 の ai-review の指摘）
-  return keepIdeaRefs(ideas.filter((x) => askedIdeaFits(x, deepOnly, mechanism)).slice(0, count), mats, explore);
+  return attachFunPlaces(keepIdeaRefs(ideas.filter((x) => askedIdeaFits(x, deepOnly, mechanism)).slice(0, count), mats, explore), places, (x) => aimOfIdea(x) === "spread");
 }
 
 // 案が書いた、借りた投稿の番号（viral_used）と元にした声の番号（want_id）を、この回に渡したものだけに絞る
@@ -525,6 +530,9 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
   // 切り口を借りた伸びた投稿の番号を残す（作るとき・設計書に、そのまとめを渡す。viralRefText。12/4 に運営者が決めた）
   const refs = explore ? [] : viralUsedOf(idea.viral_used);
   if (refs.length) db().prepare("UPDATE projects SET viral_refs = ? WHERE id = ?").run(JSON.stringify(refs), newId);
+  // 割り当てた面白さの置き場を残す（設計書に渡す。funTraits.ts）
+  const place = parseFunPlace(idea.fun_place);
+  if (place) db().prepare("UPDATE projects SET fun_place = ? WHERE id = ?").run(place, newId);
   // 今ない仕組みが要る案は、仕組み待ちにして、足りない仕組みを提案箱に入れる（docs/design-idea-free.md の第3段）
   if (getProject(newId)!.missing) startMissingWait(newId);
   return newId;
@@ -1067,7 +1075,7 @@ async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | n
 ## 作り込むところ・やらないこと（時間をかける所と、今回は入れないもの）
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
 実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${ideaRule}`,
-    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
+    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
     validate: (v): v is { design: string; idea?: unknown } => isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined)),
   });
   // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
@@ -4293,6 +4301,13 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   const plan = exploreMissingPlan(exploreAims.reduce((n, a) => n + a.length, 0));
   let planAt = 0;
   const exploreMissing = exploreAims.map((a) => a.map(() => plan[planAt++] ?? false));
+  // 「広がる」の案ごとに、面白さの置き場を割り当てる（viralTrends.ts の funPlacePlan。12/8 に運営者が決めた）
+  // 実験枠（過去の数字を渡さない）と、運営者がテーマ・ジャンル・使う仕組みを選んだ回（選んだものとぶつかる）では割り当てない
+  // 同じ社に同じ置き場が続かないよう、順番を混ぜて配る
+  const spreadSlots = dealt.map((d) => d.filter((a) => a === "spread").length);
+  const placePool = opts.theme || opts.genre || opts.mechanism ? [] : shuffled(funPlacePlan(spreadSlots.reduce((a, b) => a + b, 0)));
+  const placesFor = spreadSlots.map((n) => placePool.splice(0, n));
+  if (!practice && placesFor.some((x) => x.length)) logEvent(null, "system", "idea-places", `「広がる」の案に、面白さの置き場を割り当てました: ${placesFor.map((x, i) => (x.length ? `${modelLabel(authors[i])} ${x.map((k) => FUN_PLACES[k].split("（")[0]).join("・")}` : "")).filter(Boolean).join(" / ")}`);
   const batchId = `${Date.now()}`;
   const act = `ideas-${batchId}`;
   const title = opts.title ?? (practice ? "アイデア出し（見るだけ）" : "毎日のアイデア出し");
@@ -4305,15 +4320,15 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   // 1. 各社にアイデアを出させる（失敗したAIは飛ばす）。届いた順に、ライブ画面にすぐ出す
   // 実験枠は、ふつうの枠とは別に頼む（渡す材料が違うため）。ふつうの枠が実験枠に回って空になった社は、ふつうの枠を頼まない
   const asks = authors.flatMap((author, ai) => [
-    ...(dealt[ai].length || !exploreAims[ai].length ? [{ author, aims: dealt[ai], explore: false }] : []),
+    ...(dealt[ai].length || !exploreAims[ai].length ? [{ author, aims: dealt[ai], explore: false, places: placesFor[ai] }] : []),
     ...(exploreAims[ai].length ? [{ author, aims: exploreAims[ai], explore: true, missing: exploreMissing[ai] }] : []),
   ]);
   // 話題の投稿と「欲しい」の声は、ここで一度だけ選び、ふつうの枠の各社に同じものを渡す（見るだけのときは、渡した印を付けない）
   const materials = ideaMaterials(asks.some((a) => !a.explore && wantsAimed(a.aims)), !practice, asks.some((a) => !a.explore));
   const results = await Promise.all(
-    asks.map(async ({ author, aims, explore, missing }) => {
+    asks.map(async ({ author, aims, explore, missing, places }) => {
       try {
-        const ideas = await askIdeas(opts.theme ?? "", perModel, author, opts.alsoExisting, opts.deepOnly, aims, explore, explore ? undefined : opts.genre, opts.mechanism, missing ?? [], materials);
+        const ideas = await askIdeas(opts.theme ?? "", perModel, author, opts.alsoExisting, opts.deepOnly, aims, explore, explore ? undefined : opts.genre, opts.mechanism, missing ?? [], materials, places ?? []);
         setStep(act, title, modelLabel(author), `アイデア${ideas.length}件を出しました${explore ? `（${EXPLORE_LABEL}）` : ""}。ほかの社を待っています`);
         for (const idea of ideas) {
           liveNote({ who: modelLabel(author), provider: prov(author), kind: `アイデアを提案（${explore ? `${EXPLORE_LABEL}・` : ""}${AIMS[aimOfIdea(idea)].label}・${idea.kind === "tool" ? "動くツール" : "事前登録LP"}${idea.genre ? `・${idea.genre}` : ""}・${idea.season === "seasonal" ? "季節もの" : "1年中"}）`, text: `「${idea.title}」— ${idea.solution}${idea.channel ? `\n届け方: ${idea.channel}` : ""}`, batch: batchId });
@@ -4341,7 +4356,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   // 既にある案件の一覧も渡し、同じ遊びの案を減点させる（12/6 に運営者が決めた。existingProjectsText）
   const existingList = existingProjectsText() || "（まだなし）";
   const sheet = candidates
-    .map((c) => `【${c.label}】${c.idea.title}（ねらい: ${aimOfIdea(c.idea)}・形: ${c.idea.kind === "tool" ? "tool" : "lp"}${c.idea.genre ? `・ジャンル: ${c.idea.genre}` : ""}）\n対象: ${c.idea.target}\n${aimOfIdea(c.idea) === "spread" ? "刺さる気持ち" : aimOfIdea(c.idea) === "return" ? "毎日来る動機" : "課題"}: ${c.idea.problem}\n解決策: ${c.idea.solution}\n仮説: ${c.idea.hypothesis}\n需要の時期: ${c.idea.season === "seasonal" ? "季節もの" : c.idea.season === "evergreen" ? "1年中" : "（書かれていない）"}\n最初の届け方: ${c.idea.channel ?? "（書かれていない）"}\n最初の1週間の検証: ${c.idea.first_test ?? "（書かれていない）"}\n代わりになる既存の無料サービスとの違い: ${c.idea.alternative ?? "（書かれていない）"}${isDeepIdea(c.idea) ? `\nじっくり案件（ふつうの tool の制限を外して作り込む）: ${c.idea.deep}${isStr(c.idea.deep_data) && c.idea.deep_data.trim() ? `\n要るデータ（AIが下書きし、人が確かめてから作る）: ${c.idea.deep_data}` : ""}` : ""}${missingOf(c.idea.missing).length ? `\n足りない仕組み（今ない。作ってから作る）: ${missingOf(c.idea.missing).map((m) => `${m.what}（${m.why}）`).join(" / ")}` : ""}${isDeepIdea(c.idea) && needsOf(c.idea.needs).length ? `\n使う仕組み・要るもの（人が許してから作る）: ${needsOf(c.idea.needs).map((n) => `${NEED_KINDS[n.kind].label}: ${n.what}${n.why ? `（${n.why}）` : ""}`).join(" / ")}` : ""}${wantLine(c.idea.want_id)}`)
+    .map((c) => `【${c.label}】${c.idea.title}（ねらい: ${aimOfIdea(c.idea)}・形: ${c.idea.kind === "tool" ? "tool" : "lp"}${c.idea.genre ? `・ジャンル: ${c.idea.genre}` : ""}${c.idea.fun_place ? `・面白さの置き場: ${FUN_PLACES[c.idea.fun_place]}` : ""}）\n対象: ${c.idea.target}\n${aimOfIdea(c.idea) === "spread" ? "刺さる気持ち" : aimOfIdea(c.idea) === "return" ? "毎日来る動機" : "課題"}: ${c.idea.problem}\n解決策: ${c.idea.solution}\n仮説: ${c.idea.hypothesis}\n需要の時期: ${c.idea.season === "seasonal" ? "季節もの" : c.idea.season === "evergreen" ? "1年中" : "（書かれていない）"}\n最初の届け方: ${c.idea.channel ?? "（書かれていない）"}\n最初の1週間の検証: ${c.idea.first_test ?? "（書かれていない）"}\n代わりになる既存の無料サービスとの違い: ${c.idea.alternative ?? "（書かれていない）"}${isDeepIdea(c.idea) ? `\nじっくり案件（ふつうの tool の制限を外して作り込む）: ${c.idea.deep}${isStr(c.idea.deep_data) && c.idea.deep_data.trim() ? `\n要るデータ（AIが下書きし、人が確かめてから作る）: ${c.idea.deep_data}` : ""}` : ""}${missingOf(c.idea.missing).length ? `\n足りない仕組み（今ない。作ってから作る）: ${missingOf(c.idea.missing).map((m) => `${m.what}（${m.why}）`).join(" / ")}` : ""}${isDeepIdea(c.idea) && needsOf(c.idea.needs).length ? `\n使う仕組み・要るもの（人が許してから作る）: ${needsOf(c.idea.needs).map((n) => `${NEED_KINDS[n.kind].label}: ${n.what}${n.why ? `（${n.why}）` : ""}`).join(" / ")}` : ""}${wantLine(c.idea.want_id)}`)
     .join("\n\n");
   // 同じ元の声から出た案は、審査の前に違い（機能・届け先）を1行で並べ、1つに絞るか作り分けるかも答えてもらう（提案箱 #55）
   const groups = sameSourceGroups(candidates.map((c) => ({
@@ -4366,7 +4381,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
 - 触ってみたくなるか。30秒ほどで遊べるか
 - 結果やオチを人に見せたくなる・誰かに送りたくなるか（人によって結果が違うか）
 - 作った人の次の作品も見たいと思えるか
-- 似た遊び・診断・ゲームとの違いがあるか。実在の人物・既存の作品に頼っていないか、人をばかにするネタでないか（頼っているもの・ばかにするものは大きく減点する。誰もが知る型だけを借りて、作品名もキャラも出さずに作り直したものと、権利の切れた題材は減点しない）
+${candidates.some((c) => c.idea.fun_place) ? `${FUN_PLACE_SCORE_RULE}\n` : ""}- 似た遊び・診断・ゲームとの違いがあるか。実在の人物・既存の作品に頼っていないか、人をばかにするネタでないか（頼っているもの・ばかにするものは大きく減点する。誰もが知る型だけを借りて、作品名もキャラも出さずに作り直したものと、権利の切れた題材は減点しない）
 ねらいが return（また来てもらう）の案は、毎日変わる理由がはっきりしているか、明日も来たくなる仕組みがあるか、1回が短いか、結果をシェアできるかで見る。
 ねらいが useful（役に立つ）・demand（需要を確かめる）の案は、次で見る:
 - 対象者が具体的で、その人に安く届けられるか
