@@ -256,4 +256,10 @@ test("アイデア出しに、ライブラリを勧める書き方で、向い�
     assert.ok(rule.includes(`${TOOL_LIBS[n].npm}（`) && rule.includes(TOOL_LIBS[n].idea), n);
   }
   assert.doesNotMatch(rule, /決まったライブラリだけを使える（/); // 止める向きの書き出しにしない
+  // 3D を使うかは、動きの向きではなく、何が売りかで決める。アイデア出しと作る側で同じ基準にする（12/8 に運営者が決めた）
+  for (const text of [rule, toolRules(null)]) {
+    assert.match(text, /奥行き・質感・光・壊れ方などの本物らしさが売りになる/);
+    assert.match(text, /文・当たった驚き・データが売りの/);
+    assert.doesNotMatch(text, /3D が遊びの中心のときだけ/);
+  }
 });
