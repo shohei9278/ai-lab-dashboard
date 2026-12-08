@@ -167,11 +167,10 @@ export function startTrials(now = Date.now()): void {
     // ルーティンに頼んだ直し（承認待ち held）で、その予定の開発待ちがまだあるか、入れている途中（開発待ちを閉じてから30分以内）なら、待っているに数える（提案箱 #184）
     // 公開できたら予定が「済み」になって数え始める（plan.ts の finishRoutineImprove）。人の承認に回った・入らなかったときは、30分を過ぎると閉じる
     // 公開できたのに完了の処理が残っている（開発待ちに公開した版の番号がある）ときも、見回りのやり直しを待つ（PR #353 のレビューの指摘）
-    // 公開サイトに書き込む途中の印（publishing_version）があるときも、見回りが公開サイトの版を照らし終えるまで待つ（出ていなければ30分を過ぎて印が消える）
     const waiting = db().prepare(`SELECT 1 FROM plan_tasks k JOIN daily_plans d ON d.id = k.plan_id WHERE k.plan_id = ? AND k.project_id = ? AND k.kind IN ('promo', 'improve')
       AND (k.status = 'running' OR (k.status = 'pending' AND d.day >= ?)
         OR (k.kind = 'improve' AND k.status = 'held' AND EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = k.project_id AND a.kind = 'dev'
-          AND json_extract(a.payload, '$.plan_task_id') = k.id AND (a.status = 'pending' OR json_extract(a.payload, '$.published_version') IS NOT NULL OR (a.status = 'approved' AND (a.decided_at >= datetime('now', '-30 minutes') OR json_extract(a.payload, '$.publishing_version') IS NOT NULL))))))`).get(t.plan_id, t.project_id, today);
+          AND json_extract(a.payload, '$.plan_task_id') = k.id AND (a.status = 'pending' OR json_extract(a.payload, '$.published_version') IS NOT NULL OR (a.status = 'approved' AND a.decided_at >= datetime(?, '-30 minutes'))))))`).get(t.plan_id, t.project_id, today, new Date(now).toISOString());
     if (waiting) continue;
     db().prepare("UPDATE plan_trials SET status = 'expired', result = ?, decided_at = datetime('now'), final_visits = 0, final_conversions = 0, final_post_visits = 0, final_post_conversions = 0 WHERE id = ? AND status = 'open'")
       .run("変えること（宣伝の投稿・直し）が届かなかった（見送り・失敗・承認待ちのまま）ので、始めずに閉じた", t.id);

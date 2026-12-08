@@ -148,6 +148,7 @@ test("ルーティンの直し: 予定の番号を開発待ちに残し、差し
     // 2回目は何もしない（済みの予定は書き換えない）
     finishRoutineImprove(taskId, 3);
     assert.equal((db().prepare("SELECT result FROM plan_tasks WHERE id = ?").get(taskId) as { result: string }).result, "第2版に直して公開した（ルーティン）");
+    assert.equal((JSON.parse(devs(pid)[0].payload) as { published_version: number }).published_version, 2, "開発待ちに残した版の番号も書き換えない");
   } finally {
     unconfigure();
     saveSettings({ toolRoutineNormal: keep.toolRoutineNormal, killSwitch: keep.killSwitch, fullAuto: keep.fullAuto });
@@ -159,21 +160,23 @@ test("ルーティンの直し: 開発待ちを閉じて30分を過ぎても予�
   const pid = addLiveTool();
   const planId = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(`r184b-${pid}`).lastInsertRowid);
   const taskId = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '09:30', 'improve', ?, 'held')").run(planId, pid).lastInsertRowid);
-  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status, decided_at) VALUES (?, 'dev', 'p', 'r', ?, 'approved', datetime('now', '-31 minutes'))").run(pid, JSON.stringify({ plan_task_id: taskId }));
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status, decided_at) VALUES (?, 'dev', 'p', 'r', ?, 'approved', datetime('now'))").run(pid, JSON.stringify({ plan_task_id: taskId }));
   const trialId = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches) VALUES (?, ?, datetime('now'), 'q', 'c', 'conversions', datetime('now', '+2 days'), 48, 20, '[]')").run(planId, pid).lastInsertRowid);
-  startTrials();
-  assert.equal((db().prepare("SELECT status FROM plan_trials WHERE id = ?").get(trialId) as { status: string }).status, "expired");
+  const status = () => (db().prepare("SELECT status FROM plan_trials WHERE id = ?").get(trialId) as { status: string }).status;
+  // 30分は、渡した時刻（now）から数える
+  startTrials(Date.now() + 29 * 60_000);
+  assert.equal(status(), "open");
+  startTrials(Date.now() + 31 * 60_000);
+  assert.equal(status(), "expired");
 });
 
 // 公開したあとの完了の処理が途中で失敗しても、予定・教訓・試しの更新はまとめて戻り、公開した版の番号で見回りがやり直す（PR #353 のレビューの指摘）
 test("ルーティンの直し: 公開後の完了の処理が失敗したら、予定は承認待ちのまま戻り、見回り（retryRoutineImproves）が公開した版で済みにする", async () => {
-  const { finishRoutineImprove, markRoutinePublished, retryRoutineImproves } = await import("../src/lib/plan");
+  const { finishRoutineImprove, retryRoutineImproves } = await import("../src/lib/plan");
   const pid = addLiveTool();
   const planId = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(`r184c-${pid}`).lastInsertRowid);
   const taskId = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '09:30', 'improve', ?, 'held')").run(planId, pid).lastInsertRowid);
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status, decided_at) VALUES (?, 'dev', 'p', 'r', ?, 'approved', datetime('now'))").run(pid, JSON.stringify({ plan_task_id: taskId }));
-  // 公開中の版の切り替えと同じトランザクションで、公開した版の番号が残っている
-  markRoutinePublished(taskId, 2);
   const trialId = Number(db().prepare("INSERT INTO plan_trials (plan_id, project_id, created_at, question, change, metric, judge_at, hours, min_visits, branches) VALUES (?, ?, datetime('now'), 'q', 'c', 'conversions', datetime('now', '+2 days'), 48, 20, '[]')").run(planId, pid).lastInsertRowid);
   const task = () => db().prepare("SELECT status FROM plan_tasks WHERE id = ?").get(taskId) as { status: string };
   const trial = () => db().prepare("SELECT status, started_at FROM plan_trials WHERE id = ?").get(trialId) as { status: string; started_at: string | null };
@@ -183,7 +186,7 @@ test("ルーティンの直し: 公開後の完了の処理が失敗したら、
     assert.throws(() => finishRoutineImprove(taskId, 2), /test failure/);
     assert.equal(task().status, "held");
     assert.deepEqual(trial(), { status: "open", started_at: null });
-    await retryRoutineImproves(); // まだ失敗する間は、承認待ちのまま
+    retryRoutineImproves(); // まだ失敗する間は、承認待ちのまま
     assert.equal(task().status, "held");
   } finally {
     db().exec("DROP TRIGGER fail_r184");
@@ -193,157 +196,9 @@ test("ルーティンの直し: 公開後の完了の処理が失敗したら、
   const { startTrials } = await import("../src/lib/trials");
   startTrials();
   assert.equal(trial().status, "open");
-  await retryRoutineImproves();
+  retryRoutineImproves();
   const t = db().prepare("SELECT status, result, done_at FROM plan_tasks WHERE id = ?").get(taskId) as { status: string; result: string; done_at: string };
   assert.equal(t.status, "done");
   assert.equal(t.result, "第2版に直して公開した（ルーティン）");
   assert.equal(trial().started_at, t.done_at);
-});
-
-// 公開中の版を切り替えた時点を境に、エラーの扱いを分ける（PR #353 のレビューの指摘）
-const routineSetup = (tag: string) => {
-  const pid = addLiveTool();
-  const planId = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(`${tag}-${pid}`).lastInsertRowid);
-  const taskId = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '09:30', 'improve', ?, 'held')").run(planId, pid).lastInsertRowid);
-  const approvalId = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status, decided_at) VALUES (?, 'dev', 'p', 'r', ?, 'approved', datetime('now'))").run(pid, JSON.stringify({ plan_task_id: taskId })).lastInsertRowid);
-  const state = () => ({
-    publicVersion: (db().prepare("SELECT public_version AS v FROM projects WHERE id = ?").get(pid) as { v: number }).v,
-    published: (JSON.parse((db().prepare("SELECT payload FROM approvals WHERE id = ?").get(approvalId) as { payload: string }).payload) as { published_version?: number }).published_version,
-    approval: (db().prepare("SELECT status FROM approvals WHERE id = ?").get(approvalId) as { status: string }).status,
-    devs: devs(pid).length,
-    task: (db().prepare("SELECT status FROM plan_tasks WHERE id = ?").get(taskId) as { status: string }).status,
-  });
-  return { pid, taskId, state };
-};
-const PLAN = { why: "w", part: "p", metric: "uses", min_visits: 20, days: 3, before: 1 } as unknown as import("../src/lib/improveCheck").ImproveCheck;
-
-test("ルーティンの直し: 公開中の版を切り替えたあとの処理が失敗しても投げず、公開した版・開発待ちの承認・公開した版の番号はそのまま。予定は済みになる", async () => {
-  const { publishRoutineImprove } = await import("../src/lib/loop");
-  const { switchPublicVersion } = await import("../src/lib/publish");
-  const { pid, taskId, state } = routineSetup("r184d");
-  // 切り替えたあと（答え合わせの記録など）で失敗する公開
-  await publishRoutineImprove(pid, 2, { plan: PLAN, taskId }, async (id, v, _plan, hooks) => {
-    switchPublicVersion(id, v, hooks);
-    throw new Error("saveCheck failed");
-  });
-  assert.deepEqual(state(), { publicVersion: 2, published: 2, approval: "approved", devs: 1, task: "done" });
-});
-
-test("ルーティンの直し: 切り替えたあとにエラーの記録・完了の処理まで失敗しても投げず、公開した版の番号が残って見回りがやり直す", async () => {
-  const { publishRoutineImprove } = await import("../src/lib/loop");
-  const { retryRoutineImproves } = await import("../src/lib/plan");
-  const { switchPublicVersion } = await import("../src/lib/publish");
-  const { pid, taskId, state } = routineSetup("r184e");
-  db().exec("CREATE TRIGGER fail_r184e_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'log failure'); END");
-  db().exec("CREATE TRIGGER fail_r184e_tasks BEFORE UPDATE ON plan_tasks BEGIN SELECT RAISE(ABORT, 'task failure'); END");
-  try {
-    await publishRoutineImprove(pid, 2, { plan: PLAN, taskId }, async (id, v, _plan, hooks) => {
-      switchPublicVersion(id, v, hooks);
-      throw new Error("saveCheck failed");
-    });
-    assert.deepEqual(state(), { publicVersion: 2, published: 2, approval: "approved", devs: 1, task: "held" });
-  } finally {
-    db().exec("DROP TRIGGER fail_r184e_events");
-    db().exec("DROP TRIGGER fail_r184e_tasks");
-  }
-  await retryRoutineImproves();
-  assert.equal(state().task, "done");
-});
-
-test("ルーティンの直し: 公開した版の番号を残せなければ、公開中の版の切り替えも戻り、切り替える前の失敗として投げる（開発待ちに戻せる）", async () => {
-  const { publishRoutineImprove } = await import("../src/lib/loop");
-  const { switchPublicVersion } = await import("../src/lib/publish");
-  const { pid, taskId, state } = routineSetup("r184f");
-  db().exec("CREATE TRIGGER fail_r184f BEFORE UPDATE ON approvals BEGIN SELECT RAISE(ABORT, 'mark failure'); END");
-  try {
-    await assert.rejects(publishRoutineImprove(pid, 2, { plan: PLAN, taskId }, async (id, v, _plan, hooks) => {
-      switchPublicVersion(id, v, hooks);
-      return { kind: "published", detail: "", version: v };
-    }), /mark failure/);
-  } finally {
-    db().exec("DROP TRIGGER fail_r184f");
-  }
-  assert.deepEqual(state(), { publicVersion: 1, published: undefined, approval: "approved", devs: 1, task: "held" });
-});
-
-// 公開サイトへの書き込みは確定したのに、手元の切り替え（と公開した版の番号の記録）が失敗したとき（PR #353 のレビューの指摘）
-// 公開サイトに書き込む前に残した印（publishing_version）から、見回りが公開サイトの版を照らして、手元の切り替え・答え合わせ・予定の完了をやり直す
-const payloadOf = (pid: number) => JSON.parse((db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev'").get(pid) as { payload: string }).payload) as { publishing_version?: number; publishing_at?: string; published_version?: number };
-const ageMarker = (pid: number, min: number) => db().prepare("UPDATE approvals SET payload = json_set(payload, '$.publishing_at', datetime('now', ?)) WHERE project_id = ? AND kind = 'dev'").run(`-${min} minutes`, pid);
-
-test("ルーティンの直し: 公開サイトに書き込んだあとで手元の切り替えが失敗しても、見回りが公開サイトの版を照らして、切り替え・答え合わせ・予定の完了をやり直す", async () => {
-  const { publishRoutineImprove } = await import("../src/lib/loop");
-  const { retryRoutineImproves } = await import("../src/lib/plan");
-  const { switchPublicVersion } = await import("../src/lib/publish");
-  const { pid, taskId, state } = routineSetup("r184g");
-  db().prepare("INSERT INTO lp_versions (project_id, version, lp) VALUES (?, 2, ?)").run(pid, LP);
-  db().prepare("UPDATE approvals SET payload = json_set(payload, '$.improve', json(?)) WHERE project_id = ? AND kind = 'dev'").run(JSON.stringify({ plan: { why: "w", part: "p", metric: "use", minVisits: 20, days: 3, defaulted: [], before: 1 } }), pid);
-  let site = 1;
-  // 公開サイトへの書き込みは成功し、手元の切り替え（公開した版の番号の記録）が失敗する。announcePublish と同じく、エラーは受け流す
-  db().exec("CREATE TRIGGER fail_r184g BEFORE UPDATE ON approvals WHEN json_extract(NEW.payload, '$.published_version') IS NOT NULL BEGIN SELECT RAISE(ABORT, 'mark failure'); END");
-  try {
-    await publishRoutineImprove(pid, 2, { plan: PLAN, taskId }, async (id, v, _plan, hooks) => {
-      site = v;
-      try { switchPublicVersion(id, v, hooks); } catch { /* announcePublish が受け流す */ }
-      return { kind: "held", detail: "" };
-    });
-  } finally {
-    db().exec("DROP TRIGGER fail_r184g");
-  }
-  // 公開サイトは第2版なのに、手元は第1版・予定は承認待ちのまま。書き込む前の印だけが残っている
-  assert.deepEqual(state(), { publicVersion: 1, published: undefined, approval: "approved", devs: 1, task: "held" });
-  assert.equal(payloadOf(pid).publishing_version, 2);
-  const readSite = async () => site;
-  // 印を付けてすぐは、公開の途中かもしれないので触らない
-  await retryRoutineImproves(readSite);
-  assert.equal(state().task, "held");
-  // 10分を過ぎたら、公開サイトの版を照らしてそろえる
-  ageMarker(pid, 11);
-  await retryRoutineImproves(readSite);
-  assert.deepEqual(state(), { publicVersion: 2, published: 2, approval: "approved", devs: 1, task: "done" });
-  assert.ok((db().prepare("SELECT improve_check FROM lp_versions WHERE project_id = ? AND version = 2").get(pid) as { improve_check: string | null }).improve_check);
-});
-
-test("ルーティンの直し: 書き込む前の印があっても、公開サイトの版が違うまま30分を過ぎたら、出なかったとして印を消す（予定は承認待ちのまま）", async () => {
-  const { markRoutinePublishing, retryRoutineImproves } = await import("../src/lib/plan");
-  const { pid, taskId, state } = routineSetup("r184h");
-  markRoutinePublishing(taskId, 2);
-  const readSite = async () => 1;
-  ageMarker(pid, 11);
-  await retryRoutineImproves(readSite);
-  assert.equal(payloadOf(pid).publishing_version, 2);
-  ageMarker(pid, 31);
-  await retryRoutineImproves(readSite);
-  assert.equal(payloadOf(pid).publishing_version, undefined);
-  assert.deepEqual(state(), { publicVersion: 1, published: undefined, approval: "approved", devs: 1, task: "held" });
-  // 公開サイトを読めないときは、印を残して次の見回りを待つ（投げない）
-  markRoutinePublishing(taskId, 2);
-  ageMarker(pid, 31);
-  await retryRoutineImproves(async () => { throw new Error("read failure"); });
-  assert.equal(payloadOf(pid).publishing_version, 2);
-});
-
-test("ルーティンの直し: 見回りで完了の処理とエラーの記録が両方失敗しても投げず、次の予定と、ふだんの計画の処理へ進む", async () => {
-  const { markRoutinePublished, retryRoutineImproves, runPlanTasks } = await import("../src/lib/plan");
-  const a = routineSetup("r184i");
-  const b = routineSetup("r184j");
-  markRoutinePublished(a.taskId, 2);
-  markRoutinePublished(b.taskId, 2);
-  const keep = getSettings();
-  saveSettings({ dailyPlan: false });
-  db().exec(`CREATE TRIGGER fail_r184i_task BEFORE UPDATE ON plan_tasks WHEN OLD.id = ${a.taskId} BEGIN SELECT RAISE(ABORT, 'task failure'); END`);
-  db().exec("CREATE TRIGGER fail_r184i_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'log failure'); END");
-  try {
-    await retryRoutineImproves(async () => null);
-    assert.equal(a.state().task, "held");
-    assert.equal(b.state().task, "done");
-    // ふだんの計画の処理（runPlanTasks）も、見回りの失敗で止まらない
-    await runPlanTasks();
-  } finally {
-    db().exec("DROP TRIGGER fail_r184i_task");
-    db().exec("DROP TRIGGER fail_r184i_events");
-    saveSettings({ dailyPlan: keep.dailyPlan });
-  }
-  await retryRoutineImproves(async () => null);
-  assert.equal(a.state().task, "done");
 });

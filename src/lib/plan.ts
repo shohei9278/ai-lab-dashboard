@@ -24,8 +24,7 @@ import { maskHandles } from "./viewer";
 import { doneEffectsText } from "./effects";
 import { LESSON_USE_RULE, lessonsJson, recordLessonUses } from "./lessons";
 import { aimJudgeLine } from "./judgeBasis";
-import { CHECK_METRICS, checkJson, checkRule, improveChecksText, metricsFor, saveCheck, type ImproveCheck } from "./improveCheck";
-import { liveSiteVersion, switchPublicVersion } from "./publish";
+import { CHECK_METRICS, checkJson, checkRule, improveChecksText, metricsFor } from "./improveCheck";
 import { waitsText } from "./waits";
 import { decisionsText } from "./meetings";
 import { projectType } from "./aims";
@@ -954,8 +953,7 @@ export async function runTask(t: TaskRow): Promise<{ status: TaskStatus; result:
 // 5分ごとの見回りから呼ぶ。時刻が来た予定を、1回に1件だけ実行する（投稿が固まらないように）
 export async function runPlanTasks(): Promise<void> {
   // 公開できたのに完了の処理が残った、ルーティンの直しの予定を先に済ませる（DBだけの処理なので、計画や緊急停止の設定に関わらず）
-  // 見回り全体が失敗しても（読み出しの失敗など）、ふだんの計画の処理へ進む（PR #353 のレビューの指摘）
-  await retryRoutineImproves().catch((e) => safeLog(null, `ルーティンの直しの完了の処理の見回りでエラー: ${e instanceof Error ? e.message : String(e)}`));
+  retryRoutineImproves();
   const s = getSettings();
   if (!s.dailyPlan || s.killSwitch) return;
   const now = jstNow();
@@ -990,10 +988,15 @@ export async function runPlanTasks(): Promise<void> {
 // ルーティンに頼んだ朝の計画の直しが、人の承認なしで差し替えられて公開されたときに呼ぶ（loop.ts の prepareLp。提案箱 #184）
 // 承認待ち（held）のままだと、/plan と翌朝の材料が「未公開」と読み、直しを待っていた試しも「届かなかった」で閉じていた
 // 予定を「済み」にし、教訓を見て変えた予定なら使い方を残し、それを待っていた試しを数え始める
-// 公開した版の番号は、公開中の版の切り替えと同じトランザクションで、先に開発待ちに残してある（markRoutinePublished）
-// 完了の処理が途中で失敗したり、呼ぶ前に止まったりしても、見回り（retryRoutineImproves）がその版でやり直せる（PR #353 のレビューの指摘）
-// 予定・教訓・試しの更新は1つのトランザクションで行う（途中で失敗したら全部戻し、予定は承認待ちのまま残る）
+// 先に、公開した版の番号を開発待ち（plan_task_id）に残す。完了の処理が途中で失敗しても、見回り（retryRoutineImproves）がその版でやり直せるように（PR #353 のレビューの指摘）
+// 番号は最初の1回だけ残す（済みの予定にもう一度呼ばれて、予定の結果と違う版に書き換わらないように。同じく PR #353 のレビューの指摘）
 export function finishRoutineImprove(taskId: number, version: number) {
+  db().prepare("UPDATE approvals SET payload = json_set(payload, '$.published_version', ?) WHERE kind = 'dev' AND json_valid(payload) AND json_extract(payload, '$.plan_task_id') = ? AND json_extract(payload, '$.published_version') IS NULL").run(version, taskId);
+  completeRoutineImprove(taskId, version);
+}
+
+// 予定・教訓・試しの更新を1つのトランザクションで行う（途中で失敗したら全部戻し、予定は承認待ちのまま残るので、同じ版でやり直せる）
+function completeRoutineImprove(taskId: number, version: number) {
   const done = db().transaction(() => {
     const t = db().prepare("SELECT * FROM plan_tasks WHERE id = ? AND kind = 'improve' AND status = 'held'").get(taskId) as TaskRow | undefined;
     if (!t) return null;
@@ -1005,74 +1008,16 @@ export function finishRoutineImprove(taskId: number, version: number) {
   if (done) logEvent(done.project_id, "ai", "plan-task", `今日の計画の予定「${done.at_time} ${TASK_KIND_LABEL[done.kind]}」: 済み（ルーティンが直した第${version}版を公開した）`);
 }
 
-// 公開中の版の切り替えと同じトランザクションの中で呼ぶ（publish.ts の switchPublicVersion。loop.ts の publishRoutineImprove）
-// 頼んだ予定の開発待ちに、公開した版の番号を残す。見回り（retryRoutineImproves）と試しの待ち（trials.ts の startTrials）がこれを読む
-export function markRoutinePublished(taskId: number, version: number) {
-  db().prepare("UPDATE approvals SET payload = json_set(payload, '$.published_version', ?) WHERE kind = 'dev' AND json_valid(payload) AND json_extract(payload, '$.plan_task_id') = ?").run(version, taskId);
-}
-
-// 公開サイトに書き込む前に呼ぶ（loop.ts の publishRoutineImprove）: 頼んだ予定の開発待ちに、公開しようとしている版の番号を残す
-// 公開サイトへの書き込みは、手元の公開中の版の切り替えより先に確定する。そのあとで切り替え（と公開した版の番号の記録）だけが失敗しても、
-// 見回り（retryRoutineImproves）が公開サイトの版と照らして、手元の切り替えと予定の完了をやり直せるようにする（PR #353 のレビューの指摘）
-export function markRoutinePublishing(taskId: number, version: number) {
-  db().prepare("UPDATE approvals SET payload = json_set(payload, '$.publishing_version', ?, '$.publishing_at', datetime('now')) WHERE kind = 'dev' AND json_valid(payload) AND json_extract(payload, '$.plan_task_id') = ?").run(version, taskId);
-}
-
-// 見回りのエラーの記録そのものが失敗しても投げない（残りの予定と、ふだんの計画の処理へ進むため。PR #353 のレビューの指摘）
-function safeLog(projectId: number | null, message: string) {
-  try {
-    logEvent(projectId, "system", "plan-task-error", message.slice(0, 500));
-  } catch {
-    // 記録できなくても、次の予定へ進む
-  }
-}
-
-// 公開サイトに書き込む途中の印（publishing_version）を照らすのは、印を付けて（publishing_at）10分を過ぎてから（公開の途中のものと重ねない）
-// 公開サイトの版が違うまま30分を過ぎたら、出なかったとして印を消す（試しの待ち（trials.ts）も、そこで終わる）
-const PUBLISHING_SETTLE_MIN = 10;
-const PUBLISHING_GIVE_UP_MIN = 30;
-
-// 5分ごとの見回りから呼ぶ: ルーティンの直しの予定で、公開したのに承認待ちのまま残ったものを済ませる（PR #353 のレビューの指摘）
-// 1. 公開した版の番号（published_version）がある: 完了の処理が失敗した。その版でやり直す
-// 2. 公開しようとした版の番号（publishing_version）だけがある: 公開サイトに書き込んだあと、手元の切り替えが失敗したか、途中で止まった
-//    公開サイトの版を読み、その版が出ていれば、手元の公開中の版を切り替え（公開した版の番号も同じトランザクションで残す）、答え合わせを始め、予定を済みにする
-// どの予定で失敗しても投げずに、次の予定へ進む（エラーの記録が失敗しても投げない）
-export async function retryRoutineImproves(readSite: (projectId: number) => Promise<number | null> = liveSiteVersion) {
-  const rows = db().prepare(`SELECT k.id AS id, k.project_id AS projectId, a.id AS approvalId, a.payload AS payload,
-      json_extract(a.payload, '$.published_version') AS published, json_extract(a.payload, '$.publishing_version') AS publishing,
-      CAST((julianday('now') - julianday(json_extract(a.payload, '$.publishing_at'))) * 1440 AS REAL) AS ageMin
-    FROM plan_tasks k JOIN approvals a ON a.kind = 'dev' AND a.project_id = k.project_id
-    AND json_valid(a.payload) AND json_extract(a.payload, '$.plan_task_id') = k.id
-    AND (json_extract(a.payload, '$.published_version') IS NOT NULL OR (a.status = 'approved' AND json_extract(a.payload, '$.publishing_version') IS NOT NULL))
-    WHERE k.kind = 'improve' AND k.status = 'held'`).all() as { id: number; projectId: number; approvalId: number; payload: string; published: number | null; publishing: number | null; ageMin: number | null }[];
+// 5分ごとの見回りから呼ぶ: 公開できたのに完了の処理が失敗して承認待ちのまま残った予定を、公開した版の番号でやり直す（PR #353 のレビューの指摘）
+export function retryRoutineImproves() {
+  const rows = db().prepare(`SELECT k.id AS id, json_extract(a.payload, '$.published_version') AS version FROM plan_tasks k JOIN approvals a ON a.kind = 'dev' AND a.project_id = k.project_id
+    AND json_valid(a.payload) AND json_extract(a.payload, '$.plan_task_id') = k.id AND json_extract(a.payload, '$.published_version') IS NOT NULL
+    WHERE k.kind = 'improve' AND k.status = 'held'`).all() as { id: number; version: number }[];
   for (const r of rows) {
     try {
-      if (r.published !== null) {
-        finishRoutineImprove(r.id, Number(r.published));
-        continue;
-      }
-      const version = Number(r.publishing);
-      if (r.ageMin === null || r.ageMin < PUBLISHING_SETTLE_MIN) continue;
-      const site = await readSite(r.projectId);
-      if (site !== version) {
-        if (r.ageMin >= PUBLISHING_GIVE_UP_MIN) {
-          db().prepare("UPDATE approvals SET payload = json_remove(payload, '$.publishing_version', '$.publishing_at') WHERE id = ? AND json_extract(payload, '$.publishing_version') = ?").run(r.approvalId, version);
-        }
-        continue;
-      }
-      const p = db().prepare("SELECT public_version FROM projects WHERE id = ?").get(r.projectId) as { public_version: number | null } | undefined;
-      if (!p) continue;
-      if (p.public_version !== version) {
-        switchPublicVersion(r.projectId, version, { inSwitch: (v) => markRoutinePublished(r.id, v) });
-        logEvent(r.projectId, "system", "publish", `第${version}版は公開サイトに出ていたので、手元の公開中の版もそろえました（見回り）`);
-        const plan = (JSON.parse(r.payload) as { improve?: { plan?: ImproveCheck } }).improve?.plan;
-        if (plan) saveCheck(r.projectId, version, { ...plan, at: new Date().toISOString() });
-      } else {
-        markRoutinePublished(r.id, version);
-      }
-      finishRoutineImprove(r.id, version);
+      completeRoutineImprove(r.id, Number(r.version));
     } catch (e) {
-      safeLog(r.projectId, `ルーティンの直しの完了の処理（予定 ${r.id}）のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`);
+      logEvent(null, "system", "plan-task-error", `ルーティンの直しの完了の処理（予定 ${r.id}・第${r.version}版）のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
     }
   }
 }
