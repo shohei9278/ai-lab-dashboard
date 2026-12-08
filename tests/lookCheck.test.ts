@@ -51,6 +51,7 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
     const out = await writeDevDesign(P(id));
     assert.match(sent, /売りの瞬間（moment）を決める/);
     assert.match(sent, /手間を理由に平らな絵に下げない/);
+    assert.match(sent, /動きが横や縦の一方向だけの遊びでも使う/); // #90 の設計書は「動きはほぼ横一方向」を理由に平面を選んだ（PR #360 の ai-review の指摘）
     assert.match(sent, /だれの目線で、どのくらいの近さから、何が見え/); // #90 は、破片も影も作ったのに、遠くから見下ろす画角で割れる所が見えなかった（12/8 に運営者が見つけた）
     assert.match(sent, /three（3D の描画/);
     assert.match(sent, /立体の物理（three と cannon）/); // 12/8 に足した。前は「three には物理がない」を理由に平面を選んでいた
