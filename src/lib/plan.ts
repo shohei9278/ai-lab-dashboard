@@ -848,7 +848,12 @@ export function startVideoForPromo(projectId: number, angle: string, angleType: 
     }
     const v = await post(projectId);
     if (!v) return ask("Buffer で出せなかった");
-    if (angleType) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(angleType, v.id);
+    // 出したあとの記録に失敗しても、出せなかったことにしない（出した投稿を、運営者にもう一度頼まないように。PR #359 の ai-review の指摘）
+    try {
+      if (angleType) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(angleType, v.id);
+    } catch (e) {
+      logEvent(projectId, "system", "plan-task-error", `動画の宣伝に、切り口の型を付けられませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    }
     end({ status: "done", result: v.text, url: v.url });
   }).catch((e) => ask((e instanceof Error ? e.message : String(e)).slice(0, 200)));
   return true;

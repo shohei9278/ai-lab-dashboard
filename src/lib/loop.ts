@@ -7,7 +7,7 @@ import type { Room } from "./officeShared";
 import { ideaViral, viralHints, viralIdeaText, viralRefText, viralUsedOf, type IdeaViral } from "./viralPosts";
 import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
 import { autoWork, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
-import { redesignWaiting } from "./redesign";
+import { redesignWaiting, versionDesign } from "./redesign";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
 import { postStatsIdeaText } from "./postStats";
@@ -995,8 +995,13 @@ export function devWaiting(all = allToolsDeep()): number {
   return (db().prepare(`SELECT COUNT(*) AS n FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'dev' AND a.status = 'pending' AND p.demo = 0${all ? "" : " AND p.deep = 1"}`).get() as { n: number }).n;
 }
 
-// 前の設計書（いちばん新しい開発待ちのもの）
+// 前の設計書（今の版のツールの元になったもの。今の版の設計書がなければ、いちばん新しい開発待ちのもの）
+// 前は、いつもいちばん新しい開発待ちのものだった。作り直した版を却下して元の版に戻したあとの小さな直しに、却下した設計書が渡り、
+// 毎日の計画の直しなら、却下した作り直しが人の承認なしで公開されるおそれがあった（12/8。PR #359）
 export function lastDevDesign(projectId: number): string | null {
+  const now = getProject(projectId);
+  const design = now ? versionDesign(projectId, now.lp_version) : null;
+  if (design) return design;
   const r = db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev' ORDER BY id DESC LIMIT 1").get(projectId) as { payload: string | null } | undefined;
   return r?.payload ? ((JSON.parse(r.payload) as { design?: string }).design ?? null) : null;
 }
@@ -1129,9 +1134,10 @@ export function saveDevRequest(projectId: number, design: string, idea: IdeaRevi
 
 // 開発待ちにする。最初に作るとき・設計を直す指示のときは、AIが設計書を書く（直すときは、前の設計書と直す指示を渡す）
 // instruction: 公開した版を直すときの指示（改善・修正の指示）。comment: 運営者が設計書を直すよう指示したとき
-async function requestDev(projectId: number, instruction?: string, comment?: string) {
+// card: 開発待ちのカードから直すときの、そのカードの設計書（まだ作っていない設計書なので、今の版のものではなく、これを直す）
+async function requestDev(projectId: number, instruction?: string, comment?: string, card?: string) {
   const p = getProject(projectId)!;
-  const prev = lastDevDesign(projectId);
+  const prev = card ?? lastDevDesign(projectId);
   const out = !prev || comment
     ? await whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev))
     : { design: prev, idea: null, moment: undefined };
@@ -3256,7 +3262,8 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     // 作り直す（設計を直す）指示なら、設計書を書き直して、また開発待ちにする。却下なら、まだ一度も作っていない案件は見送り、公開中の案件は今の版のまま
     // 設計書の書き直しに失敗したら、元の開発待ちに戻す（消えると、HTMLを入れることも、もう一度指示することもできなくなる）
     if (action === "revise") {
-      return requestDev(pid, (JSON.parse(a.payload ?? "{}") as { instruction?: string | null }).instruction ?? undefined, comment).catch((e) => {
+      const card = JSON.parse(a.payload ?? "{}") as { instruction?: string | null; design?: string };
+      return requestDev(pid, card.instruction ?? undefined, comment, card.design).catch((e) => {
         db().prepare("UPDATE approvals SET status = 'pending', comment = NULL, decided_at = NULL WHERE id = ?").run(approvalId);
         logEvent(pid, "system", "dev-error", "設計書の書き直しに失敗したため、元の開発待ちに戻しました（もう一度指示するか、HTMLを入れられます）");
         throw e;

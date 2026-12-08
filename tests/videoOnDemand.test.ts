@@ -184,7 +184,14 @@ test("動画を作ってから出す予定: 作っている間は実行中のま
         assert.match(task().result ?? "", name === "時間の外" ? /時間の外なので出さなかった/ : /運営者に頼みました.*Buffer で出せなかった/);
       }
     }
-    // 予定の記録に失敗しても、出した投稿を運営者に頼み直さない
+    // 予定の記録・切り口の型の記録に失敗しても、出した投稿を運営者に頼み直さない（PR #359 の ai-review の指摘）
+    clear();
+    postable();
+    const typed = addTool();
+    const got: TaskResult[] = [];
+    startVideoForPromo(typed, "動画で見せる", "result", null, { make: async () => { addVideo(typed); return 1; }, now: () => NOON, post: async () => ({ id: {} as unknown as number, url: "u", text: "t" }), end: (r) => got.push(r) });
+    await settle();
+    assert.deepEqual([asks(typed), got], [0, [{ status: "done", result: "t", url: "u" }]]);
     clear();
     postable();
     const pid = addTool();

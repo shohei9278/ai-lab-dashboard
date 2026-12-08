@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { planPausedForHot } from "../src/lib/plan";
 import { designDiffers, redesignWaiting } from "../src/lib/redesign";
-import { aimBlocks, announcePublish, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, slotCounts, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom, waitingCounts } from "../src/lib/loop";
+import { aimBlocks, announcePublish, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, lastDevDesign, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, slotCounts, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom, waitingCounts } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
   Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at, created_at)
@@ -494,15 +494,22 @@ test("広がる: 設計書から作り直した版を公開したら、判定を
 test("設計書から作り直した版か: 版ができるまでに最後に入れたツールの設計書で見分ける（見送り・返事待ち・設計書のない版では、作り直しとみなさない）", () => {
   const id = add({ publishedDaysAgo: 9 });
   const dev = (design: string | null, status: string, days: number) => db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, payload, decided_at) VALUES (?, 'dev', 'p', 'r', ?, ?, datetime('now', ?))").run(id, status, JSON.stringify({ design }), `-${days} days`);
-  const version = (v: number, days: number) => db().prepare("INSERT INTO lp_versions (project_id, version, lp, created_at) VALUES (?, ?, '{}', datetime('now', ?))").run(id, v, `-${days} days`);
+  const version = (v: number, days: number, html = `第${v}版`) => db().prepare("INSERT INTO lp_versions (project_id, version, lp, created_at) VALUES (?, ?, ?, datetime('now', ?))").run(id, v, JSON.stringify({ tool: { html } }), `-${days} days`);
   version(1, 9); // 設計書のない版
   dev("平面", "approved", 8); version(2, 7);
   dev("立体A", "rejected", 6); dev("立体B", "revised", 6); dev("平面", "approved", 5); version(3, 4);
-  dev("立体", "approved", 3); version(4, 2); version(5, 1); // 第5版は、紹介ページだけの直し
+  dev("立体", "approved", 3); version(4, 2); version(5, 1, "第4版"); // 第5版は、紹介ページだけの直し
   dev("次", "pending", 0);
   assert.deepEqual([designDiffers(id, 1, 2), designDiffers(id, 2, 3), designDiffers(id, 3, 4), designDiffers(id, 4, 5), designDiffers(id, 5, 2), designDiffers(id, 9, 4)], [false, false, true, false, true, false]);
   db().prepare("UPDATE projects SET lp_version = 4, public_version = 3 WHERE id = ?").run(id);
   assert.equal(redesignWaiting(getProject(id)!), false, "公開していない");
   db().prepare("UPDATE projects SET public_slug = 'p' WHERE id = ?").run(id);
   assert.equal(redesignWaiting(getProject(id)!), true);
+  // 立体の版を却下して第3版に戻し、紹介ページだけを直した第6版は、平面のまま（PR #359 の ai-review の指摘）
+  version(6, 0, "第3版");
+  assert.deepEqual([designDiffers(id, 6, 3), designDiffers(id, 6, 2), designDiffers(id, 6, 4)], [false, false, true]);
+  // 戻したあとの小さな直しには、却下した設計書や、返事待ちの設計書ではなく、今の版の設計書を渡す
+  const given = (v: number) => { db().prepare("UPDATE projects SET lp_version = ? WHERE id = ?").run(v, id); return lastDevDesign(id); };
+  assert.deepEqual([given(3), given(6), given(4), given(5)], ["平面", "平面", "立体", "立体"]);
+  assert.equal(given(1), "次", "今の版の設計書がなければ、いちばん新しい開発待ちのもの");
 });

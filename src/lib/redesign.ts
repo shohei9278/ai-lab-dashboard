@@ -4,10 +4,14 @@ import { db, type ProjectRow } from "./db";
 // 前は、案件の画面で「指示した所だけ変える」を外したときだけ印を付けていた。#90 は、開発待ちのカードから設計書を直したので印が付かず、
 // 3D に作り直したのに、判定も動画も平面の版のままになるところだった。どこから指示しても、元になった設計書が違えば作り直しとみなす
 
-// その版の元になった設計書（版ができるまでに、最後にツールを入れた開発待ちの設計書）。なければ null（AI が書いた版など）
-function designOf(projectId: number, version: number): string | null {
-  const r = db().prepare(`SELECT a.payload FROM approvals a JOIN lp_versions v ON v.project_id = a.project_id AND v.version = ?
-    WHERE a.project_id = ? AND a.kind = 'dev' AND a.status = 'approved' AND a.decided_at <= v.created_at ORDER BY a.decided_at DESC, a.id DESC LIMIT 1`).get(version, projectId) as { payload: string | null } | undefined;
+// その版のツールの、元になった設計書。なければ null（AI が書いた版など）
+// 同じツールの最初の版ができるまでに、最後にツールを入れた開発待ちの設計書を見る
+// （作り直した版を却下して元のツールに戻し、紹介ページだけを直した版を、却下した設計書の版とみなさないように。PR #359 の ai-review の指摘）
+export function versionDesign(projectId: number, version: number): string | null {
+  const r = db().prepare(`SELECT a.payload FROM approvals a WHERE a.project_id = @p AND a.kind = 'dev' AND a.status = 'approved' AND a.decided_at <= (
+      SELECT MIN(w.created_at) FROM lp_versions v JOIN lp_versions w ON w.project_id = v.project_id AND (w.id = v.id OR json_extract(w.lp, '$.tool.html') = json_extract(v.lp, '$.tool.html'))
+      WHERE v.project_id = @p AND v.version = @v)
+    ORDER BY a.decided_at DESC, a.id DESC LIMIT 1`).get({ p: projectId, v: version }) as { payload: string | null } | undefined;
   try {
     const d = (JSON.parse(r?.payload ?? "{}") as { design?: unknown }).design;
     return typeof d === "string" && d.trim() ? d.trim() : null;
@@ -19,7 +23,7 @@ function designOf(projectId: number, version: number): string | null {
 // 2つの版の、元になった設計書が違うか（どちらかの設計書が分からなければ、同じとみなす）
 export function designDiffers(projectId: number, a: number, b: number): boolean {
   if (a === b) return false;
-  const x = designOf(projectId, a), y = designOf(projectId, b);
+  const x = versionDesign(projectId, a), y = versionDesign(projectId, b);
   return x !== null && y !== null && x !== y;
 }
 

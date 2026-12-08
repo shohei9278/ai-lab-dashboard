@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
 import { LOOK_SCORES, checkLook, lookGaps, lookGuide, looksBeforePublish, momentOf, momentText, parseLook, parseMoment, type Look, type LookDeps, type Moment } from "../src/lib/lookCheck";
-import { decide, getProject, requestRevision, saveDevRequest, writeDevDesign } from "../src/lib/loop";
+import { decide, getProject, lastDevDesign, requestRevision, saveDevRequest, writeDevDesign } from "../src/lib/loop";
 import { playFrames, savePlayScript } from "../src/lib/playVideo";
 import { heldToRoutine, lookReturned, lookToRoutine } from "../src/lib/toolRoutine";
 import type { Lp } from "../lp-site/src/lp/content";
@@ -85,8 +85,15 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
     assert.match(last().design, /^## 売りの瞬間[\s\S]*立体で割る$/);
     assert.equal(last().instruction, "3D で作り直す");
     assert.deepEqual([momentOf(P(redo)), P(redo).solution], [M, "立体の物理で割る"]);
+    // 開発待ちのカードから直すときは、今の版の設計書ではなく、そのカードの設計書を直す
+    const pendingId = () => (db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending'").get(redo) as { id: number }).id;
+    db().prepare("UPDATE approvals SET decided_at = datetime('now', '-1 day') WHERE project_id = ? AND status = 'approved'").run(redo);
+    assert.equal(lastDevDesign(redo), "## やらないこと\n3D表示");
+    await decide(pendingId(), "revise", "破片を増やす");
+    assert.match(sent, /前の設計書:[^"]*立体で割る/);
+    assert.equal(last().instruction, "3D で作り直す");
     // 見送った設計書では、作り直したとみなさない
-    await decide((db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending'").get(redo) as { id: number }).id, "reject");
+    await decide(pendingId(), "reject");
     assert.equal(looksBeforePublish(P(redo)), false);
     assert.deepEqual([looksBeforePublish(P(id)), looksBeforePublish(P(addTool(null, "useful")))], [true, false]);
     reply = { moment: M, design: "## 一言で\n数える" };
