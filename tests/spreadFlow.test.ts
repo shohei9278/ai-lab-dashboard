@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { planPausedForHot } from "../src/lib/plan";
-import { aimBlocks, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, slotCounts, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom, waitingCounts } from "../src/lib/loop";
+import { aimBlocks, announcePublish, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, slotCounts, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom, waitingCounts } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
   Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at, created_at)
@@ -433,4 +433,53 @@ test("広がる: 作っている途中・空き待ちのお休みも上限に数
   db().prepare(`DELETE FROM events WHERE project_id IN (${ids.join(",")})`).run();
   db().prepare(`DELETE FROM projects WHERE id IN (${ids.join(",")})`).run();
   saveSettings({ spreadMaxLive: 7, spreadPerDay: 1 });
+});
+
+test("広がる: 設計書から作り直した版を公開したら、判定をそこから数え直す（前の版の日数と数字で、すぐお休みにしない。#90・12/8）", async () => {
+  const keep = { url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY, fetch: globalThis.fetch, s: getSettings() };
+  process.env.SUPABASE_URL = "https://sb.example.org";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "k";
+  saveSettings({ autoPost: false, playVideoOnPublish: false });
+  let fail = true;
+  globalThis.fetch = (async () => new Response(fail ? JSON.stringify({ message: "boom" }) : null, { status: fail ? 400 : 201, headers: { "content-type": "application/json" } })) as typeof fetch;
+  const old = (redesign: number) => {
+    const id = add({ publishedDaysAgo: 4 });
+    db().prepare("UPDATE projects SET lp = '{}', lp_version = 5, public_slug = 'p', public_version = 4, site_category_auto = 'game', redesign = ? WHERE id = ?").run(redesign, id);
+    metrics(id, 2, 0, 0);
+    return id;
+  };
+  try {
+    // 公開に失敗したら、印を残し、判定の起点と数字は変えない。公開できるまでは判定しない（PR #358 の ai-review の指摘）
+    const id = old(1);
+    const origin = () => { const p = getProject(id)!; return [p.redesign, p.resumed_at, p.judged_visits, p.spread_base_at, spreadJudgeAtMs(p)]; };
+    const was = origin();
+    await announcePublish(id);
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'publish-error'").get(id));
+    assert.deepEqual(origin(), was);
+    assert.equal(await maybeAutoJudge(id), false);
+    assert.equal(getProject(id)!.stage, "live");
+    fail = false;
+    await announcePublish(id);
+    const p = getProject(id)!;
+    assert.deepEqual([p.redesign, p.public_version, p.judged_visits], [0, 5, 2]);
+    assert.ok(spreadJudgeAtMs(p)! > Date.now() + 2.9 * 86_400_000, "公開から3日後に判定する");
+    assert.equal(await maybeAutoJudge(id), false);
+    assert.equal(getProject(id)!.stage, "live");
+    // 作り直している間に、今の版をもう一度公開しても（イラストの描き直しなど）、数え直さず、印も残す
+    const same = old(1);
+    db().prepare("UPDATE projects SET lp_version = 4 WHERE id = ?").run(same);
+    await announcePublish(same);
+    assert.deepEqual([getProject(same)!.redesign, getProject(same)!.resumed_at], [1, null]);
+    // ふつうの直しでは数え直さない（これまでどおり）
+    const fix = old(0);
+    await announcePublish(fix);
+    assert.ok(spreadJudgeAtMs(getProject(fix)!)! < Date.now());
+    assert.equal(await maybeAutoJudge(fix), true);
+    assert.equal(getProject(fix)!.stage, "hold");
+  } finally {
+    globalThis.fetch = keep.fetch;
+    saveSettings({ autoPost: keep.s.autoPost, playVideoOnPublish: keep.s.playVideoOnPublish });
+    if (keep.url === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = keep.url;
+    if (keep.key === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY; else process.env.SUPABASE_SERVICE_ROLE_KEY = keep.key;
+  }
 });

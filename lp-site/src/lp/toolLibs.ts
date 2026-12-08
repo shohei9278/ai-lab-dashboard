@@ -43,17 +43,30 @@ export const TOOL_LIBS = {
   },
   // 3D（12/3 に運営者が決めた。12/1 に「重いので、3D の案が出たときに足す」としていたもの）。重いので、使うツールのページにだけ埋め込む
   // npm の版には、window.THREE を作るファイル（UMD）がもうないので、CommonJS の版（build/three.cjs）を包んで window.THREE にする（wrap: "cjs"。scripts/vendor-tool-libs.mts）
-  // 3D の物理は入れない（物が転がる・倒れるが要る案が続けば、使いたいライブラリの集計を見て足すかを決める）
+  // 3D の物理は、下の cannon（12/8 に足した）
   three: {
     npm: "three", version: "0.170.0", file: "build/three.cjs", license: "MIT", global: "THREE", wrap: "cjs",
     // 作る側の決まり（use の最後の「3D が遊びの中心のときだけ」）と同じ基準をアイデア出しにも渡す（PR #302 の ai-review の指摘）
     idea: "立体・光・影で見せる遊び（回して眺める・奥へ進む・立体の物を作る など）。3D が遊びの中心のときだけ（2D の遊びの一部だけを立体にする案には使わない）",
-    use: "3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない。重い（約70万文字）ので、3D が遊びの中心のときだけ使う",
+    use: "3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない（要るなら cannon と一緒に使う）。重い（約70万文字）ので、3D が遊びの中心のときだけ使う",
     sha256: "648a309420df7db82bcaecddbc3e4382e51ae4edf95354d723c36447b777e4ef",
     globalRef: /\bwindow\s*\.\s*THREE\b/,
     // matter と同じく、分割代入（const { Scene } = THREE;）や別名（var T = THREE;）も見つける（PR #296 のレビューで見つけた）
     bare: /(?<![.\w$])THREE\s*(?:\.|;|,|\)|\}|$)/m,
     local: /\b(?:var|let|const|function|class)\s+THREE\b/,
+  },
+  // 3D の物理（12/8 に運営者が決めた）。#90（テーブルクロス引き）の設計書で、AI が「three には物理がない」ことを理由に、4回とも平面を選んだ。
+  // 使えるようにして公開し、反応で判断する。描画は three がするので、一緒に使う。WebAssembly の物理（rapier など）は、枠の決まり（CSP）で動かないので選ばない
+  // 数の目安は、12/8 に本番（GPU なし）で測った: 食器が割れる場面（影あり）で、破片を含めて約170個なら1秒に約38コマ、約480個なら約24コマ（物理の計算だけで1コマ約14ミリ秒）。スマホの実機では測っていない
+  // CommonJS の版は Node 専用（require がある）で、枠の中で止まるので、ブラウザ向けの ES モジュールの版を包む（wrap: "esm"）
+  cannon: {
+    npm: "cannon-es", version: "0.20.0", file: "dist/cannon-es.js", license: "MIT", global: "CANNON", wrap: "esm",
+    idea: "立体の物が崩れる・倒れる・転がる・割れて散らばる遊び（重さと奥行きのある壊れ方。three と一緒に使う）",
+    use: "3D の物理（落ちる・倒れる・転がる・ぶつかる・積む）。window.CANNON（World・Body・Box・Sphere・Cylinder・Plane・ContactMaterial など）。描画はしないので、three と一緒に lab-libs に書き、毎コマ world.fixedStep() のあとで Body の position・quaternion を Mesh に写す。割れる物は、初めから破片に分けた形を用意しておき、強くぶつかった（collide の e.contact.getImpactVelocityAlongNormal()）ときに1つの Body を破片の Body に入れ替える。入れ替えは collide の中でせず（計算の途中で Body を足し引きすると壊れる）、割る物を1回だけ覚えておき、world.fixedStep() が終わってから removeBody・addBody する。破片は Box・Sphere などの簡単な形で当たりを取る（ConvexPolyhedron どうし・Trimesh は重く、すり抜けやすい）。止まった物は allowSleep で休ませ、動く物は破片も含めて300個くらいまでにする",
+    sha256: "56f612dca79c83efb252aaaf5674d043b8fd3c8d2c986759f539ac266f7ff048",
+    globalRef: /\bwindow\s*\.\s*CANNON\b/,
+    bare: /(?<![.\w$])CANNON\s*(?:\.|;|,|\)|\}|$)/m,
+    local: /\b(?:var|let|const|function|class)\s+CANNON\b/,
   },
 } as const;
 export type ToolLibName = keyof typeof TOOL_LIBS;
@@ -100,6 +113,7 @@ const LOADERS: Record<ToolLibName, () => Promise<{ default: string }>> = {
   confetti: () => import("./libs/confetti"),
   noise: () => import("./libs/noise"),
   three: () => import("./libs/three"),
+  cannon: () => import("./libs/cannon"),
 };
 export async function loadToolLibs(names: readonly ToolLibName[]): Promise<Partial<Record<ToolLibName, string>>> {
   const out: Partial<Record<ToolLibName, string>> = {};

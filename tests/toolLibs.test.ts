@@ -81,6 +81,9 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   // 分割代入・別名も見つける（PR #296 のレビューで見つけた）
   assert.equal(missing("<script>const { Scene, Mesh } = THREE;</script>").length, 1, "THREE の分割代入");
   assert.equal(missing("<script>var T = THREE; var s = new T.Scene();</script>").length, 1, "THREE の別名");
+  assert.equal(missing(`<script>var w = new CANNON.World();</script>${tag(["three"])}`).length, 1, "CANNON（12/8 に足した）");
+  assert.equal(missing("<script>const { World, Body } = CANNON;</script>").length, 1, "CANNON の分割代入");
+  assert.deepEqual(missing(`<script>var w = new CANNON.World(), s = new THREE.Scene();</script>${tag(["three", "cannon"])}`), [], "three と cannon を書けば止めない");
   assert.deepEqual(missing("<script>const effects = { confetti() {} }; effects.confetti();</script>"), [], "別のものの同じ名前のメソッド");
   assert.deepEqual(missing("<h1>Dark Matter ガチャ</h1><script>var a = 1;</script>"), [], "画面の文の中の言葉");
   assert.deepEqual(missing("<script>const Matter = { Engine: 1 }; Matter.Engine;</script>"), [], "自分で作った同じ名前");
@@ -89,6 +92,7 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   const rules = toolRules(null);
   for (const n of TOOL_LIB_NAMES) assert.ok(rules.includes(`${n}（${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version}`), n);
   assert.match(rules, /lab-lib-wish/);
+  assert.match(rules, /入れ替えは collide の中でせず.*world\.fixedStep\(\) が終わってから removeBody・addBody する/); // PR #358 の ai-review の指摘
 });
 
 test("使いたいライブラリ: ツールの lab-lib-wish（同じ案件・同じ名前は1件）とアイデアの lib_wish を名前ごとに数える", () => {
@@ -179,6 +183,52 @@ test("枠の中で動く: 埋め込んだ three.js（window.THREE）で立体を
     assert.equal(r.mesh, true);
     // 描くには WebGL が要る。テストのブラウザで WebGL が使えないときは、描くところだけ飛ばす（作る・組み立てるところまでは確かめる）
     if (r.render !== true) t.diagnostic(String(r.render));
+    assert.deepEqual(requests, [], "外への読み込みがない");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("枠の中で動く: 埋め込んだ cannon-es（window.CANNON）で、立体の物が落ちて当たり、積んだ物が崩れる（外から読み込まない。12/8 に足した）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    const requests: string[] = [], errors: string[] = [];
+    page.on("request", (r) => { if (!r.url().startsWith("about:") && !r.url().startsWith("data:")) requests.push(r.url()); });
+    page.on("pageerror", (e) => errors.push(String(e)));
+    // ツールが const CANNON = window.CANNON と書いても、二重の宣言で止まらない（大域の var にしていない）
+    const html = `<p>x</p><script>
+      const CANNON = window.CANNON;
+      var out = {};
+      try {
+        out.globals = Object.keys(window).filter(function (k) { return /^([A-Za-z_$][\\w$]?|module|exports)$/.test(k); });
+        var world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+        var floor = new CANNON.Body({ mass: 0, shape: new CANNON.Plane() });
+        floor.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+        world.addBody(floor);
+        var boxes = [0, 1, 2].map(function (i) { var b = new CANNON.Body({ mass: 1, shape: new CANNON.Box(new CANNON.Vec3(0.5, 0.5, 0.5)) }); b.position.set(0, 0.5 + i, 0); world.addBody(b); return b; });
+        for (let i = 0; i < 60; i++) world.step(1 / 60);
+        out.stacked = boxes[2].position.y > 2.3;
+        var ball = new CANNON.Body({ mass: 5, shape: new CANNON.Sphere(0.5) }), hit = 0;
+        ball.position.set(-4, 1.5, 0); ball.velocity.set(15, 0, 0);
+        ball.addEventListener("collide", function (e) { hit = Math.max(hit, Math.abs(e.contact.getImpactVelocityAlongNormal())); });
+        world.addBody(ball);
+        for (let j = 0; j < 180; j++) world.step(1 / 60);
+        out.hit = hit > 5;
+        out.fell = boxes[2].position.y < 1.8;
+        out.onFloor = boxes.every(function (b) { return b.position.y > 0.2; });
+        const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+        m.position.copy(boxes[2].position); m.quaternion.copy(boxes[2].quaternion);
+        out.copied = m.position.y === boxes[2].position.y && m.quaternion.w === boxes[2].quaternion.w;
+      } catch (e) { out.error = String(e); }
+      parent.postMessage({ result: out }, "*");
+    </script>${tag(["three", "cannon"])}`;
+    await page.setContent('<iframe id="f" sandbox="allow-scripts"></iframe><script>addEventListener("message", function (e) { if (e.data && e.data.result) window.__result = e.data.result; });</script>');
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
+    await page.waitForFunction("!!window.__result", null, { timeout: 10000 }).catch(() => assert.fail(`結果が来ない: ${errors.join(" / ")}`));
+    assert.deepEqual(await page.evaluate("window.__result"), { globals: [], stacked: true, hit: true, fell: true, onFloor: true, copied: true });
+    assert.deepEqual(errors, []);
     assert.deepEqual(requests, [], "外への読み込みがない");
   } finally {
     await browser.close();

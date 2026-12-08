@@ -25,6 +25,7 @@ export const PROTECTED: RegExp[] = [
   // ツールの枠と窓口（隔離・外への通信の制限・窓口の決まり）・ページの中継・公開サイトのサーバーの入口とその中身・プライバシーポリシー
   /^lp-site\/src\/lp\/(toolHtml|ToolFrame|toolAi|toolShared|toolApi|toolStore|toolRecord|content)\.tsx?$/,
   /^lp-site\/src\/app\/\[slug\]\/ToolSection\.tsx$/,
+  /^lp-site\/src\/lp\/(libs\/|toolLibs\.ts$)/, // ツールに埋め込むライブラリの中身と一覧（中身はレビューの差分から外している。ai-review-omitted.ts）
   /^lp-site\/src\/app\/api\//,
   /^lp-site\/src\/lib\/(toolAiServer|toolSharedServer|toolRecordServer|toolApiServer|toolApiFetch|toolApiKeys|visitorCookie|ipMark|supabase)\.ts$/,
   /^lp-site\/src\/app\/privacy\//,

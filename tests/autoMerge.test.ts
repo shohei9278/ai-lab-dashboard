@@ -152,6 +152,8 @@ test("自動マージ: 本番の確認は、いちばん新しい回だけで決
 
 test("自動マージ: レビューの差分から外すファイルは、すべて自動で触れない所に入っている（外したファイルの中身を見ないままマージしない）", () => {
   assert.deepEqual(protectedFiles(OMITTED), OMITTED);
+  const libs = ["lp-site/src/lp/libs/cannon.ts", "lp-site/src/lp/toolLibs.ts"];
+  assert.deepEqual(protectedFiles(libs), libs);
 });
 
 test("レビューの材料: PR の説明文が長すぎるときは、黙って切らずに途中まで（cut）とする", () => {
