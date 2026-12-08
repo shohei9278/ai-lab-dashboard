@@ -927,6 +927,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["lp_versions", "check_verdict", "TEXT"], // 答え合わせの結果（better / worse / flat / unclear）。空は待ち
   ["lp_versions", "check_result", "TEXT"], // 答え合わせの数字と、判断できなかった理由・同じ期間の届け方
   ["lp_versions", "check_decided_at", "TEXT"],
+  ["lp_versions", "look", "TEXT"], // 公開前に、遊んでいる画面で見た目を確かめた結果（JSON。「広がる」の新しいツールだけ。lookCheck.ts）
   ["play_scripts", "failed_version", "INTEGER"], // この台本を引き継いだ動画が、AI の確かめに落ちた版（その版では、この手順のままではもう使わない。playVideo.ts）
   ["plan_tasks", "improve_check", "TEXT"], // 朝会の「ページを直す」予定に、朝会が決めた答え合わせ（JSON。improveCheck.ts）
   ["plan_tasks", "plain_facts", "TEXT"], // 普通の投稿の予定: 朝会が見た数字（直近7日の日ごとの数字・宣伝の投稿の成績）。投稿のときに、今の数字と一緒に材料にする（plan.ts）

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { autoSettings, autopilotLevel } from "./autopilot";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { Frame, Locator } from "playwright-core";
 import { callClaude, callJson, claudeModelId, isObj, isStr } from "./ai";
@@ -13,7 +14,7 @@ import { versionLp } from "./versions";
 import { recordToMp4 } from "./videoRender";
 import { limitTags, tagHints, tagRule } from "./hashtags";
 import { wrapToolHtml } from "../../lp-site/src/lp/toolHtml";
-import { TOOL_HTML_MAX, type ToolImages } from "../../lp-site/src/lp/content";
+import { TOOL_HTML_MAX, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
 import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 
 // 動くツールを遊ぶ様子の、縦長の短い動画（SNSに投稿するため）
@@ -669,6 +670,29 @@ export async function makeOnce(projectId: number, step: (status: string) => void
   } finally {
     if (!saved) for (const f of made) removePlayFiles(f);
   }
+}
+
+// 見た目の確かめ（lookCheck.ts）に使う、遊んでいる画面のコマ（1秒に1枚。ツールの枠だけを切り出す）。作った人の台本がない・1つも操作できないときは null
+// AI は呼ばない。動画づくりと同じ順番待ちに入れる（ブラウザと動画の変換でメモリを使うので、同時に録画しない）。録画とコマのファイルは残さない
+export function playFrames(p: ProjectRow, lp: Lp): Promise<Buffer[] | null> {
+  const tool = lp.tool;
+  const given = tool ? givenPlayScript(p.id, tool.html) : null;
+  if (!tool || !given) return Promise.resolve(null);
+  const before = (g.__aiLabPlayQueue ?? Promise.resolve()).catch(() => undefined);
+  const run = before.then(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "look-"));
+    try {
+      const mp4 = path.join(dir, "play.mp4");
+      const r = await renderPlay({ hook: given.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: given.steps, caption: "" }, tool.html, { data: tool.data, fonts: tool.fonts, illustration: lp.design?.illustration?.url, images: tool.images }, p.title, mp4);
+      if (!r.done) return null;
+      await ffmpeg(["-i", mp4, "-vf", `fps=1,crop=1080:${1920 - TOP - BOTTOM}:0:${TOP},scale=${PHONE_W}:-2`, "-q:v", "3", path.join(dir, "f%02d.jpg")]);
+      return fs.readdirSync(dir).filter((f) => f.endsWith(".jpg")).sort().slice(0, PLAY_SECONDS_MAX + 1).map((f) => fs.readFileSync(path.join(dir, f)));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  g.__aiLabPlayQueue = run.catch(() => undefined);
+  return run;
 }
 
 // 公開中の版の遊ぶ様子の動画と最後の画面。なければ作る（作っている途中なら、終わるまで待つ）

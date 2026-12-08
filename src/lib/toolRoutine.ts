@@ -190,21 +190,45 @@ export function toolRoutineView(a: Pick<ApprovalRow, "status" | "routine_at" | "
 // 同じ案件では7日に1回だけ（ルーティンが直しても問題が残ったら、これまでどおり運営者の判断待ちに出す）。動くツールの案件だけ
 // 直したツールを入れると、いつもどおりチェック・紹介ページづくりに進む（紹介ページの指摘は、紹介ページを作り直すときに直る）
 export const HELD_FIX_DAYS = 7;
-export function heldToRoutine(projectId: number, issues: string[]): boolean {
+// look: 見た目の確かめで足りなかった所（lookCheck.ts）。止まった指摘と一緒に、1回で直してもらう
+export function heldToRoutine(projectId: number, issues: string[], look: string[] = []): boolean {
   const s = getSettings();
   const p = getProject(projectId);
   if (!p || p.kind !== "tool" || !s.toolRoutineFixHeld || s.killSwitch || !toolRoutineConfigured() || !issues.length) return false;
   const recent = db().prepare(`SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_extract(payload, '$.heldFix') = 1 AND created_at >= datetime('now', ?)`).get(projectId, `-${HELD_FIX_DAYS} days`);
   if (recent) return false;
   if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind = 'dev'").get(projectId)) return false;
-  const instruction = `公開の前のチェックで、次の問題が残りました。ツールを直してください（「紹介ページ:」で始まるものは、ツールを入れたあとに紹介ページを作り直すときに直るので、ツールでは直さない）。\n${issues.map((x, i) => `${i + 1}. ${x}`).join("\n")}`; // 切らずに全文を残す（後ろの指摘が抜けると、直せずにまた止まる。PR #132 の ai-review の指摘）
+  const withLook = look.length && !lookReturned(projectId) ? look : [];
+  const all = [...issues, ...withLook];
+  const instruction = `公開の前のチェックで、次の問題が残りました。ツールを直してください（「紹介ページ:」で始まるものは、ツールを入れたあとに紹介ページを作り直すときに直るので、ツールでは直さない）。\n${all.map((x, i) => `${i + 1}. ${x}`).join("\n")}`; // 切らずに全文を残す（後ろの指摘が抜けると、直せずにまた止まる。PR #132 の ai-review の指摘）
   const design = lastDevDesign(projectId) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください。ツールの目的は、案件の名前と、依頼文の作るときの決まりから読み取ります）";
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, lp_version) VALUES (?, 'dev', ?, ?, ?, (SELECT lp_version FROM projects WHERE id = ?))").run(
     projectId, `「${p.title}」のツールを、チェックの指摘に沿って直す`,
     `公開の前のチェックで問題が残ったので、クラウドの Claude Code（ルーティン）に直してもらいます。直したら、もう一度チェックします（ルーティンに頼むのは${HELD_FIX_DAYS}日に1回だけ。それでも問題が残れば、公開の判断待ちに出します）。手元の Claude Code で直して入れてもかまいません。`,
-    JSON.stringify({ design, instruction, heldFix: true }), projectId,
+    JSON.stringify({ design, instruction, heldFix: true, ...(withLook.length ? { lookFix: true } : {}) }), projectId,
   );
   logEvent(projectId, "system", "held-to-routine", `チェックで問題が残ったため、公開の判断待ちにせず、クラウドの Claude Code（ルーティン）に直してもらうことにしました: ${issues.join(" / ").slice(0, 200)}`);
+  return true;
+}
+
+// 見た目の直しを、もうルーティンに返したか（同じ案件では1回だけ。期間に関わらず）
+export const lookReturned = (projectId: number): boolean => !!db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_extract(payload, '$.lookFix') = 1").get(projectId);
+
+// チェックは通ったが、見た目が目安に足りないツールを、公開の前に1回だけルーティンに直してもらう（12/8 に運営者が決めた。lookCheck.ts）
+// 返せない（もう返した・ルーティンにつながっていない・設定でオフ など）ときは false。呼ぶ側は、そのまま公開に進む（見た目で公開を止めない）
+// チェックで止まったときの直し（heldFix。7日に1回）とは別に数える（見た目の直しのあとに問題が残っても、いつもどおり直してもらえるように）
+export function lookToRoutine(projectId: number, look: string[]): boolean {
+  const s = getSettings();
+  const p = getProject(projectId);
+  if (!p || p.kind !== "tool" || !look.length || !s.toolRoutineFixHeld || s.killSwitch || !toolRoutineConfigured() || lookReturned(projectId)) return false;
+  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind = 'dev'").get(projectId)) return false;
+  const instruction = `チェックは通りましたが、公開の前に、見た目をもう一段よくしてください。遊びの中身・ルール・操作は変えず、今の動きを壊さないこと。動画の台本（lab-play）も、直したツールに合わせて入れ直してください。\n${look.map((x, i) => `${i + 1}. ${x}`).join("\n")}`;
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, lp_version) VALUES (?, 'dev', ?, ?, ?, (SELECT lp_version FROM projects WHERE id = ?))").run(
+    projectId, `「${p.title}」のツールの見た目を、公開の前によくする`,
+    "チェックは通りましたが、遊んでいる画面の見た目が目安に足りなかったので、クラウドの Claude Code（ルーティン）に1回だけ直してもらいます。直したら、見た目では止めずに公開に進みます。",
+    JSON.stringify({ design: lastDevDesign(projectId) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください）", instruction, lookFix: true }), projectId,
+  );
+  logEvent(projectId, "system", "look-to-routine", `見た目が目安に足りないため、公開の前に、クラウドの Claude Code（ルーティン）に1回だけ直してもらうことにしました: ${look.join(" / ").slice(0, 300)}`);
   return true;
 }
 

@@ -6,7 +6,8 @@ import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
 import { ideaViral, viralHints, viralIdeaText, viralRefText, viralUsedOf, type IdeaViral } from "./viralPosts";
 import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
-import { autoWork, heldToRoutine, toolRoutineConfigured } from "./toolRoutine";
+import { autoWork, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
+import { checkLook, lookGuide } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
@@ -1075,7 +1076,7 @@ async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | n
 ## 作り込むところ・やらないこと（時間をかける所と、今回は入れないもの）
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
 実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${ideaRule}`,
-    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
+    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}${lookGuide(p) ? `\n見た目と演出の目安（設計書の「演出・手ざわり」「結果の見せ方とシェア」に、この作品でどうするかを具体的に書く）:\n${lookGuide(p)}` : ""}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
     validate: (v): v is { design: string; idea?: unknown } => isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined)),
   });
   // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
@@ -1151,6 +1152,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
     `## 画像（素材）\n${imagesNote(projectId)}`,
     needsNote(p) ? `## 人が用意したもの（人の作業待ちで「済み」にしたもの）\n${needsNote(p)}\n素材の場所・使い方など、ここに書いていないことは、作る前に運営者に聞く。` : "",
     `## 作るときの決まり（AIが書くときと同じ。ただし Claude Code で作るときは、コードの長さは${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）\n${rules}`,
+    lookGuide(p) ? `## 見た目と演出の目安\n${lookGuide(p)}\n入れたあと、公開の前に、遊んでいる画面（動画の台本で録画したコマ）を AI が見て確かめる。足りなければ、1回だけ直しを頼む。` : "",
     `## 遊ぶ様子の動画の台本（任意。ねらいが「広がる」のツールは付ける）\nSNS に載せる縦長の動画（${PLAY_SECONDS_MAX}秒まで・スマホ幅360px・高さ510pxの枠で本物のツールを操作して録画する）の台本を、ツールの HTML の中に <script type="application/json" id="lab-play">{"hook":"動画の上の一言（${PLAY_HOOK_MAX}文字以内。20文字くらいまでが読みやすい。なくてもよい）","steps":[...]}</script> として入れる。入れると、本番の動画づくりで、AIが台本を書く代わりにこの手順で録画する（投稿文の案はAIが書く。この要素は公開するツールからは除く）。手順の書き方:\n${PLAY_STEP_RULES}\n手順の値は決まりの範囲の中で書く（範囲の外・形の違う手順があると、ツールを入れるときに断られる）。ai-lab のリポジトリで \`npx tsx scripts/play-check.mts <ツールのHTML>\` を実行すると、本番と同じ仕組みで録画して、どの手順ができたか・最初・途中・最後のコマを出すので、最後の結果まで映ることを確かめてから入れる`,
     `## できたら\n1つのHTMLの断片（<html><head><body> は書かない）・${TOOL_HTML_MAX.toLocaleString("en-US")}文字以内にして、スマホ幅でブラウザで動かして確かめてから、案件の判断待ちの「ツールのHTMLを入れる」から入れる。入れると、いつもどおりチェック・動作の確かめ・紹介ページ・公開の判断に進む。`,
   ].filter(Boolean).join("\n\n");
@@ -2395,6 +2397,10 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
     }
     return;
   }
+  // 「広がる」の新しいツールは、公開の前に、遊んでいる画面で見た目を確かめる（lookCheck.ts。12/8 に運営者が決めた）
+  // 目安に足りなければ、1回だけルーティンに直してもらう（チェックの指摘もあれば、下で一緒に返す）。返せない・もう返したときは、見た目では止めずに先へ進む
+  const look = p.kind === "tool" && p.aim === "spread" && !p.public_slug && opts.toolHtml !== undefined ? await whileBuilding(projectId, "遊んでいる画面の見た目を確かめています", () => checkLook(p, version)) : [];
+  if (review.ok && lookToRoutine(projectId, look)) return;
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）
   const blocked = opts.auto ? autoPublishBlocked(p, review) : "対象外";
   if (!blocked) {
@@ -2422,7 +2428,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
     return;
   }
   // チェックで問題が残ったツールは、まずクラウドの Claude Code（ルーティン）に直してもらう（1回だけ。運営者が決めた）
-  if (!review.ok && heldToRoutine(projectId, review.issues)) return;
+  if (!review.ok && heldToRoutine(projectId, review.issues, look)) return;
   if (opts.auto && getSettings().fullAuto) logEvent(projectId, "system", "auto-blocked", `${blocked}、公開は人の承認に回します`);
   // すでに公開中なら、承認されるまでは前の版が公開されたまま
   const replacing = !!p.public_slug && p.public_version !== null;
