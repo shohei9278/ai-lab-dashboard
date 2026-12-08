@@ -10,6 +10,8 @@
 // idea: アイデア出しの AI に、どんな遊びに向いているかを伝える一言（使うと面白くなる案で、solution に使い方を書いてもらうため。12/3 に運営者が決めた）
 // 外部のライブラリを読み込まない（ダッシュボードと公開サイトの両方から読む）
 
+// 3D を使う基準。アイデア出し（idea）と、設計書・作る側（use）に、同じ文を渡す（PR #360 の ai-review の指摘。片方にだけ書いた基準が、設計書を書く AI に届いていなかった）
+const USE_3D = "奥行き・質感・光・壊れ方などの本物らしさが売りになるなら、動きが横や縦の一方向だけの遊びでも使う。文・当たった驚き・データが売りのものや、飾りだけのためには使わない";
 export const TOOL_LIBS = {
   matter: {
     npm: "matter-js", version: "0.20.0", file: "build/matter.min.js", license: "MIT", global: "Matter",
@@ -46,9 +48,11 @@ export const TOOL_LIBS = {
   // 3D の物理は、下の cannon（12/8 に足した）
   three: {
     npm: "three", version: "0.170.0", file: "build/three.cjs", license: "MIT", global: "THREE", wrap: "cjs",
-    // 作る側の決まり（use の最後の「3D が遊びの中心のときだけ」）と同じ基準をアイデア出しにも渡す（PR #302 の ai-review の指摘）
-    idea: "立体・光・影で見せる遊び（回して眺める・奥へ進む・立体の物を作る など）。3D が遊びの中心のときだけ（2D の遊びの一部だけを立体にする案には使わない）",
-    use: "3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない（要るなら cannon と一緒に使う）。重い（約70万文字）ので、3D が遊びの中心のときだけ使う",
+    // 使う基準は、アイデア出し（idea）・設計書と作る側（use）・設計書の作り方の選び方（loop.ts の momentRule）で同じにする（PR #302 の ai-review の指摘）
+    // 前は「3D が遊びの中心のときだけ（2D の遊びの一部だけを立体にする案には使わない）」だった。#90（テーブルクロス引き）は、割れ方と質感が売りなのに、
+    // AI が「動きはほぼ横一方向」を理由に平面を選んだ。動きの向きではなく、何が売りかで決めさせる（12/8 に運営者が決めた）
+    idea: `立体・光・影で見せる遊び（回して眺める・奥へ進む・本物らしい物を触る・壊す など）。${USE_3D}`,
+    use: `3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない（要るなら cannon と一緒に使う）。重い（約70万文字）。${USE_3D}`,
     sha256: "648a309420df7db82bcaecddbc3e4382e51ae4edf95354d723c36447b777e4ef",
     globalRef: /\bwindow\s*\.\s*THREE\b/,
     // matter と同じく、分割代入（const { Scene } = THREE;）や別名（var T = THREE;）も見つける（PR #296 のレビューで見つけた）
