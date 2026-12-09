@@ -11,6 +11,12 @@ export function routineConfigured(urlVar: string, tokenVar: string): boolean {
   return FIRE_URL.test(process.env[urlVar] ?? "") && !!process.env[tokenVar];
 }
 
+// 起動を断られた（status: 応答の番号。4xx は設定の間違いなので、待っても直らない。408・429 を除く）
+export class RoutineFireError extends Error {
+  constructor(readonly status: number) { super(`Claude Code のルーティンを起動できませんでした（${status}）`); }
+  get permanent() { return this.status >= 400 && this.status < 500 && this.status !== 408 && this.status !== 429; }
+}
+
 // 起動して、作業の画面（claude.ai）の URL を返す（返ってこなければ null）
 // 失敗したときは、応答の中身（トークンの手がかりになりうる）を出さず、番号だけ伝える
 export async function fireRoutine(urlVar: string, tokenVar: string, text: string, fetchImpl: Fetch = fetch): Promise<string | null> {
@@ -26,7 +32,7 @@ export async function fireRoutine(urlVar: string, tokenVar: string, text: string
     body: JSON.stringify({ text }),
     signal: AbortSignal.timeout(20_000),
   });
-  if (!res.ok) throw new Error(`Claude Code のルーティンを起動できませんでした（${res.status}）`);
+  if (!res.ok) throw new RoutineFireError(res.status);
   const data = (await res.json().catch(() => ({}))) as { claude_code_session_url?: unknown };
   return typeof data.claude_code_session_url === "string" && /^https:\/\/claude\.ai\/[^\s"'<>]+$/.test(data.claude_code_session_url) ? data.claude_code_session_url : null;
 }
