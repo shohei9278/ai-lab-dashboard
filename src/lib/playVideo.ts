@@ -371,6 +371,9 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     const shots: Buffer[] = [];
     const failed: string[] = [];
     let done = 0;
+    // 押したあと・なぞったあとは、マウスをツールの枠の外（下の帯の隅）へ逃がす。スマホの指は画面から離れるので、マウスが残ったままの hover（星の吹き出しなど）は、
+    // 遊ぶ人の画面では出ない。録画にだけ残ると、結果の文字に重なって確かめに落ちていた（#93 の公開のときの動画。12/9 に分かった）
+    const moveAway = () => { const v = page.viewportSize() ?? { width: 1080, height: 1920 }; return page.mouse.move(v.width - 4, v.height - 4); };
     const tap = async (box: { x: number; y: number; width: number; height: number }) => {
       await page.evaluate(({ x, y }) => { const f = document.getElementById("finger")!; f.style.opacity = "1"; f.style.left = `${x}px`; f.style.top = `${y}px`; }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
       await page.waitForTimeout(FINGER_MS);
@@ -410,6 +413,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
         await page.waitForTimeout(DRAG_MS / n);
       }
       await page.mouse.up();
+      await moveAway();
       await page.evaluate(() => { const f = document.getElementById("finger")!; f.style.transform = "scale(1)"; f.style.transition = ""; });
     };
     // 最初に操作する所が、初めから見えているようにする（枠の下の端で帯に隠れたまま始まらないように。#66 の動画）
@@ -498,6 +502,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
               await l.fill("", { timeout: 1500 });
               await l.pressSequentially(step.value ?? "", { delay: 70, timeout: 1500 + 100 * (step.value ?? "").length });
             } else await l.click({ timeout: 1500 });
+            await moveAway();
             done++;
             await page.waitForTimeout(STEP_PAUSE_MS);
           } catch (e) {

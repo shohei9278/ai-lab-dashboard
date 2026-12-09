@@ -472,3 +472,24 @@ test("遊ぶ様子の動画: スマホと同じく指で触る画面として録
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("遊ぶ様子の動画: 押したあとはマウスを枠の外へ逃がし、マウスが乗ったときだけ出る表示を残さない（ブラウザと ffmpeg があるときだけ）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  if (spawnSync("ffmpeg", ["-version"]).status !== 0) return t.skip("ffmpeg がありません");
+  // ボタンにマウスが乗っている間だけ、下の箱が赤くなる（#93 の星の吹き出しと同じ）
+  const html = `<style>body{margin:0}#go{display:block;width:100%;height:80px}#box{height:400px;background:#0000ff}#go:hover+#box{background:#ff0000}</style><button id="go">回す</button><div id="box"></div>`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "play-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, "v.mp4");
+  const r = await renderPlay({ hook: "x", caption: "", steps: [{ do: "click", target: "回す" }, { do: "wait", ms: 300 }] }, html, {}, "マウス", out);
+  assert.equal(r.done, 1);
+  // 最後のコマの、箱の真ん中の色を読む（帯の下 270px からツールの枠。枠は3倍に映る）
+  const last = path.join(path.dirname(out), "last.jpg");
+  fs.writeFileSync(last, r.shots.at(-1)!);
+  const got = spawnSync("ffmpeg", ["-loglevel", "error", "-i", last, "-vf", "format=rgb24,crop=2:2:540:900", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+  const px = (got.stdout as Buffer).subarray(0, 3);
+  assert.equal(px.length, 3, String(got.stderr));
+  assert.ok(px[2] > 150 && px[0] < 100, `箱が青のまま（マウスが離れている）: rgb(${[...px].join(",")})`);
+});
