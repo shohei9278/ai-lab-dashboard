@@ -256,7 +256,7 @@ export function xPlayPromoLeft(): number {
   return Math.max(0, X_PLAY_PROMO_PER_WEEK - used);
 }
 
-function isPlayProject(projectId: number): boolean {
+export function isPlayProject(projectId: number): boolean {
   const p = db().prepare("SELECT kind, aim FROM projects WHERE id = ?").get(projectId) as { kind: string; aim: string | null } | undefined;
   return !!p && projectType(p) === "play";
 }
