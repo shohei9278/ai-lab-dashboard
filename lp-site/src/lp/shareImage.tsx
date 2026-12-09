@@ -57,7 +57,7 @@ export function bannerLines(name: string): string[] {
   return out.length > 3 ? [...out.slice(0, 2), out.slice(2).join("")] : out;
 }
 // 題名の字の大きさ。いちばん長い行が、左の欄（幅 約640px。縁取りと傾きの分を引いた 620px）に収まる大きさにする。分けられない長い行も、下限を設けずに収まるまで小さくする
-export const bannerFontSize = (lines: string[]) => Math.min(116, Math.floor(620 / Math.max(1, ...lines.map((x) => [...x].length))));
+export const bannerFontSize = (lines: string[], width = 620) => Math.min(116, Math.floor(width / Math.max(1, ...lines.map((x) => [...x].length))));
 
 export function shareImageText(lp: Lp, title: string, siteName: string) {
   const label = lp.tool ? "無料・登録不要ですぐ使えます" : "事前登録受付中";
@@ -87,12 +87,14 @@ function ToolBanner({ lp, title, siteName, result }: { lp: Lp; title: string; si
   const accent = theme.accent[0];
   const b = bannerText(lp, title);
   const lines = bannerLines(b.name);
-  const size = bannerFontSize(lines);
   const card = lp.play?.card ?? lp.shot!;
   // 遊んだ結果の画面は、縦横の比を変えずに全部見せる（端の得点や結果の文字を切らないように。PR #370 の ai-review の指摘）
   // 何も押す前の1画面は縦に長いページ全体の写真のこともあるので、今までどおり幅に合わせて上から見せる
   const sh = 560;
   const sw = lp.play ? Math.min(420, Math.round((sh * card.width) / card.height)) : 330;
+  // 左の欄の幅は、右の画面の枠（傾けた分を含む）にかからない所まで（長い一言の帯が枠の下に入らないように。PR #370 の ai-review の指摘）
+  const colW = 1200 - 70 - (sw + 20) - 20 - 24 - 64;
+  const size = bannerFontSize(lines, colW - 20);
   // 縁取り（影を8方向に重ねる）と、下に落とす影
   const w = 5;
   const outline = [[-w, 0], [w, 0], [0, -w], [0, w], [-w, -w], [w, -w], [-w, w], [w, w]].map(([x, y]) => `${x}px ${y}px 0 ${accent}`).join(", ") + `, 0 ${w * 2 + 4}px ${w * 3}px rgba(0,0,0,0.45)`;
@@ -104,16 +106,17 @@ function ToolBanner({ lp, title, siteName, result }: { lp: Lp; title: string; si
         <img src={lp.play.bg.url} alt="" width={1200} height={630} style={{ position: "absolute", left: 0, top: 0, objectFit: "cover" }} />
       ) : null}
       <div style={{ position: "absolute", left: 0, top: 0, width: 1200, height: 630, display: "flex", background: "linear-gradient(90deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.15) 60%, rgba(0,0,0,0) 100%)" }} />
-      <div style={{ position: "absolute", left: 64, top: 0, bottom: 0, width: 700, display: "flex", flexDirection: "column", justifyContent: "center", gap: 18 }}>
+      <div style={{ position: "absolute", left: 64, top: 0, bottom: 0, width: colW, display: "flex", flexDirection: "column", justifyContent: "center", gap: 18 }}>
         <div style={{ display: "flex", flexDirection: "column", fontFamily: "Dela, NotoSansJP", fontWeight: 700, fontSize: size, lineHeight: 1.15, color: "#ffffff", textShadow: outline, transform: "rotate(-3deg)" }}>
           {lines.map((x, i) => <div key={i} style={{ display: "flex" }}>{x}</div>)}
         </div>
-        <div style={{ display: "flex", alignSelf: "flex-start", maxWidth: 680, fontSize: result ? 34 : 30, fontWeight: 700, color: "#111111", background: "#ffe14d", padding: "8px 18px", borderRadius: 10, marginTop: 18 }}>{band}</div>
+        <div style={{ display: "flex", alignSelf: "flex-start", maxWidth: colW, fontSize: result ? 34 : 30, fontWeight: 700, color: "#111111", background: "#ffe14d", padding: "8px 18px", borderRadius: 10, marginTop: 18 }}>{band}</div>
       </div>
       <div style={{ position: "absolute", right: 70, top: 35, width: sw + 20, height: sh + 20, display: "flex", padding: 10, background: "#ffffff", borderRadius: 28, transform: "rotate(4deg)", boxShadow: "0 18px 40px rgba(0,0,0,0.5)" }}>
-        <div style={{ display: "flex", width: sw, height: sh, borderRadius: 20, overflow: "hidden", background: "#ffffff" }}>
+        {/* 遊んだ結果の画面は、角を丸めて切らず、縦横の比のまま全部見せる。何も押す前の1画面は、今までどおり幅に合わせて上から見せる */}
+        <div style={{ display: "flex", width: sw, height: sh, borderRadius: lp.play ? 0 : 20, overflow: "hidden", background: "#ffffff" }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={card.url} alt="" width={sw} height={sh} style={{ objectFit: "cover", objectPosition: "top" }} />
+          <img src={card.url} alt="" width={sw} height={sh} style={lp.play ? { objectFit: "contain" } : { objectFit: "cover", objectPosition: "top" }} />
         </div>
       </div>
       <div style={{ position: "absolute", left: 64, bottom: 22, display: "flex", fontSize: 22, fontWeight: 700, color: "rgba(255,255,255,0.85)" }}>{`${siteName}｜無料・登録なし`}</div>
