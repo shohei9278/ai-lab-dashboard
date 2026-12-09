@@ -19,7 +19,10 @@ export type ApprovalView = {
   project: { id: number; title: string; target: string; problem: string; solution: string; hypothesis: string; confidence: number | null; demo: boolean; kind: "lp" | "tool"; lpVersion: number; publicVersion: number | null; deep: boolean; problemLabel: string };
   // じっくり案件のデータの確認。sample（中身の例）は運営者にだけ入る
   // error: 下書きに失敗したとき（id は null）。owner: 運営者が見ているか（データを自分で入れられる）
-  data?: { id: number | null; count: number; groups: number; note: string; fields: { key: string; label: string; kind: "fact" | "view" }[]; sample?: Record<string, unknown>[]; error?: string; owner: boolean };
+  data?: { id: number | null; count: number; groups: number; note: string; fields: { key: string; label: string; kind: "fact" | "view" }[]; sample?: Record<string, unknown>[]; error?: string; owner: boolean;
+    // goal: 要る件数と抜けてはいけないもの / from: 出どころと確かめたこと / sources・wait: まだデータがないときの、使えそうな公開の表と、待っている相手（dataRoutine.ts）
+    goal?: string; from?: { sources: DataSource[]; checks: string; credit: string }; sources?: DataSource[];
+    wait?: { kind: "routine"; at: string | null; working: boolean; url: string | null } | { kind: "human"; failed?: string } };
   // じっくり案件の開発待ち（Claude Code で作る）。設計書と依頼文は運営者にだけ入る
   dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: { name: string; url: string; bytes: number }[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
   // 公開の承認で、ツールに添えた決まり（運営者にだけ入る）。承認すると、今のコードとこの決まりの組み合わせを承認する（toolAi.ts）
@@ -268,7 +271,41 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
 
 // じっくり案件のデータ: 項目（事実か見立てか）と、全体から等間隔に取った例。全部は JSON で保存して確かめられる
 // 下書きに失敗したときは理由を出す。運営者は、公式の表などのデータを自分で入れて差し替えられる
+type DataSource = { name: string; url: string; license: string; use: string };
+function Sources({ title, list }: { title: string; list: DataSource[] }) {
+  if (!list.length) return null;
+  return (
+    <div className="space-y-1 text-xs">
+      <p className="font-medium">{title}</p>
+      <ul className="list-disc space-y-1 pl-4 text-ink-2">
+        {list.map((s, i) => (
+          <li key={i} className="break-words">
+            {s.url ? <a href={s.url} target="_blank" rel="noreferrer" className="text-accent underline">{s.name} ↗</a> : s.name}
+            {s.use && `（${s.use}）`}
+            <span className="block text-muted">使ってよい条件: {s.license || "分からない（使う前に確かめてください）"}{s.url ? "" : "・場所は分からないので、名前で探してください"}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function DataCheck({ d, approvalId }: { d: NonNullable<ApprovalView["data"]>; approvalId: number }) {
+  if (d.wait) {
+    return (
+      <div className="space-y-2 text-sm">
+        {d.wait.kind === "routine" ? (
+          <p className="text-ink-2">
+            {d.wait.working ? "クラウドの Claude Code が、データを作っています。" : "クラウドの Claude Code に頼む順番を待っています。"}
+            {d.wait.url && <a href={d.wait.url} target="_blank" rel="noreferrer" className="ml-1 text-accent underline">作業の様子 ↗</a>}
+          </p>
+        ) : d.wait.failed && <p style={{ color: "var(--critical)" }}>{d.wait.failed}</p>}
+        {d.goal && <p className="text-xs text-ink-2">要るもの: {d.goal}</p>}
+        <Sources title="使えそうな公開の表（AI が挙げた候補）" list={d.sources ?? []} />
+        {d.owner && <UploadData approvalId={approvalId} fields={d.fields} />}
+      </div>
+    );
+  }
   if (!d.id) {
     return (
       <div className="space-y-2 text-sm">
@@ -281,6 +318,14 @@ function DataCheck({ d, approvalId }: { d: NonNullable<ApprovalView["data"]>; ap
     <div className="space-y-2 text-sm">
       <p className="text-ink-2">{d.count.toLocaleString("ja-JP")}件{d.groups > 0 ? `（${d.groups}グループに分けて作成）` : ""}</p>
       {d.note && <p className="text-xs text-ink-2">{d.note}</p>}
+      {d.goal && <p className="text-xs text-ink-2">要るもの: {d.goal}</p>}
+      {d.from && (
+        <div className="space-y-2 rounded-lg bg-surface-2 p-3">
+          <Sources title="データの出どころ" list={d.from.sources} />
+          {d.from.checks && <p className="text-xs text-ink-2"><span className="font-medium text-ink">確かめたこと: </span>{d.from.checks}</p>}
+          {d.from.credit && <p className="text-xs text-ink-2"><span className="font-medium text-ink">ツールの画面に出す出典: </span>{d.from.credit}</p>}
+        </div>
+      )}
       <ul className="flex flex-wrap gap-1.5 text-xs">
         {d.fields.map((f) => (
           <li key={f.key} className="rounded border border-line px-1.5 py-0.5">
@@ -319,6 +364,7 @@ function DataCheck({ d, approvalId }: { d: NonNullable<ApprovalView["data"]>; ap
 function UploadData({ approvalId, fields }: { approvalId: number; fields: NonNullable<ApprovalView["data"]>["fields"] }) {
   const { run, busy, error } = useLoopAction();
   const [text, setText] = useState("");
+  const [credit, setCredit] = useState("");
   return (
     <details className="rounded-lg border border-line p-3">
       <summary className="cursor-pointer text-xs text-accent">データを自分で入れて差し替える（CSV か JSON）</summary>
@@ -334,7 +380,11 @@ function UploadData({ approvalId, fields }: { approvalId: number; fields: NonNul
           className="block text-xs"
         />
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder="ここに貼り付けることもできます" className="w-full rounded-lg border border-line bg-surface p-2 font-mono text-xs" />
-        <ActionButton disabled={!!busy || !text.trim()} onClick={() => run("データを取り込んでいます…", { action: "deep-upload", approvalId, text })}>このデータに差し替える</ActionButton>
+        <label className="block text-xs text-ink-2">
+          ツールの画面に出す出典（データを使う条件で要るときだけ。書いた文が、そのまま画面に出ます）
+          <input value={credit} onChange={(e) => setCredit(e.target.value)} maxLength={200} placeholder="例: 星のデータ: ○○（CC BY-SA 4.0）を加工" className="mt-1 block w-full rounded-lg border border-line bg-surface p-2 text-sm" />
+        </label>
+        <ActionButton disabled={!!busy || !text.trim()} onClick={() => run("データを取り込んでいます…", { action: "deep-upload", approvalId, text, credit })}>このデータに差し替える</ActionButton>
         <BusyNote busy={busy} error={error} />
       </div>
     </details>

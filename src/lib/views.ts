@@ -5,6 +5,7 @@ import { modelInfo } from "./models";
 import { problemLabel } from "./aims";
 import { toolAssets } from "./toolAssets";
 import { sampleRows, type DeepSpec } from "./deep";
+import { dataAutoWork, dataWait, dataWorking, specOf } from "./dataRoutine";
 import { autoWork, toolRoutineView } from "./toolRoutine";
 import { gatesSnapshot } from "./toolAi";
 
@@ -39,13 +40,21 @@ function devView(projectId: number, payload: string | null, owner: boolean, a: P
 
 // じっくり案件のデータの確認に出すもの。下書きはAIの出力なので、中身の例は運営者にだけ渡す
 // 下書きに失敗したとき（error）は、データの代わりに失敗の理由を出す
-function dataView(payload: string | null, owner: boolean): ApprovalView["data"] {
-  const p = payload ? (JSON.parse(payload) as { dataId?: number; error?: string }) : {};
+// まだデータがなく、項目だけ決まっているとき（specId）は、待っている相手（wait）と、使えそうな公開の表を出す
+function dataView(a: ApprovalRow, owner: boolean): ApprovalView["data"] {
+  const p = dataWait(a.payload);
+  const plan = p.dataId ? null : specOf(p.specId);
+  if (plan) {
+    return {
+      id: null, count: 0, fields: plan.fields, groups: 0, note: plan.note, goal: plan.goal, owner, sources: owner ? plan.sources ?? [] : [],
+      wait: p.waiting === "routine" && dataAutoWork(a) ? { kind: "routine", at: a.routine_at, working: dataWorking(a), url: owner ? a.routine_url : null } : { kind: "human", failed: owner ? p.failed : undefined },
+    };
+  }
   const row = p.dataId ? (db().prepare("SELECT id, spec, rows FROM deep_data WHERE id = ?").get(p.dataId) as { id: number; spec: string; rows: string } | undefined) : undefined;
   if (!row) return { id: null, count: 0, fields: [], groups: 0, note: "", error: p.error ?? "データがありません", owner };
   const spec = JSON.parse(row.spec) as DeepSpec;
   const rows = JSON.parse(row.rows) as Record<string, unknown>[];
-  return { id: row.id, count: rows.length, fields: spec.fields, groups: spec.groups.length, note: spec.note, sample: owner ? sampleRows(rows, 30) : undefined, owner };
+  return { id: row.id, count: rows.length, fields: spec.fields, groups: spec.from ? 0 : spec.groups.length, note: spec.note, goal: spec.goal, from: owner ? spec.from : undefined, sample: owner ? sampleRows(rows, 30) : undefined, owner };
 }
 
 // 承認待ちを、カードに表示できる形にまとめる
@@ -78,7 +87,7 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
         id: r.project_id, title: r.title, target: r.target, problem: r.problem, solution: r.solution,
         hypothesis: r.hypothesis, confidence: r.ai_confidence, demo: !!r.demo, kind: r.product_kind, lpVersion: r.lp_version, publicVersion: r.public_version, deep: !!r.deep, problemLabel: problemLabel(r.aim),
       },
-      data: r.kind === "data" ? dataView(r.payload, owner) : undefined,
+      data: r.kind === "data" ? dataView(r, owner) : undefined,
       dev: r.kind === "dev" ? devView(r.project_id, r.payload, owner, r) : undefined,
       gates: r.kind === "publish" && owner ? gatesView(r.project_id) : undefined,
       decision: d ? { confidence: d.confidence, nextAction: d.next_action } : undefined,
@@ -141,6 +150,6 @@ export function maskEvents<T extends { project_id: number | null; kind: string; 
 
 // 人の判断が要る承認待ちの数（AIが自動で進めている作業は数えない。運営者が決めた）
 export function pendingCount(): number {
-  const rows = db().prepare("SELECT kind, status, routine_at, routine_tries FROM approvals WHERE status = 'pending'").all() as Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries">[];
+  const rows = db().prepare("SELECT kind, status, routine_at, routine_tries, payload FROM approvals WHERE status = 'pending'").all() as Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries" | "payload">[];
   return rows.filter((r) => !autoWork(r)).length;
 }

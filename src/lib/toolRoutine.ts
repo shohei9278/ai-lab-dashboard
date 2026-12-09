@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { db, getSettings, type ApprovalRow } from "./db";
 import { getProject, lastDevDesign, logEvent, projectTitle, type Lp } from "./loop";
 import { atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
+import { dataAutoWork, dataWorking } from "./dataRoutine";
 import { notifyHuman } from "./liveNotify";
 
 // 案件のツールを、クラウドの Claude Code（ルーティン「案件のツールを作る」）に作ってもらう
@@ -171,7 +172,9 @@ export function toolRoutineStatus(now = Date.now()): ToolRoutineStatus {
 
 // AIが自動で進めている作業か（人の判断待ちではなく「AIの作業待ち」に出すもの。運営者が決めた）
 // ルーティンに自動で頼む開発待ちのうち、まだ頼んでいない・作業中・頼み直しが残っているもの。頼み直しを使い切って入らなかったものは、人の判断待ち
-export function autoWork(a: Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries">, now = Date.now()): boolean {
+// データの確認待ちのうち、クラウドの Claude Code がデータを作るのを待っているものも、ここに入れる（dataRoutine.ts）
+export function autoWork(a: Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries"> & { payload?: string | null }, now = Date.now()): boolean {
+  if (a.kind === "data") return dataAutoWork(a, now);
   const s = getSettings();
   if (a.kind !== "dev" || a.status !== "pending" || !s.toolRoutineAuto || s.killSwitch || !toolRoutineConfigured()) return false;
   return working(a, now) || a.routine_tries < AUTO_TRIES;
@@ -239,6 +242,10 @@ export function lookToRoutine(projectId: number, look: string[]): boolean {
 // これを見ないと、作業中のルーティンがツールを入れた直後に本番が入れ替わり、取り込みが途中で止まる（#131 のマージで #65 が止まった）
 export function routinesWorking(now = Date.now()): { id: number; what: string; since: number }[] {
   const rows = db().prepare("SELECT a.project_id, a.routine_at FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'dev' AND a.status = 'pending' AND a.routine_at IS NOT NULL AND p.demo = 0 ORDER BY a.id").all() as { project_id: number; routine_at: string }[];
-  return rows.filter((r) => now - atMs(r.routine_at) < ROUTINE_WORK_MS)
-    .map((r) => ({ id: r.project_id, what: "クラウドの Claude Code（ルーティン）でツールを作っています", since: atMs(r.routine_at) }));
+  // データを作っている途中のものも出す（入れた直後に本番が入れ替わらないように）
+  const data = (db().prepare("SELECT a.* FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'data' AND a.status = 'pending' AND a.routine_at IS NOT NULL AND p.demo = 0 ORDER BY a.id").all() as ApprovalRow[]).filter((a) => dataWorking(a, now));
+  return [
+    ...rows.filter((r) => now - atMs(r.routine_at) < ROUTINE_WORK_MS).map((r) => ({ id: r.project_id, what: "クラウドの Claude Code（ルーティン）でツールを作っています", since: atMs(r.routine_at) })),
+    ...data.map((a) => ({ id: a.project_id, what: "クラウドの Claude Code（ルーティン）でデータを作っています", since: atMs(a.routine_at!) })),
+  ];
 }

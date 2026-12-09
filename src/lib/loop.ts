@@ -52,7 +52,8 @@ import { outsideText, recordVoiceEffects } from "./outside";
 import { notifyEvent, notifyHuman } from "./liveNotify";
 import { researchText } from "./research";
 import { budgetState } from "./budget";
-import { deepAllowance, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
+import { deepAllowance, dataFactsText, designDeepData, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
+import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
 import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, redactShown, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
@@ -192,7 +193,7 @@ function setStage(projectId: number, stage: Stage, opts: { keepPublic?: boolean 
 // どのLPの版について聞いたかも残す（人が却下した版で、AIが勝手に変えないようにするため）
 function addApproval(projectId: number, kind: ApprovalRow["kind"], proposal: string, reason: string, payload?: unknown): number {
   // ルーティンが自動で作る開発待ちは、人の判断待ちではないので知らせない（AIの作業待ちに出る。運営者が決めた）
-  if (!autoWork({ kind, status: "pending", routine_at: null, routine_tries: 0 })) notifyHuman(`${projectTitle(projectId)}あなたの判断待ち: ${proposal}（${reason.slice(0, 120)}）`);
+  if (!autoWork({ kind, status: "pending", routine_at: null, routine_tries: 0, payload: JSON.stringify(payload ?? null) })) notifyHuman(`${projectTitle(projectId)}あなたの判断待ち: ${proposal}（${reason.slice(0, 120)}）`);
   return Number(
     db()
       .prepare(
@@ -743,7 +744,18 @@ async function prepareDeepData(projectId: number, comment?: string) {
   const prev = db().prepare("SELECT spec FROM deep_data WHERE project_id = ? ORDER BY id DESC LIMIT 1").get(projectId) as { spec: string } | undefined;
   let drafted: { spec: DeepSpec; rows: DeepRow[] };
   try {
-    drafted = await whileBuilding(projectId, "データを下書きしています", () => draftDeepData(p, comment, prev ? (JSON.parse(prev.spec) as DeepSpec) : undefined));
+    const spec = await whileBuilding(projectId, "データの項目を決めています", () => designDeepData(p, comment, prev ? (JSON.parse(prev.spec) as DeepSpec) : undefined));
+    // 中身は、クラウドの Claude Code に作ってもらう。つながっていなければ、公開の表があるものは人に入れてもらい、ないものだけ API の AI に書かせる（12/9 に運営者が決めた。dataRoutine.ts）
+    const waiting = dataRoutineOn() ? "routine" as const : spec.sources?.length ? "human" as const : null;
+    if (waiting) {
+      const specId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows, status) VALUES (?, ?, '[]', 'spec')").run(projectId, JSON.stringify(spec)).lastInsertRowid);
+      logEvent(projectId, "ai", "deep-data-spec", `じっくり案件のデータの項目を決めました（${spec.fields.length}個・使えそうな公開の表 ${spec.sources?.length ?? 0}件${comment ? "・指示を反映" : ""}）。中身は${waiting === "routine" ? "クラウドの Claude Code が作ります" : "公開の表から、人が入れるのを待ちます"}`);
+      addApproval(projectId, "data", waiting === "routine" ? `「${p.title}」のデータを、クラウドの Claude Code が作る` : `「${p.title}」のデータを入れてください`,
+        waiting === "routine" ? "クラウドの Claude Code（ルーティン）が、公開の表などからデータを作って入れます。入ったら、確かめてもらう判断待ちに出します。先に自分で入れることもできます。" : HUMAN_DATA_REASON,
+        { specId, waiting, ...(comment ? { comment } : {}) });
+      return;
+    }
+    drafted = await whileBuilding(projectId, "データを下書きしています", () => draftDeepData(p, spec, comment));
   } catch (e) {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
     if (msg.startsWith("AIがいま")) throw e;
@@ -1099,7 +1111,7 @@ ${spread ? SPREAD_SCREEN_HEAD : "## 画面（上から順に。スマホ幅360px
 ## 作り込むところ・やらないこと（時間をかける所と、今回は入れないもの）
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
 実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${spread ? momentRule() : ""}${ideaRule}`,
-    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}${playExamplesText(p)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
+    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}${playExamplesText(p)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}${dataFactsText(approvedDeepData(p.id))}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
     validate: (v): v is { design: string; idea?: unknown } => isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!spread || parseMoment((v as { moment?: unknown }).moment) !== null) && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined)),
   });
   // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
@@ -1168,7 +1180,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
   try {
     const deep = deepContext(p);
     rules = toolRules(deep, shortToolPage(p.aim), p.genre, aiAllowed(p), sharedAllowed(p), apiAllowedSpecs(p), recordAllowed(p));
-    if (deep?.data) dataNote = `window.labData（${deep.data.rows.length}件）。${deep.data.spec.note}。案件の画面の「データを保存」から JSON を取れます`;
+    if (deep?.data) dataNote = `window.labData（${deep.data.rows.length}件）。${deep.data.spec.note}。案件の画面の「データを保存」から JSON を取れます${dataFactsText(deep.data)}`;
   } catch (e) {
     rules = `（作るときの決まりを出せませんでした: ${e instanceof Error ? e.message : String(e)}）`;
   }
@@ -1269,14 +1281,16 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
 
 // 人がデータを入れる（公式の表など、AIの下書きより正確なものがあるとき）。判断待ちのデータの確認を、入れたデータに差し替える
 // 承認はまだしない（入れたデータも、表で確かめてから承認する）
-export function uploadDeepData(approvalId: number, text: string): number {
+// credit: ツールの画面に出す出典（データを使う条件で要るとき）
+export function uploadDeepData(approvalId: number, text: string, credit = ""): number {
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a || a.kind !== "data" || a.status !== "pending") throw new Error("データを入れられる確認待ちが見つかりません");
-  const prevId = (JSON.parse(a.payload ?? "{}") as { dataId?: number }).dataId;
+  const w = dataWait(a.payload);
+  const prevId = w.dataId ?? w.specId;
   const prev = prevId ? (db().prepare("SELECT spec FROM deep_data WHERE id = ?").get(prevId) as { spec: string } | undefined) : undefined;
   const prevSpec = prev ? (JSON.parse(prev.spec) as DeepSpec) : null;
   const { fields, rows } = parseUploadedData(text, prevSpec);
-  const spec: DeepSpec = { fields, groups: [], per_group: "", note: `人が入れたデータ（${rows.length}件）${prevSpec ? `。項目はAIの設計に合わせた: ${prevSpec.note.slice(0, 200)}` : ""}` };
+  const spec: DeepSpec = { fields, groups: [], per_group: "", note: `人が入れたデータ（${rows.length}件）${prevSpec ? `。項目はAIの設計に合わせた: ${prevSpec.note.slice(0, 200)}` : ""}`, ...(prevSpec?.goal ? { goal: prevSpec.goal } : {}), ...(credit.trim() ? { from: { sources: [], checks: "", credit: credit.replace(/\s+/g, " ").trim().slice(0, 200) } } : {}) };
   const dataId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows) VALUES (?, ?, ?)").run(a.project_id, JSON.stringify(spec), JSON.stringify(rows)).lastInsertRowid);
   if (prevId) db().prepare("UPDATE deep_data SET status = 'revised', comment = '人が入れたデータに差し替え' WHERE id = ?").run(prevId);
   db().prepare("UPDATE approvals SET payload = ?, proposal = ?, reason = ? WHERE id = ?").run(
@@ -3285,7 +3299,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   }
   if (a.kind === "data") {
     const dataId = (JSON.parse(a.payload ?? "{}") as { dataId?: number }).dataId;
-    db().prepare("UPDATE deep_data SET status = ?, comment = ? WHERE id = ?").run(status, comment ?? null, dataId ?? 0);
+    if (dataId) db().prepare("UPDATE deep_data SET status = ?, comment = ? WHERE id = ?").run(status, comment ?? null, dataId);
     if (action === "reject") return setStage(pid, "rejected");
     if (action === "revise") return prepareDeepData(pid, comment);
     return prepareLp(pid);
