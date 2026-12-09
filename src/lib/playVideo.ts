@@ -267,6 +267,8 @@ ${PLAY_STEP_RULES}
 // 上の帯の高さ（一言は2行まで入る）。ツールの枠の高さは (1920 - TOP - BOTTOM) / SCALE = 510px（#66 の動画で、一番下の一言が欠けたので 500px から少し高くした）
 const TOP = 270;
 const BOTTOM = 120;
+// 録画の画面（1080×1920）の上下の帯の高さ。帯を除いた所がツールの枠（公開サイトのバナーに使う画面を切り出すとき。playCard.ts）
+export const PLAY_BANDS = { top: TOP, bottom: BOTTOM, width: 1080, height: 1920 } as const;
 // ツールの枠を 360px 幅で開き（ツールから見た画面の幅もスマホと同じ。幅で並びを変えるツールもスマホの並びになる）、枠ごと3倍にして映す
 const SCALE = 3;
 const PHONE_W = 1080 / SCALE;
@@ -665,6 +667,11 @@ export async function makeOnce(projectId: number, step: (status: string) => void
     const id = Number(db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, check_json, ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .run(p.id, p.lp_version, file, script.hook, script.caption, JSON.stringify(script), JSON.stringify(check), check.ok ? 1 : 0).lastInsertRowid);
     saved = true;
+    // 公開中の版の動画ができたら、公開サイトのバナーに使う遊んだ結果の画面も入れる（AI は呼ばない。失敗しても動画づくりは止めない）
+    // 公開中かどうか・どの版かは、入れるときに読み直して見る（録画の間に公開されることがあるため）
+    if (check.ok) {
+      void import("./playCard").then((m) => m.syncPlayCard(p.id)).catch((e) => logEvent(p.id, "system", "play-video", `公開サイトのバナーの画面を入れられませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+    }
     logEvent(p.id, "ai", "play-video", `遊ぶ様子の動画を作りました（第${p.lp_version}版。「${script.hook}」${check.ok ? "" : `。確かめで残った問題: ${check.issues.join(" / ").slice(0, 200)}`}）`);
     return id;
   } finally {

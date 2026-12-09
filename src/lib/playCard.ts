@@ -1,0 +1,81 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { db, type ProjectRow } from "./db";
+import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
+import { eachSettled, publishingConfigured, sb, uploadImage } from "./publish";
+
+// 公開サイトのツールのバナー（一覧のカードとシェア画像）に使う、遊んだ結果の画面と、それをぼかした背景（12/9 に運営者が決めた）
+// - 元は、遊ぶ様子の動画を作ったときに残す最後の画面（確かめで問題が残った動画のものは使わない。latestPlayMedia）
+// - 上下の帯（一言・ツール名）を切り落とし、ツールの枠だけにする。AI は呼ばない（ffmpeg で切り出してぼかすだけ）
+// - 公開のときと、公開中のツールの動画を作ったときに、公開用の保存領域に上げて、公開の中身の play に入れる
+
+export type PlayCard = { card: { url: string; width: number; height: number }; bg: { url: string } };
+
+const CARD_W = 540;
+const CARD_H = Math.round(((PLAY_BANDS.height - PLAY_BANDS.top - PLAY_BANDS.bottom) * CARD_W) / PLAY_BANDS.width);
+const crop = `crop=${PLAY_BANDS.width}:${PLAY_BANDS.height - PLAY_BANDS.top - PLAY_BANDS.bottom}:0:${PLAY_BANDS.top}`;
+
+// 切り出しとぼかしに使う ffmpeg の引数（テストで確かめる）
+export function playCardArgs(src: string, card: string, bg: string): { card: string[]; bg: string[] } {
+  return {
+    card: ["-i", src, "-vf", `${crop},scale=${CARD_W}:${CARD_H}`, "-frames:v", "1", "-q:v", "3", card],
+    bg: ["-i", src, "-vf", `${crop},scale=1200:-2,crop=1200:630,boxblur=18:2,eq=brightness=-0.18:saturation=1.2`, "-frames:v", "1", "-q:v", "4", bg],
+  };
+}
+
+// その版の遊んだ結果の画面とバナーの背景を作って上げる。ツールでない・動画がない・最後の画面がないときは null
+export async function uploadPlayCard(p: Pick<ProjectRow, "id" | "kind">, version: number, run: typeof ffmpeg = ffmpeg, upload: typeof uploadImage = uploadImage): Promise<PlayCard | null> {
+  if (p.kind !== "tool") return null;
+  const shot = latestPlayMedia(p.id, version)?.shot;
+  if (!shot) return null;
+  const hash = crypto.createHash("sha1").update(fs.readFileSync(shot)).digest("hex").slice(0, 8);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "play-card-"));
+  try {
+    const card = path.join(dir, "card.jpg"), bg = path.join(dir, "bg.jpg");
+    const args = playCardArgs(shot, card, bg);
+    await run(args.card, 30_000);
+    await run(args.bg, 30_000);
+    if (!fs.existsSync(card) || !fs.existsSync(bg)) return null;
+    const cardUrl = await upload(`p${p.id}/v${version}-play-${hash}-card.jpg`, fs.readFileSync(card), "image/jpeg");
+    const bgUrl = await upload(`p${p.id}/v${version}-play-${hash}-bg.jpg`, fs.readFileSync(bg), "image/jpeg");
+    return { card: { url: cardUrl, width: CARD_W, height: CARD_H }, bg: { url: bgUrl } };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 公開中のツールに、遊んだ結果の画面とバナーの背景を入れる（動画を作ったあとに呼ぶ）。入れたら true
+// 公開中の版と同じ版の動画のときだけ。中身は丸ごと読んで書き戻すので、読んだときの updated_at のままのときだけ書き換える（syncSiteCategory と同じ）
+export async function syncPlayCard(projectId: number): Promise<boolean> {
+  if (!publishingConfigured()) return false;
+  const p = db().prepare("SELECT * FROM projects WHERE id = ?").get(projectId) as ProjectRow | undefined;
+  if (!p || p.demo || p.kind !== "tool" || !p.public_slug || p.public_version === null) return false;
+  const play = await uploadPlayCard(p, p.public_version);
+  if (!play) return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { data, error } = await sb().from("lps").select("content, updated_at, version").eq("slug", p.public_slug).maybeSingle();
+    if (error) throw new Error(`公開中のページを読めませんでした: ${error.message}`);
+    if (!data || data.version !== p.public_version) return false;
+    const content = data.content as Record<string, unknown>;
+    const base = sb().from("lps").update({ content: { ...content, play }, updated_at: new Date().toISOString() }).eq("slug", p.public_slug);
+    const up = await (data.updated_at === null ? base.is("updated_at", null) : base.eq("updated_at", data.updated_at)).select("slug");
+    if (up.error) throw new Error(`バナーの画面を入れられませんでした: ${up.error.message}`);
+    if (up.data?.length) return true;
+  }
+  throw new Error("公開中のページが続けて書き換わったため、バナーの画面を入れられませんでした（次に動画を作ったときに、また入れます）");
+}
+
+// 公開中のツールのうち、まだバナーの画面が入っていないものに、すでにある動画から入れる（起動したあとに1回。件数は数十件まで）
+// 確かめを通った動画がないツールは、何もしない（次に動画を作ったときに入る）。1件失敗しても残りは続ける
+export async function syncPlayCards(): Promise<{ changed: number; failed: number; firstError: string | null }> {
+  const none = { changed: 0, failed: 0, firstError: null };
+  if (!publishingConfigured()) return none;
+  const rows = db().prepare("SELECT id, public_slug FROM projects WHERE kind = 'tool' AND demo = 0 AND public_slug IS NOT NULL AND public_version IS NOT NULL").all() as { id: number; public_slug: string }[];
+  if (!rows.length) return none;
+  const { data, error } = await sb().from("lps").select("slug, status, play:content->play").in("slug", rows.map((r) => r.public_slug));
+  if (error) throw new Error(`公開中のページを読めませんでした: ${error.message}`);
+  const missing = new Set(((data ?? []) as { slug: string; status: string; play: unknown }[]).filter((d) => d.status === "published" && !d.play).map((d) => d.slug));
+  return eachSettled(rows.filter((r) => missing.has(r.public_slug)), (r) => syncPlayCard(r.id));
+}

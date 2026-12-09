@@ -16,13 +16,110 @@ export async function loadJapaneseFont(text: string, weight: 400 | 700): Promise
   }
 }
 
+// バナーの題名に使う太い字（Dela Gothic One）。使う文字だけを取り出す。読めなければ null（ふつうの太字で出す）
+export async function loadDisplayFont(text: string): Promise<ArrayBuffer | null> {
+  try {
+    const chars = [...new Set(text)].join("");
+    const css = await (await fetch(`https://fonts.googleapis.com/css2?family=Dela+Gothic+One&text=${encodeURIComponent(chars)}`)).text();
+    const url = css.match(/src: url\((.+?)\) format\('(opentype|truetype)'\)/)?.[1];
+    return url ? await (await fetch(url)).arrayBuffer() : null;
+  } catch {
+    return null;
+  }
+}
+
+// 動くツールのバナー（題名を大きく、遊んだ結果の画面を右に置く形）にするか。画面の写真がないツールは、今までどおりの形
+export const usesToolBanner = (lp: Lp) => !!lp.tool && !!(lp.play || lp.shot);
+
+// バナーの題名と一言。「石割りガチャ ― その石ころの中に…」のような名前は「―」の前を題名に、後ろを一言にする（後ろがなければ見出し）
+export function bannerText(lp: Lp, title: string) {
+  const [name, ...rest] = title.split(/\s*[―—]\s*/);
+  const sub = rest.join(" ").trim();
+  return { name: (name || title).trim(), catch: sub || lp.headline };
+}
+
+// バナーの題名の行分け。「、」の後ろで分け、それでも長い行（10文字以上）は、漢字とカタカナの境目のうち真ん中に近い所で分ける
+// （ひらがなの中では分けない。「破って」のような言葉の途中で切れないように）。3行まで
+const kind = (c: string) => (/[\u30a0-\u30ff]/.test(c) ? "kata" : /[\u4e00-\u9fff]/.test(c) ? "kanji" : /[\u3040-\u309f]/.test(c) ? "hira" : "other");
+export function bannerLines(name: string): string[] {
+  const out: string[] = [];
+  for (const part of name.split(/(?<=、)/).map((x) => x.trim()).filter(Boolean)) {
+    const chars = [...part];
+    if (chars.length < 10) { out.push(part); continue; }
+    let cut = -1;
+    for (let i = 1; i < chars.length; i++) {
+      const a = kind(chars[i - 1]), b = kind(chars[i]);
+      if (a !== b && a !== "hira" && b !== "hira" && (cut < 0 || Math.abs(i - chars.length / 2) < Math.abs(cut - chars.length / 2))) cut = i;
+    }
+    if (cut > 0) out.push(chars.slice(0, cut).join(""), chars.slice(cut).join(""));
+    else out.push(part);
+  }
+  return out.slice(0, 3);
+}
+// 題名の字の大きさ。いちばん長い行が、左の欄（幅 約640px）に収まる大きさにする
+export const bannerFontSize = (lines: string[]) => Math.max(48, Math.min(116, Math.floor(640 / Math.max(1, ...lines.map((x) => [...x].length)))));
+
 export function shareImageText(lp: Lp, title: string, siteName: string) {
   const label = lp.tool ? "無料・登録不要ですぐ使えます" : "事前登録受付中";
   return { title, headline: lp.headline, badge: lp.design?.badge ?? "", label, siteName };
 }
 
 // result: 結果つきでシェアされたときの結果の名前。あれば見出しの代わりに大きく出す
+// シェア画像に使うフォント（使う文字だけ）。ツールのバナーでは、題名の太い字も読む
+export async function shareFonts(lp: Lp, title: string, siteName: string, result?: string) {
+  const t = shareImageText(lp, title, siteName);
+  const banner = usesToolBanner(lp) ? bannerText(lp, title) : null;
+  const text = Object.values(t).join("") + (banner ? banner.name + banner.catch + "｜無料・登録なし" : "") + (result ? result + "結果は「」" : "");
+  const [regular, bold, display] = await Promise.all([loadJapaneseFont(text, 400), loadJapaneseFont(text, 700), banner ? loadDisplayFont(banner.name) : null]);
+  return [
+    ...(regular ? [{ name: "NotoSansJP", data: regular, weight: 400 as const, style: "normal" as const }] : []),
+    ...(bold ? [{ name: "NotoSansJP", data: bold, weight: 700 as const, style: "normal" as const }] : []),
+    ...(display ? [{ name: "Dela", data: display, weight: 700 as const, style: "normal" as const }] : []),
+  ];
+}
+
+// 動くツールのバナー（12/9 に運営者が決めた。題名と遊んでいる画面で、何の遊びかがすぐ分かるように）
+// - 背景: 遊んだ結果の画面をぼかしたもの（ダッシュボードが作って上げる）。まだなければテーマの色
+// - 左: 題名をロゴのように大きく（行の分け方は bannerLines）、その下に一言（結果つきのシェアでは、結果の名前）
+// - 右: 遊んだ結果の画面。まだなければ、何も押す前の1画面
+function ToolBanner({ lp, title, siteName, result }: { lp: Lp; title: string; siteName: string; result?: string }) {
+  const theme = THEMES[lp.design?.theme ?? "trust"];
+  const accent = theme.accent[0];
+  const b = bannerText(lp, title);
+  const lines = bannerLines(b.name);
+  const size = bannerFontSize(lines);
+  const card = lp.play?.card ?? lp.shot!;
+  const sw = 330, sh = 560;
+  // 縁取り（影を8方向に重ねる）と、下に落とす影
+  const w = 5;
+  const outline = [[-w, 0], [w, 0], [0, -w], [0, w], [-w, -w], [w, -w], [-w, w], [w, w]].map(([x, y]) => `${x}px ${y}px 0 ${accent}`).join(", ") + `, 0 ${w * 2 + 4}px ${w * 3}px rgba(0,0,0,0.45)`;
+  const band = result ? `結果は「${result}」` : b.catch;
+  return (
+    <div style={{ width: "100%", height: "100%", display: "flex", position: "relative", overflow: "hidden", background: `linear-gradient(135deg, ${accent} 0%, #111111 100%)`, fontFamily: "NotoSansJP" }}>
+      {lp.play ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={lp.play.bg.url} alt="" width={1200} height={630} style={{ position: "absolute", left: 0, top: 0, objectFit: "cover" }} />
+      ) : null}
+      <div style={{ position: "absolute", left: 0, top: 0, width: 1200, height: 630, display: "flex", background: "linear-gradient(90deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.15) 60%, rgba(0,0,0,0) 100%)" }} />
+      <div style={{ position: "absolute", left: 64, top: 0, bottom: 0, width: 700, display: "flex", flexDirection: "column", justifyContent: "center", gap: 18 }}>
+        <div style={{ display: "flex", flexDirection: "column", fontFamily: "Dela, NotoSansJP", fontWeight: 700, fontSize: size, lineHeight: 1.15, color: "#ffffff", textShadow: outline, transform: "rotate(-3deg)" }}>
+          {lines.map((x, i) => <div key={i} style={{ display: "flex" }}>{x}</div>)}
+        </div>
+        <div style={{ display: "flex", alignSelf: "flex-start", maxWidth: 680, fontSize: result ? 34 : 30, fontWeight: 700, color: "#111111", background: "#ffe14d", padding: "8px 18px", borderRadius: 10, marginTop: 18 }}>{band}</div>
+      </div>
+      <div style={{ position: "absolute", right: 70, top: 35, width: sw + 20, height: sh + 20, display: "flex", padding: 10, background: "#ffffff", borderRadius: 28, transform: "rotate(4deg)", boxShadow: "0 18px 40px rgba(0,0,0,0.5)" }}>
+        <div style={{ display: "flex", width: sw, height: sh, borderRadius: 20, overflow: "hidden", background: "#ffffff" }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={card.url} alt="" width={sw} height={sh} style={{ objectFit: "cover", objectPosition: "top" }} />
+        </div>
+      </div>
+      <div style={{ position: "absolute", left: 64, bottom: 22, display: "flex", fontSize: 22, fontWeight: 700, color: "rgba(255,255,255,0.85)" }}>{`${siteName}｜無料・登録なし`}</div>
+    </div>
+  );
+}
+
 export function ShareImage({ lp, title, siteName, result }: { lp: Lp; title: string; siteName: string; result?: string }) {
+  if (usesToolBanner(lp)) return <ToolBanner lp={lp} title={title} siteName={siteName} result={result} />;
   const theme = THEMES[lp.design?.theme ?? "trust"];
   const accent = theme.accent[0];
   const soft = theme.soft[0];
