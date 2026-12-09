@@ -480,7 +480,9 @@ test("遊ぶ様子の動画: 押したあとはマウスを枠の外へ逃がし
   if (spawnSync("ffmpeg", ["-version"]).status !== 0) return t.skip("ffmpeg がありません");
   // ボタンにマウスが乗っている間だけ、下の箱が赤くなる（#93 の星の吹き出しと同じ）
   const html = `<style>body{margin:0}#go{display:block;width:100%;height:80px}#box{height:400px;background:#0000ff}#go:hover+#box{background:#ff0000}</style><button id="go">回す</button><div id="box"></div>`;
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "play-")), "v.mp4");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "play-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, "v.mp4");
   const r = await renderPlay({ hook: "x", caption: "", steps: [{ do: "click", target: "回す" }, { do: "wait", ms: 300 }] }, html, {}, "マウス", out);
   assert.equal(r.done, 1);
   // 最後のコマの、箱の真ん中の色を読む（帯の下 270px からツールの枠。枠は3倍に映る）
