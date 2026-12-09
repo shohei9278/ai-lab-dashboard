@@ -9,6 +9,7 @@ import { safeGet } from "./pageShot";
 import { microlinkAvailable, microlinkShot } from "./microlinkShot";
 import { FUN_SCALE_VERSION, funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
 import { HAS_PLAY_SQL } from "./lookScores";
+import { noticeSimilar, parseSimilar, similarRule, type Similar } from "./similarWorks";
 import { playText, readPlayLook, type PlayLook, type PlayLookDeps } from "./reactionMedia";
 import { TWITTERAPI_PAUSE_MS, TwitterApiUnavailable, fetchReactions, pauseTwitterApi, twitterApiUsable, type ReactionDeps, type ReactionTweet } from "./xReactions";
 
@@ -36,7 +37,8 @@ export type ViralReaction = {
 // none の media: 文のまとめはないが、画像・動画は付いていた（遊んでいる画面だけを読む。12/9）
 // summaryFailed: 反応は n 件読めたが、AI のまとめを読み取れなかった（「反応がなかった」とは別。PR #348 の ai-review の指摘）
 // checked: 反応を実際に読めて、少なかったと確かめた印（12/7 に足した。これがない「反応0件のなし」は、前に読み取りの失敗を「なし」と記録したもので、もう1回読み直す）
-export type ViralAnalysis = { type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string; fun?: FunPlace | null; polish?: PolishLevel | null; traits?: FunTrait[]; scaleV?: number; traitsUnknown?: boolean; retagTries?: number; tagTried?: boolean; reaction?: ViralReaction; reactionRetryAt?: string; play?: PlayLook | { at: string; none: true }; playRetryAt?: string; playTries?: number };
+// similar: 同じ遊びの、私たちの作品（公開中・お休み中）と、この作品にあってそちらにないもの（similarWorks.ts）
+export type ViralAnalysis = { similar?: Similar[]; type?: "launch" | "share"; aim?: ViralAim; app?: string; genre: string; format: string; hook: string; visual: string; why: string; takeaway: string; angle: string; fun?: FunPlace | null; polish?: PolishLevel | null; traits?: FunTrait[]; scaleV?: number; traitsUnknown?: boolean; retagTries?: number; tagTried?: boolean; reaction?: ViralReaction; reactionRetryAt?: string; play?: PlayLook | { at: string; none: true }; playRetryAt?: string; playTries?: number };
 // play: 反応の画像・動画から読んだ、遊んでいる画面の見せ方（12/8 に足した。reactionMedia.ts）。none は、読んだが作品の画面が写っていなかったもの
 // scaleV: 置き場・型を付けた物差しの版（funTraits.ts の FUN_SCALE_VERSION。ないものは版1）
 export type ViralPost = {
@@ -283,8 +285,9 @@ async function analyze(r: ViralPost, opts: AnalyzeOpts = {}): Promise<"limit" | 
 share のときは、hook に「シェア文の型」、visual に「シェアされる結果の見せ方（OGP画像など）」、takeaway に「ツールの結果をシェアされやすくする作り方」を書く。
 作ったもの自体を、次の物差しでも記録する（週ごとに全体をまとめ、伸びるものの傾向を見るため。share のときも、シェアされた作品について書く）:
 ${funScaleText()}
+${similarRule()}
 推測で書くところは言い切らない。launch でも share でもない投稿（作ったものと関係のない話題など）なら、why に「参考にならない」と書く。
-出力はJSONのみ: {"type":"launch","aim":"spread","app":"","genre":"","format":"","hook":"","visual":"","why":"","takeaway":"","angle":"","fun":"look","polish":"high","traits":["one_verb"]}`,
+出力はJSONのみ: {"type":"launch","aim":"spread","app":"","genre":"","format":"","hook":"","visual":"","why":"","takeaway":"","angle":"","fun":"look","polish":"high","traits":["one_verb"],"similar":[]}`,
     content,
     maxTokens: 4000,
   });
@@ -299,6 +302,7 @@ ${funScaleText()}
     genre: String(v.genre ?? ""), format: String(v.format ?? ""), hook: String(v.hook ?? ""), visual: String(v.visual ?? ""),
     why: String(v.why).slice(0, 300), takeaway: String(v.takeaway ?? "").slice(0, 200), angle: String(v.angle ?? "").slice(0, 200),
     ...analysisTags(v, !!shot),
+    similar: parseSimilar(v.similar),
   };
   const useless = /参考にならない/.test(a.why);
   // 撮り直しで「参考にならない」となったときは、前のまとめと状態をそのまま残し、撮れなかったとして扱う（前は使えていた投稿を外さない。PR #312 の ai-review の指摘）
@@ -312,6 +316,11 @@ ${funScaleText()}
   const kept = keepPrevTags(a, v, cur?.analysis ? (JSON.parse(cur.analysis) as ViralAnalysis) : null);
   // 外のサービスの上限で撮れなかったときは、撮れなかった印を付けない（空のまま。撮り直しが、次の日に撮る）
   db().prepare("UPDATE viral_posts SET status = ?, error = ?, analysis = ?, page_shot = ?, shot_by = ? WHERE id = ?").run(useless ? "error" : "ok", useless ? "自分で作った、遊べる・使えるものの紹介ではありませんでした" : null, JSON.stringify(kept), shot ? 1 : got?.kind === "limit" ? null : 0, shot ? "microlink" : null, r.id);
+  // 私たちの作品と同じ遊びなら、運営者に知らせる（知らせに失敗しても、まとめは残す）
+  if (!useless) {
+    try { noticeSimilar({ id: r.id, url, likes: t.likes ?? r.likes, source: r.source }, a.app ?? "", a.similar ?? []); }
+    catch (e) { logEvent(null, "system", "viral-error", `似た話題作を知らせられませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`); }
+  }
 }
 
 // 新しいまとめで、AI が置き場・見た目を書かなかった（決めた値でなかった）・型を配列で返さなかったときは、前のまとめの値を残す

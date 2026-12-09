@@ -139,7 +139,7 @@ export type RequestRow = {
 };
 
 const REQUEST_SOURCE: Record<string, string> = {
-  plan: "朝会", meeting: "週の定例会議", scene: "作業の途中で", error: "エラーの見張り", revival: "敗者復活", human: "あなた", voice: "社員の声から", review: "コードの見直し（Claude Code）", missing: "アイデアの実験枠（足りない仕組み）",
+  similar: "似た話題作", plan: "朝会", meeting: "週の定例会議", scene: "作業の途中で", error: "エラーの見張り", revival: "敗者復活", human: "あなた", voice: "社員の声から", review: "コードの見直し（Claude Code）", missing: "アイデアの実験枠（足りない仕組み）",
 };
 // どこで出た提案か。臨時会議の提案も source は meeting なので、場面の名前で見分ける
 export const sourceLabel = (r: { source: string; scene: string | null }) => (r.source === "meeting" && r.scene?.startsWith("臨時会議") ? r.scene : REQUEST_SOURCE[r.source] ?? r.source);
