@@ -18,13 +18,15 @@ function due(platform: string): Target[] {
   const when = (at: string) => `${at} IS NOT NULL AND julianday('now') - julianday(${at}) <= 10 AND (
     (reactions_at IS NULL AND julianday('now') >= julianday(${at}) + 20.0 / 24)
     ${platform === "x" ? "" : `OR (julianday(reactions_at) < julianday(${at}) + 70.0 / 24 AND julianday('now') >= julianday(${at}) + 70.0 / 24)`})`;
-  // 運営者が手で出した投稿（author = 'human'）も読む。来訪がいちばん多かった、手で出した動画の投稿が、引用やリポストで伸びたのかを見るため（12/9 に運営者が決めた）
+  // X は、運営者が手で出した投稿（author = 'human'）も読む。来訪がいちばん多かった、手で出した動画の投稿が、引用やリポストで伸びたのかを見るため（12/9 に運営者が決めた）
   // 前から読んでいなかった手の投稿は、10日を過ぎていても、30日以内なら1回だけ読む（そのときまでにたまった数になる）
-  // 成績の集計（postStats・plan）は、これまでどおり AI の投稿だけを数える（それぞれ author = 'ai' で絞っている）
+  // Bluesky・Threads は今までどおり AI の投稿だけ。成績の集計（postStats・plan）も、これまでどおり AI の投稿だけを数える（それぞれ author = 'ai' で絞っている）
+  const human = platform === "x"
+    ? ` OR (author = 'human' AND (${when("posted_at")} OR (reactions_at IS NULL AND posted_at IS NOT NULL AND julianday('now') - julianday(posted_at) <= 30
+        AND julianday('now') >= julianday(posted_at) + 20.0 / 24)))`
+    : "";
   const a = db().prepare(`SELECT id, platform, post_url AS url, posted_at AS at, reactions_at FROM sns_posts
-    WHERE platform = ? AND status = 'posted' AND author IN ('ai', 'human') AND post_url IS NOT NULL AND (${when("posted_at")}
-      OR (author = 'human' AND reactions_at IS NULL AND posted_at IS NOT NULL AND julianday('now') - julianday(posted_at) <= 30
-        AND julianday('now') >= julianday(posted_at) + 20.0 / 24))`).all(platform) as Omit<Target, "table">[];
+    WHERE platform = ? AND status = 'posted' AND post_url IS NOT NULL AND ((author = 'ai' AND ${when("posted_at")})${human})`).all(platform) as Omit<Target, "table">[];
   const b = db().prepare(`SELECT id, platform, result_url AS url, done_at AS at, reactions_at FROM plan_tasks
     WHERE platform = ? AND kind = 'plain' AND status = 'done' AND result_url IS NOT NULL AND ${when("done_at")}`).all(platform) as Omit<Target, "table">[];
   return [...a.map((r) => ({ ...r, table: "sns_posts" as const })), ...b.map((r) => ({ ...r, table: "plan_tasks" as const }))];

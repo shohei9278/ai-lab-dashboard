@@ -24,11 +24,17 @@ test("反応の取り込み: 手で出した X の投稿も読む。古い手の
   post("2006", "human", "-30 hours", false, false);
   const aiOld = post("2007", "ai", "-15 days", false);
   const aiFresh = post("2008", "ai", "-30 hours", false);
+  // Bluesky の手の投稿は、今までどおり読まない
+  const bsky = Number(db().prepare(
+    "INSERT INTO sns_posts (project_id, platform, code, text, status, author, posted_at, post_url) VALUES (?, 'bluesky', 'c-human-bsky', '本文', 'posted', 'human', datetime('now', '-30 hours'), 'https://bsky.app/profile/hitoride.bsky.social/post/3abc')",
+  ).run(pid).lastInsertRowid);
 
   const realFetch = globalThis.fetch;
   const asked: string[] = [];
+  const other: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request) => {
     const u = String(input);
+    if (u.includes("bsky")) other.push(u);
     if (!u.startsWith("https://api.x.com/2/tweets?")) return new Response(JSON.stringify({}), { status: 200 });
     const ids = decodeURIComponent(new URL(u).searchParams.get("ids") ?? "").split(",");
     asked.push(...ids);
@@ -47,6 +53,8 @@ test("反応の取り込み: 手で出した X の投稿も読む。古い手の
     assert.equal(row(tooNew).reactions_at, null, "出してから20時間たつまでは読まない");
     assert.equal(row(aiOld).reactions_at, null, "AIの投稿は今までどおり10日まで");
     assert.equal(row(aiFresh).impressions, 300);
+    assert.deepEqual(other, [], "Bluesky の手の投稿は読みに行かない");
+    assert.equal(row(bsky).reactions_at, null);
     const cost = db().prepare("SELECT cost_usd FROM ai_calls WHERE purpose = 'X の投稿の反応の取り込み' ORDER BY id DESC LIMIT 1").get() as { cost_usd: number };
     assert.equal(cost.cost_usd, 3 * 0.005, "読んだ件数の分だけ費用を残す");
 
