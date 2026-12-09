@@ -889,7 +889,13 @@ export function mediaPromoRule(): string {
   // X の宣伝を止めていて、遊ぶツールの例外の枠だけで出せる日は、対象の案件を書く（対象外の案件を選ぶと、実行時に運営者への頼みに回るため。PR #352 のレビューの指摘）
   const target = postAllowed("x", "promo") ? "公開中のツールの案件"
     : `公開中のツールのうち、遊ぶツール（ねらいが 広がる・また来てもらう）の案件だけ。X の宣伝は運営者が止めていて、例外の枠（直近7日で${X_PLAY_PROMO_PER_WEEK}件まで・いま あと${xPlayPromoLeft()}件）で出すため、それ以外の案件の動画の宣伝は運営者への頼み（提案箱）に回る`;
-  return `X で遊ぶ様子の動画を見せる宣伝（${target}・platform が x・angle に「動画」と書く）は、自動で動画付きで出せる: 確かめを通った動画があれば Buffer で動画付きで出し、なければその場で作ってから出す（作るのは1日${VIDEO_ON_DEMAND_PER_DAY}本まで・1本 約20円。上限を超えた・作れなかったときは運営者への頼み（提案箱）に回る）。画像だけを見せたい宣伝と、X 以外の場所で画像・動画を見せたい宣伝は、自動では出せず、tasks に入れても運営者への頼み（提案箱）に回る。それ以外の自動の投稿は文だけ`;
+  // すぐ出せる動画がある案件を書く（12/9 の計画は、「作るのは1日1本まで」を「出すのも1本まで」と読み違え、動画のある #90 を文だけにした）
+  const ready = (db().prepare("SELECT id, title, aim FROM projects WHERE stage = 'live' AND demo = 0 AND kind = 'tool' ORDER BY id").all() as { id: number; title: string; aim: string | null }[])
+    .filter((p) => (postAllowed("x", "promo") || postAllowed("x", "promo", p.id)) && promoVideo(p.id) !== null);
+  const readyText = ready.length
+    ? `いま、すぐ出せる動画がある案件: ${ready.map((p) => `#${p.id}（${p.title.slice(0, 20)}）`).join("・")}。この案件の動画の宣伝は、作る本数の上限に数えない（同じ日に何件あってもよい）。それ以外の案件は、動画を作ってから出すので1日${VIDEO_ON_DEMAND_PER_DAY}件まで`
+    : `いま、すぐ出せる動画がある案件はない（どの案件も、動画を作ってから出すので1日${VIDEO_ON_DEMAND_PER_DAY}件まで）`;
+  return `X で遊ぶ様子の動画を見せる宣伝（${target}・platform が x・angle に「動画」と書く）は、自動で動画付きで出せる: 確かめを通った動画があれば Buffer で動画付きで出し、なければその場で作ってから出す（作るのは1日${VIDEO_ON_DEMAND_PER_DAY}本まで・1本 約20円。上限を超えた・作れなかったときは運営者への頼み（提案箱）に回る）。${readyText}。画像だけを見せたい宣伝と、X 以外の場所で画像・動画を見せたい宣伝は、自動では出せず、tasks に入れても運営者への頼み（提案箱）に回る。それ以外の自動の投稿は文だけ`;
 }
 
 // 画像・動画を付けた宣伝を、運営者に頼む（提案箱。案件の画面の「遊ぶ様子の動画」から落として、手で投稿してもらう）

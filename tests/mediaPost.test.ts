@@ -121,6 +121,16 @@ test("画像・動画: 計画の指示は、X の動画の宣伝を自動で出�
     assert.match(rule, /画像だけを見せたい宣伝と、X 以外の場所.*運営者への頼み/);
     assert.doesNotMatch(rule, /画像・動画は付けられない/);
     assert.doesNotMatch(rule, /遊ぶツール（ねらいが/);
+    // すぐ出せる動画がある案件を書き、作る本数の上限に数えないと伝える（12/9 の計画が、動画のある #90 を文だけにした）
+    assert.match(rule, /いま、すぐ出せる動画がある案件はない/);
+    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('クロス引き', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread')").run().lastInsertRowid);
+    const file = playVideoPath(`play-${id}-9.mp4`)!;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "mp4");
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, `play-${id}-9.mp4`);
+    assert.ok(mediaPromoRule().includes(`いま、すぐ出せる動画がある案件: #${id}（クロス引き）。この案件の動画の宣伝は、作る本数の上限に数えない（同じ日に何件あってもよい）`));
+    db().prepare("UPDATE projects SET stage = 'hold' WHERE id = ?").run(id);
+    assert.match(mediaPromoRule(), /いま、すぐ出せる動画がある案件はない/);
     // X の宣伝を止めていて、遊ぶツールの例外の枠だけで出せる日は、対象の案件を限ると書く（PR #352 のレビューの指摘）
     saveSettings({ promoOff: "x", xPlayPromo: true });
     assert.equal(xVideoAutoOn(), true);

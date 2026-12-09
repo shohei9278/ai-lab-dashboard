@@ -129,12 +129,12 @@ const add = (n: number, likes: number, daysAgo = 1, extra: Record<string, unknow
     .run(`820000000${String(n).padStart(5, "0")}`, `https://x.com/i/web/status/${n}`, likes, `-${daysAgo} days`, JSON.stringify({ genre: "g", format: "f", hook: "h", visual: "v", why: "w", takeaway: "t", angle: "a", app: "石を割るゲーム", fun: "look", ...extra })).lastInsertRowid);
 const analysisOf = (id: number) => JSON.parse((db().prepare("SELECT analysis FROM viral_posts WHERE id = ?").get(id) as { analysis: string }).analysis) as ViralAnalysis;
 
-test("反応を読む対象: いいねが多く、取り込んで30日以内で、まだ読んでいない投稿を、いいねの多い順に", () => {
+test("反応を読む対象: いいねが多く、取り込んで60日以内で、まだ読んでいない投稿を、いいねの多い順に", () => {
   db().prepare("DELETE FROM viral_posts").run();
   const a = add(1, VIRAL_REACTION_MIN_LIKES);
   const b = add(2, VIRAL_REACTION_MIN_LIKES * 10);
   add(3, VIRAL_REACTION_MIN_LIKES - 1);
-  add(4, VIRAL_REACTION_MIN_LIKES * 20, 31);
+  add(4, VIRAL_REACTION_MIN_LIKES * 20, 61);
   add(5, VIRAL_REACTION_MIN_LIKES * 30, 1, { reaction: { at: "", n: 0, none: true, checked: true } }); // 読めて少なかったと確かめた投稿
   assert.deepEqual(reactionTargets(10).map((r) => r.id), [b, a]);
 });

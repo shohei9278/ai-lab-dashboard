@@ -105,7 +105,7 @@ export default async function ViralPage() {
 
       <section className="space-y-2">
         <h2 className="font-bold">集めた投稿（{ok.length}件{waiting ? `・まとめ中 ${waiting}件` : ""}）</h2>
-        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件・反応の画像や動画で遊んでいる画面を見た投稿 {playN}件（アイデア出しに渡すのは、どちらかがある投稿だけ）{shotWait ? `・まだ撮っていない ${shotWait}件（枠が空いたときに順に撮ります）` : ""}・アイデア出しに渡したことがある投稿 {usedN}件</p>
+        <p className="text-xs text-muted">リンク先の画面を撮った投稿 {shotN}件・反応の画像や動画で遊んでいる画面を見た投稿 {playN}件（アイデア出しに渡すのは、どちらかがある投稿と、あなたが入れた投稿）{shotWait ? `・まだ撮っていない ${shotWait}件（枠が空いたときに順に撮ります）` : ""}・アイデア出しに渡したことがある投稿 {usedN}件</p>
         {rows.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">まだありません。</div>
         ) : (
@@ -127,7 +127,7 @@ export default async function ViralPage() {
                   <span>表示 {num(r.views)}</span>
                   {r.images ? <span>画像 {r.images}枚</span> : null}
                 </div>
-                {r.status === "ok" && <ShotBadge shot={r.page_shot ?? null} old={!r.shot_window} autoBefore={!!r.auto_before} played={played(r)} />}
+                {r.status === "ok" && <ShotBadge shot={r.page_shot ?? null} old={!r.shot_window} autoBefore={!!r.auto_before} played={played(r)} manual={r.source === "manual"} />}
                 {r.status === "ok" && <IdeaUsed at={r.idea_used_at ?? null} />}
                 {r.status === "queued" && <p className="text-xs text-muted">AIがまとめています…</p>}
                 {r.status === "error" && <p className="text-xs" style={{ color: "var(--critical)" }}>{r.error}</p>}
@@ -157,10 +157,11 @@ export default async function ViralPage() {
 // リンク先の画面を撮ったかの印（撮った投稿だけがアイデア出しに渡る。12/4 に運営者が決めた）
 // old: 撮り直しの対象でない投稿（もう撮らないので、「枠が空いたときに撮る」と出さない）
 // autoBefore: 外のサービスで撮るようにする前に取り込んだ、自動の検索の投稿（撮らない。12/5 に運営者が決めた）
-function ShotBadge({ shot, old, autoBefore, played }: { shot: number | null; old: boolean; autoBefore: boolean; played: boolean }) {
+function ShotBadge({ shot, old, autoBefore, played, manual }: { shot: number | null; old: boolean; autoBefore: boolean; played: boolean; manual: boolean }) {
   const [label, color] =
     played ? [`📷 反応の画像・動画で、遊んでいる画面を見た${shot === 1 ? "・リンク先の画面も撮った" : ""}（アイデア出しに渡す）`, "var(--good)"]
     : shot === 1 ? ["📷 リンク先の画面を撮った（アイデア出しに渡す）", "var(--good)"]
+    : shot === 0 && manual ? ["画面は撮れなかった（反応の画像・動画を読む。読めなくても、あなたが入れた投稿なので、画面は見ていないと添えてアイデア出しに渡す）", "var(--muted)"]
     : shot === 0 ? ["画面は撮れなかった（リンクがない・開けなかった。アイデア出しには渡さない）", "var(--muted)"]
     : old && autoBefore ? ["画面は撮っていない（外のサービスで撮るようにする前に取り込んだ自動の検索の投稿なので、撮らない）", "var(--muted)"]
     : old ? [`画面は撮っていない（取り込んでから${VIRAL_SHOT_DAYS}日を過ぎたので、もう撮らない）`, "var(--muted)"]
