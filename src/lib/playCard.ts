@@ -3,15 +3,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { db, type ProjectRow } from "./db";
-import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
+import { PLAY_BANDS, ffmpeg, playShotPath, playVideoPath } from "./playVideo";
 import { eachSettled, publishingConfigured, sb, uploadImage } from "./publish";
 
 // 公開サイトのツールのバナー（一覧のカードとシェア画像）に使う、遊んだ結果の画面と、それをぼかした背景（12/9 に運営者が決めた）
-// - 元は、遊ぶ様子の動画を作ったときに残す最後の画面（確かめで問題が残った動画のものは使わない。latestPlayMedia）
+// - 元は、遊ぶ様子の動画を作ったときに残す最後の画面（確かめで問題が残った動画のものは使わない。latestPlayShot）
 // - 上下の帯（一言・ツール名）を切り落とし、ツールの枠だけにする。AI は呼ばない（ffmpeg で切り出してぼかすだけ）
 // - 公開のときと、公開中のツールの動画を作ったときに、公開用の保存領域に上げて、公開の中身の play に入れる
 
-export type PlayCard = { card: { url: string; width: number; height: number }; bg: { url: string } };
+// from: 元にした動画の番号（play_videos の id）。同じ版で作り直した動画と重なったとき、古い動画の画面で新しいものを上書きしないため
+export type PlayCard = { card: { url: string; width: number; height: number }; bg: { url: string }; from: number };
 
 const CARD_W = 540;
 const CARD_H = Math.round(((PLAY_BANDS.height - PLAY_BANDS.top - PLAY_BANDS.bottom) * CARD_W) / PLAY_BANDS.width);
@@ -25,11 +26,22 @@ export function playCardArgs(src: string, card: string, bg: string): { card: str
   };
 }
 
+// その版の、確かめを通ったいちばん新しい動画の最後の画面（動画と画面のファイルが残っているものだけ）
+function latestPlayShot(projectId: number, version: number): { id: number; shot: string } | null {
+  const rows = db().prepare("SELECT id, file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY id DESC").all(projectId, version) as { id: number; file: string }[];
+  for (const r of rows) {
+    const video = playVideoPath(r.file), shot = playShotPath(r.file);
+    if (video && shot && fs.existsSync(video) && fs.existsSync(shot)) return { id: r.id, shot };
+  }
+  return null;
+}
+
 // その版の遊んだ結果の画面とバナーの背景を作って上げる。ツールでない・動画がない・最後の画面がないときは null
 export async function uploadPlayCard(p: Pick<ProjectRow, "id" | "kind">, version: number, run: typeof ffmpeg = ffmpeg, upload: typeof uploadImage = uploadImage): Promise<PlayCard | null> {
   if (p.kind !== "tool") return null;
-  const shot = latestPlayMedia(p.id, version)?.shot;
-  if (!shot) return null;
+  const src = latestPlayShot(p.id, version);
+  if (!src) return null;
+  const shot = src.shot;
   const hash = crypto.createHash("sha1").update(fs.readFileSync(shot)).digest("hex").slice(0, 8);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "play-card-"));
   try {
@@ -40,10 +52,16 @@ export async function uploadPlayCard(p: Pick<ProjectRow, "id" | "kind">, version
     if (!fs.existsSync(card) || !fs.existsSync(bg)) return null;
     const cardUrl = await upload(`p${p.id}/v${version}-play-${hash}-card.jpg`, fs.readFileSync(card), "image/jpeg");
     const bgUrl = await upload(`p${p.id}/v${version}-play-${hash}-bg.jpg`, fs.readFileSync(bg), "image/jpeg");
-    return { card: { url: cardUrl, width: CARD_W, height: CARD_H }, bg: { url: bgUrl } };
+    return { card: { url: cardUrl, width: CARD_W, height: CARD_H }, bg: { url: bgUrl }, from: src.id };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// 公開中のページに入っている画面を、新しく作った画面で置き換えてよいか。すでに同じか新しい動画の画面が入っていれば置き換えない（古い動画の処理があとから終わったとき。PR #370 の ai-review の指摘）
+export function replacesPlay(current: unknown, next: PlayCard): boolean {
+  const now = (current as { from?: unknown } | null | undefined)?.from;
+  return !(typeof now === "number" && now >= next.from);
 }
 
 // 公開中のツールに、遊んだ結果の画面とバナーの背景を入れる（動画を作ったあとに呼ぶ）。入れたら true
@@ -59,6 +77,7 @@ export async function syncPlayCard(projectId: number): Promise<boolean> {
     if (error) throw new Error(`公開中のページを読めませんでした: ${error.message}`);
     if (!data || data.version !== p.public_version) return false;
     const content = data.content as Record<string, unknown>;
+    if (!replacesPlay(content.play, play)) return false;
     const base = sb().from("lps").update({ content: { ...content, play }, updated_at: new Date().toISOString() }).eq("slug", p.public_slug);
     const up = await (data.updated_at === null ? base.is("updated_at", null) : base.eq("updated_at", data.updated_at)).select("slug");
     if (up.error) throw new Error(`バナーの画面を入れられませんでした: ${up.error.message}`);

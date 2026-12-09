@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { dataDir, db } from "../src/lib/db";
-import { playCardArgs, syncPlayCard, syncPlayCards, uploadPlayCard } from "../src/lib/playCard";
+import { playCardArgs, replacesPlay, syncPlayCard, syncPlayCards, uploadPlayCard } from "../src/lib/playCard";
 import { normalizeLp, type Lp } from "../lp-site/src/lp/content";
 import { bannerFontSize, bannerLines, bannerText, usesToolBanner } from "../lp-site/src/lp/shareImage";
 
@@ -26,6 +26,9 @@ test("バナー: 題名は「、」の後ろと、漢字とカタカナの境目
   const long = "あいうえおかきくけこさしすせそたちつてと";
   assert.equal(bannerFontSize([long]), 31);
   assert.ok(bannerFontSize([long]) * long.length <= 640, "20文字の行も左の欄に収まる");
+  const longer = long + long;
+  assert.equal(bannerFontSize([longer]), 15, "下限を設けず、40文字の行も収める");
+  assert.ok(bannerFontSize([longer]) * longer.length <= 620);
 });
 
 test("バナー: 「―」の前を題名に、後ろを一言にする。後ろがなければ見出し", () => {
@@ -80,7 +83,8 @@ test("バナーの画面: 確かめを通った動画の最後の画面から作
   assert.equal(uploaded.length, 2);
   assert.match(uploaded[0], new RegExp(`^p${pid}/v1-play-[0-9a-f]{8}-card\\.jpg$`));
   assert.match(uploaded[1], new RegExp(`^p${pid}/v1-play-[0-9a-f]{8}-bg\\.jpg$`));
-  assert.deepEqual(got, { card: { url: `${SB}${uploaded[0]}`, width: 540, height: 765 }, bg: { url: `${SB}${uploaded[1]}` } });
+  const vid = (db().prepare("SELECT id FROM play_videos WHERE project_id = ?").get(pid) as { id: number }).id;
+  assert.deepEqual(got, { card: { url: `${SB}${uploaded[0]}`, width: 540, height: 765 }, bg: { url: `${SB}${uploaded[1]}` }, from: vid }, "元にした動画の番号も返す");
   // ほかの版の動画は使わない
   assert.equal(await uploadPlayCard({ id: pid, kind: "tool" }, 2, run, upload), null);
 });
@@ -88,4 +92,13 @@ test("バナーの画面: 確かめを通った動画の最後の画面から作
 test("バナーの画面: 公開の設定がないときは、公開中のページを読みに行かない", async () => {
   assert.deepEqual(await syncPlayCards(), { changed: 0, failed: 0, firstError: null });
   assert.equal(await syncPlayCard(1), false);
+});
+
+test("バナーの画面: 同じか新しい動画の画面がすでに入っていれば、古い動画の画面で上書きしない", () => {
+  const next = { card: { url: `${SB}c.jpg`, width: 540, height: 765 }, bg: { url: `${SB}b.jpg` }, from: 5 };
+  assert.equal(replacesPlay(undefined, next), true, "まだ入っていない");
+  assert.equal(replacesPlay({ card: {}, bg: {} }, next), true, "元の動画の番号がない古い形");
+  assert.equal(replacesPlay({ from: 4 }, next), true, "前の動画");
+  assert.equal(replacesPlay({ from: 5 }, next), false, "同じ動画");
+  assert.equal(replacesPlay({ from: 7 }, next), false, "新しい動画が先に入っている");
 });

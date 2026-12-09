@@ -56,8 +56,8 @@ export function bannerLines(name: string): string[] {
   }
   return out.length > 3 ? [...out.slice(0, 2), out.slice(2).join("")] : out;
 }
-// 題名の字の大きさ。いちばん長い行が、左の欄（幅 約640px。縁取りと傾きの分を引いた幅）に収まる大きさにする。分けられない長い行も、はみ出さないところまで小さくする
-export const bannerFontSize = (lines: string[]) => Math.max(20, Math.min(116, Math.floor(620 / Math.max(1, ...lines.map((x) => [...x].length)))));
+// 題名の字の大きさ。いちばん長い行が、左の欄（幅 約640px。縁取りと傾きの分を引いた 620px）に収まる大きさにする。分けられない長い行も、下限を設けずに収まるまで小さくする
+export const bannerFontSize = (lines: string[]) => Math.min(116, Math.floor(620 / Math.max(1, ...lines.map((x) => [...x].length))));
 
 export function shareImageText(lp: Lp, title: string, siteName: string) {
   const label = lp.tool ? "無料・登録不要ですぐ使えます" : "事前登録受付中";
@@ -89,7 +89,10 @@ function ToolBanner({ lp, title, siteName, result }: { lp: Lp; title: string; si
   const lines = bannerLines(b.name);
   const size = bannerFontSize(lines);
   const card = lp.play?.card ?? lp.shot!;
-  const sw = 330, sh = 560;
+  // 遊んだ結果の画面は、縦横の比を変えずに全部見せる（端の得点や結果の文字を切らないように。PR #370 の ai-review の指摘）
+  // 何も押す前の1画面は縦に長いページ全体の写真のこともあるので、今までどおり幅に合わせて上から見せる
+  const sh = 560;
+  const sw = lp.play ? Math.min(420, Math.round((sh * card.width) / card.height)) : 330;
   // 縁取り（影を8方向に重ねる）と、下に落とす影
   const w = 5;
   const outline = [[-w, 0], [w, 0], [0, -w], [0, w], [-w, -w], [w, -w], [-w, w], [w, w]].map(([x, y]) => `${x}px ${y}px 0 ${accent}`).join(", ") + `, 0 ${w * 2 + 4}px ${w * 3}px rgba(0,0,0,0.45)`;
