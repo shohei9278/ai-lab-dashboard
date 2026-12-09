@@ -106,6 +106,7 @@ test("バナーの画面: 同じか新しい動画の画面がすでに入って
 test("バナー: 一言は最初の「―」の後ろ全部（一言の中の「―」は残す）。中点の前後では行を分けない", () => {
   const lp = normalizeLp(base);
   assert.deepEqual(bannerText(lp, "脱出ゲーム ― あと一歩 ― ここからが本番"), { name: "脱出ゲーム", catch: "あと一歩 ― ここからが本番" });
+  assert.deepEqual(bannerText(lp, "二行の\n題名 ― 一言"), { name: "二行の\n題名", catch: "一言" }, "区切りの前に改行があっても分ける");
   assert.deepEqual(bannerLines("超連続対戦・テーブルクロス"), ["超連続対戦・テーブルクロス"]);
 });
 
@@ -138,7 +139,18 @@ test("バナーの画面: 最後の画面の画像がない古い動画は、動
   const run = async (args: string[]) => { ran.push(args); fs.writeFileSync(args.at(-1)!, `jpg ${ran.length}`); };
   const got = await uploadPlayCard({ id: pid, kind: "tool" }, 1, run, async (p) => `${SB}${p}`);
   assert.equal(ran.length, 3, "終わりのコマ・画面・背景");
-  assert.deepEqual(ran[0].slice(0, 4), ["-sseof", "-0.3", "-i", path.join(dataDir("videos"), file)]);
+  assert.deepEqual(ran[0].slice(0, 4), ["-sseof", "-0.5", "-i", path.join(dataDir("videos"), file)]);
+  assert.ok(ran[0].includes("-update"), "最後に読めたコマを残す");
   assert.equal(ran[1][1], ran[0].at(-1), "取り出したコマから画面を作る");
   assert.ok(got && got.card.url.includes(`p${pid}/v1-play-`));
+});
+
+test("バナー: 帯の字は 20px より小さくせず、それでも3行を超える一言は3行に入る所で切って「…」を付ける", () => {
+  const colW = 582;
+  const long = "あ".repeat(90);
+  const s = bannerSizes(["石割り", "ガチャ"], long, colW, 30);
+  assert.equal(s.band, 20);
+  assert.ok(s.text.endsWith("…"));
+  assert.ok(Math.ceil(([...s.text].length * s.band) / (colW - 36)) <= 3, `${[...s.text].length}文字`);
+  assert.equal(bannerSizes(["石割り"], "短い一言", colW, 30).text, "短い一言", "短い一言は切らない");
 });

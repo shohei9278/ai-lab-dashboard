@@ -48,7 +48,8 @@ export async function uploadPlayCard(p: Pick<ProjectRow, "id" | "kind">, version
     let shot = src.shot;
     if (!shot) {
       const last = path.join(dir, "last.jpg");
-      await run(["-sseof", "-0.3", "-i", src.video, "-frames:v", "1", "-q:v", "3", last], 30_000);
+      // 終わりの 0.5 秒をすべて読み、1コマずつ同じファイルに上書きして、最後に読めたコマを残す（終わりの直前に画面が切り替わる録画でも、最後の画面になるように。PR #374 の ai-review の指摘）
+      await run(["-sseof", "-0.5", "-i", src.video, "-update", "1", "-q:v", "3", last], 30_000);
       if (!fs.existsSync(last)) return null;
       shot = last;
     }

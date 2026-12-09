@@ -34,8 +34,8 @@ export const usesToolBanner = (lp: Lp) => !!lp.tool && !!(lp.play || lp.shot);
 // バナーの題名と一言。「石割りガチャ ― その石ころの中に…」のような名前は「―」の前を題名に、後ろを一言にする（後ろがなければ見出し）
 // 区切りは最初の「―」だけ（一言の中の「―」は残す）
 export function bannerText(lp: Lp, title: string) {
-  const m = title.match(/^(.*?)\s*[―—]\s*([\s\S]*)$/);
-  const name = (m ? m[1] : title).trim(), sub = (m ? m[2] : "").trim();
+  const at = title.search(/[―—]/);
+  const name = (at < 0 ? title : title.slice(0, at)).trim(), sub = at < 0 ? "" : title.slice(at + 1).trim();
   return { name: name || title.trim(), catch: sub || lp.headline };
 }
 
@@ -64,13 +64,18 @@ export const bannerFontSize = (lines: string[], width = 620) => Math.min(116, Ma
 // 左の欄の高さ（上の余白と、下のサイト名の行を除いた所）に、題名と一言の帯が収まるよう、字の大きさを決める（PR #370 の ai-review の指摘）
 // 帯の行数は、1文字を字の大きさ1つ分として数える。帯が3行を超えるときは、帯の字を小さくする
 export const BANNER_COL_H = 630 - 40 - 80;
-export function bannerSizes(lines: string[], band: string, colW: number, wantBand: number): { title: number; band: number } {
-  const bandLines = (f: number) => Math.max(1, Math.ceil(([...band].length * f) / Math.max(1, colW - 36)));
+// 帯の字は 20px までしか小さくしない（読めなくなるため）。20px でも3行を超える一言は、3行に入る所で切って「…」を付ける（PR #374 の ai-review の指摘）
+export function bannerSizes(lines: string[], band: string, colW: number, wantBand: number): { title: number; band: number; text: string } {
+  const inner = Math.max(1, colW - 36);
+  const bandLines = (len: number, f: number) => Math.max(1, Math.ceil((len * f) / inner));
+  const chars = [...band];
   let bandSize = wantBand;
-  while (bandSize > 20 && bandLines(bandSize) > 3) bandSize -= 2;
-  const bandH = bandLines(bandSize) * bandSize * 1.4 + 16;
+  while (bandSize > 20 && bandLines(chars.length, bandSize) > 3) bandSize -= 2;
+  const max = Math.floor(inner / bandSize) * 3;
+  const text = chars.length > max ? chars.slice(0, Math.max(1, max - 1)).join("") + "…" : band;
+  const bandH = bandLines([...text].length, bandSize) * bandSize * 1.4 + 16;
   const byHeight = Math.floor((BANNER_COL_H - bandH - 36) / (Math.max(1, lines.length) * 1.15));
-  return { title: Math.max(12, Math.min(bannerFontSize(lines, colW - 20), byHeight)), band: bandSize };
+  return { title: Math.max(12, Math.min(bannerFontSize(lines, colW - 20), byHeight)), band: bandSize, text };
 }
 
 export function shareImageText(lp: Lp, title: string, siteName: string) {
@@ -125,7 +130,7 @@ function ToolBanner({ lp, title, siteName, result }: { lp: Lp; title: string; si
         <div style={{ display: "flex", flexDirection: "column", fontFamily: "Dela, NotoSansJP", fontWeight: 700, fontSize: size, lineHeight: 1.15, color: "#ffffff", textShadow: outline, transform: "rotate(-3deg)" }}>
           {lines.map((x, i) => <div key={i} style={{ display: "flex" }}>{x}</div>)}
         </div>
-        <div style={{ display: "flex", alignSelf: "flex-start", maxWidth: colW, fontSize: sizes.band, fontWeight: 700, color: "#111111", background: "#ffe14d", padding: "8px 18px", borderRadius: 10, marginTop: 18 }}>{band}</div>
+        <div style={{ display: "flex", alignSelf: "flex-start", maxWidth: colW, fontSize: sizes.band, fontWeight: 700, color: "#111111", background: "#ffe14d", padding: "8px 18px", borderRadius: 10, marginTop: 18 }}>{sizes.text}</div>
       </div>
       <div style={{ position: "absolute", right: 70, top: 35, width: sw + 20, height: sh + 20, display: "flex", padding: 10, background: "#ffffff", borderRadius: 28, transform: "rotate(4deg)", boxShadow: "0 18px 40px rgba(0,0,0,0.5)" }}>
         {/* 遊んだ結果の画面は、角を丸めて切らず、縦横の比のまま全部見せる。何も押す前の1画面は、今までどおり幅に合わせて上から見せる */}
