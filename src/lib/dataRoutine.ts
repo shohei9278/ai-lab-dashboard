@@ -4,7 +4,7 @@ import { db, getSettings, type ApprovalRow } from "./db";
 import { capRows, cleanRows, cleanSources, type DeepRow, type DeepSource, type DeepSpec } from "./deep";
 import { notifyHuman } from "./liveNotify";
 import { getProject, logEvent, projectTitle } from "./loop";
-import { atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
+import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 import { TOOL_DATA_MAX, TOOL_DATA_ROWS_MAX } from "../../lp-site/src/lp/content";
 
 // じっくり案件のデータを、クラウドの Claude Code（ルーティン「案件のデータを作る」）に作ってもらう（12/9 に運営者が決めた）
@@ -21,6 +21,9 @@ const WORK_MS = 2 * 60 * 60 * 1000; // 頼んでから入れるまでの、作�
 const AUTO_TRIES = 2; // 最初の1回と、入らなかったときの頼み直し1回
 export const DATA_ROUTINE_PER_DAY = 4; // 24時間に頼む数（頼み直しも数える）
 
+const FIRE_TRIES = 3; // 起動できなかったときに、続けて試す回数（使い切ったら人に回す）
+const FIRE_WAIT_MS = 30 * 60 * 1000; // 起動できなかった依頼を、次に試すまでの時間（その間は、後ろの依頼を先に頼む）
+
 // ツール用と同じ合言葉は使わせない（分けた意味がなくなるため）
 const tokenSet = () => { const t = process.env.LAB_DATA_TOKEN ?? ""; return t.length >= 32 && t !== process.env.LAB_TOOL_TOKEN; };
 export const dataRoutineConfigured = () => routineConfigured(URL_VAR, TOKEN_VAR) && tokenSet();
@@ -33,13 +36,26 @@ export function dataTokenOk(header: string | null): boolean {
 }
 
 // データの確認待ちの中身。specId: 決めた項目（データはまだない）。waiting: routine = クラウドが作る / human = 人が表から入れる。dataId: 確かめるデータ
-export type DataWait = { specId?: number; waiting?: "routine" | "human"; failed?: string; comment?: string; dataId?: number; error?: string };
+// jobKey: 頼むたびに作る合い札（のハッシュ）。fireErrors・fireRetryAt: 続けて起動できなかった回数と、次に試す時刻
+export type DataWait = { specId?: number; waiting?: "routine" | "human"; failed?: string; comment?: string; dataId?: number; error?: string; jobKey?: string; fireErrors?: number; fireRetryAt?: number };
 export const dataWait = (payload: string | null | undefined): DataWait => { try { const v = JSON.parse(payload ?? "{}") as unknown; return isObj(v) ? (v as DataWait) : {}; } catch { return {}; } };
+// 合い札と起動の記録を除いた中身（undefined にした項目は、JSON にすると消える）
+const plainWait = (w: DataWait): DataWait => ({ ...w, jobKey: undefined, fireErrors: undefined, fireRetryAt: undefined });
 type Row = Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries"> & { payload?: string | null };
 const forRoutine = (a: Row) => a.kind === "data" && a.status === "pending" && dataWait(a.payload).waiting === "routine";
 export const dataWorking = (a: Row, now = Date.now()) => forRoutine(a) && !!a.routine_at && now - atMs(a.routine_at) < WORK_MS;
 // AI が自動で進めている作業か（人の判断待ちに出さないもの）
 export const dataAutoWork = (a: Row, now = Date.now()) => forRoutine(a) && dataRoutineOn() && (dataWorking(a, now) || a.routine_tries < AUTO_TRIES);
+
+// 合い札: 合言葉だけでは、まだ頼んでいない依頼や、別の依頼にも届いてしまう。頼むときに渡した合い札を持つ作業だけが、その依頼を読み書きできる
+// 頼み直すと新しい合い札になり、前の作業の合い札は使えなくなる。人に回した・入れ終わったときも使えなくなる
+const hash = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+export function dataJobOk(a: Row, key: string | null): boolean {
+  const want = dataWait(a.payload).jobKey;
+  return forRoutine(a) && !!key && !!want && crypto.timingSafeEqual(Buffer.from(hash(key)), Buffer.from(want));
+}
+// 依頼が、もう処理されている（人が先に入れた・人に回した など）
+export class DataJobGone extends Error { constructor() { super("この依頼は、もう処理されています"); } }
 
 export function specOf(id: number | undefined): DeepSpec | null {
   const r = id ? (db().prepare("SELECT spec FROM deep_data WHERE id = ?").get(id) as { spec: string } | undefined) : undefined;
@@ -77,13 +93,21 @@ ${spec.note}${w.comment ? `\n\n## 運営者の修正の指示\n${w.comment}` : "
 // 確認待ちを1件、ルーティンに頼む
 async function startDataRoutine(a: ApprovalRow, now: number, fetchImpl?: Fetch): Promise<void> {
   const stamp = Math.floor(now / 1000);
+  const key = crypto.randomBytes(24).toString("hex");
+  const before = dataWait(a.payload);
+  const w = plainWait(before);
+  const payload = JSON.stringify({ ...w, jobKey: hash(key) });
   // 先に「頼んだ」を記録し、記録できた呼び出しだけが起動する（2回起動しないように）
-  if (!db().prepare("UPDATE approvals SET routine_at = datetime(?, 'unixepoch'), routine_url = NULL, routine_tries = routine_tries + 1 WHERE id = ? AND status = 'pending' AND routine_tries = ?").run(stamp, a.id, a.routine_tries).changes) return;
+  if (!db().prepare("UPDATE approvals SET payload = ?, routine_at = datetime(?, 'unixepoch'), routine_url = NULL, routine_tries = routine_tries + 1 WHERE id = ? AND status = 'pending' AND routine_tries = ? AND payload IS ?").run(payload, stamp, a.id, a.routine_tries, a.payload).changes) return;
   let url: string | null;
   try {
-    url = await fireRoutine(URL_VAR, TOKEN_VAR, `案件 #${a.project_id}「${getProject(a.project_id)?.title ?? ""}」のデータを作る\nデータの番号: ${a.id}`, fetchImpl);
+    url = await fireRoutine(URL_VAR, TOKEN_VAR, `案件 #${a.project_id}「${getProject(a.project_id)?.title ?? ""}」のデータを作る\nデータの番号: ${a.id}\n合い札: ${key}`, fetchImpl);
   } catch (e) {
-    db().prepare("UPDATE approvals SET routine_at = ?, routine_url = ?, routine_tries = ? WHERE id = ?").run(a.routine_at, a.routine_url, a.routine_tries, a.id);
+    // 頼んだ数には数えない。続けて起動できない・設定の間違いのときは、人に回す（先頭で止まり続けて、後ろの依頼まで止めないように）
+    const errors = (before.fireErrors ?? 0) + 1;
+    const back = JSON.stringify({ ...w, fireErrors: errors, fireRetryAt: now + FIRE_WAIT_MS });
+    if (db().prepare("UPDATE approvals SET payload = ?, routine_at = ?, routine_url = ?, routine_tries = ? WHERE id = ? AND status = 'pending' AND payload IS ?").run(back, a.routine_at, a.routine_url, a.routine_tries, a.id, payload).changes
+      && (errors >= FIRE_TRIES || (e instanceof RoutineFireError && e.permanent))) giveToHuman({ ...a, payload: back }, `クラウドの Claude Code を起動できませんでした（${e instanceof RoutineFireError ? `応答 ${e.status}` : "つながらない"}・${errors}回）`);
     throw e;
   }
   db().prepare("UPDATE approvals SET routine_url = ? WHERE id = ?").run(url, a.id);
@@ -100,7 +124,7 @@ export async function autoDataRoutine(opts: { fetchImpl?: Fetch; now?: number } 
   for (const a of rows.filter((x) => x.routine_tries >= AUTO_TRIES && !dataWorking(x, now))) giveToHuman(a, `クラウドの Claude Code に${a.routine_tries}回頼みましたが、データが入りませんでした`);
   if (rows.some((a) => dataWorking(a, now))) return 0;
   const today = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'data-routine' AND at > datetime(?, 'unixepoch', '-1 day')").get(Math.floor(now / 1000)) as { n: number }).n;
-  const next = rows.find((a) => a.routine_tries < AUTO_TRIES);
+  const next = rows.find((a) => a.routine_tries < AUTO_TRIES && (dataWait(a.payload).fireRetryAt ?? 0) <= now);
   if (!next || today >= DATA_ROUTINE_PER_DAY) return 0;
   try {
     await startDataRoutine(next, now, opts.fetchImpl);
@@ -112,15 +136,22 @@ export async function autoDataRoutine(opts: { fetchImpl?: Fetch; now?: number } 
 }
 
 export const HUMAN_DATA_REASON = "公開の表から作れるデータなので、AI には書かせていません。下の表を取ってきて、ファイルのまま入れてください（項目の名前が違うときは、Claude Code に渡すと形を直せます）。修正を指示すると、項目を決め直します。見送るなら却下してください。";
-// 人に、表からデータを入れてもらう（ルーティンが作れなかったとき）。why: 理由
-function giveToHuman(a: ApprovalRow, why: string) {
-  const w = dataWait(a.payload);
-  const reason = `${why}。${specOf(w.specId)?.sources?.length ? "下の表から、データを自分で入れてください。" : "データを自分で入れてください。"}修正を指示すると、もう一度クラウドに頼みます。見送るなら却下してください。`;
-  const n = db().prepare("UPDATE approvals SET payload = ?, proposal = ?, reason = ? WHERE id = ? AND status = 'pending' AND payload IS ?")
-    .run(JSON.stringify({ ...w, waiting: "human", failed: why }), `「${getProject(a.project_id)?.title ?? ""}」のデータを入れてください`, reason, a.id, a.payload).changes;
-  if (!n) return;
+// 人に、表からデータを入れてもらう（ルーティンが作れなかったとき）。why: 理由。found: ルーティンが見つけた表（あれば、候補と入れ替える）
+// 依頼がもう処理されていたら、何も変えずに false を返す
+function giveToHuman(a: ApprovalRow, why: string, found: DeepSource[] = []): boolean {
+  const w = plainWait(dataWait(a.payload));
+  const spec = specOf(w.specId);
+  const reason = `${why}。${found.length || spec?.sources?.length ? "下の表から、データを自分で入れてください。" : "データを自分で入れてください。"}修正を指示すると、もう一度クラウドに頼みます。見送るなら却下してください。`;
+  const done = db().transaction(() => {
+    const n = db().prepare("UPDATE approvals SET payload = ?, proposal = ?, reason = ? WHERE id = ? AND status = 'pending' AND payload IS ?")
+      .run(JSON.stringify({ ...w, waiting: "human", failed: why }), `「${getProject(a.project_id)?.title ?? ""}」のデータを入れてください`, reason, a.id, a.payload).changes;
+    if (n && found.length && spec) db().prepare("UPDATE deep_data SET spec = ? WHERE id = ?").run(JSON.stringify({ ...spec, sources: found }), w.specId);
+    return n > 0;
+  })();
+  if (!done) return false;
   logEvent(a.project_id, "system", "data-routine-gave-up", `${why}。人の判断待ちに出しました`);
   notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: データを入れてください（${why}）`);
+  return true;
 }
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
@@ -132,11 +163,10 @@ export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number
   const spec = specOf(w.specId);
   if (!forRoutine(a) || !spec) throw new Error("データを入れられる確認待ちではありません");
   if (!isObj(body)) throw new Error("JSON の形が違います");
+  if (body.sources !== undefined && !Array.isArray(body.sources)) throw new Error("sources は、配列で書いてください（出どころがなければ []）");
   const failed = str(body.failed, 300);
   if (failed) {
-    const found = cleanSources(body.sources);
-    if (found.length) db().prepare("UPDATE deep_data SET spec = ? WHERE id = ?").run(JSON.stringify({ ...spec, sources: found }), w.specId);
-    giveToHuman(a, `クラウドの Claude Code がデータを作れませんでした（${failed}）`);
+    if (!giveToHuman(a, `クラウドの Claude Code がデータを作れませんでした（${failed}）`, cleanSources(body.sources))) throw new DataJobGone();
     return { rows: 0 };
   }
   if (!Array.isArray(body.rows) || !body.rows.length) throw new Error("rows に、1件ずつの配列を書いてください");
@@ -156,7 +186,7 @@ export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number
     const n = db().prepare("UPDATE approvals SET payload = ?, proposal = ?, reason = ? WHERE id = ? AND status = 'pending' AND payload IS ?").run(
       JSON.stringify({ dataId }), `「${getProject(a.project_id)?.title ?? ""}」のデータ（${rows.length}件）を確かめる`,
       "クラウドの Claude Code が作ったデータです。出どころ・使ってよい条件・確かめたことと、下の例を見て、問題がなければ承認してください。承認すると、このデータでツールを作ります。修正を指示すると作り直します。自分で入れ替えることもできます。", a.id, a.payload).changes;
-    if (!n) throw new Error("この確認待ちは、もう処理されています");
+    if (!n) throw new DataJobGone();
     logEvent(a.project_id, "ai", "deep-data", `クラウドの Claude Code（ルーティン）が、データを作って入れました（${rows.length}件・項目${spec.fields.length}個・出どころ${sources.length}件）`);
   })();
   notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: クラウドの Claude Code が作ったデータ（${rows.length}件）を確かめてください`);

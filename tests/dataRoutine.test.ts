@@ -1,5 +1,6 @@
 import "./setup";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { beforeEach, test } from "node:test";
 import { NextRequest } from "next/server";
 import { GET, POST } from "../src/app/api/data-jobs/[id]/route";
@@ -14,6 +15,8 @@ import { proxy } from "../src/proxy";
 // じっくり案件のデータを、クラウドの Claude Code（ルーティン「案件のデータを作る」）に作ってもらう（12/9 に運営者が決めた）
 
 const LAB = "d".repeat(40);
+const KEY = "job-key"; // 頼むときに渡す合い札
+const KEY_HASH = crypto.createHash("sha256").update(KEY).digest("hex");
 const SPEC: DeepSpec = {
   fields: [{ key: "name", label: "星の名前", kind: "fact" }, { key: "ly", label: "距離（光年）", kind: "fact" }], groups: ["a"], per_group: "", note: "星の一覧",
   sources: [{ name: "星の表", url: "https://example.org/stars", license: "", use: "距離" }], goal: "4〜100年前のどの年にも1件以上",
@@ -33,13 +36,15 @@ beforeEach(() => {
 function waitingCase(spec: DeepSpec = SPEC, extra: object = {}) {
   const pid = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep, deep_need) VALUES ('あの年の光', 't', 'p', '生まれた年の星の光を見る', 'h', 'r', 'idea', 'claude', 'tool', 1, '星の一覧')").run().lastInsertRowid);
   const specId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows, status) VALUES (?, ?, '[]', 'spec')").run(pid, JSON.stringify(spec)).lastInsertRowid);
-  const id = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'data', 'x', 'r', ?)").run(pid, JSON.stringify({ specId, waiting: "routine", ...extra })).lastInsertRowid);
+  const id = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'data', 'x', 'r', ?)").run(pid, JSON.stringify({ specId, waiting: "routine", jobKey: KEY_HASH, ...extra })).lastInsertRowid);
   return { pid, specId, id };
 }
 const row = (id: number) => db().prepare("SELECT * FROM approvals WHERE id = ?").get(id) as ApprovalRow;
 const fire = (calls: string[]) => async (_url: string, init: RequestInit) => { calls.push(String(init.body)); return new Response(JSON.stringify({ claude_code_session_url: "https://claude.ai/code/session_DATA" }), { status: 200 }); };
 const params = (id: number | string) => ({ params: Promise.resolve({ id: String(id) }) });
-const post = (id: number, body: unknown, token = LAB) => POST(new Request(`http://x/api/data-jobs/${id}`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }), params(id));
+const post = (id: number, body: unknown, token = LAB, key = KEY) => POST(new Request(`http://x/api/data-jobs/${id}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "x-job-key": key }, body: JSON.stringify(body) }), params(id));
+const get = (id: number, key = KEY) => GET(new Request(`http://x/api/data-jobs/${id}`, { headers: { authorization: `Bearer ${LAB}`, "x-job-key": key } }), params(id));
+const keyOf = (call: string) => /合い札: ([0-9a-f]{48})/.exec((JSON.parse(call) as { text: string }).text)![1];
 
 test("データのルーティン: 合言葉は32文字以上で、ツール用の合言葉では入れない。同じ値を使い回すと、つながっていない扱いになる", async () => {
   assert.equal(dataRoutineConfigured(), true);
@@ -75,7 +80,7 @@ test("データのルーティン: 頼んでいる間は、人の判断待ちに
   assert.ok(routinesWorking().some((r) => r.id === pid && /データ/.test(r.what)));
   const wait = pendingApprovals(pid, true)[0].data!.wait!;
   assert.ok(wait.kind === "routine" && wait.working && wait.url === "https://claude.ai/code/session_DATA");
-  const text = await (await GET(new Request(`http://x/api/data-jobs/${id}`, { headers: { authorization: `Bearer ${LAB}` } }), params(id))).text();
+  const text = await (await get(id, keyOf(calls[0]))).text();
   for (const re of [/ly: 距離（光年）/, /どの年にも1件以上/, /https:\/\/example\.org\/stars/, /名前は日本語で/]) assert.match(text, re);
   assert.equal(text, dataRequestText(row(id)));
 });
@@ -106,7 +111,7 @@ test("データのルーティン: 形が合わないもの・出どころや条
   for (const [body, re] of [
     [{ ...GOOD, rows: [] }, /rows/], [{ ...GOOD, rows: [{ name: "ベガ" }] }, /形に合わない行が1件/], [{ ...GOOD, rows: [GOOD.rows[0], GOOD.rows[0]] }, /重なり/],
     [{ ...GOOD, sources: [] }, /出どころ/], [{ ...GOOD, sources: [{ ...SRC, license: "" }] }, /license/], [{ ...GOOD, sources: [{ ...SRC, url: "http://example.org" }] }, /url/],
-    [{ ...GOOD, checks: "" }, /checks/], [[], /JSON の形/],
+    [{ ...GOOD, checks: "" }, /checks/], [{ ...GOOD, sources: SRC }, /配列/], [{ failed: "x", sources: SRC }, /配列/], [[], /JSON の形/],
   ] as [unknown, RegExp][]) {
     const res = await post(id, body);
     assert.equal(res.status, 400);
@@ -145,11 +150,59 @@ test("データのルーティン: 2回頼んで入らなければ人に回す�
   waitingCase();
   for (let i = 0; i < DATA_ROUTINE_PER_DAY; i++) db().prepare("INSERT INTO events (actor, kind, message) VALUES ('system', 'data-routine', 'x')").run();
   assert.equal(await autoDataRoutine({ fetchImpl: fire(calls) }), 0);
-  // 起動に失敗した回は、頼んだ数に数えない
-  db().prepare("DELETE FROM events").run();
-  assert.equal(await autoDataRoutine({ fetchImpl: async () => new Response("no", { status: 500 }) }), 0);
-  assert.ok((db().prepare("SELECT MAX(id) AS id FROM approvals").get() as { id: number }).id > id);
-  assert.equal((db().prepare("SELECT routine_tries FROM approvals ORDER BY id DESC LIMIT 1").get() as { routine_tries: number }).routine_tries, 0);
+});
+
+test("データのルーティン: 合い札を持つ作業だけが読み書きできる。まだ頼んでいない依頼・別の依頼・頼み直したあとの前の作業は断る", async () => {
+  const waiting = waitingCase(SPEC, { jobKey: undefined });
+  assert.deepEqual([(await get(waiting.id)).status, (await post(waiting.id, GOOD)).status, (await post(waiting.id, GOOD, LAB, "")).status], [404, 404, 404]);
+  const other = waitingCase(SPEC, { jobKey: undefined });
+  const calls: string[] = [];
+  const t = Date.now();
+  await autoDataRoutine({ fetchImpl: fire(calls), now: t });
+  const first = keyOf(calls[0]);
+  assert.doesNotMatch(row(waiting.id).payload!, new RegExp(first)); // 合い札そのものは残さない
+  assert.deepEqual([(await get(waiting.id, first)).status, (await get(other.id, first)).status], [200, 404]);
+  await autoDataRoutine({ fetchImpl: fire(calls), now: t + 3 * 3600_000 });
+  const second = keyOf(calls[1]);
+  assert.notEqual(first, second);
+  assert.deepEqual([(await post(waiting.id, GOOD, LAB, first)).status, (await post(waiting.id, GOOD, LAB, second)).status], [404, 202]);
+});
+
+test("データのルーティン: 起動できなければ後ろの依頼を先に頼み、3回続いたら人に回す。設定の間違い（400番台）は、すぐ人に回す", async () => {
+  const a = waitingCase(), b = waitingCase();
+  const t = Date.now(), wait = 31 * 60_000;
+  const bad = (status: number) => async () => new Response("no", { status });
+  assert.equal(await autoDataRoutine({ fetchImpl: bad(500), now: t }), 0);
+  assert.deepEqual([row(a.id).routine_tries, row(a.id).routine_at, dataWait(row(a.id).payload).jobKey, autoWork(row(a.id))], [0, null, undefined, true]); // 頼んだ数に数えない
+  const calls: string[] = [];
+  assert.equal(await autoDataRoutine({ fetchImpl: fire(calls), now: t + 60_000 }), 1);
+  assert.match(calls[0], new RegExp(`データの番号: ${b.id}`));
+  db().prepare("DELETE FROM approvals WHERE id = ?").run(b.id);
+  await autoDataRoutine({ fetchImpl: bad(429), now: t + wait });
+  assert.equal(dataWait(row(a.id).payload).waiting, "routine");
+  await autoDataRoutine({ fetchImpl: async () => { throw new Error("network"); }, now: t + 2 * wait });
+  const w = dataWait(row(a.id).payload);
+  assert.deepEqual([w.waiting, w.fireErrors, w.fireRetryAt], ["human", undefined, undefined]);
+  assert.match(w.failed!, /起動できませんでした（つながらない・3回）/);
+  const c = waitingCase();
+  await autoDataRoutine({ fetchImpl: bad(401), now: t + 2 * wait });
+  assert.match(dataWait(row(c.id).payload).failed!, /応答 401・1回/);
+  assert.equal(pendingCount(), 2);
+});
+
+test("データのルーティン: 読んでいる間に人が先に入れた依頼は 404 を返し、表の候補も書き換えない。大きすぎる本文は、途中で読むのをやめる", async () => {
+  const { id, specId } = waitingCase();
+  // 本文を送り終える前に、人がデータを入れる
+  const slow = (body: object, then: () => void) => new ReadableStream<Uint8Array>({ pull(c) { then(); c.enqueue(new TextEncoder().encode(JSON.stringify(body))); c.close(); } }, { highWaterMark: 0 });
+  const send = (jobId: number, body: ReadableStream<Uint8Array>) => POST(new Request(`http://x/api/data-jobs/${jobId}`, { method: "POST", headers: { authorization: `Bearer ${LAB}`, "x-job-key": KEY }, body, duplex: "half" } as RequestInit), params(jobId));
+  const other = { failed: "だめ", sources: [{ ...SRC, name: "別の表" }] };
+  assert.equal((await send(id, slow(other, () => { uploadDeepData(id, JSON.stringify([{ name: "ベガ", ly: 25 }])); }))).status, 404);
+  assert.equal((JSON.parse((db().prepare("SELECT spec FROM deep_data WHERE id = ?").get(specId) as { spec: string }).spec) as DeepSpec).sources![0].name, "星の表");
+  const big = waitingCase();
+  let sent = 0;
+  const endless = new ReadableStream<Uint8Array>({ pull(c) { sent++; c.enqueue(new Uint8Array(1_000_000)); } }, { highWaterMark: 0 });
+  assert.equal((await send(big.id, endless)).status, 413);
+  assert.ok(sent <= 7);
 });
 
 test("データのルーティン: 先に人が入れたら、ルーティンのものは受け取らない。人が書いた出典は、設計書と依頼文に渡る", async () => {
