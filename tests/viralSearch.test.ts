@@ -284,3 +284,69 @@ test("定期の検索の見送り: アイデア出しが休み、まだ渡して
   assert.equal(viralSearchPause(() => null), null);
   db().prepare("DELETE FROM viral_posts").run();
 });
+
+// 声を使う回（役に立つ・需要を確かめる）を作れない日に、まだ渡していない声が残っていれば、「欲しい」の声を検索しない（提案箱 #194）
+test("「欲しい」の声の検索の見送り: 役に立つ・需要を確かめるがどちらも作れず、まだ渡していない声が12件以上あるときだけ見送る", async () => {
+  const { WANTS_PAUSE_STOCK, unusedIdeaWants, wantsSearchPause } = await import("../src/lib/viralPosts");
+  db().prepare("DELETE FROM user_wants").run();
+  const add = (n: number, used = false, status = "ok") => {
+    for (let i = 0; i < n; i++) db().prepare("INSERT INTO user_wants (tweet_id, url, text, status, idea_used_at) VALUES (?, 'u', 't', ?, ?)")
+      .run(`w${Date.now()}${Math.random()}`.replace(".", ""), status, used ? new Date().toISOString().slice(0, 19).replace("T", " ") : null);
+  };
+  const full = () => "集客中の上限に達しています";
+  const none = () => null;
+  assert.equal(WANTS_PAUSE_STOCK, 12);
+  add(WANTS_PAUSE_STOCK - 1);
+  add(5, true); // 渡したことのある声は数えない
+  add(5, false, "rejected"); // 需要ではない声は数えない
+  assert.equal(unusedIdeaWants(), WANTS_PAUSE_STOCK - 1);
+  // 未使用の声が足りなければ、作れない日でも検索する
+  assert.equal(wantsSearchPause(full, none), null);
+  add(1);
+  assert.match(wantsSearchPause(full, none) ?? "", /今日は作らず（集客中の上限に達しています）、まだ渡していない「欲しい」の声が12件ある/);
+  // どちらかが作れるなら検索する
+  assert.equal(wantsSearchPause((a) => (a === "useful" ? full() : null), none), null);
+  assert.equal(wantsSearchPause((a) => (a === "demand" ? full() : null), none), null);
+  // 今日の計画が新しい案件を休む日（「広がる」だけを作る）は、作れても見送る
+  assert.match(wantsSearchPause(none, () => "今ある案件の集客を優先") ?? "", /今ある案件の集客を優先/);
+  db().prepare("DELETE FROM user_wants").run();
+});
+
+test("「欲しい」の声の検索の見送り（提案箱 #194）: 役に立つ・需要を確かめるが上限で止まり、未使用の声が12件以上なら searchWants を呼ばない。作れるなら呼ぶ", async () => {
+  db().prepare("DELETE FROM user_wants").run();
+  for (let i = 0; i < 12; i++) db().prepare("INSERT INTO user_wants (tweet_id, url, text) VALUES (?, 'u', 't')").run(`s${i}`);
+  const before = getSettings().maxLive;
+  let n = 0;
+  const realFetch = globalThis.fetch;
+  // 数えるのは「欲しい」の声の検索だけ（話題の投稿の検索は数えない）
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const u = decodeURIComponent(String(url instanceof Request ? url.url : url)).replace(/\+/g, " ");
+    if (WANT_QUERIES.some((q) => u.includes(q))) n++;
+    return json({ data: [], meta: {} });
+  }) as typeof fetch;
+  Object.assign(process.env, X_ENV);
+  const reset = () => saveSettings({ lastViralSearch: new Date(Date.now() - 2 * 86_400_000).toISOString(), viralCursor: new Date().toISOString() });
+  try {
+    // 「広がる」以外の上限を0にして、役に立つ・需要を確かめるを作れなくする
+    saveSettings({ maxLive: 0 });
+    reset();
+    const r = await searchAll();
+    assert.equal(n, 0, "「欲しい」の声を検索しない");
+    assert.equal(r.wants, 0);
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE kind = 'wants-skip'").get(), "見送った記録を残す");
+    // 同じ日の2回目は記録を足さない
+    reset();
+    await searchAll();
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'wants-skip'").get() as { n: number }).n, 1);
+    // 作れるなら検索する
+    saveSettings({ maxLive: 99 });
+    reset();
+    await searchAll();
+    assert.equal(n, WANT_QUERIES.length);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const k of Object.keys(X_ENV)) delete process.env[k];
+    saveSettings({ maxLive: before });
+    db().prepare("DELETE FROM user_wants").run();
+  }
+});

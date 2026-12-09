@@ -3,7 +3,8 @@ import { hasKey } from "./models";
 import { db, getSettings, saveSettings } from "./db";
 import { logEvent, newProjectBlock } from "./loop";
 import { lagWindow, recordSearchCosts, searchConfigured, searchEach, searchReadCostUsd, searchSince, type SearchVia, type XSearchPost } from "./xPost";
-import { WANT_QUERIES, searchWants } from "./userWants";
+import { WANT_AIMS, WANT_QUERIES, searchWants } from "./userWants";
+import { planPausesNew } from "./plan";
 import { external } from "./untrusted";
 import { safeGet } from "./pageShot";
 import { microlinkAvailable, microlinkShot } from "./microlinkShot";
@@ -452,6 +453,13 @@ async function searchAllOnce(): Promise<SearchResult> {
       }
     }
     if (v.error) return { read: v.read, added: v.added, wants: 0, wantsError: `話題の投稿の検索が途中で失敗したため、読みませんでした（${v.error}）` };
+    // 声を使う回（役に立つ・需要を確かめる）を今日作れず、まだ渡していない声が残っているなら、「欲しい」の声は読まない（話題の投稿の検索は変えない）
+    const wantsPause = wantsSearchPause();
+    if (wantsPause) {
+      // 見送った記録は1日に1回だけ残す
+      if (!db().prepare("SELECT 1 FROM events WHERE kind = 'wants-skip' AND date(at, '+9 hours') = date('now', '+9 hours')").get()) logEvent(null, "system", "wants-skip", wantsPause);
+      return { read: v.read, added: v.added, wants: 0 };
+    }
     try {
       const w = await searchWants(since);
       return { read: v.read + w.read, added: v.added, wants: w.added, wantsError: w.error };
@@ -529,6 +537,27 @@ export function viralSearchPause(block: () => string | null = () => newProjectBl
   const stock = unusedIdeaViral();
   if (stock < VIRAL_PAUSE_STOCK) return null;
   return `アイデア出しが休んでいて（${why.slice(0, 120)}）、まだ渡していない話題の投稿が${stock}件あるので、Xで話題の投稿の定期の検索を見送りました（アイデア出しが再開したら検索します）`;
+}
+
+// 「欲しい」の声の検索を見送るか（提案箱 #194。声は役に立つ・需要を確かめるの回にだけ渡す（userWants.ts の wantsAimed）ので、
+// その回を今日作れない日に検索しても、声が使われずに溜まり、読む費用と選り分けの費用だけがかかるため）
+// 声を使うねらい（WANT_AIMS）がどれも作れないか、今日の計画が新しい案件を休む日（「広がる」だけを作る）で、
+// まだ渡していない声が WANTS_PAUSE_STOCK 件以上あるときだけ見送る。理由を返す（見送らないなら null）
+export const WANTS_PAUSE_STOCK = 12; // アイデア出しに1回で渡す声の数（userWants.ts の wantsForIdeas）
+export function unusedIdeaWants(): number {
+  return (db().prepare(`SELECT COUNT(*) AS n FROM user_wants w WHERE w.status = 'ok' AND w.at >= datetime('now', '-60 days') AND w.idea_used_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.want_id = w.id)`).get() as { n: number }).n;
+}
+export function wantsSearchPause(
+  block: (aim: (typeof WANT_AIMS)[number]) => string | null = (aim) => newProjectBlock(aim, { daily: true }),
+  paused: () => string | null = planPausesNew,
+): string | null {
+  const blocks = WANT_AIMS.map((a) => block(a));
+  const why = blocks.every(Boolean) ? [...new Set(blocks)].join("。") : paused();
+  if (!why) return null;
+  const stock = unusedIdeaWants();
+  if (stock < WANTS_PAUSE_STOCK) return null;
+  return `声を使う案（役に立つ・需要を確かめる）を今日は作らず（${why.slice(0, 120)}）、まだ渡していない「欲しい」の声が${stock}件あるので、Xで「欲しい」の声の検索を見送りました（話題の投稿の検索は続けます）`;
 }
 
 export async function maybeScheduledSearch(now = Date.now()): Promise<void> {
