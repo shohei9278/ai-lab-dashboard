@@ -54,7 +54,8 @@ const get = async (url: string, maxBytes: number, type: RegExp) => {
 };
 
 export type PlayShot = { label: string; type: "image/jpeg" | "image/png"; data: Buffer };
-export async function loadMedia(tweets: ReactionTweet[]): Promise<PlayShot[]> {
+// failed: 選んだのに読めなかった数（作品が写っていなかったときに、「写っていない」と決めてよいかを見る）
+export async function loadMedia(tweets: ReactionTweet[]): Promise<{ shots: PlayShot[]; failed: number }> {
   const { videos, images } = pickMedia(tweets);
   const out: PlayShot[] = [];
   for (const v of videos) {
@@ -66,7 +67,7 @@ export async function loadMedia(tweets: ReactionTweet[]): Promise<PlayShot[]> {
     const r = await get(i.url, IMAGE_BYTES_MAX, /^image\/(jpeg|png)/);
     if (r) out.push({ label: "画像", type: r.type.includes("png") ? "image/png" : "image/jpeg", data: r.body });
   }
-  return out;
+  return { shots: out, failed: videos.length + images.length - out.length };
 }
 
 const SCORES = Object.keys(LOOK_SCORES) as (keyof typeof LOOK_SCORES)[];
@@ -108,26 +109,28 @@ ${TEXT_KEYS.map((k) => `- ${k}: ${TEXTS[k]}`).join("\n")}
 ${SCORES.map((k) => `- ${k}: ${LOOK_SCORES[k]}`).join("\n")}
 出力はJSONのみ: {"shown":[1,2],${TEXT_KEYS.map((k) => `"${k}":""`).join(",")},"scores":{${SCORES.map((k) => `"${k}":1`).join(",")}}}`;
 
-// 画像・動画の置き場所はあるのに、1つも読めなかった（通信の失敗など。「なし」と決めず、次の日に読み直す）
+// 画像・動画を読めなかったものが残っていて、読めた分に作品が写っていなかった（「なし」と決めず、次の日に読み直す）
 export class PlayMediaError extends Error {}
 
 // 反応の画像・動画を見て、遊んでいる画面の見せ方をまとめる。画像・動画がない・作品が写っていない・AI の答えを2回読めないときは null
+// missed: 反応の読み取りで、読めなかった窓口があったか
 export type PlayLookDeps = { load?: typeof loadMedia; look?: typeof callClaude };
-export async function readPlayLook(app: string, tweets: ReactionTweet[], modelId: string, deps: PlayLookDeps = {}): Promise<PlayLook | null> {
-  const shots = await (deps.load ?? loadMedia)(tweets);
-  if (!shots.length) {
-    if (tweets.some((t) => t.files?.length)) throw new PlayMediaError("反応の画像・動画を1つも読めませんでした");
+export async function readPlayLook(app: string, tweets: ReactionTweet[], modelId: string, deps: PlayLookDeps = {}, missed = false): Promise<PlayLook | null> {
+  const { shots, failed } = await (deps.load ?? loadMedia)(tweets);
+  const none = () => {
+    if (failed > 0 || missed) throw new PlayMediaError(`作品の画面を確かめられませんでした（読めなかった画像・動画 ${failed}件${missed ? "・読めなかった反応あり" : ""}）`);
     return null;
-  }
+  };
+  if (!shots.length) return none();
   const content: ClaudeContent = [
     { type: "text", text: `作ったもの: ${app.slice(0, 300)}` },
     ...shots.flatMap((s, i) => [{ type: "text" as const, text: `${i + 1}. ${s.label}` }, { type: "image" as const, source: { type: "base64" as const, media_type: s.type, data: s.data.toString("base64") } }]),
   ];
   for (let i = 0; i < 2; i++) {
     const r = parsePlayLook(await (deps.look ?? callClaude)({ purpose: "話題の作品の遊んでいる画面", modelId, system, content, maxTokens: 2000 }), shots);
-    if (r !== undefined) return r;
+    if (r !== undefined) return r ?? none();
   }
-  return null;
+  return none();
 }
 
 // ---- 読んだ記録の使い方 ----
@@ -148,15 +151,16 @@ export function playText(play: PlayLook | { none: true } | undefined, brief = tr
 }
 
 // 設計書を書く AI と、作る Claude Code に渡す、伸びた作品の見せ方の例（「広がる」のツールだけ）
-// 同じ作品の見せ方ばかりに寄らないよう、案件ごとに違う例を選ぶ。面白さの置き場が決まっている案件は、同じ置き場の作品から（3件に足りなければ全部から）
+// 同じ作品の見せ方ばかりに寄らないよう、案件ごとに違う例を選ぶ。面白さの置き場が決まっている案件は、同じ置き場の作品を先に
 export const PLAY_EXAMPLES = 4;
+// 案件の番号ごとに、始める所をずらして並べる（1ずつずれるので、候補が何件でも、どの作品も選ばれる）
+const spin = <T,>(xs: T[], id: number): T[] => { const at = xs.length ? id % xs.length : 0; return [...xs.slice(at), ...xs.slice(0, at)]; };
 export function playExamplesText(p: Pick<ProjectRow, "id" | "aim" | "kind" | "fun_place">): string {
   if (p.aim !== "spread" || p.kind !== "tool") return "";
   const all = playRows();
   const same = p.fun_place ? all.filter((r) => (JSON.parse(r.analysis) as { fun?: string }).fun === p.fun_place) : [];
-  const from = same.length >= 3 ? same : all;
-  if (!from.length) return "";
-  const start = (p.id * 7) % from.length;
-  const rows = [...from.slice(start), ...from.slice(0, start)].slice(0, PLAY_EXAMPLES);
+  if (!all.length) return "";
+  // 同じ置き場の作品を先に、足りない分をほかの作品で埋める（PR #361 の ai-review の指摘）
+  const rows = [...spin(same, p.id), ...spin(all.filter((r) => !same.includes(r)), p.id)].slice(0, PLAY_EXAMPLES);
   return `\n\nXで大きく伸びた作品の、遊んでいる画面の見せ方（使った人が貼った画像・動画を見て書いた記録。目線・近さ・動かし方・光の当て方だけを参考にし、題材・名前・絵柄・画面の並びは写さない。合わなければ使わない）:\n${external(rows.map((r) => `- ${playText((JSON.parse(r.analysis) as { play: PlayLook }).play, false).slice(3)}`).join("\n"))}`;
 }
