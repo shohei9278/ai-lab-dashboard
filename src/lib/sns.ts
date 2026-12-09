@@ -5,7 +5,8 @@ import crypto from "node:crypto";
 import { callJson, isObj, isStr } from "./ai";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { designDiffers } from "./redesign";
-import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, isPlayProject, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
+import { projectType, type ProjectType } from "./aims";
+import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
 import { unsupportedNumbers } from "./numberCheck";
@@ -244,7 +245,7 @@ export async function postOnPublish(projectId: number, nowMs?: number): Promise<
 // 公開したときの X の宣伝（有料。リンク付きは1件 $0.20。12/4 に運営者が決めた）
 // 企画で決めた最初の届け方に画像・動画とある案件は、自動では出さず、運営者が画像・動画を付けて手で投稿するのを待つ（提案箱の最初の届け方のお願い）
 // （#88 で、遊ぶ様子の録画が確かめに通らず、画像も付かないまま文とリンクだけで出た。録画は失敗しやすく、費用もかかるため。12/4 に運営者が決めた）
-// 遊ぶツールは、文だけで出さずに、遊ぶ様子の動画を付けて出す（launchWithVideo。裏で作るので、公開の流れは待たせない）
+// 遊ぶツールと役に立つツールは、文だけで出さずに、使う様子の動画を付けて出す（launchWithVideo。裏で作るので、公開の流れは待たせない）
 export async function postXOnPublish(p: ProjectRow, now: () => number = Date.now, deps: LaunchVideoDeps = {}): Promise<void> {
   if (xWaitsForHand(p.id)) {
     logEvent(p.id, "system", "sns-auto", "最初の届け方に画像・動画があるので、X の宣伝は、運営者が画像・動画を付けて手で投稿するのを待ちます（提案箱で「済み」か「見送り」にすると、X の自動の宣伝を始めます）");
@@ -270,12 +271,14 @@ export async function postXOnPublish(p: ProjectRow, now: () => number = Date.now
 // 公開したときの X の宣伝を、遊ぶ様子の動画を付けて出す（12/9 に運営者が決めた）
 // 人が来たのは、新しいツールを初めて見せる動画の投稿だけだった（直近3週間で、動画の投稿は1件 4.6人・文だけの自動の投稿は 0.8人。#78 は22人・#86 は14人）。
 // 前は公開のときの X の宣伝が文だけで、その最初の1回を使ってしまっていた
-// - 対象: 遊ぶツール（広がる・また来てもらう）で、Buffer がつながっているとき（動画付きは Buffer でだけ出す）
+// - 対象: 遊ぶツール（広がる・また来てもらう）と役に立つツールで、Buffer がつながっているとき（動画付きは Buffer でだけ出す）
 // - 使える動画がなければ作る（1本 約20円）。予算の自動運転が「節約」でも、公開の1本だけは作る（いちばん効く1回のため）
 // - 作れなかった・確かめで問題が残った・Buffer で出せなかったときは、これまでどおり文とリンクだけで出す（公開の宣伝を出さないままにしない）
 // - 作っている間に22時を過ぎた・宣伝を止めた・予算を超えたなどで送れなくなったら、送らない（次の自動投稿に任せる）
 export type LaunchVideoDeps = { make?: (projectId: number) => Promise<unknown>; post?: typeof postVideoPromo; text?: () => Promise<unknown> };
-export const launchVideoOn = (p: Pick<ProjectRow, "id" | "kind">) => p.kind === "tool" && bufferConfigured() && isPlayProject(p.id);
+// 役に立つツールも対象にする（提案箱 #198。12/9 の朝の計画で、次に優先するねらいを「役に立つ」にした。事前登録のLPは対象外のまま）
+const LAUNCH_VIDEO_TYPES: ReadonlySet<ProjectType> = new Set(["play", "useful"]);
+export const launchVideoOn = (p: Pick<ProjectRow, "kind" | "aim">) => p.kind === "tool" && bufferConfigured() && LAUNCH_VIDEO_TYPES.has(projectType(p));
 const launching = new Set<number>();
 export async function launchWithVideo(p: ProjectRow, now: () => number = Date.now, deps: LaunchVideoDeps = {}): Promise<void> {
   if (launching.has(p.id)) return; // 同じ案件で2回は出さない
