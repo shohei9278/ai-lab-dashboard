@@ -5,8 +5,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { dataDir, db } from "../src/lib/db";
 import { playCardArgs, replacesPlay, syncPlayCard, syncPlayCards, uploadPlayCard } from "../src/lib/playCard";
-import { normalizeLp, type Lp } from "../lp-site/src/lp/content";
-import { bannerFontSize, bannerLines, bannerText, usesToolBanner } from "../lp-site/src/lp/shareImage";
+import { isStorageUrl, normalizeLp, type Lp } from "../lp-site/src/lp/content";
+import { BANNER_COL_H, bannerFontSize, bannerLines, bannerSizes, bannerText, usesToolBanner } from "../lp-site/src/lp/shareImage";
 
 // 動くツールのサムネを、題名を大きく載せて遊んだ結果の画面を置くバナーにする（12/9 に運営者が決めた）
 
@@ -101,4 +101,56 @@ test("バナーの画面: 同じか新しい動画の画面がすでに入って
   assert.equal(replacesPlay({ from: 4 }, next), true, "前の動画");
   assert.equal(replacesPlay({ from: 5 }, next), false, "同じ動画");
   assert.equal(replacesPlay({ from: 7 }, next), false, "新しい動画が先に入っている");
+});
+
+test("バナー: 一言は最初の「―」の後ろ全部（一言の中の「―」は残す）。中点の前後では行を分けない", () => {
+  const lp = normalizeLp(base);
+  assert.deepEqual(bannerText(lp, "脱出ゲーム ― あと一歩 ― ここからが本番"), { name: "脱出ゲーム", catch: "あと一歩 ― ここからが本番" });
+  assert.deepEqual(bannerText(lp, "二行の\n題名 ― 一言"), { name: "二行の\n題名", catch: "一言" }, "区切りの前に改行があっても分ける");
+  assert.deepEqual(bannerLines("超連続対戦・テーブルクロス"), ["超連続対戦・テーブルクロス"]);
+});
+
+test("バナー: 短い3行の題名と長い一言でも、下のサイト名の行にかからない高さに収める", () => {
+  const lines = bannerLines("走れ、跳べ、進め");
+  const band = "とても長い一言がここに入って帯いっぱいに何行にも折り返されるときにも下のサイト名の行にかからないかを見るための文です";
+  const colW = 580;
+  const s = bannerSizes(lines, band, colW, 30);
+  const bandLines = Math.ceil(([...band].length * s.band) / (colW - 36));
+  assert.ok(bandLines <= 3, `帯は3行まで（${bandLines}行）`);
+  assert.ok(lines.length * s.title * 1.15 + bandLines * s.band * 1.4 + 16 + 36 <= BANNER_COL_H, `題名 ${s.title}px・帯 ${s.band}px`);
+  // 短い一言なら、今までどおり幅で決まる大きさ
+  assert.equal(bannerSizes(["石割り", "ガチャ"], "一言", colW, 30).title, 116);
+});
+
+test("画像の URL: 公開用の置き場の中だけを受け取り、「..」で外を指す書き方は通さない", () => {
+  assert.equal(isStorageUrl(`${SB}v1-play-0a1b2c3d-card.jpg`), true);
+  assert.equal(isStorageUrl("https://abcd1234.supabase.co/storage/v1/object/public/../../rest/v1/lps"), false);
+  assert.equal(isStorageUrl("https://abcd1234.supabase.co/storage/v1/object/public/%2e%2e/%2e%2e/rest/v1/lps"), false);
+  assert.equal(isStorageUrl("https://abcd1234.supabase.co:8443/storage/v1/object/public/a.jpg"), false);
+  assert.equal(isStorageUrl("https://example.com/storage/v1/object/public/a.jpg"), false);
+});
+
+test("バナーの画面: 最後の画面の画像がない古い動画は、動画の終わりのコマから作る", async () => {
+  const pid = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool')").run().lastInsertRowid);
+  const file = `play-${pid}-654321.mp4`;
+  fs.writeFileSync(path.join(dataDir("videos"), file), "mp4");
+  db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, check_json, ok) VALUES (?, 1, ?, 'h', 'c', '{}', '{}', 1)").run(pid, file);
+  const ran: string[][] = [];
+  const run = async (args: string[]) => { ran.push(args); fs.writeFileSync(args.at(-1)!, `jpg ${ran.length}`); };
+  const got = await uploadPlayCard({ id: pid, kind: "tool" }, 1, run, async (p) => `${SB}${p}`);
+  assert.equal(ran.length, 3, "終わりのコマ・画面・背景");
+  assert.deepEqual(ran[0].slice(0, 4), ["-sseof", "-0.5", "-i", path.join(dataDir("videos"), file)]);
+  assert.ok(ran[0].includes("-update"), "最後に読めたコマを残す");
+  assert.equal(ran[1][1], ran[0].at(-1), "取り出したコマから画面を作る");
+  assert.ok(got && got.card.url.includes(`p${pid}/v1-play-`));
+});
+
+test("バナー: 帯の字は 20px より小さくせず、それでも3行を超える一言は3行に入る所で切って「…」を付ける", () => {
+  const colW = 582;
+  const long = "あ".repeat(90);
+  const s = bannerSizes(["石割り", "ガチャ"], long, colW, 30);
+  assert.equal(s.band, 20);
+  assert.ok(s.text.endsWith("…"));
+  assert.ok(Math.ceil(([...s.text].length * s.band) / (colW - 36)) <= 3, `${[...s.text].length}文字`);
+  assert.equal(bannerSizes(["石割り"], "短い一言", colW, 30).text, "短い一言", "短い一言は切らない");
 });

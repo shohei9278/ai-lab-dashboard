@@ -144,7 +144,16 @@ export function isLpCore(v: unknown): boolean {
 
 // AIの出力や保存済みのデータを、表示してよい形に整える（知らない値・長すぎる文は落とす）
 // 公開用の保存領域（Supabase）の画像の URL か
-const isStorageUrl = (u: unknown): u is string => typeof u === "string" && u.length <= 500 && /^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\//.test(u);
+// 文字の先頭だけでなく、URL として読んだあとの場所で見る（「..」で公開用の置き場の外を指す書き方を通さないように。PR #370 の ai-review の指摘）
+export const isStorageUrl = (u: unknown): u is string => {
+  if (typeof u !== "string" || u.length > 500 || !/^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\//.test(u)) return false;
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && /^[a-z0-9-]+\.supabase\.co$/.test(url.hostname) && url.port === "" && !url.username && url.pathname.startsWith("/storage/v1/object/public/");
+  } catch {
+    return false;
+  }
+};
 
 export function normalizeLp(raw: unknown): Lp {
   const v = raw as Record<string, unknown>;
@@ -183,7 +192,7 @@ export function normalizeLp(raw: unknown): Lp {
   if (isStr(v.illustrationPrompt)) lp.illustrationPrompt = cut(v.illustrationPrompt, 600);
   if (isStr(v.illustrationStyle) && Object.hasOwn(ILLUSTRATION_STYLES, v.illustrationStyle)) lp.illustrationStyle = v.illustrationStyle as IllustrationStyle;
   // 写真は、公開用の保存領域（Supabase）のものだけ受け取る
-  if (isObj(v.shot) && isStr(v.shot.url) && v.shot.url.length <= 500 && /^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\//.test(v.shot.url)) {
+  if (isObj(v.shot) && isStorageUrl(v.shot.url)) {
     const w = Number(v.shot.width), h = Number(v.shot.height);
     if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 && w <= 10000 && h <= 40000) lp.shot = { url: v.shot.url, width: w, height: h };
   }
