@@ -88,6 +88,8 @@ export async function publishLp(p: ProjectRow) {
   });
   if (error) throw new Error(`LPの公開に失敗しました: ${error.message}`);
   db().prepare("UPDATE projects SET public_slug = ?, public_version = ? WHERE id = ?").run(slugOf(p.id), p.lp_version, p.id);
+  // 公開を待つ間に、この版の遊ぶ様子の動画ができていたら、バナーの画面を入れ直す（動画の側は、公開が決まる前の版には入れないため。PR #370 の ai-review の指摘）
+  if (!play && p.kind === "tool") void import("./playCard").then((m) => m.syncPlayCard(p.id)).catch(() => undefined);
   return true;
 }
 

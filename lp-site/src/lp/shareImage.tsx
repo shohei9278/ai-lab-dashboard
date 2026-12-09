@@ -39,8 +39,8 @@ export function bannerText(lp: Lp, title: string) {
 }
 
 // バナーの題名の行分け。「、」の後ろで分け、それでも長い行（10文字以上）は、漢字とカタカナの境目のうち真ん中に近い所で分ける
-// （ひらがなの中では分けない。「破って」のような言葉の途中で切れないように）。3行まで
-const kind = (c: string) => (/[\u30a0-\u30ff]/.test(c) ? "kata" : /[\u4e00-\u9fff]/.test(c) ? "kanji" : /[\u3040-\u309f]/.test(c) ? "hira" : "other");
+// （ひらがな・英数字の中や、その境目では分けない。「破って」のような言葉の途中で切れないように）。3行を超えたら、残りを3行目につなげる（題名は捨てない）
+const kind = (c: string) => (/[\u30a0-\u30ff]/.test(c) ? "kata" : /[\u4e00-\u9fff]/.test(c) ? "kanji" : "other");
 export function bannerLines(name: string): string[] {
   const out: string[] = [];
   for (const part of name.split(/(?<=、)/).map((x) => x.trim()).filter(Boolean)) {
@@ -49,15 +49,15 @@ export function bannerLines(name: string): string[] {
     let cut = -1;
     for (let i = 1; i < chars.length; i++) {
       const a = kind(chars[i - 1]), b = kind(chars[i]);
-      if (a !== b && a !== "hira" && b !== "hira" && (cut < 0 || Math.abs(i - chars.length / 2) < Math.abs(cut - chars.length / 2))) cut = i;
+      if (a !== b && a !== "other" && b !== "other" && (cut < 0 || Math.abs(i - chars.length / 2) < Math.abs(cut - chars.length / 2))) cut = i;
     }
     if (cut > 0) out.push(chars.slice(0, cut).join(""), chars.slice(cut).join(""));
     else out.push(part);
   }
-  return out.slice(0, 3);
+  return out.length > 3 ? [...out.slice(0, 2), out.slice(2).join("")] : out;
 }
-// 題名の字の大きさ。いちばん長い行が、左の欄（幅 約640px）に収まる大きさにする
-export const bannerFontSize = (lines: string[]) => Math.max(48, Math.min(116, Math.floor(640 / Math.max(1, ...lines.map((x) => [...x].length)))));
+// 題名の字の大きさ。いちばん長い行が、左の欄（幅 約640px。縁取りと傾きの分を引いた幅）に収まる大きさにする。分けられない長い行も、はみ出さないところまで小さくする
+export const bannerFontSize = (lines: string[]) => Math.max(20, Math.min(116, Math.floor(620 / Math.max(1, ...lines.map((x) => [...x].length)))));
 
 export function shareImageText(lp: Lp, title: string, siteName: string) {
   const label = lp.tool ? "無料・登録不要ですぐ使えます" : "事前登録受付中";

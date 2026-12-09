@@ -18,11 +18,14 @@ test("バナー: 題名は「、」の後ろと、漢字とカタカナの境目
   assert.deepEqual(bannerLines("本番一発テーブルクロス引き"), ["本番一発", "テーブルクロス引き"]);
   assert.deepEqual(bannerLines("障子、ぜんぶ破っていい日"), ["障子、", "ぜんぶ破っていい日"]);
   assert.deepEqual(bannerLines("石割りガチャ"), ["石割りガチャ"]);
-  assert.deepEqual(bannerLines("あ、い、う、え"), ["あ、", "い、", "う、"], "3行まで");
-  // 長い行の字は、左の欄に収まるよう小さくする（小さくしすぎない）
+  assert.deepEqual(bannerLines("走れ、跳べ、よけろ、ゴールへ"), ["走れ、", "跳べ、", "よけろ、ゴールへ"], "3行を超えたら3行目につなげ、題名を捨てない");
+  assert.deepEqual(bannerLines("超連続ABCチャレンジ"), ["超連続ABCチャレンジ"], "英数字との境目では分けない");
+  // 長い行の字は、左の欄に収まるよう小さくする（分けられない長い行も、はみ出さないところまで）
   assert.equal(bannerFontSize(["石割り", "ガチャ"]), 116);
-  assert.equal(bannerFontSize(["本番一発", "テーブルクロス引き"]), 71);
-  assert.equal(bannerFontSize(["とてもとてもとてもとても長い名前の遊び"]), 48);
+  assert.equal(bannerFontSize(["本番一発", "テーブルクロス引き"]), 68);
+  const long = "あいうえおかきくけこさしすせそたちつてと";
+  assert.equal(bannerFontSize([long]), 31);
+  assert.ok(bannerFontSize([long]) * long.length <= 640, "20文字の行も左の欄に収まる");
 });
 
 test("バナー: 「―」の前を題名に、後ろを一言にする。後ろがなければ見出し", () => {
