@@ -68,6 +68,8 @@ export type Lp = {
   illustrationStyle?: IllustrationStyle; // イラストの画風（古いLPには無い。無ければ平らなイラスト）
   // 動くツールの本物の画面（自動テストで撮った、何も押す前の1画面）。ダッシュボードが公開のときに入れる。一覧のカードとシェア画像に使う
   shot?: { url: string; width: number; height: number };
+  // 遊ぶ様子の動画の最後の画面（遊んだ結果）と、それをぼかしたバナーの背景。ダッシュボードが公開のときと動画を作ったときに入れる。一覧のカードとシェア画像のバナーに使う（12/9 に運営者が決めた）
+  play?: { card: { url: string; width: number; height: number }; bg: { url: string } };
   preview?: { title: string; kind: (typeof PREVIEW_KINDS)[number]; columns?: string[]; rows: string[][] };
   steps?: { title: string; body: string }[];
   beforeAfter?: { before: string[]; after: string[] };
@@ -141,6 +143,9 @@ export function isLpCore(v: unknown): boolean {
 }
 
 // AIの出力や保存済みのデータを、表示してよい形に整える（知らない値・長すぎる文は落とす）
+// 公開用の保存領域（Supabase）の画像の URL か
+const isStorageUrl = (u: unknown): u is string => typeof u === "string" && u.length <= 500 && /^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\//.test(u);
+
 export function normalizeLp(raw: unknown): Lp {
   const v = raw as Record<string, unknown>;
   const lp: Lp = {
@@ -181,6 +186,11 @@ export function normalizeLp(raw: unknown): Lp {
   if (isObj(v.shot) && isStr(v.shot.url) && v.shot.url.length <= 500 && /^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\//.test(v.shot.url)) {
     const w = Number(v.shot.width), h = Number(v.shot.height);
     if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 && w <= 10000 && h <= 40000) lp.shot = { url: v.shot.url, width: w, height: h };
+  }
+  // 遊んだ結果の画面とバナーの背景も、公開用の保存領域のものだけ受け取る（片方だけのときは使わない）
+  if (isObj(v.play) && isObj(v.play.card) && isObj(v.play.bg) && isStorageUrl(v.play.card.url) && isStorageUrl(v.play.bg.url)) {
+    const w = Number(v.play.card.width), h = Number(v.play.card.height);
+    if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 && w <= 10000 && h <= 40000) lp.play = { card: { url: v.play.card.url, width: w, height: h }, bg: { url: v.play.bg.url } };
   }
   if (isObj(v.preview) && isStr(v.preview.title) && PREVIEW_KINDS.includes(v.preview.kind as never) && Array.isArray(v.preview.rows)) {
     const rows = v.preview.rows.filter((r) => Array.isArray(r)).slice(0, 6).map((r) => (r as unknown[]).map((c) => cut(String(c ?? ""), 40)).slice(0, 4));
