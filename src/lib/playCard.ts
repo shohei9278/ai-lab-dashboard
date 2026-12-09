@@ -26,12 +26,13 @@ export function playCardArgs(src: string, card: string, bg: string): { card: str
   };
 }
 
-// その版の、確かめを通ったいちばん新しい動画の最後の画面（動画と画面のファイルが残っているものだけ）
-function latestPlayShot(projectId: number, version: number): { id: number; shot: string } | null {
+// その版の、確かめを通ったいちばん新しい動画と、その最後の画面（動画のファイルが残っているものだけ）
+// 最後の画面の画像を残す前に作った動画は、shot が null（動画の終わりのコマから作る）
+function latestPlayShot(projectId: number, version: number): { id: number; video: string; shot: string | null } | null {
   const rows = db().prepare("SELECT id, file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY id DESC").all(projectId, version) as { id: number; file: string }[];
   for (const r of rows) {
     const video = playVideoPath(r.file), shot = playShotPath(r.file);
-    if (video && shot && fs.existsSync(video) && fs.existsSync(shot)) return { id: r.id, shot };
+    if (video && fs.existsSync(video)) return { id: r.id, video, shot: shot && fs.existsSync(shot) ? shot : null };
   }
   return null;
 }
@@ -41,10 +42,17 @@ export async function uploadPlayCard(p: Pick<ProjectRow, "id" | "kind">, version
   if (p.kind !== "tool") return null;
   const src = latestPlayShot(p.id, version);
   if (!src) return null;
-  const shot = src.shot;
-  const hash = crypto.createHash("sha1").update(fs.readFileSync(shot)).digest("hex").slice(0, 8);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "play-card-"));
   try {
+    // 最後の画面の画像がない古い動画は、動画の終わりのコマを取り出して使う（録画の画面と同じ 1080×1920 で、上下の帯も同じ。#61・#66・#87）
+    let shot = src.shot;
+    if (!shot) {
+      const last = path.join(dir, "last.jpg");
+      await run(["-sseof", "-0.3", "-i", src.video, "-frames:v", "1", "-q:v", "3", last], 30_000);
+      if (!fs.existsSync(last)) return null;
+      shot = last;
+    }
+    const hash = crypto.createHash("sha1").update(fs.readFileSync(shot)).digest("hex").slice(0, 8);
     const card = path.join(dir, "card.jpg"), bg = path.join(dir, "bg.jpg");
     const args = playCardArgs(shot, card, bg);
     await run(args.card, 30_000);
