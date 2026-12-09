@@ -9,6 +9,7 @@ import { playVideoPath } from "../src/lib/playVideo";
 import { launchVideoOn, launchWithVideo, postXOnPublish } from "../src/lib/sns";
 
 // 公開したときの X の宣伝を、遊ぶ様子の動画を付けて出す（12/9 に運営者が決めた。人が来たのは、新しいツールを初めて見せる動画の投稿だけだった）
+// 役に立つツールも対象（提案箱 #198）
 
 const noon = () => Date.parse("2026-12-09T12:00:00+09:00");
 const addLive = (aim = "spread") => Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug, lp) VALUES ('星', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', ?, 1, 1, ?, ?)")
@@ -27,12 +28,16 @@ async function withBuffer(fn: () => Promise<void>) {
   try { await fn(); } finally { delete process.env.BUFFER_API_KEY; saveSettings({ budgetAutopilot: false, autopilotLevel: "normal" }); }
 }
 
-test("公開の動画: 遊ぶツールで、Buffer がつながっているときだけ", async () => {
+test("公開の動画: 遊ぶツールと役に立つツールで、Buffer がつながっているときだけ。事前登録のLPは対象外", async () => {
   const play = addLive(), useful = addLive("useful");
+  const lp = addLive("useful");
+  db().prepare("UPDATE projects SET kind = 'lp' WHERE id = ?").run(lp);
   assert.equal(launchVideoOn(getProject(play)!), false, "Buffer がなければ、今までどおり文だけ");
+  assert.equal(launchVideoOn(getProject(useful)!), false, "Buffer がなければ、役に立つツールも文だけ");
   await withBuffer(async () => {
     assert.equal(launchVideoOn(getProject(play)!), true);
-    assert.equal(launchVideoOn(getProject(useful)!), false);
+    assert.equal(launchVideoOn(getProject(useful)!), true, "役に立つツールも動画付きで出す（提案箱 #198）");
+    assert.equal(launchVideoOn(getProject(lp)!), false, "事前登録のLPは対象外のまま");
   });
 });
 
