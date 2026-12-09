@@ -187,7 +187,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       case "deep-upload": {
         if (typeof body.text !== "string" || body.text.length > 1_500_000) throw new Error("データは1,500,000文字までの文字で入れてください");
-        return NextResponse.json({ rows: uploadDeepData(Number(body.approvalId), body.text) });
+        return NextResponse.json({ rows: uploadDeepData(Number(body.approvalId), body.text, typeof body.credit === "string" ? body.credit : "") });
       }
       case "use-page":
         await switchPageCandidate(requireProject(body).id, Number(body.candidateId));

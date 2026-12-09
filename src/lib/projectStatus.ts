@@ -1,4 +1,5 @@
 import { db, type ApprovalRow, type ProjectRow, type Stage } from "./db";
+import { dataWorking } from "./dataRoutine";
 import { autoWork, toolRoutineView } from "./toolRoutine";
 
 // 案件の一覧と案件の画面で見せる、案件の今の様子（11/28 に運営者が、ステータスが分かりづらいと言った）
@@ -16,10 +17,10 @@ export function pendingByProject(): Map<number, ApprovalRow[]> {
 // AIの作業: ルーティンに自動で頼む開発待ち（toolRoutine.ts の autoWork）。working は、いまルーティンが作業中（頼んで3時間以内）か
 // 人の判断: それ以外の承認待ち（公開・判断・データの確認・自動で頼めない開発待ち など）。1つでもあれば人の判断待ちにする
 export type WaitState = { kind: "human" } | { kind: "ai"; working: boolean } | null;
-export function waitStateOf(rows: Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries" | "routine_url">[], now = Date.now()): WaitState {
+export function waitStateOf(rows: Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries" | "routine_url" | "payload">[], now = Date.now()): WaitState {
   if (!rows.length) return null;
   if (rows.some((a) => !autoWork(a, now))) return { kind: "human" };
-  return { kind: "ai", working: rows.some((a) => toolRoutineView(a, now).working) };
+  return { kind: "ai", working: rows.some((a) => (a.kind === "data" ? dataWorking(a, now) : toolRoutineView(a, now).working)) };
 }
 
 // 見せる段階: 開発待ち（Claude Code で作る・直す）があるのに、まだ「アイデア」の段階の案件は「作成」として見せる

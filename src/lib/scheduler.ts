@@ -24,6 +24,7 @@ import { checkToolCheckJump } from "./toolCheckStats";
 import { maybeResearchWants } from "./wants";
 import { checkFlowJump } from "./flowStats";
 import { evaluateImproveChecks } from "./improveCheck";
+import { autoDataRoutine } from "./dataRoutine";
 import { autoToolRoutine } from "./toolRoutine";
 import { notifyLongWaits } from "./waits";
 
@@ -177,6 +178,8 @@ async function tickNow() {
   }
   // 開発待ちのツールを、設定の数の範囲でルーティンに頼む
   await autoToolRoutine().catch((e) => logEvent(null, "system", "tool-routine-error", `ツールを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // じっくり案件のデータも、クラウドの Claude Code に頼む（dataRoutine.ts）
+  await autoDataRoutine().catch((e) => logEvent(null, "system", "data-routine-error", `データを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   await syncAiFixPrs().catch((e) => logEvent(null, "system", "ai-fix-sync-error", `Claude Code に頼んだ改善の PR の状態を読めませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 仕組み待ち: 足りない仕組みができた案件を人の作業待ちに移し、14日できなかった案件を見送る（1時間に1回。PR の状態を読んだあと。missingWait.ts）
   await advanceMissing().catch((e) => logEvent(null, "system", "missing-advance-error", `仕組み待ちの案件を進める処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
