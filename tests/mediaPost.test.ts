@@ -128,7 +128,7 @@ test("画像・動画: 計画の指示は、X の動画の宣伝を自動で出�
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, "mp4");
     db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(id, `play-${id}-9.mp4`);
-    assert.ok(mediaPromoRule().includes(`いま、すぐ出せる動画がある案件: #${id}（クロス引き）。この案件の動画の宣伝は、作る本数の上限に数えない（同じ日に何件あってもよい）`));
+    assert.ok(mediaPromoRule().includes(`いま、すぐ出せる動画がある案件: #${id}（クロス引き）。この案件の動画の宣伝は、動画を作る本数の上限に数えない（X の宣伝の投稿の枠は、ふだんどおり数える）`));
     db().prepare("UPDATE projects SET stage = 'hold' WHERE id = ?").run(id);
     assert.match(mediaPromoRule(), /いま、すぐ出せる動画がある案件はない/);
     // X の宣伝を止めていて、遊ぶツールの例外の枠だけで出せる日は、対象の案件を限ると書く（PR #352 のレビューの指摘）

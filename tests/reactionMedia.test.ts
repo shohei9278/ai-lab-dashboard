@@ -60,6 +60,7 @@ test("読み方: 答えの形が違えば1回だけ聞き直す。置き場所�
   assert.deepEqual(await run([none]), [null, 1]);
   await assert.rejects(run([none], SHOTS, 2), PlayMediaError);
   await assert.rejects(run([none], SHOTS, 0, true), PlayMediaError);
+  await assert.rejects(run(["x", "y"], SHOTS, 1), PlayMediaError, "AI の答えを2回読めないときも同じ（PR #363 の ai-review の指摘）");
   assert.deepEqual(await run([JSON.stringify(ANSWER)], SHOTS, 2, true), [ANSWER.eye, 1], "写っていれば、読めなかったものがあっても使う");
 });
 
@@ -144,6 +145,11 @@ test("見回り: 反応を読み終えていれば、前にまとめた投稿の
     const third = add({ reaction: RX, playTries: VIRAL_PLAY_TRIES - 1 }, { likes: 7000 });
     assert.equal(await go(async () => "", async () => ({ shots: [], failed: 1 })), 0);
     assert.deepEqual([analysisOf(third).play && "none" in analysisOf(third).play!, analysisOf(third).playTries, playTargets(9)], [true, undefined, []]);
+    // 読み直すと画像・動画がなくなっていた投稿は、「写っていない」と残して、読み続けない（PR #363 の ai-review の指摘）
+    const gone = add({ reaction: RX }, { likes: 7500 });
+    const fetchGone = (async () => new Response(JSON.stringify({ tweets: [{ id: "1", text: "見て", likeCount: 3 }], has_next_page: false }), { headers: { "content-type": "application/json" } })) as typeof fetch;
+    assert.equal(await backfillViralReactions({ fetch: fetchGone, sleep: async () => {}, load: async () => ({ shots: SHOTS, failed: 0 }), look: (async () => JSON.stringify(ANSWER)) as never }), 0);
+    assert.deepEqual([analysisOf(gone).play && "none" in analysisOf(gone).play!, playTargets(9)], [true, []]);
     // 反応の文が少なくても、画像・動画があれば遊んでいる画面を読む（PR #361 の ai-review の指摘）
     const few = add({}, { likes: 8000 });
     assert.equal(await go(async () => JSON.stringify(ANSWER)), 1);
@@ -203,6 +209,16 @@ test("アイデア出しに渡す順: 渡したあとで画面を読めた投稿
   ideaViral(12);
   const next = ideaViral(12, false).map((x) => x.id);
   assert.deepEqual([next.filter((id) => plays.includes(id) && !list.includes(id)).length, next.filter((id) => plain.includes(id) && !list.includes(id)).length, next.includes(later), next.length], [3, 2, true, 12], "使い切ったら、渡したことのある投稿で埋める");
+  // まだ渡していない、記録のない投稿が1件だけでも、渡したことのあるものから足して、記録のある投稿は9件まで（PR #363 の ai-review の指摘）
+  reset();
+  for (let i = 0; i < 11; i++) add({ play: PLAY });
+  add();
+  for (let i = 0; i < 4; i++) used(add(), "2026-12-05 00:00:00");
+  const hasPlay = () => ideaViral(12, false).filter((x) => x.play).length;
+  assert.deepEqual([hasPlay(), ideaViral(12, false).length], [9, 12]);
+  // 記録のない投稿が足りないときだけ、記録のある投稿が増える
+  db().prepare("DELETE FROM viral_posts WHERE idea_used_at IS NOT NULL").run();
+  assert.deepEqual([hasPlay(), ideaViral(12, false).length], [11, 12]);
   reset();
 });
 
@@ -226,6 +242,11 @@ test("運営者が貼った投稿: 画面を撮れなければ、いいねの数
   set({});
   db().prepare("UPDATE viral_posts SET at = datetime('now', '-4 days') WHERE id = ?").run(fresh);
   assert.deepEqual(ids(), [fresh], "3日たっても反応を読めなければ、そのまま渡す");
+  db().prepare("UPDATE viral_posts SET page_shot = NULL WHERE id = ?").run(fresh);
+  assert.deepEqual(ids(), [fresh], "画面をまだ撮っていない投稿も、3日たてば渡す");
+  db().prepare("UPDATE viral_posts SET page_shot = 0, at = datetime('now') WHERE id = ?").run(fresh);
+  set({ reaction: { at: "", n: 0, none: true } });
+  assert.deepEqual([reactionTargets(9).map((r) => r.id), ids()], [[fresh], []], "前に反応を読めなかった投稿は、読み直すまで待つ");
   set({ play: PLAY });
   assert.deepEqual([ids(), ideaViral(12, false).some((x) => x.id === fresh)], [[], true], "遊んでいる画面を読めたら、添え書きはしない");
   reset();

@@ -130,7 +130,7 @@ export async function readPlayLook(app: string, tweets: ReactionTweet[], modelId
     const r = parsePlayLook(await (deps.look ?? callClaude)({ purpose: "話題の作品の遊んでいる画面", modelId, system, content, maxTokens: 2000 }), shots);
     if (r !== undefined) return r ?? none();
   }
-  return null;
+  return none();
 }
 
 // ---- 読んだ記録の使い方 ----

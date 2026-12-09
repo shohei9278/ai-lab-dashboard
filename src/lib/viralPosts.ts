@@ -501,12 +501,16 @@ export async function drainQueue(ms: number) {
 export const VIRAL_PAUSE_STOCK = 24; // アイデア出しに渡す数（VIRAL_IDEA_COUNT・12件）の2日分
 // 実際の画面が分かっている投稿（リンク先の最初の画面を撮れたか、反応の画像・動画で遊んでいる画面を見られたもの）だけをアイデア出しに渡す
 // 運営者が貼った投稿は、画面が分からなくても必ず渡す（12/8 に運営者が決めた。文に「画面は見ていない」と添える）。反応の画像・動画を読み終えるのを待ち、3日たっても読めなければそのまま渡す
-const MANUAL_READ_SQL = `(source = 'manual' AND page_shot = 0 AND (at < datetime('now', '-3 days') OR json_type(analysis, '$.play') IS NOT NULL
-  OR (json_type(analysis, '$.reaction') IS NOT NULL AND COALESCE(json_extract(analysis, '$.reaction.media.image'), 0) + COALESCE(json_extract(analysis, '$.reaction.media.video'), 0) = 0)))`;
+// 画面をまだ撮っていない投稿（page_shot が空）も、3日たてば渡す
+// 反応をまだ読み終えていない投稿（前に読めなかったのを「なし」と残したものも、読み直すのでここに入る。reactionTargets と同じ条件）
+const REACTION_UNREAD_SQL = `(json_type(analysis, '$.reaction') IS NULL
+         OR COALESCE(json_extract(analysis, '$.reaction.none') = 1 AND json_extract(analysis, '$.reaction.n') = 0 AND json_type(analysis, '$.reaction.checked') IS NULL, 0))`;
+const MANUAL_READ_SQL = `(source = 'manual' AND COALESCE(page_shot, 0) = 0 AND (at < datetime('now', '-3 days') OR (page_shot = 0 AND json_type(analysis, '$.play') IS NOT NULL)
+  OR (page_shot = 0 AND NOT ${REACTION_UNREAD_SQL} AND COALESCE(json_extract(analysis, '$.reaction.media.image'), 0) + COALESCE(json_extract(analysis, '$.reaction.media.video'), 0) = 0)))`;
 const SEEN_SQL = `(page_shot = 1 OR ${HAS_PLAY_SQL} OR ${MANUAL_READ_SQL})`;
 // まだ渡していない投稿。渡したあとで遊んでいる画面を読めた投稿も、材料が増えたので、まだ渡していないとみなす（12/9）
 // 記録のない投稿では比べる値が NULL になるので、0（渡した）にそろえる（NULL のままだと、渡したことのある投稿が先頭に並ぶ）
-const FRESH_SQL = `(idea_used_at IS NULL OR COALESCE(${HAS_PLAY_SQL} AND datetime(json_extract(analysis, '$.play.at')) > idea_used_at, 0))`;
+const FRESH_SQL = `(idea_used_at IS NULL OR COALESCE(${HAS_PLAY_SQL} AND datetime(json_extract(analysis, '$.play.at')) >= idea_used_at, 0))`;
 export function unusedIdeaViral(): number {
   return (db().prepare(`SELECT COUNT(*) AS n FROM viral_posts WHERE status = 'ok' AND ${SEEN_SQL} AND ${FRESH_SQL} AND at >= datetime('now', '-60 days')`).get() as { n: number }).n;
 }
@@ -700,8 +704,7 @@ export const VIRAL_REACTION_ROWS = 120;
 export function reactionTargets(limit: number): ViralPost[] {
   return db().prepare(
     `SELECT * FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND (COALESCE(likes, 0) >= ? OR ${MANUAL_NO_SHOT}) AND at >= datetime('now', ?)
-       AND (json_type(analysis, '$.reaction') IS NULL
-         OR (json_extract(analysis, '$.reaction.none') = 1 AND json_extract(analysis, '$.reaction.n') = 0 AND json_type(analysis, '$.reaction.checked') IS NULL))
+       AND ${REACTION_UNREAD_SQL}
        AND COALESCE(json_extract(analysis, '$.reactionRetryAt'), '') <= datetime('now')
      ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`,
   ).all(VIRAL_REACTION_MIN_LIKES, `-${VIRAL_REACTION_DAYS} days`, limit) as ViralPost[];
@@ -804,7 +807,12 @@ export async function readReaction(r: ViralPost, deps: ReactionDeps & PlayLookDe
 export const VIRAL_PLAY_TRIES = 3;
 async function savePlayLook(r: ViralPost, a: ViralAnalysis, got: { tweets: ReactionTweet[]; errors: string[] }, deps: PlayLookDeps): Promise<boolean> {
   // 画像・動画が1つもない投稿には、印も付けない（反応の記録の media が0なので、読む対象にならない）
-  if (!got.tweets.some((t) => t.files?.length)) return false;
+  if (!got.tweets.some((t) => t.files?.length)) {
+    // 前は画像・動画があったのに、読み直すとなくなっていた（投稿が消されたなど）ときは「写っていない」と残す（残さないと、見回りのたびにお金をかけて読み続ける）
+    if (!got.errors.length) db().prepare(`UPDATE viral_posts SET analysis = json_remove(json_set(analysis, '$.play', json(?)), '$.playRetryAt', '$.playTries') WHERE id = ? AND json_type(analysis, '$.play') IS NULL
+      AND COALESCE(json_extract(analysis, '$.reaction.media.image'), 0) + COALESCE(json_extract(analysis, '$.reaction.media.video'), 0) > 0`).run(JSON.stringify({ at: new Date().toISOString(), none: true }), r.id);
+    return false;
+  }
   try {
     const play = await readPlayLook(a.app || a.genre, got.tweets, VIRAL_ANALYZE_MODEL, { load: deps.load, look: deps.look }, got.errors.length > 0);
     db().prepare("UPDATE viral_posts SET analysis = json_remove(json_set(analysis, '$.play', json(?)), '$.playRetryAt', '$.playTries') WHERE id = ?").run(JSON.stringify(play ?? { at: new Date().toISOString(), none: true }), r.id);
@@ -941,10 +949,18 @@ export function ideaViral(limit = VIRAL_IDEA_COUNT, mark = true): IdeaViral[] {
      ORDER BY NOT ${FRESH_SQL}, idea_used_at IS NOT NULL, source != 'manual',
        CASE WHEN source = 'manual' THEN -id ELSE -COALESCE(likes, 0) END, id DESC`,
   ).all() as { id: number; source: string; analysis: string; page_shot: number | null; play: number; fresh: number }[];
-  // まだ渡していない投稿を、記録のあるもの・ないものの順に入れ、足りなければ、残りを並び順で埋める
-  const plain = all.filter((r) => r.fresh && !r.play).slice(0, Math.min(VIRAL_IDEA_PLAIN, limit));
-  const first = [...all.filter((r) => r.fresh && r.play).slice(0, limit - plain.length), ...plain];
-  const picked = new Set([...first, ...all.filter((r) => !first.includes(r)).slice(0, limit - first.length)]);
+  // 記録のない投稿の枠を先に取り（まだ渡していないものが足りなければ、渡したことのあるものから）、残りに、まだ渡していない記録のある投稿を入れる
+  // それでも足りなければ、残りを並び順で埋める。記録のある投稿は、どの段でも playMax 件まで（記録のない投稿が足りないときだけ増える）
+  const plain = all.filter((r) => !r.play).slice(0, Math.min(VIRAL_IDEA_PLAIN, limit));
+  const playMax = limit - plain.length;
+  const picked = new Set([...plain, ...all.filter((r) => r.fresh && r.play).slice(0, playMax)]);
+  let plays = picked.size - plain.length;
+  for (const r of all) {
+    if (picked.size >= limit) break;
+    if (picked.has(r) || (r.play && plays >= playMax)) continue;
+    picked.add(r);
+    if (r.play) plays++;
+  }
   const rows = all.filter((r) => picked.has(r)); // 渡す順は、これまでどおり並び順
   if (mark && rows.length) db().prepare("UPDATE viral_posts SET idea_used_at = datetime('now') WHERE id IN (SELECT value FROM json_each(?))").run(JSON.stringify(rows.map((r) => r.id)));
   return rows.map((r) => ({ ...(JSON.parse(r.analysis) as ViralAnalysis), id: r.id, manual: r.source === "manual", ...(r.page_shot !== 1 && !r.play ? { unseen: true } : {}) }));

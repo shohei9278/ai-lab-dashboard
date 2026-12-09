@@ -893,7 +893,7 @@ export function mediaPromoRule(): string {
   const ready = (db().prepare("SELECT id, title, aim FROM projects WHERE stage = 'live' AND demo = 0 AND kind = 'tool' ORDER BY id").all() as { id: number; title: string; aim: string | null }[])
     .filter((p) => (postAllowed("x", "promo") || postAllowed("x", "promo", p.id)) && promoVideo(p.id) !== null);
   const readyText = ready.length
-    ? `いま、すぐ出せる動画がある案件: ${ready.map((p) => `#${p.id}（${p.title.slice(0, 20)}）`).join("・")}。この案件の動画の宣伝は、作る本数の上限に数えない（同じ日に何件あってもよい）。それ以外の案件は、動画を作ってから出すので1日${VIDEO_ON_DEMAND_PER_DAY}件まで`
+    ? `いま、すぐ出せる動画がある案件: ${ready.map((p) => `#${p.id}（${p.title.slice(0, 20)}）`).join("・")}。この案件の動画の宣伝は、動画を作る本数の上限に数えない（X の宣伝の投稿の枠は、ふだんどおり数える）。それ以外の案件は、動画を作ってから出すので1日${VIDEO_ON_DEMAND_PER_DAY}件まで`
     : `いま、すぐ出せる動画がある案件はない（どの案件も、動画を作ってから出すので1日${VIDEO_ON_DEMAND_PER_DAY}件まで）`;
   return `X で遊ぶ様子の動画を見せる宣伝（${target}・platform が x・angle に「動画」と書く）は、自動で動画付きで出せる: 確かめを通った動画があれば Buffer で動画付きで出し、なければその場で作ってから出す（作るのは1日${VIDEO_ON_DEMAND_PER_DAY}本まで・1本 約20円。上限を超えた・作れなかったときは運営者への頼み（提案箱）に回る）。${readyText}。画像だけを見せたい宣伝と、X 以外の場所で画像・動画を見せたい宣伝は、自動では出せず、tasks に入れても運営者への頼み（提案箱）に回る。それ以外の自動の投稿は文だけ`;
 }
