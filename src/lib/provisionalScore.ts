@@ -11,7 +11,7 @@ import { SCORE_RULES, adjustScores, members, scoringExisting } from "./weekly";
 // - 仮の点で5点未満なら、月曜を待たずに見送りにする（定例会議でも5点未満は見送りなので、月曜まで待たせても片付くだけ。12/5 に運営者が決めた。
 //   前は点のぶれを心配して見送らなかったが、提案箱の採点待ちが仕組みの詰まりの一番になったため）
 // - 月曜の定例会議で、1週間分をまとめて採点し直し、正式な点にする（採点者ごとの甘さ・辛さをならす・同じ提案をまとめる・5点未満を見送る）
-// 採点するものは、定例会議と同じ決まり（weekly.ts の scoringExisting。運営者の提案・コードの見直しの守り・Claude Code に頼んだものは採点しない）
+// 採点するものは、定例会議と同じ決まり（weekly.ts の scoringExisting。運営者の提案・コードの見直しの守り・Claude Code に頼んだもの・似た話題作の知らせは採点しない）
 export const PROVISIONAL_MAX = 20; // 1回の朝会で採点する数（古い順）
 // 仮の点にするのに要る採点の数。1社だけの点で決めない（失敗した社があれば、足りない提案は次の朝会でまた採点する）。
 // 3社全部を条件にすると、1社の不調で何日も採点されなくなるので2社にした（PR #183 の ai-review の指摘）
@@ -25,7 +25,7 @@ export const PROVISIONAL_DECLINE_BELOW = 5;
 // 仮の点が低い返事待ちの提案を見送りにする（Claude Code に頼んだものは見送らない。定例会議の applyMeetingScore と同じ条件）。見送った数を返す
 // 前の朝会で仮の点が付いたまま残っているものも、ここで片付ける
 export function declineLowProvisional(): number {
-  const rows = db().prepare(`SELECT id, score FROM plan_requests WHERE status = 'open' AND score_provisional = 1 AND score < ? AND ai_fix_at IS NULL`).all(PROVISIONAL_DECLINE_BELOW) as { id: number; score: number }[];
+  const rows = db().prepare(`SELECT id, score FROM plan_requests WHERE status = 'open' AND source != 'similar' AND score_provisional = 1 AND score < ? AND ai_fix_at IS NULL`).all(PROVISIONAL_DECLINE_BELOW) as { id: number; score: number }[];
   // 読んだときと同じ点のままのときだけ見送る（読んだあとに点が変わっていたら、次の朝会で見直す。PR #317 の ai-review の指摘）
   const upd = db().prepare("UPDATE plan_requests SET status = 'declined', note = ?, decided_at = datetime('now') WHERE id = ? AND status = 'open' AND score_provisional = 1 AND score = ? AND ai_fix_at IS NULL");
   let n = 0;
