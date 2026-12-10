@@ -122,7 +122,8 @@ export function proposalWhy(d: Pick<Draft, "why" | "cost" | "account">, urls: st
   const list = [...urls];
   const tail = () => `${base}\n出典: ${list.join(" ")}`;
   while (list.length > 1 && tail().length > WHY_MAX - 80) list.pop();
-  const t = tail();
+  // 1本だけでも入りきらない長い URL は、途中で切らずに、提案の画面の「もとにした調べもの」のリンクから見てもらう（PR #380 の ai-review の指摘）
+  const t = tail().length <= WHY_MAX ? tail() : `${base}\n出典: URL が長いので「もとにした調べもの」に載せている`;
   return `${d.why.slice(0, Math.max(0, WHY_MAX - t.length))}${t}`;
 }
 

@@ -47,6 +47,9 @@ const LEAK_RE = /(?<![A-Za-z])(undefined|NaN|Invalid Date|\[object Object\])(?![
 export function leakedValues(...texts: string[]): string[] {
   return [...new Set(texts.flatMap((t) => [...t.matchAll(LEAK_RE)].map((m) => m[1])))].slice(0, 4);
 }
+// 入力欄・ボタンの欄に入っている値（innerText には出ないので別に読む。結果を読み取り専用の欄に出すツールがあるため。PR #381 の ai-review の指摘）
+// 見えない欄（type=hidden・hidden 属性や親が隠れている・visibility: hidden）と、値が画面に出ないチェックボックス・ラジオは読まない（PR #382 の ai-review の指摘）
+const FIELD_VALUES_JS = `Array.prototype.filter.call(document.querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea"), function (el) { return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"; }).map(function (el) { return el.value; }).join("\\n")`;
 
 // 押す所（順に押す流れ・センサーまで進む流れ）と、画面の下に出ていないかを見る操作の所（押す所に、入力欄・選択肢を足したもの）
 // 両方の確かめで食い違わないよう、ここにまとめる（PR #125 の ai-review の指摘）
@@ -151,7 +154,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     const n = Math.min(await targets.count(), 20);
     let clicked = 0;
     // 押すたびの画面の文（途中の結果の画面にだけ NaN が出て、「もう一度」で消えることがあるため）
-    const seen: string[] = [];
+    const seen: string[] = [await page.evaluate(FIELD_VALUES_JS) as string];
     for (let i = 0; i < n; i++) {
       const t = targets.nth(i);
       try {
@@ -159,7 +162,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
         await t.click({ timeout: 1000 });
         clicked++;
         await page.waitForTimeout(150);
-        seen.push(await page.evaluate(() => document.body.innerText));
+        seen.push(await page.evaluate(() => document.body.innerText), await page.evaluate(FIELD_VALUES_JS) as string);
         if (opts.short) await lookOffscreen();
       } catch {}
     }
@@ -174,7 +177,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     await page.screenshot({ path: path.join(dataDir("screenshots"), file), fullPage: true, timeout: 10_000 });
     const uniq = [...new Set(errors)].slice(0, 6).map((e) => e.slice(0, 300));
     const changed = before !== after;
-    const leaked = leakedValues(before, ...seen, after);
+    const leaked = leakedValues(before, ...seen, after, await page.evaluate(FIELD_VALUES_JS) as string);
     const off = [...offscreen].slice(0, 5);
     // 振って遊ぶツールは、開き直して、センサーを使うまで進めてから振る動きを流す（上の順に押す流れでは、一覧などが開いてセンサーまで届かないことがある）
     const motion = /labMotion|labmotion/.test(html) ? await motionCheck(ctx, html, opts) : undefined;
