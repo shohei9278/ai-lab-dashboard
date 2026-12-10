@@ -28,6 +28,10 @@ export function addResearch(r: { planId: number | null; projectId: number | null
     .run(r.planId, r.projectId, r.question.slice(0, 300), r.why.slice(0, 300), r.how.slice(0, 300), r.askedBy, r.wantIdeas ? JSON.stringify(r.wantIdeas) : null).lastInsertRowid);
 }
 
+export function getResearch(id: number): ResearchRow | undefined {
+  return db().prepare("SELECT * FROM research WHERE id = ?").get(id) as ResearchRow | undefined;
+}
+
 export function listResearch(limit = 30): ResearchRow[] {
   return db().prepare("SELECT * FROM research ORDER BY id DESC LIMIT ?").all(limit) as ResearchRow[];
 }
