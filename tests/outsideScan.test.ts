@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
-import { maybeOutsideScan, outsideScanRunning, runOutsideScan, startOutsideScanNow, type Call } from "../src/lib/outsideScan";
+import { WHY_MAX, maybeOutsideScan, outsideScanRunning, proposalWhy, runOutsideScan, startOutsideScanNow, type Call } from "../src/lib/outsideScan";
 import { declineLowProvisional, unscoredProposals } from "../src/lib/provisionalScore";
 import { nextAutoAsk } from "../src/lib/autoAsk";
 import { scoringExisting } from "../src/lib/weekly";
@@ -114,4 +114,18 @@ test("外の調べもの: 日曜の21時（日本時間）より後に、週に1
   assert.equal(maybeOutsideScan(sun(23), opts), false, "失敗しても、同じ週の2回目は動かない");
   assert.equal(maybeOutsideScan(sun(21) + 7 * 86_400_000, opts), true, "翌週の日曜は動く");
   await done();
+});
+
+test("外の調べもの: 理由の欄は400字に収め、出典の URL を途中で切らない（長いときは理由の文を短くし、それでも入らない出典は後ろから外す。本番の1回目で URL が切れた）", () => {
+  const long = (n: number) => `https://example.com/${"a".repeat(n)}`;
+  const d = { why: "根拠".repeat(150), cost: "無料", account: "要らない" };
+  const w = proposalWhy(d, [long(80), long(80), long(80)]);
+  assert.ok(w.length <= WHY_MAX, `${w.length}`);
+  assert.ok(w.endsWith(long(80)));
+  assert.match(w, /^根拠/);
+  // 出典だけで入りきらないときは、後ろから外す（URL の途中では切らない）
+  const w2 = proposalWhy(d, [long(150), long(150), long(150)]);
+  assert.ok(w2.length <= WHY_MAX);
+  assert.equal((w2.match(/https:\/\/example\.com\/a+/g) ?? []).every((u) => u === long(150)), true);
+  assert.equal((w2.match(/https:/g) ?? []).length, 1);
 });
