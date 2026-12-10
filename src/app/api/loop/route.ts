@@ -1,7 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { GuardError } from "@/lib/ai";
 import {
-  holdProject, ideaRunning, logEvent, resumeProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
+  holdProject, ideaRunning, logEvent, resumeProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, reattachGates, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
   type ApprovalAction,
 } from "@/lib/loop";
 import { markMissingWorkDone } from "@/lib/missingWait";
@@ -189,6 +189,9 @@ export async function POST(req: Request) {
         if (typeof body.text !== "string" || body.text.length > 1_500_000) throw new Error("データは1,500,000文字までの文字で入れてください");
         return NextResponse.json({ rows: uploadDeepData(Number(body.approvalId), body.text, typeof body.credit === "string" ? body.credit : "") });
       }
+      case "gate-reattach":
+        if (typeof body.digest !== "string") throw new Error("付け直す決まりの印がありません。画面を読み直してください");
+        return NextResponse.json({ ok: true, ...(await reattachGates(requireProject(body).id, body.digest)) });
       case "use-page":
         await switchPageCandidate(requireProject(body).id, Number(body.candidateId));
         return NextResponse.json({ ok: true });

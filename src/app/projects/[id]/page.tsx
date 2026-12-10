@@ -25,6 +25,9 @@ import { ToolTestCard } from "./ToolTestCard";
 import { NotifyCard } from "./NotifyCard";
 import { IllustrationControls } from "./IllustrationControls";
 import { PageCheckCard } from "./PageCheckCard";
+import { ReattachGateCard } from "./ReattachGateCard";
+import { reattachCandidate } from "@/lib/toolAi";
+import { GATE_LABEL } from "@/lib/loop";
 import { PageCandidatesCard } from "./PageCandidatesCard";
 import { AutoReviewCard } from "./AutoReviewCard";
 import { EventLog } from "./EventLog";
@@ -174,6 +177,20 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       {owner && !p.demo && ["live", "hold"].includes(p.stage) && (
         <HoldPanel id={p.id} held={p.stage === "hold"} reason={p.hold_reason} until={p.hold_until} today={jstToday()} blocked={approvals.length > 0 || !!buildingNow(p.id)} />
       )}
+      {owner && isTool && !p.demo && (() => {
+        // 作り直しで外れた決まりを、前の版のもので付け直す（toolAi.ts の reattachCandidate。#86。12/10）
+        const c = reattachCandidate(p);
+        if (!c) return null;
+        const items = [
+          ...(c.specs.shared ? [{ label: GATE_LABEL.shared, detail: [
+            c.specs.shared.choices ? `選べるもの（${c.specs.shared.choices.join("・")}）の人数を見せる` : "",
+            c.specs.shared.score ? `スコアの順位を見せる（${c.specs.shared.score.order === "desc" ? "大きいほどよい" : "小さいほどよい"}・${c.specs.shared.score.min}〜${c.specs.shared.score.max}）` : "",
+            c.specs.shared.polls ? `設問ごとの答えの人数を見せる（${c.specs.shared.polls.questions}問・それぞれ${c.specs.shared.polls.choices}択）` : "",
+          ].filter(Boolean).join(" / ") }] : []),
+          ...(c.specs.ai ? [{ label: GATE_LABEL.ai, detail: `AIへの指示「${c.specs.ai.instruction}」・入力${c.specs.ai.inputMax}文字まで・答え${c.specs.ai.outputMax}文字まで` }] : []),
+        ];
+        return <ReattachGateCard id={p.id} items={items} digest={c.digest} live={c.live} />;
+      })()}
       {!owner && p.stage === "hold" && (
         <div className="card p-4 text-sm text-ink-2">集客なし（{p.hold_until ? `${p.hold_until}まで` : "再開日なし"}）。ページは公開したまま開けます。宣伝と判断を止めています。</div>
       )}

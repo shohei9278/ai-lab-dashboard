@@ -28,7 +28,7 @@ import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResu
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { aiAllowed, aiSpecPending, approveGateSpecs, carryGateSpecs, currentAiDigest, gateEverApproved, gateSpecFor, gatesApproved, gatesMissing, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf, type GateKind } from "./toolAi";
+import { aiAllowed, aiSpecPending, approveGateSpecs, carryGateSpecs, currentAiDigest, currentGateDigest, gateEverApproved, gateSpecFor, gatesApproved, gatesMissing, detachGateSpecs, pendingGateKinds, reattachGateSpecs, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf, type GateKind } from "./toolAi";
 import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 // 伸びるものの傾向の週のまとめを、アイデア出し・採点・設計書に渡す（12/7 に運営者が決めた。viralTrends.ts）
@@ -2359,6 +2359,41 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
 
 // 決まりを添える仕組みの呼び名（経過・承認のカードに出す）
 export const GATE_LABEL: Record<GateKind, string> = { ai: "その場で AI", shared: "みんなで共有する保存" };
+
+// 作り直しで外れた決まりを、この案件で前に付けていた決まりで付け直す（運営者が案件の画面で押したとき。AI は呼ばない。#86。12/10）
+// 公開中の版なら、運営者が画面で見た決まりだけを承認して、公開サイトに出し直す。公開前の版なら付けるだけ（公開の承認のカードで確かめる）
+// 承認か出し直しに失敗したら、付けた決まりを外して、カードからやり直せるようにする（PR #385 の ai-review の指摘）
+// digest: 画面で見せた案の印（toolAi.ts の reattachCandidate）。publish: 公開サイトに出す処理（テストで差し替える）
+export async function reattachGates(projectId: number, digest: string, publish: (p: ProjectRow) => Promise<boolean> = publishLp): Promise<{ approved: boolean; republished: boolean }> {
+  const p = getProject(projectId);
+  if (!p) throw new Error("案件が見つかりません");
+  const busy = buildingNow(p.id);
+  if (busy) throw new Error(`この案件は作業中です（${busy.what}）。終わってから付け直してください`);
+  const r = reattachGateSpecs(p, digest);
+  if (!r) throw new Error("ツールのコード・決まり・公開の状態のどれかが変わりました。画面を読み直してから、もう一度押してください");
+  const names = r.kinds.map((k) => GATE_LABEL[k]).join("・");
+  if (!r.live) {
+    logEvent(p.id, "human", "gate-reattach", `${names}の決まりを、前の版のものから第${p.lp_version}版のコードに付け直しました（公開の承認で確かめます）`);
+    return { approved: false, republished: false };
+  }
+  const now = getProject(p.id)!;
+  // 承認するのは、付け直した決まりだけ（ほかに承認していない決まりがあれば、案を出していない。念のため、ここでも確かめる）
+  const pending = pendingGateKinds(now);
+  const d = currentGateDigest(now);
+  if (pending.some((k) => !r.kinds.includes(k)) || !d || !approveGateSpecs(now, d)) {
+    detachGateSpecs(now, r.kinds);
+    throw new Error("付け直した決まりを承認できませんでした（この案件で使ってよい仕組みか、ほかに承認待ちの決まりがないかを確かめてください）");
+  }
+  let ok: boolean;
+  try {
+    ok = await publish(getProject(p.id)!);
+  } catch (e) {
+    detachGateSpecs(getProject(p.id)!, r.kinds);
+    throw new Error(`公開サイトに出し直せませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 200)}）。付けた決まりは外したので、もう一度押してください`);
+  }
+  logEvent(p.id, "human", "gate-reattach", `${names}の決まりを、前の版のものから第${p.lp_version}版のコードに付け直して承認しました${ok ? "。公開サイトに出し直しました" : "（公開用サイトが未設定のため、出し直していません）"}`);
+  return { approved: true, republished: ok };
+}
 
 // 全自動で公開してよいか。だめなら理由を返す
 function autoPublishBlocked(p: ProjectRow, review: Review): string | null {
