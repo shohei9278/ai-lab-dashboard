@@ -48,9 +48,9 @@ const isDraft = (v: unknown): v is { proposal: Draft | null } =>
   isObj(v) && (v.proposal === null || (isObj(v.proposal) && ["title", "what", "why", "cost", "account", "measure", "stop"].every((k) => isStr((v.proposal as Record<string, unknown>)[k]))
     && Array.isArray(v.proposal.sources) && v.proposal.sources.every((n) => Number.isInteger(n))));
 
-// 前に出した外の調べものの提案（同じ案を出さないため。見送ったもの・やったものも渡す）
+// 前に出した外の調べものの提案（同じ案を出さないため。見送ったもの・やったものも渡す。週に2件までなので、60件で半年ほど）
 function pastProposals(): string {
-  const rows = db().prepare("SELECT title, status, note FROM plan_requests WHERE source = 'outside' ORDER BY id DESC LIMIT 20").all() as { title: string; status: string; note: string | null }[];
+  const rows = db().prepare("SELECT title, status, note FROM plan_requests WHERE source = 'outside' ORDER BY id DESC LIMIT 60").all() as { title: string; status: string; note: string | null }[];
   if (!rows.length) return "前に出した外の調べものの提案: まだない";
   const st: Record<string, string> = { open: "返事待ち", done: "やった", declined: "見送り" };
   return `前に出した外の調べものの提案（同じ案・言い換えただけの案は出さない）:\n${rows.map((r) => `- ${r.title}（${st[r.status] ?? r.status}${r.note ? `: ${r.note.slice(0, 60)}` : ""}）`).join("\n")}`;
@@ -133,8 +133,9 @@ export async function runOutsideScan(opts: { call?: Call; run?: Run; manual?: bo
         const d = await askProposal(kind, r, call);
         if (!d) continue;
         // 案が根拠にした「分かったこと」の出典を、すべて載せる。番号がない・1つでも合わない案は入れない（根拠を確かめられないため。PR #379 の ai-review の指摘）
-        const nums = [...new Set(d.sources)];
-        const used = nums.every((n) => n >= 1 && n <= f.length) ? nums.map((n) => f[n - 1]) : [];
+        // 番号は1〜3個で、重なりなし（PR #379 の ai-review の指摘）
+        const nums = d.sources;
+        const used = nums.length >= 1 && nums.length <= 3 && new Set(nums).size === nums.length && nums.every((n) => n >= 1 && n <= f.length) ? nums.map((n) => f[n - 1]) : [];
         if (!used.length) {
           logEvent(null, "system", "outside-scan-error", `週の外の調べもの（${OUTSIDE_KINDS[kind].label}）: 案の根拠の番号が調べた結果と合わないので、提案箱に入れませんでした`);
           continue;

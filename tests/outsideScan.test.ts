@@ -75,6 +75,10 @@ test("外の調べもの: 出典には、案が根拠にした「分かったこ
   reset();
   await runOutsideScan({ call: fakeCall([], [draft("ゲームの投稿サイトに出す", "試すこと", "来訪", "2週で来訪0なら", [1, 2]), { proposal: null }]), run: fakeRun("answered") });
   assert.match((db().prepare("SELECT why FROM plan_requests").get() as { why: string }).why, /出典: https:\/\/example\.com\/a https:\/\/example\.com\/b$/, "根拠にした出典はすべて載せる");
+  // 番号は1〜3個で、重なりなし（4個以上・重なりのある案は入れない）
+  reset();
+  await runOutsideScan({ call: fakeCall([], [draft("ゲームの投稿サイトに出す", "試すこと", "来訪", "2週で来訪0なら", [1, 2, 1, 2]), draft("朝会の材料に外の例を足す", "外の例を渡す", "回数", "4週", [])]), run: fakeRun("answered") });
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM plan_requests").get() as { n: number }).n, 0);
 });
 
 test("外の調べもの: 緊急停止の間は、手で動かしても始めず、理由を返す（PR #379 の ai-review の指摘）", () => {
