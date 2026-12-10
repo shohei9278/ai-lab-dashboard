@@ -12,6 +12,8 @@ import { libsForHtml, toolLibNames } from "../../lp-site/src/lp/toolLibs";
 // - 開いたとき・操作したときにエラーが出ないか
 // - ボタンなどを押すと画面が変わるか（結果が出るか）
 // - スマホ幅で横にはみ出していないか
+// - 画面に、中身の入っていない値（undefined・NaN・Invalid Date・[object Object]）がそのまま出ていないか
+//   （12/10 の週の外の調べもので、ほかの人が AI に作らせたものの確かめに入れていると分かった。運営者が足すと決めた）
 // - 操作したときに「使った」の知らせ（公開サイトの計測のもと）が出るか。出ないと、公開しても利用が0人と数えられる
 // - 振って遊ぶツール（window.labMotion を使う）は、振る動きを流すと、振らずに待ったときより画面が変わるか
 //   （#72 で、強く振っても雪がほとんど舞わなかった。運営者が実機で見つけたものを、公開前に見つけられるように）
@@ -29,6 +31,7 @@ export type ToolTest = {
   clicked: number;
   changed: boolean;
   overflow: boolean;
+  leaked?: string[]; // 画面に出ていた、中身の入っていない値（undefined・NaN など。この確かめを足す前のテストの結果には無い）
   used?: boolean; // 「使った」の知らせが出たか（この確かめを足す前のテストの結果には無い）
   motion?: { idle: number; shake: number; ok: boolean }; // 振って遊ぶツールで、振らずに待ったとき・振ったときに変わった画面の割合（0〜1）
   offscreen?: string[]; // 短いページのツールで、決まった高さの画面の下に出ていた押す所の名前
@@ -38,6 +41,12 @@ export type ToolTest = {
   firstShotError?: string; // 何も押す前の1画面を撮れなかったときの理由（撮れないとカードはイラストのままになるので、記録に残す。テストの合否には入れない）
   at: string;
 };
+
+// 画面の文の中の、中身の入っていない値（英字の単語の一部は数えない。「undefinedness」などを拾わないように）
+const LEAK_RE = /(?<![A-Za-z])(undefined|NaN|Invalid Date|\[object Object\])(?![A-Za-z])/g;
+export function leakedValues(...texts: string[]): string[] {
+  return [...new Set(texts.flatMap((t) => [...t.matchAll(LEAK_RE)].map((m) => m[1])))].slice(0, 4);
+}
 
 // 押す所（順に押す流れ・センサーまで進む流れ）と、画面の下に出ていないかを見る操作の所（押す所に、入力欄・選択肢を足したもの）
 // 両方の確かめで食い違わないよう、ここにまとめる（PR #125 の ai-review の指摘）
@@ -141,6 +150,8 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     const targets = page.locator(PRESSABLE);
     const n = Math.min(await targets.count(), 20);
     let clicked = 0;
+    // 押すたびの画面の文（途中の結果の画面にだけ NaN が出て、「もう一度」で消えることがあるため）
+    const seen: string[] = [];
     for (let i = 0; i < n; i++) {
       const t = targets.nth(i);
       try {
@@ -148,6 +159,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
         await t.click({ timeout: 1000 });
         clicked++;
         await page.waitForTimeout(150);
+        seen.push(await page.evaluate(() => document.body.innerText));
         if (opts.short) await lookOffscreen();
       } catch {}
     }
@@ -162,12 +174,13 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     await page.screenshot({ path: path.join(dataDir("screenshots"), file), fullPage: true, timeout: 10_000 });
     const uniq = [...new Set(errors)].slice(0, 6).map((e) => e.slice(0, 300));
     const changed = before !== after;
+    const leaked = leakedValues(before, ...seen, after);
     const off = [...offscreen].slice(0, 5);
     // 振って遊ぶツールは、開き直して、センサーを使うまで進めてから振る動きを流す（上の順に押す流れでは、一覧などが開いてセンサーまで届かないことがある）
     const motion = /labMotion|labmotion/.test(html) ? await motionCheck(ctx, html, opts) : undefined;
     return {
-      ok: uniq.length === 0 && changed && !overflow && used && (motion?.ok ?? true) && off.length === 0 && (fps?.ok ?? true),
-      errors: uniq, clicked, changed, overflow, used, ...(motion ? { motion } : {}), ...(fps ? { fps } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
+      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && off.length === 0 && (fps?.ok ?? true),
+      errors: uniq, clicked, changed, overflow, leaked, used, ...(motion ? { motion } : {}), ...(fps ? { fps } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
     };
   } catch (e) {
     return { ok: false, errors: [`テストの途中で失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`], clicked: 0, changed: false, overflow: false, ...shot, at };
@@ -317,6 +330,7 @@ export function testIssues(t: ToolTest): string[] {
     ...(t.clicked > 0 && !t.changed ? ["ボタンなどを押しても画面が何も変わらない（結果が表示されない）"] : []),
     ...(t.clicked === 0 ? ["押せるボタンや入力欄が見つからない"] : []),
     ...(t.overflow ? ["スマホ幅（375px）で、横にはみ出している"] : []),
+    ...(t.leaked?.length ? [`画面に ${t.leaked.map((x) => `「${x}」`).join("・")} がそのまま出ている（値が入る前や、数にできない入力のときの表示を決める。数は入力を確かめてから計算し、値がないときは「—」などを出す）`] : []),
     ...(t.motion && !t.motion.ok ? [`スマホを振る動き（labmotion）を流しても、画面がほとんど変わらない（振らずに待ったときに変わった画面 ${pct(t.motion.idle)}・振ったとき ${pct(t.motion.shake)}）。振りの強さは、1つ前に届いた値との差で測らず、重力をならした値からのずれで測る`] : []),
     ...(t.offscreen?.length ? [`高さ${PLAY_MIN_HEIGHT}pxの画面で、押す所（${t.offscreen.map((x) => `「${x}」`).join("・")}）が画面の下に出ていて、スクロールしないと押せない。遊びの場面は画面いっぱいのまま、ボタンを場面の上に重ねるなどして、遊ぶのに要るものを1画面に入れる`] : []),
     ...(t.fps?.error !== undefined ? [`3D の描く速さを測れなかった（${t.fps.error}）。操作の途中で、ページを移る・読み込み直すことをしない`] : []),

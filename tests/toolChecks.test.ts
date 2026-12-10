@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch } from "../src/lib/freePage";
 import { db } from "../src/lib/db";
-import { TOOL_MIN_FPS, fpsResult, frameRate, testIssues, resultScene, testTool, uses3d } from "../src/lib/toolTest";
+import { TOOL_MIN_FPS, fpsResult, frameRate, leakedValues, testIssues, resultScene, testTool, uses3d } from "../src/lib/toolTest";
 import { checkToolErrors, toolErrors } from "../src/lib/funnel";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { parseToolError, toolErrorDetail } from "../lp-site/src/lp/toolErrors";
@@ -261,4 +261,19 @@ test("公開前の自動テスト: 3D のツールだけ、本物のブラウザ
   assert.equal(r.fps.error, undefined);
   assert.ok(r.fps.value !== null && r.fps.value > 0, `描けていない（${r.fps.value}コマ）`);
   assert.equal((await testTool(`<button type="button" onclick="this.textContent='押した'">押す</button>`, "test-3d-none")).fps, undefined);
+});
+
+test("公開前の自動テスト: 画面に中身の入っていない値（undefined・NaN など）がそのまま出ていたら止め、直し方を添える（12/10 に運営者が決めた）", async (t) => {
+  assert.deepEqual(leakedValues("合計 NaN 円", "名前: undefined", "Invalid Date / [object Object]"), ["NaN", "undefined", "Invalid Date", "[object Object]"]);
+  assert.deepEqual(leakedValues("undefinedness・Banana・NaNa・ナン"), [], "英字の単語の一部や、カタカナは数えない");
+  // 押すと途中で NaN を出し、もう一度押すと消えるツール（最後の画面だけ見ると見逃す）
+  const bad = `<p id="r">まだ</p><button type="button" id="a" onclick="r.textContent='合計 ' + (Number('x') * 2) + ' 円'">計算</button><button type="button" onclick="r.textContent='まだ'">もどす</button>`;
+  const res = await testTool(bad, "test-leaked-bad");
+  if (res.skipped) return t.skip(res.skipped);
+  assert.deepEqual(res.leaked, ["NaN"]);
+  assert.equal(res.ok, false);
+  assert.ok(testIssues(res).some((x) => /「NaN」 がそのまま出ている/.test(x)));
+  const good = await testTool(`<p id="r">まだ</p><button type="button" onclick="r.textContent='合計 4 円'">計算</button>`, "test-leaked-good");
+  assert.deepEqual(good.leaked, []);
+  assert.ok(!testIssues(good).some((x) => /そのまま出ている/.test(x)));
 });
