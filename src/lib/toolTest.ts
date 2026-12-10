@@ -48,8 +48,8 @@ export function leakedValues(...texts: string[]): string[] {
   return [...new Set(texts.flatMap((t) => [...t.matchAll(LEAK_RE)].map((m) => m[1])))].slice(0, 4);
 }
 // 入力欄・ボタンの欄に入っている値（innerText には出ないので別に読む。結果を読み取り専用の欄に出すツールがあるため。PR #381 の ai-review の指摘）
-// 見えない欄（hidden）と、値が画面に出ないチェックボックス・ラジオは読まない
-const FIELD_VALUES_JS = `Array.prototype.map.call(document.querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea"), function (el) { return el.value; }).join("\\n")`;
+// 見えない欄（type=hidden・hidden 属性や親が隠れている・visibility: hidden）と、値が画面に出ないチェックボックス・ラジオは読まない（PR #382 の ai-review の指摘）
+const FIELD_VALUES_JS = `Array.prototype.filter.call(document.querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea"), function (el) { return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"; }).map(function (el) { return el.value; }).join("\\n")`;
 
 // 押す所（順に押す流れ・センサーまで進む流れ）と、画面の下に出ていないかを見る操作の所（押す所に、入力欄・選択肢を足したもの）
 // 両方の確かめで食い違わないよう、ここにまとめる（PR #125 の ai-review の指摘）

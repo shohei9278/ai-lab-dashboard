@@ -285,4 +285,7 @@ test("公開前の自動テスト: 画面に中身の入っていない値（und
   assert.equal(field.ok, false, "値のもれだけで止める");
   const fieldGood = await testTool(`<p id="r">まだ</p><input id="out" readonly><button type="button" onclick="out.value='8';r.textContent='計算した'">計算</button>`, "test-leaked-field-good");
   assert.deepEqual(fieldGood.leaked, []);
+  // 隠れている欄（hidden 属性・親が隠れている・visibility: hidden）の値は、画面に出ないので数えない（PR #382 の ai-review の指摘）
+  const hiddenField = await testTool(`<p id="r">まだ</p><input id="a" readonly hidden><div style="display:none"><input id="b" readonly></div><input id="c" readonly style="visibility:hidden"><button type="button" onclick="a.value=b.value=c.value=String(Number('x'));r.textContent='計算した'">計算</button>`, "test-leaked-field-hidden");
+  assert.deepEqual(hiddenField.leaked, []);
 });
