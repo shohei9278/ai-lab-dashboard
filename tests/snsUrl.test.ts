@@ -1,0 +1,26 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { SNS_HIDDEN, isSnsPostUrl, maskSnsUrls } from "../src/lib/viewer";
+
+// 来た人に、ほかの人のSNSの投稿へのリンクを出さない（提案箱 #196）
+
+test("isSnsPostUrl: X・Twitter・Threads・Bluesky の投稿だけを見分ける", () => {
+  for (const u of ["https://x.com/someone/status/123", "https://twitter.com/a/status/1", "https://mobile.twitter.com/a/status/1", "https://www.threads.net/@a/post/x", "https://threads.com/@a/post/x", "https://bsky.app/profile/a/post/x", "https://X.COM/a/status/1"]) {
+    assert.equal(isSnsPostUrl(u), true, u);
+  }
+  for (const u of ["https://example.com/x.com", "https://notx.com/a", "https://x.com.evil.example/a", "https://hitoride.vercel.app/", "not a url", ""]) {
+    assert.equal(isSnsPostUrl(u), false, u);
+  }
+});
+
+test("maskSnsUrls: 文の中のSNSの投稿のURLだけを伏せ、ほかの文とURLは残す", () => {
+  const how = "話題作: ジオード割り（https://x.com/someone/status/123）。参考 https://example.com/a。この作品にあって #78 にないもの: 演出";
+  const out = maskSnsUrls(how);
+  assert.ok(!out.includes("x.com"));
+  assert.ok(!out.includes("someone"));
+  assert.ok(out.includes(`（${SNS_HIDDEN}）`));
+  assert.ok(out.includes("https://example.com/a"));
+  assert.ok(out.includes("この作品にあって #78 にないもの: 演出"));
+  assert.equal(maskSnsUrls("URLなし"), "URLなし");
+});

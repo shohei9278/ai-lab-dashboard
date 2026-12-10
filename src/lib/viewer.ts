@@ -27,3 +27,18 @@ export function maskEventsForGuest<T extends { kind: string; message: string }>(
 export const maskCallError = (error: string | null, owner: boolean): string | null => (error && !owner ? HIDDEN : error);
 // 文の中の @アカウント名 を伏せる
 export const maskHandles = (s: string) => s.replace(/@[A-Za-z0-9_.-]+/g, "@***");
+
+// SNSの投稿（ほかの人のアカウントの投稿）のURLか。来た人には、出典や話題作のリンクとして出さない（/viral で投稿者と本文を伏せているのと同じ。提案箱 #196）
+const SNS_HOSTS = ["x.com", "twitter.com", "threads.net", "threads.com", "bsky.app"];
+export function isSnsPostUrl(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return SNS_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
+export const SNS_HIDDEN = "（デモ表示）SNSの投稿は伏せています";
+// 文の中のSNSの投稿のURLを伏せる（似た話題作の知らせの how など）
+export const maskSnsUrls = (s: string) => s.replace(/https?:\/\/[^\s）)」、。]+/g, (u) => (isSnsPostUrl(u) ? SNS_HIDDEN : u));
