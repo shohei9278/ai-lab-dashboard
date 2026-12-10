@@ -276,4 +276,13 @@ test("公開前の自動テスト: 画面に中身の入っていない値（und
   const good = await testTool(`<p id="r">まだ</p><button type="button" onclick="r.textContent='合計 4 円'">計算</button>`, "test-leaked-good");
   assert.deepEqual(good.leaked, []);
   assert.ok(!testIssues(good).some((x) => /そのまま出ている/.test(x)));
+  // 結果を読み取り専用の入力欄に出すツール（欄の値は画面の文に入らないので、別に読む。PR #381 の ai-review の指摘）
+  // 画面の文も変わるので、止まるのは値のもれだけのため
+  const field = await testTool(`<p id="r">まだ</p><input id="out" readonly><button type="button" onclick="out.value=String(Number('x')*2);r.textContent='計算した'">計算</button>`, "test-leaked-field");
+  assert.deepEqual(field.leaked, ["NaN"]);
+  assert.equal(field.changed, true);
+  assert.equal(field.errors.length, 0);
+  assert.equal(field.ok, false, "値のもれだけで止める");
+  const fieldGood = await testTool(`<p id="r">まだ</p><input id="out" readonly><button type="button" onclick="out.value='8';r.textContent='計算した'">計算</button>`, "test-leaked-field-good");
+  assert.deepEqual(fieldGood.leaked, []);
 });

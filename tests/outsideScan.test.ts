@@ -128,4 +128,10 @@ test("外の調べもの: 理由の欄は400字に収め、出典の URL を途�
   assert.ok(w2.length <= WHY_MAX);
   assert.equal((w2.match(/https:\/\/example\.com\/a+/g) ?? []).every((u) => u === long(150)), true);
   assert.equal((w2.match(/https:/g) ?? []).length, 1);
+  // 1本だけでも入りきらない長い URL は、載せずに「もとにした調べもの」へ回す（途中で切った URL を載せない。PR #380 の ai-review の指摘）
+  const w3 = proposalWhy(d, [long(420)]);
+  assert.ok(w3.length <= WHY_MAX, `${w3.length}`);
+  assert.ok(!w3.includes("https:"));
+  assert.match(w3, /出典: URL が長いので「もとにした調べもの」に載せている$/);
+  assert.match(w3, /^根拠/);
 });
