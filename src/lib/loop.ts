@@ -28,7 +28,7 @@ import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResu
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { aiAllowed, aiSpecPending, approveGateSpecs, currentAiDigest, gateEverApproved, gateSpecFor, gatesApproved, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf } from "./toolAi";
+import { aiAllowed, aiSpecPending, approveGateSpecs, carryGateSpecs, currentAiDigest, gateEverApproved, gateSpecFor, gatesApproved, gatesMissing, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf, type GateKind } from "./toolAi";
 import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 // 伸びるものの傾向の週のまとめを、アイデア出し・採点・設計書に渡す（12/7 に運営者が決めた。viralTrends.ts）
@@ -2344,6 +2344,9 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
     lp = made.lp;
     if (made.check && !made.check.ok) review = { ok: false, issues: [...review.issues, ...made.check.issues.map((x) => `デザイン: ${x}`)] };
   }
+  // 前の版のコードに添えてあった決まり（AIへの指示・共有の保存）を、作り直したコードにも添える（承認は公開のときに取り直す。toolAi.ts の carryGateSpecs）
+  const carried = opts.keepTool ? [] : carryGateSpecs(p, before?.tool?.html, tool.html);
+  if (carried.length) logEvent(p.id, "system", "gate-carry", `前の版に添えていた${carried.map((k) => GATE_LABEL[k]).join("・")}の決まりを、第${version}版のコードにも添えました（公開の承認で確かめ直します）`);
   const conn = db();
   conn.prepare("UPDATE projects SET lp = ?, lp_version = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(lp), version, p.id);
   conn.prepare("INSERT INTO lp_versions (project_id, version, lp, note, review, author_model, test, tool_model, tool_rewrites) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -2354,6 +2357,9 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   return { lp, review, version };
 }
 
+// 決まりを添える仕組みの呼び名（経過・承認のカードに出す）
+export const GATE_LABEL: Record<GateKind, string> = { ai: "その場で AI", shared: "みんなで共有する保存" };
+
 // 全自動で公開してよいか。だめなら理由を返す
 function autoPublishBlocked(p: ProjectRow, review: Review): string | null {
   const s = getSettings();
@@ -2362,6 +2368,9 @@ function autoPublishBlocked(p: ProjectRow, review: Review): string | null {
   // その場で AI を呼ぶツールは、AIへの指示を人が確かめて承認するまで公開しない（呼んだ側の p は作る前のものなので、読み直す）
   const now = getProject(p.id);
   if (now && aiSpecPending(now)) return "その場で AI を呼ぶツールは、AIへの指示を人が確かめてから公開するため";
+  // 窓口を使っているのに決まりがない（公開しても、その仕組みが黙って使えない）版は、人に回す（12/10。#86 の第2版）
+  const missing = now ? gatesMissing(now) : [];
+  if (missing.length) return `${missing.map((k) => GATE_LABEL[k]).join("・")}を使っているのに、決まりが添えられていないため`;
   // 外部の API を使うツールは、人が公開を承認する（docs/design-tool-limits.md の ②。AI だけでは公開しない）
   const html = now ? toolHtmlOf(now) : null;
   if (html && usesToolApi(html)) return "外部の API を使うツールは、人が確かめてから公開するため";

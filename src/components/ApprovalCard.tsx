@@ -33,6 +33,9 @@ export type ApprovalView = {
     ai?: { instruction: string; inputMax: number; outputMax: number; approved: boolean };
     shared?: { choices?: string[]; score?: { order: "desc" | "asc"; min: number; max: number }; polls?: { questions: number; choices: number }; approved: boolean };
   };
+  // 窓口（window.labAi・window.labShared）を使っているのに、決まりが添えられていない仕組みの呼び名（運営者にだけ入る。toolAi.ts の gatesMissing）
+  // ever: この案件で前に決まりを承認したことがある（作り直しで外れた）
+  gateMissing?: { labels: string[]; ever: boolean };
   conv: { noun: string; rate: string }; // 成果の呼び方（事前登録LPは登録、動くツールは利用）
   decision?: { confidence: number; nextAction: string };
   review?: { ok: boolean; issues: string[] };
@@ -181,6 +184,16 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
                   設問ごとの答えの人数をみんなに見せる（{a.gates.shared.polls.questions}問・それぞれ{a.gates.shared.polls.choices}択。選んだ番号だけを保存します）
                 </p>
               )}
+            </div>
+          )}
+          {a.gateMissing && (
+            <div role="alert" className="rounded-lg border border-warning p-3 text-sm">
+              <p className="font-bold text-warning">{a.gateMissing.labels.join("・")}の決まりが付いていません</p>
+              <p className="mt-1 text-xs text-ink-2">
+                このツールは{a.gateMissing.labels.join("・")}を使っていますが、決まりが添えられていないため、公開してもその仕組みは動きません（順位・人数・その場の AI の答えなどが出ません）。
+                {a.gateMissing.ever ? "前の版では決まりを承認していたので、作り直したときに外れています。" : ""}
+                作り直すときに決まりを添えるよう指示するか、このまま公開するかを決めてください。
+              </p>
             </div>
           )}
           {a.review && !a.review.ok && a.review.issues.length > 0 && (
