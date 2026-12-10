@@ -28,7 +28,7 @@ import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResu
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { aiAllowed, aiSpecPending, approveGateSpecs, carryGateSpecs, currentAiDigest, gateEverApproved, gateSpecFor, gatesApproved, gatesMissing, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf, type GateKind } from "./toolAi";
+import { aiAllowed, aiSpecPending, approveGateSpecs, carryGateSpecs, currentAiDigest, currentGateDigest, gateEverApproved, gateSpecFor, gatesApproved, gatesMissing, reattachGateSpecs, recordAllowed, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlOf, type GateKind } from "./toolAi";
 import { MODELS, OWNER_IDEA, countByCurrent, currentModelId, hasKey, modelInfo, projectsByCurrent } from "./models";
 import { firstShotNote, screenshotPath, testIssues, testTool, type ToolTest } from "./toolTest";
 // 伸びるものの傾向の週のまとめを、アイデア出し・採点・設計書に渡す（12/7 に運営者が決めた。viralTrends.ts）
@@ -2359,6 +2359,30 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
 
 // 決まりを添える仕組みの呼び名（経過・承認のカードに出す）
 export const GATE_LABEL: Record<GateKind, string> = { ai: "その場で AI", shared: "みんなで共有する保存" };
+
+// 作り直しで外れた決まりを、この案件で前に付けていた決まりで付け直す（運営者が案件の画面で押したとき。AI は呼ばない。#86。12/10）
+// 公開中の版なら、運営者が画面で見た決まりをそのまま承認して、公開サイトに出し直す。公開前の版なら付けるだけ（公開の承認のカードで確かめる）
+// digest: 画面で見せた、付け直したあとのコードと決まりの組み合わせの印（toolAi.ts の reattachCandidate）
+export async function reattachGates(projectId: number, digest: string): Promise<{ republished: boolean }> {
+  const p = getProject(projectId);
+  if (!p) throw new Error("案件が見つかりません");
+  const busy = buildingNow(p.id);
+  if (busy) throw new Error(`この案件は作業中です（${busy.what}）。終わってから付け直してください`);
+  const kinds = reattachGateSpecs(p, digest);
+  if (!kinds) throw new Error("ツールのコードか決まりが変わりました。画面を読み直してから、もう一度押してください");
+  const names = kinds.map((k) => GATE_LABEL[k]).join("・");
+  const live = !!p.public_slug && p.public_version === p.lp_version && p.stage !== "killed";
+  if (!live) {
+    logEvent(p.id, "human", "gate-reattach", `${names}の決まりを、前の版のものから第${p.lp_version}版のコードに付け直しました（公開の承認で確かめます）`);
+    return { republished: false };
+  }
+  const now = getProject(p.id)!;
+  const d = currentGateDigest(now);
+  if (!d || !approveGateSpecs(now, d)) throw new Error("付け直した決まりを承認できませんでした（この案件で使ってよい仕組みか、確かめてください）");
+  logEvent(p.id, "human", "gate-reattach", `${names}の決まりを、前の版のものから第${p.lp_version}版のコードに付け直して承認しました。公開サイトに出し直します`);
+  await announcePublish(p.id);
+  return { republished: true };
+}
 
 // 全自動で公開してよいか。だめなら理由を返す
 function autoPublishBlocked(p: ProjectRow, review: Review): string | null {

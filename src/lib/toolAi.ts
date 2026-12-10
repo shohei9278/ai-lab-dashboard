@@ -159,6 +159,41 @@ export function carryGateSpecs(p: Pick<ProjectRow, "id" | "needs" | "needs_done"
   return out;
 }
 
+// 決まりが抜けた仕組みに、この案件で前に付けていた決まりを付け直す案（承認したことのあるものを先に、その中で新しいもの）
+// 公開中の版の決まりが作り直しで外れたとき、AI に作り直させずに直すため（#86。12/10 に運営者が決めた）
+// digest: 付け直したあとの、コードと決まりの組み合わせの印（画面で見せたものと、押したときのものが同じかを確かめる）
+export function reattachCandidate(p: Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done">): { specs: Partial<GateSpec>; digest: string } | null {
+  const html = toolHtmlOf(p);
+  if (!html) return null;
+  const specs: Partial<GateSpec> = {};
+  for (const kind of gatesMissing(p)) {
+    const g = GATES[kind];
+    const rows = db().prepare(`SELECT spec FROM ${g.table} WHERE project_id = ? ORDER BY approved_at IS NULL, COALESCE(approved_at, at) DESC, at DESC`).all(p.id) as { spec: string }[];
+    for (const r of rows) {
+      let v: GateSpec[typeof kind] | string;
+      try { v = (g.parse as (x: unknown) => GateSpec[typeof kind] | string)(JSON.parse(r.spec)); } catch { continue; }
+      if (typeof v === "string") continue;
+      (specs as Record<GateKind, unknown>)[kind] = v;
+      break;
+    }
+  }
+  if (!Object.keys(specs).length) return null;
+  const now = (k: GateKind) => gateSpecFor(k, p.id, html)?.spec ?? null;
+  return { specs, digest: gateDigest(html, { ai: specs.ai ?? (now("ai") as ToolAiSpec | null), shared: specs.shared ?? (now("shared") as ToolSharedSpec | null) }) };
+}
+
+// 案を、今のツールのコードに付ける（承認はしない。付けた仕組みを返す）。印が画面で見せたものと違えば、何もせずに null
+export function reattachGateSpecs(p: Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done">, digest: string): GateKind[] | null {
+  return db().transaction(() => {
+    const c = reattachCandidate(p);
+    const html = toolHtmlOf(p);
+    if (!c || !html || c.digest !== digest) return null;
+    const kinds = (Object.keys(c.specs) as GateKind[]);
+    for (const k of kinds) replaceGateSpec(k, p.id, html, c.specs[k] as GateSpec[typeof k]);
+    return kinds;
+  })();
+}
+
 // 今のツールが窓口を使っているのに、決まりが添えられていない仕組み（この案件で使ってよいものだけ）
 // 公開サイトは決まりのない頼みに答えないので、このまま公開すると、その仕組み（順位・人数・その場の AI）が出ない
 export function gatesMissing(p: Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done">): GateKind[] {

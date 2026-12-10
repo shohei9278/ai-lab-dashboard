@@ -2,9 +2,9 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { decide, getProject, staticToolIssues, startDevUpload, toolGates, toolRules } from "../src/lib/loop";
+import { decide, getProject, reattachGates, staticToolIssues, startDevUpload, toolGates, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
-import { aiDigest, approveGateSpecs, carryGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gatesMissing, gatesSnapshot, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
+import { aiDigest, approveGateSpecs, carryGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gatesMissing, gatesSnapshot, reattachCandidate, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
 import { takeAiScript, takeSharedScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { answerToolShared, type ToolSharedDeps } from "../lp-site/src/lib/toolSharedServer";
@@ -385,4 +385,38 @@ test("AIがツールを作り直したら、前の版のコードに添えた共
   replaceGateSpec("shared", other, v1, s1);
   assert.deepEqual(carryGateSpecs(getProject(other)!, v1, v2), []);
   assert.deepEqual(gatesMissing(getProject(other)!), [], "使ってよくない案件は、抜けとして知らせない（窓口を使うこと自体をチェックが止める）");
+});
+
+test("作り直しで外れた決まりを、前の版のもので付け直す（AI は呼ばない）。公開中の版なら承認して公開の中身に入り、公開前の版は付けるだけ（#86。12/10 に運営者が決めた）", async () => {
+  const v1 = '<div>v1</div><script>window.labShared && window.labShared.score(10)</script>';
+  const v2 = '<div>v2</div><script>window.labShared && window.labShared.score(20)</script>';
+  const s1 = { score: { order: "desc" as const, min: 1, max: 100000 } };
+  const setup = (live: boolean) => {
+    const id = addProject({ needs: storeNeeds, needsDone: 1, html: v1 });
+    replaceGateSpec("shared", id, v1, s1);
+    assert.ok(approve(id));
+    // 承認していない、古い別の決まり（付け直すのは、承認したことのある方）
+    replaceGateSpec("shared", id, '<div>v0</div><script>labShared</script>', { score: { order: "asc", min: 0, max: 9 } });
+    db().prepare("UPDATE projects SET lp = ?, lp_version = 2, public_version = ?, public_slug = ?, stage = 'live' WHERE id = ?")
+      .run(JSON.stringify({ headline: "h", tool: { html: v2, shareText: "s" } }), live ? 2 : 1, `p${id}`, id);
+    return id;
+  };
+  const id = setup(true);
+  const c = reattachCandidate(getProject(id)!);
+  assert.deepEqual(c?.specs, { shared: s1 });
+  // 画面で見せたものと違う印では、何もしない
+  await assert.rejects(reattachGates(id, "違う印"), /画面を読み直して/);
+  assert.equal(gateSpecFor("shared", id, v2), null);
+  assert.deepEqual(await reattachGates(id, c!.digest), { republished: true });
+  assert.deepEqual(gateSpecFor("shared", id, v2), { spec: s1, approved: true });
+  assert.deepEqual(gatesMissing(getProject(id)!), []);
+  assert.equal(reattachCandidate(getProject(id)!), null, "付け直したら、カードは消える");
+  assert.deepEqual(withToolAi(getProject(id)!, JSON.parse(getProject(id)!.lp!)).tool?.shared, s1, "公開の中身に決まりが入る");
+  // 公開前の版は、付けるだけ（承認は公開の承認のカードで）
+  const draft = setup(false);
+  assert.deepEqual(await reattachGates(draft, reattachCandidate(getProject(draft)!)!.digest), { republished: false });
+  assert.deepEqual(gateSpecFor("shared", draft, v2), { spec: s1, approved: false });
+  // 前の版に決まりがない案件には、案を出さない
+  const none = addProject({ needs: storeNeeds, needsDone: 1, html: v2 });
+  assert.equal(reattachCandidate(getProject(none)!), null);
 });
