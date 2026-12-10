@@ -56,3 +56,28 @@ export function DeleteOutsideVoice({ id }: { id: number }) {
     </button>
   );
 }
+
+// 週の外の調べもの（日曜の夜に自動で動く）を今すぐ動かす。AIの費用がかかるので、押す前に確かめる
+export function RunOutsideScan({ estimate, running }: { estimate: string; running: boolean }) {
+  const { refresh } = useRouterRefresh();
+  const [msg, setMsg] = useState<string | null>(running ? "動いている途中です（数分かかります）" : null);
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <button
+        type="button"
+        disabled={running}
+        className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium disabled:opacity-50"
+        onClick={async () => {
+          if (!confirm(`週の外の調べものを今動かしますか？（AIの費用 ${estimate}）`)) return;
+          const res = await fetch("/api/outside-scan", { method: "POST" });
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          setMsg(res.ok ? "始めました。数分で「調べたこと」と提案箱に入ります" : data.error ?? "動かせませんでした");
+          refresh();
+        }}
+      >
+        今すぐ動かす
+      </button>
+      {msg && <span className="text-xs text-ink-2">{msg}</span>}
+    </div>
+  );
+}

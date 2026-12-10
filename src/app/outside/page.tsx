@@ -7,7 +7,8 @@ import { jstDateTime } from "@/lib/format";
 import { modelInfo } from "@/lib/models";
 import { CHOICE_LABEL, SOURCE_LABEL, listExternalVoices, listVoiceEffects, outsideSummaries } from "@/lib/outside";
 import { listResearch, type Finding } from "@/lib/research";
-import { AddOutsideVoice, DeleteOutsideVoice } from "./OutsideActions";
+import { AddOutsideVoice, DeleteOutsideVoice, RunOutsideScan } from "./OutsideActions";
+import { OUTSIDE_EST_USD, lastOutsideScan, outsideScanRunning } from "@/lib/outsideScan";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,7 @@ export default async function OutsidePage() {
   const all = listExternalVoices({ limit: 500 });
   const byId = new Map(all.map((v) => [v.id, v]));
   const research = listResearch(30);
+  const lastScan = lastOutsideScan();
   const rById = new Map(research.map((r) => [r.id, r]));
   const titles = new Map((db().prepare("SELECT id, title FROM projects").all() as { id: number; title: string }[]).map((p) => [p.id, p.title]));
   // 来た人には、利用者が書いた文と、あなたが聞いた声の中身を伏せる（選んだ項目と件数は出す）
@@ -73,7 +75,9 @@ export default async function OutsidePage() {
         <div>
           <h2 className="font-bold">調べたこと（{research.length}件）</h2>
           <p className="text-xs text-muted">朝会の担当AIが「今の判断に効くのに分からないこと」を1日1件まで決め、Webの公開情報で調べたものです。出典は、AIが実際に見たページだけを残しています。調べても分からなければ、保留のまま残します。</p>
+          <p className="text-xs text-muted">週の外の調べもの: 日曜の21時より後に、宣伝のやり方（似た遊びがどこで人を集めているか）と仕組みの改善（ほかの人のやり方）を1つずつ調べ、{owner ? "あなた" : "運営者"}宛ての提案を最大2件、提案箱に入れます。AIの採点や自動の依頼には入れません。{lastScan ? `前に動いたのは ${jstDateTime(lastScan)}。` : "まだ動いていません。"}</p>
         </div>
+        {owner && <RunOutsideScan estimate={OUTSIDE_EST_USD} running={outsideScanRunning()} />}
         {research.length ? (
           <ShowMore as="ul" initial={5} className="space-y-3">
             {research.map((r) => {

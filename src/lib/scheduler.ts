@@ -23,6 +23,7 @@ import { advanceMissing } from "./missingWait";
 import { maybeAutoAsk } from "./autoAsk";
 import { checkToolCheckJump } from "./toolCheckStats";
 import { maybeResearchWants } from "./wants";
+import { maybeOutsideScan } from "./outsideScan";
 import { checkFlowJump } from "./flowStats";
 import { evaluateImproveChecks } from "./improveCheck";
 import { autoDataRoutine } from "./dataRoutine";
@@ -220,6 +221,12 @@ async function tickNow() {
     maybeResearchWants();
   } catch (e) {
     logEvent(null, "system", "want-research-error", `欲しい仕組みの調べものでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 週の外の調べもの: 日曜の夜に、宣伝のやり方と仕組みの改善を外で調べ、運営者宛ての提案を最大2件入れる（AIの費用は 約0.3〜0.5ドル。outsideScan.ts。12/10 に運営者が決めた）
+  try {
+    maybeOutsideScan();
+  } catch (e) {
+    logEvent(null, "system", "outside-scan-error", `週の外の調べものでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 投稿についた反応を取り込む（計画を作る前に。1時間に1回）
   await syncReactions().catch(() => 0);

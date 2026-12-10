@@ -31,9 +31,9 @@ const FIX_WAIT = `-${FIX_WAIT_HOURS} hours`;
 const HUMAN_WAIT = `-${HUMAN_WAIT_HOURS} hours`;
 // 採点で頼むものの対象と点の条件（運営者の提案・見直しの守りの外で、5点以上。朝会の仮の点なら7点以上）。仕組みの詰まり（flowStats.ts）と共有する
 // アイデアの実験枠の足りない仕組みの提案（missing）も、採点されないので外す（運営者の提案と同じく1時間待って頼む。docs/design-idea-free.md の第3段）
-// 似た話題作の知らせ（similar）も外す。作り直すかは運営者が決める（採点もしない。weekly.ts の scoringExisting）
+// 似た話題作の知らせ（similar）と週の外の調べものの提案（outside）も外す。作り直すかは運営者が決める（採点もしない。weekly.ts の scoringExisting）
 // ? には REVIEW_SCENE を渡す。scene が NULL の見直しの提案は、NOT (...) が NULL になり対象に入らない（集計もそれに合わせる。PR #254 のレビューの指摘）
-export const SCORED_ASKABLE_SQL = `source NOT IN ('human', 'missing', 'similar') AND NOT (source = 'review' AND scene = ?) AND score >= ${AUTO_MIN_SCORE} AND (score_provisional = 0 OR score >= ${GROWTH_MIN_SCORE})`;
+export const SCORED_ASKABLE_SQL = `source NOT IN ('human', 'missing', 'similar', 'outside') AND NOT (source = 'review' AND scene = ?) AND score >= ${AUTO_MIN_SCORE} AND (score_provisional = 0 OR score >= ${GROWTH_MIN_SCORE})`;
 
 type Row = { id: number; title: string; scene: string; score: number | null; source?: string; score_provisional?: number };
 export type AutoKind = "auto-fix" | "auto-growth" | "auto-box";

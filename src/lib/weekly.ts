@@ -281,9 +281,10 @@ export function applyMeetingScore(id: number, score: number): boolean {
 // - Claude Code に頼んだもの（PR ができる前に低評価で見送りになると、マージしても「やった」にならない。PR #126 の ai-review の指摘）
 // - コードの見直しのルーティンが入れた「守り」（直すべき所）。採点の観点が「訪問・登録・利用に効くか」なので、コードの直しは低い点になりやすく、運営者が見る前に見送りや、まとめての消し込みになっていた（見直しのルーティンの1回目が見つけた）
 // - 似た話題作の知らせ（similarWorks.ts）。作り直すかを運営者に聞くためのもので、AIの点で見送ったり頼んだりしない（朝会の仮の採点で4.3点になり、運営者が見る前に見送られた。12/10 に運営者が見つけた）
+// - 週の外の調べもの（outsideScan.ts）の提案。運営者が通すかを決める（12/10 に運営者が決めた）
 // 見直しの「攻め」（足すとよい機能）は採点する。点の高いものを自動でルーティンに頼むため（autoAsk.ts）
 export function scoringExisting(): RequestRow[] {
-  return db().prepare("SELECT * FROM plan_requests WHERE status = 'open' AND source NOT IN ('human', 'similar') AND NOT (source = 'review' AND COALESCE(scene, '') != ?) AND (source != 'meeting' OR scene LIKE '臨時会議%') AND (created_at >= datetime('now', '-8 days') OR score IS NULL OR score_provisional = 1) AND ai_fix_at IS NULL").all(GROWTH_SCENE) as RequestRow[];
+  return db().prepare("SELECT * FROM plan_requests WHERE status = 'open' AND source NOT IN ('human', 'similar', 'outside') AND NOT (source = 'review' AND COALESCE(scene, '') != ?) AND (source != 'meeting' OR scene LIKE '臨時会議%') AND (created_at >= datetime('now', '-8 days') OR score IS NULL OR score_provisional = 1) AND ai_fix_at IS NULL").all(GROWTH_SCENE) as RequestRow[];
 }
 
 export function adjustScores(items: { who: string; score: number }[][]): number[] {
