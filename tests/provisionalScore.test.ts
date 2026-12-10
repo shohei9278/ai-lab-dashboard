@@ -106,6 +106,21 @@ test("自動の依頼: 仮の点は7点以上のときだけ頼み、理由に�
   assert.equal(nextAutoAsk()?.row.id, mid);
 });
 
+test("似た話題作の知らせは、朝会の仮の採点・定例会議の採点に入れず、前に付いた点でも見送りも自動の依頼もしない（作り直すかは運営者が決める。12/10 に運営者が見つけた）", () => {
+  db().exec("DELETE FROM plan_requests");
+  const similar = add("#93 に似た話題作", { source: "similar", scene: "話題作 221" });
+  const other = add("ほかの提案");
+  assert.deepEqual(unscoredProposals().map((r) => r.id), [other]);
+  assert.ok(!scoringExisting().some((r) => r.id === similar));
+  // この直しの前に仮の点が付いていたもの
+  db().prepare("UPDATE plan_requests SET score = 4.3, score_provisional = 1 WHERE id = ?").run(similar);
+  db().prepare("DELETE FROM plan_requests WHERE id = ?").run(other);
+  assert.equal(declineLowProvisional(), 0);
+  assert.equal(row(similar).status, "open");
+  db().prepare("UPDATE plan_requests SET score = 9, score_provisional = 0, created_at = datetime('now', '-3 days') WHERE id = ?").run(similar);
+  assert.equal(nextAutoAsk(), null);
+});
+
 test("定例会議: 仮の点の提案は、入って8日より前でも採点し直す（正式な点にする）", () => {
   db().exec("DELETE FROM plan_requests");
   const old = add("古いが仮の点", { score: 6, ago: "-20 days" });
