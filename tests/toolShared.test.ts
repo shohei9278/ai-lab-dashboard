@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { decide, getProject, staticToolIssues, startDevUpload, toolGates, toolRules } from "../src/lib/loop";
 import { withToolAi } from "../src/lib/publish";
-import { aiDigest, approveGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gatesSnapshot, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
+import { aiDigest, approveGateSpecs, carryGateSpecs, currentGateDigest, gateSpecFor, gatesApproved, gatesMissing, gatesSnapshot, gateEverApproved, replaceAiSpec, replaceGateSpec, sharedAllowed, toolHtmlForFix } from "../src/lib/toolAi";
 import { takeAiScript, takeSharedScript } from "../lp-site/src/lp/htmlDom";
 import { normalizeLp } from "../lp-site/src/lp/content";
 import { answerToolShared, type ToolSharedDeps } from "../lp-site/src/lib/toolSharedServer";
@@ -13,6 +13,7 @@ import { toolAiSpecOf } from "../lp-site/src/lp/toolAi";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { NEED_KINDS } from "../src/lib/needs";
 import { launch } from "../src/lib/freePage";
+import { pendingApprovals } from "../src/lib/views";
 
 // みんなで共有する保存（docs/design-tool-limits.md の ①）。Supabase は差し替えて確かめる
 
@@ -354,4 +355,34 @@ test("設問ごとの答え（polls）: 書き込む頼みかの判定・穴の�
   assert.deepEqual(await answerToolShared(body({ op: "tally" }), deps), { ok: false, reason: "failed" }, "行の長さがそろわない表");
   const ok = await answerToolShared(body({ op: "tally" }), { ...deps, tally: async () => [[1, 0, 0], [0, 1, 0]] });
   assert.equal(ok.ok && ok.op, "tally");
+});
+
+test("AIがツールを作り直したら、前の版のコードに添えた共有の保存の決まりを新しいコードにも添える（承認は取り直す。#86 の第2版で順位と人数が出なくなった。12/10 に運営者が見つけた）", () => {
+  const v1 = '<div>v1</div><script>window.labShared && window.labShared.score(10)</script>';
+  const v2 = '<div>v2</div><script>window.labShared && window.labShared.score(20)</script>';
+  const id = addProject({ needs: storeNeeds, needsDone: 1, html: v1 });
+  const s1 = { score: { order: "desc" as const, min: 1, max: 100000 } };
+  replaceGateSpec("shared", id, v1, s1);
+  assert.ok(approve(id));
+  // 作り直した版（決まりなし）にすると、窓口を使っているのに決まりがない
+  db().prepare("UPDATE projects SET lp = ? WHERE id = ?").run(JSON.stringify({ headline: "h", tool: { html: v2, shareText: "s" } }), id);
+  assert.deepEqual(gatesMissing(getProject(id)!), ["shared"]);
+  // 公開の承認のカードで、運営者にだけ知らせる（前に承認したことがあるので、作り直しで外れたと分かる）
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason) VALUES (?, 'publish', 'p', 'r')").run(id);
+  assert.deepEqual(pendingApprovals(id, true).find((a) => a.kind === "publish")?.gateMissing, { labels: ["みんなで共有する保存"], ever: true });
+  assert.equal(pendingApprovals(id, false).find((a) => a.kind === "publish")?.gateMissing, undefined);
+  // 前の版の決まりを引き継ぐと、抜けはなくなり、承認待ちになる（承認は引き継がない）
+  assert.deepEqual(carryGateSpecs(getProject(id)!, v1, v2), ["shared"]);
+  assert.deepEqual(gateSpecFor("shared", id, v2), { spec: s1, approved: false });
+  assert.deepEqual(gatesMissing(getProject(id)!), []);
+  assert.equal(pendingApprovals(id, true).find((a) => a.kind === "publish")?.gateMissing, undefined);
+  assert.equal(gatesApproved(getProject(id)!), false, "承認し直すまで、自動では差し替えない");
+  // すでに決まりがある・窓口を使っていない・前の版に決まりがない・使ってよくない案件では、何もしない
+  assert.deepEqual(carryGateSpecs(getProject(id)!, v1, v2), []);
+  assert.deepEqual(carryGateSpecs(getProject(id)!, v1, "<div>使わない</div>"), []);
+  assert.deepEqual(carryGateSpecs(getProject(id)!, "<div>前の版にも決まりなし</div>", '<script>window.labShared.score(1)</script>'), []);
+  const other = addProject({ needs: storeNeeds, needsDone: 0, html: v1 });
+  replaceGateSpec("shared", other, v1, s1);
+  assert.deepEqual(carryGateSpecs(getProject(other)!, v1, v2), []);
+  assert.deepEqual(gatesMissing(getProject(other)!), [], "使ってよくない案件は、抜けとして知らせない（窓口を使うこと自体をチェックが止める）");
 });

@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import { db, type ProjectRow } from "./db";
 import { needsOf, type NeedKind } from "./needs";
-import { toolAiSpecOf, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
-import { toolSharedSpecOf, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
+import { toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
+import { toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 
 // ツールが外の仕組みを使うときの許可（docs/design-tool-limits.md の「共通の作り」）。その場で AI を呼ぶ（③）と、みんなで共有する保存（①）で同じ仕組みを使う
 // - 使ってよい案件: アイデアの「要るもの」にその仕組みがあり、人が「済み」にした案件だけ（markNeedsDone。ツールを作る流れからは変えられない）
@@ -138,6 +138,34 @@ export function replaceGateSpec<K extends GateKind>(kind: K, projectId: number, 
   };
 }
 export const replaceAiSpec = (projectId: number, html: string, spec: ToolAiSpec | null) => replaceGateSpec("ai", projectId, html, spec);
+
+// コードがその仕組みの窓口（window.labAi・window.labShared）を使っているか
+const USES: Record<GateKind, (html: string) => boolean> = { ai: usesToolAi, shared: usesToolShared };
+
+// AIがツールを作り直したときに、前の版のコードに添えてあった決まりを、新しいコードにも添える（承認は引き継がない。公開の承認で人が確かめ直す）
+// 決まりはコード（HTML のハッシュ）ごとに持つので、引き継がないと、窓口を使っているのに決まりがない版になり、公開サイトでその仕組みが黙って使えなくなる
+// （#86 の第2版で、みんなの記録の順位と人数が出なくなった。12/10 に運営者が見つけた）
+// 新しいコードに決まりがすでにある・窓口を使っていない・この案件で使ってよくない仕組みは、何もしない。引き継いだ仕組みを返す
+export function carryGateSpecs(p: Pick<ProjectRow, "id" | "needs" | "needs_done">, prevHtml: string | undefined, html: string): GateKind[] {
+  if (!prevHtml || prevHtml === html) return [];
+  const out: GateKind[] = [];
+  for (const kind of KINDS) {
+    if (!USES[kind](html) || !gateAllowed(kind, p) || gateSpecFor(kind, p.id, html)) continue;
+    const prev = gateSpecFor(kind, p.id, prevHtml);
+    if (!prev) continue;
+    replaceGateSpec(kind, p.id, html, prev.spec);
+    out.push(kind);
+  }
+  return out;
+}
+
+// 今のツールが窓口を使っているのに、決まりが添えられていない仕組み（この案件で使ってよいものだけ）
+// 公開サイトは決まりのない頼みに答えないので、このまま公開すると、その仕組み（順位・人数・その場の AI）が出ない
+export function gatesMissing(p: Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done">): GateKind[] {
+  const html = toolHtmlOf(p);
+  if (!html) return [];
+  return KINDS.filter((k) => USES[k](html) && gateAllowed(k, p) && !gateSpecFor(k, p.id, html));
+}
 
 // 決まりを書き換えた回数の番号（コードごと。決まりの行を消しても残るよう、別の表に持つ）
 function bumpRev(kind: GateKind, projectId: number, hash: string): number {

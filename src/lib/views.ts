@@ -7,7 +7,8 @@ import { toolAssets } from "./toolAssets";
 import { sampleRows, type DeepSpec } from "./deep";
 import { dataAutoWork, dataWait, dataWorking, specOf } from "./dataRoutine";
 import { autoWork, toolRoutineView } from "./toolRoutine";
-import { gatesSnapshot } from "./toolAi";
+import { gateEverApproved, gatesMissing, gatesSnapshot } from "./toolAi";
+import { GATE_LABEL } from "./loop";
 
 // 公開の承認に出す、ツールに添えた決まり（その場で AI の指示・共有の保存の選択肢など。toolAi.ts）。AIが書いたものなので、運営者にだけ渡す
 // 承認すると、今のツールのコードとこの決まりの組み合わせを承認する（承認済みなら approved）。digest は、そのときに送る組み合わせの印
@@ -19,6 +20,14 @@ function gatesView(projectId: number): ApprovalView["gates"] {
     ...(g.ai ? { ai: { ...g.ai.spec, approved: g.ai.approved } } : {}),
     ...(g.shared ? { shared: { ...g.shared.spec, approved: g.shared.approved } } : {}),
   };
+}
+
+// 公開の承認に出す、窓口を使っているのに決まりが添えられていない仕組み（toolAi.ts の gatesMissing）。運営者にだけ渡す
+// ever: この案件で、前に決まりを承認したことがある（作り直しで外れた）
+function gateMissingView(projectId: number): ApprovalView["gateMissing"] {
+  const p = db().prepare("SELECT id, lp, needs, needs_done FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done"> | undefined;
+  const missing = p ? gatesMissing(p) : [];
+  return missing.length ? { labels: missing.map((k) => GATE_LABEL[k]), ever: gateEverApproved(projectId) } : undefined;
 }
 
 // じっくり案件の開発待ちに出すもの。設計書と依頼文はAIの出力なので、運営者にだけ渡す
@@ -90,6 +99,7 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       data: r.kind === "data" ? dataView(r, owner) : undefined,
       dev: r.kind === "dev" ? devView(r.project_id, r.payload, owner, r) : undefined,
       gates: r.kind === "publish" && owner ? gatesView(r.project_id) : undefined,
+      gateMissing: r.kind === "publish" && owner ? gateMissingView(r.project_id) : undefined,
       decision: d ? { confidence: d.confidence, nextAction: d.next_action } : undefined,
       review,
       totals: t ? { visits: t.visits, signups: t.signups, rate: t.rate, adSpendJpy: t.adSpendJpy, simulated: t.simulated } : undefined,
