@@ -35,3 +35,20 @@ test("maskSnsUrls: 大文字のスキームと、区切り記号のあとに続�
   assert.equal(maskSnsUrls('"https://x.com./someone/status/123"を参照'), `"${SNS_HIDDEN}"を参照`);
   assert.equal(maskSnsUrls("<https://example.com/a>を参照"), "<https://example.com/a>を参照");
 });
+
+test("maskSnsUrls: 全角の括弧のすぐあとに続く文は残す", () => {
+  assert.equal(maskSnsUrls("〈https://x.com/someone/status/123〉を参照"), `〈${SNS_HIDDEN}〉を参照`);
+  assert.equal(maskSnsUrls("【https://x.com/someone/status/123】を参照"), `【${SNS_HIDDEN}】を参照`);
+  assert.equal(maskSnsUrls("《https://x.com/someone/status/123》を参照"), `《${SNS_HIDDEN}》を参照`);
+  assert.equal(maskSnsUrls("［https://x.com/someone/status/123］を参照"), `［${SNS_HIDDEN}］を参照`);
+  assert.equal(maskSnsUrls("〈https://example.com/a〉を参照"), "〈https://example.com/a〉を参照");
+});
+
+test("maskSnsUrls: URLの中の対応の取れた半角の括弧はURLの一部、外を囲む括弧は残す", () => {
+  assert.equal(maskSnsUrls("見て https://x.com/someone/status/123?label=(someone) です"), `見て ${SNS_HIDDEN} です`);
+  assert.equal(maskSnsUrls("(https://x.com/someone/status/123?label=(someone))を参照"), `(${SNS_HIDDEN})を参照`);
+  assert.equal(maskSnsUrls("(https://x.com/someone/status/123)を参照"), `(${SNS_HIDDEN})を参照`);
+  assert.equal(maskSnsUrls("[https://x.com/a/status/1?q=[b]]を参照"), `[${SNS_HIDDEN}]を参照`);
+  assert.equal(maskSnsUrls("参考 https://example.com/a_(b)。次"), "参考 https://example.com/a_(b)。次");
+  assert.equal(maskSnsUrls("見て https://x.com/someone/status/123. 次"), `見て ${SNS_HIDDEN}. 次`);
+});

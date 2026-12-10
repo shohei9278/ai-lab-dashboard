@@ -41,5 +41,28 @@ export function isSnsPostUrl(url: string): boolean {
   return SNS_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
 }
 export const SNS_HIDDEN = "（デモ表示）SNSの投稿は伏せています";
-// 文の中のSNSの投稿のURLを伏せる（似た話題作の知らせの how など）。スキームの大文字・小文字は区別しない。山括弧・引用符・かっこはURLの終わりとして扱い、その後の文は残す
-export const maskSnsUrls = (s: string) => s.replace(/https?:\/\/[^\s<>"'`（）()「」『』［］、。]+/gi, (u) => (isSnsPostUrl(u) ? SNS_HIDDEN : u));
+// 文の中のSNSの投稿のURLを伏せる（似た話題作の知らせの how など）。スキームの大文字・小文字は区別しない
+// URLの終わり: 空白・山括弧・引用符と、全角の記号（〈〉【】「」（）、。など。U+3000〜303F・U+FF00〜FF65）の手前。
+// 半角の ( ) [ ] は、URLの中で対応が取れていればURLの一部（?label=(someone) など）、対応の取れない閉じ括弧はURLを囲む括弧として、その手前で終える。
+// 末尾の . , ; : ! ? は文の区切りとして残す
+const URL_CANDIDATE = /https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uff65]+/gi;
+function urlEnd(s: string): number {
+  const stack: string[] = [];
+  let end = s.length;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "(" || c === "[") stack.push(c === "(" ? ")" : "]");
+    else if (c === ")" || c === "]") {
+      if (stack[stack.length - 1] !== c) { end = i; break; }
+      stack.pop();
+    }
+  }
+  while (end > 0 && /[.,;:!?]/.test(s[end - 1])) end--;
+  return end;
+}
+export const maskSnsUrls = (s: string) =>
+  s.replace(URL_CANDIDATE, (m) => {
+    const end = urlEnd(m);
+    const u = m.slice(0, end);
+    return (isSnsPostUrl(u) ? SNS_HIDDEN : u) + m.slice(end);
+  });
