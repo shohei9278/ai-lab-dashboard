@@ -97,7 +97,7 @@ async function askProposal(kind: OutsideKind, r: ResearchRow, call: Call): Promi
     purpose: "週の外の調べもの（案）",
     modelId: OUTSIDE_MODEL,
     system: `あなたは、小さな Web の遊び・ツールを作る会社の担当です。外の調べものの結果から、運営者に出す提案を1件だけ書きます（${kind === "promo" ? "宣伝のやり方" : "仕組みの改善"}）。
-- 調べた結果に根拠があるものだけにする。根拠にした「分かったこと」の番号を sources に書く（1つ以上）。根拠が弱い・今の仕組みにもうある・前に出した案と同じなら、proposal は null にする
+- 調べた結果に根拠があるものだけにする。根拠にした「分かったこと」の番号を sources に書く（1〜3個）。根拠が弱い・今の仕組みにもうある・前に出した案と同じなら、proposal は null にする
 - ${kind === "promo" ? "まだ試していない場所・やり方を、1週間で小さく試せる形にする" : "「こうするともっと良いかも」くらいの軽い案でよい。今の仕組みのどの部分をどう変えるかを書く"}
 - 決めるのは運営者。自動では動かない前提で書く
 ${RULES}
@@ -132,8 +132,9 @@ export async function runOutsideScan(opts: { call?: Call; run?: Run; manual?: bo
         if (r.status !== "answered" || !f.length) continue;
         const d = await askProposal(kind, r, call);
         if (!d) continue;
-        // 案が根拠にした「分かったこと」の出典だけを載せる。番号が合わない案は入れない（PR #379 の ai-review の指摘）
-        const used = [...new Set(d.sources)].filter((n) => n >= 1 && n <= f.length).map((n) => f[n - 1]);
+        // 案が根拠にした「分かったこと」の出典を、すべて載せる。番号がない・1つでも合わない案は入れない（根拠を確かめられないため。PR #379 の ai-review の指摘）
+        const nums = [...new Set(d.sources)];
+        const used = nums.every((n) => n >= 1 && n <= f.length) ? nums.map((n) => f[n - 1]) : [];
         if (!used.length) {
           logEvent(null, "system", "outside-scan-error", `週の外の調べもの（${OUTSIDE_KINDS[kind].label}）: 案の根拠の番号が調べた結果と合わないので、提案箱に入れませんでした`);
           continue;
@@ -142,7 +143,7 @@ export async function runOutsideScan(opts: { call?: Call; run?: Run; manual?: bo
           title: d.title, target: "human", source: "outside", proposer: OUTSIDE_MODEL, scene: OUTSIDE_KINDS[kind].scene, refId: id,
           // 費用・アカウントは、似た提案の判定（題と how の言葉の重なり。voices.ts）に入らない why に書く（決まった言い回しで、別の案どうしが似ていると見なされないように）
           how: `${d.what}\n測り方: ${d.measure}\nやめる: ${d.stop}`,
-          why: `${d.why}\n費用: ${d.cost} / アカウント・契約: ${d.account}\n出典: ${used.slice(0, 2).map((x) => x.url).join(" ")}`,
+          why: `${d.why}\n費用: ${d.cost} / アカウント・契約: ${d.account}\n出典: ${used.map((x) => x.url).join(" ")}`,
         });
       } catch (e) {
         logEvent(null, "system", "outside-scan-error", `週の外の調べもの（${OUTSIDE_KINDS[kind].label}）でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));

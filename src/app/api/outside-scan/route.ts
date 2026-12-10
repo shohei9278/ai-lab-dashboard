@@ -9,6 +9,7 @@ export async function GET() {
 // 週の外の調べものを今すぐ動かす（運営者だけ。来訪者の POST は入口で 403。AIの費用がかかる）
 export async function POST() {
   const blocked = startOutsideScanNow();
-  if (blocked) return NextResponse.json({ error: blocked }, { status: 409 });
+  // 動いている途中で断ったときは running を付ける（画面が終わるのを待てるように。PR #379 の ai-review の指摘）
+  if (blocked) return NextResponse.json({ error: blocked, running: outsideScanRunning() }, { status: 409 });
   return NextResponse.json({ ok: true });
 }

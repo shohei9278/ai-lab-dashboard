@@ -69,7 +69,8 @@ export function RunOutsideScan({ estimate, running }: { estimate: string; runnin
       const r = (await fetch("/api/outside-scan").then((x) => x.json()).catch(() => null)) as { running?: boolean } | null;
       if (r && r.running === false) {
         setBusy(false);
-        setMsg("終わりました。結果は「調べたこと」と提案箱にあります（分からなかったときは、提案は入りません）");
+        // 結果があったかは分からない（失敗でも終わる）ので、断定しない（PR #379 の ai-review の指摘）
+        setMsg("終わりました。一覧を読み直しました（入った提案は提案箱、失敗は動きの記録にあります）");
         refresh();
       }
     }, 5000);
@@ -84,8 +85,12 @@ export function RunOutsideScan({ estimate, running }: { estimate: string; runnin
         onClick={async () => {
           if (!confirm(`週の外の調べものを今動かしますか？（AIの費用 ${estimate}）`)) return;
           const res = await fetch("/api/outside-scan", { method: "POST" });
-          const data = (await res.json().catch(() => ({}))) as { error?: string };
-          if (!res.ok) return setMsg(data.error ?? "動かせませんでした");
+          const data = (await res.json().catch(() => ({}))) as { error?: string; running?: boolean };
+          if (!res.ok) {
+            // ほかの回（日曜の自動・別の画面）が動いている途中なら、その回が終わるのを待つ
+            if (data.running) setBusy(true);
+            return setMsg(data.error ?? "動かせませんでした");
+          }
           setBusy(true);
           setMsg("始めました。数分かかります");
         }}

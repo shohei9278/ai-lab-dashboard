@@ -67,11 +67,14 @@ test("外の調べものの提案は、朝会の仮の採点・定例会議の�
 
 test("外の調べもの: 出典には、案が根拠にした「分かったこと」の出典だけを載せ、番号が合わない案は入れない（PR #379 の ai-review の指摘）", async () => {
   reset();
-  await runOutsideScan({ call: fakeCall([], [draft("ゲームの投稿サイトに出す", "試すこと", "来訪", "2週で来訪0なら", [2]), draft("朝会の材料に外の例を足す", "外の例を渡す", "回数", "4週", [7])]), run: fakeRun("answered") });
+  await runOutsideScan({ call: fakeCall([], [draft("ゲームの投稿サイトに出す", "試すこと", "来訪", "2週で来訪0なら", [2]), draft("朝会の材料に外の例を足す", "外の例を渡す", "回数", "4週", [2, 7])]), run: fakeRun("answered") });
   const rows = db().prepare("SELECT why FROM plan_requests ORDER BY id").all() as { why: string }[];
-  assert.equal(rows.length, 1);
+  assert.equal(rows.length, 1, "合う番号と合わない番号が混ざった案も入れない");
   assert.match(rows[0].why, /出典: https:\/\/example\.com\/b$/);
   assert.ok(db().prepare("SELECT 1 FROM events WHERE kind = 'outside-scan-error' AND message LIKE '%根拠の番号%'").get());
+  reset();
+  await runOutsideScan({ call: fakeCall([], [draft("ゲームの投稿サイトに出す", "試すこと", "来訪", "2週で来訪0なら", [1, 2]), { proposal: null }]), run: fakeRun("answered") });
+  assert.match((db().prepare("SELECT why FROM plan_requests").get() as { why: string }).why, /出典: https:\/\/example\.com\/a https:\/\/example\.com\/b$/, "根拠にした出典はすべて載せる");
 });
 
 test("外の調べもの: 緊急停止の間は、手で動かしても始めず、理由を返す（PR #379 の ai-review の指摘）", () => {
@@ -99,10 +102,11 @@ test("外の調べもの: 日曜の21時（日本時間）より後に、週に1
   // 手で動かした回があっても、日曜の自動の回は動く
   await runOutsideScan({ ...opts, manual: true });
   stamp(sun(19));
+  const before = (db().prepare("SELECT COALESCE(MAX(id), 0) AS n FROM events").get() as { n: number }).n;
   assert.equal(maybeOutsideScan(sun(21), opts), true);
   await done();
   stamp(sun(21));
-  assert.ok(db().prepare("SELECT 1 FROM events WHERE kind = 'outside-scan-error'").get(), "失敗は記録する");
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE kind = 'outside-scan-error' AND id > ?").get(before), "自動の回の失敗を記録する");
   assert.equal(maybeOutsideScan(sun(23), opts), false, "失敗しても、同じ週の2回目は動かない");
   assert.equal(maybeOutsideScan(sun(21) + 7 * 86_400_000, opts), true, "翌週の日曜は動く");
   await done();
