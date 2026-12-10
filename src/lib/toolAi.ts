@@ -159,10 +159,23 @@ export function carryGateSpecs(p: Pick<ProjectRow, "id" | "needs" | "needs_done"
   return out;
 }
 
+// 決まりの付け直しで見る案件の項目
+type ReattachTarget = Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done" | "public_slug" | "public_version" | "lp_version" | "stage">;
+// 今の版が公開中か（付け直したら、承認して公開サイトに出し直す）
+export const reattachLive = (p: Pick<ProjectRow, "public_slug" | "public_version" | "lp_version" | "stage">) => !!p.public_slug && p.public_version === p.lp_version && p.stage !== "killed";
+
+// 今のコードに付いている決まりのうち、まだ承認していない仕組み
+export function pendingGateKinds(p: Pick<ProjectRow, "id" | "lp">): GateKind[] {
+  const html = toolHtmlOf(p);
+  return html ? KINDS.filter((k) => { const s = gateSpecFor(k, p.id, html); return !!s && !s.approved; }) : [];
+}
+
 // 決まりが抜けた仕組みに、この案件で前に付けていた決まりを付け直す案（承認したことのあるものを先に、その中で新しいもの）
 // 公開中の版の決まりが作り直しで外れたとき、AI に作り直させずに直すため（#86。12/10 に運営者が決めた）
-// digest: 付け直したあとの、コードと決まりの組み合わせの印（画面で見せたものと、押したときのものが同じかを確かめる）
-export function reattachCandidate(p: Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done">): { specs: Partial<GateSpec>; digest: string } | null {
+// - live: 公開中の版か（押すと、付け直した決まりを承認して出し直す）。公開中の版で、ほかに承認していない決まりが付いているときは案を出さない
+//   （承認すると、カードに出していない決まりまで承認してしまうため。PR #385 の ai-review の指摘）
+// - digest: 付け直したあとのコードと決まりの組み合わせに、付け直す仕組みと、承認して出し直すかを足した印（画面で見せたものと、押したときのものが同じかを確かめる）
+export function reattachCandidate(p: ReattachTarget): { specs: Partial<GateSpec>; kinds: GateKind[]; live: boolean; digest: string } | null {
   const html = toolHtmlOf(p);
   if (!html) return null;
   const specs: Partial<GateSpec> = {};
@@ -177,21 +190,31 @@ export function reattachCandidate(p: Pick<ProjectRow, "id" | "lp" | "needs" | "n
       break;
     }
   }
-  if (!Object.keys(specs).length) return null;
+  const kinds = KINDS.filter((k) => !!specs[k]);
+  if (!kinds.length) return null;
+  const live = reattachLive(p);
+  if (live && pendingGateKinds(p).length) return null;
   const now = (k: GateKind) => gateSpecFor(k, p.id, html)?.spec ?? null;
-  return { specs, digest: gateDigest(html, { ai: specs.ai ?? (now("ai") as ToolAiSpec | null), shared: specs.shared ?? (now("shared") as ToolSharedSpec | null) }) };
+  const combo = gateDigest(html, { ai: specs.ai ?? (now("ai") as ToolAiSpec | null), shared: specs.shared ?? (now("shared") as ToolSharedSpec | null) });
+  const digest = crypto.createHash("sha256").update(`${combo}\n${kinds.join(",")}\n${live ? "live" : "draft"}`).digest("hex");
+  return { specs, kinds, live, digest };
 }
 
-// 案を、今のツールのコードに付ける（承認はしない。付けた仕組みを返す）。印が画面で見せたものと違えば、何もせずに null
-export function reattachGateSpecs(p: Pick<ProjectRow, "id" | "lp" | "needs" | "needs_done">, digest: string): GateKind[] | null {
+// 案を、今のツールのコードに付ける（承認はしない）。付けた仕組みと、公開中の版かを返す。印が画面で見せたものと違えば、何もせずに null
+export function reattachGateSpecs(p: ReattachTarget, digest: string): { kinds: GateKind[]; live: boolean } | null {
   return db().transaction(() => {
     const c = reattachCandidate(p);
     const html = toolHtmlOf(p);
     if (!c || !html || c.digest !== digest) return null;
-    const kinds = (Object.keys(c.specs) as GateKind[]);
-    for (const k of kinds) replaceGateSpec(k, p.id, html, c.specs[k] as GateSpec[typeof k]);
-    return kinds;
+    for (const k of c.kinds) replaceGateSpec(k, p.id, html, c.specs[k] as GateSpec[typeof k]);
+    return { kinds: c.kinds, live: c.live };
   })();
+}
+
+// 付け直した決まりを外す（承認や出し直しに失敗したとき、カードからやり直せるように）
+export function detachGateSpecs(p: Pick<ProjectRow, "id" | "lp">, kinds: GateKind[]): void {
+  const html = toolHtmlOf(p);
+  if (html) for (const k of kinds) replaceGateSpec(k, p.id, html, null);
 }
 
 // 今のツールが窓口を使っているのに、決まりが添えられていない仕組み（この案件で使ってよいものだけ）

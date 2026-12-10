@@ -189,7 +189,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           ].filter(Boolean).join(" / ") }] : []),
           ...(c.specs.ai ? [{ label: GATE_LABEL.ai, detail: `AIへの指示「${c.specs.ai.instruction}」・入力${c.specs.ai.inputMax}文字まで・答え${c.specs.ai.outputMax}文字まで` }] : []),
         ];
-        return <ReattachGateCard id={p.id} items={items} digest={c.digest} live={!!p.public_slug && p.public_version === p.lp_version && p.stage !== "killed"} />;
+        return <ReattachGateCard id={p.id} items={items} digest={c.digest} live={c.live} />;
       })()}
       {!owner && p.stage === "hold" && (
         <div className="card p-4 text-sm text-ink-2">集客なし（{p.hold_until ? `${p.hold_until}まで` : "再開日なし"}）。ページは公開したまま開けます。宣伝と判断を止めています。</div>
