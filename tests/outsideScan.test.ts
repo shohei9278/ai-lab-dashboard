@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
-import { maybeOutsideScan, outsideScanRunning, runOutsideScan, startOutsideScanNow, type Call } from "../src/lib/outsideScan";
+import { WHY_MAX, maybeOutsideScan, outsideScanRunning, proposalWhy, runOutsideScan, startOutsideScanNow, type Call } from "../src/lib/outsideScan";
 import { declineLowProvisional, unscoredProposals } from "../src/lib/provisionalScore";
 import { nextAutoAsk } from "../src/lib/autoAsk";
 import { scoringExisting } from "../src/lib/weekly";
@@ -75,6 +75,10 @@ test("外の調べもの: 出典には、案が根拠にした「分かったこ
   reset();
   await runOutsideScan({ call: fakeCall([], [draft("ゲームの投稿サイトに出す", "試すこと", "来訪", "2週で来訪0なら", [1, 2]), { proposal: null }]), run: fakeRun("answered") });
   assert.match((db().prepare("SELECT why FROM plan_requests").get() as { why: string }).why, /出典: https:\/\/example\.com\/a https:\/\/example\.com\/b$/, "根拠にした出典はすべて載せる");
+  // 番号は1〜3個で、重なりなし（4個以上・重なりのある案は入れない）
+  reset();
+  await runOutsideScan({ call: fakeCall([], [draft("ゲームの投稿サイトに出す", "試すこと", "来訪", "2週で来訪0なら", [1, 2, 1, 2]), draft("朝会の材料に外の例を足す", "外の例を渡す", "回数", "4週", [])]), run: fakeRun("answered") });
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM plan_requests").get() as { n: number }).n, 0);
 });
 
 test("外の調べもの: 緊急停止の間は、手で動かしても始めず、理由を返す（PR #379 の ai-review の指摘）", () => {
@@ -110,4 +114,18 @@ test("外の調べもの: 日曜の21時（日本時間）より後に、週に1
   assert.equal(maybeOutsideScan(sun(23), opts), false, "失敗しても、同じ週の2回目は動かない");
   assert.equal(maybeOutsideScan(sun(21) + 7 * 86_400_000, opts), true, "翌週の日曜は動く");
   await done();
+});
+
+test("外の調べもの: 理由の欄は400字に収め、出典の URL を途中で切らない（長いときは理由の文を短くし、それでも入らない出典は後ろから外す。本番の1回目で URL が切れた）", () => {
+  const long = (n: number) => `https://example.com/${"a".repeat(n)}`;
+  const d = { why: "根拠".repeat(150), cost: "無料", account: "要らない" };
+  const w = proposalWhy(d, [long(80), long(80), long(80)]);
+  assert.ok(w.length <= WHY_MAX, `${w.length}`);
+  assert.ok(w.endsWith(long(80)));
+  assert.match(w, /^根拠/);
+  // 出典だけで入りきらないときは、後ろから外す（URL の途中では切らない）
+  const w2 = proposalWhy(d, [long(150), long(150), long(150)]);
+  assert.ok(w2.length <= WHY_MAX);
+  assert.equal((w2.match(/https:\/\/example\.com\/a+/g) ?? []).every((u) => u === long(150)), true);
+  assert.equal((w2.match(/https:/g) ?? []).length, 1);
 });

@@ -59,12 +59,15 @@ export function DeleteOutsideVoice({ id }: { id: number }) {
 
 // 週の外の調べもの（日曜の夜に自動で動く）を今すぐ動かす。AIの費用がかかるので、押す前に確かめる
 // 動いている間は数秒ごとに終わったかを見て、終わったら一覧を読み直し、ボタンを戻す（PR #379 の ai-review の指摘）
+// running: 画面を作ったときに動いていたか。読み直しで true になったときも、終わるのを待つ（PR #379 の3回目の ai-review の指摘）
 export function RunOutsideScan({ estimate, running }: { estimate: string; running: boolean }) {
   const { refresh } = useRouterRefresh();
-  const [busy, setBusy] = useState(running);
-  const [msg, setMsg] = useState<string | null>(running ? "動いている途中です（数分かかります）" : null);
+  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const active = busy || running;
   useEffect(() => {
-    if (!busy) return;
+    if (!active) return;
     const t = setInterval(async () => {
       const r = (await fetch("/api/outside-scan").then((x) => x.json()).catch(() => null)) as { running?: boolean } | null;
       if (r && r.running === false) {
@@ -75,29 +78,41 @@ export function RunOutsideScan({ estimate, running }: { estimate: string; runnin
       }
     }, 5000);
     return () => clearInterval(t);
-  }, [busy, refresh]);
+  }, [active, refresh]);
   return (
     <div className="flex flex-wrap items-center gap-3">
       <button
         type="button"
-        disabled={busy}
+        disabled={active || sending}
         className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium disabled:opacity-50"
         onClick={async () => {
           if (!confirm(`週の外の調べものを今動かしますか？（AIの費用 ${estimate}）`)) return;
-          const res = await fetch("/api/outside-scan", { method: "POST" });
-          const data = (await res.json().catch(() => ({}))) as { error?: string; running?: boolean };
-          if (!res.ok) {
-            // ほかの回（日曜の自動・別の画面）が動いている途中なら、その回が終わるのを待つ
-            if (data.running) setBusy(true);
-            return setMsg(data.error ?? "動かせませんでした");
+          setSending(true);
+          try {
+            const res = await fetch("/api/outside-scan", { method: "POST" });
+            const data = (await res.json().catch(() => ({}))) as { error?: string; running?: boolean };
+            if (!res.ok) {
+              // ほかの回（日曜の自動・別の画面）が動いている途中なら、その回が終わるのを待つ
+              if (data.running) setBusy(true);
+              return setMsg(data.error ?? "動かせませんでした");
+            }
+            setBusy(true);
+            setMsg("始めました。数分かかります");
+          } catch {
+            // 送れたか分からない（回線の切り替えなど）。動いているかを聞き直し、動いていれば終わるのを待つ（PR #379 の3回目の ai-review の指摘）
+            const r = (await fetch("/api/outside-scan").then((x) => x.json()).catch(() => null)) as { running?: boolean } | null;
+            if (r?.running) {
+              setBusy(true);
+              setMsg("動いている途中です（数分かかります）");
+            } else setMsg("通信が切れて、始まったかを確かめられませんでした。少し待ってから画面を読み直してください");
+          } finally {
+            setSending(false);
           }
-          setBusy(true);
-          setMsg("始めました。数分かかります");
         }}
       >
         今すぐ動かす
       </button>
-      {msg && <span className="text-xs text-ink-2">{msg}</span>}
+      {(msg || running) && <span className="text-xs text-ink-2">{msg ?? "動いている途中です（数分かかります）"}</span>}
     </div>
   );
 }

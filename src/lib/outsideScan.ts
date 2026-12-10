@@ -29,7 +29,13 @@ const mark = (k: OutsideKind) => `（週の外の調べもの: ${OUTSIDE_KINDS[k
 const SYSTEM_OUTLINE = `ai-lab の今の仕組み（Claude・GPT・Gemini を社員にした、小さな Web の遊び・ツールを作る会社の実験。運営者は1人）:
 - 毎朝: 前日の数字を見て、その日の計画（詰まり・宣伝の予定）を立てる。分からないことを1日1つ Web で調べる。点のない提案に仮の点を付ける
 - アイデア出し: 世の中の話題（Googleトレンド・はてなブックマーク）と、X で伸びた個人開発の投稿のまとめを材料に、3社が案を出して採点する
-- 作る: 設計書 → クラウドの Claude Code のルーティンがツールを作る → 自動のチェック（遊べるか・見た目）→ 公開サイト Hitoride に公開
+- 作る: 設計書 → クラウドの Claude Code のルーティンがツールを作る → 公開前の確かめ → 公開サイト Hitoride に公開
+- 公開前の確かめ（すでにあるもの。案にするときは、これと重ならないようにする）:
+  - 本物のブラウザ（スマホの幅）で動かす自動テスト: 開いたとき・操作したときのエラー、押すと画面が変わるか、横のはみ出し、「使った」の計測が出るか、振って遊ぶツールの動き、低い画面で押す所が隠れないか、3D の描画の速さ。見つかったら作る AI に直させる
+  - AI のツールのチェック: 中身・文言・決まりを読んで、公開してよいかを見る（止めすぎていないかを週ごとに数えている）
+  - 「広がる」のツールは、売りの瞬間と、遊びの場面が画面の大部分を占めるかも見る
+  - 遊ぶ様子の動画を撮り、最後まで遊べたかを AI が確かめる
+- 公開したあと: 来た人の画面で起きたエラーの種類を集め、増えたら知らせる
 - 宣伝: X・Threads・Bluesky に自動で投稿する。遊ぶ様子の動画を作って付ける。投稿の翌日に反応と訪問を読む
 - 判断: 公開後の訪問・利用で、続けるか撤退かを決める。撤退したら教訓を残す
 - 毎週月曜: 定例会議で、提案箱の提案を3社が採点する。点の高い「仕組みの改善」は自動で Claude Code に頼み、PR は CI と別の AI のレビューを見て自動でマージする
@@ -48,9 +54,9 @@ const isDraft = (v: unknown): v is { proposal: Draft | null } =>
   isObj(v) && (v.proposal === null || (isObj(v.proposal) && ["title", "what", "why", "cost", "account", "measure", "stop"].every((k) => isStr((v.proposal as Record<string, unknown>)[k]))
     && Array.isArray(v.proposal.sources) && v.proposal.sources.every((n) => Number.isInteger(n))));
 
-// 前に出した外の調べものの提案（同じ案を出さないため。見送ったもの・やったものも渡す）
+// 前に出した外の調べものの提案（同じ案を出さないため。見送ったもの・やったものも渡す。週に2件までなので、60件で半年ほど）
 function pastProposals(): string {
-  const rows = db().prepare("SELECT title, status, note FROM plan_requests WHERE source = 'outside' ORDER BY id DESC LIMIT 20").all() as { title: string; status: string; note: string | null }[];
+  const rows = db().prepare("SELECT title, status, note FROM plan_requests WHERE source = 'outside' ORDER BY id DESC LIMIT 60").all() as { title: string; status: string; note: string | null }[];
   if (!rows.length) return "前に出した外の調べものの提案: まだない";
   const st: Record<string, string> = { open: "返事待ち", done: "やった", declined: "見送り" };
   return `前に出した外の調べものの提案（同じ案・言い換えただけの案は出さない）:\n${rows.map((r) => `- ${r.title}（${st[r.status] ?? r.status}${r.note ? `: ${r.note.slice(0, 60)}` : ""}）`).join("\n")}`;
@@ -101,11 +107,23 @@ async function askProposal(kind: OutsideKind, r: ResearchRow, call: Call): Promi
 - ${kind === "promo" ? "まだ試していない場所・やり方を、1週間で小さく試せる形にする" : "「こうするともっと良いかも」くらいの軽い案でよい。今の仕組みのどの部分をどう変えるかを書く"}
 - 決めるのは運営者。自動では動かない前提で書く
 ${RULES}
-出力はJSONのみ: {"proposal":{"title":"題（40字まで）","what":"何をどう変えるか・試すか（200字まで）","why":"なぜか。調べた結果のどれが根拠か（150字まで）","cost":"お金の費用（無料なら無料）","account":"要るアカウントや契約（なければ要らない）","measure":"どう測るか（80字まで）","stop":"いつやめるか（60字まで）","sources":[根拠にした分かったことの番号]}} か {"proposal":null}`,
+出力はJSONのみ: {"proposal":{"title":"題（40字まで）","what":"何をどう変えるか・試すか（200字まで）","why":"なぜか。調べて分かったことのどれが根拠かを、番号ではなく中身で書く（150字まで）","cost":"お金の費用（無料なら無料）","account":"要るアカウントや契約（なければ要らない）","measure":"どう測るか（80字まで）","stop":"いつやめるか（60字まで）","sources":[根拠にした分かったことの番号]}} か {"proposal":null}`,
     user: `${resultText(r)}\n\n${kind === "promo" ? platformCostText() : SYSTEM_OUTLINE}\n\n${pastProposals()}`,
     validate: isDraft,
   });
   return out.proposal;
+}
+
+// 提案の理由の欄（提案箱は400字で切る）。出典の URL が途中で切れないよう、出典を先に入れ、理由の文のほうを短くする
+// 出典が長すぎるときは、後ろの出典から外す（すべては「もとにした調べもの」に残る）
+export const WHY_MAX = 400;
+export function proposalWhy(d: Pick<Draft, "why" | "cost" | "account">, urls: string[]): string {
+  const base = `\n費用: ${d.cost.slice(0, 60)} / アカウント・契約: ${d.account.slice(0, 80)}`;
+  const list = [...urls];
+  const tail = () => `${base}\n出典: ${list.join(" ")}`;
+  while (list.length > 1 && tail().length > WHY_MAX - 80) list.pop();
+  const t = tail();
+  return `${d.why.slice(0, Math.max(0, WHY_MAX - t.length))}${t}`;
 }
 
 const g = globalThis as unknown as { __aiLabOutsideScan?: boolean };
@@ -133,8 +151,9 @@ export async function runOutsideScan(opts: { call?: Call; run?: Run; manual?: bo
         const d = await askProposal(kind, r, call);
         if (!d) continue;
         // 案が根拠にした「分かったこと」の出典を、すべて載せる。番号がない・1つでも合わない案は入れない（根拠を確かめられないため。PR #379 の ai-review の指摘）
-        const nums = [...new Set(d.sources)];
-        const used = nums.every((n) => n >= 1 && n <= f.length) ? nums.map((n) => f[n - 1]) : [];
+        // 番号は1〜3個で、重なりなし（PR #379 の ai-review の指摘）
+        const nums = d.sources;
+        const used = nums.length >= 1 && nums.length <= 3 && new Set(nums).size === nums.length && nums.every((n) => n >= 1 && n <= f.length) ? nums.map((n) => f[n - 1]) : [];
         if (!used.length) {
           logEvent(null, "system", "outside-scan-error", `週の外の調べもの（${OUTSIDE_KINDS[kind].label}）: 案の根拠の番号が調べた結果と合わないので、提案箱に入れませんでした`);
           continue;
@@ -143,7 +162,7 @@ export async function runOutsideScan(opts: { call?: Call; run?: Run; manual?: bo
           title: d.title, target: "human", source: "outside", proposer: OUTSIDE_MODEL, scene: OUTSIDE_KINDS[kind].scene, refId: id,
           // 費用・アカウントは、似た提案の判定（題と how の言葉の重なり。voices.ts）に入らない why に書く（決まった言い回しで、別の案どうしが似ていると見なされないように）
           how: `${d.what}\n測り方: ${d.measure}\nやめる: ${d.stop}`,
-          why: `${d.why}\n費用: ${d.cost} / アカウント・契約: ${d.account}\n出典: ${used.map((x) => x.url).join(" ")}`,
+          why: proposalWhy(d, used.map((x) => x.url)),
         });
       } catch (e) {
         logEvent(null, "system", "outside-scan-error", `週の外の調べもの（${OUTSIDE_KINDS[kind].label}）でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
