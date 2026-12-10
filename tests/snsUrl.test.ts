@@ -6,10 +6,10 @@ import { SNS_HIDDEN, isSnsPostUrl, maskSnsUrls } from "../src/lib/viewer";
 // 来た人に、ほかの人のSNSの投稿へのリンクを出さない（提案箱 #196）
 
 test("isSnsPostUrl: X・Twitter・Threads・Bluesky の投稿だけを見分ける", () => {
-  for (const u of ["https://x.com/someone/status/123", "https://twitter.com/a/status/1", "https://mobile.twitter.com/a/status/1", "https://www.threads.net/@a/post/x", "https://threads.com/@a/post/x", "https://bsky.app/profile/a/post/x", "https://X.COM/a/status/1"]) {
+  for (const u of ["https://x.com/someone/status/123", "https://twitter.com/a/status/1", "https://mobile.twitter.com/a/status/1", "https://www.threads.net/@a/post/x", "https://threads.com/@a/post/x", "https://bsky.app/profile/a/post/x", "https://X.COM/a/status/1", "https://x.com./someone/status/123", "https://mobile.twitter.com./a/status/1"]) {
     assert.equal(isSnsPostUrl(u), true, u);
   }
-  for (const u of ["https://example.com/x.com", "https://notx.com/a", "https://x.com.evil.example/a", "https://hitoride.vercel.app/", "not a url", ""]) {
+  for (const u of ["https://example.com/x.com", "https://notx.com/a", "https://x.com.evil.example/a", "https://example.com./a", "https://notx.com./a", "https://hitoride.vercel.app/", "not a url", ""]) {
     assert.equal(isSnsPostUrl(u), false, u);
   }
 });
@@ -23,4 +23,15 @@ test("maskSnsUrls: 文の中のSNSの投稿のURLだけを伏せ、ほかの文�
   assert.ok(out.includes("https://example.com/a"));
   assert.ok(out.includes("この作品にあって #78 にないもの: 演出"));
   assert.equal(maskSnsUrls("URLなし"), "URLなし");
+});
+
+test("maskSnsUrls: 大文字のスキームと、区切り記号のあとに続く文", () => {
+  for (const u of ["HTTPS://x.com/someone/status/123", "Https://x.com/someone/status/123", "hTtP://twitter.com/a/status/1"]) {
+    const out = maskSnsUrls(`見て ${u} です`);
+    assert.equal(out, `見て ${SNS_HIDDEN} です`, u);
+  }
+  assert.equal(maskSnsUrls("<https://x.com/someone/status/123>を参照"), `<${SNS_HIDDEN}>を参照`);
+  assert.equal(maskSnsUrls("「https://x.com/someone/status/123」を参照"), `「${SNS_HIDDEN}」を参照`);
+  assert.equal(maskSnsUrls('"https://x.com./someone/status/123"を参照'), `"${SNS_HIDDEN}"を参照`);
+  assert.equal(maskSnsUrls("<https://example.com/a>を参照"), "<https://example.com/a>を参照");
 });

@@ -33,12 +33,13 @@ const SNS_HOSTS = ["x.com", "twitter.com", "threads.net", "threads.com", "bsky.a
 export function isSnsPostUrl(url: string): boolean {
   let host: string;
   try {
-    host = new URL(url).hostname.toLowerCase();
+    // 末尾のドット（x.com. のようなDNSのルートの印）は同じ名前を指すので外して比べる
+    host = new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
   } catch {
     return false;
   }
   return SNS_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
 }
 export const SNS_HIDDEN = "（デモ表示）SNSの投稿は伏せています";
-// 文の中のSNSの投稿のURLを伏せる（似た話題作の知らせの how など）
-export const maskSnsUrls = (s: string) => s.replace(/https?:\/\/[^\s）)」、。]+/g, (u) => (isSnsPostUrl(u) ? SNS_HIDDEN : u));
+// 文の中のSNSの投稿のURLを伏せる（似た話題作の知らせの how など）。スキームの大文字・小文字は区別しない。山括弧・引用符・かっこはURLの終わりとして扱い、その後の文は残す
+export const maskSnsUrls = (s: string) => s.replace(/https?:\/\/[^\s<>"'`（）()「」『』［］、。]+/gi, (u) => (isSnsPostUrl(u) ? SNS_HIDDEN : u));
