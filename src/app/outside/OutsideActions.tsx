@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouterRefresh } from "@/components/RefreshProvider";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 const post = (body: unknown) => fetch("/api/outside", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
@@ -58,21 +58,36 @@ export function DeleteOutsideVoice({ id }: { id: number }) {
 }
 
 // 週の外の調べもの（日曜の夜に自動で動く）を今すぐ動かす。AIの費用がかかるので、押す前に確かめる
+// 動いている間は数秒ごとに終わったかを見て、終わったら一覧を読み直し、ボタンを戻す（PR #379 の ai-review の指摘）
 export function RunOutsideScan({ estimate, running }: { estimate: string; running: boolean }) {
   const { refresh } = useRouterRefresh();
+  const [busy, setBusy] = useState(running);
   const [msg, setMsg] = useState<string | null>(running ? "動いている途中です（数分かかります）" : null);
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(async () => {
+      const r = (await fetch("/api/outside-scan").then((x) => x.json()).catch(() => null)) as { running?: boolean } | null;
+      if (r && r.running === false) {
+        setBusy(false);
+        setMsg("終わりました。結果は「調べたこと」と提案箱にあります（分からなかったときは、提案は入りません）");
+        refresh();
+      }
+    }, 5000);
+    return () => clearInterval(t);
+  }, [busy, refresh]);
   return (
     <div className="flex flex-wrap items-center gap-3">
       <button
         type="button"
-        disabled={running}
+        disabled={busy}
         className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium disabled:opacity-50"
         onClick={async () => {
           if (!confirm(`週の外の調べものを今動かしますか？（AIの費用 ${estimate}）`)) return;
           const res = await fetch("/api/outside-scan", { method: "POST" });
           const data = (await res.json().catch(() => ({}))) as { error?: string };
-          setMsg(res.ok ? "始めました。数分で「調べたこと」と提案箱に入ります" : data.error ?? "動かせませんでした");
-          refresh();
+          if (!res.ok) return setMsg(data.error ?? "動かせませんでした");
+          setBusy(true);
+          setMsg("始めました。数分かかります");
         }}
       >
         今すぐ動かす

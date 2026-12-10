@@ -1,8 +1,14 @@
 import { NextResponse } from "next/server";
-import { startOutsideScanNow } from "@/lib/outsideScan";
+import { outsideScanRunning, startOutsideScanNow } from "@/lib/outsideScan";
+
+// 週の外の調べものが動いている途中か（画面が終わるのを待つため。中身は返さない）
+export async function GET() {
+  return NextResponse.json({ running: outsideScanRunning() });
+}
 
 // 週の外の調べものを今すぐ動かす（運営者だけ。来訪者の POST は入口で 403。AIの費用がかかる）
 export async function POST() {
-  if (!startOutsideScanNow()) return NextResponse.json({ error: "動いている途中か、Claude の APIキーがないため動かせません" }, { status: 409 });
+  const blocked = startOutsideScanNow();
+  if (blocked) return NextResponse.json({ error: blocked }, { status: 409 });
   return NextResponse.json({ ok: true });
 }

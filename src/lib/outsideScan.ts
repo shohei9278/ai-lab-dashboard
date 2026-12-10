@@ -38,14 +38,15 @@ const SYSTEM_OUTLINE = `ai-lab の今の仕組み（Claude・GPT・Gemini を社
 
 type Question = { question: string; why: string; how: string };
 type Questions = { promo: Question; system: Question };
-type Draft = { title: string; what: string; why: string; cost: string; account: string; measure: string; stop: string };
+type Draft = { title: string; what: string; why: string; cost: string; account: string; measure: string; stop: string; sources: number[] };
 export type Call = typeof callJson;
 export type Run = (id: number) => Promise<void>;
 
 const isQ = (v: unknown): v is Question => isObj(v) && isStr(v.question) && isStr(v.why) && isStr(v.how);
 const isQuestions = (v: unknown): v is Questions => isObj(v) && isQ(v.promo) && isQ(v.system);
 const isDraft = (v: unknown): v is { proposal: Draft | null } =>
-  isObj(v) && (v.proposal === null || (isObj(v.proposal) && ["title", "what", "why", "cost", "account", "measure", "stop"].every((k) => isStr((v.proposal as Record<string, unknown>)[k]))));
+  isObj(v) && (v.proposal === null || (isObj(v.proposal) && ["title", "what", "why", "cost", "account", "measure", "stop"].every((k) => isStr((v.proposal as Record<string, unknown>)[k]))
+    && Array.isArray(v.proposal.sources) && v.proposal.sources.every((n) => Number.isInteger(n))));
 
 // 前に出した外の調べものの提案（同じ案を出さないため。見送ったもの・やったものも渡す）
 function pastProposals(): string {
@@ -88,7 +89,7 @@ ${RULES}
 
 function resultText(r: ResearchRow): string {
   const f = r.findings ? (JSON.parse(r.findings) as Finding[]) : [];
-  return `問い: ${r.question}\n結果: ${r.status === "answered" ? r.summary ?? "" : "分からなかった"}${r.unknown ? `\nまだ分からない: ${r.unknown}` : ""}${f.length ? `\n分かったこと:\n${f.map((x) => `- ${x.point}（${x.url}）`).join("\n")}` : ""}`;
+  return `問い: ${r.question}\n結果: ${r.status === "answered" ? r.summary ?? "" : "分からなかった"}${r.unknown ? `\nまだ分からない: ${r.unknown}` : ""}${f.length ? `\n分かったこと（番号つき。案の根拠にした番号を sources に書く）:\n${f.map((x, i) => `[${i + 1}] ${x.point}（${x.url}）`).join("\n")}` : ""}`;
 }
 
 async function askProposal(kind: OutsideKind, r: ResearchRow, call: Call): Promise<Draft | null> {
@@ -96,11 +97,11 @@ async function askProposal(kind: OutsideKind, r: ResearchRow, call: Call): Promi
     purpose: "週の外の調べもの（案）",
     modelId: OUTSIDE_MODEL,
     system: `あなたは、小さな Web の遊び・ツールを作る会社の担当です。外の調べものの結果から、運営者に出す提案を1件だけ書きます（${kind === "promo" ? "宣伝のやり方" : "仕組みの改善"}）。
-- 調べた結果に根拠があるものだけにする。根拠が弱い・今の仕組みにもうある・前に出した案と同じなら、proposal は null にする
+- 調べた結果に根拠があるものだけにする。根拠にした「分かったこと」の番号を sources に書く（1つ以上）。根拠が弱い・今の仕組みにもうある・前に出した案と同じなら、proposal は null にする
 - ${kind === "promo" ? "まだ試していない場所・やり方を、1週間で小さく試せる形にする" : "「こうするともっと良いかも」くらいの軽い案でよい。今の仕組みのどの部分をどう変えるかを書く"}
 - 決めるのは運営者。自動では動かない前提で書く
 ${RULES}
-出力はJSONのみ: {"proposal":{"title":"題（40字まで）","what":"何をどう変えるか・試すか（200字まで）","why":"なぜか。調べた結果のどれが根拠か（150字まで）","cost":"お金の費用（無料なら無料）","account":"要るアカウントや契約（なければ要らない）","measure":"どう測るか（80字まで）","stop":"いつやめるか（60字まで）"}} か {"proposal":null}`,
+出力はJSONのみ: {"proposal":{"title":"題（40字まで）","what":"何をどう変えるか・試すか（200字まで）","why":"なぜか。調べた結果のどれが根拠か（150字まで）","cost":"お金の費用（無料なら無料）","account":"要るアカウントや契約（なければ要らない）","measure":"どう測るか（80字まで）","stop":"いつやめるか（60字まで）","sources":[根拠にした分かったことの番号]}} か {"proposal":null}`,
     user: `${resultText(r)}\n\n${kind === "promo" ? platformCostText() : SYSTEM_OUTLINE}\n\n${pastProposals()}`,
     validate: isDraft,
   });
@@ -116,8 +117,9 @@ export async function runOutsideScan(opts: { call?: Call; run?: Run; manual?: bo
   g.__aiLabOutsideScan = true;
   const call = opts.call ?? callJson;
   const run = opts.run ?? runResearch;
-  logEvent(null, "system", opts.manual ? "outside-scan" : "outside-scan-auto", `週の外の調べもの（宣伝のやり方・仕組みの改善）を始めます${opts.manual ? "（運営者が手で動かした）" : ""}`);
   try {
+    // 始めた記録は try の中で書く（書けなくても、finally で動いている印を外す。PR #379 の ai-review の指摘）
+    logEvent(null, "system", opts.manual ? "outside-scan" : "outside-scan-auto", `週の外の調べもの（宣伝のやり方・仕組みの改善）を始めます${opts.manual ? "（運営者が手で動かした）" : ""}`);
     const q = await askQuestions(call);
     const out: Record<OutsideKind, number | null> = { promo: null, system: null };
     for (const kind of ["promo", "system"] as OutsideKind[]) {
@@ -125,15 +127,22 @@ export async function runOutsideScan(opts: { call?: Call; run?: Run; manual?: bo
         const id = addResearch({ planId: null, projectId: null, question: `${q[kind].question.slice(0, 240)}${mark(kind)}`, why: q[kind].why, how: q[kind].how, askedBy: OUTSIDE_MODEL });
         await run(id);
         const r = db().prepare("SELECT * FROM research WHERE id = ?").get(id) as ResearchRow;
-        if (r.status !== "answered") continue; // 分からなかった・失敗したときは、案にしない（結果は「調べたこと」に残る）
+        const f = r.findings ? (JSON.parse(r.findings) as Finding[]) : [];
+        // 分からなかった・失敗した・出典がないときは、案にしない（結果は「調べたこと」に残る）
+        if (r.status !== "answered" || !f.length) continue;
         const d = await askProposal(kind, r, call);
         if (!d) continue;
-        const f = r.findings ? (JSON.parse(r.findings) as Finding[]) : [];
+        // 案が根拠にした「分かったこと」の出典だけを載せる。番号が合わない案は入れない（PR #379 の ai-review の指摘）
+        const used = [...new Set(d.sources)].filter((n) => n >= 1 && n <= f.length).map((n) => f[n - 1]);
+        if (!used.length) {
+          logEvent(null, "system", "outside-scan-error", `週の外の調べもの（${OUTSIDE_KINDS[kind].label}）: 案の根拠の番号が調べた結果と合わないので、提案箱に入れませんでした`);
+          continue;
+        }
         out[kind] = addProposal({
           title: d.title, target: "human", source: "outside", proposer: OUTSIDE_MODEL, scene: OUTSIDE_KINDS[kind].scene, refId: id,
           // 費用・アカウントは、似た提案の判定（題と how の言葉の重なり。voices.ts）に入らない why に書く（決まった言い回しで、別の案どうしが似ていると見なされないように）
           how: `${d.what}\n測り方: ${d.measure}\nやめる: ${d.stop}`,
-          why: `${d.why}\n費用: ${d.cost} / アカウント・契約: ${d.account}${f.length ? `\n出典: ${f.slice(0, 2).map((x) => x.url).join(" ")}` : ""}`,
+          why: `${d.why}\n費用: ${d.cost} / アカウント・契約: ${d.account}\n出典: ${used.slice(0, 2).map((x) => x.url).join(" ")}`,
         });
       } catch (e) {
         logEvent(null, "system", "outside-scan-error", `週の外の調べもの（${OUTSIDE_KINDS[kind].label}）でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
@@ -155,10 +164,18 @@ const jst = (now: number) => { const d = new Date(now + 9 * 3_600_000); return {
 
 // 見回りから呼ぶ。日曜の OUTSIDE_HOUR 時より後に、その週にまだ自動で動かしていなければ動かす（手で動かした回は数えない）
 // 失敗しても、その週はやり直さない（5分ごとの見回りで AI を呼び続けないため）
+// 今動かせないなら、その理由（自動と手で同じ決まりにする。PR #379 の ai-review の指摘）
+export function outsideScanBlocked(): string | null {
+  if (g.__aiLabOutsideScan) return "動いている途中です";
+  if (!hasKey("anthropic")) return "Claude の APIキーがないため動かせません";
+  if (aiPaused()) return "緊急停止中か、今月の予算の上限のため動かせません";
+  return null;
+}
+
 export function maybeOutsideScan(now = Date.now(), opts: { call?: Call; run?: Run } = {}): boolean {
   const t = jst(now);
   if (t.day !== OUTSIDE_DAY || t.hour < OUTSIDE_HOUR) return false;
-  if (!hasKey("anthropic") || g.__aiLabOutsideScan || aiPaused()) return false;
+  if (outsideScanBlocked()) return false;
   const since = new Date(now - 6 * 86_400_000).toISOString().slice(0, 19).replace("T", " ");
   if (db().prepare("SELECT 1 FROM events WHERE kind = 'outside-scan-auto' AND at >= ?").get(since)) return false;
   void withActivity({ key: "outside-scan", title: "週の外の調べもの", models: [OUTSIDE_MODEL], room: "meeting", doing: "調べもの", projectId: null }, () => runOutsideScan(opts))
@@ -166,12 +183,13 @@ export function maybeOutsideScan(now = Date.now(), opts: { call?: Call; run?: Ru
   return true;
 }
 
-// 運営者が画面から動かす（いつでも。動いている途中なら動かさない）
-export function startOutsideScanNow(): boolean {
-  if (g.__aiLabOutsideScan || !hasKey("anthropic")) return false;
+// 運営者が画面から動かす（いつでも）。動かせないときは、その理由を返す
+export function startOutsideScanNow(): string | null {
+  const blocked = outsideScanBlocked();
+  if (blocked) return blocked;
   void withActivity({ key: "outside-scan", title: "週の外の調べもの", models: [OUTSIDE_MODEL], room: "meeting", doing: "調べもの", projectId: null }, () => runOutsideScan({ manual: true }))
     .catch((e) => logEvent(null, "system", "outside-scan-error", `週の外の調べものでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
-  return true;
+  return null;
 }
 
 // 最後に動いた時刻（画面に出す）

@@ -6,20 +6,24 @@ import { PageIntro } from "@/components/PageIntro";
 import { jstDateTime } from "@/lib/format";
 import { modelInfo } from "@/lib/models";
 import { CHOICE_LABEL, SOURCE_LABEL, listExternalVoices, listVoiceEffects, outsideSummaries } from "@/lib/outside";
-import { listResearch, type Finding } from "@/lib/research";
+import { getResearch, listResearch, type Finding } from "@/lib/research";
 import { AddOutsideVoice, DeleteOutsideVoice, RunOutsideScan } from "./OutsideActions";
 import { OUTSIDE_EST_USD, lastOutsideScan, outsideScanRunning } from "@/lib/outsideScan";
 
 export const dynamic = "force-dynamic";
 
 // 外の声: 実際の人の反応を集め、AIの判断がそれでどう変わったかを見る
-export default async function OutsidePage() {
+export default async function OutsidePage({ searchParams }: { searchParams: Promise<{ research?: string }> }) {
   const owner = await isOwner();
   const sums = outsideSummaries();
   const effects = listVoiceEffects();
   const all = listExternalVoices({ limit: 500 });
   const byId = new Map(all.map((v) => [v.id, v]));
-  const research = listResearch(30);
+  // 提案箱から開いた調べものは、新しい30件に入っていなくても出し、いちばん上に置く（「もっと見る」に隠れないように。PR #379 の ai-review の指摘）
+  const want = Number((await searchParams).research);
+  const latest = listResearch(30);
+  const picked = Number.isInteger(want) && want > 0 ? latest.find((r) => r.id === want) ?? getResearch(want) : undefined;
+  const research = picked ? [picked, ...latest.filter((r) => r.id !== picked.id)] : latest;
   const lastScan = lastOutsideScan();
   const rById = new Map(research.map((r) => [r.id, r]));
   const titles = new Map((db().prepare("SELECT id, title FROM projects").all() as { id: number; title: string }[]).map((p) => [p.id, p.title]));
