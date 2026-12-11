@@ -43,9 +43,9 @@ export function materialReach(days = MATERIAL_DAYS): MaterialReach[] {
   return [
     { key: "viral", label: "話題の投稿", where: "アイデア出し（リンク先の画面を撮れたものだけ）", ...viral, scenes: viral.passed ? [{ scene: "アイデア出し", n: viral.passed }] : [] },
     { key: "wants", label: "欲しい声", where: "アイデア出し（困りごと・需要のねらいの回だけ）", ...wants, scenes: wants.passed ? [{ scene: "アイデア出し", n: wants.passed }] : [] },
-    { key: "voice", label: "外の声", where: "判断・朝の計画・週の会議（新しい順に40件まで）", ...seen("voice", "external_voices", "t.at >= datetime('now', ?)") },
-    { key: "comment", label: "SNSのコメント", where: "判断・朝の計画・週の会議（新しい順に10件まで）", ...seen("comment", "sns_comments", "t.fetched_at >= datetime('now', ?)") },
-    { key: "research", label: "調べもの", where: "判断・朝の計画・週の会議（新しい順に8件まで）", ...seen("research", "research", "t.status IN ('answered', 'unknown') AND t.at >= datetime('now', ?)") },
+    { key: "voice", label: "外の声", where: "アイデア出し・判断・朝の計画・週の会議（新しい順に40件まで）", ...seen("voice", "external_voices", "t.at >= datetime('now', ?)") },
+    { key: "comment", label: "SNSのコメント", where: "アイデア出し・判断・朝の計画・週の会議（新しい順に10件まで）", ...seen("comment", "sns_comments", "t.fetched_at >= datetime('now', ?)") },
+    { key: "research", label: "調べもの", where: "アイデア出し・判断・朝の計画・週の会議（新しい順に8件まで）", ...seen("research", "research", "t.status IN ('answered', 'unknown') AND t.at >= datetime('now', ?)") },
     // 教訓は、あとで無効にしたものも数える（集めて渡した実績まで消さないように。渡すのは有効なものだけ。PR #326 の ai-review の指摘）
     { key: "lesson", label: "教訓", where: "アイデア出し（20件まで）・朝の計画（10件まで。どちらも有効な教訓だけ）", ...seen("lesson", "lessons", "t.at >= datetime('now', ?) AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.demo = 1)") },
   ];

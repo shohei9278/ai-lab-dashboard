@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { markSeen, materialReach } from "../src/lib/materials";
+import { ideaOutsideText } from "../src/lib/loop";
 import { outsideText } from "../src/lib/outside";
 import { researchText } from "../src/lib/research";
 
@@ -70,4 +71,19 @@ test("材料: 集めた数・渡した数・まだの数。教訓はデモ案件
   db().prepare("DELETE FROM user_wants WHERE tweet_id IN (?, ?)").run(`${tid}a`, `${tid}b`);
   db().prepare("DELETE FROM lessons WHERE id IN (?, ?) OR project_id = ?").run(l1, l2, demo);
   db().prepare("DELETE FROM projects WHERE id = ?").run(demo);
+});
+
+test("材料: アイデア出しに渡す外の声・調べものにも、「アイデア出し」の場面で渡した印を残す（提案箱 #202）", () => {
+  db().exec("DELETE FROM material_seen");
+  const v = Number(db().prepare("INSERT INTO external_voices (source, text) VALUES ('sns', 'アイデア出しの声')").run().lastInsertRowid);
+  const r = Number(db().prepare("INSERT INTO research (question, status) VALUES ('アイデア出しの調べもの', 'answered')").run().lastInsertRowid);
+  const text = ideaOutsideText();
+  assert.ok(text.includes(`【声${v}】`));
+  assert.ok(db().prepare("SELECT 1 FROM material_seen WHERE kind = 'voice' AND item_id = ? AND scene = 'アイデア出し'").get(v));
+  assert.ok(db().prepare("SELECT 1 FROM material_seen WHERE kind = 'research' AND item_id = ? AND scene = 'アイデア出し'").get(r));
+  assert.ok(row("voice").scenes.some((x) => x.scene === "アイデア出し"));
+  assert.ok(row("research").scenes.some((x) => x.scene === "アイデア出し"));
+  assert.ok(row("research").where.startsWith("アイデア出し"));
+  db().prepare("DELETE FROM external_voices WHERE id = ?").run(v);
+  db().prepare("DELETE FROM research WHERE id = ?").run(r);
 });
