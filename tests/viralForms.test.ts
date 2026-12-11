@@ -54,6 +54,21 @@ test("広がっているかは、いいね1000以上の投稿を、投稿した�
   assert.doesNotMatch(ev, /スロット/);
 });
 
+test("もう止まった型は、30日の合計が多くても「いま広がっている」に入れない。最近10日の人数が多い順に並べる（12/11 に運営者が決めた）", async () => {
+  reset();
+  const mk = (base: number, ...posted: number[]) => posted.map((d, i) => [add(base + i, { postedDaysAgo: d })]);
+  await writeForms(Date.now(), answer(
+    form(mk(600, 11, 12, 13, 14, 15), "止まった"),
+    form(mk(620, 2, 12, 13, 14, 15), "最近は1人だけ"),
+    form(mk(640, 2, 3, 12, 13, 14), "続いている"),
+    form(mk(660, 1, 2, 3), "伸びている"),
+  ));
+  assert.deepEqual(spreadingForms().map((f) => [f.name, f.recent, f.before, f.people]), [["伸びている", 3, 0, 3], ["続いている", 2, 3, 5]]);
+  assert.match(viralFormsText(spreadingForms()), /続いている: [^\n]*最近10日で2人・その前の20日で3人/);
+  // 日がたって、最近10日から外れたら、広がっているとは言わない
+  assert.deepEqual(spreadingForms(days(10)).map((f) => f.name), []);
+});
+
 test("アイデア出しに渡すのは、人数の多い順に5つまで（12/11 に運営者が決めた）", async () => {
   reset();
   // 型1〜6 が、それぞれ 8人〜3人
@@ -68,8 +83,8 @@ test("14日より前のまとめは使わない。型がないという答えは
   reset();
   const a = [add(1, { postedDaysAgo: 0 }), add(2, { postedDaysAgo: 0 }), add(3, { postedDaysAgo: 0 })];
   await writeForms(Date.now(), answer(form(a.map((x) => [x]))));
-  assert.equal(spreadingForms(days(13)).length, 1);
-  assert.equal(spreadingForms(days(15)).length, 0);
+  assert.equal(countedForms(days(13)).length, 1);
+  assert.equal(countedForms(days(15)).length, 0);
   await assert.rejects(writeForms(Date.now(), answer(form([[999], [998]]))), /使える型がありません/);
   assert.equal(spreadingForms().length, 1, "失敗したら、前のまとめのまま");
   await writeForms(Date.now(), answer());
@@ -94,7 +109,7 @@ test("アイデア出しには、12件の投稿とは別に渡す。実験枠に
   }) as typeof fetch;
   try {
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], m);
-    assert.match(sent[0], /いま広がっている型[\s\S]*<external>- 人生スロット: 回すと1つの結果が出る[^<]*3人・作品3つ[^<]*<\/external>/);
+    assert.match(sent[0], /いま広がっている型[\s\S]*<external>- 人生スロット: 回すと1つの結果が出る[^<]*最近10日で3人・その前の20日で0人・作品3つ[^<]*<\/external>/);
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], true, undefined, undefined, [false], m);
     assert.doesNotMatch(sent.at(-1)!, /いま広がっている型/);
   } finally {
