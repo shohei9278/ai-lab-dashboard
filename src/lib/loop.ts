@@ -403,14 +403,15 @@ export const IDEA_LIBS_RULE = () => `- ツールでは、決まったライブ�
 export type IdeaMaterials = { viral: IdeaViral[]; wants: UserWant[] };
 // withViral: その回に、ふつうの枠の頼みがあるか（実験枠だけの回は、投稿を選ばず印も付けない。PR #312 の ai-review の指摘）
 // withWants: その回に、声を渡すねらいの頼みがあるか（なければ声を選ばず、渡した印も付けない）。mark: 渡した印を付けるか（見るだけのときは付けない）
-export function ideaMaterials(withWants: boolean, mark = true, withViral = true): IdeaMaterials {
-  return { viral: withViral ? ideaViral(undefined, mark) : [], wants: withWants ? wantsForIdeas(undefined, mark) : [] };
+// aims: ふつうの枠で頼むねらい（伸びの速い投稿の枠を、ねらいに合う投稿だけにする。空なら絞らない。viralPosts.ts の ideaViral）
+export function ideaMaterials(withWants: boolean, mark = true, withViral = true, aims: readonly Aim[] = []): IdeaMaterials {
+  return { viral: withViral ? ideaViral(undefined, mark, aims) : [], wants: withWants ? wantsForIdeas(undefined, mark) : [] };
 }
 
 // materials: その回のはじめに選んだ投稿と声。渡されなければ、ここで一度だけ選び、文と番号の確かめの両方に同じものを使う（PR #312 の ai-review の指摘）
 export async function askIdeas(theme: string, count: number, modelId?: string, alsoExisting: string[] = [], deepOnly = false, aims: Aim[] = [], explore = false, genreOnce?: string, mechanism?: IdeaMechanism, exploreMissing: boolean[] = [], materials?: IdeaMaterials, places: FunPlace[] = []): Promise<Idea[]> {
   const s = getSettings();
-  const mats = materials ?? (explore ? { viral: [], wants: [] } : ideaMaterials(wantsAimed(aims)));
+  const mats = materials ?? (explore ? { viral: [], wants: [] } : ideaMaterials(wantsAimed(aims), true, true, aims));
   // ツールを全部じっくり案件として作るときは、AI に「ふつうの tool か、じっくり案件か」を選ばせない（allToolsDeep。11/28 に運営者が決めた）
   const allDeep = allToolsDeep();
   const deepRule = allDeep
@@ -4452,7 +4453,10 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
     ...(exploreAims[ai].length ? [{ author, aims: exploreAims[ai], explore: true, missing: exploreMissing[ai] }] : []),
   ]);
   // 話題の投稿と「欲しい」の声は、ここで一度だけ選び、ふつうの枠の各社に同じものを渡す（見るだけのときは、渡した印を付けない）
-  const materials = ideaMaterials(asks.some((a) => !a.explore && wantsAimed(a.aims)), !practice, asks.some((a) => !a.explore));
+  const normal = asks.filter((a) => !a.explore);
+  // ねらいを決めずに頼む社があれば、投稿をねらいで絞らない
+  const viralAims = normal.every((a) => a.aims.length) ? [...new Set(normal.flatMap((a) => a.aims))] : [];
+  const materials = ideaMaterials(normal.some((a) => wantsAimed(a.aims)), !practice, normal.length > 0, viralAims);
   const results = await Promise.all(
     asks.map(async ({ author, aims, explore, missing, places }) => {
       try {
