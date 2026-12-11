@@ -54,6 +54,16 @@ test("広がっているかは、いいね1000以上の投稿を、投稿した�
   assert.doesNotMatch(ev, /スロット/);
 });
 
+test("アイデア出しに渡すのは、人数の多い順に5つまで（12/11 に運営者が決めた）", async () => {
+  reset();
+  // 型1〜6 が、それぞれ 8人〜3人
+  const forms = [8, 7, 6, 5, 4, 3].map((n, k) => form(Array.from({ length: n }, (_, i) => [add(500 + k * 10 + i)]), `型${k + 1}`));
+  let system = "";
+  await writeForms(Date.now(), (async (o: { system: string }) => { system = o.system; return { forms: [...forms].reverse() }; }) as never);
+  assert.deepEqual(spreadingForms().map((f) => f.name), ["型1", "型2", "型3", "型4", "型5"]);
+  assert.match(system, /呼び名を長くしただけの大きな分類も同じ/);
+});
+
 test("14日より前のまとめは使わない。型がないという答えは残し、使えない答えは失敗にする", async () => {
   reset();
   const a = [add(1, { postedDaysAgo: 0 }), add(2, { postedDaysAgo: 0 }), add(3, { postedDaysAgo: 0 })];
