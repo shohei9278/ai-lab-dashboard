@@ -202,3 +202,72 @@ test("ルーティンの直し: 公開後の完了の処理が失敗したら、
   assert.equal(t.result, "第2版に直して公開した（ルーティン）");
   assert.equal(trial().started_at, t.done_at);
 });
+
+// 人の承認に回ったルーティンの直し（みんなの記録などを使うツールは必ず回る）も、承認されて公開されたら、予定を「済み」にして答え合わせを始める（#90。12/11 に運営者が直すと決めた）
+test("ルーティンの直し: 人の承認に回っても、承認されて公開されたら、見回りが予定を済みにして答え合わせを始める。却下なら始めない", async () => {
+  const { retryRoutineImproves } = await import("../src/lib/plan");
+  let n = 0;
+  const setup = () => {
+    const pid = addLiveTool();
+    const planId = Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'test', '{}')").run(`approved-${pid}-${n++}`).lastInsertRowid);
+    const taskId = Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, project_id, status) VALUES (?, '09:30', 'improve', ?, 'held')").run(planId, pid).lastInsertRowid);
+    for (const v of [2, 3]) db().prepare("INSERT INTO lp_versions (project_id, version, lp) VALUES (?, ?, ?)").run(pid, v, LP);
+    const add = (kind: string, status: string, version: number, payload: unknown = {}) => Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status, lp_version, decided_at) VALUES (?, ?, 'p', 'r', ?, ?, ?, CASE WHEN ? = 'pending' THEN NULL ELSE '2026-12-11 02:27:59' END)").run(pid, kind, JSON.stringify(payload), status, version, status).lastInsertRowid);
+    const plan = { why: "続けて遊ぶ人が増える", part: "結果の画面", metric: "results2", minVisits: 20, days: 5, defaulted: [], before: 1, at: "2026-12-11T00:32:42.000Z" };
+    const dev = add("dev", "approved", 1, { instruction: "i", improve: { plan }, plan_task_id: taskId });
+    return {
+      pid, dev, add,
+      publish: (v: number) => db().prepare("UPDATE projects SET lp_version = ?, public_version = ? WHERE id = ?").run(v, v, pid),
+      task: () => db().prepare("SELECT status, result FROM plan_tasks WHERE id = ?").get(taskId) as { status: string; result: string | null },
+      check: (v: number) => { const r = db().prepare("SELECT improve_check FROM lp_versions WHERE project_id = ? AND version = ?").get(pid, v) as { improve_check: string | null }; return r.improve_check ? JSON.parse(r.improve_check) as Record<string, unknown> : null; },
+      mark: () => (JSON.parse((db().prepare("SELECT payload FROM approvals WHERE id = ?").get(dev) as { payload: string }).payload) as { published_version?: number }).published_version,
+      plan,
+    };
+  };
+  // ① #90 と同じ流れ: 頼んだ直し（第2版）に修正の指示を出し、直った第3版を承認した
+  const a = setup();
+  const p2 = a.add("publish", "pending", 2);
+  retryRoutineImproves();
+  assert.equal(a.task().status, "held", "承認を待っている間は、済みにしない");
+  db().prepare("UPDATE approvals SET status = 'revised', decided_at = datetime('now') WHERE id = ?").run(p2);
+  a.add("dev", "approved", 2, { instruction: "直し直し" });
+  a.add("publish", "approved", 3);
+  retryRoutineImproves();
+  assert.equal(a.task().status, "held", "承認しても、公開中の版が替わるまでは済みにしない（公開に失敗したとき）");
+  assert.equal(a.mark(), undefined);
+  a.publish(3);
+  retryRoutineImproves();
+  assert.deepEqual(a.task(), { status: "done", result: "第3版に直して公開した（ルーティン）" });
+  assert.deepEqual(a.check(3), { ...a.plan, at: "2026-12-11T02:27:59.000Z" }, "答え合わせは、承認した時刻から数える");
+  assert.equal(a.check(2), null);
+  assert.equal(a.mark(), 3);
+  // 2回目は何もしない（答え合わせの結果が出たあとに、始めに戻さない）
+  db().prepare("UPDATE lp_versions SET check_verdict = 'better' WHERE project_id = ? AND version = 3").run(a.pid);
+  retryRoutineImproves();
+  assert.equal((db().prepare("SELECT check_verdict FROM lp_versions WHERE project_id = ? AND version = 3").get(a.pid) as { check_verdict: string }).check_verdict, "better");
+  // ② 公開か開発待ちを却下したら、あとで別の直しが公開されても、この予定の結果にしない
+  for (const kind of ["publish", "dev"]) {
+    const b = setup();
+    b.add(kind, "rejected", 2);
+    b.add("publish", "approved", 3);
+    b.publish(3);
+    retryRoutineImproves();
+    assert.equal(b.task().status, "held", kind);
+    assert.equal(b.check(3), null, kind);
+  }
+  // ③ 答え合わせを残す所で失敗したら、版の番号も残さず、次の見回りでやり直す
+  const c = setup();
+  c.add("publish", "approved", 2);
+  c.publish(2);
+  db().exec(`CREATE TRIGGER fail_approved BEFORE UPDATE ON lp_versions WHEN NEW.project_id = ${c.pid} BEGIN SELECT RAISE(ABORT, 'test failure'); END`);
+  try {
+    retryRoutineImproves();
+    assert.equal(c.task().status, "held");
+    assert.equal(c.mark(), undefined);
+  } finally {
+    db().exec("DROP TRIGGER fail_approved");
+  }
+  retryRoutineImproves();
+  assert.equal(c.task().status, "done");
+  assert.ok(c.check(2));
+});

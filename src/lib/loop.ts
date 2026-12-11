@@ -1423,7 +1423,7 @@ async function reviewLp(p: ProjectRow, lp: Lp, before?: Lp, toolHtml?: string): 
 }
 
 // LPのチェックに渡す、ツールの中身の抜き出し。コード全体は長く費用がかかるので、ページの文言と照らすのに要るものだけにする:
-// 選択肢・入力欄の最初の値（開いた直後の状態）と文字数の上限・ボタンや見出しの文言・スクリプトの中の日本語の文（テンプレートの例文など）
+// 選択肢・入力欄の最初の値（開いた直後の状態）と文字数の上限・ボタンや見出しの文言・画面のそのほかの文（はじめは隠れているものも）・スクリプトの中の日本語の文（テンプレートの例文など）
 // （材料がないと、チェックが「ツールで出るか確かめられない」として止めていた）
 // 切ったかどうか（cut）は、文言に切った印が入っているかではなく、実際に切ったかで返す（ツールの文言に同じ印があっても取り違えない。PR #213 のレビュー）
 export const TOOL_FACTS_CUT = "…（長いので途中まで）";
@@ -1454,6 +1454,8 @@ export function toolFactsForReview(html: string, max = 3000): ToolFacts {
   if (inputs.length) lines.push(`入力欄: ${inputs.join(" / ")}`);
   const labels = [...html.matchAll(/<(button|label|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((m) => clean(m[2])).filter(Boolean);
   if (labels.length) lines.push(`ボタン・見出し: ${[...new Set(labels)].join(" / ")}`);
+  const texts = bodyTexts(html);
+  if (texts.length) lines.push(`画面のそのほかの文: ${texts.join(" / ")}`);
   const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).join("\n");
   const strings = scriptStrings(scripts).map((x) => x.replace(/\s+/g, " ").trim()).filter((x) => /[ぁ-んァ-ヶ一-龠]/.test(x));
   if (strings.length) lines.push(`スクリプトの中の文言: ${[...new Set(strings)].join(" / ")}`);
@@ -1471,6 +1473,20 @@ export function toolFactsForReview(html: string, max = 3000): ToolFacts {
   const fitted = lines.map((l, i) => (l.length <= caps[i] ? l : caps[i] > TOOL_FACTS_CUT.length ? `${sliceText(l, caps[i] - TOOL_FACTS_CUT.length)}${TOOL_FACTS_CUT}` : ""));
   // 枠がとても小さく、区分ごとに分けると入らないときは、全体を頭から切る
   return { text: fitted.every(Boolean) ? fitted.join("\n") : `${sliceText(out, Math.max(0, max - TOOL_FACTS_CUT.length))}${TOOL_FACTS_CUT}`, cut: true };
+}
+
+// 画面の文のうち、選択肢・入力欄・ボタン・見出しのほかのもの（説明・注意書き・エラーの文など。はじめは hidden で隠れているものも、あとで出るので入れる）
+// LP を書く AI には toolExceptionTexts で画面のどの文も渡すのに、チェックにはボタンと見出しの文しか渡していなかったので、
+// LP がツールの <div> のエラーの文を引くと「ツールにない文」と止めていた（#90 の第7〜9版。12/11 に運営者が直すと決めた）
+// 強調などの文の途中のタグでは切らない（切ると、LP の文と照らせない）
+function bodyTexts(html: string): string[] {
+  const text = html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\s+/g, " ") // コードの中の改行では、文を切らない
+    .replace(/<(script|style|select|textarea|button|label|h[1-6])\b[^>]*>[\s\S]*?<\/\1>/gi, "\n")
+    .replace(/<\/?(?:b|strong|em|i|u|mark|small|sub|sup|a|code|wbr|ruby)\b[^>]*>/gi, "")
+    .replace(/<[^>]+>/g, "\n");
+  return [...new Set(text.split("\n").map((x) => x.trim()).filter((x) => /[ぁ-んァ-ヶ一-龠]/.test(x)))];
 }
 
 // 文字数の上限（maxlength）を、HTML の負でない整数の読み方で読む（頭の空白は飛ばし、数字の後ろは無視する）。
@@ -2479,7 +2495,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   if (opts.improve && p.public_slug && review.ok && improvedToolReady(projectId, version)) {
     const r = await publishImproved(projectId, version, opts.improve.plan);
     // 公開中の版が替わったら、頼んだ朝の計画の予定を「済み」にし、それを待っていた試しを数え始める（提案箱 #184。plan.ts）
-    // 人の承認に回った・公開中の版が替わらなかったときは、予定は承認待ち（held）のまま
+    // 人の承認に回った・公開中の版が替わらなかったときは、予定は承認待ち（held）のまま（人が承認して公開されたら、見回りが「済み」にする。plan.ts の finishApprovedImproves）
     // 公開したあとの完了の処理の失敗は、取り込みの失敗ではない（開発待ちに戻さない。startDevUpload の catch に届かないよう、ここで受け止める）
     // 公開した版の番号は開発待ちに残っているので、5分ごとの見回り（plan.ts の retryRoutineImproves）が完了の処理だけをやり直す（PR #353 のレビューの指摘）
     if (r.kind === "published" && opts.improve.taskId && r.version) {

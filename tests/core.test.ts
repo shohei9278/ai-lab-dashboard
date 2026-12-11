@@ -837,6 +837,11 @@ test("LPのチェックに渡すツールの中身: 選択肢・最初の値・�
   assert.match(f, /計算する/);
   assert.match(f, /ちょっといい調理家電の小物/);
   assert.doesNotMatch(f, /debug/); // 日本語を含まない文字列は渡さない
+  // 画面のそのほかの文も渡す。はじめは隠れているエラーの文も入れ、ボタン・見出し・選択肢・コメント・スタイルは重ねない。強調やコードの改行では文を切らない
+  // （#90 で、ツールの <div hidden> のエラーの文を LP が引くと、チェックが「ツールにない文」と止めていた。12/11）
+  const bt = toolFactsForReview(`<!-- 作り方の<b>メモ</b> --><style>/* 見た目 */</style><h2>食卓</h2><button>引く</button><select><option>喫茶</option></select><label>音<input type="checkbox"></label>
+    <p>房を<b>つかんで</b>、\n      手前へ引け！</p><div class="err" hidden>このブラウザでは3Dの食卓を表示できませんでした。別のブラウザで開いてみてください。</div><div>abc</div><div>房をつかんで、 手前へ引け！</div>`).text;
+  assert.equal(bt.split("\n").find((l) => l.startsWith("画面のそのほかの文: ")), "画面のそのほかの文: 房をつかんで、 手前へ引け！ / このブラウザでは3Dの食卓を表示できませんでした。別のブラウザで開いてみてください。");
   assert.ok(toolFactsForReview(html, 20).text.endsWith("（長いので途中まで）"));
   // selected がない組は先頭が最初の値。disabled の見出しの選択肢は飛ばす
   assert.match(toolFactsForReview(`<select><option disabled>選んでください</option><option>1等</option><option>2等</option></select>`).text, /1等（最初に選ばれている） \/ 2等$/m);
