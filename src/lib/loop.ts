@@ -1478,13 +1478,13 @@ export function toolFactsForReview(html: string, max = 3000): ToolFacts {
 // 画面の文のうち、選択肢・入力欄・ボタン・見出しのほかのもの（説明・注意書き・エラーの文など。はじめは hidden で隠れているものも、あとで出るので入れる）
 // LP を書く AI には toolExceptionTexts で画面のどの文も渡すのに、チェックにはボタンと見出しの文しか渡していなかったので、
 // LP がツールの <div> のエラーの文を引くと「ツールにない文」と止めていた（#90 の第7〜9版。12/11 に運営者が直すと決めた）
-// 強調などの文の途中のタグでは切らない（切ると、LP の文と照らせない）
+// 強調や <span> など、文の途中に入るタグでは切らない（切ると、LP の文と照らせない）
 function bodyTexts(html: string): string[] {
   const text = html
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/\s+/g, " ") // コードの中の改行では、文を切らない
     .replace(/<(script|style|select|textarea|button|label|h[1-6])\b[^>]*>[\s\S]*?<\/\1>/gi, "\n")
-    .replace(/<\/?(?:b|strong|em|i|u|mark|small|sub|sup|a|code|wbr|ruby)\b[^>]*>/gi, "")
+    .replace(/<\/?(?:span|b|strong|em|i|u|s|mark|small|sub|sup|a|code|kbd|wbr|ruby)\b[^>]*>/gi, "")
     .replace(/<[^>]+>/g, "\n");
   return [...new Set(text.split("\n").map((x) => x.trim()).filter((x) => /[ぁ-んァ-ヶ一-龠]/.test(x)))];
 }

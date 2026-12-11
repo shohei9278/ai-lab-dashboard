@@ -255,6 +255,25 @@ test("ルーティンの直し: 人の承認に回っても、承認されて公
     assert.equal(b.task().status, "held", kind);
     assert.equal(b.check(3), null, kind);
   }
+  // 公開の承認を待っている間に、その後ろで別の版が承認されて公開されても、この予定の結果にしない（PR #387 の ai-review の指摘）
+  const w = setup();
+  w.add("publish", "pending", 2);
+  w.add("publish", "approved", 3);
+  w.publish(3);
+  retryRoutineImproves();
+  assert.equal(w.task().status, "held");
+  assert.equal(w.check(3), null);
+  // 人の承認なしで公開して済んだ直しや、予定の番号のない古い直しを、あとの版の承認でもう一度公開したことにしない
+  for (const how of ["done", "no-task"]) {
+    const o = setup();
+    if (how === "done") db().prepare("UPDATE plan_tasks SET status = 'done' WHERE project_id = ?").run(o.pid);
+    else db().prepare("UPDATE approvals SET payload = json_remove(payload, '$.plan_task_id') WHERE id = ?").run(o.dev);
+    o.add("publish", "approved", 3);
+    o.publish(3);
+    retryRoutineImproves();
+    assert.equal(o.check(3), null, how);
+    assert.equal(o.mark(), undefined, how);
+  }
   // ③ 答え合わせを残す所で失敗したら、版の番号も残さず、次の見回りでやり直す
   const c = setup();
   c.add("publish", "approved", 2);
