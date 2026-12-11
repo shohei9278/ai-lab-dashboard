@@ -95,19 +95,19 @@ test("再開日のないお休みは、7日たったものだけを古い順に 
   db().prepare("UPDATE projects SET stage = 'killed' WHERE id IN (?, ?, ?, ?, ?)").run(older, due, young, dated, waiting);
 });
 
-test("朝の計画の材料: 集客お休みの案件を「人が決めたもの」とは書かず、お休みの理由（60文字まで）と見直しの日数を添える（提案箱 #203）", () => {
+test("朝の計画の材料: 集客お休みの案件を「人が決めたもの」とは書かず、お休みの理由（60文字まで）と見直しの日数の目安を添える（提案箱 #203）", () => {
   const rested = add({ stage: "live" });
   const long = add({ stage: "hold" });
   restSpread(rested, "「広がる」の判定: 3日で訪問2人で、訪問が少なく判断できなかった");
   db().prepare("UPDATE projects SET hold_reason = ? WHERE id = ?").run("あ".repeat(80), long);
   const text = heldProjectsText();
   assert.ok(!text.includes("人が決めたもの"));
-  assert.ok(text.startsWith(`集客お休みの案件（宣伝も改善も予定に入れない。再開日がなければ、お休みから${UNDECIDED_HOLD_DAYS}日でお休みの見直しが戻すか撤退かを決める）`));
+  assert.ok(text.startsWith(`集客お休みの案件（宣伝も改善も予定に入れない。再開日がなければ、お休みから${UNDECIDED_HOLD_DAYS}日を目安にお休みの見直しが戻すか撤退かを決める。利用が0か利用率が目標の半分未満なら早めに撤退し、見直しの順番待ちで遅れることもある）`));
   assert.ok(text.includes(`#${rested} `) && text.includes("再開日なし・理由: 「広がる」の判定: 3日で訪問2人で、訪問が少なく判断できなかった"));
   assert.ok(text.includes(`理由: ${"あ".repeat(60)}）`) && !text.includes("あ".repeat(61)));
   // 決まりで休ませた記録には、手で戻すのではなく、見直しが決めると出る
   const msg = (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'hold' ORDER BY id DESC LIMIT 1").get(rested) as { message: string }).message;
-  assert.ok(!msg.includes("手で戻して") && msg.includes(`お休みから${UNDECIDED_HOLD_DAYS}日で、お休みの見直しが集客に戻すか撤退かを決めます`));
+  assert.ok(!msg.includes("手で戻して") && msg.includes(`お休みから${UNDECIDED_HOLD_DAYS}日を目安に、お休みの見直しが集客に戻すか撤退かを決めます。利用が0か利用率が目標の半分未満なら早めに撤退し`));
   db().prepare("UPDATE projects SET stage = 'killed' WHERE id IN (?, ?)").run(rested, long);
 });
 

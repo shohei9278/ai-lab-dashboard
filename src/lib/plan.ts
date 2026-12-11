@@ -469,7 +469,7 @@ export function heldProjectsText(): string {
     const why = sliceText((p.hold_reason ?? "").trim(), HOLD_REASON_SHOWN);
     return `- #${p.id} ${p.title}（${p.hold_until ? `${p.hold_until}に再開` : "再開日なし"}${why ? `・理由: ${why}` : ""}）`;
   });
-  return `集客お休みの案件（宣伝も改善も予定に入れない。再開日がなければ、お休みから${UNDECIDED_HOLD_DAYS}日でお休みの見直しが戻すか撤退かを決める）:\n${lines.join("\n") || "（なし）"}`;
+  return `集客お休みの案件（宣伝も改善も予定に入れない。再開日がなければ、お休みから${UNDECIDED_HOLD_DAYS}日を目安にお休みの見直しが戻すか撤退かを決める。利用が0か利用率が目標の半分未満なら早めに撤退し、見直しの順番待ちで遅れることもある）:\n${lines.join("\n") || "（なし）"}`;
 }
 type PlanOut = PlanContent & {
   pause_new: boolean;

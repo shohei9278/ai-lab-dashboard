@@ -4124,7 +4124,7 @@ export const UNDECIDED_HOLD_DAYS = 7;
 
 export function restSpread(projectId: number, why: string, note = "") {
   db().prepare("UPDATE projects SET stage = 'hold', hold_reason = ?, hold_until = NULL, updated_at = datetime('now') WHERE id = ?").run(why.slice(0, 200), projectId);
-  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、お休みから${UNDECIDED_HOLD_DAYS}日で、お休みの見直しが集客に戻すか撤退かを決めます）${note}`);
+  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、お休みから${UNDECIDED_HOLD_DAYS}日を目安に、お休みの見直しが集客に戻すか撤退かを決めます。利用が0か利用率が目標の半分未満なら早めに撤退し、見直しの順番待ちで遅れることもあります）${note}`);
 }
 
 // 結論を付けて撤退にする（人の承認なし。数字の決まりで外れと決まったとき・お休みの見直しで撤退に決めたとき）
