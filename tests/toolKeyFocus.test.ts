@@ -18,12 +18,13 @@ async function embedded(body: string, act: (page: Page) => Promise<void>): Promi
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
     await page.setContent(`<body style="margin:0"><div style="height:900px"></div><iframe id="f" sandbox="allow-scripts" style="width:400px;height:300px;border:0;display:block"></iframe><div style="height:2000px"></div>`);
     await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(body, { fill: true }));
-    await page.waitForTimeout(300);
+    // 枠の中の準備（イベントの受け取り口まで）ができてから操作する（決まった時間だけ待つと、遅い環境で先に操作してしまう。PR #395 の ai-review の指摘）
+    const frame = (await (await page.locator("#f").elementHandle())!.contentFrame())!;
+    for (let i = 0; i < 100 && !(await frame.evaluate("document.readyState === 'complete' && window.got !== undefined").catch(() => false)); i++) await page.waitForTimeout(100);
     await page.evaluate("scrollTo(0, 700)");
     await page.waitForTimeout(100);
     await act(page);
     await page.waitForTimeout(300);
-    const frame = page.frames().find((f) => f !== page.mainFrame())!;
     return { scroll: (await page.evaluate("scrollY")) as number, got: (await frame.evaluate("String(window.got)")) as string };
   } finally {
     await browser.close();
@@ -61,4 +62,10 @@ test("キー: 入力欄を押したら、その欄に文字が入る（別の所
   });
   if (typeof r === "string") return t.skip(r);
   assert.equal(r.got, "x/y");
+});
+
+test("キー: 右クリックでは、枠をキーの入力先にしない（PR #395 の ai-review の指摘）", async (t) => {
+  const r = await embedded(GAME, async (page) => { await page.mouse.click(200, 350, { button: "right" }); await page.keyboard.press("ArrowUp"); });
+  if (typeof r === "string") return t.skip(r);
+  assert.equal(r.got, "");
 });

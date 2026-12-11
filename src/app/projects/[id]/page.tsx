@@ -22,6 +22,7 @@ import { ProjectActions } from "./ProjectActions";
 import { HoldPanel } from "./HoldPanel";
 import { RevisionForm } from "./RevisionForm";
 import { ToolTestCard } from "./ToolTestCard";
+import { keyIssues, type ToolTest } from "@/lib/toolTest";
 import { NotifyCard } from "./NotifyCard";
 import { IllustrationControls } from "./IllustrationControls";
 import { PageCheckCard } from "./PageCheckCard";
@@ -425,7 +426,9 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           version={p.lp_version}
           test={(() => {
             const v = versions.find((x) => x.version === p.lp_version);
-            return v?.test ? JSON.parse(v.test) : null;
+            if (!v?.test) return null;
+            const t = JSON.parse(v.test) as ToolTest;
+            return { ...t, keyIssues: keyIssues(t.keys) };
           })()}
           author={(() => {
             const v = versions.find((x) => x.version === p.lp_version);

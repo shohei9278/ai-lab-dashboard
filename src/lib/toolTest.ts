@@ -19,6 +19,8 @@ import { libsForHtml, toolLibNames } from "../../lp-site/src/lp/toolLibs";
 //   （#72 で、強く振っても雪がほとんど舞わなかった。運営者が実機で見つけたものを、公開前に見つけられるように）
 // - 遊びの短いページのツール（short）は、決まった高さ（640px）の画面で、押す所が画面の下に出ていないか
 //   （X などのアプリの中で、いちばん下の操作が隠れた。運営者が見つけたものを、公開前に見つけられるように）
+// - 遊びの短いページのツールで、キー（矢印・スペースなど）でも遊べるものは、PC の大きさでページに埋め込んで開き、押してからキーを押して、ツールに届くか・外のページが動かないか
+//   （#86 で、案内のとおりに矢印キーを押しても遊べず、外のページが動いていた。載せてくれるゲームの紹介サイトの人が見つけた。運営者が足すと決めた）
 // - 3D（WebGL）のツールは、1秒に描ける画面の数を測る。サーバーには GPU がなく、CPU で代わりに描く（SwiftShader）ので、
 //   重い場面は、テストの画面も宣伝の動画の録画も、1秒に数コマになる（12/8 に本番で測った。物800個・影あり・粒2万で約3コマ、物150個・影ありで約20〜25コマ）。
 //   遅すぎるものは、直しの指摘として返す（運営者が決めた。実際のスマホは GPU で描くので速いが、いちばん効く届け方の動画がカクカクになる）
@@ -35,6 +37,7 @@ export type ToolTest = {
   used?: boolean; // 「使った」の知らせが出たか（この確かめを足す前のテストの結果には無い）
   motion?: { idle: number; shake: number; ok: boolean }; // 振って遊ぶツールで、振らずに待ったとき・振ったときに変わった画面の割合（0〜1）
   offscreen?: string[]; // 短いページのツールで、決まった高さの画面の下に出ていた押す所の名前
+  keys?: { keys: string[]; reached: boolean; handled: boolean; scrolled: string[]; ok: boolean }; // キーでも遊べるツールで、押したキー・枠に届いたか・ツールが受け取ったか（preventDefault）・外のページが動いたキー
   fps?: { value: number | null; ok: boolean; error?: string }; // 3D（WebGL）のツールで、テストのブラウザが1秒に描けた画面の数（開いてすぐと、押したあとの遅い方。どちらも測れなければ null）。ok は両方を測れて TOOL_MIN_FPS 以上か。error は測れなかった理由
   screenshot?: string; // dataDir("screenshots") の中のファイル名（押したあとのページ全体）
   firstShot?: string; // 開いてすぐ、何も押す前の1画面（dataDir("screenshots") の中のファイル名）。一覧のカードとシェア画像に使う
@@ -181,9 +184,10 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     const off = [...offscreen].slice(0, 5);
     // 振って遊ぶツールは、開き直して、センサーを使うまで進めてから振る動きを流す（上の順に押す流れでは、一覧などが開いてセンサーまで届かないことがある）
     const motion = /labMotion|labmotion/.test(html) ? await motionCheck(ctx, html, opts) : undefined;
+    const keys = opts.short && toolKeys(html).length ? await keysCheck(browser, html, opts) : undefined;
     return {
-      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && off.length === 0 && (fps?.ok ?? true),
-      errors: uniq, clicked, changed, overflow, leaked, used, ...(motion ? { motion } : {}), ...(fps ? { fps } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
+      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && (keys?.ok ?? true) && off.length === 0 && (fps?.ok ?? true),
+      errors: uniq, clicked, changed, overflow, leaked, used, ...(motion ? { motion } : {}), ...(keys ? { keys } : {}), ...(fps ? { fps } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
     };
   } catch (e) {
     return { ok: false, errors: [`テストの途中で失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`], clicked: 0, changed: false, overflow: false, ...shot, at };
@@ -325,6 +329,99 @@ async function diffRatio(ctx: BrowserContext, a: Buffer, b: Buffer): Promise<num
   }
 }
 
+// ツールのコードが使っている、遊ぶためのキー（矢印・スペース・文字のキー）。Enter・Escape だけのもの（ボタンの代わり・閉じる）は数えない。多くても6つ
+export function toolKeys(html: string): string[] {
+  if (!/keydown/.test(html)) return [];
+  const out: string[] = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].filter((k) => new RegExp(`\\b${k}\\b`).test(html));
+  if (/["'`]Space(?:bar)?["'`]|\.key\s*===?\s*(["'`]) \1/.test(html)) out.push("Space");
+  out.push(...[...html.matchAll(/["'`](Key[A-Z])["'`]/g)].map((m) => m[1]));
+  return [...new Set(out)].slice(0, 6);
+}
+
+// キーのテストの仕掛け（ツールより前に置く）: 届いたキーと、ツールが受け取ったか（preventDefault を呼んだか）を覚える
+// 画面全体（window・document・body）でキーを受け取るツールかも覚える。決まったボタンや一覧を選んでいる間だけ効くキーは、押しても効かないのがふつうなので、確かめない
+// 枠の仕組みが付ける受け取り口（passive。触ったことを知らせるだけ）は数えない（toolHtml.ts の BRIDGE）
+const KEY_SPY = `<script>(function(){var A=EventTarget.prototype.addEventListener,K=window.__labKeys={global:false,got:{}};EventTarget.prototype.addEventListener=function(t,f,o){var x=this===undefined||this===null?window:this;if(t==="keydown"&&!(o&&o.passive)&&(x===window||x===document||x===document.body||x===document.documentElement))K.global=true;return A.apply(x,arguments)};A.call(window,"keydown",function(e){var g=K.got[e.code]=K.got[e.code]||{n:0,p:0};g.n++;setTimeout(function(){if(e.defaultPrevented)g.p++},0)},true)})()</script>`;
+const KEYS_JS = `({ global: !!(window.__labKeys.global || window.onkeydown || document.onkeydown || document.body.onkeydown), got: window.__labKeys.got })`;
+
+// ページに埋め込んだ形（PC の大きさ。上下に長いページの途中に枠を置く）で開き、枠を押してからキーを押す
+// まだ受け取らなければ（始める前の画面など）、押せるボタンを並び順に押しながら、8回までくり返す
+// キーを画面全体で受け取るツールでなければ、確かめない（undefined）
+async function keysCheck(browser: Browser, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages }): Promise<ToolTest["keys"]> {
+  const keys = toolKeys(html);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await ctx.newPage();
+    // ツールの頼みごと（AI・共有の保存など）には、すぐ「使えない」と答える（待たせてテストを止めないため。playVideo.ts と同じ）
+    await page.setContent(`<!doctype html><body style="margin:0"><div style="height:1000px"></div><iframe id="f" sandbox="allow-scripts allow-downloads" style="display:block;width:100%;height:700px;border:0"></iframe><div style="height:2000px"></div><script>
+addEventListener("message",function(e){var f=document.getElementById("f");if(e.source!==f.contentWindow||!e.data)return;if(e.data.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}if(e.ports[0]){e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()}});
+</script>`);
+    const el = page.locator("#f");
+    const doc = wrapToolHtml(KEY_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, fill: true, libs: await libsForHtml(html) });
+    await el.evaluate((f, d) => { (f as HTMLIFrameElement).srcdoc = d; }, doc);
+    const frame = await (await el.elementHandle())!.contentFrame();
+    if (!frame) return undefined;
+    for (let i = 0; i < 50 && !(await frame.evaluate("document.readyState === 'complete' && !!window.__labKeys").catch(() => false)); i++) await page.waitForTimeout(100);
+    await page.waitForTimeout(500);
+    const state = async () => await frame.evaluate(KEYS_JS) as { global: boolean; got: Record<string, { n: number; p: number }> };
+    if (!(await state()).global) return undefined;
+    const scrolled = new Set<string>();
+    const result = async () => {
+      const got = (await state()).got;
+      const reached = keys.some((k) => (got[k]?.n ?? 0) > 0);
+      const handled = keys.some((k) => (got[k]?.p ?? 0) > 0);
+      return { keys, reached, handled, scrolled: [...scrolled], ok: reached && handled && scrolled.size === 0 };
+    };
+    const press = async () => {
+      for (const k of keys) {
+        await page.evaluate("scrollTo(0, 950)");
+        await page.waitForTimeout(50);
+        const y0 = await page.evaluate("scrollY") as number;
+        await page.keyboard.press(k, { delay: 80 });
+        await page.waitForTimeout(150);
+        if (Math.abs((await page.evaluate("scrollY") as number) - y0) > 1) scrolled.add(k);
+      }
+    };
+    // まず、枠の真ん中（遊ぶ場面）を押してから
+    await page.evaluate("scrollTo(0, 950)");
+    const box = await el.boundingBox();
+    if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(200);
+    await press();
+    const pressed = new Set<string>();
+    for (let step = 0; step < 8 && !(await result()).handled; step++) {
+      const buttons = frame.locator(PRESSABLE);
+      let hit = false;
+      for (let i = 0; i < Math.min(await buttons.count(), 20) && !hit; i++) {
+        const b = buttons.nth(i);
+        if (!(await b.isVisible().catch(() => false))) continue;
+        const name = `${i}\u0000${((await b.innerText().catch(() => "")) || "").trim()}`;
+        if (pressed.has(name)) continue;
+        pressed.add(name);
+        hit = await b.click({ timeout: 1000 }).then(() => true, () => false);
+      }
+      if (!hit) break;
+      await page.waitForTimeout(400);
+      await press();
+    }
+    return await result();
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+const KEY_LABEL: Record<string, string> = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Space: "スペース" };
+const keyNames = (ks: string[]) => ks.map((k) => KEY_LABEL[k] ?? k.replace(/^Key/, "")).join("・");
+// キーのテストで見つかった問題（案件の画面と、AIに直させる指示で同じ文を使う）
+export function keyIssues(k: ToolTest["keys"]): string[] {
+  if (!k || k.ok) return [];
+  return [
+    ...(k.scrolled.length ? [`PCでページに埋め込んで開くと、キー（${keyNames(k.scrolled)}）を押したときに外のページが動く`] : []),
+    ...(!k.reached ? [`PCで画面を押したあとにキー（${keyNames(k.keys)}）を押しても、ツールに届かない`] : []),
+    ...(k.reached && !k.handled ? [`PCで画面を押したあとにキー（${keyNames(k.keys)}）を押しても、ツールが受け取らない`] : []),
+  ];
+}
+
 // AIに直させるときの指示文
 export function testIssues(t: ToolTest): string[] {
   if (t.skipped) return [];
@@ -335,6 +432,7 @@ export function testIssues(t: ToolTest): string[] {
     ...(t.overflow ? ["スマホ幅（375px）で、横にはみ出している"] : []),
     ...(t.leaked?.length ? [`画面に ${t.leaked.map((x) => `「${x}」`).join("・")} がそのまま出ている（値が入る前や、数にできない入力のときの表示を決める。数は入力を確かめてから計算し、値がないときは「—」などを出す）`] : []),
     ...(t.motion && !t.motion.ok ? [`スマホを振る動き（labmotion）を流しても、画面がほとんど変わらない（振らずに待ったときに変わった画面 ${pct(t.motion.idle)}・振ったとき ${pct(t.motion.shake)}）。振りの強さは、1つ前に届いた値との差で測らず、重力をならした値からのずれで測る`] : []),
+    ...keyIssues(t.keys).map((x) => `${x}（キーは window の keydown で受け取り、遊びに使うキーでは必ず event.preventDefault() を呼ぶ。画面を押したあとに、枠からキーの入力先を外さない（blur() を呼ばない・押した知らせを stopImmediatePropagation で止めない））`),
     ...(t.offscreen?.length ? [`高さ${PLAY_MIN_HEIGHT}pxの画面で、押す所（${t.offscreen.map((x) => `「${x}」`).join("・")}）が画面の下に出ていて、スクロールしないと押せない。遊びの場面は画面いっぱいのまま、ボタンを場面の上に重ねるなどして、遊ぶのに要るものを1画面に入れる`] : []),
     ...(t.fps?.error !== undefined ? [`3D の描く速さを測れなかった（${t.fps.error}）。操作の途中で、ページを移る・読み込み直すことをしない`] : []),
     ...(t.fps && t.fps.value !== null && t.fps.value < TOOL_MIN_FPS ? [`3D の描画が重く、GPU のないテストのブラウザで1秒に${t.fps.value}コマしか描けない（${TOOL_MIN_FPS}コマ未満）。宣伝の動画も同じブラウザで撮るので、カクカクになる。見せたい物と遊びは残したまま、物の数・影（shadowMap）・粒（Points）の数・細かい形（球などの分割数）を減らし、setPixelRatio は Math.min(devicePixelRatio, 2) までにして軽くする`] : []),

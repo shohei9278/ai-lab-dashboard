@@ -65,7 +65,7 @@ const ERROR_CATCH = `<script>(function(){var ec=0,es={},q=[];function er(n,l){n=
 // 親をたどるのは body の手前まで（ページ全体のスクロールを止めるために body に付けたツールで、説明文を押しただけで数えないように。PR #214 の ai-review の指摘）
 // （#73 で、丸を描いても「使った」が0のままだった。運営者が見つけた）
 // 枠の中を押したら、枠をキーの入力先にする。押したときに preventDefault するツールは、押しても枠が入力先にならず、キーがツールに届かないで、矢印キーで外のページが動いていた
-// （#86。ゲームの紹介サイトの人が見つけた）。もう入力先なら何もしない（入力欄の文字の入力をじゃましない）。指で触ったときも何もしない（キーを使わないので）
+// （#86。ゲームの紹介サイトの人が見つけた）。もう入力先なら何もしない（入力欄の文字の入力をじゃましない）。指で触ったとき（キーを使わない）と、右クリック・中クリックでは何もしない（PR #395 の ai-review の指摘）
 const BRIDGE = `<script>(function(){var u=false;function h(){parent.postMessage({__lab:"height",h:Math.ceil(document.documentElement.scrollHeight)},"*")}
 function use(){if(u)return;u=true;parent.postMessage({__lab:"use"},"*")}
 window.labShare=function(t,o){if(typeof t==="string"&&t.trim())parent.postMessage({__lab:"share-text",text:t.trim().slice(0,200),quiet:!!(o&&o.quiet)},"*")};
@@ -75,7 +75,7 @@ addEventListener("message",function(e){if(e.source===parent&&e.data&&e.data.__la
 var T="button,a,summary,canvas,[role=button],[role=tab],[role=option],[role=slider],[onclick]";var F="input,select,textarea,label";
 addEventListener("click",function(e){var t=e.target;if(!t||!t.closest||t.closest(F))return;if(t.closest(T)||getComputedStyle(t).cursor==="pointer")use()},true);
 addEventListener("input",use,true);addEventListener("change",use,true);
-addEventListener("pointerdown",function(e){if(parent!==window&&e.pointerType!=="touch"&&!document.hasFocus())window.focus()},true);
+addEventListener("pointerdown",function(e){if(e.button===0&&parent!==window&&e.pointerType!=="touch"&&!document.hasFocus())window.focus()},true);
 addEventListener("pointerdown",function(e){if(e.button!==0)return;var t=e.target;if(!t||!t.closest)return;if(t.closest("canvas")){use();return}for(var n=t;n&&n.nodeType===1&&n!==document.body&&n!==document.documentElement;n=n.parentElement){if(getComputedStyle(n).touchAction==="none"){use();return}}},true);
 var la=0;function act(){var n=Date.now();if(n-la<1000)return;la=n;parent.postMessage({__lab:"active"},"*")}["pointerdown","keydown","wheel","touchstart"].forEach(function(t){addEventListener(t,act,{capture:true,passive:true})});addEventListener("pointermove",function(e){if(e.buttons)act()},{capture:true,passive:true});
 var sq=0,sw={};addEventListener("message",function(e){var d=e.data;if(e.source!==parent||parent===window||!d)return;if(d.__lab==="motion-state"&&sw[d.id]){var f=sw[d.id];delete sw[d.id];f(d)}
