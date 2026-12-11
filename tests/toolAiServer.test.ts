@@ -141,6 +141,7 @@ test("枠の中の窓口: window.labAi.ask がページとやりとりして答�
         var d = e.data, f = document.getElementById("f").contentWindow;
         if (e.source !== f || !d) return;
         if (d.result) { window.__result = d.result; return; }
+        if (d.__lab === "ready-ask") f.postMessage({ __lab: "ping" }, "*"); // 枠は、ページの準備ができるまで頼みを預かる
         // 答えは、頼みに付いてきた専用の通り道（ポート）で返す。枠の window に送った答え（id の付いた古い形）は受け取らない
         if (d.__lab === "ai-ask") {
           f.postMessage({ __lab: "ai-answer", id: 1, ok: true, text: "窓に送った答え" }, "*");

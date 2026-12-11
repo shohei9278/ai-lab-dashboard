@@ -59,6 +59,7 @@ test("記録の窓口: 枠の中の window.labStore が、ページとやりと�
         var d = e.data, f = document.getElementById("f").contentWindow;
         if (e.source !== f || !d) return;
         if (d.result) { window.__result = d.result; return; }
+        if (d.__lab === "ready-ask") f.postMessage({ __lab: "ping" }, "*"); // 枠は、ページの準備ができるまで頼みを預かる
         if (d.__lab === "store-get") f.postMessage({ __lab: "store", id: d.id, ok: true, value: mem.v || null }, "*");
         if (d.__lab === "store-set") { if (d.value.length <= ${TOOL_STORE_MAX}) mem.v = d.value; f.postMessage({ __lab: "store", id: d.id, ok: d.value.length <= ${TOOL_STORE_MAX} }, "*"); }
       });
