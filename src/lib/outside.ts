@@ -96,7 +96,7 @@ export function outsideSummaries(): OutsideSummary[] {
 }
 
 // AIに渡す文。外の声は少なくても、AIの解釈より優先する材料として渡す（番号付き。判断を変えたら、この番号で記録してもらう）
-// scene: AI に渡す場面（判断・朝の計画・週の会議）。渡すなら、渡した声とコメントの印を残す（materials.ts。12/5 に運営者が決めた）
+// scene: AI に渡す場面（アイデア出し・判断・朝の計画・週の会議）。渡すなら、渡した声とコメントの印を残す（materials.ts。12/5 に運営者が決めた）
 export function outsideText(projectId?: number, scene?: string): string {
   const voices = listExternalVoices({ projectId, limit: 40 });
   const titles = new Map((db().prepare("SELECT id, title FROM projects").all() as { id: number; title: string }[]).map((r) => [r.id, r.title]));
