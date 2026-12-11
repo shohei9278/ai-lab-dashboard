@@ -137,7 +137,7 @@ const PARENT = `window.got = []; addEventListener("message", function (e) {
   if (d.__lab === "ready-ask") f.postMessage({ __lab: "ping" }, "*");
   if (d.__lab === "got") window.got.push(d.a);
 });`;
-// 窓口（BRIDGE）はツールの後ろに置くので、ツールは読み込みが終わってから呼ぶ（labStore と同じ）
+// 読み込みが終わってから呼ぶツール（開いてすぐ呼ぶツールは、tests/toolGates.test.ts で確かめる）
 const startLoad = '<script>addEventListener("DOMContentLoaded", function () { window.labRecord.load().then(function (a) { parent.postMessage({ __lab: "got", a: a }, "*"); }); });</script>';
 
 test("起動時の load(): ページが受け取れるようになる前に頼んでも、預かって ping のあとに送るので、値が戻る（PR #269 の ai-review の指摘）", async (t) => {

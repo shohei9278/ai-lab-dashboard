@@ -135,7 +135,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
       if (relayToolApi(e, askApi, apiBusy.current)) return;
       // URLで呼び出せる記録の頼みも、同じ形で中継する（toolRecord.ts の relayToolRecord）
       if (relayToolRecord(e, askRecord, recordBusy.current)) return;
-      // 枠が、ページの準備ができるまで記録の頼みを預かっているときの問い合わせ。ping を返すと、預かった頼みを送ってくる（toolHtml.ts）
+      // 枠が、ページの準備ができるまで窓口の頼みを預かっているときの問い合わせ。ping を返すと、預かった頼みを送ってくる（toolHtml.ts）
       if (e.data.__lab === "ready-ask") { ref.current?.contentWindow?.postMessage({ __lab: "ping" }, "*"); return; }
       if (e.data.__lab === "active") { depth.current?.active(Date.now()); return; }
       if (e.data.__lab === "error" && typeof e.data.name === "string") {
