@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { db } from "@/lib/db";
-import { HIDDEN, isOwner } from "@/lib/viewer";
+import { HIDDEN, SNS_HIDDEN, isOwner, isSnsPostUrl } from "@/lib/viewer";
 import { ShowMore } from "@/components/ShowMore";
 import { PageIntro } from "@/components/PageIntro";
 import { jstDateTime } from "@/lib/format";
@@ -101,7 +101,8 @@ export default async function OutsidePage({ searchParams }: { searchParams: Prom
                   {r.summary && <p>{r.summary}</p>}
                   {f.length > 0 && (
                     <ul className="list-disc space-y-0.5 pl-5 text-xs text-ink-2">
-                      {f.map((x, i) => <li key={i}>{x.point}（<a href={x.url} target="_blank" rel="noreferrer" className="underline">{x.title || new URL(x.url).hostname}</a>）</li>)}
+                      {/* 来た人には、SNSの投稿の出典（ほかの人のアカウント）を出さない。文（point）は残す（提案箱 #196） */}
+                      {f.map((x, i) => <li key={i}>{x.point}（{!owner && isSnsPostUrl(x.url) ? SNS_HIDDEN : <a href={x.url} target="_blank" rel="noreferrer" className="underline">{x.title || new URL(x.url).hostname}</a>}）</li>)}
                     </ul>
                   )}
                   {r.unknown && <p className="text-xs text-ink-2">まだ分からない: {r.unknown}</p>}

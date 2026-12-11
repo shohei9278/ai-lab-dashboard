@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { isOwner } from "@/lib/viewer";
+import { isOwner, maskSnsUrls } from "@/lib/viewer";
 import { ShowMore } from "@/components/ShowMore";
 import { PageIntro } from "@/components/PageIntro";
 import { jstDateTime } from "@/lib/format";
@@ -80,7 +80,8 @@ function Item({ r, owner, aiFix = false, waiters = [] }: { r: RequestRow; owner:
         )}
       </div>
       {/* 週の外の調べものの提案は、やること・測り方・やめる基準・費用・出典を行に分けて書いている（outsideScan.ts） */}
-      {r.how && <div className={`text-ink-2 ${r.source === "outside" ? "whitespace-pre-line" : ""}`}>{r.how}</div>}
+      {/* 似た話題作の知らせは、話題作の投稿のURLが入る（similarWorks.ts）。来た人には伏せる（提案箱 #196） */}
+      {r.how && <div className={`text-ink-2 ${r.source === "outside" ? "whitespace-pre-line" : ""}`}>{!owner && r.source === "similar" ? maskSnsUrls(r.how) : r.how}</div>}
       {r.why && <div className={`text-xs text-muted ${r.source === "outside" ? "whitespace-pre-line break-all" : ""}`}>理由: {r.why}</div>}
       {r.source === "outside" && r.ref_id && <Link href={`/outside?research=${r.ref_id}#research-${r.ref_id}`} className="text-xs underline">もとにした調べもの{r.ref_id}</Link>}
       {r.ai_reply && <div className="rounded bg-surface-2 px-2 py-1 text-xs text-ink-2">AIの返事: {r.ai_reply}</div>}
