@@ -92,8 +92,8 @@ const reset = () => { db().prepare("DELETE FROM viral_posts").run(); db().prepar
 test("アイデア出しに渡す投稿: リンク先の画面を撮れていなくても、遊んでいる画面を見られた投稿は渡す。見せ方も文に入れる", () => {
   reset();
   const shot = add(), play = add({ play: PLAY }, { shot: 0 });
-  add({ play: { at: "", none: true } }, { shot: 0 });
-  add({}, { shot: null });
+  add({ play: { at: "", none: true } }, { shot: 0, likes: 500 }); // 大きく伸びた投稿（いいね1000以上）は、画面が分からなくても渡す（tests/viralHints.test.ts）
+  add({}, { shot: null, likes: 500 });
   assert.equal(unusedIdeaViral(), 2);
   const list = ideaViral(12, false);
   assert.deepEqual(list.map((x) => x.id).sort((a, b) => a - b), [shot, play]);

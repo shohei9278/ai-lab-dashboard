@@ -519,12 +519,17 @@ export const VIRAL_PAUSE_STOCK = 24; // アイデア出しに渡す数（VIRAL_I
 // 実際の画面が分かっている投稿（リンク先の最初の画面を撮れたか、反応の画像・動画で遊んでいる画面を見られたもの）だけをアイデア出しに渡す
 // 運営者が貼った投稿は、画面が分からなくても必ず渡す（12/8 に運営者が決めた。文に「画面は見ていない」と添える）。反応の画像・動画を読み終えるのを待ち、3日たっても読めなければそのまま渡す
 // 画面をまだ撮っていない投稿（page_shot が空）も、3日たてば渡す
+// 自動の検索で拾った投稿も、最近（VIRAL_FAST_DAYS 日）取り込んだ、大きく伸びたもの（いいね VIRAL_FAST_LIKES 以上）は、同じ決まりで渡す（12/11 に運営者が決めた。
+// 外のサービスで撮れるのは1日5件で、運営者が貼った投稿から撮るので、画面が撮れないまま流行が過ぎていた）
+export const VIRAL_FAST_LIKES = 1000;
+export const VIRAL_FAST_DAYS = 14;
+const FAST_SQL = `(source != 'manual' AND COALESCE(likes, 0) >= ${VIRAL_FAST_LIKES} AND at >= datetime('now', '-${VIRAL_FAST_DAYS} days'))`;
 // 反応をまだ読み終えていない投稿（前に読めなかったのを「なし」と残したものも、読み直すのでここに入る。reactionTargets と同じ条件）
 const REACTION_UNREAD_SQL = `(json_type(analysis, '$.reaction') IS NULL
          OR COALESCE(json_extract(analysis, '$.reaction.none') = 1 AND json_extract(analysis, '$.reaction.n') = 0 AND json_type(analysis, '$.reaction.checked') IS NULL, 0))`;
-const MANUAL_READ_SQL = `(source = 'manual' AND COALESCE(page_shot, 0) = 0 AND (at < datetime('now', '-3 days') OR (page_shot = 0 AND json_type(analysis, '$.play') IS NOT NULL)
+const UNSEEN_OK_SQL = `((source = 'manual' OR ${FAST_SQL}) AND COALESCE(page_shot, 0) = 0 AND (at < datetime('now', '-3 days') OR (page_shot = 0 AND json_type(analysis, '$.play') IS NOT NULL)
   OR (page_shot = 0 AND NOT ${REACTION_UNREAD_SQL} AND COALESCE(json_extract(analysis, '$.reaction.media.image'), 0) + COALESCE(json_extract(analysis, '$.reaction.media.video'), 0) = 0)))`;
-const SEEN_SQL = `(page_shot = 1 OR ${HAS_PLAY_SQL} OR ${MANUAL_READ_SQL})`;
+const SEEN_SQL = `(page_shot = 1 OR ${HAS_PLAY_SQL} OR ${UNSEEN_OK_SQL})`;
 // まだ渡していない投稿。渡したあとで遊んでいる画面を読めた投稿も、材料が増えたので、まだ渡していないとみなす（12/9）
 // 記録のない投稿では比べる値が NULL になるので、0（渡した）にそろえる（NULL のままだと、渡したことのある投稿が先頭に並ぶ）
 const FRESH_SQL = `(idea_used_at IS NULL OR COALESCE(${HAS_PLAY_SQL} AND datetime(json_extract(analysis, '$.play.at')) >= idea_used_at, 0))`;
@@ -975,23 +980,33 @@ export const VIRAL_IDEA_COUNT = 12;
 // アイデア出しに渡す投稿（直近60日に読めたもののうち、実際の画面が分かっているものだけ。SEEN_SQL）。まだ渡していない投稿を先に入れ、足りなければ渡したことのある投稿で埋める
 // 1. まだ渡していない、運営者が貼った投稿（新しい順） 2. まだ渡していない、自動の検索で拾った投稿（いいねの多い順）
 // 3. 渡したことのある、運営者が貼った投稿（新しい順） 4. 渡したことのある、自動の検索で拾った投稿（いいねの多い順）
+// ただし VIRAL_IDEA_FAST 件は、自動の検索で拾った、最近の、まだ渡していない投稿のうち、伸びの速いものに空けておく
+// aims: その回に頼むねらい（空なら絞らない）。空けた枠には、そのねらいの参考になる投稿だけを入れる（遊びを考える回に、PC の設定の投稿などを入れない。「需要を確かめる」には、役に立つものの投稿を使う）
+// （運営者が貼った投稿だけで毎回の12件が埋まり、12/5〜12/9 の4回・48件に、自動の検索の投稿が1件も入っていなかった。12/11 に運営者が決めた）
 // 選んだ投稿には、渡した時刻の印を付ける（いいね順の上位だけが渡り続け、集めた投稿の多くがアイデア出しに届いていなかったため。12/4 に運営者が決めた）
 // 1回のアイデア出しでは、始めに一度だけ選び、各社に同じ投稿を同じ順番で渡す（loop.ts の ideaMaterials。PR #312 の ai-review の指摘）
 // mark: 渡した印を付けるか（見るだけのアイデア出しでは付けない）
 // 遊んでいる画面の記録がない投稿のために、VIRAL_IDEA_PLAIN 件は空けておく（大きく伸びた作品ばかりにならないように。12/9）
 export const VIRAL_IDEA_PLAIN = 3;
+// 自動の検索で拾った、伸びの速い投稿のために空けておく件数（VIRAL_IDEA_COUNT 件のうち。渡す数が少ないときは、同じ割合にする）
+export const VIRAL_IDEA_FAST = 3;
 export type IdeaViral = ViralAnalysis & { id: number; manual: boolean; unseen?: boolean };
-export function ideaViral(limit = VIRAL_IDEA_COUNT, mark = true): IdeaViral[] {
+export function ideaViral(limit = VIRAL_IDEA_COUNT, mark = true, aims: readonly string[] = []): IdeaViral[] {
   const all = db().prepare(
-    `SELECT id, source, analysis, page_shot, COALESCE(${HAS_PLAY_SQL}, 0) AS play, ${FRESH_SQL} AS fresh FROM viral_posts WHERE status = 'ok' AND ${SEEN_SQL} AND at >= datetime('now', '-60 days')
+    `SELECT id, source, analysis, page_shot, COALESCE(${HAS_PLAY_SQL}, 0) AS play, ${FRESH_SQL} AS fresh, (${FAST_SQL} AND idea_used_at IS NULL) AS fast, json_extract(analysis, '$.aim') AS aim,
+       COALESCE(likes, 0) / MAX(1.0, COALESCE(julianday(at) - julianday(posted_at), 3.0)) AS speed FROM viral_posts WHERE status = 'ok' AND ${SEEN_SQL} AND at >= datetime('now', '-60 days')
      ORDER BY NOT ${FRESH_SQL}, idea_used_at IS NOT NULL, source != 'manual',
        CASE WHEN source = 'manual' THEN -id ELSE -COALESCE(likes, 0) END, id DESC`,
-  ).all() as { id: number; source: string; analysis: string; page_shot: number | null; play: number; fresh: number }[];
-  // 記録のない投稿の枠を先に取り（まだ渡していないものが足りなければ、渡したことのあるものから）、残りに、まだ渡していない記録のある投稿を入れる
+  ).all() as { id: number; source: string; analysis: string; page_shot: number | null; play: number; fresh: number; fast: number; aim: string | null; speed: number }[];
+  // 伸びの速い投稿（投稿されてから取り込むまでの1日あたりのいいねが多い順）の枠を先に取る
+  const fits = (aim: string | null) => !aims.length || (aim !== null && aims.some((a) => (a === "demand" ? "useful" : a) === aim));
+  const fast = all.filter((r) => r.fast && fits(r.aim)).sort((a, b) => b.speed - a.speed || b.id - a.id).slice(0, Math.floor((limit * VIRAL_IDEA_FAST) / VIRAL_IDEA_COUNT));
+  // 次に記録のない投稿の枠を取り（伸びの速い投稿の分も数える。まだ渡していないものが足りなければ、渡したことのあるものから）、残りに、まだ渡していない記録のある投稿を入れる
   // それでも足りなければ、残りを並び順で埋める。記録のある投稿は、どの段でも playMax 件まで（記録のない投稿が足りないときだけ増える）
-  const plain = all.filter((r) => !r.play).slice(0, Math.min(VIRAL_IDEA_PLAIN, limit));
+  const fastPlay = fast.filter((r) => r.play);
+  const plain = [...fast.filter((r) => !r.play), ...all.filter((r) => !r.play && !fast.includes(r))].slice(0, Math.min(VIRAL_IDEA_PLAIN, limit - fastPlay.length));
   const playMax = limit - plain.length;
-  const picked = new Set([...plain, ...all.filter((r) => r.fresh && r.play).slice(0, playMax)]);
+  const picked = new Set([...plain, ...fastPlay, ...all.filter((r) => r.fresh && r.play && !fastPlay.includes(r)).slice(0, playMax - fastPlay.length)]);
   let plays = picked.size - plain.length;
   for (const r of all) {
     if (picked.size >= limit) break;

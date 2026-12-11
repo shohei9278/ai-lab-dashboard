@@ -78,6 +78,54 @@ test("話題の投稿: 次の回は、まだ渡していないものを先に渡
   assert.match(viralHints("idea"), /g/);
 });
 
+test("話題の投稿: 運営者が貼った投稿がたまっていても、12件のうち3件は、自動の検索で拾った、伸びの速い投稿に空ける（12/11 に運営者が決めた）", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  const aged = (n: number, days: number) => db().prepare("UPDATE viral_posts SET posted_at = datetime(at, ?) WHERE tweet_id = ?").run(`-${days} days`, `8000000000${String(n).padStart(5, "0")}`);
+  const pick = (limit = 12) => ideaViral(limit, false).map((a) => a.genre);
+  for (let i = 1; i <= 20; i++) add(100 + i, "manual", i);
+  // いいねの合計ではなく、投稿されてから取り込むまでの1日あたりで比べる
+  add(1, "search", 9000); aged(1, 9); // 1日1000
+  add(2, "search", 4000); aged(2, 2); // 1日2000
+  add(3, "search", 30000); aged(3, 3); // 1日10000
+  add(4, "search", 1500); aged(4, 0.1); // 1日たっていないものは、1日として数える（1500）
+  // 空けた枠に入れないもの: いいねが少ない・古い・もう渡した・いいねの記録がない
+  add(5, "search", 999); aged(5, 0.1);
+  add(6, "search", 90000, { daysAgo: 15 }); aged(6, 2);
+  add(7, "search", 90000); aged(7, 2); used(7, 60 * 24);
+  add(8, "search", 0);
+  const got = pick();
+  assert.equal(got.length, 12);
+  assert.deepEqual(got.filter((g) => /^g\d$/.test(g)).sort(), ["g2", "g3", "g4"]);
+  assert.deepEqual(got.slice(0, 9), Array.from({ length: 9 }, (_, i) => `g${120 - i}`), "残りは、これまでどおり運営者が貼った投稿の新しい順");
+  // 渡す数が少ないときは同じ割合。渡したら、次の回は次に速いものが入る
+  assert.deepEqual(pick(4).filter((g) => /^g\d$/.test(g)), ["g3"]);
+  ideaViral();
+  assert.deepEqual(pick().filter((g) => /^g\d$/.test(g)), ["g1"], "速い投稿が足りなければ、運営者が貼った投稿で埋める");
+  assert.equal(pick().length, 12);
+  // 頼むねらいがあれば、空けた枠には、そのねらいの参考になる投稿だけを入れる（ねらいの分からない投稿は入れない）
+  db().prepare("UPDATE viral_posts SET idea_used_at = NULL").run();
+  const aim = (n: number, v: string) => db().prepare("UPDATE viral_posts SET analysis = json_set(analysis, '$.aim', ?) WHERE tweet_id = ?").run(v, `8000000000${String(n).padStart(5, "0")}`);
+  aim(1, "spread"); aim(2, "useful"); aim(3, "earn");
+  const forAims = (...aims: string[]) => ideaViral(12, false, aims).map((x) => x.genre).filter((g) => /^g\d$/.test(g)).sort();
+  assert.deepEqual(forAims("spread", "return"), ["g1"]);
+  assert.deepEqual(forAims("demand"), ["g2"], "需要を確かめるには、役に立つものの投稿");
+  assert.deepEqual(ideaMaterials(false, false, true, ["spread"]).viral.map((x) => x.genre).filter((g) => /^g\d$/.test(g)), ["g1"]);
+  db().prepare("DELETE FROM viral_posts").run();
+});
+
+test("話題の投稿: 自動の検索で拾った大きく伸びた投稿は、画面を撮れないまま3日たったら、「画面は見ていない」と添えて渡す（12/11 に運営者が決めた）", () => {
+  db().prepare("DELETE FROM viral_posts").run();
+  const pick = () => ideaViral(12, false).map((a) => [a.genre, !!a.unseen]);
+  add(1, "search", 5000, { shot: null, daysAgo: 4 });
+  add(2, "search", 5000, { shot: 0, daysAgo: 4 });
+  add(3, "search", 5000, { shot: null, daysAgo: 1 }); // まだ3日たっていない
+  add(4, "search", 999, { shot: null, daysAgo: 4 }); // いいねが少ない
+  add(5, "search", 5000, { shot: null, daysAgo: 15 }); // 古い
+  assert.deepEqual(pick(), [["g2", true], ["g1", true]]);
+  assert.match(viralIdeaText(ideaViral(12, false)), /実際の画面は見ていない/);
+  db().prepare("DELETE FROM viral_posts").run();
+});
+
 test("1回のアイデア出しの材料（PR #312 の ai-review の指摘）: はじめに一度だけ選び、声を渡すねらいがなければ声を選ばない", () => {
   db().prepare("DELETE FROM viral_posts").run();
   db().prepare("DELETE FROM user_wants").run();
