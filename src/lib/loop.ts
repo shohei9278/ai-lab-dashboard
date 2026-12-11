@@ -1708,6 +1708,12 @@ export const GACHA_STAGING_RULE = `- このツールは「${GACHA_GENRE}」の�
 export const MOTION_RULE = `- スマホの動き（振る・傾ける）を使うときは、DeviceMotionEvent を直接使わず、window.labMotion を使う。押したボタンなどから window.labMotion.request() で許可を頼み（Promise で "granted"・"denied"・"unavailable"）、"granted" なら window の "labmotion" イベント（event.detail の x・y・z。重力を含む加速度 m/s²。1秒に60回ほど届く）で動きを受け取る（iPhone は枠の中からの許可を断るので、ページの側で許可を求めて渡す）。使えないときも、ボタンやドラッグで遊べる作りにする
 - 振りの強さは、1つ前に届いた値との差で測らない（間隔が短く、強く振っても差は小さい）。届いた値をゆっくり追う値（0.4秒くらいでならす）を重力とみなし、そこからのずれの大きさで測る。目安は、ずれが 5 m/s² で軽い振り、11 でふつう、18 で強い振り。ひと振りのいちばん強い所（ずれが下がり始めた所）で反応させ、振り続けている間は0.2秒くらいごとに続けて反応させる。傾きは、ならした値（重力）から読む`;
 
+// キーでの遊び方の決まり（#86 で、載せてくれるゲームの紹介サイトの人から、矢印キーで外のページが動くと知らせがあった。公開前の自動テスト（toolTest.ts の keysCheck）も同じことを見る。運営者が足すと決めた）
+export const KEY_RULE = `- PCのキー（矢印・スペースなど）でも遊べるようにするときは、次のようにする（キーだけでしか遊べない作りにはしない）
+  - キーは window の keydown で受け取り、遊びに使うキーでは event.preventDefault() を呼ぶ（呼ばないと、外のページが動くことがある）。入力欄に文字を入れている間は受け取らない
+  - 矢印キーで動かす遊びは、W・A・S・D でも同じように動かせるようにする（event.code の "KeyW" などで見る。大文字でも、日本語入力がオンでも効く）
+  - ツールはページの中の枠で動くので、画面を1回押すまでキーが届かない。キーの案内には「画面を押すとキーで遊べます」と入れ、指で触る画面では出さない（@media (hover: hover) and (pointer: fine) のときだけ出す）`;
+
 // ツールを書くときの決まり（作るときと、じっくり案件の見た目を磨くときで共通）
 // deep: じっくり案件か（data は、大きなデータが要るときだけ）
 // short: 短いページで出すツールか（shortToolPage）。画面の高さに収める決まりを足す
@@ -1784,6 +1790,7 @@ ${ASSET_RULE}
 - localStorage・sessionStorage・Cookie・IndexedDB・alert・confirm・prompt・window.open は使えない（エラーになる）。別のページを開くリンクも動かない
 - 次に開いたときにも残したいもの（見つけたもの・最高記録など）は、window.labStore で残せる。window.labStore && window.labStore.get() で前の値（なければ null）、window.labStore.set(値) で残す（どちらも Promise。値は JSON にできる形で${TOOL_STORE_MAX.toLocaleString("en-US")}文字まで。そのツール専用で、使う人のブラウザの中にだけ残る）。ないとき・残せないときも、その場では遊べる作りにする
 ${MOTION_RULE}
+${KEY_RULE}
 ${TOOL_LIBS_RULE}
 ${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}${record ? `${TOOL_RECORD_RULE}\n` : ""}${api?.length ? `${toolApiRule(api)}\n` : ""}- 結果を画像としてダウンロードさせることと、文をクリップボードにコピーすることはできる
 - フォームは送信しない（ボタンは type="button"）。入力は端末の中だけで処理する${ai || shared || record || api?.length ? `（例外は、${[ai ? "訪問者がボタンを押して頼んだ入力を window.labAi.ask に渡すとき" : "", shared ? "訪問者が選んだ・遊び終えたときに、選んだ番号とスコアの数だけを window.labShared に渡すとき" : "", record ? "訪問者が保存のボタンを押したときに、決めた項目の数だけを window.labRecord.save に渡すとき" : "", api?.length ? "訪問者が選んだ・押したときに、決まりの引数だけを window.labApi.call に渡すとき" : ""].filter(Boolean).join("と、")}だけ）` : ""}
