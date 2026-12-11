@@ -976,7 +976,11 @@ test("概要ページの「分かったこと」: 公開した案件があると
   const l = await showcaseLearnings();
   assert.equal(l.length, 2);
   assert.match(l[0].body, /公開した1件のうち1件は、人の承認なしでAIが公開しました。人があとから見て「出すべきでなかった」としたのは、確認した1件のうち0件です。/);
-  assert.match(l[1].body, /判断の目安（ねらいごとに 広がる 公開から\d+日で遊んだ人\d+人かシェア\d+件か、訪問\d+人以上で利用率\d+%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問\d+人か\d+日） .*）のうち、訪問の基準に届いた案件は0件/);
+  // 判断の目安の長い一覧は本文に挟まず、note に分けて開いて読む形にする（提案箱 #197）
+  assert.match(l[1].body, /^訪問は累計\d+人で、ねらいごとの判断の目安の訪問に届いた案件は0件です。/);
+  assert.doesNotMatch(l[1].body, /（ねらいごとに/);
+  assert.match(l[1].note ?? "", /^広がる 公開から\d+日で遊んだ人\d+人かシェア\d+件か、訪問\d+人以上で利用率\d+%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問\d+人か\d+日） \/ /);
+  assert.equal(l[0].note, undefined);
   // 1件も判定できなかった評価は出さず、取れなかった例があれば数を出す
   const { checkPromptHash } = await import("../src/lib/checkEval");
   const hash = checkPromptHash();

@@ -106,6 +106,14 @@ export default async function Showcase() {
                 <p className="num text-xs text-muted">{i + 1}</p>
                 <h3 className="font-bold">{l.title}</h3>
                 <p className="text-sm text-ink-2">{l.body}</p>
+                {l.note && (
+                  <details className="text-xs text-muted">
+                    <summary data-demo-ok className="cursor-pointer">判断の目安（ねらいごと）</summary>
+                    <ul className="mt-1 list-disc space-y-1 pl-4">
+                      {l.note.split(" / ").map((t) => <li key={t}>{t}</li>)}
+                    </ul>
+                  </details>
+                )}
               </li>
             ))}
           </ol>

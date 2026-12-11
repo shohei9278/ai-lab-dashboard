@@ -103,7 +103,8 @@ export function memberProfiles(): MemberProfile[] {
 
 // ---- 分かったこと: 採用担当の人などが最初に読む、実験の要点。文は決めておき、数字はいまの記録から入れる ----
 // 数字がまだないもの（評価をまだ流していない など）は出さない
-export type Learning = { title: string; body: string };
+// note: 本文の下に開いて読む補足（判断の目安の一覧など、長くて本文に入れると読めないもの。提案箱 #197）
+export type Learning = { title: string; body: string; note?: string };
 
 export async function showcaseLearnings(): Promise<Learning[]> {
   const { autoPublishStats } = await import("./loop");
@@ -128,7 +129,8 @@ export async function showcaseLearnings(): Promise<Learning[]> {
   if (projects.length) {
     out.push({
       title: "ネックは、作ることより届けること",
-      body: `訪問は累計${total}人で、判断の目安（ねらいごとに ${aimJudgeLine(s)}）のうち、訪問の基準に届いた案件は${reached}件です。${plans.length ? `直近${plans.length}日の朝の計画で、AIがネックに挙げたのは${plans.filter((b) => b === "reach").length}日が「届かない」でした。` : ""}SNSの自動投稿だけでは足りず、人の手で対象の人がいる場所に届ける段取りを入れています。`,
+      body: `訪問は累計${total}人で、ねらいごとの判断の目安の訪問に届いた案件は${reached}件です。${plans.length ? `直近${plans.length}日の朝の計画で、AIがネックに挙げたのは${plans.filter((b) => b === "reach").length}日が「届かない」でした。` : ""}SNSの自動投稿だけでは足りず、人の手で対象の人がいる場所に届ける段取りを入れています。`,
+      note: aimJudgeLine(s),
     });
   }
   // 出すのは、いま公開前チェックをしているAI（reviewLp が呼ぶ loopModel）の、今の指示と例での評価（提案箱 #145）。
