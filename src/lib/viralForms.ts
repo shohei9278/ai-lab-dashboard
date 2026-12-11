@@ -20,6 +20,10 @@ export const FORM_READ_MAX = 150;
 export const FORM_LIKES = 1000;
 export const FORM_PEOPLE = 3;
 export const FORM_WORKS = 2;
+// いま広がっているか: 最近この日数に、この人数以上が新しく伸ばしていること（30日をひとまとめに数えると、もう止まった型も入っていた。12/11 に運営者が決めた）
+// 自動の検索は、2日以上たった投稿を3日に1回読むので、最近の数はいつも少なめに出る。そのため「増えている・減っている」とは決めつけず、人数を並べて見せる
+export const FORM_RECENT_DAYS = 10;
+export const FORM_RECENT_PEOPLE = 2;
 // アイデア出しに渡す型の数と、まとめを使う日数
 // （3つでは、広すぎる型が人数の多さで上に来て、ほんとうに流行っている型が4番目に落ちた。12/11 に運営者が決めた）
 export const FORM_USE_MAX = 5;
@@ -32,7 +36,7 @@ export const FORM_MIN_NEW = 5;
 // works: 同じ作品の投稿をまとめた、投稿の番号（viral_posts.id）の組
 export type ViralForm = { name: string; how: string; why: string; works: number[][] };
 export type FormPost = { id: number; url: string; author: string; likes: number; date: string };
-export type CountedForm = ViralForm & { posts: FormPost[]; people: number; workCount: number; maxLikes: number; latest: string; spreading: boolean };
+export type CountedForm = ViralForm & { posts: FormPost[]; people: number; recent: number; before: number; workCount: number; maxLikes: number; latest: string; spreading: boolean };
 
 const g = globalThis as unknown as { __aiLabForms?: boolean };
 const sqlAt = (now: number) => new Date(now).toISOString().slice(0, 19).replace("T", " ");
@@ -109,7 +113,8 @@ export function latestForms(): { at: string; forms: ViralForm[] } | null {
   return r ? { at: r.at, forms: JSON.parse(r.forms) as ViralForm[] } : null;
 }
 
-// 最後のまとめの型を、いまの数で数え直す（期間を過ぎた投稿・いいねの少ない投稿・消した投稿は数えない）。広がっているもの・人数の多いものから
+// 最後のまとめの型を、いまの数で数え直す（期間を過ぎた投稿・いいねの少ない投稿・消した投稿は数えない）。広がっているもの・最近の人数の多いものから
+// recent: 最近 FORM_RECENT_DAYS 日に伸びた投稿の人数 / before: その前の人数（FORM_DAYS 日前まで）
 export function countedForms(now = Date.now()): CountedForm[] {
   const last = latestForms();
   if (!last || now - Date.parse(`${last.at.replace(" ", "T")}Z`) > FORM_USE_DAYS * 86_400_000) return [];
@@ -117,26 +122,31 @@ export function countedForms(now = Date.now()): CountedForm[] {
     `SELECT id, url, author, likes, ${POSTED} AS posted FROM viral_posts WHERE status = 'ok' AND COALESCE(likes, 0) >= ? AND ${POSTED} >= datetime(?, ?)`,
   ).all(FORM_LIKES, sqlAt(now), `-${FORM_DAYS} days`) as Omit<Row, "analysis">[]).map((r) => [r.id, r]));
   const day = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric" });
+  const since = sqlAt(now - FORM_RECENT_DAYS * 86_400_000);
   return last.forms.map((f) => {
     const got = f.works.flat().flatMap((id) => rows.get(id) ?? []).sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0));
-    const people = new Set(got.map((r) => r.author).filter(Boolean)).size;
+    const count = (xs: typeof got) => new Set(xs.map((r) => r.author).filter(Boolean)).size;
+    const people = count(got), recent = count(got.filter((r) => r.posted >= since)), before = count(got.filter((r) => r.posted < since));
     const workCount = f.works.filter((w) => w.some((id) => rows.has(id))).length;
     const newest = got.map((r) => r.posted).sort().at(-1);
     const date = (at: string) => day.format(new Date(`${at.replace(" ", "T")}Z`));
     return {
-      ...f, people, workCount, maxLikes: got[0]?.likes ?? 0, latest: newest ? date(newest) : "",
+      ...f, people, recent, before, workCount, maxLikes: got[0]?.likes ?? 0, latest: newest ? date(newest) : "",
       posts: got.map((r) => ({ id: r.id, url: r.url, author: r.author ?? "", likes: r.likes ?? 0, date: date(r.posted) })),
-      spreading: people >= FORM_PEOPLE && workCount >= FORM_WORKS,
+      spreading: people >= FORM_PEOPLE && workCount >= FORM_WORKS && recent >= FORM_RECENT_PEOPLE,
     };
-  }).sort((a, b) => Number(b.spreading) - Number(a.spreading) || b.people - a.people || b.maxLikes - a.maxLikes);
+  }).sort((a, b) => Number(b.spreading) - Number(a.spreading) || b.recent - a.recent || b.people - a.people || b.maxLikes - a.maxLikes);
 }
 
 // アイデア出しに渡す型
 export const spreadingForms = (now = Date.now()): CountedForm[] => countedForms(now).filter((f) => f.spreading).slice(0, FORM_USE_MAX);
 
+// 広がりの速さ（アイデア出しと画面に出す）
+export const formSpeed = (f: Pick<CountedForm, "recent" | "before">) => `最近${FORM_RECENT_DAYS}日で${f.recent}人・その前の${FORM_DAYS - FORM_RECENT_DAYS}日で${f.before}人`;
+
 export function viralFormsText(forms: CountedForm[]): string {
   if (!forms.length) return "";
-  return `\n\nいま広がっている型（同じ遊び方・使い方を、題材を替えて何人もが作り、Xで伸びているもの。人数といいねは、直近${FORM_DAYS}日のいいね${FORM_LIKES}以上の投稿を数えたもの。参考で、割り当てたねらい・置き場に合うときだけ使い、合わなければ使わない。使うときは、題材・名前・見た目を必ず変え、元の作品にない所を1つ足す。既にある案件と重なるものは出さない。1つの型を使うのは1案まで）:\n${external(forms.map((f) => `- ${f.name}: ${f.how}${f.why ? ` / 受けている所: ${f.why}` : ""} / 広がり: ${f.people}人・作品${f.workCount}つ・いちばん伸びたものはいいね${f.maxLikes.toLocaleString("ja-JP")}・最新は${f.latest}`).join("\n"))}`;
+  return `\n\nいま広がっている型（同じ遊び方・使い方を、題材を替えて何人もが作り、Xで伸びているもの。人数といいねは、直近${FORM_DAYS}日のいいね${FORM_LIKES}以上の投稿を数えたもの。最近の人数が多い順。最近の人数が、その前の半分に満たないものは、落ち着いてきたのかもしれない。参考で、割り当てたねらい・置き場に合うときだけ使い、合わなければ使わない。使うときは、題材・名前・見た目を必ず変え、元の作品にない所を1つ足す。既にある案件と重なるものは出さない。1つの型を使うのは1案まで）:\n${external(forms.map((f) => `- ${f.name}: ${f.how}${f.why ? ` / 受けている所: ${f.why}` : ""} / 広がり: ${formSpeed(f)}・作品${f.workCount}つ・いちばん伸びたものはいいね${f.maxLikes.toLocaleString("ja-JP")}・最新は${f.latest}`).join("\n"))}`;
 }
 
 // 見回りから呼ぶ（定期の検索のあと）。前のまとめの日から FORM_EVERY_DAYS 日たっていて、新しい投稿が増えていれば、まとめる
