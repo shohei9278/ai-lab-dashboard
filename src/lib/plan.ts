@@ -1,9 +1,10 @@
+import { sliceText } from "./wellFormed";
 import { callJson, isObj, isStr } from "./ai";
 import { markSeen } from "./materials";
 import { limitTags } from "./hashtags";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
-import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, withActivity } from "./loop";
+import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
@@ -456,10 +457,20 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     waitsText(),
     decisionsText(),
     `教訓（${LESSON_USE_RULE}。変えた予定の lessons に書く。試しには書かない）:\n${(() => { const shown = activeLessons().slice(0, 10); markSeen("lesson", shown.map((l) => l.id), "朝の計画"); return shown.map(lessonLine).join("\n"); })() || "（まだなし）"}`,
-    `保留中の案件（人が決めたもの。宣伝も改善も予定に入れない）:\n${(db().prepare("SELECT id, title, hold_until FROM projects WHERE stage = 'hold' AND demo = 0 ORDER BY id").all() as { id: number; title: string; hold_until: string | null }[]).map((p) => `- #${p.id} ${p.title}（${p.hold_until ? `${p.hold_until}に再開` : "再開日なし"}）`).join("\n") || "（なし）"}`,
+    heldProjectsText(),
   ].join("\n\n") + viralHints("sns") + badPostsText();
 }
 
+// 朝の計画の材料: 集客お休みの案件（提案箱 #203。決まりで休ませたものも多いので「人が決めたもの」とは書かず、理由を添える）
+const HOLD_REASON_SHOWN = 60; // 計画の材料に添えるお休みの理由の長さ
+export function heldProjectsText(): string {
+  const rows = db().prepare("SELECT id, title, hold_until, hold_reason FROM projects WHERE stage = 'hold' AND demo = 0 ORDER BY id").all() as { id: number; title: string; hold_until: string | null; hold_reason: string | null }[];
+  const lines = rows.map((p) => {
+    const why = sliceText((p.hold_reason ?? "").trim(), HOLD_REASON_SHOWN);
+    return `- #${p.id} ${p.title}（${p.hold_until ? `${p.hold_until}に再開` : "再開日なし"}${why ? `・理由: ${why}` : ""}）`;
+  });
+  return `集客お休みの案件（宣伝も改善も予定に入れない。再開日がなければ、お休みから${UNDECIDED_HOLD_DAYS}日でお休みの見直しが戻すか撤退かを決める）:\n${lines.join("\n") || "（なし）"}`;
+}
 type PlanOut = PlanContent & {
   pause_new: boolean;
   post_mix?: unknown;

@@ -4031,7 +4031,7 @@ export const HOLD_SEASONAL_MAX_DAYS = 365;
 export const jstToday = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
 
 // 保留にする。すでに保留中なら、理由と再開日を更新する（延長）
-// until: 再開日（日本時間 YYYY-MM-DD）。null なら再開日を決めない（手で戻すまでお休み。運営者が決めた。14日たったら holdReview.ts が戻すか撤退かを決める）
+// until: 再開日（日本時間 YYYY-MM-DD）。null なら再開日を決めない（手で戻すまでお休み。運営者が決めた。UNDECIDED_HOLD_DAYS 日たったら holdReview.ts が戻すか撤退かを決める）
 export function holdProject(projectId: number, reason: string, until: string | null, seasonal = false) {
   const p = getProject(projectId);
   if (!p || !["live", "hold"].includes(p.stage)) throw new Error("集客中かお休み中の案件だけ、集客をお休みにできます");
@@ -4118,9 +4118,13 @@ export function spreadResult(p: ProjectRow): { plays: number; shares: number; hi
 
 // 「広がる」で当たらなかった案件を、承認なしで集客お休みにする（ページは公開したまま遊べる。宣伝・判断・改善を止める。再開日は決めない）
 // note: 記録にだけ添える文（遊びの深さなど。お休みの理由（200文字まで）には入れない）
+// 再開日のないお休みを、お休みの見直し（holdReview.ts）が戻すか撤退かを決めるまでの日数
+// 14日から7日にした（12/5 に運営者が決めた）。holdReview.ts が loop.ts を読み込むので、循環しないようにこちらに置く
+export const UNDECIDED_HOLD_DAYS = 7;
+
 export function restSpread(projectId: number, why: string, note = "") {
   db().prepare("UPDATE projects SET stage = 'hold', hold_reason = ?, hold_until = NULL, updated_at = datetime('now') WHERE id = ?").run(why.slice(0, 200), projectId);
-  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、集客に戻すときは手で戻してください）${note}`);
+  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、お休みから${UNDECIDED_HOLD_DAYS}日で、お休みの見直しが集客に戻すか撤退かを決めます）${note}`);
 }
 
 // 結論を付けて撤退にする（人の承認なし。数字の決まりで外れと決まったとき・お休みの見直しで撤退に決めたとき）
