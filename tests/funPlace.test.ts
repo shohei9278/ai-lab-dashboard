@@ -84,13 +84,13 @@ test("アイデア出し: 割り当てた枠だけに置き場と守り方を渡
   }) as typeof fetch;
   try {
     ideas = [idea("当てる", { fun_place: "content" }), idea("道具", { aim: "useful" }), idea("一言", { fun_place: "words" })];
-    const got = await askIdeas("", 3, "gpt-6.2-sol", [], false, ["spread", "useful", "spread"], false, undefined, undefined, [], { viral: [], wants: [] }, ["content", "words"]);
+    const got = await askIdeas("", 3, "gpt-6.2-sol", [], false, ["spread", "useful", "spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] }, ["content", "words"]);
     assert.deepEqual(got.map((x) => [x.title, x.fun_place]), [["当てる", "content"], ["道具", undefined], ["一言", "words"]]);
     assert.match(sent[0], /1件目=spread（[^）]*）・面白さの置き場=content（中身/);
     assert.match(sent[0], /2件目=useful（[^）]*）、3件目=spread（[^）]*）・面白さの置き場=words（言葉/);
     assert.match(sent[0], /動画で見せやすいことや、これまで効いた投稿の形に合わせるために、置き場を変えない/);
     ideas = [idea("自分で書いた", { fun_place: "look" })];
-    const none = await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [] });
+    const none = await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] });
     assert.equal(none[0].fun_place, undefined);
     assert.doesNotMatch(sent.at(-1)!, /面白さの置き場|fun_place/);
   } finally {

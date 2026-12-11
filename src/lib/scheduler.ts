@@ -5,6 +5,7 @@ import { logEvent, publishScheduledDue, remindStaleNeeds, retryMissingLessons, s
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
+import { maybeViralForms } from "./viralForms";
 import { backfillOwnTags, maybeWeeklyTrend } from "./viralTrends";
 import { maybeRefreshTrends } from "./trends";
 import { syncToolAiSettings } from "./toolAiSync";
@@ -141,7 +142,8 @@ async function tickNow() {
   resumeRefQueue();
   resumeViralQueue();
   // 決まった日の朝の、X の話題の投稿と「欲しい」の声の検索（取り込んだ投稿のまとめを待つので、見回りは待たせない）
-  void maybeScheduledSearch().catch((e) => logEvent(null, "system", "viral-error", `定期の検索でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
+  // そのあと、話題の投稿を型に分ける（何人もが作って広がっている型を、アイデア出しに渡す。viralForms.ts）
+  void maybeScheduledSearch().then(() => maybeViralForms()).catch((e) => logEvent(null, "system", "viral-error", `定期の検索でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   // 画面を撮る前に読んだ投稿を、少しずつ撮り直してまとめ直す
   // 見回りのほかの処理（バックアップなど）を待たせないよう、裏で進める（重ならないよう backfillViralShots の中で止める。PR #312 の ai-review の指摘）
   void backfillViralShots().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿の画面の撮り直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
