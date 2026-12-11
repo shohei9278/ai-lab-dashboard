@@ -25,7 +25,7 @@ import { maskHandles } from "./viewer";
 import { doneEffectsText } from "./effects";
 import { LESSON_USE_RULE, lessonsJson, recordLessonUses } from "./lessons";
 import { aimJudgeLine } from "./judgeBasis";
-import { CHECK_METRICS, checkJson, checkRule, improveChecksText, metricsFor } from "./improveCheck";
+import { CHECK_METRICS, checkJson, checkRule, improveChecksText, metricsFor, saveCheck, type ImproveCheck } from "./improveCheck";
 import { waitsText } from "./waits";
 import { decisionsText } from "./meetings";
 import { projectType } from "./aims";
@@ -1062,8 +1062,41 @@ function completeRoutineImprove(taskId: number, version: number) {
   if (done) logEvent(done.project_id, "ai", "plan-task", `今日の計画の予定「${done.at_time} ${TASK_KIND_LABEL[done.kind]}」: 済み（ルーティンが直した第${version}版を公開した）`);
 }
 
-// 5分ごとの見回りから呼ぶ: 公開できたのに完了の処理が失敗して承認待ちのまま残った予定を、公開した版の番号でやり直す（PR #353 のレビューの指摘）
+// 人の承認に回ったルーティンの直しが、承認されて公開されたら、人の承認なしで差し替えたときと同じように、答え合わせを始めて予定を「済み」にする
+// （みんなの記録などを使うツールは、コードを直すと必ず人の承認に回る。前は承認されても予定が承認待ちのまま残り、答え合わせも始まらなかった。#90。12/11 に運営者が直すと決めた）
+// 見るのは、予定が承認待ち（held）のまま残っている直しだけ（人の承認なしで公開された直しを、あとの版の承認で、もう一度公開したことにしない）
+// 直しを頼んだ開発待ちのあと、その案件に出た公開の承認・開発待ちを順に見て、直しの続き（修正の指示が出た公開の承認・入れ終わった開発待ち・設計を直した開発待ち）を飛ばした、最初の1件で決める
+// - 公開の承認で、その版が公開中になっている: 公開した。答え合わせは、承認した時刻から数える
+// - 返事を待っている: 待つ（その後ろで別の版が承認されても、この予定の結果にしない。PR #387 の ai-review の指摘）
+// - 公開か開発待ちの却下: 取りやめた。予定は承認待ちのまま（あとで別の直しが公開されても、この予定の結果にしない）
+function finishApprovedImproves() {
+  const devs = db().prepare(`SELECT a.id AS id, a.project_id AS project_id, a.payload AS payload FROM approvals a JOIN plan_tasks k ON json_valid(a.payload) AND k.id = json_extract(a.payload, '$.plan_task_id')
+    WHERE a.kind = 'dev' AND a.status = 'approved' AND k.kind = 'improve' AND k.status = 'held' AND k.project_id = a.project_id
+    AND json_extract(a.payload, '$.improve.plan') IS NOT NULL AND json_extract(a.payload, '$.published_version') IS NULL`).all() as { id: number; project_id: number; payload: string }[];
+  for (const a of devs) {
+    const first = db().prepare(`SELECT kind, status, lp_version, decided_at FROM approvals WHERE project_id = ? AND id > ? AND kind IN ('publish', 'dev')
+      AND NOT (kind = 'publish' AND status = 'revised') AND NOT (kind = 'dev' AND status IN ('approved', 'revised')) ORDER BY id LIMIT 1`).get(a.project_id, a.id) as { kind: string; status: string; lp_version: number | null; decided_at: string | null } | undefined;
+    if (first?.kind !== "publish" || first.status !== "approved" || !first.lp_version || !first.decided_at) continue;
+    const version = first.lp_version;
+    const live = (db().prepare("SELECT public_version FROM projects WHERE id = ?").get(a.project_id) as { public_version: number | null } | undefined)?.public_version;
+    const { improve, plan_task_id: taskId } = JSON.parse(a.payload) as { improve: { plan: ImproveCheck }; plan_task_id: number };
+    if (live !== version || improve.plan.before === version) continue;
+    try {
+      // 公開した版の番号と答え合わせは一緒に残す（番号が残れば2回目は通らない。予定の更新に失敗しても、下の見回りがその番号でやり直す）
+      db().transaction(() => {
+        db().prepare("UPDATE approvals SET payload = json_set(payload, '$.published_version', ?) WHERE id = ?").run(version, a.id);
+        saveCheck(a.project_id, version, { ...improve.plan, at: new Date(fromDbTime(first.decided_at!)).toISOString() });
+      })();
+    } catch (e) {
+      logEvent(a.project_id, "system", "plan-task-error", `承認された直し（予定 ${taskId}・第${version}版）の答え合わせを始める処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+    }
+  }
+}
+
+// 5分ごとの見回りから呼ぶ: 公開できたのに承認待ちのまま残った予定を、公開した版の番号で「済み」にする
+// （完了の処理が失敗したとき〔PR #353 のレビューの指摘〕と、人が承認して公開したとき）
 export function retryRoutineImproves() {
+  finishApprovedImproves();
   const rows = db().prepare(`SELECT k.id AS id, json_extract(a.payload, '$.published_version') AS version FROM plan_tasks k JOIN approvals a ON a.kind = 'dev' AND a.project_id = k.project_id
     AND json_valid(a.payload) AND json_extract(a.payload, '$.plan_task_id') = k.id AND json_extract(a.payload, '$.published_version') IS NOT NULL
     WHERE k.kind = 'improve' AND k.status = 'held'`).all() as { id: number; version: number }[];
