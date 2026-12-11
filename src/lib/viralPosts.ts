@@ -434,6 +434,8 @@ export function searchAll(): Promise<SearchResult> {
   g.__aiLabViralSearch = run;
   return run;
 }
+// いま検索しているか（型のまとめ viralForms.ts が、検索の終わりを待つために見る）
+export const viralSearching = () => !!g.__aiLabViralSearch;
 
 async function searchAllOnce(): Promise<SearchResult> {
   const s = getSettings();

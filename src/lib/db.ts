@@ -563,6 +563,12 @@ CREATE TABLE IF NOT EXISTS viral_trends (
   stats TEXT NOT NULL,
   summary TEXT NOT NULL
 );
+-- 話題の投稿を型に分けたもの（viralForms.ts。12/11 に運営者が決めた）。forms: JSON の配列 { name, how, why, works }（works は、同じ作品の投稿の番号の組）
+CREATE TABLE IF NOT EXISTS viral_forms (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  forms TEXT NOT NULL
+);
 -- 「こういうの欲しい」の声: アイデアを出す日のXの検索で拾い、AIがプロダクトの需要だけを残す。アイデア出しに渡す（投稿者には返信・メンションしない）
 CREATE TABLE IF NOT EXISTS user_wants (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
