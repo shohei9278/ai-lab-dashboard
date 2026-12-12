@@ -1,7 +1,7 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { OWN_OVERLAP_RULE, askIdeas } from "../src/lib/loop";
+import { OWN_OVERLAP_RULE, OWN_OVERLAP_SCORE, askIdeas } from "../src/lib/loop";
 import { viralFormsText, type CountedForm } from "../src/lib/viralForms";
 
 // 既にある案件と同じ遊びの案は、案件の段階で分けて扱う（12/12 に運営者が決めた）
@@ -19,11 +19,17 @@ test("既にある案件との重なり: 動いている案件と同じなら出
   try {
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] });
     assert.ok(sent.includes(OWN_OVERLAP_RULE));
+    // 「最近出た案」の言い換えの禁止も、止めた案件の作り直しを除く（PR #403 の ai-review の指摘）
+    assert.match(sent, /ただし、止めた案件（撤退・集客なし・見送り）の作り直しで、上の扱いを満たすものは除く/);
     assert.doesNotMatch(sent, /既にある案件と重複しないこと（撤退・お休みしたものも含む/);
   } finally {
     globalThis.fetch = keep.fetch;
     if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
   }
   const f = { name: "割る体感", how: "h", why: "w", works: [[1]], posts: [], people: 3, recent: 2, before: 1, workCount: 2, maxLikes: 2000, latest: "12/11", spreading: true } as CountedForm;
+  assert.doesNotMatch(viralFormsText([f]), /既にある案件と重なるものは出さない/, "一律の禁止は残さない（PR #403 の ai-review の指摘）");
+  // 採点は、上積みと具体的な手当ての両方を求める
+  assert.match(OWN_OVERLAP_SCORE, /上積みと、前の案件が伸びなかった理由.*に対する具体的な手当て.*の両方/);
+  assert.match(OWN_OVERLAP_SCORE, /理由に触れているだけで、手当てがないものも欠けているとみなす/);
   assert.match(viralFormsText([f]), /「撤退・集客なし・見送り」の案件にあれば、前の案件にない上積みと、前の案件が伸びなかった理由への手当てを入れるときだけ使ってよい/);
 });
