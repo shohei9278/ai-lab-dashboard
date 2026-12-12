@@ -1,0 +1,29 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { OWN_OVERLAP_RULE, askIdeas } from "../src/lib/loop";
+import { viralFormsText, type CountedForm } from "../src/lib/viralForms";
+
+// 既にある案件と同じ遊びの案は、案件の段階で分けて扱う（12/12 に運営者が決めた）
+test("既にある案件との重なり: 動いている案件と同じなら出さず、止めた案件と同じなら上積みと手当てがあれば出してよいと、アイデア出しに渡す", async () => {
+  assert.match(OWN_OVERLAP_RULE, /「アイデア・作成・集客中・判断待ち・継続」の案件と同じ案は出さない/);
+  assert.match(OWN_OVERLAP_RULE, /「撤退・集客なし・見送り」の案件と同じ案は、前の案件にない上積みと、前の案件が伸びなかった理由/);
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY };
+  process.env.OPENAI_API_KEY = "test";
+  let sent = "";
+  const ideas = [{ title: "x", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, aim: "spread", kind: "tool", genre: "g", deep: "作り込む" }];
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    sent = String(JSON.parse(String(init?.body)).instructions);
+    return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] });
+    assert.ok(sent.includes(OWN_OVERLAP_RULE));
+    assert.doesNotMatch(sent, /既にある案件と重複しないこと（撤退・お休みしたものも含む/);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
+  const f = { name: "割る体感", how: "h", why: "w", works: [[1]], posts: [], people: 3, recent: 2, before: 1, workCount: 2, maxLikes: 2000, latest: "12/11", spreading: true } as CountedForm;
+  assert.match(viralFormsText([f]), /「撤退・集客なし・見送り」の案件にあれば、前の案件にない上積みと、前の案件が伸びなかった理由への手当てを入れるときだけ使ってよい/);
+});
