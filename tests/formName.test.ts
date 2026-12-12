@@ -32,7 +32,7 @@ test("設計書: 文や数字が売りなら、その出し方を確かめに入
   const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   const rule = src.slice(src.indexOf("const momentRule = () =>"), src.indexOf("export const REF_DESIGN_NOTE"));
   assert.match(rule, /見えるもので書く）。\$\{MOMENT_TEXT_CHECK\}\n\$\{BIG_THING_RULE\}\n/);
-  assert.match(rule, /その分を中身にかける（文と見た目の両方を売りにしてもよい）/);
+  assert.match(rule, /文・当たった驚き・データだけが売りで、立体や物理が売りの瞬間に要らないなら、使わずにその分を中身にかける（文と見た目の両方を売りにしてもよい。そのときは、見た目に要る作り方を、文を理由に下げない）/);
 });
 
 test("見た目の確かめ: いちばん大きく見えるものの作り込みを聞き、線だけ・平らな図形（1以下）なら直す", async () => {

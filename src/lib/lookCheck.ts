@@ -86,7 +86,8 @@ export function parseLook(text: string, checks: number, hasRef = false): Look | 
     // hero は、答えになければ「分からない」として扱う（前の物差しの答えも読めるように）
     const hero = v.hero === undefined ? null : v.hero;
     if (hero !== null && (!Number.isInteger(hero) || (hero as number) < 0 || (hero as number) > 3)) return null;
-    const ref = hasRef ? v.ref : null;
+    // ref は、答えになければ「比べられない」として扱う（足した比べる項目だけのために、ほかの答えを捨てない。PR #407 の ai-review の指摘）
+    const ref = hasRef && v.ref !== undefined ? v.ref : null;
     if (ref !== null && (!Number.isInteger(ref) || (ref as number) < 0 || (ref as number) > 2)) return null;
     return { scores: Object.fromEntries(SCORE_KEYS.map((k) => [k, v[k] as number | null])) as Look["scores"], checks: c as Look["checks"], ...(v.hero !== undefined ? { hero: hero as number | null } : {}), ...(hasRef ? { ref: ref as number | null } : {}) };
   } catch {

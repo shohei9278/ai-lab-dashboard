@@ -81,9 +81,11 @@ async function callJsonRaw<T>(opts: JsonOpts<T>): Promise<T> {
 // 画像がない・使う AI が Claude でない（ほかの社は画像を渡す呼び方がない）ときは、ふだんの callJson（文だけ）にする
 // 上限と考える深さは、callJson の Claude の呼び方（providers.ts の realCall）にそろえる
 export const JSON_IMAGES_MAX_TOKENS = 16000;
+// 画像を渡せるか（使う AI が Claude で、キーがある）。画像を読みに行く前にも、これで決める（渡せないのに読みに行かないように。PR #407 の ai-review の指摘）
+export const canSendImages = (modelId?: string) => getModel(modelId ?? getSettings().loopModel).provider === "anthropic" && hasKey("anthropic");
 export async function callJsonWithImages<T>(opts: JsonOpts<T> & { images: ClaudeContent }, call: typeof callClaude = callClaude): Promise<T> {
   const modelId = opts.modelId ?? getSettings().loopModel;
-  if (!opts.images.some((x) => x.type === "image") || getModel(modelId).provider !== "anthropic" || !hasKey("anthropic")) return callJson(opts);
+  if (!opts.images.some((x) => x.type === "image") || !canSendImages(modelId)) return callJson(opts);
   const system = `${opts.system}\n\n出力はJSONのみ。前置きやコードブロックは付けないこと。`;
   for (let attempt = 0; attempt < 2; attempt++) {
     const text = await call({ purpose: opts.purpose, projectId: opts.projectId, modelId, system, content: [{ type: "text", text: opts.user }, ...opts.images], maxTokens: JSON_IMAGES_MAX_TOKENS, effort: "medium" });

@@ -1061,7 +1061,8 @@ export const REF_IMAGES_MAX = 2;
 const REF_POSTS_MAX = 3;
 export type RefImage = { postId: number; app: string; type: "image/jpeg" | "image/png"; body: Buffer };
 const isXImage = (u: unknown): u is string => typeof u === "string" && /^https:\/\/pbs\.twimg\.com\//.test(u);
-const fxGet = (u: string) => fetch(u, { headers: { "User-Agent": "ai-product-lab (viral reader)" }, signal: AbortSignal.timeout(20_000) });
+// 転送（リダイレクト）は受けない（調べた先と違う所へ読みに行かないように。PR #407 の ai-review の指摘）
+const fxGet = (u: string) => fetch(u, { headers: { "User-Agent": "ai-product-lab (viral reader)" }, redirect: "error", signal: AbortSignal.timeout(20_000) });
 type RefRow = { id: number; tweet_id: string; analysis: string };
 // 投稿を読み直し、投稿ごとに1枚目から順に、全部で max 枚まで画像を取る（読めない投稿・画像は飛ばす）
 async function postImages(rows: RefRow[], max: number, get: (url: string) => Promise<Response>): Promise<RefImage[]> {
@@ -1114,10 +1115,10 @@ export async function levelRefImages(p: { aim?: string | null; kind?: string | n
 }
 
 // 案件に見せる参考の画像: 切り口を借りた話題作があればその画像、なければ水準の参考
+// 借りた話題作があるのに画像を読めなかったときは、別の作品を探さず、画像なしで進む（PR #407 の ai-review の指摘）
 export type RefSet = { kind: "borrowed" | "level"; images: RefImage[] };
 export async function refImagesFor(p: { viral_refs?: string | null; aim?: string | null; kind?: string | null; fun_place?: string | null }, get: (url: string) => Promise<Response> = fxGet): Promise<RefSet> {
-  const borrowed = await viralRefImages(p, get);
-  if (borrowed.length) return { kind: "borrowed", images: borrowed };
+  if (viralRefIds(p).length) return { kind: "borrowed", images: await viralRefImages(p, get) };
   return { kind: "level", images: await levelRefImages(p, get) };
 }
 // AI に見せる形にする（どの話題作の画像かを、画像の前の1行で示す）

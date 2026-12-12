@@ -21,7 +21,7 @@ import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdea
 import { X_HAND_NOTE, firstChannelMedia } from "./snsApi";
 import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
-import { GuardError, callClaude, callJson, callJsonWithImages, callLong, claudeModelId, isObj, isStr } from "./ai";
+import { GuardError, callClaude, callJson, callJsonWithImages, canSendImages, callLong, claudeModelId, isObj, isStr } from "./ai";
 import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
@@ -1166,7 +1166,7 @@ const momentRule = () => `
 設計書（design）を書く前に、売りの瞬間（moment）を決める。設計書は、この瞬間がいちばんよくなるように書く（moment の中身は設計書の先頭に付くので、design には書かない）。
 - what: この作品でいちばん気持ちいい・人に見せたい瞬間を1つだけ。何をした直後に、何が起きるか（1文）
 - real: 現実なら（現実にないものなら、よくできた映像なら）、その瞬間に、だれの目線で、どのくらいの近さから、何が見え、何が聞こえるか。1つ目に目線と近さ（売りの瞬間がいちばんよく見える所）を書き、全部で具体的に3〜5つ。作りやすさは考えずに書く。画面の構図は、この目線と近さに合わせる
-- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 立体の物理（three と cannon） / 人が用意した画像を動かす（下に画像があるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データが売りなら、立体や物理を使わず、その分を中身にかける（文と見た目の両方を売りにしてもよい）
+- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 立体の物理（three と cannon） / 人が用意した画像を動かす（下に画像があるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データだけが売りで、立体や物理が売りの瞬間に要らないなら、使わずにその分を中身にかける（文と見た目の両方を売りにしてもよい。そのときは、見た目に要る作り方を、文を理由に下げない）
 - checks: できたかどうかが、遊んでいる画面を見れば分かる項目をちょうど3つ（「気持ちよい」ではなく「破片が1つずつ違う向きに飛ぶ」のように、見えるもので書く）。${MOMENT_TEXT_CHECK}
 ${BIG_THING_RULE}
 - missing: 使える作り方では出せない real と、出すのに要るもの（例: 毛並みの写真・本物の音の録音）。なければ空の文字
@@ -1187,7 +1187,7 @@ export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: str
     : `\n出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）"}`;
   // 切り口を借りた話題作の画像を、仕上がりの水準の参考に見せる（12/12 に運営者が決めた。読めなければ文だけで書く）
   // 切り口を借りた話題作がなければ、同じ面白さの置き場で作り込みの高い話題作の画像を、水準の参考に見せる
-  const refs = await refImagesFor(p).catch((): RefSet => ({ kind: "level", images: [] }));
+  const refs: RefSet = canSendImages() ? await refImagesFor(p).catch((): RefSet => ({ kind: "level", images: [] })) : { kind: "level", images: [] };
   const out = await callJsonWithImages<{ design: string; idea?: unknown; moment?: unknown }>({
     images: refs.images.length ? [{ type: "text", text: refs.kind === "borrowed" ? REF_DESIGN_NOTE : LEVEL_DESIGN_NOTE }, ...refImageContent(refs.images)] : [],
     purpose: p.deep ? "じっくり案件の設計" : "ツールの設計",
