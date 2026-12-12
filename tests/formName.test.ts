@@ -71,7 +71,7 @@ test("見抜く・選ぶ遊び: 採点で迷う所があるかを見て、一目
   assert.match(SPOT_SCORE, /正解が一目で分からず、迷う所があるかを見る/);
   // 一目で分かる・全部押すだけで済む、のどちらか1つでも減点（PR #409 の ai-review の指摘）
   assert.match(SPOT_SCORE, /答えが見た目・長さ・言い回しの調子だけで一目で分かるなら減点する。/);
-  assert.match(SPOT_SCORE, /全部押す・全部選ぶだけで済む作り（選ばない損がない）も減点する$/);
+  assert.match(SPOT_SCORE, /全部押す・全部選ぶだけで済む作り（不正解を選んでも損がなく、全部選べば見抜かずに済む）も減点する$/);
   assert.match(SPOT_DESIGN, /正解と不正解を、見た目・長さ・言い回しの調子で見分けられないようにそろえる/);
   assert.match(SPOT_DESIGN, /そろっているかを、checks の1つにする$/);
   const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
