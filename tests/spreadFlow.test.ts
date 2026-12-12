@@ -285,15 +285,18 @@ test("反応のない案件の早めの判断: 広がる以外は、日数の目
   const since = p.published_at!;
   const now = Date.parse(`${since.replace(" ", "T")}Z`);
   const day = (d: number) => new Date(now + 9 * 3_600_000 + d * 86_400_000).toISOString().slice(0, 10);
-  const rows = [{ day: day(0), signups: 0 }, { day: day(3), signups: 0 }];
+  const rows = [{ day: day(0), signups: 0, visits: 0 }, { day: day(3), signups: 0, visits: 0 }];
   // 目安10日なら、半分（5日）より短い3日で判断する（12/5 に運営者が決めた）。目安4日なら半分の2日
   assert.equal(earlyJudgeDue(p, rows, since, 10, now + 2.9 * 86_400_000), false);
   assert.equal(earlyJudgeDue(p, rows, since, 10, now + 3 * 86_400_000), true);
   assert.equal(earlyJudgeDue(p, rows, since, 4, now + 1.9 * 86_400_000), false);
   assert.equal(earlyJudgeDue(p, rows, since, 4, now + 2 * 86_400_000), true);
-  // 起点の日からの利用が1件でもあれば待つ（起点より前の利用は数えない）
-  assert.equal(earlyJudgeDue(p, [...rows, { day: day(2), signups: 1 }], since, 10, now + 5 * 86_400_000), false);
-  assert.equal(earlyJudgeDue(p, [...rows, { day: day(-3), signups: 4 }], since, 10, now + 5 * 86_400_000), true);
+  // 起点の日からの利用があり、公開からの利用率が目標（30%）の半分以上なら待つ（起点より前の利用は、反応があったかには数えない）
+  assert.equal(earlyJudgeDue(p, [...rows, { day: day(2), signups: 1, visits: 2 }], since, 10, now + 5 * 86_400_000), false);
+  assert.equal(earlyJudgeDue(p, [...rows, { day: day(-3), signups: 4, visits: 4 }], since, 10, now + 5 * 86_400_000), true);
+  // 利用があっても、公開からの利用率が目標の半分（15%）未満なら判断する（12/13 に運営者が決めた。#85 は訪問14人・利用1人で、判断の日の利用1件のために14日待つことになっていた）
+  assert.equal(earlyJudgeDue(p, [...rows, { day: day(-3), signups: 0, visits: 10 }, { day: day(0), signups: 1, visits: 4 }], since, 10, now + 5 * 86_400_000), true);
+  assert.equal(earlyJudgeDue(p, [...rows, { day: day(-3), signups: 0, visits: 3 }, { day: day(0), signups: 1, visits: 3 }], since, 10, now + 5 * 86_400_000), false, "1/6 は約17%で半分以上");
   // 広がる・育てる段階・起点がないなら、早めには判断しない
   assert.equal(earlyJudgeDue({ ...p, aim: "spread" }, rows, since, 10, now + 9 * 86_400_000), false);
   assert.equal(earlyJudgeDue({ ...p, growth_phase: 1 }, rows, since, 10, now + 9 * 86_400_000), false);

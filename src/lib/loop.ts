@@ -2740,7 +2740,7 @@ ${improveOk ? `- improve: 訪問者は来ているが、${c.noun}につながっ
     : "";
   // 反応のない案件の早めの判断（judgeBasis.ts の earlyJudgeDays。12/2 に運営者が決めた）
   const earlyNote = trigger === "early"
-    ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${cutoffText(s)}になり、この判断は待たない（打ち切り）ので、それまでに届かせる手（rethink など）を選ぶか、見込みがなければ kill を選ぶこと。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
+    ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0か、公開からの${c.rate}が目標の半分未満なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${cutoffText(s)}になり、この判断は待たない（打ち切り）ので、それまでに届かせる手（rethink など）を選ぶか、見込みがなければ kill を選ぶこと。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
     : "";
   const spreadNote = trigger === "spread"
     ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上か、訪問${s.spreadMinVisits}人以上で${c.rate}${(targetRate(p.kind, s) * 100).toFixed(0)}%以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`
@@ -3937,11 +3937,17 @@ export function usesSince(rows: Pick<MetricRow, "day" | "signups">[], since: str
   return rows.filter((r) => r.day >= day).reduce((n, r) => n + r.signups, 0);
 }
 
-// 反応のない案件を、日数の目安（days）を待たずに早めに判断するか（earlyJudgeDays の日数）（広がる以外・育てる段階の前・起点からの利用が0・最初の届け方を待っていない）
-export function earlyJudgeDue(p: ProjectRow, rows: Pick<MetricRow, "day" | "signups">[], since: string | undefined, days: number, now = Date.now()): boolean {
+// 反応のない案件を、日数の目安（days）を待たずに早めに判断するか（earlyJudgeDays の日数）（広がる以外・育てる段階の前・反応がない・最初の届け方を待っていない）
+// 反応がない: 起点からの利用が0か、公開からの利用率が目標の半分（RATE_LOW_RATIO）未満
+// （12/13 に運営者が決めた。前は起点の日からの利用が1件でもあれば目安まで待っていて、#85 は訪問14人・利用1人（約7%）でも、判断の日の利用1件で14日待つことになっていた）
+export function earlyJudgeDue(p: ProjectRow, rows: Pick<MetricRow, "day" | "signups" | "visits">[], since: string | undefined, days: number, now = Date.now()): boolean {
   if (p.aim === "spread" || p.growth_phase || !since) return false;
   if ((now - Date.parse(`${since.replace(" ", "T")}Z`)) / 86_400_000 < earlyJudgeDays(days)) return false;
-  if (usesSince(rows, since) > 0) return false;
+  if (usesSince(rows, since) > 0) {
+    const visits = rows.reduce((n, r) => n + r.visits, 0);
+    const uses = rows.reduce((n, r) => n + r.signups, 0);
+    if (rateOf(visits, uses) >= targetRate(p.kind) * RATE_LOW_RATIO) return false;
+  }
   return !(asksFirstChannel(p) && firstChannelState(p.id)?.status === "open");
 }
 
@@ -4027,7 +4033,7 @@ export async function maybeAutoJudge(projectId: number) {
   const since = [p.judged_at ?? publishedAt, p.resumed_at].filter((x): x is string => !!x).sort().at(-1);
   const slow = !!since && daysSinceUtc(since) >= basis.days;
   // 反応のない案件は、日数の目安を待たずに早めに判断する（半分か3日の短いほう。広がる以外・育てる段階の前だけ。12/2・12/5 に運営者が決めた。judgeBasis.ts の earlyJudgeDays）
-  // 起点（公開・前回の判断・再開）の日からの利用（登録）が1件でもあれば、今までどおり目安まで待つ（利用率が良いものは様子を見る）
+  // 起点（公開・前回の判断・再開）の日からの利用（登録）があり、公開からの利用率が目標の半分以上なら、今までどおり目安まで待つ（利用率が良いものは様子を見る）
   // 最初の届け方（運営者の手作業）がまだの案件は、早めに判断しない（届け方の問題を需要の問題と取り違えないように）
   const early = !slow && earlyJudgeDue(p, all.rows, since, basis.days);
   // 日数で判断する2日前に、企画で決めた最初の届け方がまだなら、運営者に1回だけ知らせる
