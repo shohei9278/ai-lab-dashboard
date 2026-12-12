@@ -129,7 +129,7 @@ export default async function LpPage({ params }: { params: Promise<{ slug: strin
                     <Link href="/privacy" className="underline">プライバシーポリシー</Link>
                   </>
                 ),
-                feedback: <FeedbackWidget slug={lp.slug} version={lp.version} kind="tool" inline />,
+                feedback: <FeedbackWidget slug={lp.slug} version={lp.version} kind="play" inline />,
               }}
             />
           }

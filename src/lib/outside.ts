@@ -12,7 +12,10 @@ import { external } from "./untrusted";
 // - すでに取り込んでいるもの（SNSのコメント・ページのどこで離れたか）も、まとめて見せる
 
 export const CHOICE_LABEL: Record<string, string> = {
-  useful: "役に立った", confusing: "使い方が分からなかった", not_what_i_want: "欲しいものと違った",
+  // confusing は、道具の「使い方が分からなかった」と、遊びのツールの「遊び方が分からなかった」の両方で使う（どちらも kind は tool で残るので、名前を両方に合う形にする）
+  useful: "役に立った", confusing: "使い方・遊び方が分からなかった", not_what_i_want: "欲しいものと違った",
+  // 遊びのツールの選択肢（12/12 に運営者が決めた。lp-site の FeedbackWidget の play）
+  fun: "面白かった", again: "もう1回やりたい", boring: "つまらなかった",
   not_now: "今はまだ必要ない", unclear: "内容がよく分からない", distrust: "信用できるか不安", other: "その他",
 };
 export const SOURCE_LABEL: Record<string, string> = {

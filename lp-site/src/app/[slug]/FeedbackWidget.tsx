@@ -5,13 +5,16 @@ import { isExcluded, visitorId } from "./visitor";
 
 // 右下の「ひとこと聞かせてください」。匿名・1タップ（名前やメールは聞かない）
 // 開いてから少したってから出す。閉じたり送ったりしたら、そのページでは二度と出さない
+// play: 遊びのツール（短いページで出す「広がる」「また来てもらう」の案件）。道具向けの聞き方では面白かったかが分からないので、遊び向けに聞く（12/12 に運営者が決めた）
+// 送るときの kind は tool のまま（公開サイトの表の kind は lp・tool だけ。選択肢で見分ける）
 const OPTIONS = {
+  play: { q: "遊んでみて、どうでした？", items: [["fun", "面白かった"], ["again", "もう1回やりたい"], ["boring", "つまらなかった"], ["confusing", "遊び方が分からなかった"], ["other", "その他"]] },
   tool: { q: "使ってみて、どうでした？", items: [["useful", "役に立った"], ["confusing", "使い方が分からなかった"], ["not_what_i_want", "欲しいものと違った"], ["other", "その他"]] },
   lp: { q: "登録しなかった理由を、よければ教えてください", items: [["not_now", "今はまだ必要ない"], ["unclear", "内容がよく分からない"], ["distrust", "信用できるか不安"], ["other", "その他"]] },
 } as const;
 
 // inline: 遊ぶ画面の「メニュー」の欄の中に置く形（右下に浮かせず、待たずに出し、閉じるボタンを出さない。運営者が決めた遊ぶ画面の作り）
-export function FeedbackWidget({ slug, version, kind, inline = false }: { slug: string; version: number; kind: "lp" | "tool"; inline?: boolean }) {
+export function FeedbackWidget({ slug, version, kind, inline = false }: { slug: string; version: number; kind: "lp" | "tool" | "play"; inline?: boolean }) {
   const key = `lp_feedback_${slug}_${version}`;
   const [show, setShow] = useState(false);
   const [open, setOpen] = useState(false);
@@ -25,7 +28,7 @@ export function FeedbackWidget({ slug, version, kind, inline = false }: { slug: 
     } catch {
       // 保存できないブラウザでも出す
     }
-    const t = setTimeout(() => setShow(true), inline ? 0 : kind === "tool" ? 30_000 : 20_000);
+    const t = setTimeout(() => setShow(true), inline ? 0 : kind === "lp" ? 20_000 : 30_000);
     return () => clearTimeout(t);
   }, [key, kind, inline]);
 
