@@ -204,7 +204,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
         <section className="space-y-2">
           <h2 className="font-bold">集客の結果{t.simulated && <span className="ml-2 text-xs font-normal text-muted">シミュレーションを含む</span>}</h2>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-            <Stat label="訪問" value={`${t.visits}人`} sub={`判断の目安 ${basis.visits}人・${basis.days}日${p.aim !== "spread" && !p.growth_phase ? `（${isTool ? "使った人" : "登録"}が0なら${earlyJudgeDays(basis.days)}日。${cutoffText(s)}）` : ""}${basis.adjusted ? "（この案件だけ調整）" : ""}`} />
+            <Stat label="訪問" value={`${t.visits}人`} sub={`判断の目安 ${basis.visits}人・${basis.days}日${p.aim !== "spread" && !p.growth_phase ? `（${isTool ? "使った人" : "登録"}が0か${isTool ? "利用率" : "登録率"}が目標の半分未満なら${earlyJudgeDays(basis.days)}日。${cutoffText(s)}）` : ""}${basis.adjusted ? "（この案件だけ調整）" : ""}`} />
             <Stat label={isTool ? "使った人" : "事前登録"} value={`${t.signups}人`} sub={isTool ? `シェア ${shares}人` : undefined} />
             <Stat
               label={conv.rate}
