@@ -102,7 +102,7 @@ function ScoreCheckView({ rows }: { rows?: HitRow[] }) {
   const { scorers, picks } = scoreChecks(rows);
   const label = (id: string) => MODELS.find((m) => m.id === id)?.label ?? id;
   const pt = (x: number | null) => (x === null ? "—" : `${x.toFixed(1)}点`);
-  const PICK_LABEL = { average: "平均点で選んだ案", champion: "推し枠で選んだ案" } as const;
+  const PICK_LABEL = { average: "平均点で選んだ案", champion: "推し枠で選んだ案", challenge: "挑戦枠で選んだ案" } as const;
   return (
     <section className="card space-y-4 p-4">
       <div>
