@@ -804,3 +804,8 @@ language sql security definer set search_path = public as $$
 $$;
 revoke all on function purge_tool_ai_ip() from public, anon, authenticated;
 grant execute on function purge_tool_ai_ip() to service_role;
+
+-- ---- 追加（遊びのツールのひとこと。12/12）。すでに上を実行済みなら、ここから下だけを実行すればよい ----
+-- 遊びのツール（短いページのツール）では「面白かった・もう1回やりたい・つまらなかった」も選べるようにする
+alter table feedback drop constraint if exists feedback_choice_check;
+alter table feedback add constraint feedback_choice_check check (choice in ('useful', 'confusing', 'not_what_i_want', 'not_now', 'unclear', 'distrust', 'other', 'fun', 'again', 'boring'));

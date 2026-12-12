@@ -13,6 +13,8 @@ import { external } from "./untrusted";
 
 export const CHOICE_LABEL: Record<string, string> = {
   useful: "役に立った", confusing: "使い方が分からなかった", not_what_i_want: "欲しいものと違った",
+  // 遊びのツールの選択肢（12/12 に運営者が決めた。lp-site の FeedbackWidget の play）
+  fun: "面白かった", again: "もう1回やりたい", boring: "つまらなかった",
   not_now: "今はまだ必要ない", unclear: "内容がよく分からない", distrust: "信用できるか不安", other: "その他",
 };
 export const SOURCE_LABEL: Record<string, string> = {
