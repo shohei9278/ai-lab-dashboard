@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
 import { formsUsedOf, latestForms, spreadingForms, viralFormsText, type CountedForm } from "./viralForms";
-import { ideaViral, viralHints, viralIdeaText, viralRefText, viralUsedOf, type IdeaViral } from "./viralPosts";
+import { ideaViral, viralHints, viralIdeaText, viralRefText, viralScoreText, viralUsedOf, type IdeaViral } from "./viralPosts";
 import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
 import { autoWork, hasTool, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
 import { redesignWaiting, versionDesign } from "./redesign";
@@ -388,9 +388,11 @@ export const EXISTING_PROJECTS_MAX = 300;
 export const EXISTING_SOLUTION_CHARS = 80;
 // 却下した案件には、運営者が書いた却下の理由を添える（12/12 に運営者が決めた。何が気に入らなかったかを、次のアイデア出しと採点に伝えるため）
 export const REJECT_REASON_CHARS = 80;
+// 使うのは、案件ごとにいちばん新しい却下（案件を却下にした承認）の理由だけ。その却下に理由がなければ付けない
+// （前に版の公開を理由付きで却下した案件を、あとで理由なしで却下したときに、前の版への理由を案件への理由として渡さないように。PR #401 の ai-review の指摘）
 function rejectReasons(): Map<number, string> {
-  const rows = db().prepare("SELECT a.project_id AS id, a.comment FROM approvals a JOIN projects p ON p.id = a.project_id WHERE p.stage = 'rejected' AND a.status = 'rejected' AND TRIM(COALESCE(a.comment, '')) != '' ORDER BY a.id").all() as { id: number; comment: string }[];
-  return new Map(rows.map((r) => [r.id, r.comment.replace(/\s+/g, " ").trim()]));
+  const rows = db().prepare("SELECT a.project_id AS id, a.comment FROM approvals a JOIN projects p ON p.id = a.project_id WHERE p.stage = 'rejected' AND a.status = 'rejected' AND a.id = (SELECT MAX(b.id) FROM approvals b WHERE b.project_id = a.project_id AND b.status = 'rejected')").all() as { id: number; comment: string | null }[];
+  return new Map(rows.flatMap((r) => (r.comment?.trim() ? [[r.id, r.comment.replace(/\s+/g, " ").trim()] as [number, string]] : [])));
 }
 export function existingProjectsText(): string {
   const reasons = rejectReasons();
@@ -4585,12 +4587,12 @@ ${candidates.some((c) => c.idea.fun_place) ? `${FUN_PLACE_SCORE_RULE}\n` : ""}- 
 - プロダクトの種類（Webサービス・スマホアプリ・拡張機能・ボット・デジタル商品など）では差をつけない。lp は作る前に需要を確かめるものなので、作るのが大変なことでは減点しない
 - 既存の無料サービスとの違いがはっきりしているか（「代わりになる既存の無料サービスとの違い」が書かれていない・名前がない・違いが弱いものは減点する）
 どのねらいでも、次も見る:
-- 既にある案件（一覧を最後に付けた。撤退・お休みしたものも含む）と、題材と遊び方・使い方（何を、どう操作して、何が起きるか）が同じなら大きく減点する（題名が違っても、やることが同じなら同じとみなす。理由に、どの案件と同じかを #番号 で書く）
+- 既にある案件（一覧を最後に付けた。撤退・お休みしたものも含む）と、題材と遊び方・使い方（何を、どう操作して、何が起きるか）が同じなら大きく減点する（題名が違っても、やることが同じなら同じとみなす。理由に、どの案件と同じかを #番号 で書く）${materials.viral.length ? "\n- アイデア出しに渡した、Xで伸びた投稿（一覧を最後に付けた）の題材と遊び方を、ほぼそのまま作り直した案は大きく減点する（切り口だけを借りて、題材か遊び方を変えたものは減点しない。理由に、どの投稿の焼き直しかを書く）" : ""}
 - needs・足りない仕組みに書いた仕組みを、飾りでなく、ねらいに効く使い方をしているか（飾りで使っているだけなら減点する。仕組みを使うこと自体・今ない仕組みが要ること自体では減点しない）
 - 季節が過ぎても需要が残るか。季節もの（その時期だけ使われるもの）は、時期が過ぎたあとも使われる理由がなければ減点する（公開から判断まで1〜3週間かかり、育てる時間もいるため）${opts.theme ? `。ただし、依頼されたテーマ自体が季節や行事（例: 冬・クリスマス）のときは、テーマに沿った季節ものにはこの減点をしない。代わりに、その季節のうちに公開から判断（1〜3週間）まで間に合い、育てる時間が残るかで見る` : ""}
 点数は甘くしないこと（平凡なものは5点前後）。${practice ? "" : hitsScoreText()}
 ${groups.length ? `同じ元の声から出た案の組（最後に並べたもの）は、組ごとに、どれか1つに絞る（one）か、作り分ける（both）かも答える。both は特定の2案を選ぶ答えではなく、組のすべての案を採用候補に残す答え（one なら組から1つだけが残る）。3件以上の組でも、組全体を見て決める。組の中に機能も届け先も重なる案があり、すべて作ると検証の訪問者や運営者の手間が分かれるだけなら one。組のどの案どうしも機能か届け先がはっきり違い、すべてを別々に確かめる意味があるなら both。点数はそれぞれの案の中身で付ける（絞るかどうかで点を変えない）\n` : ""}形式: {"scores":[{"label":"A","score":1から10の数値,"reason":"理由を1文で"}]${groups.length ? `,"same_source":[{"voice":声の番号,"choice":"one" または "both","reason":"理由を1文で"}]` : ""}}${practice ? "" : `\n${EXTRAS_RULE}`}`,
-          user: `${opts.theme ? `依頼されたテーマ: ${opts.theme}（テーマから外れたものは減点する。${SEASONAL_THEME_SCORE}）\n\n` : ""}${sheet}${sameSheet}\n\n既にある案件（重なりを見るための一覧）:\n${existingList}${trendUseText("score")}`,
+          user: `${opts.theme ? `依頼されたテーマ: ${opts.theme}（テーマから外れたものは減点する。${SEASONAL_THEME_SCORE}）\n\n` : ""}${sheet}${sameSheet}\n\n既にある案件（重なりを見るための一覧）:\n${existingList}${viralScoreText(materials.viral)}${trendUseText("score")}`,
           validate: (v): v is { scores: { label: string; score: number; reason: string }[] } =>
             isObj(v) && Array.isArray(v.scores) && v.scores.every((x) => isObj(x) && isStr(x.label) && typeof x.score === "number"),
         });

@@ -2,9 +2,9 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, type ProjectRow } from "../src/lib/db";
-import { FUN_PLACES, FUN_PLACE_FLOOR, FUN_PLACE_MIN_TOP, FUN_SCALE_VERSION, attachFunPlaces, dealFunPlaces, funPlaceDesignText, funPlaceShares, shuffled, type FunPlace } from "../src/lib/funTraits";
+import { FUN_PLACES, FUN_PLACE_FLOOR, FUN_PLACE_MIN_TOP, attachFunPlaces, dealFunPlaces, funPlaceDesignText, funPlaceShares, shuffled, type FunPlace } from "../src/lib/funTraits";
 import { askIdeas, insertProject, type Idea } from "../src/lib/loop";
-import { TREND_USE_DAYS, funPlacePlan } from "../src/lib/viralTrends";
+import { funPlacePlan } from "../src/lib/viralTrends";
 
 // 面白さの置き場の割り当て（12/8 に運営者が決めた。週のまとめを渡すだけでは、案が「見る・触る」に寄ったままだったため）
 
@@ -35,21 +35,17 @@ test("配り方: 足りない置き場から順に決め、直近に割り当て
   assert.deepEqual(dealFunPlaces(0, s), []);
 });
 
-test("使えるまとめがあるときだけ割り当てる。見るだけの案・7日より前の案は、割り当てた数に入れない", () => {
+test("「広がる」の置き場は、見る・触る／中身／言葉・発想を均等に回し、「役に立つ」は割り当てない。見るだけの案・7日より前の案は、割り当てた数に入れない（12/12 に運営者が決めた）", () => {
+  db().prepare("DELETE FROM idea_candidates").run();
   const add = (place: string | null, practice = 0, at = "-1 days") => db().prepare("INSERT INTO idea_candidates (batch_id, label, author_model, title, payload, practice, at) VALUES ('b', 'A', 'm', 't', ?, ?, datetime('now', ?))").run(JSON.stringify(place ? { fun_place: place } : {}), practice, at);
-  const trend = (scaleV: number) => db().prepare("INSERT INTO viral_trends (stats, summary) VALUES (?, '{\"patterns\":[],\"summary\":\"\"}')").run(JSON.stringify({ scaleV, viral: { top: { fun: TOP } } }));
-  assert.deepEqual(funPlacePlan(3), [], "まとめがない");
-  trend(FUN_SCALE_VERSION - 1);
-  assert.deepEqual(funPlacePlan(3), [], "古い版の物差しのまとめ");
-  trend(FUN_SCALE_VERSION);
-  assert.deepEqual(funPlacePlan(2), ["content", "look"]);
   assert.deepEqual(funPlacePlan(0), []);
-  assert.deepEqual(funPlacePlan(2, Date.now() + (TREND_USE_DAYS + 1) * 86_400_000), [], "古くなったまとめ");
-  add(null); add("知らない値"); add("content", 1); add("content", 0, "-8 days");
-  assert.deepEqual(funPlacePlan(1), ["content"]);
-  add("content");
-  assert.deepEqual(funPlacePlan(1), ["look"]);
-  db().prepare("DELETE FROM viral_trends").run(); // 置き場の件数だけの仮のまとめを、ほかのテストに残さない
+  assert.deepEqual(funPlacePlan(3), ["look", "content", "words"], "伸びた投稿のまとめがなくても割り当てる");
+  assert.ok(!funPlacePlan(30).includes("useful"));
+  add(null); add("知らない値"); add("look", 1); add("look", 0, "-8 days");
+  assert.equal(funPlacePlan(1)[0], "look");
+  add("look"); add("content");
+  assert.equal(funPlacePlan(1)[0], "words", "少ない置き場から");
+  db().prepare("DELETE FROM idea_candidates").run();
 });
 
 test("案に付ける: 案が書いた置き場が割り当てと合うときだけ付け、合わない案に余った置き場を付けない（PR #356 の ai-review の指摘）", () => {
