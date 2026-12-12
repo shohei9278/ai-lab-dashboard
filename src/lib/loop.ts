@@ -386,8 +386,12 @@ export const askedIdeaFitsBeforeAlign = (x: Idea, deepOnly: boolean, mechanism?:
 // - 動いている案件（アイデア・作成・集客中・判断待ち・継続）と同じなら作らない（上積みは今の案件に足す。宣伝と来る人が分かれるため）
 // - 止めた案件（撤退・集客なし・見送り）と同じなら、前にない上積みと、前が伸びなかった理由への手当てがあれば作ってよい（撤退の多くは届かなかったためで、遊びが悪かったとは限らない）
 // 採点で見ること（PR #403 の ai-review の指摘: 理由に触れるだけで減点を免れないよう、上積みと具体的な手当ての両方を求める）
+// 当たった案件（「広がる」の判定で当たった・育てる段階に入った・継続）。一覧に「当たり」と付け、題材を変えたシリーズを出してよいことにする（12/12 に運営者が決めた）
+export const isHitProject = (p: { stage: Stage; spread_hit?: number | null; growth_phase?: number | null }) => p.spread_hit === 1 || !!p.growth_phase || p.stage === "continued";
+export const HIT_SERIES_RULE = "一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは出してよい（当たった遊びは、題材を変えて広げられるため）。reason に、どの案件のシリーズか（#番号）を書く。題材も同じ言い換えは出さない";
+
 export const OWN_OVERLAP_SCORE = "段階が「撤退・集客なし・見送り」の案件と同じなら、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対する具体的な手当て（例: 届かなかったなら届け方を変える）の両方があるかを見る。どちらかが欠けていれば大きく減点する（理由に触れているだけで、手当てがないものも欠けているとみなす）";
-export const OWN_OVERLAP_RULE = "段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じ案は出さない（上積みを思いついたら、それは今の案件に足すもの）。段階が「撤退・集客なし・見送り」の案件と同じ案は、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対して何をどう変えるかの具体的な手当て（例: 届かなかったなら、届け方の何を変えるか）の両方があるときだけ出してよく、reason に、どの案件の作り直しか（#番号）と、上積みと手当てを書く（方針だけで、何を変えるか分からないものは手当てとみなさない）";
+export const OWN_OVERLAP_RULE = HIT_SERIES_RULE + "。それ以外では、段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じ案は出さない（上積みを思いついたら、それは今の案件に足すもの）。段階が「撤退・集客なし・見送り」の案件と同じ案は、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対して何をどう変えるかの具体的な手当て（例: 届かなかったなら、届け方の何を変えるか）の両方があるときだけ出してよく、reason に、どの案件の作り直しか（#番号）と、上積みと手当てを書く（方針だけで、何を変えるか分からないものは手当てとみなさない）";
 
 // 12/6 に運営者が決めた。新しい順に30件の題名だけを渡していたので、#60（袋づめ最終審判）が一覧から外れ、ほぼ同じ遊びの #91（袋やぶれたら0円）が作られたため
 export const EXISTING_PROJECTS_MAX = 300;
@@ -403,9 +407,9 @@ function rejectReasons(): Map<number, string> {
 }
 export function existingProjectsText(): string {
   const reasons = rejectReasons();
-  const rows = db().prepare(`SELECT id, title, genre, aim, stage, solution FROM projects WHERE demo = 0 ORDER BY id DESC LIMIT ${EXISTING_PROJECTS_MAX}`).all() as { id: number; title: string; genre: string | null; aim: string | null; stage: Stage; solution: string | null }[];
+  const rows = db().prepare(`SELECT id, title, genre, aim, stage, solution, spread_hit, growth_phase FROM projects WHERE demo = 0 ORDER BY id DESC LIMIT ${EXISTING_PROJECTS_MAX}`).all() as { id: number; title: string; genre: string | null; aim: string | null; stage: Stage; spread_hit: number | null; growth_phase: number; solution: string | null }[];
   return rows.map((p) => {
-    const head = `- #${p.id} ${p.title}（${[p.genre, p.aim && isAim(p.aim) ? AIMS[p.aim].label : null, STAGE_LABEL[p.stage]].filter(Boolean).join("・")}）`;
+    const head = `- #${p.id} ${p.title}（${[p.genre, p.aim && isAim(p.aim) ? AIMS[p.aim].label : null, STAGE_LABEL[p.stage], isHitProject(p) ? "当たり" : null].filter(Boolean).join("・")}）`;
     const what = (p.solution ?? "").replace(/\s+/g, " ").trim();
     const why = reasons.get(p.id);
     const reason = why ? `（運営者が却下した理由: ${[...why].slice(0, REJECT_REASON_CHARS).join("")}${[...why].length > REJECT_REASON_CHARS ? "…" : ""}）` : "";
@@ -4595,7 +4599,7 @@ ${candidates.some((c) => c.idea.fun_place) ? `${FUN_PLACE_SCORE_RULE}\n` : ""}- 
 - プロダクトの種類（Webサービス・スマホアプリ・拡張機能・ボット・デジタル商品など）では差をつけない。lp は作る前に需要を確かめるものなので、作るのが大変なことでは減点しない
 - 既存の無料サービスとの違いがはっきりしているか（「代わりになる既存の無料サービスとの違い」が書かれていない・名前がない・違いが弱いものは減点する）
 どのねらいでも、次も見る:
-- 既にある案件（一覧を最後に付けた）と、題材と遊び方・使い方（何を、どう操作して、何が起きるか）が同じ案は、案件の段階で分けて見る（題名が違っても、やることが同じなら同じとみなす。理由に、どの案件と同じかを #番号 で書く）: 段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じなら大きく減点する（新しく作らず、今の案件に足せばよいため）。${OWN_OVERLAP_SCORE}${materials.viral.length ? "\n- アイデア出しに渡した、Xで伸びた投稿（一覧を最後に付けた）と題材・遊び方が同じ案は、元の作品と比べて上積み（新しい遊び方・比べる楽しみ・もう1回やる理由など）があり、元を知っている人も新たにやりたくなるかで見る。元より機能が少ない・上積みがないなら大きく減点する。理由に、どの投稿と比べたかと、上積みが何かを書く（切り口だけを借りて、題材か遊び方を変えた案には、この見方を使わない）" : ""}
+- 既にある案件（一覧を最後に付けた）と、題材と遊び方・使い方（何を、どう操作して、何が起きるか）が同じ案は、案件の段階で分けて見る（題名が違っても、やることが同じなら同じとみなす。理由に、どの案件と同じかを #番号 で書く）: 一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは減点しない（どの案件のシリーズかが書いてあること）。それ以外で、段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じなら大きく減点する（新しく作らず、今の案件に足せばよいため）。${OWN_OVERLAP_SCORE}${materials.viral.length ? "\n- アイデア出しに渡した、Xで伸びた投稿（一覧を最後に付けた）と題材・遊び方が同じ案は、元の作品と比べて上積み（新しい遊び方・比べる楽しみ・もう1回やる理由など）があり、元を知っている人も新たにやりたくなるかで見る。元より機能が少ない・上積みがないなら大きく減点する。理由に、どの投稿と比べたかと、上積みが何かを書く（切り口だけを借りて、題材か遊び方を変えた案には、この見方を使わない）" : ""}
 - needs・足りない仕組みに書いた仕組みを、飾りでなく、ねらいに効く使い方をしているか（飾りで使っているだけなら減点する。仕組みを使うこと自体・今ない仕組みが要ること自体では減点しない）
 - spread 以外の案は、季節が過ぎても需要が残るか。季節もの（その時期だけ使われるもの）は、時期が過ぎたあとも使われる理由がなければ減点する（公開から判断まで1〜3週間かかり、育てる時間もいるため。spread は当たりの判定が公開から数日なので、この減点をしない）${opts.theme ? `。ただし、依頼されたテーマ自体が季節や行事（例: 冬・クリスマス）のときは、テーマに沿った季節ものにはこの減点をしない。代わりに、その季節のうちに公開から判断（1〜3週間）まで間に合い、育てる時間が残るかで見る` : ""}
 点数は甘くしないこと（平凡なものは5点前後）。${practice ? "" : hitsScoreText()}
