@@ -388,10 +388,17 @@ export const askedIdeaFitsBeforeAlign = (x: Idea, deepOnly: boolean, mechanism?:
 // 採点で見ること（PR #403 の ai-review の指摘: 理由に触れるだけで減点を免れないよう、上積みと具体的な手当ての両方を求める）
 // 当たった案件（「広がる」の判定で当たった・育てる段階に入った・継続）。一覧に「当たり」と付け、題材を変えたシリーズを出してよいことにする（12/12 に運営者が決めた）
 export const isHitProject = (p: { stage: Stage; spread_hit?: number | null; growth_phase?: number | null }) => p.spread_hit === 1 || !!p.growth_phase || p.stage === "continued";
-export const HIT_SERIES_RULE = "一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは出してよい（当たった遊びは、題材を変えて広げられるため）。reason に、どの案件のシリーズか（#番号）を書く。題材も同じ言い換えは出さない";
+export const HIT_SERIES_RULE = "一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは出してよい（当たった遊びは、題材を変えて広げられるため）。reason の最初に、どの案件のシリーズか（#番号）を書く。題材も同じ言い換えは出さない";
 
 export const OWN_OVERLAP_SCORE = "段階が「撤退・集客なし・見送り」の案件と同じなら、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対する具体的な手当て（例: 届かなかったなら届け方を変える）の両方があるかを見る。どちらかが欠けていれば大きく減点する（理由に触れているだけで、手当てがないものも欠けているとみなす）";
-export const OWN_OVERLAP_RULE = HIT_SERIES_RULE + "。それ以外では、段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じ案は出さない（上積みを思いついたら、それは今の案件に足すもの）。段階が「撤退・集客なし・見送り」の案件と同じ案は、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対して何をどう変えるかの具体的な手当て（例: 届かなかったなら、届け方の何を変えるか）の両方があるときだけ出してよく、reason に、どの案件の作り直しか（#番号）と、上積みと手当てを書く（方針だけで、何を変えるか分からないものは手当てとみなさない）";
+// 採点に渡す説明。600字で切ると、末尾に書いた #番号 が落ちたり途中で切れたりするので、出てくる番号を先に並べる（PR #405 の ai-review の指摘）
+export function reasonForScore(reason: unknown): string {
+  if (!isStr(reason) || !reason.trim()) return "（書かれていない）";
+  const refs = [...new Set(reason.match(/#\d+/g) ?? [])];
+  return `${refs.length ? `（説明に出てくる案件の番号: ${refs.join("・")}）` : ""}${reason.slice(0, 600)}`;
+}
+
+export const OWN_OVERLAP_RULE = HIT_SERIES_RULE + "。それ以外では、段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じ案は出さない（上積みを思いついたら、それは今の案件に足すもの）。段階が「撤退・集客なし・見送り」の案件と同じ案は、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対して何をどう変えるかの具体的な手当て（例: 届かなかったなら、届け方の何を変えるか）の両方があるときだけ出してよく、reason の最初に、どの案件の作り直しか（#番号）を書き、続けて上積みと手当てを書く（方針だけで、何を変えるか分からないものは手当てとみなさない）";
 
 // 12/6 に運営者が決めた。新しい順に30件の題名だけを渡していたので、#60（袋づめ最終審判）が一覧から外れ、ほぼ同じ遊びの #91（袋やぶれたら0円）が作られたため
 export const EXISTING_PROJECTS_MAX = 300;
@@ -4563,7 +4570,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   // 既にある案件の一覧も渡し、同じ遊びの案を減点させる（12/6 に運営者が決めた。existingProjectsText）
   const existingList = existingProjectsText() || "（まだなし）";
   const sheet = candidates
-    .map((c) => `【${c.label}】${c.idea.title}（ねらい: ${aimOfIdea(c.idea)}・形: ${c.idea.kind === "tool" ? "tool" : "lp"}${c.idea.genre ? `・ジャンル: ${c.idea.genre}` : ""}${c.idea.fun_place ? `・面白さの置き場: ${FUN_PLACES[c.idea.fun_place]}` : ""}）\n対象: ${c.idea.target}\n${aimOfIdea(c.idea) === "spread" ? "刺さる気持ち" : aimOfIdea(c.idea) === "return" ? "毎日来る動機" : "課題"}: ${c.idea.problem}\n解決策: ${c.idea.solution}\n仮説: ${c.idea.hypothesis}\n需要の時期: ${c.idea.season === "seasonal" ? "季節もの" : c.idea.season === "evergreen" ? "1年中" : "（書かれていない）"}\n最初の届け方: ${c.idea.channel ?? "（書かれていない）"}\n最初の1週間の検証: ${c.idea.first_test ?? "（書かれていない）"}\n説明（案を書いた社が書いた、この案を選んだ理由。既にある案件のシリーズ・作り直しなら、その #番号 と上積み・手当てもここに書かれる）: ${isStr(c.idea.reason) ? c.idea.reason.slice(0, 600) : "（書かれていない）"}\n代わりになる既存の無料サービスとの違い: ${c.idea.alternative ?? "（書かれていない）"}${isDeepIdea(c.idea) ? `\nじっくり案件（ふつうの tool の制限を外して作り込む）: ${c.idea.deep}${isStr(c.idea.deep_data) && c.idea.deep_data.trim() ? `\n要るデータ（AIが下書きし、人が確かめてから作る）: ${c.idea.deep_data}` : ""}` : ""}${missingOf(c.idea.missing).length ? `\n足りない仕組み（今ない。作ってから作る）: ${missingOf(c.idea.missing).map((m) => `${m.what}（${m.why}）`).join(" / ")}` : ""}${isDeepIdea(c.idea) && needsOf(c.idea.needs).length ? `\n使う仕組み・要るもの（人が許してから作る）: ${needsOf(c.idea.needs).map((n) => `${NEED_KINDS[n.kind].label}: ${n.what}${n.why ? `（${n.why}）` : ""}`).join(" / ")}` : ""}${wantLine(c.idea.want_id)}`)
+    .map((c) => `【${c.label}】${c.idea.title}（ねらい: ${aimOfIdea(c.idea)}・形: ${c.idea.kind === "tool" ? "tool" : "lp"}${c.idea.genre ? `・ジャンル: ${c.idea.genre}` : ""}${c.idea.fun_place ? `・面白さの置き場: ${FUN_PLACES[c.idea.fun_place]}` : ""}）\n対象: ${c.idea.target}\n${aimOfIdea(c.idea) === "spread" ? "刺さる気持ち" : aimOfIdea(c.idea) === "return" ? "毎日来る動機" : "課題"}: ${c.idea.problem}\n解決策: ${c.idea.solution}\n仮説: ${c.idea.hypothesis}\n需要の時期: ${c.idea.season === "seasonal" ? "季節もの" : c.idea.season === "evergreen" ? "1年中" : "（書かれていない）"}\n最初の届け方: ${c.idea.channel ?? "（書かれていない）"}\n最初の1週間の検証: ${c.idea.first_test ?? "（書かれていない）"}\n説明（案を書いた社が書いた、この案を選んだ理由。既にある案件のシリーズ・作り直しなら、その #番号 と上積み・手当てもここに書かれる）: ${reasonForScore(c.idea.reason)}\n代わりになる既存の無料サービスとの違い: ${c.idea.alternative ?? "（書かれていない）"}${isDeepIdea(c.idea) ? `\nじっくり案件（ふつうの tool の制限を外して作り込む）: ${c.idea.deep}${isStr(c.idea.deep_data) && c.idea.deep_data.trim() ? `\n要るデータ（AIが下書きし、人が確かめてから作る）: ${c.idea.deep_data}` : ""}` : ""}${missingOf(c.idea.missing).length ? `\n足りない仕組み（今ない。作ってから作る）: ${missingOf(c.idea.missing).map((m) => `${m.what}（${m.why}）`).join(" / ")}` : ""}${isDeepIdea(c.idea) && needsOf(c.idea.needs).length ? `\n使う仕組み・要るもの（人が許してから作る）: ${needsOf(c.idea.needs).map((n) => `${NEED_KINDS[n.kind].label}: ${n.what}${n.why ? `（${n.why}）` : ""}`).join(" / ")}` : ""}${wantLine(c.idea.want_id)}`)
     .join("\n\n");
   // 同じ元の声から出た案は、審査の前に違い（機能・届け先）を1行で並べ、1つに絞るか作り分けるかも答えてもらう（提案箱 #55）
   const groups = sameSourceGroups(candidates.map((c) => ({
@@ -4599,7 +4606,7 @@ ${candidates.some((c) => c.idea.fun_place) ? `${FUN_PLACE_SCORE_RULE}\n` : ""}- 
 - プロダクトの種類（Webサービス・スマホアプリ・拡張機能・ボット・デジタル商品など）では差をつけない。lp は作る前に需要を確かめるものなので、作るのが大変なことでは減点しない
 - 既存の無料サービスとの違いがはっきりしているか（「代わりになる既存の無料サービスとの違い」が書かれていない・名前がない・違いが弱いものは減点する）
 どのねらいでも、次も見る:
-- まず、既にある案件（一覧を最後に付けた）と、遊び方・使い方（何を、どう操作して、どんな形の結果が出るか）が同じかを見る（題名や題材が違っても、やることが同じなら同じとみなす。題材を変えただけの案も同じ。理由に、どの案件と同じかを #番号 で書く）。同じなら、案件の段階で分けて見る: 一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは減点しない。ただし、各案の「説明」（案を書いた社が書いたもの）に、どの当たり案件のシリーズか（#番号）が書いてあるときだけ。書いていなければ、採点する側が番号を補わず、シリーズとはみなさない。それ以外で、段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じなら大きく減点する（新しく作らず、今の案件に足せばよいため）。${OWN_OVERLAP_SCORE}${materials.viral.length ? "\n- アイデア出しに渡した、Xで伸びた投稿（一覧を最後に付けた）と題材・遊び方が同じ案は、元の作品と比べて上積み（新しい遊び方・比べる楽しみ・もう1回やる理由など）があり、元を知っている人も新たにやりたくなるかで見る。元より機能が少ない・上積みがないなら大きく減点する。理由に、どの投稿と比べたかと、上積みが何かを書く（切り口だけを借りて、題材か遊び方を変えた案には、この見方を使わない）" : ""}
+- まず、既にある案件（一覧を最後に付けた）と、遊び方・使い方（何を、どう操作して、どんな形の結果が出るか）が同じかを見る（題名や題材が違っても、やることが同じなら同じとみなす。題材を変えただけの案も同じ。理由に、どの案件と同じかを #番号 で書く）。同じなら、同じだった案件ごとに、その案件の段階で分けて見る: 一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは、その当たり案件との重なりについては減点しない。ただし、各案の「説明」（案を書いた社が書いたもの）に、その当たり案件の #番号 が書いてあるときだけ。書いていなければ、採点する側が番号を補わず、シリーズとはみなさない。ほかの案件とも同じなら、その案件については、この先の決まりどおりに見る（シリーズでも、ほかの案件との重なりは許さない）。当たり案件のシリーズ以外で、段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じなら大きく減点する（新しく作らず、今の案件に足せばよいため）。${OWN_OVERLAP_SCORE}${materials.viral.length ? "\n- アイデア出しに渡した、Xで伸びた投稿（一覧を最後に付けた）と題材・遊び方が同じ案は、元の作品と比べて上積み（新しい遊び方・比べる楽しみ・もう1回やる理由など）があり、元を知っている人も新たにやりたくなるかで見る。元より機能が少ない・上積みがないなら大きく減点する。理由に、どの投稿と比べたかと、上積みが何かを書く（切り口だけを借りて、題材か遊び方を変えた案には、この見方を使わない）" : ""}
 - needs・足りない仕組みに書いた仕組みを、飾りでなく、ねらいに効く使い方をしているか（飾りで使っているだけなら減点する。仕組みを使うこと自体・今ない仕組みが要ること自体では減点しない）
 - spread 以外の案は、季節が過ぎても需要が残るか。季節もの（その時期だけ使われるもの）は、時期が過ぎたあとも使われる理由がなければ減点する（公開から判断まで1〜3週間かかり、育てる時間もいるため。spread は当たりの判定が公開から数日なので、この減点をしない）${opts.theme ? `。ただし、依頼されたテーマ自体が季節や行事（例: 冬・クリスマス）のときは、テーマに沿った季節ものにはこの減点をしない。代わりに、その季節のうちに公開から判断（1〜3週間）まで間に合い、育てる時間が残るかで見る` : ""}
 点数は甘くしないこと（平凡なものは5点前後）。${practice ? "" : hitsScoreText()}

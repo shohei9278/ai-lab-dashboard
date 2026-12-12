@@ -2,7 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { HIT_SERIES_RULE, OWN_OVERLAP_RULE, askIdeas, existingProjectsText, isHitProject } from "../src/lib/loop";
+import { HIT_SERIES_RULE, OWN_OVERLAP_RULE, askIdeas, existingProjectsText, isHitProject, reasonForScore } from "../src/lib/loop";
+import { readFileSync } from "node:fs";
 import { viralFormsText, type CountedForm } from "../src/lib/viralForms";
 
 // 当たった案件は、題材を変えたシリーズを出してよい（12/12 に運営者が決めた）
@@ -39,4 +40,21 @@ test("重なりは、題材が違っても遊び方・使い方が同じなら�
     globalThis.fetch = keep.fetch;
     if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
   }
+});
+
+test("採点に渡す説明は、末尾や600字より後ろの #番号 も先に並べる（PR #405 の ai-review の指摘）", () => {
+  const long = "あ".repeat(598) + "。傘スロット #123 のシリーズ。";
+  const t = reasonForScore(long);
+  assert.match(t, /^（説明に出てくる案件の番号: #123）/);
+  assert.equal(reasonForScore("#12 と #12 と #7"), "（説明に出てくる案件の番号: #12・#7）#12 と #12 と #7");
+  assert.equal(reasonForScore("番号なし"), "番号なし");
+  assert.equal(reasonForScore(undefined), "（書かれていない）");
+  assert.match(OWN_OVERLAP_RULE, /reason の最初に、どの案件のシリーズか（#番号）を書く/);
+});
+
+test("採点は、重なった案件ごとに見て、シリーズでもほかの案件との重なりは許さない（PR #405 の ai-review の指摘）", () => {
+  const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  assert.match(src, /同じだった案件ごとに、その案件の段階で分けて見る/);
+  assert.match(src, /ほかの案件とも同じなら、その案件については、この先の決まりどおりに見る（シリーズでも、ほかの案件との重なりは許さない）/);
+  assert.match(src, /reasonForScore\(c\.idea\.reason\)/);
 });
