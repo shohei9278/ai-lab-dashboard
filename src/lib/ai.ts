@@ -88,7 +88,14 @@ export async function callJsonWithImages<T>(opts: JsonOpts<T> & { images: Claude
   if (!opts.images.some((x) => x.type === "image") || !canSendImages(modelId)) return callJson(opts);
   const system = `${opts.system}\n\n出力はJSONのみ。前置きやコードブロックは付けないこと。`;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const text = await call({ purpose: opts.purpose, projectId: opts.projectId, modelId, system, content: [{ type: "text", text: opts.user }, ...opts.images], maxTokens: JSON_IMAGES_MAX_TOKENS, effort: "medium" });
+    let text: string;
+    try {
+      text = await call({ purpose: opts.purpose, projectId: opts.projectId, modelId, system, content: [{ type: "text", text: opts.user }, ...opts.images], maxTokens: JSON_IMAGES_MAX_TOKENS, effort: "medium" });
+    } catch (e) {
+      // 画像つきの呼び出しが断られた（画像が壊れている・大きすぎる など）ときは、画像を外して今までの呼び方にする（PR #407 の ai-review の指摘）
+      if (e instanceof GuardError) throw e;
+      return callJson(opts);
+    }
     const parsed = parseJson(text);
     if (parsed !== null && opts.validate(parsed)) return parsed as T;
   }

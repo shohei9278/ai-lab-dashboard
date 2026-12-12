@@ -141,8 +141,10 @@ test("水準の参考: 似た作品がない「広がる」のツールには、
   const get = async (u: string) => { asked.push(u); return u.includes("/status/") ? fx({ media: { photos: [{ url: `https://pbs.twimg.com/media/${u.split("/").pop()}.jpg` }] } }) : img(); };
   const p = { aim: "spread", kind: "tool", fun_place: "words" };
   assert.equal(LEVEL_REF_MAX, 1);
+  asked.length = 0;
   const got = await levelRefImages(p, get);
   assert.deepEqual(got.map((x) => x.postId), [high]);
+  assert.ok(!asked.some((u) => u.endsWith("/pol")), "1枚取れたら、次の投稿は読みに行かない");
   assert.ok(!asked.some((u) => /big-but-flat|other-place|old/.test(u)), "作り込みが高くない・置き場が違う・古い投稿は選ばない");
   // 1枚目が読めなければ、次の投稿へ
   const got2 = await levelRefImages(p, async (u) => (u.endsWith("/hi") ? new Response("", { status: 404 }) : get(u)));
@@ -177,5 +179,51 @@ test("画像の読み込みは転送を受けず、渡せない AI のときは�
   } finally {
     saveSettings({ loopModel: keep.model });
     if (keep.key === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep.key;
+  }
+});
+
+test("参考の画像で断られたら、画像を外して今までどおりに進める（PR #407 の ai-review の指摘）", async () => {
+  const { GuardError } = await import("../src/lib/ai");
+  const keep = { model: getSettings().loopModel, key: process.env.ANTHROPIC_API_KEY, fetch: globalThis.fetch };
+  process.env.ANTHROPIC_API_KEY = "test";
+  saveSettings({ loopModel: "claude-opus-5-5" });
+  const images: ClaudeContent = [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AA==" } }];
+  const isOk = (v: unknown): v is { design: string } => typeof v === "object" && v !== null && typeof (v as { design?: unknown }).design === "string";
+  let sent = "";
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    sent = String(init?.body);
+    return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: '{"design":"文だけ"}' }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    const out = await callJsonWithImages({ purpose: "p", system: "S", user: "U", validate: isOk, images }, (async () => { throw new Error("AIの呼び出しに失敗しました: image could not be processed"); }) as never);
+    assert.deepEqual(out, { design: "文だけ" });
+    assert.doesNotMatch(sent, /"type":"image"/, "画像を外して呼ぶ");
+    await assert.rejects(callJsonWithImages({ purpose: "p", system: "S", user: "U", validate: isOk, images }, (async () => { throw new GuardError("今月のAI予算の上限に達しています"); }) as never), /予算/);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    saveSettings({ loopModel: keep.model });
+    if (keep.key === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep.key;
+  }
+  // 見た目の確かめ: 参考の画像つきで断られたら、外して聞き直し、今までの確かめは行う
+  const k2 = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = "test";
+  try {
+    const lp = JSON.stringify({ headline: "h", subheadline: "s", pains: [], features: [], cta: "c", tool: { html: "<p>x</p>", shareText: "x" } });
+    const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp, lp_version) VALUES ('飴2', 't', 'p', '飴', 'h', 'r', 'lp', 'claude', 'tool', 'spread', ?, 1)").run(lp).lastInsertRowid);
+    db().prepare("INSERT INTO lp_versions (project_id, version, lp) VALUES (?, 1, ?)").run(id, lp);
+    const calls: ClaudeContent[] = [];
+    const gaps = await checkLook(getProject(id)!, 1, {
+      images: async () => [JPEG],
+      refs: async () => ({ kind: "borrowed", images: [{ postId: 1, app: "a", type: "image/jpeg", body: JPEG }] }),
+      call: (async (o: { content: ClaudeContent }) => { calls.push(o.content); if (calls.length === 1) throw new Error("image could not be processed"); return JSON.stringify({ ...SCORES, full: 1 }); }) as unknown as LookDeps["call"],
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].filter((x) => x.type === "image").length, 2);
+    assert.equal(calls[1].filter((x) => x.type === "image").length, 1, "2回目は参考の画像を外す");
+    assert.equal(gaps.length, 1, "今までの確かめ（画面の使い方）は行う");
+    const msg = (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC LIMIT 1").get(id) as { message: string }).message;
+    assert.doesNotMatch(msg, /話題作と比べた/);
+  } finally {
+    if (k2 === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = k2;
   }
 });

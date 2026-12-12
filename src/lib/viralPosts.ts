@@ -1110,8 +1110,12 @@ export async function levelRefImages(p: { aim?: string | null; kind?: string | n
   const rows = db().prepare(`SELECT id, tweet_id, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_extract(analysis, '$.fun') = ?
       AND (json_extract(analysis, '$.play.scores.texture') >= 3 OR json_extract(analysis, '$.polish') = 'high') AND at >= datetime('now', ?)
     ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(p.fun_place, `-${LEVEL_REF_DAYS} days`, REF_POSTS_MAX) as RefRow[];
-  // 1枚目が読めなければ次の投稿へ（投稿ごとに1枚目から取るので、上から順に試すのと同じ）
-  return postImages(rows, LEVEL_REF_MAX, get);
+  // いいねの多い順に、投稿と画像を1件ずつ試し、取れたらそこでやめる（使わない投稿を読みに行かない。PR #407 の ai-review の指摘）
+  for (const r of rows) {
+    const got = await postImages([r], LEVEL_REF_MAX, get);
+    if (got.length) return got;
+  }
+  return [];
 }
 
 // 案件に見せる参考の画像: 切り口を借りた話題作があればその画像、なければ水準の参考

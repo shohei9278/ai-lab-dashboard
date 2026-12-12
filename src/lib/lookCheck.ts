@@ -109,7 +109,7 @@ export function lookGaps(l: Look, m: Moment | null): string[] {
 // 画面でいちばん大きく見えるものが、線だけ・平らな図形の絵のときの直す文（コードの文だけで作る）
 export const HERO_GAP = "遊んでいる途中に画面でいちばん大きく見えるものが、線だけ・平らな図形の絵のままになっている。大きく置いたものは、売りでなくても見た目に手をかける（平面でも、光・影・素材感を描く）";
 const HERO_RULE = `
-hero: 遊んでいる途中のコマで、画面でいちばん大きく見えるもの（背景・空・地面を除く、場面の主役の物や人）の作り込みを 0〜3 の整数で付ける: 0=文字や枠だけ / 1=線だけ・平らな図形の絵 / 2=影やグラデーションのある丁寧な絵 / 3=光・影・素材感があり、本物らしい絵・写真・立体。遊んでいる途中のコマがなければ null`;
+hero: 遊んでいる途中のコマで、背景・空・地面を除いて、画面の中でいちばん大きく見えるもの（主役かどうかは問わず、見かけの大きさで選ぶ。途中で大きく出る景品・道具なども含む）の作り込みを 0〜3 の整数で付ける: 0=文字や枠だけ / 1=線だけ・平らな図形の絵 / 2=影やグラデーションのある丁寧な絵 / 3=光・影・素材感があり、本物らしい絵・写真・立体。遊んでいる途中のコマがなければ null`;
 // 話題作と比べて、はっきり及ばないときの直す文（コードの文だけで作る。まねはさせない）
 export const REF_GAP = "参考の話題作と比べて、仕上がり（質感・動きの細かさ・画面の作り込み）がはっきり及ばない。設計書の「売りの瞬間」に要る本物らしさに、いちばん手をかけて仕上げる（話題作の絵柄・配色・配置はまねしない）";
 const REF_RULE = `
@@ -144,14 +144,29 @@ export async function checkLook(p: ProjectRow, version: number, deps: Partial<Lo
     const m = momentOf(p);
     // 参考の話題作の画像も、比べる相手として最後に並べる（切り口を借りた作品か、なければ同じ置き場で作り込みの高い作品。読めなければ、比べずに今までどおり見る）
     const set = await refs(p).catch((): RefSet => ({ kind: "level", images: [] }));
-    const ref = set.images;
-    const content: ClaudeContent = [
+    let ref = set.images;
+    const base: ClaudeContent = [
       { type: "text", text: `作品: ${p.title}\n説明: ${p.solution.replace(/\s+/g, " ").slice(0, 300)}${m ? `\n売りの瞬間: ${m.what}` : ""}` },
       ...pics.map((b) => ({ type: "image" as const, source: { type: "base64" as const, media_type: mediaType(b), data: b.toString("base64") } })),
+    ];
+    const withRef: ClaudeContent = [
+      ...base,
       ...(ref.length ? [{ type: "text" as const, text: `ここから下は比べる相手: ${set.kind === "borrowed" ? "この作品がアイデアの切り口を借りた、Xで伸びた作品" : "この作品とは関係のない、同じ面白さの置き場でXで伸びた作品のうち、見た目の作り込みが高いもの"}の投稿の画像。上の作品の画面と、仕上がりを比べるためだけに見る（記録する項目は、上の作品の画面で付ける）` }, ...refImageContent(ref)] : []),
     ];
     let look: Look | null = null;
-    for (let i = 0; i < 2 && !look; i++) look = parseLook(await call({ purpose: "遊んでいる画面の確かめ", projectId: p.id, modelId: VIRAL_ANALYZE_MODEL, system: system(m, ref.length > 0), content, maxTokens: 1000 }), m ? MOMENT_CHECKS : 0, ref.length > 0);
+    for (let i = 0; i < 2 && !look; i++) {
+      let text: string;
+      try {
+        text = await call({ purpose: "遊んでいる画面の確かめ", projectId: p.id, modelId: VIRAL_ANALYZE_MODEL, system: system(m, ref.length > 0), content: ref.length ? withRef : base, maxTokens: 1000 });
+      } catch (e) {
+        // 足した参考の画像のせいで断られたときに、今までの確かめまで止めないよう、参考の画像を外して聞き直す（PR #407 の ai-review の指摘）
+        if (!ref.length || e instanceof GuardError) throw e;
+        ref = [];
+        i--;
+        continue;
+      }
+      look = parseLook(text, m ? MOMENT_CHECKS : 0, ref.length > 0);
+    }
     if (!look) throw new Error("AI の答えを読めませんでした");
     const gaps = lookGaps(look, m);
     db().prepare("UPDATE lp_versions SET look = ? WHERE project_id = ? AND version = ?").run(JSON.stringify({ ...look, gaps, at: new Date().toISOString() }), p.id, version);
