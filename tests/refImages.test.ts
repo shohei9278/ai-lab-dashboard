@@ -6,7 +6,7 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { checkLook, lookGaps, parseLook, REF_GAP, type Look, type LookDeps } from "../src/lib/lookCheck";
 import { LOOK_SCORES } from "../src/lib/lookScores";
 import { getProject, LEVEL_DESIGN_NOTE, REF_DESIGN_NOTE } from "../src/lib/loop";
-import { LEVEL_REF_DAYS, LEVEL_REF_MAX, levelRefImages, REF_IMAGES_MAX, refImageContent, refImagesFor, viralRefImages, type RefImage } from "../src/lib/viralPosts";
+import { LEVEL_REF_DAYS, LEVEL_REF_MAX, LEVEL_REF_TRY, levelRefImages, REF_IMAGES_MAX, refImageContent, refImagesFor, viralRefImages, type RefImage } from "../src/lib/viralPosts";
 
 // 切り口を借りた話題作の画像を、設計書と公開前の見た目の確かめに見せる（12/12 に運営者が決めた）
 
@@ -83,7 +83,7 @@ test("見た目の確かめ: 話題作の画像を比べる相手として並べ
   // 読み取り: 比べる画像があるときだけ ref を読む（0〜2 か null）
   assert.equal(parseLook(answer(0), 0, true)?.ref, 0);
   assert.equal(parseLook(answer(null), 0, true)?.ref, null);
-  for (const bad of [3, -1, 1.5, "0"]) assert.equal(parseLook(answer(bad), 0, true), null, String(bad));
+  for (const bad of [3, -1, 1.5, "0"]) assert.equal(parseLook(answer(bad), 0, true)?.ref, null, `${String(bad)}: 比べられないとして、ほかの答えは使う`);
   assert.equal(parseLook(answer(), 0, true)?.ref, null, "比べる画像があるのに ref がないときは、比べられないとして、ほかの答えは使う");
   assert.equal(parseLook(answer(5), 0, false)?.ref, undefined, "比べる画像がないときは ref を見ない");
   assert.deepEqual(lookGaps({ scores: SCORES, checks: [], ref: 0 }, null), [REF_GAP]);
@@ -149,14 +149,23 @@ test("水準の参考: 似た作品がない「広がる」のツールには、
   // 1枚目が読めなければ、次の投稿へ
   const got2 = await levelRefImages(p, async (u) => (u.endsWith("/hi") ? new Response("", { status: 404 }) : get(u)));
   assert.deepEqual(got2.map((x) => x.postId), [pol]);
+  // 上のほうの投稿が読めなくても、下の投稿まで1件ずつ試す（上限 LEVEL_REF_TRY 件）
+  assert.equal(LEVEL_REF_TRY, 10);
+  db().prepare("DELETE FROM viral_posts").run();
+  for (let i = 0; i < 4; i++) add(`n${i}`, { fun: "words", polish: "high" }, 1000 - i);
+  const fourth = Number((db().prepare("SELECT id FROM viral_posts WHERE tweet_id = 'n3'").get() as { id: number }).id);
+  const got3 = await levelRefImages(p, async (u) => (/\/n[012]$/.test(u) ? fx({ media: {} }) : get(u)));
+  assert.deepEqual(got3.map((x) => x.postId), [fourth]);
+  db().prepare("DELETE FROM viral_posts").run();
+  const high2 = add("hi", { fun: "words", play: { scores: { texture: 3 } } }, 500);
   // 「広がる」のツールで、置き場が決まっているときだけ
   for (const q of [{ ...p, aim: "useful" }, { ...p, kind: "lp" }, { ...p, fun_place: null }]) assert.deepEqual(await levelRefImages(q, get), []);
   // 借りた作品があるのに画像を読めないときは、別の作品を探さない
-  assert.deepEqual(await refImagesFor({ ...p, viral_refs: JSON.stringify([high]) }, async () => { throw new Error("通信の失敗"); }), { kind: "borrowed", images: [] });
+  assert.deepEqual(await refImagesFor({ ...p, viral_refs: JSON.stringify([high2]) }, async () => { throw new Error("通信の失敗"); }), { kind: "borrowed", images: [] });
   // 切り口を借りた作品の画像があれば、そちらを使う。なければ水準の参考
   const borrowed = add("borrowed", { fun: "look" }, 10);
   assert.deepEqual(await refImagesFor({ ...p, viral_refs: JSON.stringify([borrowed]) }, get).then((r) => [r.kind, r.images.map((x) => x.postId)]), ["borrowed", [borrowed]]);
-  assert.deepEqual(await refImagesFor({ ...p, viral_refs: null }, get).then((r) => [r.kind, r.images.map((x) => x.postId)]), ["level", [high]]);
+  assert.deepEqual(await refImagesFor({ ...p, viral_refs: null }, get).then((r) => [r.kind, r.images.map((x) => x.postId)]), ["level", [high2]]);
   assert.match(LEVEL_DESIGN_NOTE, /この作品とは関係のない、同じ面白さの置き場でXで伸びた作品のうち、見た目の作り込みが高いもの/);
   assert.match(LEVEL_DESIGN_NOTE, /題材・遊び方・絵柄・配色・配置・キャラクター・文言は参考にしない/);
 });

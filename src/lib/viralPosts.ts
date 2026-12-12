@@ -1105,11 +1105,13 @@ export async function viralRefImages(p: { viral_refs?: string | null }, get: (ur
 // 関係のない作品なので、題材・遊び・絵柄は参考にさせない（設計書と見た目の確かめの文で断る）
 export const LEVEL_REF_MAX = 1;
 export const LEVEL_REF_DAYS = 60;
+// 試す投稿の数の上限（読めない投稿が続いても、設計書や確かめを長く待たせないように）
+export const LEVEL_REF_TRY = 10;
 export async function levelRefImages(p: { aim?: string | null; kind?: string | null; fun_place?: string | null }, get: (url: string) => Promise<Response> = fxGet): Promise<RefImage[]> {
   if (p.aim !== "spread" || p.kind !== "tool" || !p.fun_place) return [];
   const rows = db().prepare(`SELECT id, tweet_id, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_extract(analysis, '$.fun') = ?
       AND (json_extract(analysis, '$.play.scores.texture') >= 3 OR json_extract(analysis, '$.polish') = 'high') AND at >= datetime('now', ?)
-    ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(p.fun_place, `-${LEVEL_REF_DAYS} days`, REF_POSTS_MAX) as RefRow[];
+    ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(p.fun_place, `-${LEVEL_REF_DAYS} days`, LEVEL_REF_TRY) as RefRow[];
   // いいねの多い順に、投稿と画像を1件ずつ試し、取れたらそこでやめる（使わない投稿を読みに行かない。PR #407 の ai-review の指摘）
   for (const r of rows) {
     const got = await postImages([r], LEVEL_REF_MAX, get);
