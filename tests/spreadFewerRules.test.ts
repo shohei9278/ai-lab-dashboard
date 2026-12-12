@@ -16,8 +16,12 @@ test("広がる: 季節もの・代わりのサービス・手作業の接点の
   }) as typeof fetch;
   try {
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] });
-    assert.match(sys, /spread 以外の案は、件数のうち半分以上（1件だけなら、その1件）を、季節や話題が過ぎても1年中ある困りごと/);
-    assert.match(sys, /spread は、当たりの判定が公開から数日なので、時期の話題を使ってよい/);
+    assert.match(sys, /spread 以外の案は、季節や世の中の話題に頼りすぎない。件数のうち半分以上/);
+    assert.match(sys, /spread は、当たりの判定が公開から数日なので、その時期だけ面白い題材を使ってよい（季節が終わっても使われる理由は要らない/);
+    // 出力の形にも、spread の例外を書く（PR #404 の ai-review の指摘）
+    assert.match(sys, /"alternative":"代わりになる既存の無料サービスの名前と、それとの違い（spread は空でよい）"/);
+    assert.match(sys, /spread は、どんな投稿・動画で広がるかを書けばよく、手作業の接点はなくてよい/);
+    assert.doesNotMatch(sys, /最初の1秒/);
     assert.match(sys, /spread は書かなくてよい/);
     assert.match(sys, /spread 以外の案は、自分の投稿だけ/);
     assert.match(sys, /Xの投稿や短い動画を見て、何の遊びか分かるものにする/);
@@ -30,4 +34,5 @@ test("広がる: 季節もの・代わりのサービス・手作業の接点の
 
 test("ひとこと: 遊びのツールの選択肢（面白かった・もう1回やりたい・つまらなかった）を、ダッシュボードでも名前で出す", () => {
   assert.deepEqual([CHOICE_LABEL.fun, CHOICE_LABEL.again, CHOICE_LABEL.boring], ["面白かった", "もう1回やりたい", "つまらなかった"]);
+  assert.equal(CHOICE_LABEL.confusing, "使い方・遊び方が分からなかった", "道具と遊びの両方で使う選択肢（PR #404 の ai-review の指摘）");
 });
