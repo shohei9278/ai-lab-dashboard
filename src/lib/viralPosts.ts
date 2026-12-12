@@ -1068,11 +1068,11 @@ export const VIRAL_IDEA_ITEM_CHARS = 360;
 const clip = (t: string, n: number) => ([...t].length > n ? `${[...t].slice(0, n - 1).join("")}…` : t); // 省略の記号を含めて n 字まで
 
 // 採点に渡す、アイデア出しに渡した伸びた投稿の短い一覧（元の作品と比べて上積みがあるかを見るため。12/12 に運営者が決めた。採点の社は伸びた投稿を見ていないので、作者の社しか焼き直しに気づけなかった）
-// 比べられるよう、切り口に加えて、最初の見せ方（hook）も渡す
-export const VIRAL_SCORE_ITEM_CHARS = 160;
+// 比べられるよう、切り口に加えて、最初の見せ方（hook）も渡す。項目ごとに字数を割り当てて切る（まとめて切ると、作品名や切り口が長いときに見せ方が落ちる。PR #402 の ai-review の指摘）
+export const VIRAL_SCORE_CHARS = { app: 40, angle: 60, hook: 50 } as const;
 export function viralScoreText(ideaList: IdeaViral[]): string {
   if (!ideaList.length) return "";
-  return `\n\nアイデア出しに渡した、Xで伸びた投稿（元の作品と比べるための一覧）:\n${external(ideaList.map((a) => clip(`- ${a.app ? `${a.app}（${a.genre}）` : a.genre}: 切り口: ${a.angle}${a.hook ? ` / 見せ方: ${a.hook}` : ""}`, VIRAL_SCORE_ITEM_CHARS)).join("\n"))}`;
+  return `\n\nアイデア出しに渡した、Xで伸びた投稿（元の作品と比べるための一覧）:\n${external(ideaList.map((a) => `- ${clip(a.app ? `${a.app}（${a.genre}）` : a.genre, VIRAL_SCORE_CHARS.app)}: 切り口: ${clip(a.angle, VIRAL_SCORE_CHARS.angle)}${a.hook ? ` / 見せ方: ${clip(a.hook, VIRAL_SCORE_CHARS.hook)}` : ""}`).join("\n"))}`;
 }
 
 export function viralIdeaText(ideaList: IdeaViral[]): string {
