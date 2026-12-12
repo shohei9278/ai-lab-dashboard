@@ -21,15 +21,13 @@ test("自動運転: 段階に合わせて絞り、人が決めた値より増や
   const s = { ...getSettings(), budgetAutopilot: true, dailyIdeaCount: 3, spreadPerDay: 2, illustrations: true, playVideoOnPublish: true, deepPerWeek: 2 };
   assert.deepEqual(applyAutopilot(s, "normal"), s);
   const c = applyAutopilot(s, "careful");
-  assert.deepEqual([c.dailyIdeaCount, c.spreadPerDay, c.illustrations, c.playVideoOnPublish, c.deepPerWeek], [2, 2, true, false, 1]);
+  assert.deepEqual([c.dailyIdeaCount, c.spreadPerDay, c.illustrations, c.playVideoOnPublish, c.deepPerWeek], [3, 2, true, false, 1]);
   const v = applyAutopilot(s, "saving");
-  assert.deepEqual([v.dailyIdeaCount, v.spreadPerDay, v.illustrations, v.playVideoOnPublish, v.deepPerWeek], [1, 1, false, false, 0]);
+  assert.deepEqual([v.dailyIdeaCount, v.spreadPerDay, v.illustrations, v.playVideoOnPublish, v.deepPerWeek], [3, 1, false, false, 0]);
+  // アイデアの数は、どの段階でも絞らない（12/12 に運営者が決めた。1社1件にしても、1回の費用はほとんど変わらなかった）
   // 人が0にしていたものを増やさない
   const zero = applyAutopilot({ ...s, spreadPerDay: 0, deepPerWeek: 0 }, "careful");
   assert.deepEqual([zero.spreadPerDay, zero.deepPerWeek], [0, 0]);
-  // アイデアの数を0にしていたら、どの段階でも0のまま
-  assert.equal(applyAutopilot({ ...s, dailyIdeaCount: 0 }, "careful").dailyIdeaCount, 0);
-  assert.equal(applyAutopilot({ ...s, dailyIdeaCount: 0 }, "saving").dailyIdeaCount, 0);
   assert.deepEqual(applyAutopilot({ ...s, budgetAutopilot: false }, "saving"), { ...s, budgetAutopilot: false });
 });
 
@@ -47,12 +45,12 @@ test("自動運転: 段階が変わったときだけ記録し、設定の画面
   assert.equal(events().length, 1);
   assert.match(events()[0], /「ふつう」から「節約」/);
   // 実際に変わったものだけを書く（もともとオフの公開のときの動画は「止める」と書かない。12/6 に運営者が決めた）
-  assert.match(events()[0], /アイデアの数 1社1件（設定は3件）/);
+  assert.doesNotMatch(events()[0], /アイデアの数/);
   assert.match(events()[0], /イラスト 止める/);
   assert.doesNotMatch(events()[0], /公開のときの動画/);
   assert.equal(getSettings().autopilotLevel, "saving");
   assert.equal(getSettings().dailyIdeaCount, 3);
-  assert.equal(autoSettings().dailyIdeaCount, 1);
+  assert.equal(autoSettings().dailyIdeaCount, 3);
   assert.equal(autoSettings().illustrations, false);
   // オフにすると、ふつうに戻ったと記録し、絞らない
   saveSettings({ budgetAutopilot: false });
@@ -65,7 +63,7 @@ test("自動運転: 段階が変わったときだけ記録し、設定の画面
 
 test("自動運転の知らせ: 人が決めた値から実際に変わるものだけを書く。変わるものがなければ、そう書く（12/6 に運営者が決めた）", () => {
   const base = { ...getSettings(), dailyIdeaCount: 2, deepPerWeek: 3, spreadPerDay: 1, illustrations: false, playVideoOnPublish: false };
-  assert.equal(autopilotChanges(base, "careful"), "次のとおり絞りました: アイデアの数 1社1件（設定は2件）・じっくり案件 週1件まで（設定は3件）");
+  assert.equal(autopilotChanges(base, "careful"), "次のとおり絞りました: じっくり案件 週1件まで（設定は3件）");
   assert.match(autopilotChanges({ ...base, playVideoOnPublish: true }, "careful"), /公開のときの動画 止める/);
-  assert.equal(autopilotChanges({ ...base, dailyIdeaCount: 1, deepPerWeek: 1 }, "careful"), "今の設定では、絞るものはありません（どれも、もともと少ないかオフです）");
+  assert.equal(autopilotChanges({ ...base, deepPerWeek: 1 }, "careful"), "今の設定では、絞るものはありません（どれも、もともと少ないかオフです）");
 });

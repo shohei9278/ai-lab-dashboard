@@ -220,7 +220,7 @@ test("採点の答え合わせ: 作者以外のAIが付けた点を、当たっ�
   const claude = r.scorers.find((s) => s.model === "claude")!;
   assert.deepEqual(claude, { model: "claude", hitN: 1, hitAvg: 8, missN: 1, missAvg: 4 });
   assert.equal(r.scorers.find((s) => s.model === "gpt"), undefined);
-  assert.deepEqual(r.picks, [{ kind: "average", count: 2, judged: 1, hits: 1 }, { kind: "champion", count: 1, judged: 1, hits: 0 }]);
+  assert.deepEqual(r.picks, [{ kind: "average", count: 2, judged: 1, hits: 1 }, { kind: "champion", count: 1, judged: 1, hits: 0 }, { kind: "challenge", count: 0, judged: 0, hits: 0 }]);
 });
 
 test("遊びの深さ: 結果まで行った人（1回以上）は、1回を数える版の画面の人（結果の0回）を分母にし、その記録がなければ出さない（提案箱 #127・PR #260 のレビューの指摘）", () => {

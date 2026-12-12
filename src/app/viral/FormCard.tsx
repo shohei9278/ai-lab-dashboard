@@ -7,9 +7,10 @@ export function FormCard() {
   const last = latestForms();
   const forms = countedForms();
   const hot = forms.filter((f) => f.spreading);
-  const rest = forms.filter((f) => !f.spreading && f.people > 0);
   // どの案がどの型を使ったか（12/12 に運営者が決めた）
   const use = formUseStats();
+  // 使った案がある型は、広がっていなくても、投稿が数えられなくなっても出す（PR #397 の ai-review の指摘）
+  const rest = forms.filter((f) => !f.spreading && (f.people > 0 || use.byName.has(f.name)));
   const formUseText = (u: FormUse) => `${u.ideas}件・選ばれた${u.picked}件${u.avg !== null ? `・3社の採点の平均${u.avg.toFixed(1)}点` : ""}`;
   return (
     <section className="card space-y-3 p-4">
@@ -30,7 +31,7 @@ export function FormCard() {
               <p className="font-medium">{i + 1}. {f.name}{i >= FORM_USE_MAX && <span className="text-xs font-normal text-muted">（渡していません）</span>}</p>
               <p className="text-xs text-ink-2">{f.how}</p>
               {f.why && <p className="text-xs text-ink-2">受けている所: {f.why}</p>}
-              {i < FORM_USE_MAX && <p className="num text-xs text-ink-2">このまとめの型を使った案: {use.byName.get(f.name)?.ideas ?? 0}件・選ばれた{use.byName.get(f.name)?.picked ?? 0}件</p>}
+              {(i < FORM_USE_MAX || use.byName.has(f.name)) && <p className="num text-xs text-ink-2">このまとめの型を使った案: {use.byName.get(f.name)?.ideas ?? 0}件・選ばれた{use.byName.get(f.name)?.picked ?? 0}件</p>}
               <p className="num text-xs text-ink-2">{formSpeed(f)}・作品{f.workCount}つ・いちばん伸びたものはいいね{f.maxLikes.toLocaleString("ja-JP")}・最新は{f.latest}</p>
               <p className="flex flex-wrap gap-x-3 text-xs">
                 {f.posts.slice(0, 5).map((p) => (
@@ -44,7 +45,7 @@ export function FormCard() {
       {use.used.ideas + use.unused.ideas > 0 && (
         <p className="num text-xs text-ink-2">型を渡した回の案（これまでのまとめも含む）: 型を使った案 {formUseText(use.used)} / 使わなかった案 {formUseText(use.unused)}</p>
       )}
-      {rest.length > 0 && <p className="text-xs text-muted">広がっていない型（止まったものも含む）: {rest.map((f) => `${f.name}（${f.people}人・最新${f.latest}）`).join("・")}</p>}
+      {rest.length > 0 && <p className="text-xs text-muted">広がっていない型（止まったものも含む）: {rest.map((f) => `${f.name}（${f.people}人・最新${f.latest}${use.byName.get(f.name)?.ideas ? `・使った案${use.byName.get(f.name)!.ideas}件・選ばれた${use.byName.get(f.name)!.picked}件` : ""}）`).join("・")}</p>}
     </section>
   );
 }

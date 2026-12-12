@@ -108,9 +108,14 @@ test("アイデア出しには、12件の投稿とは別に渡す。実験枠に
     return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   try {
+    const at = latestForms()!.at;
+    assert.equal(m.formsAt, at);
+    // 応答を待つ間に型がまとめ直されても、渡した型の名前と、そのまとめの時刻で残す（PR #397 の ai-review の指摘）
+    await writeForms(Date.now() + 60_000, answer(form(a.map((x) => [x]), "まとめ直した型")));
+    assert.notEqual(latestForms()!.at, at);
     const got = await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], m);
     // 使った型は、渡した番号だけを名前にして、まとめた時刻と一緒に残す（12/12 に運営者が決めた）
-    assert.deepEqual([got[0].forms_used, got[0].forms_at], [["人生スロット"], latestForms()!.at]);
+    assert.deepEqual([got[0].forms_used, got[0].forms_at], [["人生スロット"], at]);
     assert.match(sent[0], /\\"forms_used\\":\[型の番号\]/);
     assert.match(sent[0], /いま広がっている型[\s\S]*<external>- 型1「人生スロット」: 回すと1つの結果が出る[^<]*最近10日で3人・その前の20日で0人・作品3つ[^<]*<\/external>/);
     const ex = await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], true, undefined, undefined, [false], m);

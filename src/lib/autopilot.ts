@@ -4,7 +4,9 @@ import { logEvent } from "./loop";
 
 // 予算の自動運転: 月のAI予算の使い方のペースに合わせて、費用のかかる設定を自動で絞る（運営者が決めた）
 // - 人が決めるのは、月の予算・緊急停止と、設定の値（ここで絞るときの上限）だけ。自動運転は、人が決めた値より増やさない
-// - 新しく作る案件の数は、もともと budget.ts が予算のペースで決めている。ここでは、それ以外の費用のかかるもの（アイデアの数・イラスト・動画・じっくり案件・「広がる」の数）を絞る
+// - 新しく作る案件の数は、もともと budget.ts が予算のペースで決めている。ここでは、それ以外の費用のかかるもの（イラスト・動画・じっくり案件・「広がる」の数）を絞る
+// - アイデアの数（1社が出す案の数）は絞らない（12/12 に運営者が決めた）。1社1件に減らしても、1回のアイデア出しの費用は約165円が約136円になる程度だった（12/6 と 12/12 の実績）。
+//   選べる案が半分になるわりに節約にならないので、費用は作る案件の数のほうで合わせる
 // - 月の上限そのものと緊急停止は、ここでは変えない（超えたら、ai.ts がAIの呼び出しを止める）
 
 export type AutopilotLevel = "normal" | "careful" | "saving";
@@ -26,9 +28,9 @@ export function applyAutopilot(s: Settings, level: AutopilotLevel): Settings {
   if (!s.budgetAutopilot || level === "normal") return s;
   // 人が決めた値より増やさない（人が0にしていたら0のまま。PR #152 の ai-review の指摘）
   if (level === "careful") {
-    return { ...s, dailyIdeaCount: Math.min(s.dailyIdeaCount, Math.max(1, Math.ceil(s.dailyIdeaCount / 2))), playVideoOnPublish: false, deepPerWeek: Math.min(s.deepPerWeek, 1) };
+    return { ...s, playVideoOnPublish: false, deepPerWeek: Math.min(s.deepPerWeek, 1) };
   }
-  return { ...s, dailyIdeaCount: Math.min(s.dailyIdeaCount, 1), spreadPerDay: Math.min(s.spreadPerDay, 1), illustrations: false, playVideoOnPublish: false, deepPerWeek: 0 };
+  return { ...s, spreadPerDay: Math.min(s.spreadPerDay, 1), illustrations: false, playVideoOnPublish: false, deepPerWeek: 0 };
 }
 
 // その段階で、人が決めた値から実際に変わるもの（知らせに書く。もともとオフ・少ない設定を「止めた」「減らした」と書かないように。
@@ -36,7 +38,6 @@ export function applyAutopilot(s: Settings, level: AutopilotLevel): Settings {
 export function autopilotChanges(s: Settings, level: AutopilotLevel): string {
   const a = applyAutopilot({ ...s, budgetAutopilot: true }, level);
   const out: string[] = [];
-  if (a.dailyIdeaCount < s.dailyIdeaCount) out.push(`アイデアの数 1社${a.dailyIdeaCount}件（設定は${s.dailyIdeaCount}件）`);
   if (a.spreadPerDay < s.spreadPerDay) out.push(`「広がる」 1日${a.spreadPerDay}件まで（設定は${s.spreadPerDay}件）`);
   if (a.deepPerWeek < s.deepPerWeek) out.push(a.deepPerWeek ? `じっくり案件 週${a.deepPerWeek}件まで（設定は${s.deepPerWeek}件）` : "じっくり案件 止める");
   if (s.illustrations && !a.illustrations) out.push("イラスト 止める");
