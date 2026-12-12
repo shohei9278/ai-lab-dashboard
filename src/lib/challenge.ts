@@ -24,9 +24,10 @@ export const CHALLENGE_MOODS: readonly ChallengeMood[] = [
   { key: "gross", label: "下品", how: "うんち・おなら・鼻くそくらいの、子どもが笑う下品さ（性的なものはしない）" },
 ];
 
-// これまでに挑戦枠の案が出た回の数（見るだけの回は数えない。頼んで案が出なかった回も数えないので、次の回は同じ空気でやり直す）
+// これまでに挑戦枠を頼んだ回の数（頼んだときに経過に残す印 idea-challenge-ask を数える。見るだけの回は残さないので数えない）
+// 案が出たかでは数えない（頼んだ社の答えが形の違いなどで候補にならない回が続くと、同じ社・同じ空気のまま進まなくなるため。PR #398 の ai-review の指摘）
 export function challengeRounds(): number {
-  return (db().prepare("SELECT COUNT(DISTINCT batch_id) AS n FROM idea_candidates WHERE practice = 0 AND json_extract(payload, '$.challenge') IS NOT NULL").get() as { n: number }).n;
+  return (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'idea-challenge-ask'").get() as { n: number }).n;
 }
 
 // n 回目（0から）の挑戦枠: 頼む社・空気・挑戦案を選ぶ回か（2回に1回。最初の回は選ぶ回）

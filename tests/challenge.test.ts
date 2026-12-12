@@ -1,7 +1,7 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askIdeas } from "../src/lib/loop";
+import { askIdeas, logEvent } from "../src/lib/loop";
 import { CHALLENGE_MOODS, challengeOf, challengeRounds, challengeText, pickChallenge } from "../src/lib/challenge";
 import { db } from "../src/lib/db";
 
@@ -16,15 +16,14 @@ test("挑戦枠: 頼む社・空気・選ぶ回は、挑戦枠を頼んだ回数
   assert.equal(challengeOf([], 0), null);
 });
 
-test("挑戦枠: 回数は、挑戦枠の案が出た回だけを数える（見るだけの回・挑戦枠のない回は数えない）", () => {
-  db().prepare("DELETE FROM idea_candidates").run();
-  const put = (batch: string, payload: object, practice = 0) =>
-    db().prepare("INSERT INTO idea_candidates (batch_id, label, author_model, title, payload, practice) VALUES (?, 'A', 'm', 't', ?, ?)").run(batch, JSON.stringify(payload), practice);
+test("挑戦枠: 回数は、挑戦枠を頼んだ回を数える（案が出なかった回も数える。PR #398 の ai-review の指摘）", () => {
+  db().prepare("DELETE FROM events WHERE kind LIKE 'idea-challenge%'").run();
   assert.equal(challengeRounds(), 0);
-  put("1", { challenge: "silly" }); put("1", {}); put("2", { challenge: "black" });
-  put("3", {}); put("4", { challenge: "eerie" }, 1);
+  logEvent(null, "system", "idea-challenge-ask", "挑戦枠: 1回目");
+  logEvent(null, "system", "idea-challenge", "挑戦枠: 選んだ・選ばなかったの記録は数えない");
+  logEvent(null, "system", "idea-challenge-ask", "挑戦枠: 2回目");
   assert.equal(challengeRounds(), 2);
-  db().prepare("DELETE FROM idea_candidates").run();
+  db().prepare("DELETE FROM events WHERE kind LIKE 'idea-challenge%'").run();
 });
 
 test("挑戦枠: 頼みには空気と越えない線を書く", () => {

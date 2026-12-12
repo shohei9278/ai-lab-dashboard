@@ -4374,7 +4374,7 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
         ? `${candidates.length}件の候補から、挑戦枠（空気「${challengeLabel(c.idea.challenge)}」）で選ばれました（作者ではない会社のAIが ${c.top}点 / 10点。平均は ${c.avg.toFixed(1)}点。自動では公開せず、毎回承認します）`
         : c.pick === "champion"
         ? `${candidates.length}件の候補から、推し枠で選ばれました（作者ではない会社のAIが ${c.top}点 / 10点。平均は ${c.avg.toFixed(1)}点）`
-        : `${candidates.length}件の候補から選ばれました（3社のAIによる採点の平均 ${c.avg.toFixed(1)}点 / 10点）`);
+        : `${candidates.length}件の候補から選ばれました（3社のAIによる採点の平均 ${c.avg.toFixed(1)}点 / 10点）${c.idea.challenge ? `。挑戦枠（空気「${challengeLabel(c.idea.challenge)}」）の案なので、自動では公開せず、毎回承認します` : ""}`);
       ids.push(id);
       await startProject(id);
     }
@@ -4470,7 +4470,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   // 挑戦枠（challenge.ts。12/12 に運営者が決めた）: 回ごとに順に、1社に空気を決めて「広がる」の案を1つ多く出させる
   // 「広がる」を作れない回・朝会が「広がる」以外に絞った回と、運営者がテーマ・ジャンル・使う仕組み・ねらいを選んだ回（選んだものとぶつかる）では頼まない
   const ch = opts.challenge && (firstAim ? firstAim === "spread" : allowed.includes("spread")) && !opts.theme && !opts.genre && !opts.mechanism && !opts.aim && !opts.deepOnly ? challengeOf(authors, challengeRounds()) : null;
-  if (ch && !practice) logEvent(null, "system", "idea-challenge", `挑戦枠: ${modelLabel(ch.author)}に、空気「${ch.mood.label}」の「広がる」の案を1つ頼みます（${ch.pickRound ? "今回は、1社が強く推せば、この案を1件目に選ぶ回です" : "今回は候補に入れるだけで、選ぶのは次の回です"}）`);
+  if (ch && !practice) logEvent(null, "system", "idea-challenge-ask", `挑戦枠: ${modelLabel(ch.author)}に、空気「${ch.mood.label}」の「広がる」の案を1つ頼みます（${ch.pickRound ? "今回は、1社が強く推せば、この案を1件目に選ぶ回です" : "今回は候補に入れるだけで、選ぶのは次の回です"}）`);
   const batchId = `${Date.now()}`;
   const act = `ideas-${batchId}`;
   const title = opts.title ?? (practice ? "アイデア出し（見るだけ）" : "毎日のアイデア出し");
@@ -4701,10 +4701,10 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   if (ch?.pickRound && keep >= 1 && !practice) {
     const asked = candidates.find((c) => c.idea.challenge);
     logEvent(null, "system", "idea-challenge", !chRoom
-      ? `挑戦枠: 今日の朝会が「${AIMS[firstAim!].label}」を優先すると決めていて、作るのは1件だけなので、挑戦枠の案は選びませんでした`
+      ? `挑戦枠: 今日の朝会が「${AIMS[firstAim!].label}」に絞ると決めていて、作るのは1件だけなので、挑戦枠としては選びませんでした`
       : chPick
       ? `挑戦枠: 空気「${ch.mood.label}」の案「${chPick.c.idea.title}」を、1件目に選びました（作者ではない会社のAIが ${chPick.top}点 / 10点。平均は ${chPick.avg.toFixed(1)}点）`
-      : asked ? `挑戦枠: 空気「${ch.mood.label}」の案「${asked.idea.title}」は、選びませんでした（作者ではない会社のAIの点が、いちばん高くて ${asked.top ?? "—"}点で、8点に届かないか、作れる件数の上限などに当たったため。ふだんどおり選びます）`
+      : asked ? `挑戦枠: 空気「${ch.mood.label}」の案「${asked.idea.title}」は、挑戦枠としては選びませんでした（作者ではない会社のAIの点が、いちばん高くて ${asked.top ?? "—"}点で、8点に届かないか、作れる件数の上限などに当たったため。ふだんの選び方では、ほかの案と同じく点で比べます）`
       : `挑戦枠: 空気「${ch.mood.label}」の案を得られなかったため、ふだんどおり選びます`);
   }
   const rest = chPick ? list.filter((x) => x.c !== chPick.c) : list;
@@ -4720,7 +4720,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
     const firstPick = picked[0]?.c;
     // 優先で選んだのは、そのねらいの下限以上の案のときだけ（下限未満の案がふつうの選び方で選ばれたときは、優先で選んだと書かない。PR #267 の ai-review の指摘）
     const used = !!firstAim && !!firstPick && aimOfIdea(firstPick.idea) === priority.aim && firstPick.avg >= AIM_PICK_FLOOR;
-    const text = `今日の朝会がネック「${BOTTLENECK_LABEL[priority.bottleneck].split("（")[0]}」から「${label}」に絞ると決めていた（${priority.why.slice(0, 120)}）。${!firstAim ? `「${label}」はいま作れないため（集客中の上限など）、点の高い順で選びました` : used ? `1件目は「${label}」の点のいちばん高い案「${firstPick!.idea.title}」にしました` : `「${label}」の案が${AIM_PICK_FLOOR}点以上にないか、上限などで作れなかったため、点の高い順で選びました`}`;
+    const text = `今日の朝会がネック「${BOTTLENECK_LABEL[priority.bottleneck].split("（")[0]}」から「${label}」に絞ると決めていた（${priority.why.slice(0, 120)}）。${!firstAim ? `「${label}」はいま作れないため（集客中の上限など）、点の高い順で選びました` : firstPick?.pick === "challenge" ? `1件目は、挑戦枠（空気「${challengeLabel(firstPick.idea.challenge)}」）の案「${firstPick.idea.title}」にしました（作者ではない会社のAIが ${firstPick.top}点。平均は ${firstPick.avg.toFixed(1)}点）` : used ? `1件目は「${label}」の点のいちばん高い案「${firstPick!.idea.title}」にしました` : `「${label}」の案が${AIM_PICK_FLOOR}点以上にないか、上限などで作れなかったため、点の高い順で選びました`}`;
     liveNote({ who: "システム", provider: null, kind: "優先するねらい", text, batch: batchId });
     logEvent(null, "system", "idea-aim", text);
   }
