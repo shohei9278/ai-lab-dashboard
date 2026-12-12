@@ -23,7 +23,7 @@ test("話題の投稿: 1件の説明に上限を付ける（件数はそのま�
   const short = { ...long, id: 2, why: "短い理由" } as IdeaViral;
   const lines = viralIdeaText([long, short]).replace(/<\/?external>/g, "").split("\n").filter((l) => l.startsWith("- 【投稿"));
   assert.equal(lines.length, 2);
-  assert.ok([...lines[0]].length <= VIRAL_IDEA_ITEM_CHARS + 1 && lines[0].endsWith("…"), lines[0].slice(-20));
+  assert.ok([...lines[0]].length === VIRAL_IDEA_ITEM_CHARS && lines[0].endsWith("…"), lines[0].slice(-20));
   assert.match(lines[1], /短い理由/);
   assert.ok(!lines[1].endsWith("…"));
 });
@@ -39,14 +39,21 @@ test("挑戦枠の回は、教訓・成績・話題の投稿・外の声を渡�
   }) as typeof fetch;
   db().prepare("INSERT INTO external_voices (project_id, source, text) VALUES (NULL, 'owner', 'テストの声')").run();
   try {
-    const mats = { viral: [], wants: [], forms: [] };
+    // 見分けられる投稿と型を入れて、ふつうの回には入り、挑戦枠の回には入らないことを見る（PR #399 の ai-review の指摘）
+    const viral = [{ id: 901, manual: false, app: "見分けの作品", genre: "g", why: "見分けの理由", angle: "a" }] as unknown as IdeaViral[];
+    const forms = [{ name: "見分けの型", how: "h", why: "w", works: [[901]], posts: [], people: 3, recent: 2, before: 1, workCount: 2, maxLikes: 2000, latest: "12/11", spreading: true }];
+    const mats = { viral, wants: [], forms, formsAt: "2026-12-12 00:00:00" };
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], mats);
+    assert.match(sent[0], /見分けの作品/);
+    assert.match(sent[0], /見分けの型/);
+    assert.match(sent[0], /同じジャンルが続かないようにする/);
     assert.match(sent[0], /過去の教訓（/);
     assert.match(sent[0], /外の声（/);
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], mats, [], CHALLENGE_MOODS[0]);
     const lean = sent.at(-1)!;
     assert.doesNotMatch(lean, /過去の教訓（|外の声（|最近の成績（|宣伝の効いた手/); // 節の見出し（挑戦枠の頼みの「渡していない」の文は除く）
     assert.match(lean, /この回は挑戦枠/);
+    assert.doesNotMatch(lean, /見分けの作品|見分けの型|同じジャンルが続かないようにする/);
     assert.match(lean, /過去の教訓・成績・話題の投稿をわざと渡していない/);
     assert.match(lean, /既にある案件/, "重なりを防ぐ一覧は渡す");
   } finally {
@@ -54,4 +61,18 @@ test("挑戦枠の回は、教訓・成績・話題の投稿・外の声を渡�
     if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
     db().prepare("DELETE FROM external_voices").run();
   }
+});
+
+test("外の声: 件数を絞るときのコメントは、コメントされた日の新しい順で選ぶ（取り込んだ順ではない。PR #399 の ai-review の指摘）", () => {
+  db().exec("DELETE FROM external_voices; DELETE FROM sns_comments");
+  const pid = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id) VALUES ('コメントの案件', 't', 'p', 's', 'h', 'r', 'live', 'claude')").run().lastInsertRowid);
+  const post = Number(db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'threads', 'diet-c1', 'x', 'posted', 'ai')").run(pid).lastInsertRowid);
+  const put = (ext: string, text: string, at: string) => db().prepare("INSERT INTO sns_comments (post_id, project_id, platform, ext_id, author, text, commented_at) VALUES (?, ?, 'threads', ?, 'someone', ?, ?)").run(post, pid, ext, text, at);
+  put("n", "新しいコメント", "2026-12-10T01:00:00.000Z");
+  put("o", "あとから取り込んだ古いコメント", "2026-11-01T01:00:00.000Z");
+  const t = outsideText(undefined, undefined, { voices: 15, comments: 1 });
+  assert.match(t, /新しいコメント/);
+  assert.doesNotMatch(t, /古いコメント/);
+  assert.match(outsideText(), /古いコメント/, "ほかの場面は今までどおり");
+  db().exec("DELETE FROM sns_comments");
 });

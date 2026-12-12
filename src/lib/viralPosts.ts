@@ -1065,7 +1065,7 @@ const ideaLookText = (a: ViralAnalysis & { unseen?: boolean }) => `${a.unseen ? 
 
 // アイデア出しに渡す1件の長さの上限（12/12 に運営者が、アイデア出しの文を減らすと決めた。12件で約9,300字あった）
 export const VIRAL_IDEA_ITEM_CHARS = 360;
-const clip = (t: string, n: number) => ([...t].length > n ? `${[...t].slice(0, n).join("")}…` : t);
+const clip = (t: string, n: number) => ([...t].length > n ? `${[...t].slice(0, n - 1).join("")}…` : t); // 省略の記号を含めて n 字まで
 
 export function viralIdeaText(ideaList: IdeaViral[]): string {
   if (!ideaList.length) return "";
