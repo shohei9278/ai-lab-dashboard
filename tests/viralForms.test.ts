@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { askIdeas, ideaMaterials } from "../src/lib/loop";
-import { FORM_MIN_POSTS, countedForms, latestForms, maybeViralForms, parseForms, spreadingForms, viralFormsText, writeForms } from "../src/lib/viralForms";
+import { FORM_MIN_POSTS, countedForms, formUseStats, latestForms, maybeViralForms, parseForms, spreadingForms, viralFormsText, writeForms } from "../src/lib/viralForms";
 
 // いま広がっている型（12/11 に運営者が決めた）
 
@@ -64,7 +64,7 @@ test("もう止まった型は、30日の合計が多くても「いま広がっ
     form(mk(660, 1, 2, 3), "伸びている"),
   ));
   assert.deepEqual(spreadingForms().map((f) => [f.name, f.recent, f.before, f.people]), [["伸びている", 3, 0, 3], ["続いている", 2, 3, 5]]);
-  assert.match(viralFormsText(spreadingForms()), /続いている: [^\n]*最近10日で2人・その前の20日で3人/);
+  assert.match(viralFormsText(spreadingForms()), /型2「続いている」: [^\n]*最近10日で2人・その前の20日で3人/);
   // 日がたって、最近10日から外れたら、広がっているとは言わない
   assert.deepEqual(spreadingForms(days(10)).map((f) => f.name), []);
 });
@@ -102,16 +102,24 @@ test("アイデア出しには、12件の投稿とは別に渡す。実験枠に
   const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY };
   process.env.OPENAI_API_KEY = "test";
   const sent: string[] = [];
-  const ideas = [{ title: "x", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, aim: "spread", kind: "tool", genre: "g", deep: "作り込む" }];
+  const ideas = [{ title: "x", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, aim: "spread", kind: "tool", genre: "g", deep: "作り込む", forms_used: [1, 1, 5, "1"] }];
   globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
     sent.push(String(init?.body));
     return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   try {
-    await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], m);
-    assert.match(sent[0], /いま広がっている型[\s\S]*<external>- 人生スロット: 回すと1つの結果が出る[^<]*最近10日で3人・その前の20日で0人・作品3つ[^<]*<\/external>/);
-    await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], true, undefined, undefined, [false], m);
-    assert.doesNotMatch(sent.at(-1)!, /いま広がっている型/);
+    const got = await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], m);
+    // 使った型は、渡した番号だけを名前にして、まとめた時刻と一緒に残す（12/12 に運営者が決めた）
+    assert.deepEqual([got[0].forms_used, got[0].forms_at], [["人生スロット"], latestForms()!.at]);
+    assert.match(sent[0], /\\"forms_used\\":\[型の番号\]/);
+    assert.match(sent[0], /いま広がっている型[\s\S]*<external>- 型1「人生スロット」: 回すと1つの結果が出る[^<]*最近10日で3人・その前の20日で0人・作品3つ[^<]*<\/external>/);
+    const ex = await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], true, undefined, undefined, [false], m);
+    assert.doesNotMatch(sent.at(-1)!, /いま広がっている型|forms_used/);
+    assert.equal(ex[0].forms_used, undefined, "実験枠には型を渡さないので、残さない");
+    // 型を渡さない回では、使ったかを残さない（型を渡した回かを見分けるため）
+    const none = await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { ...m, forms: [] });
+    assert.doesNotMatch(sent.at(-1)!, /forms_used/);
+    assert.equal(none[0].forms_used, undefined);
   } finally {
     globalThis.fetch = keep.fetch;
     if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
@@ -155,4 +163,28 @@ test("見回り: 3日に1回、投稿が増えていればまとめる。まと�
   } finally {
     if (keep === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep;
   }
+});
+
+test("型を使った案の数え方: 型を渡した回の案だけを、型ごとと、使った・使わなかったで数える（12/12 に運営者が決めた）", async () => {
+  reset();
+  db().prepare("DELETE FROM idea_candidates").run();
+  const a = [add(1), add(2), add(3)];
+  await writeForms(Date.now(), answer(form(a.map((x) => [x])), form([[a[0]]], "別の型")));
+  const at = latestForms()!.at;
+  const put = (payload: object, avg: number | null, selected = 0, practice = 0, explore = 0) =>
+    db().prepare("INSERT INTO idea_candidates (batch_id, label, author_model, title, payload, avg_score, selected, practice, explore) VALUES ('b', 'A', 'm', 't', ?, ?, ?, ?, ?)").run(JSON.stringify(payload), avg, selected, practice, explore);
+  put({ forms_used: ["人生スロット"], forms_at: at }, 7, 1);
+  put({ forms_used: ["人生スロット"], forms_at: at }, 6);
+  put({ forms_used: ["人生スロット"], forms_at: "2026-01-01 00:00:00" }, 8); // 前のまとめの型（名前が同じでも、型ごとには数えない）
+  put({ forms_used: [], forms_at: at }, 5);
+  put({ forms_used: [] }, null); // 採点の前に止まった案（平均に入れない）
+  put({}, 9, 1); // 型を渡していない回の案
+  put({ forms_used: ["人生スロット"], forms_at: at }, 9, 0, 1); // 練習の回
+  put({ forms_used: ["人生スロット"], forms_at: at }, 9, 0, 0, 1); // 実験枠
+  const st = formUseStats();
+  assert.deepEqual(st.byName.get("人生スロット"), { ideas: 2, picked: 1, avg: 6.5 });
+  assert.equal(st.byName.get("別の型"), undefined);
+  assert.deepEqual(st.used, { ideas: 3, picked: 1, avg: 7 });
+  assert.deepEqual(st.unused, { ideas: 2, picked: 0, avg: 5 });
+  db().prepare("DELETE FROM idea_candidates").run();
 });
