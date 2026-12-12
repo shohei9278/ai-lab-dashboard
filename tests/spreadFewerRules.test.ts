@@ -9,9 +9,12 @@ test("広がる: 季節もの・代わりのサービス・手作業の接点の
   const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY };
   process.env.OPENAI_API_KEY = "test";
   let sys = "";
+  let input = "";
   const ideas = [{ title: "x", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, aim: "spread", kind: "tool", genre: "g", deep: "作り込む" }];
   globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
-    sys = String(JSON.parse(String(init?.body)).instructions);
+    const b = JSON.parse(String(init?.body));
+    sys = String(b.instructions);
+    input = String(b.input);
     return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   try {
@@ -21,8 +24,13 @@ test("広がる: 季節もの・代わりのサービス・手作業の接点の
     // 出力の形にも、spread の例外を書く（PR #404 の ai-review の指摘）
     assert.match(sys, /"alternative":"代わりになる既存の無料サービスの名前と、それとの違い（spread は空でよい）"/);
     assert.match(sys, /spread は、どんな投稿・動画で広がるかを書けばよく、手作業の接点はなくてよい/);
-    assert.doesNotMatch(sys, /最初の1秒/);
-    assert.match(sys, /spread は書かなくてよい/);
+    assert.doesNotMatch(sys, /最初の1秒|最初の数秒/);
+    // 頼む文の見出しと、違いが言えない案の足切りも、spread にはかけない（PR #404 の ai-review の指摘）
+    assert.match(input, /spread 以外の案は、季節もの以外を半分以上にすること/);
+    assert.doesNotMatch(input, /季節もの以外のアイデアも半分以上出すこと/);
+    assert.match(sys, /- spread 以外の案は、代わりになる既存の無料サービス/);
+    assert.match(sys, /spread は、alternative を書かなくてよく、既存の無料サービスとの違いで案を外さない/);
+
     assert.match(sys, /spread 以外の案は、自分の投稿だけ/);
     assert.match(sys, /Xの投稿や短い動画を見て、何の遊びか分かるものにする/);
     assert.doesNotMatch(sys, /1秒で伝わるものにする|1秒で分かって触りたくなる入口/);
