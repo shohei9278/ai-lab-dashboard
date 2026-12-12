@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { HIT_SERIES_RULE, OWN_OVERLAP_RULE, askIdeas, existingProjectsText, isHitProject, reasonForScore } from "../src/lib/loop";
+import { HIT_SERIES_RULE, OWN_OVERLAP_RULE, askIdeas, existingProjectsText, isHitProject, OWN_OVERLAP_SCORE, REASON_SCORE_CHARS, reasonForScore } from "../src/lib/loop";
 import { readFileSync } from "node:fs";
 import { viralFormsText, type CountedForm } from "../src/lib/viralForms";
 
@@ -57,4 +57,28 @@ test("採点は、重なった案件ごとに見て、シリーズでもほか�
   assert.match(src, /同じだった案件ごとに、その案件の段階で分けて見る/);
   assert.match(src, /ほかの案件とも同じなら、その案件については、この先の決まりどおりに見る（シリーズでも、ほかの案件との重なりは許さない）/);
   assert.match(src, /reasonForScore\(c\.idea\.reason\)/);
+});
+
+test("採点に渡す説明は、番号の一覧も含めて600字に収め、番号の途中では切らない（PR #405 の ai-review の残り）", () => {
+  const head = "（説明に出てくる案件の番号: #123）";
+  const room = REASON_SCORE_CHARS - head.length;
+  for (const at of [room - 3, room - 2, room - 1, room]) {
+    const t = reasonForScore("あ".repeat(at) + "#123 のシリーズ。" + "い".repeat(50));
+    assert.ok(t.length <= REASON_SCORE_CHARS, `${at}: ${t.length}`);
+    assert.ok(t.startsWith(head));
+    const body = t.slice(head.length);
+    assert.deepEqual(body.match(/#\d+/g) ?? [], body.includes("#123") ? ["#123"] : [], `${at}: ${body.slice(-6)}`);
+    assert.ok(!/#$/.test(body));
+  }
+  // 収まるなら、そのまま
+  assert.equal(reasonForScore("#5 のシリーズ"), "（説明に出てくる案件の番号: #5）#5 のシリーズ");
+  // 番号がたくさんあっても、一覧は10件まで
+  const many = Array.from({ length: 30 }, (_, i) => `#${i + 1}`).join(" ");
+  assert.equal((reasonForScore(many).match(/^（[^）]*）/)?.[0].match(/#\d+/g) ?? []).length, 10);
+});
+
+test("シリーズとして許すのは元の当たり案件との重なりだけと、案を出す側と採点の両方に書く（PR #405 の ai-review の残り）", () => {
+  assert.match(HIT_SERIES_RULE, /シリーズとして許すのは、その当たり案件との重なりだけ（当たり案件の段階は問わない）。ほかの案件とも同じなら、その案件については次の決まりに従う/);
+  assert.match(OWN_OVERLAP_RULE, /当たり案件のシリーズでない重なりは（シリーズの案が、ほかの案件と重なる場合も）、重なった案件ごとに次のとおり/);
+  assert.match(OWN_OVERLAP_SCORE, /^当たり案件のシリーズとして減点しなかった重なり（その当たり案件との重なり）には、この決まりを使わない/);
 });
