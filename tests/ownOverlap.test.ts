@@ -11,9 +11,12 @@ test("既にある案件との重なり: 動いている案件と同じなら出
   const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY };
   process.env.OPENAI_API_KEY = "test";
   let sent = "";
+  let input = "";
   const ideas = [{ title: "x", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, aim: "spread", kind: "tool", genre: "g", deep: "作り込む" }];
   globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
-    sent = String(JSON.parse(String(init?.body)).instructions);
+    const b = JSON.parse(String(init?.body));
+    sent = String(b.instructions);
+    input = String(b.input);
     return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   try {
@@ -21,6 +24,8 @@ test("既にある案件との重なり: 動いている案件と同じなら出
     assert.ok(sent.includes(OWN_OVERLAP_RULE));
     // 「最近出た案」の言い換えの禁止も、止めた案件の作り直しを除く（PR #403 の ai-review の指摘）
     assert.match(sent, /ただし、止めた案件（撤退・集客なし・見送り）の作り直しで、上の扱いを満たすものは除く/);
+    assert.match(input, /最近出た案（選ばれなかったものも含む。同じ題材は出さない。止めた案件の作り直しで、決まりの扱いを満たすものは除く）/);
+    assert.match(OWN_OVERLAP_RULE, /何をどう変えるかの具体的な手当て/, "案を出す側にも、具体的な手当てを求める（PR #403 の ai-review の指摘）");
     assert.doesNotMatch(sent, /既にある案件と重複しないこと（撤退・お休みしたものも含む/);
   } finally {
     globalThis.fetch = keep.fetch;
@@ -31,5 +36,6 @@ test("既にある案件との重なり: 動いている案件と同じなら出
   // 採点は、上積みと具体的な手当ての両方を求める
   assert.match(OWN_OVERLAP_SCORE, /上積みと、前の案件が伸びなかった理由.*に対する具体的な手当て.*の両方/);
   assert.match(OWN_OVERLAP_SCORE, /理由に触れているだけで、手当てがないものも欠けているとみなす/);
-  assert.match(viralFormsText([f]), /「撤退・集客なし・見送り」の案件にあれば、前の案件にない上積みと、前の案件が伸びなかった理由への手当てを入れるときだけ使ってよい/);
+  assert.match(viralFormsText([f]), /操作と結果の形の両方を変えて別の遊びにするか（案件の段階を問わず、これはよい）/);
+  assert.match(viralFormsText([f]), /止めた案件なら、上積みと具体的な手当ての両方があるときだけ/);
 });
