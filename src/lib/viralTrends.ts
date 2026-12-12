@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { GuardError, aiPaused, callClaude, callJson, isObj, type ClaudeContent } from "./ai";
 import { db } from "./db";
-import { FUN_PLACES, FUN_SCALE_VERSION, FUN_TRAITS, POLISH_LEVELS, dealFunPlaces, funPlaceShares, funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
+import { FUN_PLACES, FUN_SCALE_VERSION, FUN_TRAITS, POLISH_LEVELS, dealFunPlaces, funScaleText, parseFunPlace, parsePolish, parseTraits, type FunPlace, type FunTrait, type PolishLevel } from "./funTraits";
 import { logEvent } from "./loop";
 import { hasKey } from "./models";
 import { screenshotPath } from "./toolTest";
@@ -367,11 +367,16 @@ function usableTrend(now: number) {
   return !t || t.stats.scaleV !== FUN_SCALE_VERSION || now - Date.parse(`${t.at.replace(" ", "T")}Z`) > TREND_USE_DAYS * 86_400_000 ? null : t;
 }
 
-// 「広がる」の案 n 件に割り当てる面白さの置き場（funTraits.ts）。使えるまとめがない・よく伸びた投稿が少ないときは空（割り当てない）
-// 直近7日に割り当てた案（見るだけの案は除く）と合わせて、よく伸びた投稿の割合に近づける
+// 「広がる」の案に割り当てる置き場の割合（12/12 に運営者が決めた）
+// 前は、よく伸びた投稿の置き場の割合に合わせていた。その割り当てで「役に立つ」を受けた案が、1回見て終わる道具になり、点も低かった（12/12 の手のアイデア出し）。
+// 「役に立つ」は別のねらい（useful）があるので、「広がる」には割り当てない。残りの3つは均等に回す（社ごとに違う置き場にして、案が同じ方向に寄らないようにする仕組みは残す）
+export const SPREAD_PLACE_SHARES = { look: 1 / 3, content: 1 / 3, words: 1 / 3, useful: 0 } as const satisfies Record<FunPlace, number>;
+
+// 「広がる」の案 n 件に割り当てる面白さの置き場（funTraits.ts）
+// 直近7日に割り当てた案（見るだけの案は除く）と合わせて、3つの置き場が均等になるように、足りないものから決める
 export function funPlacePlan(n: number, now = Date.now()): FunPlace[] {
-  const shares = n > 0 ? funPlaceShares(usableTrend(now)?.stats.viral.top.fun ?? {}) : null;
-  if (!shares) return [];
+  if (n <= 0) return [];
+  const shares = { ...SPREAD_PLACE_SHARES };
   const rows = db().prepare("SELECT json_extract(payload, '$.fun_place') AS k, COUNT(*) AS n FROM idea_candidates WHERE practice = 0 AND at >= datetime(?, '-7 days') GROUP BY k").all(new Date(now).toISOString()) as { k: unknown; n: number }[];
   const done: Partial<Record<FunPlace, number>> = {};
   for (const r of rows) { const k = parseFunPlace(r.k); if (k) done[k] = r.n; }

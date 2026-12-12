@@ -1067,9 +1067,17 @@ const ideaLookText = (a: ViralAnalysis & { unseen?: boolean }) => `${a.unseen ? 
 export const VIRAL_IDEA_ITEM_CHARS = 360;
 const clip = (t: string, n: number) => ([...t].length > n ? `${[...t].slice(0, n - 1).join("")}…` : t); // 省略の記号を含めて n 字まで
 
+// 採点に渡す、アイデア出しに渡した伸びた投稿の短い一覧（元の作品と比べて上積みがあるかを見るため。12/12 に運営者が決めた。採点の社は伸びた投稿を見ていないので、作者の社しか焼き直しに気づけなかった）
+// 比べられるよう、切り口に加えて、最初の見せ方（hook）も渡す。項目ごとに字数を割り当てて切る（まとめて切ると、作品名や切り口が長いときに見せ方が落ちる。PR #402 の ai-review の指摘）
+export const VIRAL_SCORE_CHARS = { app: 40, angle: 60, hook: 50 } as const;
+export function viralScoreText(ideaList: IdeaViral[]): string {
+  if (!ideaList.length) return "";
+  return `\n\nアイデア出しに渡した、Xで伸びた投稿（元の作品と比べるための一覧）:\n${external(ideaList.map((a) => `- ${clip(a.app ? `${a.app}（${a.genre}）` : a.genre, VIRAL_SCORE_CHARS.app)}: 切り口: ${clip(a.angle, VIRAL_SCORE_CHARS.angle)}${a.hook ? ` / 見せ方: ${clip(a.hook, VIRAL_SCORE_CHARS.hook)}` : ""}`).join("\n"))}`;
+}
+
 export function viralIdeaText(ideaList: IdeaViral[]): string {
   if (!ideaList.length) return "";
-  return `\n\n最近Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど。参考にしてよいが、合わなければ使わない。何が受けたか・どんな気持ちに応えたか・使われる仕組みは、別の対象者や別の題材に応用してよい。ただし同じものを作らない。名前・見た目・機能の組み合わせをそのまま写さない。［運営者が選んだ］は、運営者が面白いと思って選んだ投稿で、合うときは重く見てよいが、合わなければ使わない。切り口を実際に借りた案だけ、viral_used に投稿の番号を書く。何も借りない案があってよい）:\n${external(ideaList.map((a) => clip(`- 【投稿${a.id}】${a.manual ? "［運営者が選んだ］" : ""}${a.aim ? `［${VIRAL_AIMS[a.aim]}］` : ""}${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}${ideaLookText(a)}${reactionText(a.reaction)}${playText(a.play)}`, VIRAL_IDEA_ITEM_CHARS)).join("\n"))}`;
+  return `\n\n最近Xでよく伸びた、個人が作ったもの（アプリ・ツール・遊びなど。参考にしてよいが、合わなければ使わない。何が受けたか・どんな気持ちに応えたか・使われる仕組みは、別の対象者や別の題材に応用してよい。ただし同じものを作らない。名前・見た目・機能の組み合わせをそのまま写さない。題材と遊び方が元の作品と同じになるときは、元にない上積み（新しい遊び方・比べる楽しみ・もう1回やる理由など）を入れ、元を知っている人もやりたくなるかを reason に書く（元より機能が少ないだけの作り直しにしない。12/12 に運営者が決めた）。［運営者が選んだ］は、運営者が面白いと思って選んだ投稿で、合うときは重く見てよいが、合わなければ使わない。切り口を実際に借りた案だけ、viral_used に投稿の番号を書く。何も借りない案があってよい）:\n${external(ideaList.map((a) => clip(`- 【投稿${a.id}】${a.manual ? "［運営者が選んだ］" : ""}${a.aim ? `［${VIRAL_AIMS[a.aim]}］` : ""}${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}${ideaLookText(a)}${reactionText(a.reaction)}${playText(a.play)}`, VIRAL_IDEA_ITEM_CHARS)).join("\n"))}`;
 }
 
 export function viralHints(kind: "idea" | "sns" | "page" | "tool"): string {
