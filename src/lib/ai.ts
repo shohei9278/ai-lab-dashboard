@@ -77,6 +77,31 @@ async function callJsonRaw<T>(opts: JsonOpts<T>): Promise<T> {
   throw new AiOutputError("AIの出力を読み取れませんでした（2回失敗）");
 }
 
+// 画像も見せて JSON を受け取る（設計書を書く AI に、切り口を借りた話題作の画像を見せる。12/12 に運営者が決めた）
+// 画像がない・使う AI が Claude でない（ほかの社は画像を渡す呼び方がない）ときは、ふだんの callJson（文だけ）にする
+// 上限と考える深さは、callJson の Claude の呼び方（providers.ts の realCall）にそろえる
+export const JSON_IMAGES_MAX_TOKENS = 16000;
+// 画像を渡せるか（使う AI が Claude で、キーがある）。画像を読みに行く前にも、これで決める（渡せないのに読みに行かないように。PR #407 の ai-review の指摘）
+export const canSendImages = (modelId?: string) => getModel(modelId ?? getSettings().loopModel).provider === "anthropic" && hasKey("anthropic");
+export async function callJsonWithImages<T>(opts: JsonOpts<T> & { images: ClaudeContent }, call: typeof callClaude = callClaude): Promise<T> {
+  const modelId = opts.modelId ?? getSettings().loopModel;
+  if (!opts.images.some((x) => x.type === "image") || !canSendImages(modelId)) return callJson(opts);
+  const system = `${opts.system}\n\n出力はJSONのみ。前置きやコードブロックは付けないこと。`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let text: string;
+    try {
+      text = await call({ purpose: opts.purpose, projectId: opts.projectId, modelId, system, content: [{ type: "text", text: opts.user }, ...opts.images], maxTokens: JSON_IMAGES_MAX_TOKENS, effort: "medium" });
+    } catch (e) {
+      // 画像つきの呼び出しが断られた（画像が壊れている・大きすぎる など）ときは、画像を外して今までの呼び方にする（PR #407 の ai-review の指摘）
+      if (e instanceof GuardError) throw e;
+      return callJson(opts);
+    }
+    const parsed = parseJson(text);
+    if (parsed !== null && opts.validate(parsed)) return parsed as T;
+  }
+  throw new AiOutputError("AIの出力を読み取れませんでした（2回失敗）");
+}
+
 // 長い出力（ページのHTMLなど）や、画像を見せる呼び出し用。Claude だけで、出力は文字のまま返す
 // 製品ループのAIが Claude ならそれを、違えば Claude Opus を使う
 export function claudeModelId(): string | null {
