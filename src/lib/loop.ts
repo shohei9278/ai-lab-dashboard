@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
 import { formsUsedOf, latestForms, spreadingForms, viralFormsText, type CountedForm } from "./viralForms";
-import { ideaViral, viralHints, viralIdeaText, viralRefText, viralScoreText, viralUsedOf, type IdeaViral } from "./viralPosts";
+import { ideaViral, refImageContent, refImagesFor, viralHints, viralIdeaText, viralRefText, type RefSet, viralScoreText, viralUsedOf, type IdeaViral } from "./viralPosts";
 import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
 import { autoWork, hasTool, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
 import { redesignWaiting, versionDesign } from "./redesign";
@@ -21,7 +21,7 @@ import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdea
 import { X_HAND_NOTE, firstChannelMedia } from "./snsApi";
 import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
-import { GuardError, callClaude, callJson, callLong, claudeModelId, isObj, isStr } from "./ai";
+import { GuardError, callClaude, callJson, callJsonWithImages, callLong, claudeModelId, isObj, isStr } from "./ai";
 import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
@@ -390,6 +390,18 @@ export const askedIdeaFitsBeforeAlign = (x: Idea, deepOnly: boolean, mechanism?:
 export const isHitProject = (p: { stage: Stage; spread_hit?: number | null; growth_phase?: number | null }) => p.spread_hit === 1 || !!p.growth_phase || p.stage === "continued";
 export const HIT_SERIES_RULE = "一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは出してよい（当たった遊びは、題材を変えて広げられるため）。reason の最初に、どの案件のシリーズか（#番号）を書く。題材も同じ言い換えは出さない。シリーズとして許すのは、その当たり案件との重なりだけ（当たり案件の段階は問わない）。ほかの案件とも同じなら、その案件については次の決まりに従う";
 
+// 文や数字が売りの作品で、その出し方を確かめに入れる（12/12 に運営者が決めた）
+// #97 の設計書は「傘の声の字幕が場面に重なり、最後の一言は少し遅れて出る」と書いたのに、確かめの3つは傘の動きだけで、できたものは画面の下の紙の札だった。
+// 売りが文でも、文をいちばん大きく見せる必要はない。見せ方（場面のどこに・どの順番で・どの間で出るか）の問題
+export const MOMENT_TEXT_CHECK = "売りに文や数字（出来事の一文・結果の数字など）が入るなら、それが場面のどこに・どの順番で・どの間で出るかを、checks の1つ以上にする（文を大きくする必要はない。見せ方を確かめる）";
+// 画面で大きく置いたものは、売りでなくても見た目に手をかける（12/12 に運営者が決めた。#97 は画面の主役の傘が、線と半透明の塗りだけの絵だった）
+export const BIG_THING_RULE = "画面に大きく置くもの（開いて最初に目に入るもの）は、売りでなくても見た目に手をかける（平らな図形・線だけの絵のままにしない。平面でも、光・影・素材感を描く）。文が売りでも、大きく置いた絵を簡単にする理由にしない";
+
+// 遊びの形の名前（スロット・ガチャなど）だけを借りた案を見る（12/12 に運営者が決めた）
+// #97「ビニール傘の一生スロット」は、レバーを引くたびに出来事の文が1枚出るだけで、回る間の期待・止まる瞬間・揃い・当たりの珍しさが見えることがなかった。
+// 元の案の段階から「スロット形式で進む」と名前だけで、採点も「結果が運で決まる」ので減点しなかった
+export const FORM_NAME_SCORE = "スロット・ガチャ・くじ・診断・育成など、遊びの形の名前を名乗る案（題名や説明に形の名前がある案）は、その形ならではの気持ちよさが遊びの中にあるかを見る（スロットなら回っている間の期待・止まる瞬間・揃うか揃わないか、ガチャやくじなら引く前に当たりの珍しさが見えていること、など）。形の名前だけを借りて、中身がボタンを押すたびに文や結果が1つ出るだけなら減点する";
+export const FORM_NAME_DESIGN = "名前や説明が、スロット・ガチャ・くじなどの遊びの形を名乗るなら、その形ならではの気持ちよさ（スロットなら回っている間の期待・止まる瞬間・揃い、ガチャやくじなら引く前に見える当たりの珍しさ）を、売りの瞬間（moment）に入れる。ボタンを押すと文が1つ出るだけにしない";
 export const OWN_OVERLAP_SCORE = "当たり案件のシリーズとして減点しなかった重なり（その当たり案件との重なり）には、この決まりを使わない。それ以外で、段階が「撤退・集客なし・見送り」の案件と同じなら、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対する具体的な手当て（例: 届かなかったなら届け方を変える）の両方があるかを見る。どちらかが欠けていれば大きく減点する（理由に触れているだけで、手当てがないものも欠けているとみなす）";
 // 採点に渡す説明。600字で切ると、末尾に書いた #番号 が落ちたり途中で切れたりするので、出てくる番号を先に並べる（PR #405 の ai-review の指摘）
 // 番号の一覧も含めて REASON_SCORE_CHARS 字に収め、本文の切れ目が番号の途中なら、その番号の手前で切る（#123 が #1 として残らないように）
@@ -1154,11 +1166,16 @@ const momentRule = () => `
 設計書（design）を書く前に、売りの瞬間（moment）を決める。設計書は、この瞬間がいちばんよくなるように書く（moment の中身は設計書の先頭に付くので、design には書かない）。
 - what: この作品でいちばん気持ちいい・人に見せたい瞬間を1つだけ。何をした直後に、何が起きるか（1文）
 - real: 現実なら（現実にないものなら、よくできた映像なら）、その瞬間に、だれの目線で、どのくらいの近さから、何が見え、何が聞こえるか。1つ目に目線と近さ（売りの瞬間がいちばんよく見える所）を書き、全部で具体的に3〜5つ。作りやすさは考えずに書く。画面の構図は、この目線と近さに合わせる
-- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 立体の物理（three と cannon） / 人が用意した画像を動かす（下に画像があるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データが売りなら、立体や物理を使わず、その分を中身にかける
-- checks: できたかどうかが、遊んでいる画面を見れば分かる項目をちょうど3つ（「気持ちよい」ではなく「破片が1つずつ違う向きに飛ぶ」のように、見えるもので書く）
+- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 立体の物理（three と cannon） / 人が用意した画像を動かす（下に画像があるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データが売りなら、立体や物理を使わず、その分を中身にかける（文と見た目の両方を売りにしてもよい）
+- checks: できたかどうかが、遊んでいる画面を見れば分かる項目をちょうど3つ（「気持ちよい」ではなく「破片が1つずつ違う向きに飛ぶ」のように、見えるもので書く）。${MOMENT_TEXT_CHECK}
+${BIG_THING_RULE}
 - missing: 使える作り方では出せない real と、出すのに要るもの（例: 毛並みの写真・本物の音の録音）。なければ空の文字
+${FORM_NAME_DESIGN}
 使えるライブラリ（外から読み込まず、ページが埋め込む。使うなら how に名前を書く）: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].use}）`).join(" / ")}`;
 
+// 設計書を書く AI に、話題作の画像と一緒に渡す断り（まねさせない。題材をまねさせない決まりは viralRefText と同じ）
+export const REF_DESIGN_NOTE = "ここから下の画像は、アイデアを出したときに切り口を借りた、Xで伸びた作品の投稿の画像（参考）。仕上がりの水準（質感・動きの細かさ・画面の作り込み）を知るためだけに見る。題材・絵柄・配色・配置・キャラクター・文言はまねしない。設計書の「演出・手ざわり」と「作り込むところ」で、この水準に届くように書く（届かない所は、そう書く）";
+export const LEVEL_DESIGN_NOTE = "ここから下の画像は、この作品とは関係のない、同じ面白さの置き場でXで伸びた作品のうち、見た目の作り込みが高いものの投稿の画像（参考）。仕上がりの水準（質感・動きの細かさ・画面の作り込み）を知るためだけに見る。題材・遊び方・絵柄・配色・配置・キャラクター・文言は参考にしない。設計書の「演出・手ざわり」と「作り込むところ」で、この水準に届くように書く（届かない所は、そう書く）";
 export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null; moment: Moment | null }> {
   const spread = p.aim === "spread" && p.kind === "tool";
   // 出力の形に足す、売りの瞬間（「広がる」のツールだけ）
@@ -1168,7 +1185,11 @@ export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: str
     ? `\n運営者の指示で、ツールで何をするか・何ができるかが変わり、下の「アイデア」（名前・${problemLabel(p.aim)}・何ができるか・作り込む所・仮説）と食い違うようになるときは、idea に直した値を書く。食い違う項目だけを書き、食い違わない項目は書かない。食い違いがなければ idea は null。誰向けとねらいは変えない。${titleNote}。直した値は、元の文の書き方（無料・登録なしなどの決まり、長さ）に合わせる。
 出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）","idea":null または {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）}`
     : `\n出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）"}`;
-  const out = await callJson<{ design: string; idea?: unknown; moment?: unknown }>({
+  // 切り口を借りた話題作の画像を、仕上がりの水準の参考に見せる（12/12 に運営者が決めた。読めなければ文だけで書く）
+  // 切り口を借りた話題作がなければ、同じ面白さの置き場で作り込みの高い話題作の画像を、水準の参考に見せる
+  const refs = await refImagesFor(p).catch((): RefSet => ({ kind: "level", images: [] }));
+  const out = await callJsonWithImages<{ design: string; idea?: unknown; moment?: unknown }>({
+    images: refs.images.length ? [{ type: "text", text: refs.kind === "borrowed" ? REF_DESIGN_NOTE : LEVEL_DESIGN_NOTE }, ...refImageContent(refs.images)] : [],
     purpose: p.deep ? "じっくり案件の設計" : "ツールの設計",
     projectId: p.id,
     system: `あなたは小さなWebツールの設計担当です。${p.deep ? "じっくり案件の" : ""}ツールの設計書を書きます。ツールは開発担当（Claude Code）が、この設計書をもとに、ブラウザで確かめながら作ります。
@@ -4605,6 +4626,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
 - 結果やオチを人に見せたくなる・誰かに送りたくなるか（人によって結果が違うか）
 - 遊ぶ長さでは差をつけない（数秒で何度も繰り返す遊びも、じっくり集める遊びもよい）
 - 結果が、遊ぶ人が選んだもの・入れたものの言い換えだけで、自分では分からなかったこと（隠れた結果・運・腕前の差など）が出ないものは減点する（例: 選んだ答えを、別の言い回しに書き換えて並べるだけ。12/12 に運営者が決めた）
+- ${FORM_NAME_SCORE}
 ${candidates.some((c) => c.idea.fun_place) ? `${FUN_PLACE_SCORE_RULE}\n` : ""}- 似た遊び・診断・ゲームとの違いがあるか。実在の人物・既存の作品に頼っていないか、人をばかにするネタでないか（頼っているもの・ばかにするものは大きく減点する。誰もが知る型だけを借りて、作品名もキャラも出さずに作り直したものと、権利の切れた題材は減点しない）
 ねらいが return（また来てもらう）の案は、毎日変わる理由がはっきりしているか、明日も来たくなる仕組みがあるか、1回が短いか、結果をシェアできるかで見る。
 ねらいが useful（役に立つ）・demand（需要を確かめる）の案は、次で見る:

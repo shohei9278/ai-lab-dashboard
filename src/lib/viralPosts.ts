@@ -1033,14 +1033,17 @@ export function viralUsedOf(v: unknown, presented?: ReadonlySet<number>): number
 
 // 案件を作るとき（設計書・ツール・紹介ページ）に渡す、アイデアを出したときに切り口を借りた投稿のまとめ（12/4 に運営者が決めた）
 // どの投稿を参考にしたかが残らず、あとの段階が元の切り口や実際の画面のまとめを知らなかったため。題材をまねさせない決まりは同じ
-export function viralRefText(p: { viral_refs?: string | null }): string {
+export function viralRefIds(p: { viral_refs?: string | null }): number[] {
   let ids: unknown;
   try {
     ids = p.viral_refs ? JSON.parse(p.viral_refs) : [];
   } catch {
     ids = [];
   }
-  const list = Array.isArray(ids) ? ids.filter((x): x is number => Number.isSafeInteger(x)) : [];
+  return Array.isArray(ids) ? ids.filter((x): x is number => Number.isSafeInteger(x)) : [];
+}
+export function viralRefText(p: { viral_refs?: string | null }): string {
+  const list = viralRefIds(p);
   if (!list.length) return "";
   const rows = db().prepare("SELECT id, analysis FROM viral_posts WHERE analysis IS NOT NULL AND id IN (SELECT value FROM json_each(?)) ORDER BY id").all(JSON.stringify(list)) as { id: number; analysis: string }[];
   if (!rows.length) return "";
@@ -1048,6 +1051,81 @@ export function viralRefText(p: { viral_refs?: string | null }): string {
     const a = JSON.parse(r.analysis) as ViralAnalysis;
     return `- ${a.app ? `${a.app}（${a.genre}）` : a.genre}: 伸びた理由: ${a.why} / 切り口: ${a.angle}${a.visual ? ` / 見せ方: ${a.visual}` : ""}${playText(a.play, false)}`;
   }).join("\n"))}`;
+}
+
+// 切り口を借りた話題作の画像（設計書を書く AI と、公開前の見た目の確かめに、仕上がりの水準の参考として見せる。12/12 に運営者が決めた）
+// 文のまとめだけでは、質感や作り込みの細かさ（例: #86 に似た飴細工の、白く光る絹糸のような飴）が伝わらないため
+// 画像は保存していないので、使うときに投稿を読み直す。読むのは X の画像の置き場（pbs.twimg.com）の画像だけ（動画は止まった1枚）
+// 1つの投稿に偏らないよう、投稿ごとに1枚目から順に取り、全部で REF_IMAGES_MAX 枚まで。読めなければ、ないものとして進める
+export const REF_IMAGES_MAX = 2;
+const REF_POSTS_MAX = 3;
+export type RefImage = { postId: number; app: string; type: "image/jpeg" | "image/png"; body: Buffer };
+const isXImage = (u: unknown): u is string => typeof u === "string" && /^https:\/\/pbs\.twimg\.com\//.test(u);
+const fxGet = (u: string) => fetch(u, { headers: { "User-Agent": "ai-product-lab (viral reader)" }, signal: AbortSignal.timeout(20_000) });
+type RefRow = { id: number; tweet_id: string; analysis: string };
+// 投稿を読み直し、投稿ごとに1枚目から順に、全部で max 枚まで画像を取る（読めない投稿・画像は飛ばす）
+async function postImages(rows: RefRow[], max: number, get: (url: string) => Promise<Response>): Promise<RefImage[]> {
+  const lists: { id: number; app: string; urls: string[] }[] = [];
+  for (const r of rows.slice(0, REF_POSTS_MAX)) {
+    try {
+      const res = await get(`https://api.fxtwitter.com/status/${r.tweet_id}`);
+      const t = ((await res.json().catch(() => ({}))) as { tweet?: FxTweet }).tweet;
+      if (!res.ok || !t) continue;
+      const photos = (t.media?.photos ?? []).map((ph) => (/name=\w+/.test(ph.url) ? ph.url.replace(/name=\w+/, "name=small") : ph.url));
+      const thumbs = (t.media?.videos ?? []).map((v) => (v && typeof v === "object" ? (v as { thumbnail_url?: unknown }).thumbnail_url : null));
+      const urls = [...photos, ...thumbs].filter(isXImage);
+      const app = (() => { try { return String((JSON.parse(r.analysis) as ViralAnalysis).app ?? ""); } catch { return ""; } })();
+      if (urls.length) lists.push({ id: r.id, app, urls });
+    } catch {
+      // 読めない投稿は飛ばす
+    }
+  }
+  const out: RefImage[] = [];
+  for (let i = 0; out.length < max && lists.some((l) => l.urls[i]); i++) {
+    for (const l of lists) {
+      if (out.length >= max) break;
+      const u = l.urls[i];
+      if (!u) continue;
+      const img = await get(u).then((x) => readImage(x)).catch(() => null);
+      if (img) out.push({ postId: l.id, app: l.app, type: img.type.includes("png") ? "image/png" : "image/jpeg", body: img.body });
+    }
+  }
+  return out;
+}
+export async function viralRefImages(p: { viral_refs?: string | null }, get: (url: string) => Promise<Response> = fxGet): Promise<RefImage[]> {
+  const ids = viralRefIds(p);
+  if (!ids.length) return [];
+  const rows = db().prepare("SELECT id, tweet_id, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND id IN (SELECT value FROM json_each(?)) ORDER BY id").all(JSON.stringify(ids)) as RefRow[];
+  return postImages(rows, REF_IMAGES_MAX, get);
+}
+
+// 切り口を借りた話題作がない「広がる」のツールには、同じ面白さの置き場で、見た目の作り込みが高い話題作の画像を1枚、水準の参考に渡す（12/12 に運営者が決めた）
+// 作り込みが高い: 遊んでいる画面の質感が 3（本物らしい。reactionMedia.ts）か、作り込みの段階が「高」。いいねの多い順に、最近60日の投稿から
+// 関係のない作品なので、題材・遊び・絵柄は参考にさせない（設計書と見た目の確かめの文で断る）
+export const LEVEL_REF_MAX = 1;
+export const LEVEL_REF_DAYS = 60;
+export async function levelRefImages(p: { aim?: string | null; kind?: string | null; fun_place?: string | null }, get: (url: string) => Promise<Response> = fxGet): Promise<RefImage[]> {
+  if (p.aim !== "spread" || p.kind !== "tool" || !p.fun_place) return [];
+  const rows = db().prepare(`SELECT id, tweet_id, analysis FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_extract(analysis, '$.fun') = ?
+      AND (json_extract(analysis, '$.play.scores.texture') >= 3 OR json_extract(analysis, '$.polish') = 'high') AND at >= datetime('now', ?)
+    ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(p.fun_place, `-${LEVEL_REF_DAYS} days`, REF_POSTS_MAX) as RefRow[];
+  // 1枚目が読めなければ次の投稿へ（投稿ごとに1枚目から取るので、上から順に試すのと同じ）
+  return postImages(rows, LEVEL_REF_MAX, get);
+}
+
+// 案件に見せる参考の画像: 切り口を借りた話題作があればその画像、なければ水準の参考
+export type RefSet = { kind: "borrowed" | "level"; images: RefImage[] };
+export async function refImagesFor(p: { viral_refs?: string | null; aim?: string | null; kind?: string | null; fun_place?: string | null }, get: (url: string) => Promise<Response> = fxGet): Promise<RefSet> {
+  const borrowed = await viralRefImages(p, get);
+  if (borrowed.length) return { kind: "borrowed", images: borrowed };
+  return { kind: "level", images: await levelRefImages(p, get) };
+}
+// AI に見せる形にする（どの話題作の画像かを、画像の前の1行で示す）
+export function refImageContent(imgs: RefImage[]): ClaudeContent {
+  return imgs.flatMap((x) => [
+    { type: "text" as const, text: `話題作${x.postId}${x.app ? `（${external(x.app.slice(0, 100))}）` : ""}の投稿の画像:` },
+    { type: "image" as const, source: { type: "base64" as const, media_type: x.type, data: x.body.toString("base64") } },
+  ]);
 }
 
 // アイデア出しに渡す文（無理に参考にさせない: 参考にしてよい・合わなければ使わない。借りたときだけ番号を書く。12/4 に運営者が決めた）
