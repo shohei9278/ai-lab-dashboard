@@ -386,12 +386,21 @@ export const askedIdeaFitsBeforeAlign = (x: Idea, deepOnly: boolean, mechanism?:
 export const EXISTING_PROJECTS_MAX = 300;
 // 各行に、中身の説明（solution）の最初の EXISTING_SOLUTION_CHARS 文字を添える（題名とジャンルだけでは、何をどう操作する遊びかが分からないため。PR #331 の ai-review の指摘）
 export const EXISTING_SOLUTION_CHARS = 80;
+// 却下した案件には、運営者が書いた却下の理由を添える（12/12 に運営者が決めた。何が気に入らなかったかを、次のアイデア出しと採点に伝えるため）
+export const REJECT_REASON_CHARS = 80;
+function rejectReasons(): Map<number, string> {
+  const rows = db().prepare("SELECT a.project_id AS id, a.comment FROM approvals a JOIN projects p ON p.id = a.project_id WHERE p.stage = 'rejected' AND a.status = 'rejected' AND TRIM(COALESCE(a.comment, '')) != '' ORDER BY a.id").all() as { id: number; comment: string }[];
+  return new Map(rows.map((r) => [r.id, r.comment.replace(/\s+/g, " ").trim()]));
+}
 export function existingProjectsText(): string {
+  const reasons = rejectReasons();
   const rows = db().prepare(`SELECT id, title, genre, aim, stage, solution FROM projects WHERE demo = 0 ORDER BY id DESC LIMIT ${EXISTING_PROJECTS_MAX}`).all() as { id: number; title: string; genre: string | null; aim: string | null; stage: Stage; solution: string | null }[];
   return rows.map((p) => {
     const head = `- #${p.id} ${p.title}（${[p.genre, p.aim && isAim(p.aim) ? AIMS[p.aim].label : null, STAGE_LABEL[p.stage]].filter(Boolean).join("・")}）`;
     const what = (p.solution ?? "").replace(/\s+/g, " ").trim();
-    return what ? `${head}: ${[...what].slice(0, EXISTING_SOLUTION_CHARS).join("")}${[...what].length > EXISTING_SOLUTION_CHARS ? "…" : ""}` : head;
+    const why = reasons.get(p.id);
+    const reason = why ? `（運営者が却下した理由: ${[...why].slice(0, REJECT_REASON_CHARS).join("")}${[...why].length > REJECT_REASON_CHARS ? "…" : ""}）` : "";
+    return `${what ? `${head}: ${[...what].slice(0, EXISTING_SOLUTION_CHARS).join("")}${[...what].length > EXISTING_SOLUTION_CHARS ? "…" : ""}` : head}${reason}`;
   }).join("\n");
 }
 

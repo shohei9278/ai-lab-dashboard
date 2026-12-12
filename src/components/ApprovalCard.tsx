@@ -78,6 +78,9 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const { run, busy, error } = useLoopAction();
   const [revising, setRevising] = useState(false);
   const [comment, setComment] = useState("");
+  // 却下の理由（任意。12/12 に運営者が決めた。承認の記録と経過に残り、見送った案件はアイデア出しの「既にある案件」に理由を添えて渡す）
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
   // 公開の時刻（予約公開。初めて公開するときだけ。空ならすぐ公開。publishSchedule.ts。12/2 に運営者が決めた）
   const canSchedule = a.kind === "publish" && a.project.publicVersion === null && !a.project.demo;
   // 公開の時: now = 今すぐ / ai = 時刻を AI に任せる（全自動と同じ決め方。12/5 に運営者が決めた）/ time = 運営者が時刻を決める
@@ -92,7 +95,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
     decision === "approve" && badTime ? undefined :
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
-    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
+    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
 
   return (
     <article className="card space-y-3 p-4">
@@ -226,7 +229,19 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         />
       )}
 
-      {canSchedule && !revising && (
+      {rejecting && (
+        <textarea
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          rows={2}
+          maxLength={500}
+          aria-label={a.kind === "decision" ? "採用しない理由" : "却下の理由"}
+          placeholder={a.kind === "decision" ? "採用しない理由（なくてもよい）" : "却下の理由（なくてもよい）。例: 選んだものを言い換えるだけで、驚きと、もう1回遊ぶ理由がない"}
+          className="w-full rounded-lg border border-line bg-surface p-2 text-sm"
+        />
+      )}
+
+      {canSchedule && !revising && !rejecting && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <label className="flex items-center gap-1">
             <input type="radio" name={`when-${a.id}`} checked={when === "now"} onChange={() => setWhen("now")} />
@@ -256,7 +271,14 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
       )}
 
       <div className="flex flex-wrap gap-2">
-        {revising ? (
+        {rejecting ? (
+          <>
+            <ActionButton variant="danger" disabled={!!busy} onClick={() => send("reject", "処理しています…")}>
+              {a.kind === "decision" ? "採用せず集客を続ける" : "却下する"}
+            </ActionButton>
+            <ActionButton disabled={!!busy} onClick={() => setRejecting(false)}>やめる</ActionButton>
+          </>
+        ) : revising ? (
           <>
             <ActionButton variant="primary" disabled={!!busy || !comment.trim()} onClick={() => send("revise", "AIが指示を反映しています…")}>
               指示を送ってAIに作り直させる
@@ -271,7 +293,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
               </ActionButton>
             )}
             <ActionButton disabled={!!busy} onClick={() => setRevising(true)}>修正を指示</ActionButton>
-            <ActionButton variant="danger" disabled={!!busy} onClick={() => send("reject", "処理しています…")}>
+            <ActionButton variant="danger" disabled={!!busy} onClick={() => setRejecting(true)}>
               {a.kind === "decision" ? "採用せず集客を続ける" : "却下"}
             </ActionButton>
           </>
