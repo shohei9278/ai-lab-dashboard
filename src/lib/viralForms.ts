@@ -146,7 +146,41 @@ export const formSpeed = (f: Pick<CountedForm, "recent" | "before">) => `最近$
 
 export function viralFormsText(forms: CountedForm[]): string {
   if (!forms.length) return "";
-  return `\n\nいま広がっている型（同じ遊び方・使い方を、題材を替えて何人もが作り、Xで伸びているもの。人数といいねは、直近${FORM_DAYS}日のいいね${FORM_LIKES}以上の投稿を数えたもの。最近の人数が多い順。最近の人数が、その前の半分に満たないものは、落ち着いてきたのかもしれない。参考で、割り当てたねらい・置き場に合うときだけ使い、合わなければ使わない。使うときは、題材・名前・見た目を必ず変え、元の作品にない所を1つ足す。既にある案件と重なるものは出さない。1つの型を使うのは1案まで）:\n${external(forms.map((f) => `- ${f.name}: ${f.how}${f.why ? ` / 受けている所: ${f.why}` : ""} / 広がり: ${formSpeed(f)}・作品${f.workCount}つ・いちばん伸びたものはいいね${f.maxLikes.toLocaleString("ja-JP")}・最新は${f.latest}`).join("\n"))}`;
+  return `\n\nいま広がっている型（同じ遊び方・使い方を、題材を替えて何人もが作り、Xで伸びているもの。人数といいねは、直近${FORM_DAYS}日のいいね${FORM_LIKES}以上の投稿を数えたもの。最近の人数が多い順。最近の人数が、その前の半分に満たないものは、落ち着いてきたのかもしれない。参考で、割り当てたねらい・置き場に合うときだけ使い、合わなければ使わない。使うときは、題材・名前・見た目を必ず変え、元の作品にない所を1つ足す。既にある案件と重なるものは出さない。1つの型を使うのは1案まで。使ったときは、その型の番号を forms_used に書く）:\n${external(forms.map((f, i) => `- 型${i + 1}「${f.name}」: ${f.how}${f.why ? ` / 受けている所: ${f.why}` : ""} / 広がり: ${formSpeed(f)}・作品${f.workCount}つ・いちばん伸びたものはいいね${f.maxLikes.toLocaleString("ja-JP")}・最新は${f.latest}`).join("\n"))}`;
+}
+
+// 案が使った型（forms_used に書いた番号）を、その回に渡した型の名前にする（12/12 に運営者が決めた。どの案がどの型を使ったかが残らず、型が効いたかを数えられなかった）
+// 型はまとめ直すと名前が変わるので、まとめた時刻（at）と一緒に残す。渡していない番号・同じ番号は捨てる。1案に2つまで
+export function formsUsedOf(v: unknown, presented: readonly CountedForm[]): string[] {
+  if (!Array.isArray(v)) return [];
+  const names = v.flatMap((x) => (Number.isSafeInteger(x) && x >= 1 && x <= presented.length ? [presented[x - 1].name] : []));
+  return [...new Set(names)].slice(0, 2);
+}
+
+// 型を渡した案の数え方（型のカードに出す）。型を渡した回の案だけを数える（forms_used が配列で残っている案）
+// - 型ごと: いまのまとめの型を使った案の数・選ばれた数
+// - 全体: 型を使った案と使わなかった案の、数・選ばれた数・3社の採点の平均
+export type FormUse = { ideas: number; picked: number; avg: number | null };
+export function formUseStats(): { byName: Map<string, FormUse>; used: FormUse; unused: FormUse } {
+  const last = latestForms();
+  const rows = db().prepare("SELECT payload, avg_score, selected FROM idea_candidates WHERE practice = 0 AND explore = 0 AND json_type(payload, '$.forms_used') = 'array'").all() as { payload: string; avg_score: number | null; selected: number }[];
+  const empty = (): FormUse & { sum: number; scored: number } => ({ ideas: 0, picked: 0, avg: null, sum: 0, scored: 0 });
+  const add = (u: ReturnType<typeof empty>, r: (typeof rows)[number]) => {
+    u.ideas++;
+    if (r.selected) u.picked++;
+    if (typeof r.avg_score === "number" && r.avg_score > 0) { u.sum += r.avg_score; u.scored++; }
+  };
+  const byName = new Map<string, ReturnType<typeof empty>>();
+  const used = empty(), unused = empty();
+  for (const r of rows) {
+    let p: { forms_used?: unknown; forms_at?: unknown };
+    try { p = JSON.parse(r.payload); } catch { continue; }
+    const names = Array.isArray(p.forms_used) ? p.forms_used.filter((x): x is string => typeof x === "string") : [];
+    add(names.length ? used : unused, r);
+    if (last && p.forms_at === last.at) for (const n of names) { if (!byName.has(n)) byName.set(n, empty()); add(byName.get(n)!, r); }
+  }
+  const done = (u: ReturnType<typeof empty>): FormUse => ({ ideas: u.ideas, picked: u.picked, avg: u.scored ? Math.round((u.sum / u.scored) * 10) / 10 : null });
+  return { byName: new Map([...byName].map(([k, v]) => [k, done(v)])), used: done(used), unused: done(unused) };
 }
 
 // 見回りから呼ぶ（定期の検索のあと）。前のまとめの日から FORM_EVERY_DAYS 日たっていて、新しい投稿が増えていれば、まとめる

@@ -1,5 +1,5 @@
 import { jstDateTime } from "@/lib/format";
-import { FORM_DAYS, FORM_EVERY_DAYS, FORM_LIKES, FORM_MIN_POSTS, FORM_PEOPLE, FORM_RECENT_DAYS, FORM_RECENT_PEOPLE, FORM_USE_DAYS, FORM_USE_MAX, FORM_WORKS, countedForms, formSpeed, latestForms } from "@/lib/viralForms";
+import { FORM_DAYS, FORM_EVERY_DAYS, FORM_LIKES, FORM_MIN_POSTS, FORM_PEOPLE, FORM_RECENT_DAYS, FORM_RECENT_PEOPLE, FORM_USE_DAYS, FORM_USE_MAX, FORM_WORKS, countedForms, formSpeed, formUseStats, latestForms, type FormUse } from "@/lib/viralForms";
 
 // いま広がっている型（12/11 に運営者が決めた。viralForms.ts）
 // 型に分けるのは AI、数えるのはコード。AI の出力なので、運営者だけに見せる（呼ぶ側で分ける）
@@ -8,6 +8,9 @@ export function FormCard() {
   const forms = countedForms();
   const hot = forms.filter((f) => f.spreading);
   const rest = forms.filter((f) => !f.spreading && f.people > 0);
+  // どの案がどの型を使ったか（12/12 に運営者が決めた）
+  const use = formUseStats();
+  const formUseText = (u: FormUse) => `${u.ideas}件・選ばれた${u.picked}件${u.avg !== null ? `・3社の採点の平均${u.avg.toFixed(1)}点` : ""}`;
   return (
     <section className="card space-y-3 p-4">
       <div className="flex flex-wrap items-baseline gap-x-2">
@@ -27,6 +30,7 @@ export function FormCard() {
               <p className="font-medium">{i + 1}. {f.name}{i >= FORM_USE_MAX && <span className="text-xs font-normal text-muted">（渡していません）</span>}</p>
               <p className="text-xs text-ink-2">{f.how}</p>
               {f.why && <p className="text-xs text-ink-2">受けている所: {f.why}</p>}
+              {i < FORM_USE_MAX && <p className="num text-xs text-ink-2">このまとめの型を使った案: {use.byName.get(f.name)?.ideas ?? 0}件・選ばれた{use.byName.get(f.name)?.picked ?? 0}件</p>}
               <p className="num text-xs text-ink-2">{formSpeed(f)}・作品{f.workCount}つ・いちばん伸びたものはいいね{f.maxLikes.toLocaleString("ja-JP")}・最新は{f.latest}</p>
               <p className="flex flex-wrap gap-x-3 text-xs">
                 {f.posts.slice(0, 5).map((p) => (
@@ -36,6 +40,9 @@ export function FormCard() {
             </li>
           ))}
         </ol>
+      )}
+      {use.used.ideas + use.unused.ideas > 0 && (
+        <p className="num text-xs text-ink-2">型を渡した回の案（これまでのまとめも含む）: 型を使った案 {formUseText(use.used)} / 使わなかった案 {formUseText(use.unused)}</p>
       )}
       {rest.length > 0 && <p className="text-xs text-muted">広がっていない型（止まったものも含む）: {rest.map((f) => `${f.name}（${f.people}人・最新${f.latest}）`).join("・")}</p>}
     </section>
