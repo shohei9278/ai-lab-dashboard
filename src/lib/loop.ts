@@ -388,17 +388,26 @@ export const askedIdeaFitsBeforeAlign = (x: Idea, deepOnly: boolean, mechanism?:
 // 採点で見ること（PR #403 の ai-review の指摘: 理由に触れるだけで減点を免れないよう、上積みと具体的な手当ての両方を求める）
 // 当たった案件（「広がる」の判定で当たった・育てる段階に入った・継続）。一覧に「当たり」と付け、題材を変えたシリーズを出してよいことにする（12/12 に運営者が決めた）
 export const isHitProject = (p: { stage: Stage; spread_hit?: number | null; growth_phase?: number | null }) => p.spread_hit === 1 || !!p.growth_phase || p.stage === "continued";
-export const HIT_SERIES_RULE = "一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは出してよい（当たった遊びは、題材を変えて広げられるため）。reason の最初に、どの案件のシリーズか（#番号）を書く。題材も同じ言い換えは出さない";
+export const HIT_SERIES_RULE = "一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは出してよい（当たった遊びは、題材を変えて広げられるため）。reason の最初に、どの案件のシリーズか（#番号）を書く。題材も同じ言い換えは出さない。シリーズとして許すのは、その当たり案件との重なりだけ（当たり案件の段階は問わない）。ほかの案件とも同じなら、その案件については次の決まりに従う";
 
-export const OWN_OVERLAP_SCORE = "段階が「撤退・集客なし・見送り」の案件と同じなら、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対する具体的な手当て（例: 届かなかったなら届け方を変える）の両方があるかを見る。どちらかが欠けていれば大きく減点する（理由に触れているだけで、手当てがないものも欠けているとみなす）";
+export const OWN_OVERLAP_SCORE = "当たり案件のシリーズとして減点しなかった重なり（その当たり案件との重なり）には、この決まりを使わない。それ以外で、段階が「撤退・集客なし・見送り」の案件と同じなら、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対する具体的な手当て（例: 届かなかったなら届け方を変える）の両方があるかを見る。どちらかが欠けていれば大きく減点する（理由に触れているだけで、手当てがないものも欠けているとみなす）";
 // 採点に渡す説明。600字で切ると、末尾に書いた #番号 が落ちたり途中で切れたりするので、出てくる番号を先に並べる（PR #405 の ai-review の指摘）
+// 番号の一覧も含めて REASON_SCORE_CHARS 字に収め、本文の切れ目が番号の途中なら、その番号の手前で切る（#123 が #1 として残らないように）
+export const REASON_SCORE_CHARS = 600;
+const REASON_REFS_MAX = 10;
 export function reasonForScore(reason: unknown): string {
   if (!isStr(reason) || !reason.trim()) return "（書かれていない）";
-  const refs = [...new Set(reason.match(/#\d+/g) ?? [])];
-  return `${refs.length ? `（説明に出てくる案件の番号: ${refs.join("・")}）` : ""}${reason.slice(0, 600)}`;
+  const refs = [...new Set(reason.match(/#\d+/g) ?? [])].slice(0, REASON_REFS_MAX);
+  const head = refs.length ? `（説明に出てくる案件の番号: ${refs.join("・")}）` : "";
+  const room = REASON_SCORE_CHARS - head.length;
+  if (reason.length <= room) return head + reason;
+  let body = reason.slice(0, room);
+  if (/\d/.test(reason[room])) body = body.replace(/#\d*$/, "");
+  else body = body.replace(/#$/, "");
+  return head + body;
 }
 
-export const OWN_OVERLAP_RULE = HIT_SERIES_RULE + "。それ以外では、段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じ案は出さない（上積みを思いついたら、それは今の案件に足すもの）。段階が「撤退・集客なし・見送り」の案件と同じ案は、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対して何をどう変えるかの具体的な手当て（例: 届かなかったなら、届け方の何を変えるか）の両方があるときだけ出してよく、reason の最初に、どの案件の作り直しか（#番号）を書き、続けて上積みと手当てを書く（方針だけで、何を変えるか分からないものは手当てとみなさない）";
+export const OWN_OVERLAP_RULE = HIT_SERIES_RULE + "。当たり案件のシリーズでない重なりは（シリーズの案が、ほかの案件と重なる場合も）、重なった案件ごとに次のとおり: 段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じ案は出さない（上積みを思いついたら、それは今の案件に足すもの）。段階が「撤退・集客なし・見送り」の案件と同じ案は、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対して何をどう変えるかの具体的な手当て（例: 届かなかったなら、届け方の何を変えるか）の両方があるときだけ出してよく、reason の最初に、どの案件の作り直しか（#番号）を書き、続けて上積みと手当てを書く（方針だけで、何を変えるか分からないものは手当てとみなさない）";
 
 // 12/6 に運営者が決めた。新しい順に30件の題名だけを渡していたので、#60（袋づめ最終審判）が一覧から外れ、ほぼ同じ遊びの #91（袋やぶれたら0円）が作られたため
 export const EXISTING_PROJECTS_MAX = 300;
