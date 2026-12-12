@@ -130,6 +130,7 @@ export default async function Home() {
               ideaBlocked={newProjectBlock()}
               ideaAllDeep={allToolsDeep()}
               ideaPriority={ideaPriorityNow()}
+              ideaPerModel={s.dailyIdeaCount}
               viral={{ ready: searchConfigured(), yen: searchYen(s) }}
             />
           ) : undefined}

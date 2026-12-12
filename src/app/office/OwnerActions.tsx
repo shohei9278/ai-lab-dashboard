@@ -13,12 +13,13 @@ type Props = {
   ideaAuthors: string[];
   ideaBlocked: string | null;
   ideaAllDeep: boolean; // ツールを全部じっくり案件として作るか（loop.ts の allToolsDeep）
-  ideaPriority: { aim: Aim; why: string } | null; // 今日の朝会が決めた、優先するねらい（plan.ts の planIdeaAim）
+  ideaPriority: { aim: Aim; why: string } | null; // 今日の朝会が決めた、絞るねらい（plan.ts の planIdeaAim）
+  ideaPerModel: number; // 設定の「1社あたりのアイデア数」（IdeaForm の perModel）
   viral: { ready: boolean; yen: number };
 };
 type Pick = "meeting" | "idea" | "viral" | null;
 
-export function OwnerActions({ meeting, ideaAuthors, ideaBlocked, ideaAllDeep, ideaPriority, viral }: Props) {
+export function OwnerActions({ meeting, ideaAuthors, ideaBlocked, ideaAllDeep, ideaPriority, ideaPerModel, viral }: Props) {
   const [open, setOpen] = useState<Pick>(null);
   const tab = (k: Exclude<Pick, null>, label: string) => (
     <button
@@ -39,7 +40,7 @@ export function OwnerActions({ meeting, ideaAuthors, ideaBlocked, ideaAllDeep, i
         {tab("viral", "話題の投稿を集める")}
       </div>
       {open === "meeting" && <MeetingForm members={meeting.members} running={meeting.running} />}
-      {open === "idea" && <IdeaForm authors={ideaAuthors} blocked={ideaBlocked} allDeep={ideaAllDeep} priority={ideaPriority} />}
+      {open === "idea" && <IdeaForm authors={ideaAuthors} blocked={ideaBlocked} allDeep={ideaAllDeep} priority={ideaPriority} perModel={ideaPerModel} />}
       {open === "viral" && <ViralSearch {...viral} />}
     </div>
   );

@@ -114,7 +114,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
             keep={s.dailyKeep}
             modeLabel={modeSetting}
           />
-          <IdeaForm authors={ideaAuthors().map((id) => getModel(id).label)} blocked={newProjectBlock()} allDeep={allToolsDeep()} priority={ideaPriorityNow()} />
+          <IdeaForm authors={ideaAuthors().map((id) => getModel(id).label)} blocked={newProjectBlock()} allDeep={allToolsDeep()} priority={ideaPriorityNow()} perModel={s.dailyIdeaCount} />
           {/* 運営者の企画から案件を作る（運営者だけ。11/30 に運営者が決めた） */}
           {owner && <BriefForm />}
         </div>
