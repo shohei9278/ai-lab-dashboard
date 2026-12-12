@@ -630,7 +630,7 @@ export function spreadMadeToday(): number {
 
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
 // 「広がる」は、同時に集客中の上限と、毎日の自動アイデア出しのときだけ1日の上限を見る（人が頼んだときは1日の上限で止めない）。ほかのねらいは、集客中の上限
-// 手でアイデアを出すときに、おまかせで優先するねらい（今日の朝会が決めたもの）。いま作れないねらい（集客中の上限など）なら null
+// 手でアイデアを出すときに、おまかせで絞るねらい（今日の朝会が決めたもの）。いま作れないねらい（集客中の上限など）なら null
 // アイデア出し（gatherAndScoreIdeas）が手で出すときに外すねらい（aimBlocks）と同じ判定を使う。フォームの表示に使う（PR #281 の ai-review の指摘）
 export function ideaPriorityNow(): { aim: Aim; why: string } | null {
   const a = planIdeaAim();
@@ -713,6 +713,9 @@ export function newProjectBlock(aim?: Aim, opts: { daily?: boolean } = {}): stri
   return open.length ? null : [...new Set(Object.values(blocks))].join("。");
 }
 
+// 手で頼んだときに、1社が考える数（画面の説明と同じ数）
+export const manualIdeaCount = (keep: number, s = getSettings()) => Math.max(2, s.dailyIdeaCount, keep);
+
 // 手動でアイデアを依頼したとき: 毎日の分と同じく、3社が案を出し、作者を伏せて採点し、上位の件数だけ案件にする
 // 新しい案件を作れない間は、会議と採点だけ行い（会議の記録に残る。アイデアの質の確かめに使える）、案件にも敗者復活にもしない
 // deep: 運営者が「じっくり案件だけ」を選んだとき。人が頼んだので、直近7日の上限が埋まっていても作る（作った分は上限に数える）
@@ -727,7 +730,9 @@ export async function generateIdeas(theme: string, count = 3, deepAsked = false,
   const blocked = newProjectBlock(aim);
   // ねらいを選ばなかったときは、いま作れないねらい（集客中の上限など）は出させない
   const exclude = aim ? [] : (Object.keys(aimBlocks()) as Aim[]);
-  const { candidates, kept } = await withIdeaLock(title, () => gatherAndScoreIdeas(Math.max(2, count), blocked ? 0 : count, false, { title, theme, noRevival: !!blocked, deepOnly: deep, aim, genre: exploreOnly ? undefined : genre, exclude, spreadRoom: spreadRoom(), mechanism, exploreOnly }));
+  // 1社が考える数は、設定の「1社あたりのアイデア数」と案件にする数の大きいほう（2件より少なくはしない）。
+  // 前は案件にする数だけで決めていたので、たくさん考えさせると、その数だけ案件ができていた（12/12 に運営者が気づいた）
+  const { candidates, kept } = await withIdeaLock(title, () => gatherAndScoreIdeas(manualIdeaCount(count), blocked ? 0 : count, false, { title, theme, noRevival: !!blocked, deepOnly: deep, aim, genre: exploreOnly ? undefined : genre, exclude, spreadRoom: spreadRoom(), mechanism, exploreOnly }));
   if (!candidates.length) throw new Error("どのAIからもアイデアを得られませんでした");
   // 会議の間（1〜2分）に、ほかの処理で上限に達することもあるので、案件を作る直前にもう一度確かめる
   const blockedNow = blocked ?? newProjectBlock(aim);
