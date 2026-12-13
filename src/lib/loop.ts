@@ -826,8 +826,9 @@ export async function generateIdeas(theme: string, count = 3, deepAsked = false,
 // ---- じっくり案件のデータ ----
 
 // データの下書きを作り、人の確認（判断待ち）に回す。comment: 人の修正指示（作り直すとき）
+// prevDataId: 修正を指示された前の版のデータ（クラウドの Claude Code に、前の版を元にして直してもらう）
 // 下書きに失敗したときも、案件を止めたままにせず、判断待ち（データの確認）に失敗の理由を出す。人は作り直す・自分でデータを入れる・見送るを選べる
-async function prepareDeepData(projectId: number, comment?: string) {
+async function prepareDeepData(projectId: number, comment?: string, prevDataId?: number) {
   const p = getProject(projectId)!;
   holdIfMissing(p);
   const prev = db().prepare("SELECT spec FROM deep_data WHERE project_id = ? ORDER BY id DESC LIMIT 1").get(projectId) as { spec: string } | undefined;
@@ -841,7 +842,7 @@ async function prepareDeepData(projectId: number, comment?: string) {
       logEvent(projectId, "ai", "deep-data-spec", `じっくり案件のデータの項目を決めました（${spec.fields.length}個・使えそうな公開の表 ${spec.sources?.length ?? 0}件${comment ? "・指示を反映" : ""}）。中身は${waiting === "routine" ? "クラウドの Claude Code が作ります" : "公開の表から、人が入れるのを待ちます"}`);
       addApproval(projectId, "data", waiting === "routine" ? `「${p.title}」のデータを、クラウドの Claude Code が作る` : `「${p.title}」のデータを入れてください`,
         waiting === "routine" ? "クラウドの Claude Code（ルーティン）が、公開の表などからデータを作って入れます。入ったら、確かめてもらう判断待ちに出します。先に自分で入れることもできます。" : HUMAN_DATA_REASON,
-        { specId, waiting, ...(comment ? { comment } : {}) });
+        { specId, waiting, ...(comment ? { comment } : {}), ...(waiting === "routine" && prevDataId ? { prevDataId } : {}) });
       return;
     }
     drafted = await whileBuilding(projectId, "データを下書きしています", () => draftDeepData(p, spec, comment));
@@ -3468,7 +3469,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     const dataId = (JSON.parse(a.payload ?? "{}") as { dataId?: number }).dataId;
     if (dataId) db().prepare("UPDATE deep_data SET status = ?, comment = ? WHERE id = ?").run(status, comment ?? null, dataId);
     if (action === "reject") return setStage(pid, "rejected");
-    if (action === "revise") return prepareDeepData(pid, comment);
+    if (action === "revise") return prepareDeepData(pid, comment, dataId);
     return prepareLp(pid);
   }
   if (a.kind === "idea") {

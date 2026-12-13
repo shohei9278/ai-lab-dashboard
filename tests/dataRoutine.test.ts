@@ -39,6 +39,7 @@ function waitingCase(spec: DeepSpec = SPEC, extra: object = {}) {
   const id = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'data', 'x', 'r', ?)").run(pid, JSON.stringify({ specId, waiting: "routine", jobKey: KEY_HASH, ...extra })).lastInsertRowid);
   return { pid, specId, id };
 }
+const specOfId = (id: number) => JSON.parse((db().prepare("SELECT spec FROM deep_data WHERE id = ?").get(id) as { spec: string }).spec) as DeepSpec;
 const row = (id: number) => db().prepare("SELECT * FROM approvals WHERE id = ?").get(id) as ApprovalRow;
 const fire = (calls: string[]) => async (_url: string, init: RequestInit) => { calls.push(String(init.body)); return new Response(JSON.stringify({ claude_code_session_url: "https://claude.ai/code/session_DATA" }), { status: 200 }); };
 const params = (id: number | string) => ({ params: Promise.resolve({ id: String(id) }) });
@@ -231,11 +232,15 @@ test("データの作り方: つながっていればクラウドに頼み、つ
   let sources: unknown[] = [], calls = 0;
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     calls++;
-    const out = /"groups"|グループは/.test(String(init?.body)) ? { ...SPEC, per_group: "主な星", sources, from: { checks: "うそ" } } : { rows: GOOD.rows };
+    const out = /"groups"|グループは/.test(String(init?.body)) ? { ...SPEC, per_group: "主な星", sources, from: { checks: "うそ" }, check: { id: "name", order: "ly", value: "nope" } } : { rows: GOOD.rows };
     return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(out), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
-  const revise = async () => {
+  const revise = async (draft = false) => {
     const { id, pid } = waitingCase();
+    if (draft) { // 前の版のデータがある確認待ち（ルーティンが入れたもの）
+      const dataId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows) VALUES (?, ?, ?)").run(pid, JSON.stringify(SPEC), JSON.stringify(GOOD.rows)).lastInsertRowid);
+      db().prepare("UPDATE approvals SET payload = ? WHERE id = ?").run(JSON.stringify({ dataId }), id);
+    }
     calls = 0;
     await decide(id, "revise", "作り直す");
     return dataWait((db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND status = 'pending'").get(pid) as { payload: string }).payload);
@@ -243,11 +248,15 @@ test("データの作り方: つながっていればクラウドに頼み、つ
   try {
     sources = [];
     const cloud = await revise(); // 表がないデータも、つながっていればクラウドに頼む
-    assert.deepEqual([cloud.waiting, cloud.comment, cloud.dataId, calls], ["routine", "作り直す", undefined, 1]);
+    assert.deepEqual([cloud.waiting, cloud.comment, cloud.dataId, cloud.prevDataId, calls], ["routine", "作り直す", undefined, undefined, 1]);
+    const again = await revise(true); // 前の版があれば、それを元に直してもらう
+    assert.ok(again.prevDataId);
+    assert.deepEqual(JSON.parse((db().prepare("SELECT rows FROM deep_data WHERE id = ?").get(again.prevDataId) as { rows: string }).rows), GOOD.rows);
+    assert.deepEqual(specOfId(again.specId!).check, { id: "name" }); // 確かめの指定は、項目にある key だけ残す
     delete process.env.CLAUDE_DATA_ROUTINE_FIRE_URL;
     sources = SPEC.sources!;
-    const human = await revise();
-    assert.deepEqual([human.waiting, human.dataId, calls], ["human", undefined, 1]);
+    const human = await revise(true);
+    assert.deepEqual([human.waiting, human.dataId, human.prevDataId, calls], ["human", undefined, undefined, 1]); // 人が入れるときは前の版を渡さない
     sources = [];
     const api = await revise();
     assert.ok(api.dataId && !api.waiting && calls >= 2);

@@ -21,7 +21,7 @@ export type ApprovalView = {
   // error: 下書きに失敗したとき（id は null）。owner: 運営者が見ているか（データを自分で入れられる）
   data?: { id: number | null; count: number; groups: number; note: string; fields: { key: string; label: string; kind: "fact" | "view" }[]; sample?: Record<string, unknown>[]; error?: string; owner: boolean;
     // goal: 要る件数と抜けてはいけないもの / from: 出どころと確かめたこと / sources・wait: まだデータがないときの、使えそうな公開の表と、待っている相手（dataRoutine.ts）
-    goal?: string; from?: { sources: DataSource[]; checks: string; credit: string }; sources?: DataSource[];
+    goal?: string; from?: { sources: DataSource[]; checks: string; credit: string; explained?: Record<string, string> }; sources?: DataSource[];
     wait?: { kind: "routine"; at: string | null; working: boolean; url: string | null } | { kind: "human"; failed?: string } };
   // じっくり案件の開発待ち（Claude Code で作る）。設計書と依頼文は運営者にだけ入る
   dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: { name: string; url: string; bytes: number }[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
@@ -359,6 +359,14 @@ function DataCheck({ d, approvalId }: { d: NonNullable<ApprovalView["data"]>; ap
           <Sources title="データの出どころ" list={d.from.sources} />
           {d.from.checks && <p className="text-xs text-ink-2"><span className="font-medium text-ink">確かめたこと: </span>{d.from.checks}</p>}
           {d.from.credit && <p className="text-xs text-ink-2"><span className="font-medium text-ink">ツールの画面に出す出典: </span>{d.from.credit}</p>}
+          {d.from.explained && Object.keys(d.from.explained).length > 0 && (
+            <details className="text-xs text-ink-2">
+              <summary className="cursor-pointer" data-demo-ok><span className="font-medium text-ink">理由を付けて通したもの（{Object.keys(d.from.explained).length}件）</span>: 値の跳ね・件数の少なさ・前の版から消したものなど</summary>
+              <ul className="mt-1 space-y-0.5">
+                {Object.entries(d.from.explained).map(([k, v]) => <li key={k}><span className="font-mono text-ink">{k}</span>: {v}</li>)}
+              </ul>
+            </details>
+          )}
         </div>
       )}
       <ul className="flex flex-wrap gap-1.5 text-xs">
