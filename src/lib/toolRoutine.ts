@@ -238,6 +238,23 @@ export function lookToRoutine(projectId: number, look: string[]): boolean {
   return true;
 }
 
+// 作ったツールを、設計書を書いた側（設計書のルーティン）が遊んで見直し、直してほしい所が出たら、ツールを作るルーティンに1回だけ直しを頼む（12/13 に運営者が決めた。designRoutine.ts）
+// 頼めない（つながっていない・設定でオフ・ほかの開発待ちがある・もう頼んだ）ときは false。呼ぶ側は、指摘を残して公開の判断に進む
+export function reviewFixToRoutine(projectId: number, summary: string, fixes: string[]): boolean {
+  const s = getSettings();
+  const p = getProject(projectId);
+  if (!p || p.kind !== "tool" || !fixes.length || !s.toolRoutineFixHeld || s.killSwitch || !toolRoutineConfigured()) return false;
+  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_extract(payload, '$.reviewFix') = 1").get(projectId)) return false;
+  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind = 'dev'").get(projectId)) return false;
+  const instruction = `作ったツールを、設計書を書いた側（設計書のルーティン）が遊んで見直しました。次を直してください（直したら、もう見直さずに公開の判断に進みます）。\n見直しのまとめ: ${summary}\n${fixes.map((x, i) => `${i + 1}. ${x}`).join("\n")}`;
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, lp_version) VALUES (?, 'dev', ?, ?, ?, (SELECT lp_version FROM projects WHERE id = ?))").run(
+    projectId, `「${p.title}」のツールを、見直しの指摘に沿って直す`,
+    "設計書を書いた側（クラウドの Claude Code）が、出来たツールを遊んで見直し、直してほしい所を挙げました。ツールを作るルーティンに1回だけ直してもらいます。直したら、見直さずに公開の判断に進みます。",
+    JSON.stringify({ design: lastDevDesign(projectId) ?? "（設計書はありません）", instruction, reviewFix: true }), projectId,
+  );
+  return true;
+}
+
 // いまルーティンが作業中の開発待ち（頼んでから3時間以内で、まだ入っていないもの）。本番の「作業中」（/api/live の building）に出す
 // ルーティンはクラウドで動くので、ダッシュボードの中の作業中の印には出ない。マージの前に「本番が止まっているか」を見るとき、
 // これを見ないと、作業中のルーティンがツールを入れた直後に本番が入れ替わり、取り込みが途中で止まる（#131 のマージで #65 が止まった）
@@ -248,6 +265,6 @@ export function routinesWorking(now = Date.now()): { id: number; what: string; s
   return [
     ...rows.filter((r) => now - atMs(r.routine_at) < ROUTINE_WORK_MS).map((r) => ({ id: r.project_id, what: "クラウドの Claude Code（ルーティン）でツールを作っています", since: atMs(r.routine_at) })),
     ...data.map((a) => ({ id: a.project_id, what: "クラウドの Claude Code（ルーティン）でデータを作っています", since: atMs(a.routine_at!) })),
-    ...designsWorking(now).map((d) => ({ id: d.id, since: d.since, what: d.by === "routine" ? "クラウドの Claude Code（ルーティン）で設計書を書いています" : "AI が設計書を書いています" })),
+    ...designsWorking(now).map((d) => ({ id: d.id, since: d.since, what: d.kind === "review" ? "クラウドの Claude Code（ルーティン）で、作ったツールを見直しています" : d.by === "routine" ? "クラウドの Claude Code（ルーティン）で設計書を書いています" : "AI が設計書を書いています" })),
   ];
 }

@@ -3,7 +3,8 @@ import { GuardError } from "./ai";
 import { dataTokenSet } from "./dataRoutine";
 import { db, getSettings } from "./db";
 import { notifyHuman } from "./liveNotify";
-import { DEV_DESIGN_MAX, PRECHECK_STOP_MAX, askAfterPrecheck, continuedAfterStop, devDesignOutOk, devDesignPrompt, devDesignResult, getProject, logEvent, projectTitle, saveDevRequest, writeDevDesign } from "./loop";
+import { DEV_DESIGN_MAX, PRECHECK_STOP_MAX, askAfterPrecheck, continueAfterReview, continuedAfterStop, devDesignOutOk, devDesignPrompt, devDesignResult, getProject, lastDevDesign, logEvent, projectTitle, saveDevRequest, writeDevDesign } from "./loop";
+import { reviewFixToRoutine } from "./toolRoutine";
 import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 
 // ツールの設計書を、クラウドの Claude Code（ルーティン「案件の設計書を書く」）に書いてもらう（12/13 に運営者が決めた）
@@ -23,8 +24,10 @@ const FIRE_TRIES = 3; // 起動できなかったときに、続けて試す回�
 const FIRE_WAIT_MS = 30 * 60 * 1000;
 const API_LEASE_MS = 15 * 60 * 1000; // API の AI で書き始めてから、終わらなければ止まったとみなして拾い直すまでの時間（デプロイなどで途中で止まったとき）
 
+// kind: design（設計書を書く）/ review（作ったツールを、設計書を書いた側が遊んで見直す。12/13 に運営者が決めた）
+// 見直しの status: waiting（頼む・見ている）→ pass（直す所がなかった）・skip（頼めない・答えが来ない）→ publishing（公開の判断に進めている。api_at が始めた時刻）→ done（進めた・直しを頼んだ）/ gone（見直している間に新しい版ができた）
 export type DesignJob = {
-  id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed";
+  id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed" | "pass" | "skip" | "publishing"; kind: "design" | "review"; version: number | null; auto: number; look: string | null; snapshot: string | null;
   instruction: string | null; comment: string | null; prev: string | null; job_key: string | null;
   routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; api_at: number; error: string | null;
 };
@@ -65,15 +68,17 @@ export const canStopDesign = (j: Pick<DesignJob, "project_id" | "comment" | "pre
 // fix: 運営者の指示がない依頼（アイデアを直すかは、下調べで決める）。canStop: 作らない方がよいと止めてよい依頼
 export const designRoutineExtra = (fix = false, canStop = false) => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
   1. 本物の数字・データ・確率を使う作品は、公開の情報で調べ、コードで計算して、結果の出方（人ごとにどれくらい違うか・珍しい結果がどのくらい出るか）を確かめる。だれがやってもほぼ同じ結果になるなら、差がつく所に面白さを移す
-  2. 売りの瞬間が見た目・動き・手ざわりなら、小さな HTML かコードで試作して、使えるライブラリで出せるかを確かめる（試作は送らない。分かったことを設計書に書く）
+  2. 売りの瞬間が見た目・動き・手ざわりなら、小さな HTML かコードで試作して、使えるライブラリで出せるかを確かめる（分かったことを設計書に書く。試作の HTML は、下のとおり prototype に添えてよい）
   3. 遊ぶ人として3回遊んだつもりで、選ぶ・迷う所があるか、全部押せば済む・ボタンを押すと結果が出るだけになっていないか、名乗る遊びの形の気持ちよさがあるかを確かめる。足りなければ、設計書の中で直す
-- 確かめたことは、設計書（design）の最後に「## 書く前に確かめたこと」として短く書く（調べた出典・計算の結果・試作で分かったこと）。設計書は全体で${DEV_DESIGN_MAX.toLocaleString("en-US")}文字以内${fix ? `
+- 確かめたことは、設計書（design）の最後に「## 書く前に確かめたこと」として短く書く（調べた出典・計算の結果・試作で分かったこと）。設計書は全体で${DEV_DESIGN_MAX.toLocaleString("en-US")}文字以内
+- 売りの瞬間を確かめた試作の HTML があれば、1つだけ JSON の prototype に文字で入れてよい（${PROTOTYPE_MAX.toLocaleString("en-US")}文字まで。ツールを作るルーティンが、確かめ済みの部品（計算の式・描き方・物理の決め方など）として読む。公開はしない）${fix ? `
 - 下調べで、アイデアの芯（名前・困りごと・何ができるか・作り込む所・仮説）が弱い・ずれていると分かり、直せば面白くなるなら、直してから設計書を書き、JSON に "idea": {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）を足す。誰向けとねらいは変えない。直した値は、元の文の書き方（長さ・無料・登録なしなどの決まり）に合わせる。直したことと理由は「## 書く前に確かめたこと」に書く。直さないときは idea を書かない` : ""}${canStop ? `
 - 直しても面白くならないと分かったとき（だれがやっても結果がほぼ同じで差を付ける所がない・名乗る遊びの形が出せない・要る本物のデータが手に入らない など）は、設計書を書かずに {"stop":"作らない方がよい理由"} だけを POST する（${PRECHECK_STOP_MAX.toLocaleString("en-US")}文字以内。確かめたこと・数字・出典を入れる）。運営者が、このまま作る・直して作る・見送るを決める。直せば良くなる見込みがあるなら、止めずに直して書く` : ""}
 - 答えは、上の「出力はJSONのみ」の形の JSON を、本文として POST する${fix || canStop ? `（${[fix ? "idea を足す" : "", canStop ? "止めるときは stop だけを送る" : ""].filter(Boolean).join("・")}のは、この節に書いた例外）` : ""}`;
 
 // ルーティンが読む依頼文
 export function designRequestText(j: DesignJob): string {
+  if (j.kind === "review") return reviewRequestText(j);
   const p = getProject(j.project_id)!;
   const { system, user } = devDesignPrompt(p, j.comment ?? undefined, j.prev);
   return `案件 #${p.id}「${p.title}」のツールの設計書を書いてください。
@@ -92,10 +97,21 @@ ${designRoutineExtra(!j.comment, canStopDesign(j))}`;
 // 緊急停止の間は、依頼も合い札も変えずに断る（止めたのを解いたら、入れ直せる）
 export class DesignPaused extends Error { constructor() { super("緊急停止中です。依頼は消えていません。しばらくしてから入れ直してください"); } }
 
-export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: number; stopped?: true } {
+// 設計書と一緒に入れる試作（売りの瞬間を確かめた小さな HTML。ツールを作るルーティンが ?file=prototype で読む）。なければ null。長すぎ・文字でなければ断る
+export const PROTOTYPE_MAX = 60_000;
+function prototypeOf(body: unknown): string | null {
+  const v = typeof body === "object" && body !== null ? (body as { prototype?: unknown }).prototype : undefined;
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string") throw new Error("prototype は文字（HTML）で書いてください");
+  if (v.length > PROTOTYPE_MAX) throw new Error(`prototype は${PROTOTYPE_MAX.toLocaleString("en-US")}文字以内にしてください（今は${v.length.toLocaleString("en-US")}文字）。売りの瞬間を確かめた部分だけにする`);
+  return v.trim() || null;
+}
+
+export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: number; stopped?: true; review?: "pass" | "fix" } {
   const p = getProject(j.project_id);
   if (!p) throw new DesignJobGone();
   if (getSettings().killSwitch) throw new DesignPaused();
+  if (j.kind === "review") return submitRoutineReview(j, body);
   if (typeof body === "object" && body !== null && !Array.isArray(body) && Object.hasOwn(body, "stop")) return stopRoutineDesign(j, body as { stop: unknown; design?: unknown });
   const comment = j.comment ?? undefined;
   const spread = p.aim === "spread" && p.kind === "tool";
@@ -105,11 +121,12 @@ export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: numbe
     throw new Error(`JSON の形が違います。design（設計書の文字・空でない）${spread ? "・moment（what・real・how・checks がちょうど3つ・missing）" : ""}${comment ? "・idea（直す項目だけの {} か null）" : "（idea を書くなら、決めた項目名の文字だけ）"}を書いてください`);
   }
   const out = devDesignResult(body, spread, comment, mayIdea);
+  const prototype = prototypeOf(body);
   db().transaction(() => {
     // クラウドの作業はこれで終わったので、作業中の枠（routine_at）も空ける
     if (!db().prepare("UPDATE design_jobs SET status = 'done', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(j.id, j.job_key).changes) throw new DesignJobGone();
-    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment);
-    logEvent(j.project_id, "ai", "design-routine-done", `クラウドの Claude Code（ルーティン）が、設計書を書きました（${out.design.length.toLocaleString("en-US")}文字）`);
+    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment, prototype);
+    logEvent(j.project_id, "ai", "design-routine-done", `クラウドの Claude Code（ルーティン）が、設計書を書きました（${out.design.length.toLocaleString("en-US")}文字${prototype ? `・試作 ${prototype.length.toLocaleString("en-US")}文字` : ""}）`);
   })();
   return { chars: out.design.length };
 }
@@ -130,7 +147,14 @@ function stopRoutineDesign(j: DesignJob, body: { stop: unknown; design?: unknown
 }
 
 // ルーティンで書けなかったとき、API の AI で書く依頼にする（これ以降、ルーティンには頼まない）
+// 見直しの依頼は API で書かず、見直さずに公開の判断に進む（skip。finishReviews が進める）
 function toApi(j: DesignJob, why: string): void {
+  if (j.kind === "review") {
+    if (db().prepare("UPDATE design_jobs SET status = 'skip', job_key = NULL, error = ? WHERE id = ? AND status = 'waiting'").run(why, j.id).changes) {
+      logEvent(j.project_id, "system", "design-review-skip", `${why}。作ったツールの見直しはせずに、公開の判断に進みます`);
+    }
+    return;
+  }
   db().prepare("UPDATE design_jobs SET status = 'api', job_key = NULL, api_at = 0, error = ? WHERE id = ? AND status = 'waiting'").run(why, j.id);
 }
 
@@ -195,7 +219,7 @@ async function startDesignRoutine(j: DesignJob, now: number, fetchImpl?: Fetch):
   if (!db().prepare("UPDATE design_jobs SET job_key = ?, routine_at = datetime(?, 'unixepoch'), routine_url = NULL, routine_tries = routine_tries + 1 WHERE id = ? AND status = 'waiting' AND routine_tries = ?").run(hash(key), stamp, j.id, j.routine_tries).changes) return;
   let url: string | null;
   try {
-    url = await fireRoutine(URL_VAR, TOKEN_VAR, `案件 #${j.project_id}「${getProject(j.project_id)?.title ?? ""}」の設計書を書く\n設計書の番号: ${j.id}\n合い札: ${key}`, fetchImpl);
+    url = await fireRoutine(URL_VAR, TOKEN_VAR, `案件 #${j.project_id}「${getProject(j.project_id)?.title ?? ""}」の${j.kind === "review" ? "作ったツールを見直す" : "設計書を書く"}\n設計書の番号: ${j.id}\n合い札: ${key}`, fetchImpl);
   } catch (e) {
     // 頼んだ数には数えない。続けて起動できない・設定の間違いのときは、API で書く（先頭で止まり続けて、後ろの依頼まで止めないように）
     const errors = j.fire_errors + 1;
@@ -223,6 +247,9 @@ export async function autoDesignRoutine(opts: { fetchImpl?: Fetch; now?: number 
   if (!designRoutineOn()) for (const j of jobsIn("waiting")) toApi(j, "クラウドの Claude Code を使わない設定になっています");
   for (const j of jobsIn("waiting").filter((x) => x.routine_tries >= AUTO_TRIES && !designWorking(x, now))) toApi(j, `クラウドの Claude Code に${j.routine_tries}回頼みましたが、設計書が入りませんでした`);
   // API で書く依頼（まだ書き始めていない・止まって待っている・書き始めてから長く終わらない）を書く
+  // 見直している間に新しい版ができた依頼は、頼まずに終える
+  for (const j of jobsIn("waiting").filter(reviewStale)) db().prepare("UPDATE design_jobs SET status = 'gone', job_key = NULL WHERE id = ? AND status = 'waiting'").run(j.id);
+  await finishReviews();
   for (const j of jobsIn("api").filter((x) => !x.api_at || now - x.api_at >= API_LEASE_MS)) {
     if (getSettings().killSwitch) return 0; // 書いている間に緊急停止になったら、後ろの依頼には進まない
     await writeByApi(j, clock());
@@ -235,6 +262,7 @@ export async function autoDesignRoutine(opts: { fetchImpl?: Fetch; now?: number 
   const today = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'design-routine' AND at > datetime(?, 'unixepoch', '-1 day')").get(Math.floor(at / 1000)) as { n: number }).n;
   if (today >= DESIGN_ROUTINE_PER_DAY) {
     toApi(next, `クラウドの Claude Code に頼む数が、24時間で${DESIGN_ROUTINE_PER_DAY}件に達しました`);
+    if (next.kind === "review") { await finishReviews(); return 0; }
     await writeByApi({ ...next, status: "api", api_at: 0, error: `クラウドの Claude Code に頼む数が、24時間で${DESIGN_ROUTINE_PER_DAY}件に達しました` }, clock());
     return 0;
   }
@@ -248,9 +276,135 @@ export async function autoDesignRoutine(opts: { fetchImpl?: Fetch; now?: number 
 }
 
 // 書いている途中の依頼（ライブの「作業中」に出す。入れた直後に本番が入れ替わらないように）。API の AI で書いている途中のものも出す
-export function designsWorking(now = Date.now()): { id: number; since: number; by: "routine" | "api" }[] {
+export function designsWorking(now = Date.now()): { id: number; since: number; by: "routine" | "api"; kind: DesignJob["kind"] }[] {
   return [
-    ...jobsIn("waiting").filter((j) => designWorking(j, now)).map((j) => ({ id: j.project_id, since: atMs(j.routine_at!), by: "routine" as const })),
-    ...jobsIn("api").filter((j) => j.api_at && now - j.api_at < API_LEASE_MS).map((j) => ({ id: j.project_id, since: j.api_at, by: "api" as const })),
+    ...jobsIn("waiting").filter((j) => designWorking(j, now)).map((j) => ({ id: j.project_id, since: atMs(j.routine_at!), by: "routine" as const, kind: j.kind })),
+    ...jobsIn("api").filter((j) => j.api_at && now - j.api_at < API_LEASE_MS).map((j) => ({ id: j.project_id, since: j.api_at, by: "api" as const, kind: j.kind })),
   ];
+}
+
+// ---- 作ったツールの見直し（12/13 に運営者が決めた）----
+// ツールを作るルーティンが作り、ダッシュボードのチェックを通ったツールを、公開の判断の前に、設計書を書いた側（このルーティン）が遊んで見直す
+// 作った本人だけが確かめると、設計書の売りの瞬間が画面に出ていない（#98 は録画の確かめで3項目とも「分からない」だった）・遊びの芯が抜けている、に気づきにくいため
+// 直してほしい所があれば、ツールを作るルーティンに1回だけ直しを頼む（直したら、もう見直さずに公開の判断に進む）。頼めない・答えが来ないときは、見直さずに進む
+
+const REVIEW_FIXES_MAX = 8;
+
+// 公開の判断の前に、見直しを頼む（prepareLp から）。頼んだら true（呼んだ側は、公開の判断に進まずに待つ）
+// 1つの案件で1回だけ。設計書のないツール・ルーティンにつながっていないときは、頼まない
+export function reviewToDesignRoutine(projectId: number, version: number, auto: boolean, instruction: string | null, look: string[] = []): boolean {
+  const p = getProject(projectId);
+  if (!p || p.kind !== "tool" || !designRoutineOn() || !lastDevDesign(projectId)) return false;
+  if (db().prepare("SELECT 1 FROM design_jobs WHERE project_id = ? AND kind = 'review'").get(projectId)) return false;
+  const snapshot = JSON.stringify({ design: lastDevDesign(projectId), moment: p.moment });
+  db().prepare("INSERT INTO design_jobs (project_id, kind, version, auto, instruction, look, snapshot) VALUES (?, 'review', ?, ?, ?, ?, ?)").run(projectId, version, auto ? 1 : 0, instruction, look.length ? JSON.stringify(look) : null, snapshot);
+  logEvent(projectId, "system", "design-review-queued", `作ったツール（第${version}版）を、公開の判断の前に、設計書を書いた側（クラウドの Claude Code）に遊んで見直してもらいます`);
+  return true;
+}
+
+// 見直す版のツール（見直しの依頼だけ。設計書を書く依頼の合い札では読めない）。公開と同じデータ・画像・フォントも返す。なければ null
+export type ReviewTool = { html: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string>; illustration?: string };
+export function reviewTool(j: DesignJob): ReviewTool | null {
+  if (j.kind !== "review" || j.version === null) return null;
+  const row = db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ?").get(j.project_id, j.version) as { lp: string } | undefined;
+  if (!row) return null;
+  const lp = JSON.parse(row.lp) as { tool?: { html?: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string> }; design?: { illustration?: { url?: string } } };
+  return lp.tool?.html ? { html: lp.tool.html, data: lp.tool.data, fonts: lp.tool.fonts, images: lp.tool.images, illustration: lp.design?.illustration?.url } : null;
+}
+// 見直している間に新しい版ができた依頼は、もう要らない（古い版の答えで、新しい版に直しを頼まないように）
+const reviewStale = (j: DesignJob) => j.kind === "review" && getProject(j.project_id)?.lp_version !== j.version;
+
+// 見直しの依頼文
+function reviewRequestText(j: DesignJob): string {
+  const p = getProject(j.project_id)!;
+  // 作った版の設計書と売りの瞬間で照らす（見直す間に設計書が書き直されても、変わらないように）
+  const snap = (j.snapshot ? JSON.parse(j.snapshot) : {}) as { design?: string | null; moment?: string | null };
+  const design = snap.design ?? "（設計書がありません）";
+  return `案件 #${p.id}「${p.title}」の、作ったツール（第${j.version}版）を見直してください。
+ツールを作るルーティンが、設計書をもとに作りました。ダッシュボードのチェック（作るときの決まり・ブラウザでの動作の自動テスト・見た目）は通っています。あなたは設計書を書いた側として、設計書のとおりに、遊んで面白く作れているかを、遊ぶ人として確かめます。
+
+## ツールの取り方と遊び方
+- \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=page\`: 公開と同じ枠に入れたページ（1つの HTML。ライブラリ・データ・画像の場所も入っている）。文字として返るので、\`review.html\` などのファイルに保存して、ブラウザ（Playwright の Chromium。なければ \`npx playwright install chromium\` で入れる）で、スマホ幅（360px）で開いて遊ぶ
+- \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=tool\`: ツールの HTML だけ（コードを読むとき）
+- ブラウザが使えないときは、コードを読んで確かめ、summary にそう書く
+
+## 確かめること
+1. 設計書の「売りの瞬間」（あれば下の売りの瞬間の checks）が、スマホ幅の画面で、目に見える大きさと長さで出るか
+2. 設計書の「できたかの確かめ」の項目
+3. 遊ぶ人として、選び方を変えて3回以上、最後の結果まで遊ぶ: 迷う所があるか・全部押す/何もしない/同じものばかり選ぶ で済まないか・結果が人ごとに違うか（結果の種類がある遊びは、でたらめに選ばせて数える）
+4. 設計書に書いた遊びの芯が、抜けたり、別のものになったりしていないか
+- 好みの違いや、設計書にない飾りの要望は書かない。遊びの芯を壊す所・設計書と違う所を優先する
+
+## 出力
+- 公開してよいなら: {"ok": true, "summary": "確かめたこと（遊んだ回数・見えたもの）"}
+- 直してほしいなら: {"ok": false, "summary": "確かめたこと", "fixes": ["直してほしいこと（何が・どう足りないか・どうなればよいか）", …]}（${REVIEW_FIXES_MAX}件まで）
+- 直しは、ツールを作るルーティンに1回だけ頼みます。直したら、もう見直さずに公開の判断に進みます
+
+## 設計書
+${design}
+${snap.moment ? `\n## 売りの瞬間（設計書で決めたもの。JSON）\n${snap.moment}` : ""}`;
+}
+
+// 見直しの答えを受け取る。直す所がなければ公開の判断へ（pass）、あればツールを作るルーティンに直しを頼む。頼めなければ、指摘を経過に残して公開の判断へ
+function submitRoutineReview(j: DesignJob, body: unknown): { chars: number; review: "pass" | "fix" } {
+  const b = typeof body === "object" && body !== null && !Array.isArray(body) ? body as { ok?: unknown; summary?: unknown; fixes?: unknown } : null;
+  if (!b || typeof b.ok !== "boolean") throw new Error("JSON の形が違います。ok（true か false）と summary（確かめたこと）を書き、直してほしいときは fixes（文字の配列）も書いてください");
+  const summary = typeof b.summary === "string" ? b.summary.trim().slice(0, 1500) : "";
+  if (!summary) throw new Error("summary に、確かめたこと（遊んだ回数・見えたもの）を書いてください");
+  let fixes: string[] = [];
+  if (!b.ok) {
+    if (!Array.isArray(b.fixes) || !b.fixes.length || b.fixes.length > REVIEW_FIXES_MAX || !b.fixes.every((x) => typeof x === "string" && x.trim())) throw new Error(`直してほしいときは、fixes に直してほしいことを文字で1〜${REVIEW_FIXES_MAX}件書いてください`);
+    fixes = b.fixes.map((x) => (x as string).trim().slice(0, 600));
+  }
+  if (reviewStale(j)) {
+    db().prepare("UPDATE design_jobs SET status = 'gone', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting'").run(j.id);
+    throw new DesignJobGone();
+  }
+  const claim = (status: "pass" | "done") => { if (!db().prepare("UPDATE design_jobs SET status = ?, job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(status, j.id, j.job_key).changes) throw new DesignJobGone(); };
+  if (b.ok) {
+    claim("pass");
+    logEvent(j.project_id, "ai", "design-review-pass", `作ったツール（第${j.version}版）を、設計書を書いた側が見直しました。直す所はありませんでした: ${summary.slice(0, 300)}`);
+    void finishReviews().catch(() => {});
+    return { chars: 0, review: "pass" };
+  }
+  // 答えを受け取るのと、直しを頼む（頼めなければ、指摘を残して公開の判断に回す）のを、1つの書き込みにする（間で止まって、どちらも残らないように）
+  const sent = db().transaction(() => {
+    if (reviewFixToRoutine(j.project_id, summary, fixes)) {
+      claim("done");
+      logEvent(j.project_id, "ai", "design-review-fix", `作ったツール（第${j.version}版）を、設計書を書いた側が見直し、${fixes.length}件の直しを、ツールを作るルーティンに頼みました: ${fixes.join(" / ").slice(0, 400)}`);
+      return true;
+    }
+    // 頼めない（ツールを作るルーティンにつながっていない・ほかの開発待ちがある など）ときは、指摘を経過に残して公開の判断に進む
+    claim("pass");
+    logEvent(j.project_id, "ai", "design-review-unsent", `作ったツール（第${j.version}版）の見直しで直してほしい所が出ましたが、ツールを作るルーティンに頼めないので、公開の判断に進みます（指摘: ${fixes.join(" / ").slice(0, 400)}）`);
+    return false;
+  })();
+  if (sent) return { chars: 0, review: "fix" };
+  void finishReviews().catch(() => {});
+  return { chars: 0, review: "pass" };
+}
+
+// 見直しが済んだ（pass）・頼めなかった（skip）ものを、公開の判断に進める。入口と見回りの両方から呼ぶので、1本ずつ順に進める
+let reviewChain: Promise<unknown> = Promise.resolve();
+export function finishReviews(): Promise<void> {
+  const p = reviewChain.then(finishReviewsNow, finishReviewsNow);
+  reviewChain = p.catch(() => {});
+  return p;
+}
+// 公開の判断に進めている途中で止まった（再起動など）ものは、時間がたてば拾い直す（continueAfterReview は、もう判断待ち・予約があれば重ねて作らない）
+async function finishReviewsNow(): Promise<void> {
+  const now = Date.now();
+  db().prepare("UPDATE design_jobs SET status = 'pass' WHERE kind = 'review' AND status = 'publishing' AND api_at < ?").run(now - API_LEASE_MS);
+  for (const j of db().prepare("SELECT * FROM design_jobs WHERE kind = 'review' AND status IN ('pass', 'skip') ORDER BY id").all() as DesignJob[]) {
+    if (getSettings().killSwitch) return;
+    if (!db().prepare("UPDATE design_jobs SET status = 'publishing', api_at = ? WHERE id = ? AND status = ?").run(Date.now(), j.id, j.status).changes) continue;
+    try {
+      await continueAfterReview(j.project_id, j.version ?? 0, !!j.auto, j.instruction, j.look ? JSON.parse(j.look) as string[] : []);
+      db().prepare("UPDATE design_jobs SET status = 'done' WHERE id = ?").run(j.id);
+    } catch (e) {
+      // 進められなかったら、元に戻して次の見回りでやり直す
+      db().prepare("UPDATE design_jobs SET status = ?, api_at = 0 WHERE id = ?").run(j.status, j.id);
+      logEvent(j.project_id, "system", "design-review-error", `見直しのあと、公開の判断に進めませんでした（次の見回りでやり直します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+    }
+  }
 }

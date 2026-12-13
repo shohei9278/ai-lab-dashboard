@@ -1054,6 +1054,11 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
   ["projects", "fun_tags", "TEXT"], // 面白さの置き場・見た目の作り込み・型（funTraits.ts の物差し。JSON。「広がる」の案件だけ。説明と最初の画面から AI が付ける。viralTrends.ts）
+  ["design_jobs", "kind", "TEXT NOT NULL DEFAULT 'design'"], // design（設計書を書く）/ review（作ったツールを、設計書を書いた側が見直す。designRoutine.ts）
+  ["design_jobs", "version", "INTEGER"], // review: 見直す版
+  ["design_jobs", "auto", "INTEGER NOT NULL DEFAULT 0"],
+  ["design_jobs", "look", "TEXT"],
+  ["design_jobs", "snapshot", "TEXT"], // review: 見直しを頼んだときの設計書と売りの瞬間（JSON。見直す間に設計書が書き直されても、作った版の設計書で照らす） // review: 見直しを頼んだときに残っていた見た目の指摘（JSON の配列。公開の判断にそのまま渡す） // review: 見直しのあと、全自動の公開に進めてよい版か（prepareLp の auto）
   ["select_jobs", "finish_at", "INTEGER NOT NULL DEFAULT 0"], // 案件にし始めた時刻（ミリ秒。finishing の間）
   ["projects", "select_notes", "TEXT"], // 案を選ぶルーティンが見つけたこと・直したこと・作る前に確かめること（設計書の材料に渡す。selectRoutine.ts）
   ["projects", "oshi", "INTEGER NOT NULL DEFAULT 0"],
