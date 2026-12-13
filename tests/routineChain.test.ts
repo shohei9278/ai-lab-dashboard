@@ -131,3 +131,35 @@ test("つなぐ: 設計書のルーティンを使わない設定のときは、
   const other = builtTool("設定がオフ");
   assert.equal(reviewToDesignRoutine(other.pid, other.version, false, null), false);
 });
+
+test("つなぐ: 見直している間に新しい版が入ったら、古い版の答えは受け取らず（404）、直しも頼まない。見直しのページは、見直す版のもの", async () => {
+  const { pid, version } = builtTool("見直し中に新しい版");
+  reviewToDesignRoutine(pid, version, false, null, ["題字が小さい"]);
+  const j = jobOf(pid);
+  const key = await fired();
+  assert.match(await (await dGet(j.id, key, "tool")).text(), /遊ぶ/);
+  // 人が第2版を入れた
+  const lp2 = { headline: "h", tool: { html: "<div>第2版</div>" } };
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp, note, review) VALUES (?, 2, ?, 'n', ?)").run(pid, JSON.stringify(lp2), JSON.stringify({ ok: true, issues: [] }));
+  db().prepare("UPDATE projects SET lp = ?, lp_version = 2 WHERE id = ?").run(JSON.stringify(lp2), pid);
+  assert.match(await (await dGet(j.id, key, "tool")).text(), /遊ぶ/); // 見直す版（第1版）のまま
+  assert.equal((await dPost(j.id, key, { ok: false, summary: "x", fixes: ["直して"] })).status, 404);
+  assert.equal(jobOf(pid).status, "gone");
+  assert.equal(devCards(pid).filter((c) => c.status === "pending").length, 0);
+});
+
+test("つなぐ: 設計書を書く依頼の合い札では、ツールのページを読めない。試作は文字として返す。見直しのあとの公開の判断に、見た目の指摘を引き継ぐ", async () => {
+  const pid = newTool("合い札の範囲");
+  await prepareLp(pid);
+  const j = jobOf(pid);
+  const key = await fired();
+  assert.equal((await dGet(j.id, key, "page")).status, 404);
+  assert.equal((await dPost(j.id, key, { design: "## 一言で\nx", prototype: "<script>alert(1)</script>" })).status, 202);
+  const proto = await tGet(devCards(pid).at(-1)!.id, "prototype");
+  assert.match(proto.headers.get("content-type")!, /^text\/plain/);
+  assert.equal(proto.headers.get("x-content-type-options"), "nosniff");
+
+  const b = builtTool("見た目の指摘つき");
+  reviewToDesignRoutine(b.pid, b.version, false, null, ["題字が小さい"]);
+  assert.equal(JSON.parse(jobOf(b.pid).look!)[0], "題字が小さい");
+});

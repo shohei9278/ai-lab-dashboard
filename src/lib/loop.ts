@@ -895,11 +895,11 @@ export async function setSiteCategory(projectId: number, value: unknown) {
 // 人の作業待ち（needs）の案件は、止まっているのではなく人を待っているので、見る側（waitingItems など）で外す
 // 公開を予約した案件（publish_at がある）は、止まっているのではなく時刻を待っているので外す（publishSchedule.ts）
 // 設計書のルーティンに頼んでいる（設計書を書く・作ったツールを見直す）間は、止まっていない（designRoutine.ts）
-export const STUCK_SQL = "p.stage IN ('idea', 'lp') AND p.publish_at IS NULL AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending') AND NOT EXISTS (SELECT 1 FROM design_jobs d WHERE d.project_id = p.id AND d.status IN ('waiting', 'api', 'pass', 'skip'))";
+export const STUCK_SQL = "p.stage IN ('idea', 'lp') AND p.publish_at IS NULL AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending') AND NOT EXISTS (SELECT 1 FROM design_jobs d WHERE d.project_id = p.id AND d.status IN ('waiting', 'api', 'pass', 'skip', 'publishing'))";
 export function isStuck(p: Pick<ProjectRow, "id" | "stage"> & { publish_at?: string | null }): boolean {
   return (p.stage === "idea" || p.stage === "lp") && !p.publish_at && !buildingNow(p.id)
     && !db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(p.id)
-    && !db().prepare("SELECT 1 FROM design_jobs WHERE project_id = ? AND status IN ('waiting', 'api', 'pass', 'skip')").get(p.id);
+    && !db().prepare("SELECT 1 FROM design_jobs WHERE project_id = ? AND status IN ('waiting', 'api', 'pass', 'skip', 'publishing')").get(p.id);
 }
 
 // 途中で止まった案件の、やり直し方（止まる前の最後の操作から決める）。やり直し（resumeStuck）と、案件の画面の説明で同じものを使う
@@ -2699,7 +2699,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   if (review.ok && lookToRoutine(projectId, look)) return;
   // 作ったあとの見直し: 設計書を書いた側（設計書のルーティン）が、出来たツールを遊んで、設計書のとおりかを見る（12/13 に運営者が決めた。designRoutine.ts）
   // 頼んだら、答えが来てから（来なければ時間で）公開の判断に進む（continueAfterReview）。1つの案件で1回だけ
-  if (review.ok && opts.toolHtml !== undefined && reviewToDesignRoutine(projectId, version, !!opts.auto, instruction ?? null)) return;
+  if (review.ok && opts.toolHtml !== undefined && reviewToDesignRoutine(projectId, version, !!opts.auto, instruction ?? null, look)) return;
   return publishStep(projectId, version, { auto: opts.auto, review, look, instruction, lp, p });
 }
 
@@ -2753,14 +2753,16 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
 }
 
 // 見直しが済んだ（直す所がなかった・頼めなかった・答えが来なかった）あとで、公開の判断に進む（designRoutine.ts）
-// 見直している間に新しい版ができていたら、その版の流れに任せて何もしない
-export async function continueAfterReview(projectId: number, version: number, auto: boolean, instruction: string | null): Promise<void> {
+// 見直している間に新しい版ができていたら、その版の流れに任せて何もしない。もう公開の判断待ち・予約があれば（途中で止まってやり直したとき）、重ねて作らない
+// look: 見直しを頼んだときに残っていた見た目の指摘（公開の判断に、見直しを通らないときと同じく渡す）
+export async function continueAfterReview(projectId: number, version: number, auto: boolean, instruction: string | null, look: string[] = []): Promise<void> {
   const p = getProject(projectId);
-  if (!p || p.lp_version !== version || p.stage !== "lp") return;
+  if (!p || p.lp_version !== version || p.stage !== "lp" || p.publish_at) return;
+  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind IN ('publish', 'dev')").get(projectId)) return;
   const row = db().prepare("SELECT lp, review FROM lp_versions WHERE project_id = ? AND version = ?").get(projectId, version) as { lp: string; review: string | null } | undefined;
   if (!row) return;
   const review = (row.review ? JSON.parse(row.review) : { ok: true, issues: [] }) as Review;
-  await publishStep(projectId, version, { auto, review, look: [], instruction: instruction ?? undefined, lp: JSON.parse(row.lp) as Lp, p });
+  await publishStep(projectId, version, { auto, review, look, instruction: instruction ?? undefined, lp: JSON.parse(row.lp) as Lp, p });
 }
 
 // ---- 3. 判断（続ける / 改善 / 撤退） ----

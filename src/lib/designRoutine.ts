@@ -25,9 +25,9 @@ const FIRE_WAIT_MS = 30 * 60 * 1000;
 const API_LEASE_MS = 15 * 60 * 1000; // API の AI で書き始めてから、終わらなければ止まったとみなして拾い直すまでの時間（デプロイなどで途中で止まったとき）
 
 // kind: design（設計書を書く）/ review（作ったツールを、設計書を書いた側が遊んで見直す。12/13 に運営者が決めた）
-// 見直しの status: waiting（頼む・見ている）→ pass（直す所がなかった）・skip（頼めない・答えが来ない）→ done（公開の判断に進めた・直しを頼んだ）
+// 見直しの status: waiting（頼む・見ている）→ pass（直す所がなかった）・skip（頼めない・答えが来ない）→ publishing（公開の判断に進めている。api_at が始めた時刻）→ done（進めた・直しを頼んだ）/ gone（見直している間に新しい版ができた）
 export type DesignJob = {
-  id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed" | "pass" | "skip"; kind: "design" | "review"; version: number | null; auto: number;
+  id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed" | "pass" | "skip" | "publishing"; kind: "design" | "review"; version: number | null; auto: number; look: string | null;
   instruction: string | null; comment: string | null; prev: string | null; job_key: string | null;
   routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; api_at: number; error: string | null;
 };
@@ -68,7 +68,7 @@ export const canStopDesign = (j: Pick<DesignJob, "project_id" | "comment" | "pre
 // fix: 運営者の指示がない依頼（アイデアを直すかは、下調べで決める）。canStop: 作らない方がよいと止めてよい依頼
 export const designRoutineExtra = (fix = false, canStop = false) => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
   1. 本物の数字・データ・確率を使う作品は、公開の情報で調べ、コードで計算して、結果の出方（人ごとにどれくらい違うか・珍しい結果がどのくらい出るか）を確かめる。だれがやってもほぼ同じ結果になるなら、差がつく所に面白さを移す
-  2. 売りの瞬間が見た目・動き・手ざわりなら、小さな HTML かコードで試作して、使えるライブラリで出せるかを確かめる（試作は送らない。分かったことを設計書に書く）
+  2. 売りの瞬間が見た目・動き・手ざわりなら、小さな HTML かコードで試作して、使えるライブラリで出せるかを確かめる（分かったことを設計書に書く。試作の HTML は、下のとおり prototype に添えてよい）
   3. 遊ぶ人として3回遊んだつもりで、選ぶ・迷う所があるか、全部押せば済む・ボタンを押すと結果が出るだけになっていないか、名乗る遊びの形の気持ちよさがあるかを確かめる。足りなければ、設計書の中で直す
 - 確かめたことは、設計書（design）の最後に「## 書く前に確かめたこと」として短く書く（調べた出典・計算の結果・試作で分かったこと）。設計書は全体で${DEV_DESIGN_MAX.toLocaleString("en-US")}文字以内
 - 売りの瞬間を確かめた試作の HTML があれば、1つだけ JSON の prototype に文字で入れてよい（${PROTOTYPE_MAX.toLocaleString("en-US")}文字まで。ツールを作るルーティンが、確かめ済みの部品（計算の式・描き方・物理の決め方など）として読む。公開はしない）${fix ? `
@@ -247,6 +247,8 @@ export async function autoDesignRoutine(opts: { fetchImpl?: Fetch; now?: number 
   if (!designRoutineOn()) for (const j of jobsIn("waiting")) toApi(j, "クラウドの Claude Code を使わない設定になっています");
   for (const j of jobsIn("waiting").filter((x) => x.routine_tries >= AUTO_TRIES && !designWorking(x, now))) toApi(j, `クラウドの Claude Code に${j.routine_tries}回頼みましたが、設計書が入りませんでした`);
   // API で書く依頼（まだ書き始めていない・止まって待っている・書き始めてから長く終わらない）を書く
+  // 見直している間に新しい版ができた依頼は、頼まずに終える
+  for (const j of jobsIn("waiting").filter(reviewStale)) db().prepare("UPDATE design_jobs SET status = 'gone', job_key = NULL WHERE id = ? AND status = 'waiting'").run(j.id);
   await finishReviews();
   for (const j of jobsIn("api").filter((x) => !x.api_at || now - x.api_at >= API_LEASE_MS)) {
     if (getSettings().killSwitch) return 0; // 書いている間に緊急停止になったら、後ろの依頼には進まない
@@ -290,14 +292,23 @@ const REVIEW_FIXES_MAX = 8;
 
 // 公開の判断の前に、見直しを頼む（prepareLp から）。頼んだら true（呼んだ側は、公開の判断に進まずに待つ）
 // 1つの案件で1回だけ。設計書のないツール・ルーティンにつながっていないときは、頼まない
-export function reviewToDesignRoutine(projectId: number, version: number, auto: boolean, instruction: string | null): boolean {
+export function reviewToDesignRoutine(projectId: number, version: number, auto: boolean, instruction: string | null, look: string[] = []): boolean {
   const p = getProject(projectId);
   if (!p || p.kind !== "tool" || !designRoutineOn() || !lastDevDesign(projectId)) return false;
   if (db().prepare("SELECT 1 FROM design_jobs WHERE project_id = ? AND kind = 'review'").get(projectId)) return false;
-  db().prepare("INSERT INTO design_jobs (project_id, kind, version, auto, instruction) VALUES (?, 'review', ?, ?, ?)").run(projectId, version, auto ? 1 : 0, instruction);
+  db().prepare("INSERT INTO design_jobs (project_id, kind, version, auto, instruction, look) VALUES (?, 'review', ?, ?, ?, ?)").run(projectId, version, auto ? 1 : 0, instruction, look.length ? JSON.stringify(look) : null);
   logEvent(projectId, "system", "design-review-queued", `作ったツール（第${version}版）を、公開の判断の前に、設計書を書いた側（クラウドの Claude Code）に遊んで見直してもらいます`);
   return true;
 }
+
+// 見直す版のツールの HTML（見直しの依頼だけ。設計書を書く依頼の合い札では読めない）。版がもう今の版でなければ null
+export function reviewToolHtml(j: DesignJob): string | null {
+  if (j.kind !== "review" || j.version === null) return null;
+  const row = db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ?").get(j.project_id, j.version) as { lp: string } | undefined;
+  return row ? (JSON.parse(row.lp) as { tool?: { html?: string } }).tool?.html ?? null : null;
+}
+// 見直している間に新しい版ができた依頼は、もう要らない（古い版の答えで、新しい版に直しを頼まないように）
+const reviewStale = (j: DesignJob) => j.kind === "review" && getProject(j.project_id)?.lp_version !== j.version;
 
 // 見直しの依頼文
 function reviewRequestText(j: DesignJob): string {
@@ -339,6 +350,10 @@ function submitRoutineReview(j: DesignJob, body: unknown): { chars: number; revi
     if (!Array.isArray(b.fixes) || !b.fixes.length || b.fixes.length > REVIEW_FIXES_MAX || !b.fixes.every((x) => typeof x === "string" && x.trim())) throw new Error(`直してほしいときは、fixes に直してほしいことを文字で1〜${REVIEW_FIXES_MAX}件書いてください`);
     fixes = b.fixes.map((x) => (x as string).trim().slice(0, 600));
   }
+  if (reviewStale(j)) {
+    db().prepare("UPDATE design_jobs SET status = 'gone', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting'").run(j.id);
+    throw new DesignJobGone();
+  }
   if (!db().prepare("UPDATE design_jobs SET status = ?, job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(b.ok ? "pass" : "done", j.id, j.job_key).changes) throw new DesignJobGone();
   if (b.ok) {
     logEvent(j.project_id, "ai", "design-review-pass", `作ったツール（第${j.version}版）を、設計書を書いた側が見直しました。直す所はありませんでした: ${summary.slice(0, 300)}`);
@@ -363,11 +378,20 @@ export function finishReviews(): Promise<void> {
   reviewChain = p.catch(() => {});
   return p;
 }
+// 公開の判断に進めている途中で止まった（再起動など）ものは、時間がたてば拾い直す（continueAfterReview は、もう判断待ち・予約があれば重ねて作らない）
 async function finishReviewsNow(): Promise<void> {
+  const now = Date.now();
+  db().prepare("UPDATE design_jobs SET status = 'pass' WHERE kind = 'review' AND status = 'publishing' AND api_at < ?").run(now - API_LEASE_MS);
   for (const j of db().prepare("SELECT * FROM design_jobs WHERE kind = 'review' AND status IN ('pass', 'skip') ORDER BY id").all() as DesignJob[]) {
     if (getSettings().killSwitch) return;
-    if (!db().prepare("UPDATE design_jobs SET status = 'done' WHERE id = ? AND status = ?").run(j.id, j.status).changes) continue;
-    await continueAfterReview(j.project_id, j.version ?? 0, !!j.auto, j.instruction).catch((e) =>
-      logEvent(j.project_id, "system", "design-review-error", `見直しのあと、公開の判断に進めませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+    if (!db().prepare("UPDATE design_jobs SET status = 'publishing', api_at = ? WHERE id = ? AND status = ?").run(Date.now(), j.id, j.status).changes) continue;
+    try {
+      await continueAfterReview(j.project_id, j.version ?? 0, !!j.auto, j.instruction, j.look ? JSON.parse(j.look) as string[] : []);
+      db().prepare("UPDATE design_jobs SET status = 'done' WHERE id = ?").run(j.id);
+    } catch (e) {
+      // 進められなかったら、元に戻して次の見回りでやり直す
+      db().prepare("UPDATE design_jobs SET status = ?, api_at = 0 WHERE id = ?").run(j.status, j.id);
+      logEvent(j.project_id, "system", "design-review-error", `見直しのあと、公開の判断に進めませんでした（次の見回りでやり直します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+    }
   }
 }

@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { dataTokenOk } from "@/lib/dataRoutine";
-import { DesignJobGone, DesignPaused, designJob, designJobOk, designRequestText, submitRoutineDesign } from "@/lib/designRoutine";
-import { getProject, type Lp } from "@/lib/loop";
+import { DesignJobGone, DesignPaused, designJob, designJobOk, designRequestText, reviewToolHtml, submitRoutineDesign } from "@/lib/designRoutine";
 import { wrapToolHtml } from "../../../../../lp-site/src/lp/toolHtml";
 import { libsForHtml } from "../../../../../lp-site/src/lp/toolLibs";
 
@@ -36,11 +35,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!dataTokenOk(req.headers.get("authorization"))) return new Response("Unauthorized", { status: 401 });
   const j = job((await params).id, req);
   if (!j) return new Response("Not found", { status: 404 });
-  // ?file=tool: 今のツールの HTML / ?file=page: 公開と同じ枠に入れたページ（ブラウザで開いて遊ぶ。作ったツールの見直しで使う）
+  // 見直しの依頼だけ: ?file=tool（見直す版のツールの HTML）/ ?file=page（公開と同じ枠に入れたページ。ブラウザで開いて遊ぶ）
   const file = new URL(req.url).searchParams.get("file");
   if (file === "tool" || file === "page") {
-    const p = getProject(j.project_id);
-    const html = p?.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+    const html = reviewToolHtml(j);
     if (!html) return new Response("Not found", { status: 404 });
     const body = file === "tool" ? html : wrapToolHtml(html, { fonts: true, libs: await libsForHtml(html) });
     return new Response(body, { headers: { "Content-Type": `${file === "tool" ? "text/plain" : "text/html"}; charset=utf-8`, "Cache-Control": "no-store" } });

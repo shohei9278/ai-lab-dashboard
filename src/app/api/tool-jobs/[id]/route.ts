@@ -40,7 +40,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
   if (file === "prototype") {
     const proto = devPrototype(p.id);
-    return proto ? text(proto, "text/html") : new Response("Not found", { status: 404 });
+    // 読むための部品なので、ダッシュボードの上で動かないよう、文字として返す
+    return proto ? new Response(proto, { headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } }) : new Response("Not found", { status: 404 });
   }
   if (file === "status") {
     // 入れたあと、チェック・動作の確かめ・紹介ページづくりがどこまで進んだか（案件の今の判断待ちと、新しい経過）
