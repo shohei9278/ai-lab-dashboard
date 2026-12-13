@@ -40,7 +40,7 @@ const PARALLEL = 6;
 export function deepAllowance(s = autoSettings()): number {
   // 人の作業待ち（人が許す仕組み・人が用意するものが要るもの）は、週の上限に数えない（別に、同時に何件までと数える）
   // 人の作業待ちから作り始めたものは、作った日ではなく「済み」にした日から数える（長く待ったものも、作り始めた週に数える）
-  const n = (db().prepare("SELECT COUNT(*) AS n FROM projects p WHERE p.deep = 1 AND p.demo = 0 AND COALESCE(p.needs_done_at, p.created_at) >= datetime('now', '-7 days') AND NOT (p.needs IS NOT NULL AND p.needs_done = 0 AND p.stage = 'idea')").get() as { n: number }).n;
+  const n = (db().prepare("SELECT COUNT(*) AS n FROM projects p WHERE p.deep = 1 AND p.demo = 0 AND p.oshi = 0 AND COALESCE(p.needs_done_at, p.oshi_decided_at, p.created_at) >= datetime('now', '-7 days') AND NOT (p.needs IS NOT NULL AND p.needs_done = 0 AND p.stage = 'idea')").get() as { n: number }).n;
   return Math.max(0, s.deepPerWeek - n);
 }
 
