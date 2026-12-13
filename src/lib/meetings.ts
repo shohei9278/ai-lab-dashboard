@@ -3,6 +3,7 @@ import { BOTTLENECK_LABEL, planProgress, type PlanRow } from "./plan";
 import type { DebateResult } from "./loop";
 import { modelInfo } from "./models";
 import type { AdhocContent } from "./adhoc";
+import { holdableBatch } from "./selectRoutine";
 
 // 会議室: AIの社員どうしのやり取りを「議事録」として並べる。新しくAIを呼ばず、今あるデータから作る
 // - アイデア会議（3社が案を出し、作者を伏せて採点し合う）
@@ -31,6 +32,8 @@ export type FollowUp = {
 export type Meeting = {
   key: string; kind: MeetingKind; at: string; title: string; attendees: string[]; conclusion: string;
   items: MeetingItem[]; projectId?: number | null; hiddenAuthors?: boolean; followUp?: FollowUp; decide?: DecideFollowUp;
+  // アイデア会議で、案件にしなかった3日以内の会議（運営者が取り置き、枠が空いたら選び直せる。selectRoutine.ts の holdBatch）
+  holdBatch?: string;
 };
 
 const jday = (d: Date) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(d);
@@ -126,6 +129,7 @@ function ideaMeetings(days: number): Meeting[] {
       key: `idea-${batch}`, kind: "idea" as const, at: list[0].at, title: `アイデア会議（${list.length}案）`,
       attendees: uniq([...list.map((c) => c.author_model), ...items.flatMap((i) => i.scores.map((s) => s.who))]),
       conclusion: won.length ? `${won.join("・")}を案件にすることに決定` : "どの案も見送り", items,
+      ...(holdableBatch(batch) ? {} : { holdBatch: batch }),
     };
   });
 }

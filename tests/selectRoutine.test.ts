@@ -4,7 +4,7 @@ import { beforeEach, test } from "node:test";
 import { GET, POST } from "../src/app/api/select-jobs/[id]/route";
 import { db, saveSettings } from "../src/lib/db";
 import { decide, getProject, makeIdeaProjects, slotCounts, type Candidate, type Idea } from "../src/lib/loop";
-import { autoSelectRoutine, finishSelectJobs, holdSelectJob, queueSelectJob, releaseHeld, selectJob, selectRoutineOn, type SelectJob } from "../src/lib/selectRoutine";
+import { autoSelectRoutine, finishSelectJobs, holdBatch, holdSelectJob, holdableBatch, queueSelectJob, releaseHeld, selectJob, selectRoutineOn, type SelectJob } from "../src/lib/selectRoutine";
 import { pendingApprovals } from "../src/lib/views";
 import { proxy } from "../src/proxy";
 import { NextRequest } from "next/server";
@@ -273,4 +273,31 @@ test("案を選ぶルーティン: 枠がいっぱいで取り置いた会議の
   db().prepare("UPDATE select_jobs SET created_at = datetime('now', '-4 days') WHERE id = ?").run(c);
   assert.equal(releaseHeld(), null);
   assert.equal(selectJob(c)!.status, "gone");
+});
+
+test("案を選ぶルーティン: 会議室から、案件にしなかった3日以内の会議の案を取り置け、枠が空いていればすぐ選び直しに回る。採点の指示は呼び出しの記録から取る", async () => {
+  db().prepare("DELETE FROM select_jobs").run();
+  const ins = (label: string, title: string, avg: number) => Number(db().prepare("INSERT INTO idea_candidates (at, batch_id, label, author_model, title, payload, avg_score, selected, practice) VALUES (datetime('now', '-1 hour'), 'm1', ?, 'gpt-6.2-sol', ?, ?, ?, 0, 0)").run(label, title, JSON.stringify({ ...base, title }), avg).lastInsertRowid);
+  const a = ins("A", "会議室の案A", 7.5);
+  ins("B", "会議室の案B", 6);
+  db().prepare("INSERT INTO idea_scores (candidate_id, scorer_model, score, reason) VALUES (?, 'claude-opus-5-5', 8, '良い')").run(a);
+  assert.equal(holdableBatch("m1"), null); // 条件は満たしている（採点の指示があるかは、取り置くときに確かめる）
+  assert.throws(() => holdBatch("m1"), /採点の指示が残っていない/);
+  db().prepare("INSERT INTO ai_traces (at, purpose, model_id, system, input, output, input_chars, output_chars) VALUES (datetime('now', '-58 minutes'), 'アイデアの採点', 'gpt-6.2-sol', '採点の決まり（会議室）', '案と材料（会議室）', '{}', 1, 1)").run();
+  const r = holdBatch("m1");
+  assert.equal(r.released, true); // 枠が空いているので、すぐ選び直しに回る
+  const j = selectJob(r.jobId)!;
+  assert.equal(j.status, "waiting");
+  assert.equal(j.scoring_system, "採点の決まり（会議室）");
+  const c = JSON.parse(j.ctx) as { batch: string; kept: string[]; candidates: Candidate[] };
+  assert.equal(c.batch, "m1");
+  assert.deepEqual(c.kept, ["A"]);
+  assert.equal(c.candidates.find((x) => x.label === "A")!.peerAvg, 8);
+  assert.match(holdableBatch("m1")!, /もう取り置いた/); // 2回は取り置けない
+  assert.throws(() => holdBatch("m1"), /もう取り置いた/);
+  // 案件にした会議・3日より前の会議は取り置けない
+  db().prepare("INSERT INTO idea_candidates (at, batch_id, label, author_model, title, payload, avg_score, selected, practice) VALUES (datetime('now', '-4 days'), 'm2', 'A', 'gpt-6.2-sol', '古い案', '{}', 7, 0, 0)").run();
+  assert.match(holdableBatch("m2")!, /3日より前/);
+  db().prepare("INSERT INTO idea_candidates (at, batch_id, label, author_model, title, payload, avg_score, selected, practice) VALUES (datetime('now'), 'm3', 'A', 'gpt-6.2-sol', '選んだ案', '{}', 7, 1, 0)").run();
+  assert.match(holdableBatch("m3")!, /もう案件を作って/);
 });
