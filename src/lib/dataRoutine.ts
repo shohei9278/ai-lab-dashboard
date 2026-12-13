@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { isObj } from "./ai";
 import { db, getSettings, type ApprovalRow } from "./db";
+import { checkText, judgeData } from "./dataCheck";
 import { capRows, cleanRows, cleanSources, type DeepRow, type DeepSource, type DeepSpec } from "./deep";
 import { notifyHuman } from "./liveNotify";
 import { getProject, logEvent, projectTitle } from "./loop";
@@ -37,7 +38,8 @@ export function dataTokenOk(header: string | null): boolean {
 
 // データの確認待ちの中身。specId: 決めた項目（データはまだない）。waiting: routine = クラウドが作る / human = 人が表から入れる。dataId: 確かめるデータ
 // jobKey: 頼むたびに作る合い札（のハッシュ）。fireErrors・fireRetryAt: 続けて起動できなかった回数と、次に試す時刻
-export type DataWait = { specId?: number; waiting?: "routine" | "human"; failed?: string; comment?: string; dataId?: number; error?: string; jobKey?: string; fireErrors?: number; fireRetryAt?: number };
+// prevDataId: 修正を指示された前の版のデータ（作り直すときに、前の版を元にして、指示された所だけ直してもらう）
+export type DataWait = { specId?: number; waiting?: "routine" | "human"; failed?: string; comment?: string; dataId?: number; prevDataId?: number; error?: string; jobKey?: string; fireErrors?: number; fireRetryAt?: number };
 export const dataWait = (payload: string | null | undefined): DataWait => { try { const v = JSON.parse(payload ?? "{}") as unknown; return isObj(v) ? (v as DataWait) : {}; } catch { return {}; } };
 // 合い札と起動の記録を除いた中身（undefined にした項目は、JSON にすると消える）
 const plainWait = (w: DataWait): DataWait => ({ ...w, jobKey: undefined, fireErrors: undefined, fireRetryAt: undefined });
@@ -54,6 +56,8 @@ export function dataJobOk(a: Row, key: string | null): boolean {
   const want = dataWait(a.payload).jobKey;
   return forRoutine(a) && !!key && !!want && crypto.timingSafeEqual(Buffer.from(hash(key)), Buffer.from(want));
 }
+// 中身の確かめに通らなかった（problems: 問題の名前の全部。入口が 400 と一緒に返す）
+export class DataCheckError extends Error { constructor(message: string, readonly problems: string[]) { super(message); } }
 // 依頼が、もう処理されている（人が先に入れた・人に回した など）
 export class DataJobGone extends Error { constructor() { super("この依頼は、もう処理されています"); } }
 
@@ -62,6 +66,16 @@ export function specOf(id: number | undefined): DeepSpec | null {
   return r ? (JSON.parse(r.spec) as DeepSpec) : null;
 }
 
+// 修正を指示された前の版の行と、その版で同じものを表した key（同じ案件のものだけ）
+export function prevDataOf(a: Pick<ApprovalRow, "project_id" | "payload">): { rows: DeepRow[]; id?: string } | null {
+  const id = dataWait(a.payload).prevDataId;
+  const r = id ? (db().prepare("SELECT spec, rows FROM deep_data WHERE id = ? AND project_id = ?").get(id, a.project_id) as { spec: string; rows: string } | undefined) : undefined;
+  if (!r) return null;
+  const rows = JSON.parse(r.rows) as DeepRow[];
+  return rows.length ? { rows, id: (JSON.parse(r.spec) as DeepSpec).check?.id } : null;
+}
+export const prevRowsOf = (a: Pick<ApprovalRow, "project_id" | "payload">) => prevDataOf(a)?.rows ?? null;
+
 const sourceLines = (xs: DeepSource[] | undefined) => (xs ?? []).map((s) => `- ${s.name}${s.url ? ` ${s.url}` : ""}${s.use ? `（${s.use}）` : ""}`).join("\n");
 
 // ルーティンが読む依頼文
@@ -69,6 +83,8 @@ export function dataRequestText(a: ApprovalRow): string {
   const p = getProject(a.project_id)!;
   const w = dataWait(a.payload);
   const spec = specOf(w.specId)!;
+  const prevData = prevDataOf(a);
+  const prev = prevData?.rows ?? null;
   return `案件 #${p.id}「${p.title}」のツールで使うデータを作ってください。
 
 ## ツール
@@ -87,7 +103,9 @@ ${spec.goal || "（決めていない。ツールの機能から考える）"}
 ${sourceLines(spec.sources) || "（挙がっていない。公開の表がないか探し、なければ見立てとして作る）"}
 
 ## データの説明（設計した AI の言葉）
-${spec.note}${w.comment ? `\n\n## 運営者の修正の指示\n${w.comment}` : ""}`;
+${spec.note}${w.comment ? `\n\n## 運営者の修正の指示\n${w.comment}` : ""}${prev ? `\n\n## 前の版のデータ（${prev.length.toLocaleString("en-US")}件）
+運営者が修正を指示した前の版です。この依頼文と同じ呼び出しに \`?prev=1\` を付けると（\`GET $LAB_DASHBOARD_URL/api/data-jobs/${a.id}?prev=1\`。合言葉と合い札も同じに付ける）、\`{"rows": [...]}\` で読めます。大きいので、画面に出さずにファイルに保存し、コードで読んでください。
+前の版を元にして、修正の指示と、下の項目の変更に要る所だけを直します。指示にないもの（品物・行・値）は、前の版から消したり変えたりしません。` : ""}${checkText(spec.check, !!prev, prevData?.id)}`;
 }
 
 // 確認待ちを1件、ルーティンに頼む
@@ -174,13 +192,17 @@ export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number
   if (clean.length !== body.rows.length) throw new Error(`形に合わない行が${body.rows.length - clean.length}件あります（全部の key があるか・最初の項目 ${spec.fields[0].key} が空でないか・値が文字か数か真偽か）`);
   const rows: DeepRow[] = capRows(clean);
   if (rows.length !== clean.length) throw new Error(`${clean.length}件のうち${clean.length - rows.length}件が、同じ行の重なりか、上限（${TOOL_DATA_ROWS_MAX}件・${TOOL_DATA_MAX}文字）を超えています`);
+  // 中身の確かめ（単位がそろっているか・値の跳ね・件数の少なさ・抜け・前の版から消えたもの。dataCheck.ts）
+  const judged = judgeData(rows, spec.check, prevDataOf(a), body.explained);
+  if ("error" in judged) throw new DataCheckError(judged.error, judged.problems);
   const sources = cleanSources(body.sources);
   if (Array.isArray(body.sources) && sources.length !== body.sources.length) throw new Error("sources は、name・url（https）・license・use を書いたものを5つまでにしてください");
   if (spec.sources?.length && !sources.length) throw new Error("公開の表から作るデータなので、sources に出どころを書いてください");
   if (sources.some((s) => !s.url || !s.license)) throw new Error("sources の url（https）と license（使ってよい条件）は、どれにも書いてください");
   const checks = str(body.checks, 800);
   if (!checks) throw new Error("checks に、件数・抜け・値の確かめ方と、確かめられなかったことを書いてください");
-  const full: DeepSpec = { ...spec, sources: spec.sources, from: { sources, checks, credit: str(body.credit, 200) } };
+  const explained = Object.keys(judged.explained).length ? { explained: judged.explained } : {};
+  const full: DeepSpec = { ...spec, sources: spec.sources, from: { sources, checks, credit: str(body.credit, 200), ...explained } };
   db().transaction(() => {
     const dataId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows) VALUES (?, ?, ?)").run(a.project_id, JSON.stringify(full), JSON.stringify(rows)).lastInsertRowid);
     const n = db().prepare("UPDATE approvals SET payload = ?, proposal = ?, reason = ? WHERE id = ? AND status = 'pending' AND payload IS ?").run(

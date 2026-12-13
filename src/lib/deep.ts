@@ -1,5 +1,6 @@
 import { callJson, isObj, isStr } from "./ai";
 import { autoSettings } from "./autopilot";
+import { JUMP_RATIO, cleanCheck, type DeepCheck } from "./dataCheck";
 import { db } from "./db";
 import { external } from "./untrusted";
 import { TOOL_DATA_MAX, TOOL_DATA_ROWS_MAX } from "../../lp-site/src/lp/content";
@@ -12,8 +13,9 @@ import { TOOL_DATA_MAX, TOOL_DATA_ROWS_MAX } from "../../lp-site/src/lp/content"
 export type DeepField = { key: string; label: string; kind: "fact" | "view" };
 // sources: 使えそうな公開の表（設計した AI が挙げた候補）/ goal: 要る件数と、抜けてはいけないもの
 // from: データの出どころ（クラウドの Claude Code か人が入れたもの）。checks: 確かめたこと・credit: ツールの画面に出す出典
+// explained: 受け取るときの確かめ（check。dataCheck.ts）で見つかり、ルーティンが理由を書いて通したもの（{"跳ね:milk:2011": "理由"}）
 export type DeepSource = { name: string; url: string; license: string; use: string };
-export type DeepSpec = { fields: DeepField[]; groups: string[]; per_group: string; note: string; sources?: DeepSource[]; goal?: string; from?: { sources: DeepSource[]; checks: string; credit: string } };
+export type DeepSpec = { fields: DeepField[]; groups: string[]; per_group: string; note: string; sources?: DeepSource[]; goal?: string; check?: DeepCheck; from?: { sources: DeepSource[]; checks: string; credit: string; explained?: Record<string, string> } };
 
 // 公開の表の一覧を、決めた形にそろえる（名前のないものは捨てる。URL は https だけ。5つまで）
 export function cleanSources(v: unknown): DeepSource[] {
@@ -26,7 +28,7 @@ export function cleanSources(v: unknown): DeepSource[] {
 export function dataFactsText(d: { spec: DeepSpec; rows: DeepRow[] } | null): string {
   if (!d) return "";
   const f = d.spec.from;
-  return `\n実際に使うデータ（人が承認したもの。window.labData）: ${d.rows.length}件。項目: ${d.spec.fields.map((x) => `${x.label}（${x.key}）`).join("・")}${f?.checks ? `\nデータの確かめ（抜け・注意。ないものがあるときに困らない作りにする）:\n${external(f.checks)}` : ""}${f?.credit ? `\nツールの画面に、次の出典を必ず小さく出す（データを使う条件。文は変えない）:\n${external(f.credit)}` : ""}`;
+  return `\n実際に使うデータ（人が承認したもの。window.labData）: ${d.rows.length}件。項目: ${d.spec.fields.map((x) => `${x.label}（${x.key}）`).join("・")}${f?.checks ? `\nデータの確かめ（抜け・注意。ないものがあるときに困らない作りにする）:\n${external(f.checks)}` : ""}${f?.explained && Object.keys(f.explained).length ? `\nデータの中で、値が大きく飛ぶ所・件数が少ないものなどの理由（調べ方が変わった所は、画面で小さく断る）:\n${external(Object.entries(f.explained).slice(0, 40).map(([k, v]) => `${k}: ${v}`).join("\n"))}${Object.keys(f.explained).length > 40 ? `\n（ほか${Object.keys(f.explained).length - 40}件は省いた。データの確認の画面で読める）` : ""}` : ""}${f?.credit ? `\nツールの画面に、次の出典を必ず小さく出す（データを使う条件。文は変えない）:\n${external(f.credit)}` : ""}`;
 }
 export type DeepRow = Record<string, string | number | boolean>;
 
@@ -209,14 +211,20 @@ export async function designDeepData(p: DataProject, comment?: string, prev?: De
 - グループは、名前を見ただけで中身を自分で挙げられる分け方にする（例: 都道府県・読みの行（あ行・か行）・分野）。「公式の表の何番目から何番目」のような、表の並び順や位置の範囲では分けない（位置は確かめられず、中身を挙げられない）
 - sources: 公的な表・公開のデータベースなど、正しい答えが決まっている一覧から作れるデータなら、元にできる公開の表を、使いやすい順に5つまで書く（name＝正式な名前、url＝ダウンロードや説明のページ。確かな https の URL だけで、分からなければ空、license＝使ってよい条件。分からなければ空、use＝どの項目に使うか）。AI が書くより、表から作るほうが正しい。遊びのための見立てが中心で、元になる表がないデータは [] にする
 - goal: 要る件数と、抜けてはいけないもの（例: 4〜100年前のどの年にも1件以上・47都道府県の全部）。ツールの売りが成り立たなくなる抜けを、数えられる形で書く
+- check: できたデータを、受け取るときにコードで確かめるための指定。同じもの（品物など）が何行にも出るデータで書く。1つのものが1行だけのデータなら省く
+  - id: 同じものを表す key（例: 品物ID）
+  - same: 同じ id の中で、どの行も同じ値になるはずの key（例: 単位。年によって単位が変わると、比べられなくなる）
+  - order と value: 同じ id の中を並べる key（例: 年）と、並べて比べる数の key（例: 値段）。前の行から${JUMP_RATIO}倍を超えて上がる・下がる所を確かめる
+  - must: 抜けると売りが成り立たなくなるもの（どれかの行の値に含まれる言葉。例: 銭湯・はがき）。30個まで
 - 全体で${TOOL_DATA_ROWS_MAX}件まで
 ${RULES}
-形式: {"fields":[{"key":"name","label":"市町村名","kind":"fact"},{"key":"mood","label":"町の雰囲気（見立て）","kind":"view"}],"groups":["北海道（道央）","青森県"],"per_group":"各グループで1件ずつ出すもの（例: そのグループの全市町村）","sources":[{"name":"","url":"","license":"","use":""}],"goal":"","note":"このデータの説明。どこが事実で、どこが見立てか"}`,
+形式: {"fields":[{"key":"name","label":"市町村名","kind":"fact"},{"key":"mood","label":"町の雰囲気（見立て）","kind":"view"}],"groups":["北海道（道央）","青森県"],"per_group":"各グループで1件ずつ出すもの（例: そのグループの全市町村）","sources":[{"name":"","url":"","license":"","use":""}],"goal":"","check":{"id":"","same":[],"order":"","value":"","must":[]},"note":"このデータの説明。どこが事実で、どこが見立てか"}`,
     user: `ツール名: ${p.title}\n対象: ${p.target}\n何ができるツールか: ${p.solution}\n要るデータ（アイデアに書かれたもの）: ${p.deep_need ?? "（書かれていない）"}${prev ? `\n\n前の設計:\n${JSON.stringify(prev)}` : ""}${comment ? `\n\n人の修正指示: ${comment}` : ""}`,
     validate: isDeepSpec,
   });
   // 前のデータの出どころ（from）は引き継がない（作り直すデータのものではないため）
-  return { fields: spec.fields, groups: spec.groups, per_group: spec.per_group, note: spec.note, sources: cleanSources(spec.sources), goal: typeof spec.goal === "string" ? spec.goal.trim().slice(0, 400) : "" };
+  const check = cleanCheck(spec.check, spec.fields);
+  return { fields: spec.fields, groups: spec.groups, per_group: spec.per_group, note: spec.note, sources: cleanSources(spec.sources), goal: typeof spec.goal === "string" ? spec.goal.trim().slice(0, 400) : "", ...(check ? { check } : {}) };
 }
 
 // 決めた項目で、グループごとに API の AI に中身を書かせる（公開の表がなく、クラウドの Claude Code にもつながっていないときだけ。書く量が多いので、1回 数百円かかる）
