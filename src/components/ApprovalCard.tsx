@@ -23,6 +23,8 @@ export type ApprovalView = {
     // goal: 要る件数と抜けてはいけないもの / from: 出どころと確かめたこと / sources・wait: まだデータがないときの、使えそうな公開の表と、待っている相手（dataRoutine.ts）
     goal?: string; from?: { sources: DataSource[]; checks: string; credit: string; explained?: Record<string, string> }; sources?: DataSource[];
     wait?: { kind: "routine"; at: string | null; working: boolean; url: string | null } | { kind: "human"; failed?: string } };
+  // アイデアの採用で、設計書を書くルーティンが、書く前の下調べで「作らない方がよい」と止めたもの（理由は reason）
+  stop?: true;
   // じっくり案件の開発待ち（Claude Code で作る）。設計書と依頼文は運営者にだけ入る
   dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: { name: string; url: string; bytes: number }[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
   // 公開の承認で、ツールに添えた決まり（運営者にだけ入る）。承認すると、今のコードとこの決まりの組み合わせを承認する（toolAi.ts）
@@ -56,6 +58,7 @@ export type ApprovalView = {
 
 const KIND = {
   idea: { label: "アイデアの採用", approve: "このアイデアで進める", after: "承認すると、AIがLP（動くツールの場合はツール本体も）を作ります。", busy: "AIが作っています…" },
+  stop: { label: "下調べで止めた案", approve: "このまま作る", after: "承認すると、止めずに設計書を書きます。修正を指示すると、指示に沿って設計書を書きます（アイデアも合わせて直します）。却下すると見送ります。", busy: "処理しています…" },
   data: { label: "データの確認", approve: "このデータで作る", after: "承認すると、AIがこのデータを使ってツールを作ります（そのあと、公開の承認があります）。修正を指示すると、データを作り直します。", busy: "AIがツールを作っています…" },
   dev: { label: "開発（Claude Code）", approve: "", after: "依頼文を Claude Code に貼って作り、できたツールのHTMLを入れると、チェック・動作の確かめ・紹介ページづくりをして、公開の判断待ちに出します。修正を指示すると、AIが設計書を直します（指示でツールの中身が変わるときは、案件の解決策・名前なども合わせて直します）。", busy: "処理しています…" },
   publish: { label: "公開", approve: "公開して集客を始める", after: "承認すると公開されて「集客中」になります（広告の出稿は手動）。", busy: "処理しています…" },
@@ -88,7 +91,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const scheduling = when === "time";
   const [publishAt, setPublishAt] = useState("");
   const publishAtJst = scheduling && publishAt ? toJst(publishAt) : undefined;
-  const k = KIND[a.kind];
+  const k = a.stop ? KIND.stop : KIND[a.kind];
 
   // 時刻を決めて公開するのに、時刻が日本時間に直せないときは、承認を送らない（時刻なしで送ると、すぐ公開になるため。PR #285 の ai-review の指摘）
   const badTime = scheduling && !publishAtJst;
@@ -110,7 +113,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
       <div>
         <div className="text-xs text-muted">AIの提案</div>
         <h3 className="font-bold">{a.proposal}</h3>
-        <p className="mt-1 text-sm text-ink-2">{shortReason(a)}</p>
+        <p className={`mt-1 text-sm text-ink-2${a.stop ? " whitespace-pre-wrap" : ""}`}>{shortReason(a)}</p>
       </div>
 
       {a.kind === "idea" && (

@@ -3,7 +3,7 @@ import { GuardError } from "./ai";
 import { dataTokenSet } from "./dataRoutine";
 import { db, getSettings } from "./db";
 import { notifyHuman } from "./liveNotify";
-import { DEV_DESIGN_MAX, devDesignOutOk, devDesignPrompt, devDesignResult, getProject, logEvent, projectTitle, saveDevRequest, writeDevDesign } from "./loop";
+import { DEV_DESIGN_MAX, PRECHECK_STOP_MAX, askAfterPrecheck, continuedAfterStop, devDesignOutOk, devDesignPrompt, devDesignResult, getProject, logEvent, projectTitle, saveDevRequest, writeDevDesign } from "./loop";
 import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 
 // ツールの設計書を、クラウドの Claude Code（ルーティン「案件の設計書を書く」）に書いてもらう（12/13 に運営者が決めた）
@@ -56,13 +56,20 @@ export function queueDesignJob(projectId: number, o: { instruction?: string; com
   return id;
 }
 
+// 書く前の下調べで「作らない方がよい」と止めてよい依頼か（12/13 に運営者が決めた）
+// 止めてよいのは、最初の設計書だけ。運営者の指示で書く・前の設計書を直す・運営者が止めた案をこのまま作ると決めたあとは、止めずに書く
+export const canStopDesign = (j: Pick<DesignJob, "project_id" | "comment" | "prev">) => !j.comment && !j.prev && !continuedAfterStop(j.project_id);
+
 // ルーティンに足して頼むこと（API の設計担当と同じ指示の、あとに付ける）
 // 関数にしている: loop.ts と互いに読み込むので、読み込みの途中で loop.ts の値（DEV_DESIGN_MAX）を使わないように
-export const designRoutineExtra = () => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
+// fix: 運営者の指示がない依頼（アイデアを直すかは、下調べで決める）。canStop: 作らない方がよいと止めてよい依頼
+export const designRoutineExtra = (fix = false, canStop = false) => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
   1. 本物の数字・データ・確率を使う作品は、公開の情報で調べ、コードで計算して、結果の出方（人ごとにどれくらい違うか・珍しい結果がどのくらい出るか）を確かめる。だれがやってもほぼ同じ結果になるなら、差がつく所に面白さを移す
   2. 売りの瞬間が見た目・動き・手ざわりなら、小さな HTML かコードで試作して、使えるライブラリで出せるかを確かめる（試作は送らない。分かったことを設計書に書く）
   3. 遊ぶ人として3回遊んだつもりで、選ぶ・迷う所があるか、全部押せば済む・ボタンを押すと結果が出るだけになっていないか、名乗る遊びの形の気持ちよさがあるかを確かめる。足りなければ、設計書の中で直す
-- 確かめたことは、設計書（design）の最後に「## 書く前に確かめたこと」として短く書く（調べた出典・計算の結果・試作で分かったこと）。設計書は全体で${DEV_DESIGN_MAX.toLocaleString("en-US")}文字以内
+- 確かめたことは、設計書（design）の最後に「## 書く前に確かめたこと」として短く書く（調べた出典・計算の結果・試作で分かったこと）。設計書は全体で${DEV_DESIGN_MAX.toLocaleString("en-US")}文字以内${fix ? `
+- 下調べで、アイデアの芯（名前・困りごと・何ができるか・作り込む所・仮説）が弱い・ずれていると分かり、直せば面白くなるなら、直してから設計書を書き、JSON に "idea": {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）を足す。誰向けとねらいは変えない。直した値は、元の文の書き方（長さ・無料・登録なしなどの決まり）に合わせる。直したことと理由は「## 書く前に確かめたこと」に書く。直さないときは idea を書かない` : ""}${canStop ? `
+- 直しても面白くならないと分かったとき（だれがやっても結果がほぼ同じで差を付ける所がない・名乗る遊びの形が出せない・要る本物のデータが手に入らない など）は、設計書を書かずに {"stop":"作らない方がよい理由"} だけを POST する（${PRECHECK_STOP_MAX.toLocaleString("en-US")}文字以内。確かめたこと・数字・出典を入れる）。運営者が、このまま作る・直して作る・見送るを決める。直せば良くなる見込みがあるなら、止めずに直して書く` : ""}
 - 答えは、上の「出力はJSONのみ」の形の JSON を、本文として POST する`;
 
 // ルーティンが読む依頼文
@@ -78,23 +85,26 @@ ${system}
 ${user}
 
 ## クラウドで書くときに足すこと
-${designRoutineExtra()}`;
+${designRoutineExtra(!j.comment, canStopDesign(j))}`;
 }
 
 // ルーティンが書いた設計書を入れ、開発待ちにする。形が合わなければ理由を投げる（直して入れ直せる）
 // 緊急停止の間は、依頼も合い札も変えずに断る（止めたのを解いたら、入れ直せる）
 export class DesignPaused extends Error { constructor() { super("緊急停止中です。依頼は消えていません。しばらくしてから入れ直してください"); } }
 
-export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: number } {
+export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: number; stopped?: true } {
   const p = getProject(j.project_id);
   if (!p) throw new DesignJobGone();
   if (getSettings().killSwitch) throw new DesignPaused();
+  if (typeof body === "object" && body !== null && !Array.isArray(body) && Object.hasOwn(body, "stop")) return stopRoutineDesign(j, body as { stop: unknown; design?: unknown });
   const comment = j.comment ?? undefined;
   const spread = p.aim === "spread" && p.kind === "tool";
-  if (!devDesignOutOk(body, spread, comment)) {
-    throw new Error(`JSON の形が違います。design（設計書の文字・空でない）${spread ? "・moment（what・real・how・checks がちょうど3つ・missing）" : ""}${comment ? "・idea（直す項目だけの {} か null）" : ""}を書いてください`);
+  // 運営者の指示がない依頼では、下調べに合わせてアイデアを直してよい（書いたなら形を確かめる）
+  const mayIdea = !comment;
+  if (!devDesignOutOk(body, spread, comment, mayIdea)) {
+    throw new Error(`JSON の形が違います。design（設計書の文字・空でない）${spread ? "・moment（what・real・how・checks がちょうど3つ・missing）" : ""}${comment ? "・idea（直す項目だけの {} か null）" : "（idea を書くなら、決めた項目名の文字だけ）"}を書いてください`);
   }
-  const out = devDesignResult(body, spread, comment);
+  const out = devDesignResult(body, spread, comment, mayIdea);
   db().transaction(() => {
     // クラウドの作業はこれで終わったので、作業中の枠（routine_at）も空ける
     if (!db().prepare("UPDATE design_jobs SET status = 'done', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(j.id, j.job_key).changes) throw new DesignJobGone();
@@ -102,6 +112,21 @@ export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: numbe
     logEvent(j.project_id, "ai", "design-routine-done", `クラウドの Claude Code（ルーティン）が、設計書を書きました（${out.design.length.toLocaleString("en-US")}文字）`);
   })();
   return { chars: out.design.length };
+}
+
+// 下調べで「作らない方がよい」と止めたとき: 依頼を終え、運営者の判断待ちに出す（止めてよい依頼だけ）
+function stopRoutineDesign(j: DesignJob, body: { stop: unknown; design?: unknown }): { chars: number; stopped: true } {
+  if (Object.hasOwn(body, "design")) throw new Error("stop と design は、どちらか一方だけを書いてください");
+  if (!canStopDesign(j)) throw new Error("この依頼では止められません（運営者の指示で書く・前の設計書を直す・運営者がこのまま作ると決めた案件）。設計書を書いてください");
+  const reason = typeof body.stop === "string" ? body.stop.trim() : "";
+  if (!reason) throw new Error("stop には、作らない方がよい理由を文字で書いてください");
+  if (reason.length > PRECHECK_STOP_MAX) throw new Error(`stop は${PRECHECK_STOP_MAX.toLocaleString("en-US")}文字以内にしてください（今は${reason.length.toLocaleString("en-US")}文字）`);
+  db().transaction(() => {
+    if (!db().prepare("UPDATE design_jobs SET status = 'done', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(j.id, j.job_key).changes) throw new DesignJobGone();
+    logEvent(j.project_id, "ai", "design-routine-stop", "クラウドの Claude Code（ルーティン）が、設計書を書く前の下調べで、作らない方がよいと判断しました。運営者の判断待ちに出します");
+    askAfterPrecheck(j.project_id, reason);
+  })();
+  return { chars: 0, stopped: true };
 }
 
 // ルーティンで書けなかったとき、API の AI で書く依頼にする（これ以降、ルーティンには頼まない）

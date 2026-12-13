@@ -219,6 +219,17 @@ export function askDecision(projectId: number, proposal: string, reason: string,
   })();
 }
 
+// 設計書を書くルーティンが、書く前の下調べで「作らない方がよい」と止めたとき、運営者の判断待ちに出す（12/13 に運営者が決めた。designRoutine.ts）
+// アイデアの採用の判断待ちとして出す。承認: このまま作る（もう止めずに設計書を書く）・修正の指示: 指示に沿って設計書を書く・却下: 見送る
+export const PRECHECK_STOP_MAX = 1500;
+export function askAfterPrecheck(projectId: number, reason: string): number {
+  return addApproval(projectId, "idea", `「${getProject(projectId)!.title}」を作るか決める（下調べで、作らない方がよいと出ました）`,
+    `クラウドの Claude Code が、設計書を書く前に下調べをして、作らない方がよいと判断しました: ${reason}`, { stop: true });
+}
+// 運営者が、下調べで止めた案をこのまま作ると決めたか（決めたあとは、もう止めない）
+export const continuedAfterStop = (projectId: number) =>
+  !!db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'idea' AND status = 'approved' AND json_extract(payload, '$.stop') = 1").get(projectId);
+
 // AIが作業中の案件（このサーバーの中だけで持つ。途中でサーバーが止まると消えるので、そのときは「止まっている」扱いになる）
 const gBuilding = globalThis as unknown as { __aiLabBuilding?: Map<number, { what: string; since: number }> };
 const building = (gBuilding.__aiLabBuilding ??= new Map());
@@ -1146,7 +1157,8 @@ export function parseIdeaRevision(v: unknown): IdeaRevision | null | undefined {
 }
 
 // 直した中身を案件に入れ、前の値を経過に残す。変えた項目の名前を返す（変えたものがなければ空）
-export function applyIdeaRevision(projectId: number, idea: IdeaRevision | null): string[] {
+// why: 直した訳（経過に出す）。運営者の指示のときと、設計書を書くルーティンが下調べで直したときで変える
+export function applyIdeaRevision(projectId: number, idea: IdeaRevision | null, why = "設計を直す指示に合わせて"): string[] {
   if (!idea) return [];
   const p = getProject(projectId)!;
   const changed = (Object.keys(IDEA_REVISE_FIELDS) as (keyof IdeaRevision)[])
@@ -1161,7 +1173,7 @@ export function applyIdeaRevision(projectId: number, idea: IdeaRevision | null):
   // problem の欄の名前は、画面やAIへの指示と同じく、ねらいで変える（PR #109 の ai-review の指摘）
   const fieldLabel = (k: keyof IdeaRevision) => (k === "problem" ? problemLabel(p.aim) : IDEA_REVISE_FIELDS[k].label);
   const before = changed.map((k) => `前の${fieldLabel(k)}: ${p[k] ?? "（なし）"}`).join(" / ");
-  logEvent(projectId, "ai", "idea-revise", `設計を直す指示に合わせて、案件の${changed.map(fieldLabel).join("・")}も直しました（${before}）`);
+  logEvent(projectId, "ai", "idea-revise", `${why}、案件の${changed.map(fieldLabel).join("・")}も直しました（${before}）`);
   return changed;
 }
 
@@ -1214,16 +1226,19 @@ ${SIMILAR_DESIGN_HEAD}
 }
 
 // 設計書を書く AI（またはクラウドの Claude Code）の答えを確かめる。足りない・形が違う答えは受け取らない
-export function devDesignOutOk(v: unknown, spread: boolean, comment?: string): v is { design: string; idea?: unknown; moment?: unknown } {
-  return isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!spread || parseMoment((v as { moment?: unknown }).moment) !== null) && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined));
+// mayIdea: 指示がなくても、アイデアを直してよい（設計書を書くルーティンが、書く前の下調べで直すとき。designRoutine.ts）。書いたなら形を確かめる
+export function devDesignOutOk(v: unknown, spread: boolean, comment?: string, mayIdea = false): v is { design: string; idea?: unknown; moment?: unknown } {
+  if (!(isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!spread || parseMoment((v as { moment?: unknown }).moment) !== null))) return false;
+  if (comment) return Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined;
+  return !mayIdea || !Object.hasOwn(v, "idea") || parseIdeaRevision(v.idea) !== undefined;
 }
 
 // 答えから、設計書・直したアイデア・売りの瞬間を取り出す
 // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
 // 売りの瞬間は、設計書の先頭に付ける（「広がる」のツールで、欠けている・確かめが3つない答えは、上で受け取らずに書き直させる。公開前の確かめができなくなるため。PR #357 の ai-review の指摘）
-export function devDesignResult(out: { design: string; idea?: unknown; moment?: unknown }, spread: boolean, comment?: string): { design: string; idea: IdeaRevision | null; moment: Moment | null } {
+export function devDesignResult(out: { design: string; idea?: unknown; moment?: unknown }, spread: boolean, comment?: string, mayIdea = false): { design: string; idea: IdeaRevision | null; moment: Moment | null } {
   const moment = spread ? parseMoment(out.moment) : null;
-  return { design: `${moment ? `${momentText(moment)}\n\n` : ""}${out.design.trim().slice(0, DEV_DESIGN_MAX)}`, idea: comment ? parseIdeaRevision(out.idea) ?? null : null, moment };
+  return { design: `${moment ? `${momentText(moment)}\n\n` : ""}${out.design.trim().slice(0, DEV_DESIGN_MAX)}`, idea: comment || mayIdea ? parseIdeaRevision(out.idea) ?? null : null, moment };
 }
 
 export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null; moment: Moment | null }> {
@@ -1247,7 +1262,7 @@ export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: str
 // 設計書は前のまま（失敗したら元の開発待ちに戻す）という食い違いが残るため（PR #109 の ai-review の指摘）
 export function saveDevRequest(projectId: number, design: string, idea: IdeaRevision | null, instruction?: string, comment?: string, moment?: Moment | null) {
   db().transaction(() => {
-    applyIdeaRevision(projectId, idea);
+    applyIdeaRevision(projectId, idea, comment ? undefined : "設計書を書く前の下調べで分かったことに合わせて");
     // 設計書を書いた（書き直した）ときは、売りの瞬間も入れ替える（公開前の確かめに使う。lookCheck.ts）。前の設計書を使うときは、そのまま
     if (moment !== undefined) db().prepare("UPDATE projects SET moment = ? WHERE id = ?").run(moment ? JSON.stringify(moment) : null, projectId);
     if (moment?.missing) logEvent(projectId, "ai", "design-missing", `設計書: 売りの瞬間を出すのに、使える作り方では足りないもの: ${moment.missing}`);
@@ -3506,6 +3521,15 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   }
   if (a.kind === "idea") {
     if (action === "reject") return setStage(pid, "rejected");
+    // 下調べで止めた案への修正の指示は、設計書を書く指示として渡す（指示がなくなると、また同じ理由で止まるため）
+    // 書けなかったら、元の判断待ちに戻す（開発待ちの修正の指示と同じ）
+    if (action === "revise" && (JSON.parse(a.payload ?? "{}") as { stop?: boolean }).stop) {
+      return requestDev(pid, undefined, comment).catch((e) => {
+        db().prepare("UPDATE approvals SET status = 'pending', comment = NULL, decided_at = NULL WHERE id = ?").run(approvalId);
+        logEvent(pid, "system", "dev-error", "設計書を書けなかったため、元の判断待ちに戻しました（もう一度指示できます）");
+        throw e;
+      });
+    }
     return prepareLp(pid, action === "revise" ? comment : undefined);
   }
   if (a.kind === "publish") {
