@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { DataJobGone, dataJobOk, dataRequestText, dataTokenOk, prevRowsOf, submitRoutineData } from "@/lib/dataRoutine";
+import { DataCheckError, DataJobGone, dataJobOk, dataRequestText, dataTokenOk, prevRowsOf, submitRoutineData } from "@/lib/dataRoutine";
 import { db, type ApprovalRow } from "@/lib/db";
 
 // 案件のデータを作るルーティン（クラウドの Claude Code）専用の入口（dataRoutine.ts・docs/routine-data-build.md）
@@ -55,6 +55,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ accepted: true, ...submitRoutineData(a, body) }, { status: 202 });
   } catch (e) {
     if (e instanceof DataJobGone) return NextResponse.json({ error: e.message }, { status: 404 });
+    if (e instanceof DataCheckError) return NextResponse.json({ error: e.message, problems: e.problems }, { status: 400 });
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
   }
 }

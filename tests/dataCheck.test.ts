@@ -34,16 +34,16 @@ test("中身の確かめ: 単位の混ざりは理由では通さず、跳ね・
     r("subway", 2023, 180), // 件数が少ない
   ];
   const keys = dataProblems(rows, CHECK, { rows: [r("taxi", 2017, 410), r("egg", 1961, 88)] }).map((p) => p.key);
-  assert.deepEqual(keys.sort(), ["そろわない:egg:unit", "少ない:subway", "抜け:銭湯", "消えた:taxi", "跳ね:egg:1962", "跳ね:milk:2011"].sort());
-  const explained = { "跳ね:egg:1962": "理由", "跳ね:milk:2011": "配達の瓶から店の紙パックに変わった", "少ない:subway": "理由", "抜け:銭湯": "表がない", "消えた:taxi": "指示で外した" };
+  assert.deepEqual(keys.sort(), ["そろわない:egg:unit", "少ない:subway", "抜け:銭湯", "消えた:taxi", "跳ね:egg:1961→1962", "跳ね:milk:2009→2011"].sort());
+  const explained = { "跳ね:egg:1961→1962": "理由", "跳ね:milk:2009→2011": "配達の瓶から店の紙パックに変わった", "少ない:subway": "理由", "抜け:銭湯": "表がない", "消えた:taxi": "指示で外した" };
   const j = judgeData(rows, CHECK, { rows: [r("taxi", 2017, 410)] }, explained);
   assert.ok("error" in j);
   assert.match(j.error, /理由では通せません[^]*そろわない:egg:unit/);
   assert.doesNotMatch(j.error, /跳ね:milk/); // 理由を書いたものは、もう返さない
   const fixed = rows.map((x) => (x.item_id === "egg" ? { ...x, unit: "1kg" } : x));
-  const ok = judgeData(fixed, CHECK, { rows: [r("taxi", 2017, 410)] }, { ...explained, "関係ない:x": "y", "跳ね:milk:2011": "  配達の瓶から\n店の紙パックに変わった " });
+  const ok = judgeData(fixed, CHECK, { rows: [r("taxi", 2017, 410)] }, { ...explained, "関係ない:x": "y", "跳ね:milk:2009→2011": "  配達の瓶から\n店の紙パックに変わった " });
   assert.ok("explained" in ok);
-  assert.equal(ok.explained["跳ね:milk:2011"], "配達の瓶から 店の紙パックに変わった");
+  assert.equal(ok.explained["跳ね:milk:2009→2011"], "配達の瓶から 店の紙パックに変わった");
   assert.equal(ok.explained["関係ない:x"], undefined); // 見つかった問題の理由だけを残す
 });
 
@@ -56,19 +56,29 @@ test("中身の確かめ: 空の id・空の混ざった単位・数でない値
     r("sento", 1950, 10, "1回", "銭湯"), r("sento", 1960, 11, "1回", "銭湯"), r("sento", 1970, 12, "1回", "銭湯"),
   ];
   const keys = dataProblems(rows, CHECK, { rows: [{ product_id: "taxi" }, { product_id: "rice" }], id: "product_id" }).map((p) => p.key).sort();
-  assert.deepEqual(keys, ["そろわない:rice:unit", "数でない:soba", "消えた:taxi", "空:item_id", "跳ね:soba:1970", "跳ね:tea:1960"].sort());
+  assert.deepEqual(keys, ["そろわない:rice:unit", "数でない:soba", "消えた:taxi", "空:item_id", "跳ね:soba:1950→1970", "跳ね:tea:1950→1960"].sort());
   assert.deepEqual(dataProblems(GOOD, CHECK, { rows: [{ other: "a" }] }).map((p) => p.key), ["前の版:item_id"]); // 前の版を読めないときは黙って省かない
   const long = "x".repeat(120);
-  const j = judgeData([r(long, 1950, 1), r(long, 1960, 10), r(long, 1970, 11), ...GOOD], CHECK, null, { [`跳ね:${long}:1960`]: "値上げ" });
+  const j = judgeData([r(long, 1950, 1), r(long, 1960, 10), r(long, 1970, 11), ...GOOD], CHECK, null, { [`跳ね:${long}:1950→1960`]: "値上げ" });
   assert.ok("explained" in j); // 長い名前も、返したとおりの名前で通る
+});
+
+test("中身の確かめ: 負の数どうしは大きさの比で見て、同じ順の行が2つあっても別の跳ねは別の名前にする。新しい版に check がなくても、前の版の key で消えたものを見る", () => {
+  const temp = { id: "item_id", order: "year", value: "price" };
+  assert.deepEqual(dataProblems([r("t", 1, -10), r("t", 2, -11), r("t", 3, -30)], temp).map((p) => p.key), ["跳ね:t:2→3"]);
+  assert.deepEqual(dataProblems([r("a", 2010, 10), r("a", 2011, 30), r("a", 2011, 100)], temp).map((p) => p.key), ["跳ね:a:2010→2011", "跳ね:a:2011→2011"]);
+  assert.deepEqual(dataProblems([r("a", 1, 10), r("a", "1月" as unknown as number, 10), r("a", 2, 10)], temp), []); // 数と文字が混ざっても、行の順によらず同じ並び
+  assert.deepEqual(dataProblems([r("rice", 1950, 1)], undefined, { rows: [r("taxi", 1950, 1)], id: "item_id" }).map((p) => p.key), ["消えた:taxi"]);
+  assert.deepEqual(dataProblems([{ x: 1 }], undefined, { rows: [r("taxi", 1950, 1)] }).map((p) => p.key), ["前の版:比べられない"]);
+  assert.deepEqual(dataProblems(GOOD, CHECK, { rows: [r("rice", 1950, 1), { ...r("x", 1, 1), item_id: "" }] }).map((p) => p.key), ["前の版:item_id"]); // 読めない行が一部でもあれば理由を求める
 });
 
 test("中身の確かめ: 理由のない問題は、名前と書き方を付けて返す。並べる key は数でも文字でも順に並べる", () => {
   const j = judgeData([r("rice", 1950, 100), r("rice", 1960, 300), r("rice", 1970, 310), r("sento", 1950, 10, "1回", "銭湯"), r("sento", 1960, 11, "1回", "銭湯"), r("sento", 1970, 12, "1回", "銭湯")], CHECK, null, undefined);
   assert.ok("error" in j);
   assert.match(j.error, /1件の直す所/);
-  assert.match(j.error, /跳ね:rice:1960: rice の price が 1950の 100 から 1960の 300 に飛んでいます/);
-  assert.match(j.error, /"explained": \{"跳ね:rice:1960"/);
+  assert.match(j.error, /跳ね:rice:1950→1960: rice の price が 1950の 100 から 1960の 300 に飛んでいます/);
+  assert.match(j.error, /"explained": \{"跳ね:rice:1950→1960"/);
   const byText = dataProblems([r("a", 0, 10), r("a", 0, 11), r("a", 0, 12)].map((x, i) => ({ ...x, year: ["2001年", "1999年", "2000年"][i] })), { id: "item_id", order: "year", value: "price" });
   assert.deepEqual(byText, []); // 文字の年も順に並べてから比べる（並べないと 2001年の10 → 1999年の11 で比べてしまう）
 });
@@ -115,13 +125,15 @@ test("データのルーティン: 中身の確かめに通らないデータは
   const bad = [...GOOD, r("milk", 2009, 628), r("milk", 2011, 217), r("milk", 2012, 220)];
   const res = await post(id, { rows: bad, sources: [SRC], checks: "数えた" });
   assert.equal(res.status, 400);
-  assert.match(((await res.json()) as { error: string }).error, /跳ね:milk:2011/);
+  const body = (await res.json()) as { error: string; problems: string[] };
+  assert.match(body.error, /跳ね:milk:2009→2011/);
+  assert.deepEqual(body.problems, ["跳ね:milk:2009→2011"]); // 問題の名前は、全部を problems で返す
   assert.equal(dataWait(row(id).payload).dataId, undefined); // まだ受け取っていない
-  assert.equal((await post(id, { rows: bad, sources: [SRC], checks: "数えた", explained: { "跳ね:milk:2011": "2011年から店の紙パックに変わった" } })).status, 202);
+  assert.equal((await post(id, { rows: bad, sources: [SRC], checks: "数えた", explained: { "跳ね:milk:2009→2011": "2011年から店の紙パックに変わった" } })).status, 202);
   const saved = db().prepare("SELECT spec, rows FROM deep_data WHERE id = ?").get(dataWait(row(id).payload).dataId!) as { spec: string; rows: string };
   const spec = JSON.parse(saved.spec) as DeepSpec;
-  assert.deepEqual(spec.from?.explained, { "跳ね:milk:2011": "2011年から店の紙パックに変わった" });
-  assert.match(dataFactsText({ spec, rows: JSON.parse(saved.rows) }), /跳ね:milk:2011: 2011年から店の紙パックに変わった/);
+  assert.deepEqual(spec.from?.explained, { "跳ね:milk:2009→2011": "2011年から店の紙パックに変わった" });
+  assert.match(dataFactsText({ spec, rows: JSON.parse(saved.rows) }), /跳ね:milk:2009→2011: 2011年から店の紙パックに変わった/);
 });
 
 test("データのルーティン: 修正の作り直しでは、前の版を ?prev=1 で読め、前の版から消えたものは理由がないと受け取らない", async () => {

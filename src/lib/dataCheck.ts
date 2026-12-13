@@ -40,18 +40,28 @@ export type DataProblem = { key: string; text: string; fixOnly?: boolean };
 
 const show = (v: unknown) => (v === "" || v === undefined ? "（空）" : String(v));
 const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
+// 並べる順: 数は数の大きさで、文字は文字の順で並べ、数を文字より先に置く（混ざっていても、行の順によらず同じ並びになる）
 const before = (a: unknown, b: unknown) => {
-  const x = num(a), y = num(b);
-  return Number.isFinite(x) && Number.isFinite(y) ? x - y : String(a).localeCompare(String(b));
+  const x = num(a), y = num(b), fx = Number.isFinite(x), fy = Number.isFinite(y);
+  if (fx && fy) return x - y;
+  if (fx !== fy) return fx ? -1 : 1;
+  return String(a).localeCompare(String(b));
 };
 
 const blank = (v: unknown) => v === undefined || v === null || String(v).trim() === "";
-// 2つの数が、JUMP_RATIO 倍を超えて離れているか（0 や負の数をまたぐ変化も、離れているとみなす）
-const jumped = (a: number, b: number) => (a > 0 && b > 0 ? b / a > JUMP_RATIO || a / b > JUMP_RATIO : a !== b);
+// 2つの数が、JUMP_RATIO 倍を超えて離れているか（同じ符号どうしは大きさの比で見る。0 への出入りと、符号が変わる変化は、離れているとみなす）
+const jumped = (a: number, b: number) => {
+  if (a === b) return false;
+  if (a === 0 || b === 0 || a > 0 !== b > 0) return true;
+  const x = Math.abs(a), y = Math.abs(b);
+  return y / x > JUMP_RATIO || x / y > JUMP_RATIO;
+};
 
 // prev: 修正を指示された前の版の行と、その版で同じものを表した key（作り直したときに、前の版にあった id が消えていないかを見る）
-export function dataProblems(rows: DeepRow[], check: DeepCheck | undefined, prev?: { rows: DeepRow[]; id?: string } | null): DataProblem[] {
-  if (!check) return [];
+export function dataProblems(rows: DeepRow[], checkIn: DeepCheck | undefined, prev?: { rows: DeepRow[]; id?: string } | null): DataProblem[] {
+  // 新しい版に check がなくても、前の版の id の key が新しい版にあれば、消えたものだけは確かめる
+  const check = checkIn ?? (prev?.id && rows.some((r) => prev.id! in r) ? { id: prev.id } : undefined);
+  if (!check) return prev?.rows.length ? [{ key: "前の版:比べられない", text: "前の版と同じものを表す key が決まっておらず、消えたものを確かめられません。前の版と見比べ、消したものがないかを理由に書いてください" }] : [];
   const out: DataProblem[] = [];
   const groups = new Map<string, DeepRow[]>();
   const noId = rows.filter((r) => blank(r[check.id])).length;
@@ -74,9 +84,16 @@ export function dataProblems(rows: DeepRow[], check: DeepCheck | undefined, prev
     const bad = sorted.filter((r) => !Number.isFinite(num(r[value])));
     if (bad.length) out.push({ key: `数でない:${id}`, text: `${id} の ${value} が数でない行が ${bad.length}件あります（${bad.slice(0, 5).map((r) => show(r[order])).join("・")}）。数にするか、その行を外してください`, fixOnly: true });
     const nums = sorted.filter((r) => Number.isFinite(num(r[value])));
+    const seen = new Set<string>();
     for (let i = 1; i < nums.length; i++) {
       const a = num(nums[i - 1][value]), b = num(nums[i][value]);
-      if (jumped(a, b)) out.push({ key: `跳ね:${id}:${show(nums[i][order])}`, text: `${id} の ${value} が ${show(nums[i - 1][order])}の ${a} から ${show(nums[i][order])}の ${b} に飛んでいます` });
+      if (!jumped(a, b)) continue;
+      // 名前に、どこからどこへの跳ねかを入れる（同じ順の行が2つあっても、別の跳ねは別の名前にする）
+      const base = `跳ね:${id}:${show(nums[i - 1][order])}→${show(nums[i][order])}`;
+      let key = base;
+      for (let n = 2; seen.has(key); n++) key = `${base}#${n}`;
+      seen.add(key);
+      out.push({ key, text: `${id} の ${value} が ${show(nums[i - 1][order])}の ${a} から ${show(nums[i][order])}の ${b} に飛んでいます` });
     }
   }
   if (check.must?.length) {
@@ -87,7 +104,8 @@ export function dataProblems(rows: DeepRow[], check: DeepCheck | undefined, prev
     // 前の版は、前の版で同じものを表した key で読む（作り直しで key の名前が変わっても、消えたものを見落とさないように）
     const key = prev.id ?? check.id;
     const was = new Set(prev.rows.filter((r) => !blank(r[key])).map((r) => String(r[key])));
-    if (!was.size) out.push({ key: `前の版:${key}`, text: `前の版の行に ${key} がなく、消えたものを確かめられません。前の版と見比べ、消したものがないかを理由に書いてください` });
+    const unread = prev.rows.filter((r) => blank(r[key])).length;
+    if (unread) out.push({ key: `前の版:${key}`, text: `前の版の ${unread}件の行は ${key} が空で、消えたかを確かめられません。前の版と見比べ、消したものがないかを理由に書いてください` });
     for (const id of was) if (!groups.has(id)) out.push({ key: `消えた:${id}`, text: `前の版にあった ${id} がなくなっています` });
   }
   return out;
@@ -106,15 +124,17 @@ export function cleanExplained(v: unknown, keys: Set<string>): Record<string, st
 }
 
 // 確かめて、残った問題があれば、ルーティンに返す文を作る。なければ、通した問題の理由だけを返す
-export function judgeData(rows: DeepRow[], check: DeepCheck | undefined, prev: { rows: DeepRow[]; id?: string } | null | undefined, explainedRaw: unknown): { error: string } | { explained: Record<string, string> } {
+export function judgeData(rows: DeepRow[], check: DeepCheck | undefined, prev: { rows: DeepRow[]; id?: string } | null | undefined, explainedRaw: unknown): { error: string; problems: string[] } | { explained: Record<string, string> } {
   const problems = dataProblems(rows, check, prev);
   const given = cleanExplained(explainedRaw, new Set(problems.filter((p) => !p.fixOnly).map((p) => p.key)));
   const left = problems.filter((p) => p.fixOnly || !given[p.key]);
   if (!left.length) return { explained: given };
   const fix = left.filter((p) => p.fixOnly), why = left.filter((p) => !p.fixOnly);
   const list = (xs: DataProblem[]) => xs.slice(0, SHOW_MAX).map((p) => `- ${p.key}: ${p.text}`).join("\n") + (xs.length > SHOW_MAX ? `\n- ほか${xs.length - SHOW_MAX}件` : "");
+  // 文には SHOW_MAX 件まで並べ、問題の名前は全部を problems で返す（名前を知るために、入れ直しの回数を使わなくて済むように）
   return {
-    error: `中身の確かめで、${left.length}件の直す所があります。\n`
+    problems: left.map((p) => p.key),
+    error: `中身の確かめで、${left.length}件の直す所があります（全部の名前は、応答の problems にあります）。\n`
       + (fix.length ? `\n直してください（理由では通せません）:\n${list(fix)}\n` : "")
       + (why.length ? `\n直すか、正しい値なら、本文の explained に理由を書いて入れ直してください（例: {"explained": {"${why[0].key}": "2017年に初乗りの距離が短くなったため"}}・1つ${WHY_MAX}文字まで）。理由は運営者の確認に出ます:\n${list(why)}\n` : ""),
   };
@@ -130,5 +150,5 @@ export function checkText(check: DeepCheck | undefined, revising: boolean): stri
     check.must?.length ? `- 次の言葉が、どれかの行に入っているか: ${check.must.join("・")}（入れられないなら理由を書く）` : "",
     revising ? `- 前の版にあった ${check.id} が、なくなっていないか（消すなら理由を書く）` : "",
   ].filter(Boolean);
-  return lines.length ? `\n\n## 入れたときにダッシュボードが確かめること\n${lines.join("\n")}\n理由は、本文の explained に {"問題の名前": "理由"} で書きます（問題の名前は、確かめで返る名前。例: 跳ね:<${check.id}>:<${check.order ?? "順"}>）` : "";
+  return lines.length ? `\n\n## 入れたときにダッシュボードが確かめること\n${lines.join("\n")}\n理由は、本文の explained に {"問題の名前": "理由"} で書きます（問題の名前は、確かめで 400 と一緒に返る problems の名前をそのまま使う。例: 跳ね:<${check.id}>:<前の${check.order ?? "順"}>→<次の${check.order ?? "順"}>）` : "";
 }

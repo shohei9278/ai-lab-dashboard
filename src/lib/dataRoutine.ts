@@ -56,6 +56,8 @@ export function dataJobOk(a: Row, key: string | null): boolean {
   const want = dataWait(a.payload).jobKey;
   return forRoutine(a) && !!key && !!want && crypto.timingSafeEqual(Buffer.from(hash(key)), Buffer.from(want));
 }
+// 中身の確かめに通らなかった（problems: 問題の名前の全部。入口が 400 と一緒に返す）
+export class DataCheckError extends Error { constructor(message: string, readonly problems: string[]) { super(message); } }
 // 依頼が、もう処理されている（人が先に入れた・人に回した など）
 export class DataJobGone extends Error { constructor() { super("この依頼は、もう処理されています"); } }
 
@@ -191,7 +193,7 @@ export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number
   if (rows.length !== clean.length) throw new Error(`${clean.length}件のうち${clean.length - rows.length}件が、同じ行の重なりか、上限（${TOOL_DATA_ROWS_MAX}件・${TOOL_DATA_MAX}文字）を超えています`);
   // 中身の確かめ（単位がそろっているか・値の跳ね・件数の少なさ・抜け・前の版から消えたもの。dataCheck.ts）
   const judged = judgeData(rows, spec.check, prevDataOf(a), body.explained);
-  if ("error" in judged) throw new Error(judged.error);
+  if ("error" in judged) throw new DataCheckError(judged.error, judged.problems);
   const sources = cleanSources(body.sources);
   if (Array.isArray(body.sources) && sources.length !== body.sources.length) throw new Error("sources は、name・url（https）・license・use を書いたものを5つまでにしてください");
   if (spec.sources?.length && !sources.length) throw new Error("公開の表から作るデータなので、sources に出どころを書いてください");
