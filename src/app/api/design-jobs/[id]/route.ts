@@ -1,0 +1,38 @@
+import { NextResponse } from "next/server";
+import { dataTokenOk } from "@/lib/dataRoutine";
+import { DesignJobGone, designJob, designJobOk, designRequestText, submitRoutineDesign } from "@/lib/designRoutine";
+
+// 設計書を書くルーティン（クラウドの Claude Code）専用の入口（designRoutine.ts・docs/routine-design-build.md）
+// 合言葉（LAB_DATA_TOKEN。データを作るルーティンと同じ）を Authorization: Bearer で、頼むときに渡した合い札を X-Job-Key で送ったときだけ使える
+// できるのは、頼んだ依頼文を読むことと、設計書を1回入れることだけ。入れた設計書は、開発待ちになり、いつものチェックを通ってから公開の判断に進む
+
+const BODY_MAX = 200_000; // 本文の大きさの上限（バイト）。設計書は6,000文字まで
+
+const job = (id: string, req: Request) => {
+  const j = /^\d{1,9}$/.test(id) ? designJob(Number(id)) : undefined;
+  return designJobOk(j, req.headers.get("x-job-key")) ? j : null;
+};
+
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (!dataTokenOk(req.headers.get("authorization"))) return new Response("Unauthorized", { status: 401 });
+  const j = job((await params).id, req);
+  if (!j) return new Response("Not found", { status: 404 });
+  return new Response(designRequestText(j), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (!dataTokenOk(req.headers.get("authorization"))) return new Response("Unauthorized", { status: 401 });
+  const j = job((await params).id, req);
+  if (!j) return new Response("Not found", { status: 404 });
+  if (Number(req.headers.get("content-length") ?? 0) > BODY_MAX) return NextResponse.json({ error: `本文は${BODY_MAX.toLocaleString("en-US")}バイトまでです` }, { status: 413 });
+  const text = await req.text();
+  if (Buffer.byteLength(text) > BODY_MAX) return NextResponse.json({ error: `本文は${BODY_MAX.toLocaleString("en-US")}バイトまでです` }, { status: 413 });
+  let body: unknown;
+  try { body = JSON.parse(text); } catch { return NextResponse.json({ error: "JSON として読めませんでした" }, { status: 400 }); }
+  try {
+    return NextResponse.json({ accepted: true, ...submitRoutineDesign(j, body) }, { status: 202 });
+  } catch (e) {
+    if (e instanceof DesignJobGone) return NextResponse.json({ error: e.message }, { status: 404 });
+    return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+  }
+}

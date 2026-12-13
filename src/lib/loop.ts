@@ -56,6 +56,7 @@ import { budgetState } from "./budget";
 import { challengeLabel, challengeOf, challengeRounds, challengeText, pickChallenge, type ChallengeMood } from "./challenge";
 import { deepAllowance, dataFactsText, designDeepData, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
+import { designRoutineOn, queueDesignJob } from "./designRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
@@ -1183,7 +1184,8 @@ ${SPOT_DESIGN}
 // 設計書を書く AI に、話題作の画像と一緒に渡す断り（まねさせない。題材をまねさせない決まりは viralRefText と同じ）
 export const REF_DESIGN_NOTE = "ここから下の画像は、アイデアを出したときに切り口を借りた、Xで伸びた作品の投稿の画像（参考）。仕上がりの水準（質感・動きの細かさ・画面の作り込み）を知るためだけに見る。題材・絵柄・配色・配置・キャラクター・文言はまねしない。設計書の「演出・手ざわり」と「作り込むところ」で、この水準に届くように書く（届かない所は、そう書く）";
 export const LEVEL_DESIGN_NOTE = "ここから下の画像は、この作品とは関係のない、同じ面白さの置き場でXで伸びた作品のうち、見た目の作り込みが高いものの投稿の画像（参考）。仕上がりの水準（質感・動きの細かさ・画面の作り込み）を知るためだけに見る。題材・遊び方・絵柄・配色・配置・キャラクター・文言は参考にしない。設計書の「演出・手ざわり」と「作り込むところ」で、この水準に届くように書く（届かない所は、そう書く）";
-export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null; moment: Moment | null }> {
+// 設計書を書く指示（API の AI と、クラウドの Claude Code（designRoutine.ts）で同じものを使う）
+export function devDesignPrompt(p: ProjectRow, comment?: string, prev?: string | null): { system: string; user: string; spread: boolean } {
   const spread = p.aim === "spread" && p.kind === "tool";
   // 出力の形に足す、売りの瞬間（「広がる」のツールだけ）
   const momentOut = spread ? '"moment":{"what":"","real":["",""],"how":"","checks":["","",""],"missing":""},' : "";
@@ -1192,13 +1194,8 @@ export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: str
     ? `\n運営者の指示で、ツールで何をするか・何ができるかが変わり、下の「アイデア」（名前・${problemLabel(p.aim)}・何ができるか・作り込む所・仮説）と食い違うようになるときは、idea に直した値を書く。食い違う項目だけを書き、食い違わない項目は書かない。食い違いがなければ idea は null。誰向けとねらいは変えない。${titleNote}。直した値は、元の文の書き方（無料・登録なしなどの決まり、長さ）に合わせる。
 出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）","idea":null または {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）}`
     : `\n出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）"}`;
-  // 切り口を借りた話題作の画像を、仕上がりの水準の参考に見せる（12/12 に運営者が決めた。読めなければ文だけで書く）
-  // 切り口を借りた話題作がなければ、同じ面白さの置き場で作り込みの高い話題作の画像を、水準の参考に見せる
-  const refs: RefSet = canSendImages() ? await refImagesFor(p).catch((): RefSet => ({ kind: "level", images: [] })) : { kind: "level", images: [] };
-  const out = await callJsonWithImages<{ design: string; idea?: unknown; moment?: unknown }>({
-    images: refs.images.length ? [{ type: "text", text: refs.kind === "borrowed" ? REF_DESIGN_NOTE : LEVEL_DESIGN_NOTE }, ...refImageContent(refs.images)] : [],
-    purpose: p.deep ? "じっくり案件の設計" : "ツールの設計",
-    projectId: p.id,
+  return {
+    spread,
     system: `あなたは小さなWebツールの設計担当です。${p.deep ? "じっくり案件の" : ""}ツールの設計書を書きます。ツールは開発担当（Claude Code）が、この設計書をもとに、ブラウザで確かめながら作ります。
 ツールは、紹介ページの中の枠に埋め込まれる1つのHTMLの断片で、外部との通信・保存の領域は使えません（作る側の決まりは別に渡します）。${toolSendsNote(p) ? `ただし、人が許した仕組み（下の「人が用意したもの」・ここに書くもの）は、ページが用意した窓口で使える前提で設計する。\n${toolSendsNote(p)}` : ""}
 設計書には、次の見出しで書く（Markdown。全体で${DEV_DESIGN_MAX.toLocaleString("en-US")}文字以内）:
@@ -1213,12 +1210,36 @@ ${SIMILAR_DESIGN_HEAD}
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
 実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${spread ? momentRule() : ""}${ideaRule}`,
     user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}${playExamplesText(p)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}${dataFactsText(approvedDeepData(p.id))}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${similarDesignText(p.id)}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
-    validate: (v): v is { design: string; idea?: unknown } => isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!spread || parseMoment((v as { moment?: unknown }).moment) !== null) && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined)),
-  });
-  // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
-  // 売りの瞬間は、設計書の先頭に付ける（「広がる」のツールで、欠けている・確かめが3つない答えは、上で受け取らずに書き直させる。公開前の確かめができなくなるため。PR #357 の ai-review の指摘）
+  };
+}
+
+// 設計書を書く AI（またはクラウドの Claude Code）の答えを確かめる。足りない・形が違う答えは受け取らない
+export function devDesignOutOk(v: unknown, spread: boolean, comment?: string): v is { design: string; idea?: unknown; moment?: unknown } {
+  return isObj(v) && isStr(v.design) && v.design.trim().length > 0 && (!spread || parseMoment((v as { moment?: unknown }).moment) !== null) && (!comment || (Object.hasOwn(v, "idea") && parseIdeaRevision(v.idea) !== undefined));
+}
+
+// 答えから、設計書・直したアイデア・売りの瞬間を取り出す
+// 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
+// 売りの瞬間は、設計書の先頭に付ける（「広がる」のツールで、欠けている・確かめが3つない答えは、上で受け取らずに書き直させる。公開前の確かめができなくなるため。PR #357 の ai-review の指摘）
+export function devDesignResult(out: { design: string; idea?: unknown; moment?: unknown }, spread: boolean, comment?: string): { design: string; idea: IdeaRevision | null; moment: Moment | null } {
   const moment = spread ? parseMoment(out.moment) : null;
   return { design: `${moment ? `${momentText(moment)}\n\n` : ""}${out.design.trim().slice(0, DEV_DESIGN_MAX)}`, idea: comment ? parseIdeaRevision(out.idea) ?? null : null, moment };
+}
+
+export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null; moment: Moment | null }> {
+  const { system, user, spread } = devDesignPrompt(p, comment, prev);
+  // 切り口を借りた話題作の画像を、仕上がりの水準の参考に見せる（12/12 に運営者が決めた。読めなければ文だけで書く）
+  // 切り口を借りた話題作がなければ、同じ面白さの置き場で作り込みの高い話題作の画像を、水準の参考に見せる
+  const refs: RefSet = canSendImages() ? await refImagesFor(p).catch((): RefSet => ({ kind: "level", images: [] })) : { kind: "level", images: [] };
+  const out = await callJsonWithImages<{ design: string; idea?: unknown; moment?: unknown }>({
+    images: refs.images.length ? [{ type: "text", text: refs.kind === "borrowed" ? REF_DESIGN_NOTE : LEVEL_DESIGN_NOTE }, ...refImageContent(refs.images)] : [],
+    purpose: p.deep ? "じっくり案件の設計" : "ツールの設計",
+    projectId: p.id,
+    system,
+    user,
+    validate: (v): v is { design: string; idea?: unknown } => devDesignOutOk(v, spread, comment),
+  });
+  return devDesignResult(out, spread, comment);
 }
 
 // 開発待ちを残す。指示でツールの中身が変わったなら、案件の中身も合わせる（設計書と、解決策・名前などが食い違わないように）
@@ -1252,6 +1273,11 @@ export function saveDevRequest(projectId: number, design: string, idea: IdeaRevi
 async function requestDev(projectId: number, instruction?: string, comment?: string, card?: string) {
   const p = getProject(projectId)!;
   const prev = card ?? lastDevDesign(projectId);
+  // 新しく書く設計書は、つながっていれば、クラウドの Claude Code に書いてもらう（12/13 に運営者が決めた。designRoutine.ts）。入ったら開発待ちになる
+  if ((!prev || comment) && designRoutineOn()) {
+    queueDesignJob(projectId, { instruction, comment, prev });
+    return;
+  }
   const out = !prev || comment
     ? await whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev))
     : { design: prev, idea: null, moment: undefined };

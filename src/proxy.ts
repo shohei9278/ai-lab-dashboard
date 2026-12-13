@@ -24,6 +24,8 @@ export async function proxy(req: NextRequest) {
   if (pathname.startsWith("/api/tool-jobs/") && method === "POST" && (req.headers.get("authorization") ?? "").startsWith("Bearer ")) return pass("guest");
   // データを作るルーティンの入口も同じ（合言葉は /api/data-jobs で確かめる）
   if (pathname.startsWith("/api/data-jobs/") && method === "POST" && (req.headers.get("authorization") ?? "").startsWith("Bearer ")) return pass("guest");
+  // 設計書を書くルーティンの入口も同じ（合言葉は /api/design-jobs で確かめる）
+  if (pathname.startsWith("/api/design-jobs/") && method === "POST" && (req.headers.get("authorization") ?? "").startsWith("Bearer ")) return pass("guest");
   // コードの見直しのルーティンの入口と、提案箱のルーティンが見送る入口も同じ（合言葉が正しいかは、それぞれの入口で確かめる）
   if ((pathname === "/api/code-review" || pathname === "/api/code-review/skip") && method === "POST" && (req.headers.get("authorization") ?? "").startsWith("Bearer ")) return pass("guest");
   if (method !== "GET" && method !== "HEAD") {

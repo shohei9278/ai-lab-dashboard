@@ -1,0 +1,151 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { NextRequest } from "next/server";
+import { GET, POST } from "../src/app/api/design-jobs/[id]/route";
+import { designRoutineExtra, autoDesignRoutine, designJob, designRoutineOn, type DesignJob } from "../src/lib/designRoutine";
+import { db, getSettings, saveSettings } from "../src/lib/db";
+import { decide } from "../src/lib/loop";
+import { routinesWorking } from "../src/lib/toolRoutine";
+import { proxy } from "../src/proxy";
+
+// ツールの設計書を、クラウドの Claude Code（ルーティン「案件の設計書を書く」）に書いてもらう（12/13 に運営者が決めた）
+
+const LAB = "d".repeat(40);
+
+beforeEach(() => {
+  process.env.CLAUDE_DESIGN_ROUTINE_FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines/trig_01DESIGN/fire";
+  process.env.CLAUDE_DESIGN_ROUTINE_TOKEN = "routine-secret";
+  process.env.LAB_DATA_TOKEN = LAB;
+  process.env.LAB_TOOL_TOKEN = "t".repeat(40);
+  saveSettings({ toolRoutineAuto: true, killSwitch: false });
+  db().prepare("DELETE FROM design_jobs").run();
+  db().prepare("DELETE FROM approvals").run();
+  db().prepare("DELETE FROM events").run();
+});
+
+// 開発待ちのカードがある、ふつうのねらいのツールの案件（売りの瞬間が要らない）
+function devCase() {
+  const pid = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep) VALUES ('宝くじ開封機', 't', 'p', '100万円分を開ける', 'h', 'r', 'idea', 'claude', 'tool', 1)").run().lastInsertRowid);
+  const card = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', 'x', 'r', ?)").run(pid, JSON.stringify({ design: "## 一言で\n前の設計書", instruction: null })).lastInsertRowid);
+  return { pid, card };
+}
+const jobOf = (pid: number) => db().prepare("SELECT * FROM design_jobs WHERE project_id = ? ORDER BY id DESC").get(pid) as DesignJob;
+const devCards = (pid: number) => db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev' AND status = 'pending'").all(pid) as { payload: string }[];
+const params = (id: number) => ({ params: Promise.resolve({ id: String(id) }) });
+const headers = (key: string) => ({ authorization: `Bearer ${LAB}`, "x-job-key": key });
+const post = (id: number, key: string, body: unknown) => POST(new Request(`http://x/api/design-jobs/${id}`, { method: "POST", headers: headers(key), body: JSON.stringify(body) }), params(id));
+const get = (id: number, key: string) => GET(new Request(`http://x/api/design-jobs/${id}`, { headers: headers(key) }), params(id));
+const fire = (calls: string[]) => async (_url: string, init: RequestInit) => { calls.push(String(init.body)); return new Response(JSON.stringify({ claude_code_session_url: "https://claude.ai/code/session_DESIGN" }), { status: 200 }); };
+const keyOf = (call: string) => /合い札: ([0-9a-f]{48})/.exec((JSON.parse(call) as { text: string }).text)![1];
+
+test("設計書のルーティン: 設計を直す指示は、API で書かずに依頼を残し、起動して、依頼文に書き方と足すことを渡す。入った設計書は開発待ちになる", async () => {
+  const keep = globalThis.fetch;
+  let apiCalls = 0;
+  globalThis.fetch = (async () => { apiCalls++; throw new Error("API を呼んではいけない"); }) as typeof fetch;
+  try {
+    assert.equal(designRoutineOn(), true);
+    const { pid, card } = devCase();
+    await decide(card, "revise", "押しっぱなしで開け続ける作りにする");
+    const j = jobOf(pid);
+    assert.deepEqual([j.status, j.comment, j.prev, apiCalls, devCards(pid).length], ["waiting", "押しっぱなしで開け続ける作りにする", "## 一言で\n前の設計書", 0, 0]);
+
+    const calls: string[] = [];
+    assert.equal(await autoDesignRoutine({ fetchImpl: fire(calls) }), 1);
+    assert.match(calls[0], new RegExp(`設計書の番号: ${j.id}`));
+    assert.doesNotMatch(calls[0], new RegExp(LAB));
+    assert.equal(await autoDesignRoutine({ fetchImpl: fire(calls) }), 0); // 書いている間は重ねて頼まない
+    assert.ok(routinesWorking().some((r) => r.id === pid && /設計書/.test(r.what)));
+
+    const key = keyOf(calls[0]);
+    const text = await (await get(j.id, key)).text();
+    assert.match(text, /## 書き方（API の設計担当に渡しているものと同じ指示）/);
+    assert.match(text, /宝くじ開封機/);
+    assert.match(text, /前の設計書/);
+    assert.match(text, /押しっぱなしで開け続ける作りにする/);
+    assert.ok(text.includes(designRoutineExtra()));
+    assert.equal((await get(j.id, "wrong-key")).status, 404);
+
+    assert.equal((await post(j.id, key, { design: "" })).status, 400); // 空の設計書は受け取らない
+    assert.equal((await post(j.id, key, { design: "## 一言で\n新しい設計書" })).status, 400); // 指示で直すときは idea（null か {}）が要る
+    const ok = await post(j.id, key, { design: "## 一言で\n新しい設計書\n## 書く前に確かめたこと\n1万箱を計算した", idea: null });
+    assert.equal(ok.status, 202);
+    assert.equal(designJob(j.id)!.status, "done");
+    const cards = devCards(pid);
+    assert.equal(cards.length, 1);
+    assert.match((JSON.parse(cards[0].payload) as { design: string }).design, /1万箱を計算した/);
+    assert.equal((await post(j.id, key, { design: "もう一度", idea: null })).status, 404); // 2回は入れられない
+    assert.equal(apiCalls, 0);
+  } finally {
+    globalThis.fetch = keep;
+  }
+});
+
+test("設計書のルーティン: 同じ案件で指示し直すと、前の依頼は置き換わり、前の合い札では入れられない", async () => {
+  const { pid, card } = devCase();
+  await decide(card, "revise", "1回目");
+  const first = jobOf(pid);
+  const calls: string[] = [];
+  await autoDesignRoutine({ fetchImpl: fire(calls) });
+  const card2 = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', 'x', 'r', ?)").run(pid, JSON.stringify({ design: "前", instruction: null })).lastInsertRowid);
+  await decide(card2, "revise", "2回目");
+  assert.equal(designJob(first.id)!.status, "gone");
+  assert.equal(jobOf(pid).comment, "2回目");
+  assert.equal((await post(first.id, keyOf(calls[0]), { design: "古い", idea: null })).status, 404);
+});
+
+test("設計書のルーティン: 2回頼んでも入らない・使わない設定になったときは、API の AI で書いて開発待ちにする", async () => {
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY, model: getSettings().loopModel };
+  process.env.OPENAI_API_KEY = "test";
+  saveSettings({ loopModel: "gpt-6.2-sol" });
+  globalThis.fetch = (async () => new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ design: "## 一言で\nAPI の設計書", idea: null }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { headers: { "content-type": "application/json" } })) as typeof fetch;
+  try {
+    const { pid, card } = devCase();
+    await decide(card, "revise", "直す");
+    const j = jobOf(pid);
+    const calls: string[] = [];
+    const t0 = Date.now();
+    await autoDesignRoutine({ fetchImpl: fire(calls), now: t0 });
+    await autoDesignRoutine({ fetchImpl: fire(calls), now: t0 + 2 * 60 * 60 * 1000 }); // 時間がたっても入らないので頼み直す
+    assert.equal(calls.length, 2);
+    assert.equal(devCards(pid).length, 0);
+    await autoDesignRoutine({ fetchImpl: fire(calls), now: t0 + 4 * 60 * 60 * 1000 }); // 2回頼んでも入らない
+    assert.equal(designJob(j.id)!.status, "done");
+    assert.match((JSON.parse(devCards(pid)[0].payload) as { design: string }).design, /API の設計書/);
+    assert.ok((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'design-routine-api'").get(pid) as { message: string }).message.includes("2回頼みましたが"));
+
+    const b = devCase();
+    await decide(b.card, "revise", "直す");
+    saveSettings({ toolRoutineAuto: false });
+    await autoDesignRoutine({ fetchImpl: fire(calls) });
+    assert.equal(jobOf(b.pid).status, "done");
+    assert.equal(calls.length, 2); // 使わない設定では起動しない
+  } finally {
+    globalThis.fetch = keep.fetch;
+    saveSettings({ loopModel: keep.model });
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
+});
+
+test("設計書のルーティン: つながっていない（変数がない）間は、依頼を残さず、これまでどおり API で書く", async () => {
+  delete process.env.CLAUDE_DESIGN_ROUTINE_FIRE_URL;
+  assert.equal(designRoutineOn(), false);
+  const { pid, card } = devCase();
+  // API の AI で書こうとする（テストでは鍵がないので書けず、元の開発待ちに戻る。これまでと同じ動き）
+  await assert.rejects(decide(card, "revise", "直す"));
+  assert.equal(jobOf(pid), undefined);
+  assert.equal(devCards(pid).length, 1);
+});
+
+test("設計書のルーティン: 入口は Bearer の付いた POST だけ通し、合言葉が違えば断る", async () => {
+  process.env.DASHBOARD_PASSWORD = "pw";
+  try {
+    const call = async (h: Record<string, string>) => (await proxy(new NextRequest("http://x/api/design-jobs/1", { method: "POST", headers: h }))).status;
+    assert.equal(await call({ authorization: "Bearer a" }), 200);
+    assert.equal(await call({}), 403);
+  } finally { delete process.env.DASHBOARD_PASSWORD; }
+  const { pid, card } = devCase();
+  await decide(card, "revise", "直す");
+  const j = jobOf(pid);
+  assert.equal((await POST(new Request(`http://x/api/design-jobs/${j.id}`, { method: "POST", headers: { authorization: "Bearer wrong" }, body: "{}" }), params(j.id))).status, 401);
+});

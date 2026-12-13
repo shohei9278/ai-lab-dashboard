@@ -169,6 +169,24 @@ CREATE TABLE IF NOT EXISTS idea_scores (
   score REAL NOT NULL,
   reason TEXT
 );
+-- ツールの設計書を、クラウドの Claude Code（ルーティン「案件の設計書を書く」）に書いてもらう依頼（designRoutine.ts）
+-- status: waiting（頼む・書いている）/ done（入った）/ api（ルーティンが書けず、API の AI で書いている）/ gone（新しい依頼に置き換えた）/ failed（どちらでも書けなかった）
+CREATE TABLE IF NOT EXISTS design_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  status TEXT NOT NULL DEFAULT 'waiting',
+  instruction TEXT,
+  comment TEXT,
+  prev TEXT,
+  job_key TEXT,
+  routine_at TEXT,
+  routine_url TEXT,
+  routine_tries INTEGER NOT NULL DEFAULT 0,
+  fire_errors INTEGER NOT NULL DEFAULT 0,
+  fire_retry_at INTEGER NOT NULL DEFAULT 0,
+  error TEXT
+);
 -- じっくり案件のデータの下書き（AIが作り、人が確かめる）。承認されたものだけをツールに渡す
 CREATE TABLE IF NOT EXISTS deep_data (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
