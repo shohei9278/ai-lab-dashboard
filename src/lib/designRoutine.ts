@@ -27,7 +27,7 @@ const API_LEASE_MS = 15 * 60 * 1000; // API の AI で書き始めてから、�
 // kind: design（設計書を書く）/ review（作ったツールを、設計書を書いた側が遊んで見直す。12/13 に運営者が決めた）
 // 見直しの status: waiting（頼む・見ている）→ pass（直す所がなかった）・skip（頼めない・答えが来ない）→ publishing（公開の判断に進めている。api_at が始めた時刻）→ done（進めた・直しを頼んだ）/ gone（見直している間に新しい版ができた）
 export type DesignJob = {
-  id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed" | "pass" | "skip" | "publishing"; kind: "design" | "review"; version: number | null; auto: number; look: string | null;
+  id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed" | "pass" | "skip" | "publishing"; kind: "design" | "review"; version: number | null; auto: number; look: string | null; snapshot: string | null;
   instruction: string | null; comment: string | null; prev: string | null; job_key: string | null;
   routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; api_at: number; error: string | null;
 };
@@ -296,16 +296,20 @@ export function reviewToDesignRoutine(projectId: number, version: number, auto: 
   const p = getProject(projectId);
   if (!p || p.kind !== "tool" || !designRoutineOn() || !lastDevDesign(projectId)) return false;
   if (db().prepare("SELECT 1 FROM design_jobs WHERE project_id = ? AND kind = 'review'").get(projectId)) return false;
-  db().prepare("INSERT INTO design_jobs (project_id, kind, version, auto, instruction, look) VALUES (?, 'review', ?, ?, ?, ?)").run(projectId, version, auto ? 1 : 0, instruction, look.length ? JSON.stringify(look) : null);
+  const snapshot = JSON.stringify({ design: lastDevDesign(projectId), moment: p.moment });
+  db().prepare("INSERT INTO design_jobs (project_id, kind, version, auto, instruction, look, snapshot) VALUES (?, 'review', ?, ?, ?, ?, ?)").run(projectId, version, auto ? 1 : 0, instruction, look.length ? JSON.stringify(look) : null, snapshot);
   logEvent(projectId, "system", "design-review-queued", `作ったツール（第${version}版）を、公開の判断の前に、設計書を書いた側（クラウドの Claude Code）に遊んで見直してもらいます`);
   return true;
 }
 
-// 見直す版のツールの HTML（見直しの依頼だけ。設計書を書く依頼の合い札では読めない）。版がもう今の版でなければ null
-export function reviewToolHtml(j: DesignJob): string | null {
+// 見直す版のツール（見直しの依頼だけ。設計書を書く依頼の合い札では読めない）。公開と同じデータ・画像・フォントも返す。なければ null
+export type ReviewTool = { html: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string>; illustration?: string };
+export function reviewTool(j: DesignJob): ReviewTool | null {
   if (j.kind !== "review" || j.version === null) return null;
   const row = db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ?").get(j.project_id, j.version) as { lp: string } | undefined;
-  return row ? (JSON.parse(row.lp) as { tool?: { html?: string } }).tool?.html ?? null : null;
+  if (!row) return null;
+  const lp = JSON.parse(row.lp) as { tool?: { html?: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string> }; design?: { illustration?: { url?: string } } };
+  return lp.tool?.html ? { html: lp.tool.html, data: lp.tool.data, fonts: lp.tool.fonts, images: lp.tool.images, illustration: lp.design?.illustration?.url } : null;
 }
 // 見直している間に新しい版ができた依頼は、もう要らない（古い版の答えで、新しい版に直しを頼まないように）
 const reviewStale = (j: DesignJob) => j.kind === "review" && getProject(j.project_id)?.lp_version !== j.version;
@@ -313,12 +317,14 @@ const reviewStale = (j: DesignJob) => j.kind === "review" && getProject(j.projec
 // 見直しの依頼文
 function reviewRequestText(j: DesignJob): string {
   const p = getProject(j.project_id)!;
-  const design = lastDevDesign(j.project_id) ?? "（設計書がありません）";
+  // 作った版の設計書と売りの瞬間で照らす（見直す間に設計書が書き直されても、変わらないように）
+  const snap = (j.snapshot ? JSON.parse(j.snapshot) : {}) as { design?: string | null; moment?: string | null };
+  const design = snap.design ?? "（設計書がありません）";
   return `案件 #${p.id}「${p.title}」の、作ったツール（第${j.version}版）を見直してください。
 ツールを作るルーティンが、設計書をもとに作りました。ダッシュボードのチェック（作るときの決まり・ブラウザでの動作の自動テスト・見た目）は通っています。あなたは設計書を書いた側として、設計書のとおりに、遊んで面白く作れているかを、遊ぶ人として確かめます。
 
 ## ツールの取り方と遊び方
-- \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=page\`: 公開と同じ枠に入れたページ（1つの HTML。ライブラリも埋め込み済み）。ファイルに保存して、ブラウザ（Playwright の Chromium。なければ \`npx playwright install chromium\` で入れる）で、スマホ幅（360px）で開いて遊ぶ
+- \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=page\`: 公開と同じ枠に入れたページ（1つの HTML。ライブラリ・データ・画像の場所も入っている）。文字として返るので、\`review.html\` などのファイルに保存して、ブラウザ（Playwright の Chromium。なければ \`npx playwright install chromium\` で入れる）で、スマホ幅（360px）で開いて遊ぶ
 - \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=tool\`: ツールの HTML だけ（コードを読むとき）
 - ブラウザが使えないときは、コードを読んで確かめ、summary にそう書く
 
@@ -336,7 +342,7 @@ function reviewRequestText(j: DesignJob): string {
 
 ## 設計書
 ${design}
-${p.moment ? `\n## 売りの瞬間（設計書で決めたもの。JSON）\n${p.moment}` : ""}`;
+${snap.moment ? `\n## 売りの瞬間（設計書で決めたもの。JSON）\n${snap.moment}` : ""}`;
 }
 
 // 見直しの答えを受け取る。直す所がなければ公開の判断へ（pass）、あればツールを作るルーティンに直しを頼む。頼めなければ、指摘を経過に残して公開の判断へ
@@ -354,19 +360,26 @@ function submitRoutineReview(j: DesignJob, body: unknown): { chars: number; revi
     db().prepare("UPDATE design_jobs SET status = 'gone', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting'").run(j.id);
     throw new DesignJobGone();
   }
-  if (!db().prepare("UPDATE design_jobs SET status = ?, job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(b.ok ? "pass" : "done", j.id, j.job_key).changes) throw new DesignJobGone();
+  const claim = (status: "pass" | "done") => { if (!db().prepare("UPDATE design_jobs SET status = ?, job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(status, j.id, j.job_key).changes) throw new DesignJobGone(); };
   if (b.ok) {
+    claim("pass");
     logEvent(j.project_id, "ai", "design-review-pass", `作ったツール（第${j.version}版）を、設計書を書いた側が見直しました。直す所はありませんでした: ${summary.slice(0, 300)}`);
     void finishReviews().catch(() => {});
     return { chars: 0, review: "pass" };
   }
-  if (reviewFixToRoutine(j.project_id, summary, fixes)) {
-    logEvent(j.project_id, "ai", "design-review-fix", `作ったツール（第${j.version}版）を、設計書を書いた側が見直し、${fixes.length}件の直しを、ツールを作るルーティンに頼みました: ${fixes.join(" / ").slice(0, 400)}`);
-    return { chars: 0, review: "fix" };
-  }
-  // 頼めない（ツールを作るルーティンにつながっていない・ほかの開発待ちがある など）ときは、指摘を経過に残して公開の判断に進む
-  db().prepare("UPDATE design_jobs SET status = 'pass' WHERE id = ?").run(j.id);
-  logEvent(j.project_id, "ai", "design-review-unsent", `作ったツール（第${j.version}版）の見直しで直してほしい所が出ましたが、ツールを作るルーティンに頼めないので、公開の判断に進みます（指摘: ${fixes.join(" / ").slice(0, 400)}）`);
+  // 答えを受け取るのと、直しを頼む（頼めなければ、指摘を残して公開の判断に回す）のを、1つの書き込みにする（間で止まって、どちらも残らないように）
+  const sent = db().transaction(() => {
+    if (reviewFixToRoutine(j.project_id, summary, fixes)) {
+      claim("done");
+      logEvent(j.project_id, "ai", "design-review-fix", `作ったツール（第${j.version}版）を、設計書を書いた側が見直し、${fixes.length}件の直しを、ツールを作るルーティンに頼みました: ${fixes.join(" / ").slice(0, 400)}`);
+      return true;
+    }
+    // 頼めない（ツールを作るルーティンにつながっていない・ほかの開発待ちがある など）ときは、指摘を経過に残して公開の判断に進む
+    claim("pass");
+    logEvent(j.project_id, "ai", "design-review-unsent", `作ったツール（第${j.version}版）の見直しで直してほしい所が出ましたが、ツールを作るルーティンに頼めないので、公開の判断に進みます（指摘: ${fixes.join(" / ").slice(0, 400)}）`);
+    return false;
+  })();
+  if (sent) return { chars: 0, review: "fix" };
   void finishReviews().catch(() => {});
   return { chars: 0, review: "pass" };
 }

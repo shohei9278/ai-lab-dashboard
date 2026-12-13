@@ -1036,7 +1036,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["design_jobs", "kind", "TEXT NOT NULL DEFAULT 'design'"], // design（設計書を書く）/ review（作ったツールを、設計書を書いた側が見直す。designRoutine.ts）
   ["design_jobs", "version", "INTEGER"], // review: 見直す版
   ["design_jobs", "auto", "INTEGER NOT NULL DEFAULT 0"],
-  ["design_jobs", "look", "TEXT"], // review: 見直しを頼んだときに残っていた見た目の指摘（JSON の配列。公開の判断にそのまま渡す） // review: 見直しのあと、全自動の公開に進めてよい版か（prepareLp の auto）
+  ["design_jobs", "look", "TEXT"],
+  ["design_jobs", "snapshot", "TEXT"], // review: 見直しを頼んだときの設計書と売りの瞬間（JSON。見直す間に設計書が書き直されても、作った版の設計書で照らす） // review: 見直しを頼んだときに残っていた見た目の指摘（JSON の配列。公開の判断にそのまま渡す） // review: 見直しのあと、全自動の公開に進めてよい版か（prepareLp の auto）
   ["projects", "moment", "TEXT"], // 設計書で決めた売りの瞬間（JSON。「広がる」のツールだけ。公開前の確かめに使う。lookCheck.ts の Moment）
   ["projects", "fun_place", "TEXT"], // アイデアのときに割り当てた面白さの置き場（funTraits.ts の FUN_PLACES のキー。「広がる」の案だけ。設計書に渡す）
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）

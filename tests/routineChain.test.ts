@@ -97,7 +97,11 @@ test("つなぐ: 作ったツールは、公開の判断の前に設計書を書
   const text = await (await dGet(j.id, key)).text();
   assert.match(text, /作ったツール（第1版）を見直してください/);
   assert.match(text, /色で止める/);
-  assert.match(await (await dGet(j.id, key, "page")).text(), /遊ぶ/);
+  const page = await dGet(j.id, key, "page");
+  assert.match(page.headers.get("content-type")!, /^text\/plain/); // ダッシュボードの上で動かないよう、文字の添付で返す
+  assert.match(page.headers.get("content-disposition")!, /attachment/);
+  assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+  assert.match(await page.text(), /遊ぶ/);
   assert.equal((await dPost(j.id, key, { ok: false, summary: "x" })).status, 400); // 直してほしいときは fixes が要る
   assert.equal((await dPost(j.id, key, { ok: true, summary: "3回遊んで、色が変わって止められた" })).status, 202);
   await finishReviews();
@@ -162,4 +166,12 @@ test("つなぐ: 設計書を書く依頼の合い札では、ツールのペー
   const b = builtTool("見た目の指摘つき");
   reviewToDesignRoutine(b.pid, b.version, false, null, ["題字が小さい"]);
   assert.equal(JSON.parse(jobOf(b.pid).look!)[0], "題字が小さい");
+  // 見直す間に設計書が書き直されても、依頼文は作った版の設計書で照らす
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', 'x', 'r', ?)").run(b.pid, JSON.stringify({ design: "## 一言で\n書き直した設計書", instruction: null }));
+  const rj = jobOf(b.pid);
+  const calls: string[] = [];
+  await autoDesignRoutine({ fetchImpl: fire(calls) });
+  const text = await (await dGet(rj.id, keyOf(calls[0]))).text();
+  assert.match(text, /色で止める/);
+  assert.doesNotMatch(text, /書き直した設計書/);
 });
