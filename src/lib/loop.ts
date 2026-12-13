@@ -56,7 +56,7 @@ import { budgetState } from "./budget";
 import { challengeLabel, challengeOf, challengeRounds, challengeText, pickChallenge, type ChallengeMood } from "./challenge";
 import { deepAllowance, dataFactsText, designDeepData, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
-import { designRoutineOn, queueDesignJob } from "./designRoutine";
+import { designRoutineOn, dropDesignJobs, queueDesignJob } from "./designRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
@@ -1278,6 +1278,8 @@ async function requestDev(projectId: number, instruction?: string, comment?: str
     queueDesignJob(projectId, { instruction, comment, prev });
     return;
   }
+  // API で書くときも、ルーティンに頼んでいた古い依頼は置き換える（古い答えが、あとから新しい設計書を上書きしないように）
+  if (!prev || comment) dropDesignJobs(projectId);
   const out = !prev || comment
     ? await whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev))
     : { design: prev, idea: null, moment: undefined };
