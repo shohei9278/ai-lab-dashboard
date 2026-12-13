@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { GET, POST } from "../src/app/api/select-jobs/[id]/route";
 import { db, saveSettings } from "../src/lib/db";
-import { decide, getProject, slotCounts, type Candidate, type Idea } from "../src/lib/loop";
+import { decide, getProject, makeIdeaProjects, slotCounts, type Candidate, type Idea } from "../src/lib/loop";
 import { autoSelectRoutine, finishSelectJobs, queueSelectJob, selectJob, selectRoutineOn, type SelectJob } from "../src/lib/selectRoutine";
 import { pendingApprovals } from "../src/lib/views";
 import { proxy } from "../src/proxy";
@@ -214,6 +214,13 @@ test("案を選ぶルーティン: 案件にしている途中で止まっても
   assert.equal(selectJob(id)!.status, "done");
   assert.equal(countOf(a.idea.title), 1); // 2回作らない
   assert.equal(countOf(withIds.candidates[2].idea.title), 1); // 推しは作った
+  // 結び付いたが作り始めていなかった A は、拾い直したときに作り始めた（毎回承認の設定なので、アイデアの判断待ちが出る）
+  assert.ok(db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'idea' AND status = 'pending'").get(madeA));
+  // 元の処理が戻ってきても（ほかの処理の札になっていれば）、済みを上書きしない・2回作らない
+  const before = countOf(withIds.candidates[2].idea.title);
+  await makeIdeaProjects([{ c: withIds.candidates[0] }], 4, { origin: "manual", theme: "", daily: false, wait: true });
+  assert.equal(countOf(a.idea.title), 1);
+  assert.equal(countOf(withIds.candidates[2].idea.title), before);
 });
 
 test("案を選ぶルーティン: 却下した推しは、次の依頼文で「判断待ち」と出さない", async () => {

@@ -233,6 +233,9 @@ export function askOshi(c: Candidate, why: string, o: { origin: "daily" | "manua
   const idea = ideaWithRevision(c.idea, o.revise);
   const conf = c.peerAvg !== null ? c.peerAvg / 10 : selfConfidence(c.idea).value;
   return db().transaction(() => {
+    // もう案件に結び付いた候補は、その案件を返す（2回出さない）
+    const linked = (db().prepare("SELECT project_id FROM idea_candidates WHERE id = ?").get(c.id) as { project_id: number | null } | undefined)?.project_id;
+    if (linked) return linked;
     const id = insertProject(idea, o.theme, { mode: "manual", why: "案を選ぶルーティンの推しなので、運営者が決める", confidence: conf }, o.origin, c.author, c.explore, { missing: o.missing ?? null, holdMissing: true });
     db().prepare("UPDATE projects SET oshi = 1, select_notes = ? WHERE id = ?").run(o.notes ?? null, id);
     // 候補と案件を結び付ける（次の依頼文の「これまでの選考」に載る・拾い直したとき2回作らない）。採用の印（selected）は、運営者が決めるまで付けない
@@ -4623,11 +4626,14 @@ export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number
     const mode = c.idea.challenge ? { mode: "manual" as const, why: "挑戦枠の案なので、毎回承認する" } : nextMode(conf);
     // 案件の登録・選考のメモ・候補への結び付けを1つの書き込みにする（途中で止まって拾い直したとき、結び付いていない案件を2回作らないように）
     const id = db().transaction(() => {
+      // もう案件に結び付いた候補は作らない（拾い直した処理と元の処理が並んでも、2回作らないように）
+      if ((db().prepare("SELECT project_id FROM idea_candidates WHERE id = ?").get(c.id) as { project_id: number | null } | undefined)?.project_id) return null;
       const nid = insertProject(idea, o.theme, { ...mode, confidence: conf.value }, o.origin, c.author, c.explore, pk.missing !== undefined ? { missing: pk.missing } : {});
       if (pk.notes) db().prepare("UPDATE projects SET select_notes = ? WHERE id = ?").run(pk.notes, nid);
       db().prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(nid, c.id);
       return nid;
     })();
+    if (id === null) continue;
     o.beat?.();
     const ch = c.idea.challenge ? `。挑戦枠（空気「${challengeLabel(c.idea.challenge)}」）の案なので、自動では公開せず、毎回承認します` : "";
     logEvent(id, "ai", "select", o.by === "routine"

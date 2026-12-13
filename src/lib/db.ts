@@ -208,6 +208,7 @@ CREATE TABLE IF NOT EXISTS select_jobs (
   fire_errors INTEGER NOT NULL DEFAULT 0,
   fire_retry_at INTEGER NOT NULL DEFAULT 0,
   error TEXT,
+  finish_key TEXT, -- 案件にしている処理の札（拾うたびに作る。札を持つ処理だけが続け・済みにできる）
   finish_at INTEGER NOT NULL DEFAULT 0 -- 案件にし始めた時刻（ミリ秒。status = finishing の間。止まったら時間がたって拾い直す）
 );
 -- じっくり案件のデータの下書き（AIが作り、人が確かめる）。承認されたものだけをツールに渡す
@@ -1059,7 +1060,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["design_jobs", "auto", "INTEGER NOT NULL DEFAULT 0"],
   ["design_jobs", "look", "TEXT"],
   ["design_jobs", "snapshot", "TEXT"], // review: 見直しを頼んだときの設計書と売りの瞬間（JSON。見直す間に設計書が書き直されても、作った版の設計書で照らす） // review: 見直しを頼んだときに残っていた見た目の指摘（JSON の配列。公開の判断にそのまま渡す） // review: 見直しのあと、全自動の公開に進めてよい版か（prepareLp の auto）
-  ["select_jobs", "finish_at", "INTEGER NOT NULL DEFAULT 0"], // 案件にし始めた時刻（ミリ秒。finishing の間）
+  ["select_jobs", "finish_at", "INTEGER NOT NULL DEFAULT 0"],
+  ["select_jobs", "finish_key", "TEXT"], // 案件にしている処理の札（拾うたびに作る） // 案件にし始めた時刻（ミリ秒。finishing の間）
   ["projects", "select_notes", "TEXT"], // 案を選ぶルーティンが見つけたこと・直したこと・作る前に確かめること（設計書の材料に渡す。selectRoutine.ts）
   ["projects", "oshi", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "oshi_decided_at", "TEXT"], // 推しを、運営者が作ると決めた時刻（UTC）。日・週の件数は、この時刻に作ったものとして数える // 案を選ぶルーティンの推しで、運営者が作ると決める前の案件（作れる件数・判断待ちの上限に数えない。selectRoutine.ts）

@@ -3,7 +3,7 @@ import { dataTokenSet } from "./dataRoutine";
 import { db, getSettings } from "./db";
 import { missingOf, type MissingNeed } from "./explore";
 import { listInterventions } from "./interventions";
-import { askOshi, getProject, jstToday, logEvent, logSkippedIdeas, makeIdeaProjects, parseIdeaRevision, projectTotals, proposeRevival, type Candidate, type IdeaRevision } from "./loop";
+import { askOshi, getProject, isStuck, jstToday, logEvent, logSkippedIdeas, makeIdeaProjects, parseIdeaRevision, projectTotals, proposeRevival, startProject, type Candidate, type IdeaRevision } from "./loop";
 import { NEED_KINDS } from "./needs";
 import { recordPauseProjects, type PauseRule } from "./plan";
 import { publicUrl } from "./publish";
@@ -32,7 +32,7 @@ const TEXT_MAX = { reason: 400, findings: 3000, check: 800, why: 1500 } as const
 
 export type SelectCtx = { origin: "daily" | "manual"; theme: string; daily: boolean; candidates: Candidate[]; kept: string[]; pauseRule?: PauseRule };
 export type SelectJob = {
-  id: number; created_at: string; status: "waiting" | "chosen" | "fallback" | "finishing" | "done" | "gone"; finish_at: number; ctx: string; scoring_system: string; scoring_user: string; result: string | null;
+  id: number; created_at: string; status: "waiting" | "chosen" | "fallback" | "finishing" | "done" | "gone"; finish_at: number; finish_key: string | null; ctx: string; scoring_system: string; scoring_user: string; result: string | null;
   job_key: string | null; routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; error: string | null;
 };
 // missing: 今ない仕組み。null は「要らない」、undefined は答えに書かれていない（元の案の指定を引き継ぐ）
@@ -270,17 +270,28 @@ function toFallback(j: SelectJob, why: string): void {
 
 // chosen: ルーティンの答えで作る（false なら3社の点で作る）。もう案件になった候補は飛ばす（途中で止まって拾い直したとき、2回作らない）
 // beat: 作っている途中だと知らせる（拾い直しの時刻を延ばす。時間のかかる作り始めの間に、別の見回りが拾い直さないように）
-async function finishOne(j: SelectJob, chosen: boolean): Promise<number[]> {
+// key: この処理の札（拾い直された＝札が変わったら、続けずに止める）
+class LostLease extends Error { constructor() { super("ほかの見回りが拾い直したので、この処理は止めます"); } }
+async function finishOne(j: SelectJob, chosen: boolean, key: string): Promise<number[]> {
   const ctx = ctxOf(j);
-  const beat = () => { db().prepare("UPDATE select_jobs SET finish_at = ? WHERE id = ? AND status = 'finishing'").run(Date.now(), j.id); };
-  const made = (c: Candidate) => !!c.id && !!(db().prepare("SELECT project_id FROM idea_candidates WHERE id = ?").get(c.id) as { project_id: number | null } | undefined)?.project_id;
+  const beat = () => { if (!db().prepare("UPDATE select_jobs SET finish_at = ? WHERE id = ? AND status = 'finishing' AND finish_key = ?").run(Date.now(), j.id, key).changes) throw new LostLease(); };
+  const linkedId = (c: Candidate) => (c.id ? (db().prepare("SELECT project_id FROM idea_candidates WHERE id = ?").get(c.id) as { project_id: number | null } | undefined)?.project_id ?? null : null);
+  const made = (c: Candidate) => !!linkedId(c);
+  // 拾い直したとき: 結び付いたが作り始めていない（止まっている）案件は、ここで作り始める
+  const resume = async (c: Candidate) => {
+    const pid = linkedId(c);
+    const p = pid ? getProject(pid) : undefined;
+    if (p && isStuck(p)) await startProject(p.id).catch((e) => logEvent(p.id, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+  };
   const byLabel = (l: string) => ctx.candidates.find((c) => c.label === l)!;
-  let ids: number[];
+  let newIds: number[];
   let keptIds: number[];
+  let picked: string[];
   if (chosen && j.result) {
     const r = JSON.parse(j.result) as SelectResult;
     const idea = (l: string) => r.ideas.find((x) => x.label === l)!;
-    ids = await makeIdeaProjects(r.picks.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l), revise: idea(l).fix, notes: selectNotes(byLabel(l), idea(l)), missing: idea(l).missing, score: idea(l).score })), ctx.candidates.length,
+    for (const l of r.picks.filter((x) => made(byLabel(x)))) { await resume(byLabel(l)); beat(); }
+    newIds = await makeIdeaProjects(r.picks.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l), revise: idea(l).fix, notes: selectNotes(byLabel(l), idea(l)), missing: idea(l).missing, score: idea(l).score })), ctx.candidates.length,
       { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, by: "routine", beat });
     for (const o of r.oshi) {
       const c = byLabel(o.label);
@@ -291,10 +302,15 @@ async function finishOne(j: SelectJob, chosen: boolean): Promise<number[]> {
       beat();
     }
     keptIds = [...r.picks, ...r.oshi.map((o) => o.label)].map((l) => byLabel(l).id);
+    picked = r.picks;
   } else {
-    ids = await makeIdeaProjects(ctx.kept.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l) })), ctx.candidates.length, { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, beat });
+    for (const l of ctx.kept.filter((x) => made(byLabel(x)))) { await resume(byLabel(l)); beat(); }
+    newIds = await makeIdeaProjects(ctx.kept.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l) })), ctx.candidates.length, { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, beat });
     keptIds = ctx.kept.map((l) => byLabel(l).id);
+    picked = ctx.kept;
   }
+  // 案件にした案（拾い直す前に作ったものも含む）。休む決まりと日次の件数は、これで数える
+  const ids = [...new Set([...picked.map((l) => linkedId(byLabel(l))).filter((x): x is number => !!x), ...newIds])];
   logSkippedIdeas(ctx.candidates, keptIds);
   // 敗者復活の提案は、選び終えてから（選んだ案・推しを除いて）出す（loop.ts の proposeRevival。3社の点で選ぶときは、案件にした案を除いて）
   proposeRevival(ctx.candidates.filter((c) => !keptIds.includes(c.id)));
@@ -319,14 +335,16 @@ async function finishNow(): Promise<number> {
   db().prepare("UPDATE select_jobs SET status = CASE WHEN result IS NOT NULL THEN 'chosen' ELSE 'fallback' END WHERE status = 'finishing' AND finish_at < ?").run(Date.now() - FINISH_LEASE_MS);
   for (const j of db().prepare("SELECT * FROM select_jobs WHERE status IN ('chosen', 'fallback') ORDER BY id").all() as SelectJob[]) {
     if (getSettings().killSwitch) break;
-    if (!db().prepare("UPDATE select_jobs SET status = 'finishing', finish_at = ? WHERE id = ? AND status = ?").run(Date.now(), j.id, j.status).changes) continue;
+    const key = crypto.randomBytes(12).toString("hex");
+    if (!db().prepare("UPDATE select_jobs SET status = 'finishing', finish_at = ?, finish_key = ? WHERE id = ? AND status = ?").run(Date.now(), key, j.id, j.status).changes) continue;
     try {
-      await finishOne(j, j.status === "chosen");
-      db().prepare("UPDATE select_jobs SET status = 'done' WHERE id = ?").run(j.id);
+      await finishOne(j, j.status === "chosen", key);
+      db().prepare("UPDATE select_jobs SET status = 'done' WHERE id = ? AND finish_key = ?").run(j.id, key);
       n++;
     } catch (e) {
-      // 元に戻して、次の見回りでやり直す（作った候補は飛ばす）
-      db().prepare("UPDATE select_jobs SET status = ?, finish_at = 0 WHERE id = ?").run(j.status, j.id);
+      if (e instanceof LostLease) continue; // ほかの見回りが拾い直した（そちらが続ける）
+      // 元に戻して、次の見回りでやり直す（作った候補は飛ばす）。札が変わっていたら戻さない
+      db().prepare("UPDATE select_jobs SET status = ?, finish_at = 0 WHERE id = ? AND finish_key = ?").run(j.status, j.id, key);
       logEvent(null, "system", "select-routine-error", `選考の結果を案件にできませんでした（次の見回りでやり直します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
   }
