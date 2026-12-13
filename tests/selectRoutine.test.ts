@@ -190,3 +190,44 @@ test("案を選ぶルーティン: 推しの案件は、元の候補に結び付
   const text = await (await get(next.id, next.key)).text();
   assert.match(text, /推した #\d+「鏡餅、何段いける？」: 段階 idea（推し・運営者の判断待ち）/);
 });
+
+test("案を選ぶルーティン: 案件にしている途中で止まっても、時間がたてば拾い直し、もう作った候補は飛ばす。選んだ案・推しは findings が要る。緊急停止中は依頼文も渡さない", async () => {
+  const withIds = ctx();
+  withIds.candidates = withIds.candidates.map((c) => ({ ...c, id: Number(db().prepare("INSERT INTO idea_candidates (batch_id, label, author_model, title, payload, avg_score, selected, practice) VALUES ('r', ?, 'gpt-6.2-sol', ?, '{}', 7, 0, 0)").run(c.label, `${c.idea.title}（拾い直し）`).lastInsertRowid), idea: { ...c.idea, title: `${c.idea.title}（拾い直し）` } as unknown as Idea }));
+  const id = queueSelectJob(withIds, scoring);
+  const calls: string[] = [];
+  await autoSelectRoutine({ fetchImpl: fire(calls) });
+  const key = keyOf(calls[0]);
+  saveSettings({ killSwitch: true });
+  assert.equal((await get(id, key)).status, 503);
+  saveSettings({ killSwitch: false });
+  assert.equal((await post(id, key, { ideas: [idea("A", { findings: "" }), idea("C")], picks: ["A"], oshi: [{ label: "C", why: "x" }] })).status, 400);
+  // 入口からの案件づくりより先に、止まった状態を作る: 答えを入れ、案件にし始めたところで止まったことにする
+  db().prepare("UPDATE select_jobs SET status = 'chosen', result = ?, job_key = NULL, routine_at = NULL WHERE id = ?").run(JSON.stringify({ ideas: [idea("A"), idea("C")], picks: ["A"], oshi: [{ label: "C", why: "推したい" }] }), id);
+  const countOf = (t: string) => (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE title = ?").get(t) as { n: number }).n;
+  // A は作り終えていた（候補に案件が結び付いている）
+  const a = withIds.candidates[0];
+  const madeA = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind) VALUES (?, 't', 'p', 's', 'h', 'r', 'idea', 'claude', 'tool')").run(a.idea.title).lastInsertRowid);
+  db().prepare("UPDATE idea_candidates SET project_id = ? WHERE id = ?").run(madeA, a.id);
+  db().prepare("UPDATE select_jobs SET status = 'finishing', finish_at = ? WHERE id = ?").run(Date.now() - 20 * 60 * 1000, id);
+  await finishSelectJobs();
+  assert.equal(selectJob(id)!.status, "done");
+  assert.equal(countOf(a.idea.title), 1); // 2回作らない
+  assert.equal(countOf(withIds.candidates[2].idea.title), 1); // 推しは作った
+});
+
+test("案を選ぶルーティン: 却下した推しは、次の依頼文で「判断待ち」と出さない", async () => {
+  const withIds = ctx();
+  withIds.candidates = withIds.candidates.map((c) => ({ ...c, id: Number(db().prepare("INSERT INTO idea_candidates (batch_id, label, author_model, title, payload, avg_score, selected, practice) VALUES ('q', ?, 'gpt-6.2-sol', ?, '{}', 7, 0, 0)").run(c.label, c.idea.title).lastInsertRowid) }));
+  const id = queueSelectJob(withIds, scoring);
+  const calls: string[] = [];
+  await autoSelectRoutine({ fetchImpl: fire(calls) });
+  assert.equal((await post(id, keyOf(calls[0]), { ideas: [idea("A"), idea("D")], picks: ["A"], oshi: [{ label: "D", why: "推したい" }] })).status, 202);
+  await finishSelectJobs();
+  const d = projectBy("暦が飛んだ夜")!;
+  const card = pendingApprovals(d.id, true).find((x) => x.kind === "idea")!;
+  await decide(card.id, "reject", "いまは要らない");
+  const next = await asked();
+  const text = await (await get(next.id, next.key)).text();
+  assert.match(text, new RegExp(`推した #${d.id}「暦が飛んだ夜」: 段階 rejected・`));
+});

@@ -190,7 +190,7 @@ CREATE TABLE IF NOT EXISTS design_jobs (
   error TEXT
 );
 -- アイデア出しで3社が採点した案を、クラウドの Claude Code（ルーティン「案を選ぶ」）が調べて付け直し、案件にする案を決める依頼（selectRoutine.ts）
--- status: waiting（ルーティンに頼む・選んでいる）/ done（ルーティンが選び、案件にした）/ fallback（ルーティンをやめ、3社の点で選んだ）/ gone（取りやめ）
+-- status: waiting（ルーティンに頼む・選んでいる）/ chosen（ルーティンが選んだ）・fallback（ルーティンをやめ、3社の点で選ぶ）→ finishing（案件にしている）→ done（案件にした）/ gone（取りやめ）
 -- ctx: 案件にするときに要るもの（JSON。どこから来たか・テーマ・候補・本来の選び方で選んだ案・休む決まり など）
 -- scoring_system・scoring_user: 3社に渡した採点の指示（ルーティンにも同じ材料を渡す）
 CREATE TABLE IF NOT EXISTS select_jobs (
@@ -207,7 +207,8 @@ CREATE TABLE IF NOT EXISTS select_jobs (
   routine_tries INTEGER NOT NULL DEFAULT 0,
   fire_errors INTEGER NOT NULL DEFAULT 0,
   fire_retry_at INTEGER NOT NULL DEFAULT 0,
-  error TEXT
+  error TEXT,
+  finish_at INTEGER NOT NULL DEFAULT 0 -- 案件にし始めた時刻（ミリ秒。status = finishing の間。止まったら時間がたって拾い直す）
 );
 -- じっくり案件のデータの下書き（AIが作り、人が確かめる）。承認されたものだけをツールに渡す
 CREATE TABLE IF NOT EXISTS deep_data (
@@ -1053,6 +1054,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
   ["projects", "fun_tags", "TEXT"], // 面白さの置き場・見た目の作り込み・型（funTraits.ts の物差し。JSON。「広がる」の案件だけ。説明と最初の画面から AI が付ける。viralTrends.ts）
+  ["select_jobs", "finish_at", "INTEGER NOT NULL DEFAULT 0"], // 案件にし始めた時刻（ミリ秒。finishing の間）
   ["projects", "select_notes", "TEXT"], // 案を選ぶルーティンが見つけたこと・直したこと・作る前に確かめること（設計書の材料に渡す。selectRoutine.ts）
   ["projects", "oshi", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "oshi_decided_at", "TEXT"], // 推しを、運営者が作ると決めた時刻（UTC）。日・週の件数は、この時刻に作ったものとして数える // 案を選ぶルーティンの推しで、運営者が作ると決める前の案件（作れる件数・判断待ちの上限に数えない。selectRoutine.ts）

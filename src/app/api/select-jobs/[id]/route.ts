@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { dataTokenOk } from "@/lib/dataRoutine";
+import { getSettings } from "@/lib/db";
 import { SelectJobGone, SelectPaused, finishSelectJobs, selectJob, selectJobOk, selectRequestText, submitRoutineSelect } from "@/lib/selectRoutine";
 
 // 案を選ぶルーティン（クラウドの Claude Code）専用の入口（selectRoutine.ts・docs/routine-select-build.md）
@@ -33,6 +34,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!dataTokenOk(req.headers.get("authorization"))) return new Response("Unauthorized", { status: 401 });
   const j = job((await params).id, req);
   if (!j) return new Response("Not found", { status: 404 });
+  // 緊急停止の間は、依頼文も渡さない（依頼と合い札は変えない。止めたのを解けば読める）
+  if (getSettings().killSwitch) return NextResponse.json({ error: new SelectPaused().message }, { status: 503 });
   return new Response(selectRequestText(j), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
