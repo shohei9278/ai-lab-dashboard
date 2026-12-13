@@ -64,14 +64,15 @@ export function specOf(id: number | undefined): DeepSpec | null {
   return r ? (JSON.parse(r.spec) as DeepSpec) : null;
 }
 
-// 修正を指示された前の版の行（同じ案件のものだけ）
-export function prevRowsOf(a: Pick<ApprovalRow, "project_id" | "payload">): DeepRow[] | null {
+// 修正を指示された前の版の行と、その版で同じものを表した key（同じ案件のものだけ）
+export function prevDataOf(a: Pick<ApprovalRow, "project_id" | "payload">): { rows: DeepRow[]; id?: string } | null {
   const id = dataWait(a.payload).prevDataId;
-  const r = id ? (db().prepare("SELECT rows FROM deep_data WHERE id = ? AND project_id = ?").get(id, a.project_id) as { rows: string } | undefined) : undefined;
+  const r = id ? (db().prepare("SELECT spec, rows FROM deep_data WHERE id = ? AND project_id = ?").get(id, a.project_id) as { spec: string; rows: string } | undefined) : undefined;
   if (!r) return null;
   const rows = JSON.parse(r.rows) as DeepRow[];
-  return rows.length ? rows : null;
+  return rows.length ? { rows, id: (JSON.parse(r.spec) as DeepSpec).check?.id } : null;
 }
+export const prevRowsOf = (a: Pick<ApprovalRow, "project_id" | "payload">) => prevDataOf(a)?.rows ?? null;
 
 const sourceLines = (xs: DeepSource[] | undefined) => (xs ?? []).map((s) => `- ${s.name}${s.url ? ` ${s.url}` : ""}${s.use ? `（${s.use}）` : ""}`).join("\n");
 
@@ -189,7 +190,7 @@ export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number
   const rows: DeepRow[] = capRows(clean);
   if (rows.length !== clean.length) throw new Error(`${clean.length}件のうち${clean.length - rows.length}件が、同じ行の重なりか、上限（${TOOL_DATA_ROWS_MAX}件・${TOOL_DATA_MAX}文字）を超えています`);
   // 中身の確かめ（単位がそろっているか・値の跳ね・件数の少なさ・抜け・前の版から消えたもの。dataCheck.ts）
-  const judged = judgeData(rows, spec.check, prevRowsOf(a), body.explained);
+  const judged = judgeData(rows, spec.check, prevDataOf(a), body.explained);
   if ("error" in judged) throw new Error(judged.error);
   const sources = cleanSources(body.sources);
   if (Array.isArray(body.sources) && sources.length !== body.sources.length) throw new Error("sources は、name・url（https）・license・use を書いたものを5つまでにしてください");

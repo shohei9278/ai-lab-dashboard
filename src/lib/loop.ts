@@ -3466,10 +3466,11 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     return;
   }
   if (a.kind === "data") {
-    const dataId = (JSON.parse(a.payload ?? "{}") as { dataId?: number }).dataId;
+    const { dataId, prevDataId } = JSON.parse(a.payload ?? "{}") as { dataId?: number; prevDataId?: number };
     if (dataId) db().prepare("UPDATE deep_data SET status = ?, comment = ? WHERE id = ?").run(status, comment ?? null, dataId);
     if (action === "reject") return setStage(pid, "rejected");
-    if (action === "revise") return prepareDeepData(pid, comment, dataId);
+    // 新しい下書きが届く前に指示し直したときは、引き継いでいた前の版を、次の依頼にも渡す
+    if (action === "revise") return prepareDeepData(pid, comment, dataId ?? prevDataId);
     return prepareLp(pid);
   }
   if (a.kind === "idea") {

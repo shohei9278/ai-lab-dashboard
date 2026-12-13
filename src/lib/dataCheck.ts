@@ -45,60 +45,72 @@ const before = (a: unknown, b: unknown) => {
   return Number.isFinite(x) && Number.isFinite(y) ? x - y : String(a).localeCompare(String(b));
 };
 
-// prev: 修正を指示された前の版の行（作り直したときに、前の版にあった id が消えていないかを見る）
-export function dataProblems(rows: DeepRow[], check: DeepCheck | undefined, prev?: DeepRow[] | null): DataProblem[] {
+const blank = (v: unknown) => v === undefined || v === null || String(v).trim() === "";
+// 2つの数が、JUMP_RATIO 倍を超えて離れているか（0 や負の数をまたぐ変化も、離れているとみなす）
+const jumped = (a: number, b: number) => (a > 0 && b > 0 ? b / a > JUMP_RATIO || a / b > JUMP_RATIO : a !== b);
+
+// prev: 修正を指示された前の版の行と、その版で同じものを表した key（作り直したときに、前の版にあった id が消えていないかを見る）
+export function dataProblems(rows: DeepRow[], check: DeepCheck | undefined, prev?: { rows: DeepRow[]; id?: string } | null): DataProblem[] {
   if (!check) return [];
   const out: DataProblem[] = [];
   const groups = new Map<string, DeepRow[]>();
+  const noId = rows.filter((r) => blank(r[check.id])).length;
+  if (noId) out.push({ key: `空:${check.id}`, text: `${check.id} が空の行が ${noId}件あります。書くか、その行を外してください`, fixOnly: true });
   for (const r of rows) {
-    const id = String(r[check.id] ?? "");
-    if (!id) continue;
+    if (blank(r[check.id])) continue;
+    const id = String(r[check.id]);
     const g = groups.get(id);
     if (g) g.push(r); else groups.set(id, [r]);
   }
   for (const [id, g] of groups) {
     for (const k of check.same ?? []) {
-      const vals = [...new Set(g.map((r) => r[k]).filter((v) => v !== "" && v !== undefined).map(String))];
+      const vals = [...new Set(g.map((r) => (blank(r[k]) ? "（空）" : String(r[k]))))];
       if (vals.length > 1) out.push({ key: `そろわない:${id}:${k}`, text: `${id} の ${k} が ${vals.slice(0, 4).join("・")}${vals.length > 4 ? " ほか" : ""} と混ざっています。1つにそろえる（換算する）か、そろえられない行を外してください`, fixOnly: true });
     }
     if (!check.order || !check.value) continue;
     const { order, value } = check;
     if (g.length < MIN_PER_ID) out.push({ key: `少ない:${id}`, text: `${id} が ${g.length}件だけです（${g.map((r) => show(r[order])).join("・")}）` });
     const sorted = [...g].sort((a, b) => before(a[order], b[order]));
-    for (let i = 1; i < sorted.length; i++) {
-      const a = num(sorted[i - 1][value]), b = num(sorted[i][value]);
-      if (!(a > 0 && b > 0)) continue;
-      if (b / a > JUMP_RATIO || a / b > JUMP_RATIO) out.push({ key: `跳ね:${id}:${show(sorted[i][order])}`, text: `${id} の ${value} が ${show(sorted[i - 1][order])}の ${a} から ${show(sorted[i][order])}の ${b} に飛んでいます` });
+    const bad = sorted.filter((r) => !Number.isFinite(num(r[value])));
+    if (bad.length) out.push({ key: `数でない:${id}`, text: `${id} の ${value} が数でない行が ${bad.length}件あります（${bad.slice(0, 5).map((r) => show(r[order])).join("・")}）。数にするか、その行を外してください`, fixOnly: true });
+    const nums = sorted.filter((r) => Number.isFinite(num(r[value])));
+    for (let i = 1; i < nums.length; i++) {
+      const a = num(nums[i - 1][value]), b = num(nums[i][value]);
+      if (jumped(a, b)) out.push({ key: `跳ね:${id}:${show(nums[i][order])}`, text: `${id} の ${value} が ${show(nums[i - 1][order])}の ${a} から ${show(nums[i][order])}の ${b} に飛んでいます` });
     }
   }
   if (check.must?.length) {
     const texts = rows.map((r) => Object.values(r).filter((v) => typeof v === "string").join(" "));
     for (const w of check.must) if (!texts.some((t) => t.includes(w))) out.push({ key: `抜け:${w}`, text: `「${w}」がどの行にもありません` });
   }
-  if (prev?.length) {
-    const was = new Set(prev.map((r) => String(r[check.id] ?? "")).filter(Boolean));
+  if (prev?.rows.length) {
+    // 前の版は、前の版で同じものを表した key で読む（作り直しで key の名前が変わっても、消えたものを見落とさないように）
+    const key = prev.id ?? check.id;
+    const was = new Set(prev.rows.filter((r) => !blank(r[key])).map((r) => String(r[key])));
+    if (!was.size) out.push({ key: `前の版:${key}`, text: `前の版の行に ${key} がなく、消えたものを確かめられません。前の版と見比べ、消したものがないかを理由に書いてください` });
     for (const id of was) if (!groups.has(id)) out.push({ key: `消えた:${id}`, text: `前の版にあった ${id} がなくなっています` });
   }
   return out;
 }
 
-// ルーティンが書いた理由（{"跳ね:milk:2011": "理由"}）を、文字だけの形にそろえる
-export function cleanExplained(v: unknown): Record<string, string> {
+// ルーティンが書いた理由（{"跳ね:milk:2011": "理由"}）のうち、見つかった問題の名前とまったく同じものだけを、文字の形にそろえる
+export function cleanExplained(v: unknown, keys: Set<string>): Record<string, string> {
   if (!isObj(v)) return {};
   const out: Record<string, string> = {};
-  for (const [k, w] of Object.entries(v).slice(0, 300)) {
+  for (const [k, w] of Object.entries(v)) {
+    if (!keys.has(k)) continue;
     const why = isStr(w) ? w.replace(/\s+/g, " ").trim().slice(0, WHY_MAX) : "";
-    if (why) out[k.slice(0, 80)] = why;
+    if (why) out[k] = why;
   }
   return out;
 }
 
 // 確かめて、残った問題があれば、ルーティンに返す文を作る。なければ、通した問題の理由だけを返す
-export function judgeData(rows: DeepRow[], check: DeepCheck | undefined, prev: DeepRow[] | null | undefined, explainedRaw: unknown): { error: string } | { explained: Record<string, string> } {
+export function judgeData(rows: DeepRow[], check: DeepCheck | undefined, prev: { rows: DeepRow[]; id?: string } | null | undefined, explainedRaw: unknown): { error: string } | { explained: Record<string, string> } {
   const problems = dataProblems(rows, check, prev);
-  const given = cleanExplained(explainedRaw);
+  const given = cleanExplained(explainedRaw, new Set(problems.filter((p) => !p.fixOnly).map((p) => p.key)));
   const left = problems.filter((p) => p.fixOnly || !given[p.key]);
-  if (!left.length) return { explained: Object.fromEntries(problems.map((p) => [p.key, given[p.key]])) };
+  if (!left.length) return { explained: given };
   const fix = left.filter((p) => p.fixOnly), why = left.filter((p) => !p.fixOnly);
   const list = (xs: DataProblem[]) => xs.slice(0, SHOW_MAX).map((p) => `- ${p.key}: ${p.text}`).join("\n") + (xs.length > SHOW_MAX ? `\n- ほか${xs.length - SHOW_MAX}件` : "");
   return {
@@ -113,7 +125,8 @@ export function checkText(check: DeepCheck | undefined, revising: boolean): stri
   if (!check) return "";
   const lines = [
     check.same?.length ? `- 同じ ${check.id} の中で、${check.same.join("・")} が1つにそろっているか（そろわないものは受け取りません）` : "",
-    check.order && check.value ? `- 同じ ${check.id} を ${check.order} の順に並べたとき、${check.value} が前の行から${JUMP_RATIO}倍を超えて上がる・下がる所（本当にそうなら理由を書く）\n- ${check.order} が${MIN_PER_ID}件より少ない ${check.id}（本当にそうなら理由を書く）` : "",
+    `- ${check.id} が空の行がないか${check.same?.length ? `、${check.same.join("・")} が空の行が混ざっていないか` : ""}（受け取りません）`,
+    check.order && check.value ? `- ${check.value} が数か（数でない行は受け取りません）\n- 同じ ${check.id} を ${check.order} の順に並べたとき、${check.value} が前の行から${JUMP_RATIO}倍を超えて上がる・下がる所（本当にそうなら理由を書く）\n- ${check.order} が${MIN_PER_ID}件より少ない ${check.id}（本当にそうなら理由を書く）` : "",
     check.must?.length ? `- 次の言葉が、どれかの行に入っているか: ${check.must.join("・")}（入れられないなら理由を書く）` : "",
     revising ? `- 前の版にあった ${check.id} が、なくなっていないか（消すなら理由を書く）` : "",
   ].filter(Boolean);

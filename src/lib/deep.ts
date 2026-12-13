@@ -28,7 +28,7 @@ export function cleanSources(v: unknown): DeepSource[] {
 export function dataFactsText(d: { spec: DeepSpec; rows: DeepRow[] } | null): string {
   if (!d) return "";
   const f = d.spec.from;
-  return `\n実際に使うデータ（人が承認したもの。window.labData）: ${d.rows.length}件。項目: ${d.spec.fields.map((x) => `${x.label}（${x.key}）`).join("・")}${f?.checks ? `\nデータの確かめ（抜け・注意。ないものがあるときに困らない作りにする）:\n${external(f.checks)}` : ""}${f?.explained && Object.keys(f.explained).length ? `\nデータの中で、値が大きく飛ぶ所・件数が少ないものなどの理由（調べ方が変わった所は、画面で小さく断る）:\n${external(Object.entries(f.explained).slice(0, 40).map(([k, v]) => `${k}: ${v}`).join("\n"))}` : ""}${f?.credit ? `\nツールの画面に、次の出典を必ず小さく出す（データを使う条件。文は変えない）:\n${external(f.credit)}` : ""}`;
+  return `\n実際に使うデータ（人が承認したもの。window.labData）: ${d.rows.length}件。項目: ${d.spec.fields.map((x) => `${x.label}（${x.key}）`).join("・")}${f?.checks ? `\nデータの確かめ（抜け・注意。ないものがあるときに困らない作りにする）:\n${external(f.checks)}` : ""}${f?.explained && Object.keys(f.explained).length ? `\nデータの中で、値が大きく飛ぶ所・件数が少ないものなどの理由（調べ方が変わった所は、画面で小さく断る）:\n${external(Object.entries(f.explained).slice(0, 40).map(([k, v]) => `${k}: ${v}`).join("\n"))}${Object.keys(f.explained).length > 40 ? `\n（ほか${Object.keys(f.explained).length - 40}件は省いた。データの確認の画面で読める）` : ""}` : ""}${f?.credit ? `\nツールの画面に、次の出典を必ず小さく出す（データを使う条件。文は変えない）:\n${external(f.credit)}` : ""}`;
 }
 export type DeepRow = Record<string, string | number | boolean>;
 

@@ -253,6 +253,9 @@ test("データの作り方: つながっていればクラウドに頼み、つ
     assert.ok(again.prevDataId);
     assert.deepEqual(JSON.parse((db().prepare("SELECT rows FROM deep_data WHERE id = ?").get(again.prevDataId) as { rows: string }).rows), GOOD.rows);
     assert.deepEqual(specOfId(again.specId!).check, { id: "name" }); // 確かめの指定は、項目にある key だけ残す
+    const w = waitingCase(SPEC, { prevDataId: again.prevDataId }); // 新しい下書きが届く前に指示し直しても、前の版を引き継ぐ
+    await decide(w.id, "revise", "もう一度");
+    assert.equal(dataWait((db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND status = 'pending'").get(w.pid) as { payload: string }).payload).prevDataId, again.prevDataId);
     delete process.env.CLAUDE_DATA_ROUTINE_FIRE_URL;
     sources = SPEC.sources!;
     const human = await revise(true);

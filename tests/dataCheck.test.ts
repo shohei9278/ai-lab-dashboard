@@ -33,18 +33,34 @@ test("中身の確かめ: 単位の混ざりは理由では通さず、跳ね・
     r("milk", 2009, 628), r("milk", 2011, 217), r("milk", 2012, 220), // 値の跳ね（半分より下）
     r("subway", 2023, 180), // 件数が少ない
   ];
-  const keys = dataProblems(rows, CHECK, [r("taxi", 2017, 410), r("egg", 1961, 88)]).map((p) => p.key);
+  const keys = dataProblems(rows, CHECK, { rows: [r("taxi", 2017, 410), r("egg", 1961, 88)] }).map((p) => p.key);
   assert.deepEqual(keys.sort(), ["そろわない:egg:unit", "少ない:subway", "抜け:銭湯", "消えた:taxi", "跳ね:egg:1962", "跳ね:milk:2011"].sort());
   const explained = { "跳ね:egg:1962": "理由", "跳ね:milk:2011": "配達の瓶から店の紙パックに変わった", "少ない:subway": "理由", "抜け:銭湯": "表がない", "消えた:taxi": "指示で外した" };
-  const j = judgeData(rows, CHECK, [r("taxi", 2017, 410)], explained);
+  const j = judgeData(rows, CHECK, { rows: [r("taxi", 2017, 410)] }, explained);
   assert.ok("error" in j);
   assert.match(j.error, /理由では通せません[^]*そろわない:egg:unit/);
   assert.doesNotMatch(j.error, /跳ね:milk/); // 理由を書いたものは、もう返さない
   const fixed = rows.map((x) => (x.item_id === "egg" ? { ...x, unit: "1kg" } : x));
-  const ok = judgeData(fixed, CHECK, [r("taxi", 2017, 410)], { ...explained, "関係ない:x": "y", "跳ね:milk:2011": "  配達の瓶から\n店の紙パックに変わった " });
+  const ok = judgeData(fixed, CHECK, { rows: [r("taxi", 2017, 410)] }, { ...explained, "関係ない:x": "y", "跳ね:milk:2011": "  配達の瓶から\n店の紙パックに変わった " });
   assert.ok("explained" in ok);
   assert.equal(ok.explained["跳ね:milk:2011"], "配達の瓶から 店の紙パックに変わった");
   assert.equal(ok.explained["関係ない:x"], undefined); // 見つかった問題の理由だけを残す
+});
+
+test("中身の確かめ: 空の id・空の混ざった単位・数でない値は理由では通さず、0 をまたぐ変化も跳ねとして見る。前の版は前の版の key で読む", () => {
+  const rows = [
+    { ...r("x", 1950, 1), item_id: " " }, // id が空
+    r("rice", 1950, 100), r("rice", 1960, 110, ""), r("rice", 1970, 120), // 単位が空の行が混ざる
+    r("soba", 1950, 100), { ...r("soba", 1960, 0), price: "" }, r("soba", 1970, 500), // 数でない値（空）をはさむと、前後を比べる
+    r("tea", 1950, 100), r("tea", 1960, 0), r("tea", 1970, 0), // 0 になる変化
+    r("sento", 1950, 10, "1回", "銭湯"), r("sento", 1960, 11, "1回", "銭湯"), r("sento", 1970, 12, "1回", "銭湯"),
+  ];
+  const keys = dataProblems(rows, CHECK, { rows: [{ product_id: "taxi" }, { product_id: "rice" }], id: "product_id" }).map((p) => p.key).sort();
+  assert.deepEqual(keys, ["そろわない:rice:unit", "数でない:soba", "消えた:taxi", "空:item_id", "跳ね:soba:1970", "跳ね:tea:1960"].sort());
+  assert.deepEqual(dataProblems(GOOD, CHECK, { rows: [{ other: "a" }] }).map((p) => p.key), ["前の版:item_id"]); // 前の版を読めないときは黙って省かない
+  const long = "x".repeat(120);
+  const j = judgeData([r(long, 1950, 1), r(long, 1960, 10), r(long, 1970, 11), ...GOOD], CHECK, null, { [`跳ね:${long}:1960`]: "値上げ" });
+  assert.ok("explained" in j); // 長い名前も、返したとおりの名前で通る
 });
 
 test("中身の確かめ: 理由のない問題は、名前と書き方を付けて返す。並べる key は数でも文字でも順に並べる", () => {
