@@ -43,6 +43,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!dataTokenOk(req.headers.get("authorization"))) return new Response("Unauthorized", { status: 401 });
   const j = job((await params).id, req);
   if (!j) return new Response("Not found", { status: 404 });
+  // 緊急停止の間は、本文を読む前に断る（依頼と合い札は変えない）
+  if (getSettings().killSwitch) return NextResponse.json({ error: new SelectPaused().message }, { status: 503 });
   const text = await readBody(req);
   if (text === null) return NextResponse.json({ error: `本文は${BODY_MAX.toLocaleString("en-US")}バイトまでです` }, { status: 413 });
   let body: unknown;

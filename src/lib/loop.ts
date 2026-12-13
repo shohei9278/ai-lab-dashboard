@@ -235,6 +235,8 @@ export function askOshi(c: Candidate, why: string, o: { origin: "daily" | "manua
   return db().transaction(() => {
     const id = insertProject(idea, o.theme, { mode: "manual", why: "案を選ぶルーティンの推しなので、運営者が決める", confidence: conf }, o.origin, c.author, c.explore, { missing: o.missing ?? null, holdMissing: true });
     db().prepare("UPDATE projects SET oshi = 1, select_notes = ? WHERE id = ?").run(o.notes ?? null, id);
+    // 候補と案件を結び付ける（次の依頼文の「これまでの選考」に載る・拾い直したとき2回作らない）。採用の印（selected）は、運営者が決めるまで付けない
+    db().prepare("UPDATE idea_candidates SET project_id = ? WHERE id = ?").run(id, c.id);
     logEvent(id, "ai", "select-oshi", `3社のAIによる採点（平均 ${c.avg.toFixed(1)}点）では選ばれませんでしたが、クラウドの Claude Code（ルーティン「案を選ぶ」）が推しました（ルーティンの点 ${o.score ?? "?"}点 / 10点）: ${why.slice(0, 300)}`);
     addApproval(id, "idea", `「${idea.title}」を作るか決める（ルーティンの推し）`, `クラウドの Claude Code（ルーティン「案を選ぶ」）が、3社の点では選ばれなかったこの案を推しました: ${why}`, { oshi: true });
     return id;
@@ -4601,7 +4603,8 @@ export const ideaWithRevision = (idea: Idea, r: IdeaRevision | null | undefined)
   const { deep_plan, ...rest } = r;
   return { ...idea, ...rest, ...(deep_plan ? { deep: deep_plan } : {}) };
 };
-export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine" }): Promise<number[]> {
+// beat: 1件作るごとに呼ぶ（案を選ぶルーティンの答えで作るとき、作っている途中だと知らせる。selectRoutine.ts）
+export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine"; beat?: () => void }): Promise<number[]> {
   const ids: number[] = [];
   const gate = createGate({ daily: o.daily });
   for (const pk of picks) {
@@ -4618,9 +4621,14 @@ export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number
     const conf = c.peerAvg !== null ? { value: c.peerAvg / 10, source: "他社のAIによる採点の平均" } : selfConfidence(c.idea);
     // 挑戦枠の案は、自動で公開せず、運営者が毎回承認する（challenge.ts）
     const mode = c.idea.challenge ? { mode: "manual" as const, why: "挑戦枠の案なので、毎回承認する" } : nextMode(conf);
-    const id = insertProject(idea, o.theme, { ...mode, confidence: conf.value }, o.origin, c.author, c.explore, pk.missing !== undefined ? { missing: pk.missing } : {});
-    if (pk.notes) db().prepare("UPDATE projects SET select_notes = ? WHERE id = ?").run(pk.notes, id);
-    db().prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(id, c.id);
+    // 案件の登録・選考のメモ・候補への結び付けを1つの書き込みにする（途中で止まって拾い直したとき、結び付いていない案件を2回作らないように）
+    const id = db().transaction(() => {
+      const nid = insertProject(idea, o.theme, { ...mode, confidence: conf.value }, o.origin, c.author, c.explore, pk.missing !== undefined ? { missing: pk.missing } : {});
+      if (pk.notes) db().prepare("UPDATE projects SET select_notes = ? WHERE id = ?").run(pk.notes, nid);
+      db().prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(nid, c.id);
+      return nid;
+    })();
+    o.beat?.();
     const ch = c.idea.challenge ? `。挑戦枠（空気「${challengeLabel(c.idea.challenge)}」）の案なので、自動では公開せず、毎回承認します` : "";
     logEvent(id, "ai", "select", o.by === "routine"
       ? `${total}件の候補から、クラウドの Claude Code（ルーティン「案を選ぶ」）が調べて選びました（ルーティンの点 ${pk.score ?? "?"}点 / 10点。3社のAIによる採点の平均 ${c.avg.toFixed(1)}点）${pk.revise && Object.keys(pk.revise).length ? "。調べて分かったことに合わせて、アイデアを直しました" : ""}${pk.missing?.length ? "。今ない仕組みが要るので、仕組み待ちにします" : ""}${ch}`
@@ -4983,7 +4991,8 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   const kept = picked.map((x) => x.c);
   // どの枠で選んだかを残す（推し枠と平均で選んだ案の、どちらが当たるかを比べるため）
   if (!practice) for (const k of kept) db().prepare("UPDATE idea_candidates SET pick_kind = ? WHERE id = ?").run(k.pick ?? "average", k.id);
-  if (!practice && !opts.noRevival) proposeRevival(candidates.filter((c) => !kept.includes(c)));
+  // ルーティンに選んでもらうときは、選び終えてから（選んだ案・推しを除いて）出す（selectRoutine.ts）
+  if (!practice && !opts.noRevival && !(kept.length && selectRoutineOn())) proposeRevival(candidates.filter((c) => !kept.includes(c)));
   const best = [...candidates].sort((a, b) => b.avg - a.avg)[0];
   if (best) liveNote({ who: "システム", provider: null, kind: "採点の結果", text: `1位は「${best.idea.title}」（${modelLabel(best.author)}の案・平均${best.avg.toFixed(1)}点）${practice ? "。見るだけなので、案件にはしません" : kept.length ? `。ねらいの配分も見て、${kept.map((k) => `「${k.idea.title}」（${AIMS[aimOfIdea(k.idea)].label}・${k.pick === "champion" ? `推し枠・${k.top}点を付けた社あり・平均` : ""}${k.avg.toFixed(1)}点）`).join("・")}を${selectRoutineOn() ? "案件にする候補にします（クラウドの Claude Code が調べて、案件にする案を決めます）" : "案件にします"}` : opts.noRevival ? "。新しい案件を休んでいるため、案件にはしません" : ""}`, batch: batchId });
   return { candidates, kept, scoring: { system: scoringSystem, user: scoringUser } };
@@ -4994,7 +5003,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
 
 // 敗者復活: 選ばれなかった案のうち、平均7点以上か、作者ではない会社のAIが9点以上を付けた案を、1日1件まで提案箱に入れる
 // （自分の案を推すのではなく、他社が「これは良い」と言った案が復活する形）
-function proposeRevival(losers: Candidate[]) {
+export function proposeRevival(losers: Candidate[]) {
   if (db().prepare("SELECT 1 FROM plan_requests WHERE source = 'revival' AND created_at >= datetime('now', '-1 day')").get()) return;
   const best = losers
     .map((c) => ({ c, top: db().prepare("SELECT scorer_model, score, reason FROM idea_scores WHERE candidate_id = ? AND scorer_model != ? ORDER BY score DESC LIMIT 1").get(c.id, c.author) as { scorer_model: string; score: number; reason: string | null } | undefined }))

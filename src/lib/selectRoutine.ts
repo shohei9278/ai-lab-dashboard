@@ -3,7 +3,7 @@ import { dataTokenSet } from "./dataRoutine";
 import { db, getSettings } from "./db";
 import { missingOf, type MissingNeed } from "./explore";
 import { listInterventions } from "./interventions";
-import { askOshi, getProject, jstToday, logEvent, logSkippedIdeas, makeIdeaProjects, parseIdeaRevision, projectTotals, type Candidate, type IdeaRevision } from "./loop";
+import { askOshi, getProject, jstToday, logEvent, logSkippedIdeas, makeIdeaProjects, parseIdeaRevision, projectTotals, proposeRevival, type Candidate, type IdeaRevision } from "./loop";
 import { NEED_KINDS } from "./needs";
 import { recordPauseProjects, type PauseRule } from "./plan";
 import { publicUrl } from "./publish";
@@ -237,6 +237,8 @@ export function parseSelectResult(body: unknown, ctx: SelectCtx): SelectResult {
 // ルーティンの答えを入れる。案件にするのは見回り（finishSelectJobs）。緊急停止の間は、依頼も合い札も変えずに断る
 export function submitRoutineSelect(j: SelectJob, body: unknown): { picks: number; oshi: number } {
   if (getSettings().killSwitch) throw new SelectPaused();
+  // 選んでいる間に「ルーティンに自動で頼む」をオフにしたら、答えは受け取らず、3社の点で選ぶ
+  if (!selectRoutineOn()) { toFallback(j, "クラウドの Claude Code を使わない設定になっています"); throw new SelectJobGone(); }
   const r = parseSelectResult(body, ctxOf(j));
   if (!db().prepare("UPDATE select_jobs SET status = 'chosen', result = ?, job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(JSON.stringify(r), j.id, j.job_key).changes) throw new SelectJobGone();
   logEvent(null, "ai", "select-routine-done", `クラウドの Claude Code（ルーティン「案を選ぶ」）が、${r.ideas.length}件を調べて、${r.picks.length}件を選び、${r.oshi.length}件を推しました`);
@@ -267,8 +269,10 @@ function toFallback(j: SelectJob, why: string): void {
 }
 
 // chosen: ルーティンの答えで作る（false なら3社の点で作る）。もう案件になった候補は飛ばす（途中で止まって拾い直したとき、2回作らない）
+// beat: 作っている途中だと知らせる（拾い直しの時刻を延ばす。時間のかかる作り始めの間に、別の見回りが拾い直さないように）
 async function finishOne(j: SelectJob, chosen: boolean): Promise<number[]> {
   const ctx = ctxOf(j);
+  const beat = () => { db().prepare("UPDATE select_jobs SET finish_at = ? WHERE id = ? AND status = 'finishing'").run(Date.now(), j.id); };
   const made = (c: Candidate) => !!c.id && !!(db().prepare("SELECT project_id FROM idea_candidates WHERE id = ?").get(c.id) as { project_id: number | null } | undefined)?.project_id;
   const byLabel = (l: string) => ctx.candidates.find((c) => c.label === l)!;
   let ids: number[];
@@ -277,25 +281,23 @@ async function finishOne(j: SelectJob, chosen: boolean): Promise<number[]> {
     const r = JSON.parse(j.result) as SelectResult;
     const idea = (l: string) => r.ideas.find((x) => x.label === l)!;
     ids = await makeIdeaProjects(r.picks.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l), revise: idea(l).fix, notes: selectNotes(byLabel(l), idea(l)), missing: idea(l).missing, score: idea(l).score })), ctx.candidates.length,
-      { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, by: "routine" });
+      { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, by: "routine", beat });
     for (const o of r.oshi) {
       const c = byLabel(o.label);
       if (made(c)) continue;
       const x = idea(o.label);
-      try {
-        const pid = askOshi(c, o.why, { origin: ctx.origin, theme: ctx.theme, revise: x.fix, notes: selectNotes(c, x), missing: x.missing !== undefined ? x.missing : inheritedMissing(c), score: x.score });
-        // 候補と案件を結び付ける（次の依頼文の「これまでの選考」に、判断待ち・公開後の数字が載るように）。採用したか（selected）は、運営者が決めるまで付けない
-        db().prepare("UPDATE idea_candidates SET project_id = ? WHERE id = ?").run(pid, c.id);
-      } catch (e) {
-        logEvent(null, "system", "select-oshi-error", `推しの案「${c.idea.title}」を判断待ちに出せませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
-      }
+      // 出せなければ投げる（選考を元に戻して、次の見回りでやり直す。出し終えた推しは飛ばす）
+      askOshi(c, o.why, { origin: ctx.origin, theme: ctx.theme, revise: x.fix, notes: selectNotes(c, x), missing: x.missing !== undefined ? x.missing : inheritedMissing(c), score: x.score });
+      beat();
     }
     keptIds = [...r.picks, ...r.oshi.map((o) => o.label)].map((l) => byLabel(l).id);
   } else {
-    ids = await makeIdeaProjects(ctx.kept.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l) })), ctx.candidates.length, { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true });
+    ids = await makeIdeaProjects(ctx.kept.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l) })), ctx.candidates.length, { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, beat });
     keptIds = ctx.kept.map((l) => byLabel(l).id);
   }
   logSkippedIdeas(ctx.candidates, keptIds);
+  // 敗者復活の提案は、選び終えてから（選んだ案・推しを除いて）出す（loop.ts の proposeRevival。3社の点で選ぶときは、案件にした案を除いて）
+  proposeRevival(ctx.candidates.filter((c) => !keptIds.includes(c.id)));
   // 毎日の自動実行の分は、作った案件ごとに、アイデア出しのときの休む決まりを残す（日報が読む）
   if (ctx.daily && ctx.pauseRule) recordPauseProjects(ids, ctx.pauseRule);
   if (ctx.daily) logEvent(null, "system", "daily", `毎日の自動実行: 3社のAIが出した${ctx.candidates.length}件の候補から${ids.length}件を進めました（${chosen ? "クラウドの Claude Code が調べて選んだ" : "3社の点で選んだ"}）`);

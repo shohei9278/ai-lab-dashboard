@@ -231,3 +231,16 @@ test("案を選ぶルーティン: 却下した推しは、次の依頼文で「
   const text = await (await get(next.id, next.key)).text();
   assert.match(text, new RegExp(`推した #${d.id}「暦が飛んだ夜」: 段階 rejected・`));
 });
+
+test("案を選ぶルーティン: 選んでいる間に設定をオフにしたら、答えは受け取らず3社の点で選ぶ。緊急停止中は、本文が壊れていても 503", async () => {
+  const { id, key } = await asked();
+  saveSettings({ killSwitch: true });
+  const bad = await POST(new Request(`http://x/api/select-jobs/${id}`, { method: "POST", headers: headers(key), body: "{壊れた" }), params(id));
+  assert.equal(bad.status, 503);
+  saveSettings({ killSwitch: false, toolRoutineAuto: false });
+  assert.equal((await post(id, key, { ideas: [idea("B")], picks: ["B"], oshi: [] })).status, 404);
+  assert.equal(selectJob(id)!.status, "fallback");
+  await finishSelectJobs();
+  assert.equal(selectJob(id)!.status, "done");
+  assert.equal(projectBy("傘の一生スロット")?.oshi ?? 0, 0);
+});
