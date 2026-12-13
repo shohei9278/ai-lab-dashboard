@@ -189,6 +189,26 @@ CREATE TABLE IF NOT EXISTS design_jobs (
   api_at INTEGER NOT NULL DEFAULT 0,
   error TEXT
 );
+-- アイデア出しで3社が採点した案を、クラウドの Claude Code（ルーティン「案を選ぶ」）が調べて付け直し、案件にする案を決める依頼（selectRoutine.ts）
+-- status: waiting（ルーティンに頼む・選んでいる）/ done（ルーティンが選び、案件にした）/ fallback（ルーティンをやめ、3社の点で選んだ）/ gone（取りやめ）
+-- ctx: 案件にするときに要るもの（JSON。どこから来たか・テーマ・候補・本来の選び方で選んだ案・休む決まり など）
+-- scoring_system・scoring_user: 3社に渡した採点の指示（ルーティンにも同じ材料を渡す）
+CREATE TABLE IF NOT EXISTS select_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  status TEXT NOT NULL DEFAULT 'waiting',
+  ctx TEXT NOT NULL,
+  scoring_system TEXT NOT NULL,
+  scoring_user TEXT NOT NULL,
+  result TEXT,
+  job_key TEXT,
+  routine_at TEXT,
+  routine_url TEXT,
+  routine_tries INTEGER NOT NULL DEFAULT 0,
+  fire_errors INTEGER NOT NULL DEFAULT 0,
+  fire_retry_at INTEGER NOT NULL DEFAULT 0,
+  error TEXT
+);
 -- じっくり案件のデータの下書き（AIが作り、人が確かめる）。承認されたものだけをツールに渡す
 CREATE TABLE IF NOT EXISTS deep_data (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1033,6 +1053,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
   ["projects", "fun_tags", "TEXT"], // 面白さの置き場・見た目の作り込み・型（funTraits.ts の物差し。JSON。「広がる」の案件だけ。説明と最初の画面から AI が付ける。viralTrends.ts）
+  ["projects", "select_notes", "TEXT"], // 案を選ぶルーティンが見つけたこと・直したこと・作る前に確かめること（設計書の材料に渡す。selectRoutine.ts）
+  ["projects", "oshi", "INTEGER NOT NULL DEFAULT 0"], // 案を選ぶルーティンの推しで、運営者が作ると決める前の案件（作れる件数・判断待ちの上限に数えない。selectRoutine.ts）
   ["projects", "moment", "TEXT"], // 設計書で決めた売りの瞬間（JSON。「広がる」のツールだけ。公開前の確かめに使う。lookCheck.ts の Moment）
   ["projects", "fun_place", "TEXT"], // アイデアのときに割り当てた面白さの置き場（funTraits.ts の FUN_PLACES のキー。「広がる」の案だけ。設計書に渡す）
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）
@@ -1445,6 +1467,8 @@ export type ProjectRow = {
   want_id: number | null;
   viral_refs: string | null;
   moment: string | null; // 設計書で決めた売りの瞬間（JSON。lookCheck.ts）
+  select_notes: string | null; // 案を選ぶルーティンが見つけたこと・直したこと（selectRoutine.ts）
+  oshi: number; // 案を選ぶルーティンの推しで、運営者が決める前（1）
   fun_place: string | null; // アイデアのときに割り当てた面白さの置き場（funTraits.ts）
   fun_tags: string | null; // 面白さの置き場・見た目の作り込み・型（JSON。viralTrends.ts）
   published_at: string | null;

@@ -45,7 +45,7 @@ import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
 import { BOTTLENECK_LABEL, finishRoutineImprove, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
-import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing } from "./explore";
+import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing, type MissingNeed } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
 import { CANVAS_HELPERS_JS, TWEEN_JS } from "./toolParts";
@@ -57,6 +57,7 @@ import { challengeLabel, challengeOf, challengeRounds, challengeText, pickChalle
 import { deepAllowance, dataFactsText, designDeepData, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
 import { designRoutineOn, dropDesignJobs, queueDesignJob, writeDesignNow } from "./designRoutine";
+import { queueSelectJob, selectRoutineOn } from "./selectRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
@@ -226,6 +227,20 @@ export function askAfterPrecheck(projectId: number, reason: string): number {
   return addApproval(projectId, "idea", `「${getProject(projectId)!.title}」を作るか決める（下調べで、作らない方がよいと出ました）`,
     `クラウドの Claude Code が、設計書を書く前に下調べをして、作らない方がよいと判断しました: ${reason}`, { stop: true });
 }
+// 案を選ぶルーティンの推し（3社の点では選ばれなかったが、ルーティンが良いと見た案）を、案件の形で運営者の判断待ちに出す（12/13 に運営者が決めた。selectRoutine.ts）
+// 数の上限はない。運営者が作ると決めるまで、作れる件数・判断待ちの上限には数えない（oshi = 1）。今ない仕組みが要る案も、決めるまで提案箱に入れない
+export function askOshi(c: Candidate, why: string, o: { origin: "daily" | "manual"; theme: string; revise?: IdeaRevision | null; notes?: string | null; missing?: MissingNeed[] | null; score?: number }): number {
+  const idea = ideaWithRevision(c.idea, o.revise);
+  const conf = c.peerAvg !== null ? c.peerAvg / 10 : selfConfidence(c.idea).value;
+  return db().transaction(() => {
+    const id = insertProject(idea, o.theme, { mode: "manual", why: "案を選ぶルーティンの推しなので、運営者が決める", confidence: conf }, o.origin, c.author, c.explore, { missing: o.missing ?? null, holdMissing: true });
+    db().prepare("UPDATE projects SET oshi = 1, select_notes = ? WHERE id = ?").run(o.notes ?? null, id);
+    logEvent(id, "ai", "select-oshi", `3社のAIによる採点（平均 ${c.avg.toFixed(1)}点）では選ばれませんでしたが、クラウドの Claude Code（ルーティン「案を選ぶ」）が推しました（ルーティンの点 ${o.score ?? "?"}点 / 10点）: ${why.slice(0, 300)}`);
+    addApproval(id, "idea", `「${idea.title}」を作るか決める（ルーティンの推し）`, `クラウドの Claude Code（ルーティン「案を選ぶ」）が、3社の点では選ばれなかったこの案を推しました: ${why}`, { oshi: true });
+    return id;
+  })();
+}
+
 // 運営者が、下調べで止めた案をこのまま作ると決めたか（決めたあとは、もう止めない）
 export const continuedAfterStop = (projectId: number) =>
   !!db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'idea' AND status = 'approved' AND json_extract(payload, '$.stop') = 1").get(projectId);
@@ -599,7 +614,9 @@ export function keepIdeaRefs(ideas: Idea[], mats: IdeaMaterials, explore = false
 
 // explore: 実験枠の案か（explore.ts）。採点するAIに伝わらないように、Idea には入れず別に渡す
 // opts.brief: 運営者が書いた企画（運営者の企画から作るとき。ownerBrief.ts）。今ない仕組み（missing）も、実験枠と同じく受け付ける
-export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { confidence: number | null }, origin: ProjectRow["origin"], ideaModel: string, explore = false, opts: { brief?: string } = {}): number {
+// missing: 今ない仕組みの指定（案を選ぶルーティンが仕分けたもの。指定がなければ、実験枠と運営者の企画だけ案から読む）
+// holdMissing: 仕組み待ちをまだ始めない（ルーティンの推しで、運営者が作ると決めるまで、提案箱に入れない。selectRoutine.ts）
+export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { confidence: number | null }, origin: ProjectRow["origin"], ideaModel: string, explore = false, opts: { brief?: string; missing?: MissingNeed[] | null; holdMissing?: boolean } = {}): number {
   const conf = typeof idea.confidence === "number" ? Math.max(0, Math.min(1, idea.confidence)) : null;
   const { mode } = choice;
   // この案件だけ判断の日数を調整するとき（公開の前のここだけ。ねらいの基準の半分〜1.5倍。訪問は目標の率から決めるので調整しない。judgeBasis.ts）
@@ -607,6 +624,7 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
   // ツールを全部じっくり案件として作るときは、作り込む所が書かれていない tool の案も、じっくり案件にする（allToolsDeep）
   const all = allToolsDeep();
   const deep = deepOf(idea, all);
+  const miss = opts.missing !== undefined ? (opts.missing?.length ? opts.missing : null) : (explore || opts.brief) && missingOf(idea.missing).length ? missingOf(idea.missing) : null;
   // 案件と、仕組み待ち（提案箱の提案・つながり）を1つの書き込みにまとめる（PR #259 の ai-review の指摘）
   const id = db().transaction(() => {
   const newId = Number(
@@ -623,7 +641,7 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
         deep && needsOf(idea.needs).length ? JSON.stringify(needsOf(idea.needs)) : null, explore ? 1 : 0,
         null, adjust?.days ?? null, adjust?.reason ?? null,
         // 実験枠の案で、今ない仕組みが要るとき: 足りない仕組み（あれば仕組み待ち。missingWait.ts）
-        (explore || opts.brief) && missingOf(idea.missing).length ? JSON.stringify(missingOf(idea.missing)) : null,
+        miss ? JSON.stringify(miss) : null,
         opts.brief?.trim() ? opts.brief : null)
       .lastInsertRowid,
   );
@@ -634,7 +652,7 @@ export function insertProject(idea: Idea, theme: string, choice: ModeChoice & { 
   const place = parseFunPlace(idea.fun_place);
   if (place) db().prepare("UPDATE projects SET fun_place = ? WHERE id = ?").run(place, newId);
   // 今ない仕組みが要る案は、仕組み待ちにして、足りない仕組みを提案箱に入れる（docs/design-idea-free.md の第3段）
-  if (getProject(newId)!.missing) startMissingWait(newId);
+  if (getProject(newId)!.missing && !opts.holdMissing) startMissingWait(newId);
   return newId;
   })();
   // 鍵が要る外部の API は、ここで鍵の登録の番号（変数の名前）を決めておく（運営者が承認の前に変数を入れられるように。toolApiApproval.ts）
@@ -693,7 +711,8 @@ export function liveCounts(): { normal: number; spread: number } {
 
 // 今日（日本時間）作った「広がる」の案件の数（見送り・撤退したものも数える）
 export function spreadMadeToday(): number {
-  return (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE demo = 0 AND aim = 'spread' AND date(created_at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
+  // 案を選ぶルーティンの推しで、運営者がまだ作ると決めていないものは数えない（selectRoutine.ts）
+  return (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND date(created_at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
 }
 
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
@@ -749,7 +768,7 @@ export function createGate({ daily = false } = {}): (aim: Aim) => string | null 
 export function slotCounts(): { normal: number; spread: number; making: { normal: number; spread: number } } {
   const making = { normal: 0, spread: 0 };
   for (const r of db().prepare(`SELECT CASE WHEN p.aim = 'spread' THEN 'spread' ELSE 'normal' END AS k, COUNT(*) AS n FROM projects p
-      WHERE p.stage IN ('idea', 'lp') AND p.demo = 0 AND p.growth_phase = 0 AND NOT (${NEEDS_WAIT_SQL}) GROUP BY k`).all() as { k: "normal" | "spread"; n: number }[]) making[r.k] = r.n;
+      WHERE p.stage IN ('idea', 'lp') AND p.demo = 0 AND p.growth_phase = 0 AND p.oshi = 0 AND NOT (${NEEDS_WAIT_SQL}) GROUP BY k`).all() as { k: "normal" | "spread"; n: number }[]) making[r.k] = r.n;
   const live = liveCounts();
   return { normal: live.normal + making.normal, spread: live.spread + making.spread, making };
 }
@@ -800,7 +819,7 @@ export async function generateIdeas(theme: string, count = 3, deepAsked = false,
   const exclude = aim ? [] : (Object.keys(aimBlocks()) as Aim[]);
   // 1社が考える数は、設定の「1社あたりのアイデア数」と案件にする数の大きいほう（2件より少なくはしない）。
   // 前は案件にする数だけで決めていたので、たくさん考えさせると、その数だけ案件ができていた（12/12 に運営者が気づいた）
-  const { candidates, kept } = await withIdeaLock(title, () => gatherAndScoreIdeas(manualIdeaCount(count), blocked ? 0 : count, false, { title, theme, noRevival: !!blocked, deepOnly: deep, aim, genre: exploreOnly ? undefined : genre, exclude, spreadRoom: spreadRoom(), mechanism, exploreOnly }));
+  const { candidates, kept, scoring } = await withIdeaLock(title, () => gatherAndScoreIdeas(manualIdeaCount(count), blocked ? 0 : count, false, { title, theme, noRevival: !!blocked, deepOnly: deep, aim, genre: exploreOnly ? undefined : genre, exclude, spreadRoom: spreadRoom(), mechanism, exploreOnly }));
   if (!candidates.length) throw new Error("どのAIからもアイデアを得られませんでした");
   // 会議の間（1〜2分）に、ほかの処理で上限に達することもあるので、案件を作る直前にもう一度確かめる
   const blockedNow = blocked ?? newProjectBlock(aim);
@@ -808,30 +827,13 @@ export async function generateIdeas(theme: string, count = 3, deepAsked = false,
     logEvent(null, "ai", "idea-skipped", `アイデア会議の${candidates.length}件は、案件にしませんでした（${blockedNow}）`);
     return { ids: [], blocked: blockedNow };
   }
-  const ids: number[] = [];
-  const gate = createGate();
-  for (const c of kept) {
-    // 会議の間に、そのねらいの上限に達していたら作らない
-    const late = gate(aimOfIdea(c.idea));
-    if (late) {
-      logEvent(null, "ai", "idea-skipped", `アイデア「${c.idea.title}」は、案件にしませんでした（${late}）`);
-      continue;
-    }
-    const conf = c.peerAvg !== null ? { value: c.peerAvg / 10, source: "他社のAIによる採点の平均" } : selfConfidence(c.idea);
-    const id = insertProject(c.idea, theme, { ...nextMode(conf), confidence: conf.value }, "manual", c.author, c.explore);
-    db().prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(id, c.id);
-    logEvent(id, "ai", "select", `${candidates.length}件の候補から選ばれました（3社のAIによる採点の平均 ${c.avg.toFixed(1)}点 / 10点）`);
-    ids.push(id);
+  // 案を選ぶルーティンにつながっていれば、調べて付け直してもらってから案件にする（毎日の自動実行と同じ。selectRoutine.ts）
+  if (scoring && kept.length && selectRoutineOn()) {
+    queueSelectJob({ origin: "manual", theme, daily: false, candidates, kept: kept.map((c) => c.label) }, scoring);
+    return { ids: [], blocked: null };
   }
-  for (const c of candidates.filter((x) => !kept.includes(x))) {
-    logEvent(null, "ai", "idea-skipped", `アイデア「${c.idea.title}」を見送り（${modelLabel(c.author)}の案・平均 ${c.avg.toFixed(1)}点）`);
-  }
-  // LP・ツールの作成は数分かかるので、画面を待たせずに裏で順に進める
-  void (async () => {
-    for (const id of ids) {
-      await startProject(id).catch((e) => logEvent(id, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
-    }
-  })();
+  const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "manual", theme, daily: false, wait: false });
+  logSkippedIdeas(candidates, kept.map((c) => c.id));
   return { ids, blocked: null };
 }
 
@@ -1221,7 +1223,7 @@ ${spread ? SPREAD_SCREEN_HEAD : "## 画面（上から順に。スマホ幅360px
 ${SIMILAR_DESIGN_HEAD}
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
 実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${spread ? momentRule() : ""}${ideaRule}`,
-    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}${playExamplesText(p)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}${dataFactsText(approvedDeepData(p.id))}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${similarDesignText(p.id)}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
+    user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}${playExamplesText(p)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}${dataFactsText(approvedDeepData(p.id))}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${similarDesignText(p.id)}${p.select_notes ? `\n\n案を選ぶときに調べて分かったこと（クラウドの Claude Code。直したことは上のアイデアに入っている。作る前に確かめることは設計書で手当てする）:\n${p.select_notes}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}`,
   };
 }
 
@@ -3521,6 +3523,14 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   }
   if (a.kind === "idea") {
     if (action === "reject") return setStage(pid, "rejected");
+    // ルーティンの推しを作ると決めたら、ふつうの案件として作り始める（今ない仕組みが要るなら、ここで仕組み待ちを始める）
+    // 修正の指示は、設計書の材料（ルーティンが見つけたことの続き）に足して作り始める
+    if ((JSON.parse(a.payload ?? "{}") as { oshi?: boolean }).oshi) {
+      const p = getProject(pid)!;
+      db().prepare("UPDATE projects SET oshi = 0, select_notes = ? WHERE id = ?").run(action === "revise" && comment ? `${p.select_notes ? `${p.select_notes}\n` : ""}運営者の指示（推しを作ると決めたとき）: ${comment}` : p.select_notes, pid);
+      if (p.missing) startMissingWait(pid);
+      return startProject(pid, { decided: true });
+    }
     // 下調べで止めた案への修正の指示は、設計書を書く指示として渡す（指示がなくなると、また同じ理由で止まるため）
     // 書けなかったら、元の判断待ちに戻す（開発待ちの修正の指示と同じ）
     if (action === "revise" && (JSON.parse(a.payload ?? "{}") as { stop?: boolean }).stop) {
@@ -4458,7 +4468,8 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     expireStale(s.staleDays);
     // デモ案件の承認待ちは数えない
     const pending = (db()
-      .prepare("SELECT COUNT(*) AS n FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.status = 'pending' AND p.demo = 0")
+      // 案を選ぶルーティンの推し（運営者が見るだけの判断待ち・上限なし）は数えない（selectRoutine.ts）
+      .prepare("SELECT COUNT(*) AS n FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.status = 'pending' AND p.demo = 0 AND p.oshi = 0")
       .get() as { n: number }).n;
     // 育てる段階に入った案件は数えない（うまくいった案件があっても、新しいアイデアは止めない）
     // 「広がる」の案件は別に数え、上限に達したねらいだけを出さない（全部のねらいが作れないときだけ休む）
@@ -4494,35 +4505,17 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     if (busy) return { ran: false, message: `いま「${busy}」が動いているため、終わってから実行します`, projectIds: [] };
     const exclude = Object.keys(blocks) as Aim[];
     if (exclude.length) logEvent(null, "system", "daily", `毎日の自動実行: 今日は ${exclude.map((a) => AIMS[a].label).join("・")} を出しません（${[...new Set(Object.values(blocks))].join("。")}）`);
-    const { candidates, kept } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, b.newToday, false, { exclude, spreadRoom: spreadRoom({ daily: true }), champion: true, challenge: true }));
+    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, b.newToday, false, { exclude, spreadRoom: spreadRoom({ daily: true }), champion: true, challenge: true }));
     if (!candidates.length) return skip("どのAIからもアイデアを得られなかったため休みました");
-    const ids: number[] = [];
-    const gate = createGate({ daily: true });
-    for (const c of kept) {
-      // 会議の間に、そのねらいの上限に達していたら作らない（会議の前の確かめだけに頼らない）
-      const late = gate(aimOfIdea(c.idea));
-      if (late) {
-        logEvent(null, "ai", "idea-skipped", `アイデア「${c.idea.title}」は、案件にしませんでした（${late}）`);
-        continue;
-      }
-      // 承認するときに作者が分からないよう、ここでは作者名を出さない
-      // 作者の自己申告は甘くなりがちなので、他社の採点の平均を自信として使う
-      const conf = c.peerAvg !== null ? { value: c.peerAvg / 10, source: "他社のAIによる採点の平均" } : selfConfidence(c.idea);
-      // 挑戦枠の案は、自動で公開せず、運営者が毎回承認する（challenge.ts）
-      const mode = c.idea.challenge ? { mode: "manual" as const, why: "挑戦枠の案なので、毎回承認する" } : nextMode(conf);
-      const id = insertProject(c.idea, "", { ...mode, confidence: conf.value }, "daily", c.author, c.explore);
-      db().prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(id, c.id);
-      logEvent(id, "ai", "select", c.pick === "challenge"
-        ? `${candidates.length}件の候補から、挑戦枠（空気「${challengeLabel(c.idea.challenge)}」）で選ばれました（作者ではない会社のAIが ${c.top}点 / 10点。平均は ${c.avg.toFixed(1)}点。自動では公開せず、毎回承認します）`
-        : c.pick === "champion"
-        ? `${candidates.length}件の候補から、推し枠で選ばれました（作者ではない会社のAIが ${c.top}点 / 10点。平均は ${c.avg.toFixed(1)}点）`
-        : `${candidates.length}件の候補から選ばれました（3社のAIによる採点の平均 ${c.avg.toFixed(1)}点 / 10点）${c.idea.challenge ? `。挑戦枠（空気「${challengeLabel(c.idea.challenge)}」）の案なので、自動では公開せず、毎回承認します` : ""}`);
-      ids.push(id);
-      await startProject(id);
+    // 案を選ぶルーティンにつながっていれば、3社の点の高い案を調べ、直し、付け直してもらってから案件にする（selectRoutine.ts。12/13 に運営者が決めた）
+    // 答えが来たら（来なければ3社の点で）、見回りが案件にする。休む決まりは、そのときに案件ごとに残す
+    if (scoring && kept.length && selectRoutineOn()) {
+      queueSelectJob({ origin: "daily", theme: "", daily: true, candidates, kept: kept.map((c) => c.label), pauseRule }, scoring);
+      saveSettings({ lastDailyRun: today() });
+      return { ran: true, message: `${candidates.length}件の候補から案件にする${kept.length}件を、クラウドの Claude Code（ルーティン「案を選ぶ」）に調べて選んでもらいます`, projectIds: [] };
     }
-    for (const c of candidates.filter((x) => !kept.includes(x))) {
-      logEvent(null, "ai", "idea-skipped", `アイデア「${c.idea.title}」を見送り（${modelLabel(c.author)}の案・平均 ${c.avg.toFixed(1)}点）`);
-    }
+    const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "daily", theme: "", daily: true, wait: true });
+    logSkippedIdeas(candidates, kept.map((c) => c.id));
     // 作った案件ごとに、作ったときの決まりを残す（あとで同じ日に設定や計画が変わっても、日報はこれを渡す）
     recordPauseProjects(ids, pauseRule);
     saveSettings({ lastDailyRun: today() });
@@ -4539,11 +4532,64 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
   }
 }
 
+// 採点のあとに選んだ案を、案件にする（毎日の自動実行・手で出したとき・案を選ぶルーティンの答え・ルーティンで選べなかったとき。selectRoutine.ts）
+// revise: ルーティンが直したアイデア（変える項目だけ）/ notes: ルーティンが見つけたこと（設計書の材料に渡す）/ missing: 今ない仕組みが要るとき（仕組み待ちにする）/ score: ルーティンの点
+// wait: 作り始めを1件ずつ待つ（毎日の自動実行・見回り）。待たないときは、裏で順に作り始める（手で出したとき。画面を待たせない）
+export type IdeaPick = { c: Candidate; revise?: IdeaRevision | null; notes?: string | null; missing?: MissingNeed[] | null; score?: number };
+export const ideaWithRevision = (idea: Idea, r: IdeaRevision | null | undefined): Idea => {
+  if (!r) return idea;
+  const { deep_plan, ...rest } = r;
+  return { ...idea, ...rest, ...(deep_plan ? { deep: deep_plan } : {}) };
+};
+export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine" }): Promise<number[]> {
+  const ids: number[] = [];
+  const gate = createGate({ daily: o.daily });
+  for (const pk of picks) {
+    const { c } = pk;
+    const idea = ideaWithRevision(c.idea, pk.revise);
+    // 会議の間（ルーティンが選んでいる間）に、そのねらいの上限に達していたら作らない（会議の前の確かめだけに頼らない）
+    const late = gate(aimOfIdea(idea));
+    if (late) {
+      logEvent(null, "ai", "idea-skipped", `アイデア「${idea.title}」は、案件にしませんでした（${late}）`);
+      continue;
+    }
+    // 承認するときに作者が分からないよう、ここでは作者名を出さない
+    // 作者の自己申告は甘くなりがちなので、他社の採点の平均を自信として使う
+    const conf = c.peerAvg !== null ? { value: c.peerAvg / 10, source: "他社のAIによる採点の平均" } : selfConfidence(c.idea);
+    // 挑戦枠の案は、自動で公開せず、運営者が毎回承認する（challenge.ts）
+    const mode = c.idea.challenge ? { mode: "manual" as const, why: "挑戦枠の案なので、毎回承認する" } : nextMode(conf);
+    const id = insertProject(idea, o.theme, { ...mode, confidence: conf.value }, o.origin, c.author, c.explore, pk.missing !== undefined ? { missing: pk.missing } : {});
+    if (pk.notes) db().prepare("UPDATE projects SET select_notes = ? WHERE id = ?").run(pk.notes, id);
+    db().prepare("UPDATE idea_candidates SET selected = 1, project_id = ? WHERE id = ?").run(id, c.id);
+    const ch = c.idea.challenge ? `。挑戦枠（空気「${challengeLabel(c.idea.challenge)}」）の案なので、自動では公開せず、毎回承認します` : "";
+    logEvent(id, "ai", "select", o.by === "routine"
+      ? `${total}件の候補から、クラウドの Claude Code（ルーティン「案を選ぶ」）が調べて選びました（ルーティンの点 ${pk.score ?? "?"}点 / 10点。3社のAIによる採点の平均 ${c.avg.toFixed(1)}点）${pk.revise && Object.keys(pk.revise).length ? "。調べて分かったことに合わせて、アイデアを直しました" : ""}${pk.missing?.length ? "。今ない仕組みが要るので、仕組み待ちにします" : ""}${ch}`
+      : c.pick === "challenge"
+      ? `${total}件の候補から、挑戦枠（空気「${challengeLabel(c.idea.challenge)}」）で選ばれました（作者ではない会社のAIが ${c.top}点 / 10点。平均は ${c.avg.toFixed(1)}点。自動では公開せず、毎回承認します）`
+      : c.pick === "champion"
+      ? `${total}件の候補から、推し枠で選ばれました（作者ではない会社のAIが ${c.top}点 / 10点。平均は ${c.avg.toFixed(1)}点）`
+      : `${total}件の候補から選ばれました（3社のAIによる採点の平均 ${c.avg.toFixed(1)}点 / 10点）${ch}`);
+    if (pk.revise && Object.keys(pk.revise).length) logEvent(id, "ai", "idea-revise", `案を選ぶときの下調べで分かったことに合わせて、案を直しました（前の名前: ${c.idea.title}）`);
+    ids.push(id);
+    if (o.wait) await startProject(id).catch((e) => logEvent(id, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+  }
+  // LP・ツールの作成は数分かかるので、画面を待たせずに裏で順に進める
+  if (!o.wait) void (async () => {
+    for (const id of ids) await startProject(id).catch((e) => logEvent(id, "system", "lp-error", `作成に失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+  })();
+  return ids;
+}
+export function logSkippedIdeas(candidates: readonly Candidate[], keptIds: readonly number[]) {
+  for (const c of candidates.filter((x) => !keptIds.includes(x.id))) {
+    logEvent(null, "ai", "idea-skipped", `アイデア「${c.idea.title}」を見送り（${modelLabel(c.author)}の案・平均 ${c.avg.toFixed(1)}点）`);
+  }
+}
+
 // ---- 3社でアイデアを出し、作者を伏せて全員で採点する ----
 
 // top: 作者ではない会社のAIが付けた、いちばん高い点 / pick: どの枠で選ばれたか（champion = 推し枠。平均では選ばれない、1社が強く推した案）
 // explore: 実験枠の案か。採点するAIに伝わらないように、idea（採点の材料）とは分けて持つ
-type Candidate = { id: number; label: string; author: string; idea: Idea; explore: boolean; avg: number; peerAvg: number | null; top: number | null; pick?: "champion" | "challenge" };
+export type Candidate = { id: number; label: string; author: string; idea: Idea; explore: boolean; avg: number; peerAvg: number | null; top: number | null; pick?: "champion" | "challenge" };
 const AIM_KEYS_ALL: readonly Aim[] = AIM_KEYS;
 const AIM_KEYS_TOOL: Aim[] = AIM_KEYS.filter((a) => AIMS[a].kind === "tool");
 // 案件にする案の点の下限（平凡な案は5点前後）。作れるねらいにこの点以上の案がなければ、ねらいに関係なく点の高い順（aims.ts の pickByAims）
@@ -4574,7 +4620,7 @@ export function ideaAuthors(): string[] {
 }
 
 // exclude: いま作れないねらい（集客中の上限など）。spreadRoom: 今回案件にしてよい「広がる」の件数
-async function gatherAndScoreIdeas(perModel: number, keep: number, practice = false, opts: { title?: string; alsoExisting?: string[]; theme?: string; noRevival?: boolean; deepOnly?: boolean; aim?: Aim; genre?: string; exclude?: Aim[]; spreadRoom?: number; champion?: boolean; mechanism?: IdeaMechanism; exploreOnly?: boolean; challenge?: boolean } = {}): Promise<{ candidates: Candidate[]; kept: Candidate[] }> {
+async function gatherAndScoreIdeas(perModel: number, keep: number, practice = false, opts: { title?: string; alsoExisting?: string[]; theme?: string; noRevival?: boolean; deepOnly?: boolean; aim?: Aim; genre?: string; exclude?: Aim[]; spreadRoom?: number; champion?: boolean; mechanism?: IdeaMechanism; exploreOnly?: boolean; challenge?: boolean } = {}): Promise<{ candidates: Candidate[]; kept: Candidate[]; scoring?: { system: string; user: string } }> {
   const authors = ideaAuthors();
   // ねらいの配分: 運営者がねらいを選んだらそれだけ、じっくり案件だけならツールのねらいだけ。いま作れないねらいは出させない。各社に交互に配る
   const weights = aimWeightsOf(getSettings());
@@ -4681,14 +4727,8 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   const sameSheet = sameLines.length ? `\n\n同じ元の声（Xの投稿）から出た案（違いを1行で並べたもの）:\n${sameLines.map((l) => `- ${l}`).join("\n")}` : "";
   const sameVotes = new Map<number, SameSourceChoice[]>();
   const scoreRow = db().prepare("INSERT INTO idea_scores (candidate_id, scorer_model, score, reason) VALUES (?, ?, ?, ?)");
-  authors.forEach((a) => setStep(act, title, modelLabel(a), `作者を伏せた${candidates.length}件を採点しています`));
-  await Promise.all(
-    authors.map(async (scorer) => {
-      try {
-        const out = await callJson<{ scores: { label: string; score: number; reason: string }[] }>({
-          purpose: "アイデアの採点",
-          modelId: scorer,
-          system: `あなたは事業アイデアの審査員です。作者が誰かは分かりません。各アイデアには、ねらい（何をもって当たりとするか）が付いています。ねらいごとの観点で、各アイデアを1〜10点で採点します。ねらいが違う案どうしでも、それぞれのねらいでどれだけ当たりそうかを同じ物差し（10点満点）で比べる。
+  // 採点の指示（どの社にも同じものを渡す。案を選ぶルーティンにも、同じ材料として渡す。selectRoutine.ts）
+  const scoringSystem = `あなたは事業アイデアの審査員です。作者が誰かは分かりません。各アイデアには、ねらい（何をもって当たりとするか）が付いています。ねらいごとの観点で、各アイデアを1〜10点で採点します。ねらいが違う案どうしでも、それぞれのねらいでどれだけ当たりそうかを同じ物差し（10点満点）で比べる。
 ねらいが spread（広がる。遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案は、次で見る（役に立つかでは見ない）:
 - Xの投稿や短い動画を見て、何の遊びか分かり、触ってみたくなるか（12/12 に運営者が、「1秒で伝わるか」をここにまとめた）
 - 手が止まらずに、もう1回やりたくなるか（運で結果が揺れる・たまにレアや当たりが出る・記録を塗り替えたい・少しずつ上手くなる・集めたい・続きが気になる・手ざわりが気持ちいい など）
@@ -4711,8 +4751,17 @@ ${candidates.some((c) => c.idea.fun_place) ? `${FUN_PLACE_SCORE_RULE}\n` : ""}- 
 - needs・足りない仕組みに書いた仕組みを、飾りでなく、ねらいに効く使い方をしているか（飾りで使っているだけなら減点する。仕組みを使うこと自体・今ない仕組みが要ること自体では減点しない）
 - spread 以外の案は、季節が過ぎても需要が残るか。季節もの（その時期だけ使われるもの）は、時期が過ぎたあとも使われる理由がなければ減点する（公開から判断まで1〜3週間かかり、育てる時間もいるため。spread は当たりの判定が公開から数日なので、この減点をしない）${opts.theme ? `。ただし、依頼されたテーマ自体が季節や行事（例: 冬・クリスマス）のときは、テーマに沿った季節ものにはこの減点をしない。代わりに、その季節のうちに公開から判断（1〜3週間）まで間に合い、育てる時間が残るかで見る` : ""}
 点数は甘くしないこと（平凡なものは5点前後）。${practice ? "" : hitsScoreText()}
-${groups.length ? `同じ元の声から出た案の組（最後に並べたもの）は、組ごとに、どれか1つに絞る（one）か、作り分ける（both）かも答える。both は特定の2案を選ぶ答えではなく、組のすべての案を採用候補に残す答え（one なら組から1つだけが残る）。3件以上の組でも、組全体を見て決める。組の中に機能も届け先も重なる案があり、すべて作ると検証の訪問者や運営者の手間が分かれるだけなら one。組のどの案どうしも機能か届け先がはっきり違い、すべてを別々に確かめる意味があるなら both。点数はそれぞれの案の中身で付ける（絞るかどうかで点を変えない）\n` : ""}形式: {"scores":[{"label":"A","score":1から10の数値,"reason":"理由を1文で"}]${groups.length ? `,"same_source":[{"voice":声の番号,"choice":"one" または "both","reason":"理由を1文で"}]` : ""}}${practice ? "" : `\n${EXTRAS_RULE}`}`,
-          user: `${opts.theme ? `依頼されたテーマ: ${opts.theme}（テーマから外れたものは減点する。${SEASONAL_THEME_SCORE}）\n\n` : ""}${sheet}${sameSheet}\n\n既にある案件（重なりを見るための一覧）:\n${existingList}${viralScoreText(materials.viral)}${trendUseText("score")}`,
+${groups.length ? `同じ元の声から出た案の組（最後に並べたもの）は、組ごとに、どれか1つに絞る（one）か、作り分ける（both）かも答える。both は特定の2案を選ぶ答えではなく、組のすべての案を採用候補に残す答え（one なら組から1つだけが残る）。3件以上の組でも、組全体を見て決める。組の中に機能も届け先も重なる案があり、すべて作ると検証の訪問者や運営者の手間が分かれるだけなら one。組のどの案どうしも機能か届け先がはっきり違い、すべてを別々に確かめる意味があるなら both。点数はそれぞれの案の中身で付ける（絞るかどうかで点を変えない）\n` : ""}形式: {"scores":[{"label":"A","score":1から10の数値,"reason":"理由を1文で"}]${groups.length ? `,"same_source":[{"voice":声の番号,"choice":"one" または "both","reason":"理由を1文で"}]` : ""}}${practice ? "" : `\n${EXTRAS_RULE}`}`;
+  const scoringUser = `${opts.theme ? `依頼されたテーマ: ${opts.theme}（テーマから外れたものは減点する。${SEASONAL_THEME_SCORE}）\n\n` : ""}${sheet}${sameSheet}\n\n既にある案件（重なりを見るための一覧）:\n${existingList}${viralScoreText(materials.viral)}${trendUseText("score")}`;
+  authors.forEach((a) => setStep(act, title, modelLabel(a), `作者を伏せた${candidates.length}件を採点しています`));
+  await Promise.all(
+    authors.map(async (scorer) => {
+      try {
+        const out = await callJson<{ scores: { label: string; score: number; reason: string }[] }>({
+          purpose: "アイデアの採点",
+          modelId: scorer,
+          system: scoringSystem,
+          user: scoringUser,
           validate: (v): v is { scores: { label: string; score: number; reason: string }[] } =>
             isObj(v) && Array.isArray(v.scores) && v.scores.every((x) => isObj(x) && isStr(x.label) && typeof x.score === "number"),
         });
@@ -4877,7 +4926,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   if (!practice && !opts.noRevival) proposeRevival(candidates.filter((c) => !kept.includes(c)));
   const best = [...candidates].sort((a, b) => b.avg - a.avg)[0];
   if (best) liveNote({ who: "システム", provider: null, kind: "採点の結果", text: `1位は「${best.idea.title}」（${modelLabel(best.author)}の案・平均${best.avg.toFixed(1)}点）${practice ? "。見るだけなので、案件にはしません" : kept.length ? `。ねらいの配分も見て、${kept.map((k) => `「${k.idea.title}」（${AIMS[aimOfIdea(k.idea)].label}・${k.pick === "champion" ? `推し枠・${k.top}点を付けた社あり・平均` : ""}${k.avg.toFixed(1)}点）`).join("・")}を案件にします` : opts.noRevival ? "。新しい案件を休んでいるため、案件にはしません" : ""}`, batch: batchId });
-  return { candidates, kept };
+  return { candidates, kept, scoring: { system: scoringSystem, user: scoringUser } };
   } finally {
     activities.delete(act);
   }
