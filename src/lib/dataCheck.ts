@@ -8,7 +8,7 @@ import type { DeepField, DeepRow } from "./deep";
 // 値の跳ねや、件数の少なさ・消えた品物は、本当にそうなことがある（はがきの値上げ・新しい調査の品目など）。そのときは、ルーティンが理由を書けば通す。理由は人の確認に出す
 
 // id: 同じものを表す key（品物ID など）/ same: 同じ id の中でそろうべき key（単位など）
-// order・value: 同じ id の中を並べる key（年など）と、比べる数の key（値段など）/ must: 抜けてはいけないもの（どれかの行の文字の値に含まれる言葉）
+// order・value: 同じ id の中を並べる key（年など。これだけでも件数の少なさを見る）と、比べる数の key（値段など。order と両方あるときだけ跳ねを見る）/ must: 抜けてはいけないもの（どれかの行の文字の値に含まれる言葉）
 export type DeepCheck = { id: string; same?: string[]; order?: string; value?: string; must?: string[] };
 
 export const JUMP_RATIO = 2; // 前の行から、この倍を超えて上がる・下がる所を、跳ねとして確かめる
@@ -30,7 +30,8 @@ export function cleanCheck(v: unknown, fields: DeepField[]): DeepCheck | undefin
   return {
     id,
     ...(same.length ? { same: [...new Set(same)] } : {}),
-    ...(order && value && order !== value && order !== id && value !== id ? { order, value } : {}),
+    ...(order && order !== id ? { order } : {}),
+    ...(order && value && order !== value && order !== id && value !== id ? { value } : {}),
     ...(must.length ? { must } : {}),
   };
 }
@@ -64,6 +65,7 @@ export function dataProblems(rows: DeepRow[], checkIn: DeepCheck | undefined, pr
   if (!check) return prev?.rows.length ? [{ key: "前の版:比べられない", text: "前の版と同じものを表す key が決まっておらず、消えたものを確かめられません。前の版と見比べ、消したものがないかを理由に書いてください" }] : [];
   const out: DataProblem[] = [];
   const groups = new Map<string, DeepRow[]>();
+  const seen = new Set<string>(); // 問題の名前（データ全体で重ならないようにする）
   const noId = rows.filter((r) => blank(r[check.id])).length;
   if (noId) out.push({ key: `空:${check.id}`, text: `${check.id} が空の行が ${noId}件あります。書くか、その行を外してください`, fixOnly: true });
   for (const r of rows) {
@@ -77,14 +79,15 @@ export function dataProblems(rows: DeepRow[], checkIn: DeepCheck | undefined, pr
       const vals = [...new Set(g.map((r) => (blank(r[k]) ? "（空）" : String(r[k]))))];
       if (vals.length > 1) out.push({ key: `そろわない:${id}:${k}`, text: `${id} の ${k} が ${vals.slice(0, 4).join("・")}${vals.length > 4 ? " ほか" : ""} と混ざっています。1つにそろえる（換算する）か、そろえられない行を外してください`, fixOnly: true });
     }
-    if (!check.order || !check.value) continue;
+    if (!check.order) continue;
     const { order, value } = check;
     if (g.length < MIN_PER_ID) out.push({ key: `少ない:${id}`, text: `${id} が ${g.length}件だけです（${g.map((r) => show(r[order])).join("・")}）` });
-    const sorted = [...g].sort((a, b) => before(a[order], b[order]));
+    if (!value) continue;
+    // 同じ順の行は数の小さい順に置く（入れ直しで行の順が変わっても、同じ名前が同じ跳ねを指すように）
+    const sorted = [...g].sort((a, b) => before(a[order], b[order]) || before(a[value], b[value]));
     const bad = sorted.filter((r) => !Number.isFinite(num(r[value])));
     if (bad.length) out.push({ key: `数でない:${id}`, text: `${id} の ${value} が数でない行が ${bad.length}件あります（${bad.slice(0, 5).map((r) => show(r[order])).join("・")}）。数にするか、その行を外してください`, fixOnly: true });
     const nums = sorted.filter((r) => Number.isFinite(num(r[value])));
-    const seen = new Set<string>();
     for (let i = 1; i < nums.length; i++) {
       const a = num(nums[i - 1][value]), b = num(nums[i][value]);
       if (!jumped(a, b)) continue;
@@ -130,25 +133,30 @@ export function judgeData(rows: DeepRow[], check: DeepCheck | undefined, prev: {
   const left = problems.filter((p) => p.fixOnly || !given[p.key]);
   if (!left.length) return { explained: given };
   const fix = left.filter((p) => p.fixOnly), why = left.filter((p) => !p.fixOnly);
-  const list = (xs: DataProblem[]) => xs.slice(0, SHOW_MAX).map((p) => `- ${p.key}: ${p.text}`).join("\n") + (xs.length > SHOW_MAX ? `\n- ほか${xs.length - SHOW_MAX}件` : "");
+  // 文に並べるのは、直すものと理由で通せるものを合わせて SHOW_MAX 件まで（直すものを先に）
+  const fixShown = fix.slice(0, SHOW_MAX), whyShown = why.slice(0, SHOW_MAX - fixShown.length);
+  const list = (xs: DataProblem[], all: DataProblem[]) => xs.map((p) => `- ${p.key}: ${p.text}`).join("\n") + (all.length > xs.length ? `\n- ほか${all.length - xs.length}件` : "");
   // 文には SHOW_MAX 件まで並べ、問題の名前は全部を problems で返す（名前を知るために、入れ直しの回数を使わなくて済むように）
   return {
     problems: left.map((p) => p.key),
     error: `中身の確かめで、${left.length}件の直す所があります（全部の名前は、応答の problems にあります）。\n`
-      + (fix.length ? `\n直してください（理由では通せません）:\n${list(fix)}\n` : "")
-      + (why.length ? `\n直すか、正しい値なら、本文の explained に理由を書いて入れ直してください（例: {"explained": {"${why[0].key}": "2017年に初乗りの距離が短くなったため"}}・1つ${WHY_MAX}文字まで）。理由は運営者の確認に出ます:\n${list(why)}\n` : ""),
+      + (fix.length ? `\n直してください（理由では通せません）:\n${list(fixShown, fix)}\n` : "")
+      + (why.length ? `\n直すか、正しい値なら、本文の explained に理由を書いて入れ直してください（例: {"explained": {"${why[0].key}": "2017年に初乗りの距離が短くなったため"}}・1つ${WHY_MAX}文字まで）。理由は運営者の確認に出ます:\n${list(whyShown, why)}\n` : ""),
   };
 }
 
 // 依頼文に書く、受け取るときに確かめること
-export function checkText(check: DeepCheck | undefined, revising: boolean): string {
-  if (!check) return "";
+// prevId: 前の版で同じものを表した key（新しい版に check がないときは、これで消えたものを見る）
+export function checkText(checkIn: DeepCheck | undefined, revising: boolean, prevId?: string): string {
+  const check = checkIn ?? (revising && prevId ? { id: prevId } : undefined);
+  if (!check) return revising ? `\n\n## 入れたときにダッシュボードが確かめること\n- 前の版と同じものを表す key が決まっていないので、前の版から消えたものを確かめられません。前の版と見比べ、消したものがないかを、本文の explained に {"前の版:比べられない": "理由"} で書きます` : "";
   const lines = [
     check.same?.length ? `- 同じ ${check.id} の中で、${check.same.join("・")} が1つにそろっているか（そろわないものは受け取りません）` : "",
     `- ${check.id} が空の行がないか${check.same?.length ? `、${check.same.join("・")} が空の行が混ざっていないか` : ""}（受け取りません）`,
-    check.order && check.value ? `- ${check.value} が数か（数でない行は受け取りません）\n- 同じ ${check.id} を ${check.order} の順に並べたとき、${check.value} が前の行から${JUMP_RATIO}倍を超えて上がる・下がる所（本当にそうなら理由を書く）\n- ${check.order} が${MIN_PER_ID}件より少ない ${check.id}（本当にそうなら理由を書く）` : "",
+    check.order ? `- ${check.order} が${MIN_PER_ID}件より少ない ${check.id}（本当にそうなら理由を書く）` : "",
+    check.order && check.value ? `- ${check.value} が数か（数でない行は受け取りません）\n- 同じ ${check.id} を ${check.order} の順（数は数の大きさ、文字は文字の順で、数が先）に並べたとき、${check.value} が前の行から${JUMP_RATIO}倍を超えて上がる・下がる所。0 になる・0 から変わる・プラスとマイナスが入れ替わる所も含む（本当にそうなら理由を書く）` : "",
     check.must?.length ? `- 次の言葉が、どれかの行に入っているか: ${check.must.join("・")}（入れられないなら理由を書く）` : "",
-    revising ? `- 前の版にあった ${check.id} が、なくなっていないか（消すなら理由を書く）` : "",
+    revising ? `- 前の版にあった ${prevId ?? check.id} が、なくなっていないか（消すなら理由を書く。前の版で ${prevId ?? check.id} が空の行があれば、見比べて理由を書く）` : "",
   ].filter(Boolean);
   return lines.length ? `\n\n## 入れたときにダッシュボードが確かめること\n${lines.join("\n")}\n理由は、本文の explained に {"問題の名前": "理由"} で書きます（問題の名前は、確かめで 400 と一緒に返る problems の名前をそのまま使う。例: 跳ね:<${check.id}>:<前の${check.order ?? "順"}>→<次の${check.order ?? "順"}>）` : "";
 }

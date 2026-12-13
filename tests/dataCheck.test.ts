@@ -18,7 +18,7 @@ const GOOD = [r("rice", 1950, 100), r("rice", 1960, 150), r("rice", 1970, 280), 
 test("中身の確かめ: 項目にない key は捨て、並べる key と数の key は両方そろったときだけ使う", () => {
   assert.equal(cleanCheck({ id: "nope" }, FIELDS), undefined);
   assert.equal(cleanCheck("x", FIELDS), undefined);
-  assert.deepEqual(cleanCheck({ id: "item_id", same: ["unit", "nope", "item_id"], order: "year", value: "", must: ["銭湯", "", 3] }, FIELDS), { id: "item_id", same: ["unit"], must: ["銭湯"] });
+  assert.deepEqual(cleanCheck({ id: "item_id", same: ["unit", "nope", "item_id"], order: "year", value: "", must: ["銭湯", "", 3] }, FIELDS), { id: "item_id", same: ["unit"], order: "year", must: ["銭湯"] }); // 並べる key だけでも残す（件数の少なさを見る）
   assert.deepEqual(cleanCheck(CHECK, FIELDS), CHECK);
 });
 
@@ -83,6 +83,21 @@ test("中身の確かめ: 理由のない問題は、名前と書き方を付け
   assert.deepEqual(byText, []); // 文字の年も順に並べてから比べる（並べないと 2001年の10 → 1999年の11 で比べてしまう）
 });
 
+test("中身の確かめ: 並べる key だけでも件数を見る。跳ねの名前はデータ全体で重ならず、同じ順の行は数の順に置く。文に並べるのは合わせて40件まで", () => {
+  assert.deepEqual(dataProblems([r("a", 1950, 1)], { id: "item_id", order: "year" }).map((p) => p.key), ["少ない:a"]);
+  const temp = { id: "item_id", order: "year", value: "price" };
+  const keys = dataProblems([r("a", "b:1950" as unknown as number, 1), r("a", "c" as unknown as number, 10), r("a", "d" as unknown as number, 10), r("a:b", 1950, 1), r("a:b", "c" as unknown as number, 10), r("a:b", "d" as unknown as number, 10)], temp).map((p) => p.key);
+  assert.equal(new Set(keys).size, keys.length); // 別の品物の跳ねが同じ名前にならない
+  const one = dataProblems([r("x", 2010, 10), r("x", 2011, 100), r("x", 2011, 30)], temp).map((p) => p.text);
+  const two = dataProblems([r("x", 2010, 10), r("x", 2011, 30), r("x", 2011, 100)], temp).map((p) => p.text);
+  assert.deepEqual(one, two); // 行の順が変わっても、同じ名前は同じ跳ねを指す
+  const many = [...Array.from({ length: 30 }, (_, i) => [r(`u${i}`, 1, 1, "1kg"), r(`u${i}`, 2, 1, "1g"), r(`u${i}`, 3, 1, "1kg")]).flat(), ...Array.from({ length: 30 }, (_, i) => [r(`j${i}`, 1, 1), r(`j${i}`, 2, 10), r(`j${i}`, 3, 10)]).flat()];
+  const j = judgeData(many, { id: "item_id", same: ["unit"], order: "year", value: "price" }, null, {});
+  assert.ok("error" in j);
+  assert.equal(j.error.split("\n").filter((l) => /^- [^ほ]/.test(l)).length, 40);
+  assert.equal(j.problems.length, 60);
+});
+
 test("中身の確かめ: 依頼文に、受け取るときに確かめることを書く", () => {
   assert.equal(checkText(undefined, false), "");
   const t = checkText(CHECK, true);
@@ -91,6 +106,9 @@ test("中身の確かめ: 依頼文に、受け取るときに確かめること
   assert.match(t, /銭湯/);
   assert.match(t, /前の版にあった item_id が、なくなっていないか/);
   assert.doesNotMatch(checkText(CHECK, false), /前の版/);
+  assert.match(checkText(CHECK, false), /0 になる・0 から変わる・プラスとマイナスが入れ替わる/);
+  assert.match(checkText(undefined, true, "item_id"), /前の版にあった item_id が/); // 新しい版に check がなくても、前の版の key で確かめることを書く
+  assert.match(checkText(undefined, true), /前の版:比べられない/);
 });
 
 // ---- ルーティンの入口での確かめ ----

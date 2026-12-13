@@ -83,7 +83,8 @@ export function dataRequestText(a: ApprovalRow): string {
   const p = getProject(a.project_id)!;
   const w = dataWait(a.payload);
   const spec = specOf(w.specId)!;
-  const prev = prevRowsOf(a);
+  const prevData = prevDataOf(a);
+  const prev = prevData?.rows ?? null;
   return `案件 #${p.id}「${p.title}」のツールで使うデータを作ってください。
 
 ## ツール
@@ -104,7 +105,7 @@ ${sourceLines(spec.sources) || "（挙がっていない。公開の表がない
 ## データの説明（設計した AI の言葉）
 ${spec.note}${w.comment ? `\n\n## 運営者の修正の指示\n${w.comment}` : ""}${prev ? `\n\n## 前の版のデータ（${prev.length.toLocaleString("en-US")}件）
 運営者が修正を指示した前の版です。この依頼文と同じ呼び出しに \`?prev=1\` を付けると（\`GET $LAB_DASHBOARD_URL/api/data-jobs/${a.id}?prev=1\`。合言葉と合い札も同じに付ける）、\`{"rows": [...]}\` で読めます。大きいので、画面に出さずにファイルに保存し、コードで読んでください。
-前の版を元にして、修正の指示と、下の項目の変更に要る所だけを直します。指示にないもの（品物・行・値）は、前の版から消したり変えたりしません。` : ""}${checkText(spec.check, !!prev)}`;
+前の版を元にして、修正の指示と、下の項目の変更に要る所だけを直します。指示にないもの（品物・行・値）は、前の版から消したり変えたりしません。` : ""}${checkText(spec.check, !!prev, prevData?.id)}`;
 }
 
 // 確認待ちを1件、ルーティンに頼む
