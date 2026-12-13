@@ -153,3 +153,40 @@ test("案を選ぶルーティン: 緊急停止の間は、依頼と合い札を
     delete process.env.DASHBOARD_PASSWORD;
   }
 });
+
+test("案を選ぶルーティン: 3社の点で選ばれた案は推しにできない。missing を書かなければ、実験枠の案の今ない仕組みを引き継ぎ、1件の上限にも数える", async () => {
+  const { id, key } = await asked();
+  assert.equal((await post(id, key, { ideas: [idea("A"), idea("B")], picks: ["B"], oshi: [{ label: "A", why: "x" }] })).status, 400); // A は3社の点で選ばれた案
+  const need = [{ what: "w", why: "y", how: "h", human: "なし" }];
+  const job = selectJob(id)!;
+  const c = JSON.parse(job.ctx) as { candidates: Candidate[]; kept: string[] };
+  c.candidates[1] = { ...c.candidates[1], explore: true, idea: { ...c.candidates[1].idea, missing: need } as unknown as Idea };
+  c.kept = ["A", "B"];
+  db().prepare("UPDATE select_jobs SET ctx = ? WHERE id = ?").run(JSON.stringify(c), id);
+  // B は missing を書いていないが、元の案の今ない仕組みを引き継ぐので、A（missing あり）と合わせて2件になり断る
+  const noMissing = (l: string) => ({ ...idea(l), missing: undefined }); // missing を書かない答え（JSON では消える）
+  assert.equal((await post(id, key, { ideas: [idea("A", { missing: need }), noMissing("B")], picks: ["A", "B"], oshi: [] })).status, 400);
+  assert.equal((await post(id, key, { ideas: [idea("A"), noMissing("B")], picks: ["A", "B"], oshi: [] })).status, 202);
+  await finishSelectJobs();
+  const b = projectBy("傘の一生スロット")!;
+  assert.ok(b.missing); // 引き継いだ
+});
+
+test("案を選ぶルーティン: 推しの案件は、元の候補に結び付け（次の依頼文の「これまでの選考」に載る）、作ると決めた日で数える", async () => {
+  const ctxWithIds = ctx();
+  ctxWithIds.candidates = ctxWithIds.candidates.map((c) => ({ ...c, id: Number(db().prepare("INSERT INTO idea_candidates (batch_id, label, author_model, title, payload, avg_score, selected, practice) VALUES ('b', ?, 'gpt-6.2-sol', ?, '{}', 7, 0, 0)").run(c.label, c.idea.title).lastInsertRowid) }));
+  const id = queueSelectJob(ctxWithIds, scoring);
+  const calls: string[] = [];
+  await autoSelectRoutine({ fetchImpl: fire(calls) });
+  const key = keyOf(calls[0]);
+  assert.equal((await post(id, key, { ideas: [idea("A"), idea("C")], picks: ["A"], oshi: [{ label: "C", why: "推したい" }] })).status, 202);
+  await finishSelectJobs();
+  const c = ctxWithIds.candidates.find((x) => x.label === "C")!;
+  const row = db().prepare("SELECT project_id, selected FROM idea_candidates WHERE id = ?").get(c.id) as { project_id: number | null; selected: number };
+  assert.ok(row.project_id);
+  assert.equal(row.selected, 0);
+  // 次の選考の依頼文に、推した案が判断待ちとして載る
+  const next = await asked();
+  const text = await (await get(next.id, next.key)).text();
+  assert.match(text, /推した #\d+「鏡餅、何段いける？」: 段階 idea（推し・運営者の判断待ち）/);
+});

@@ -712,7 +712,8 @@ export function liveCounts(): { normal: number; spread: number } {
 // 今日（日本時間）作った「広がる」の案件の数（見送り・撤退したものも数える）
 export function spreadMadeToday(): number {
   // 案を選ぶルーティンの推しで、運営者がまだ作ると決めていないものは数えない（selectRoutine.ts）
-  return (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND date(created_at, '+9 hours') = ?").get(jstToday()) as { n: number }).n;
+  // 推しは、作ると決めた日（oshi_decided_at）に作ったものとして数える
+  return (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND date(COALESCE(oshi_decided_at, created_at), '+9 hours') = ?").get(jstToday()) as { n: number }).n;
 }
 
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
@@ -809,7 +810,8 @@ export const manualIdeaCount = (keep: number, s = getSettings()) => Math.max(2, 
 // genre: 手のアイデア出しで、その回だけ選んだジャンル（設定の画面のジャンルは変えない）
 // mechanism: 使う仕組み（選んだときは、じっくり案件だけで出す。要るものはじっくり案件にしか書けないため）
 // exploreOnly: 運営者が手で「実験枠だけ」を頼んだとき（全部を実験枠で出す。ジャンルは使わない。docs/design-idea-free.md の 5）
-export async function generateIdeas(theme: string, count = 3, deepAsked = false, aim?: Aim, genre?: string, mechanism?: IdeaMechanism, exploreOnly = false): Promise<{ ids: number[]; blocked: string | null }> {
+// selectJobId: 案件にする案を、案を選ぶルーティンに頼んだとき（ids は空。答えが来たら、見回りが案件にする。selectRoutine.ts）
+export async function generateIdeas(theme: string, count = 3, deepAsked = false, aim?: Aim, genre?: string, mechanism?: IdeaMechanism, exploreOnly = false): Promise<{ ids: number[]; blocked: string | null; selectJobId?: number }> {
   const deep = deepAsked || !!mechanism;
   // じっくり案件はツールだけなので、需要を確かめる（事前登録LP）は選べない
   if (deep && aim && AIMS[aim].kind !== "tool") throw new Error("じっくり案件では、需要を確かめる（事前登録LP）は選べません");
@@ -829,8 +831,8 @@ export async function generateIdeas(theme: string, count = 3, deepAsked = false,
   }
   // 案を選ぶルーティンにつながっていれば、調べて付け直してもらってから案件にする（毎日の自動実行と同じ。selectRoutine.ts）
   if (scoring && kept.length && selectRoutineOn()) {
-    queueSelectJob({ origin: "manual", theme, daily: false, candidates, kept: kept.map((c) => c.label) }, scoring);
-    return { ids: [], blocked: null };
+    const selectJobId = queueSelectJob({ origin: "manual", theme, daily: false, candidates, kept: kept.map((c) => c.label) }, scoring);
+    return { ids: [], blocked: null, selectJobId };
   }
   const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "manual", theme, daily: false, wait: false });
   logSkippedIdeas(candidates, kept.map((c) => c.id));
@@ -3527,7 +3529,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     // 修正の指示は、設計書の材料（ルーティンが見つけたことの続き）に足して作り始める
     if ((JSON.parse(a.payload ?? "{}") as { oshi?: boolean }).oshi) {
       const p = getProject(pid)!;
-      db().prepare("UPDATE projects SET oshi = 0, select_notes = ? WHERE id = ?").run(action === "revise" && comment ? `${p.select_notes ? `${p.select_notes}\n` : ""}運営者の指示（推しを作ると決めたとき）: ${comment}` : p.select_notes, pid);
+      db().prepare("UPDATE projects SET oshi = 0, oshi_decided_at = datetime('now'), select_notes = ? WHERE id = ?").run(action === "revise" && comment ? `${p.select_notes ? `${p.select_notes}\n` : ""}運営者の指示（推しを作ると決めたとき）: ${comment}` : p.select_notes, pid);
       if (p.missing) startMissingWait(pid);
       return startProject(pid, { decided: true });
     }
@@ -4925,7 +4927,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   if (!practice) for (const k of kept) db().prepare("UPDATE idea_candidates SET pick_kind = ? WHERE id = ?").run(k.pick ?? "average", k.id);
   if (!practice && !opts.noRevival) proposeRevival(candidates.filter((c) => !kept.includes(c)));
   const best = [...candidates].sort((a, b) => b.avg - a.avg)[0];
-  if (best) liveNote({ who: "システム", provider: null, kind: "採点の結果", text: `1位は「${best.idea.title}」（${modelLabel(best.author)}の案・平均${best.avg.toFixed(1)}点）${practice ? "。見るだけなので、案件にはしません" : kept.length ? `。ねらいの配分も見て、${kept.map((k) => `「${k.idea.title}」（${AIMS[aimOfIdea(k.idea)].label}・${k.pick === "champion" ? `推し枠・${k.top}点を付けた社あり・平均` : ""}${k.avg.toFixed(1)}点）`).join("・")}を案件にします` : opts.noRevival ? "。新しい案件を休んでいるため、案件にはしません" : ""}`, batch: batchId });
+  if (best) liveNote({ who: "システム", provider: null, kind: "採点の結果", text: `1位は「${best.idea.title}」（${modelLabel(best.author)}の案・平均${best.avg.toFixed(1)}点）${practice ? "。見るだけなので、案件にはしません" : kept.length ? `。ねらいの配分も見て、${kept.map((k) => `「${k.idea.title}」（${AIMS[aimOfIdea(k.idea)].label}・${k.pick === "champion" ? `推し枠・${k.top}点を付けた社あり・平均` : ""}${k.avg.toFixed(1)}点）`).join("・")}を${selectRoutineOn() ? "案件にする候補にします（クラウドの Claude Code が調べて、案件にする案を決めます）" : "案件にします"}` : opts.noRevival ? "。新しい案件を休んでいるため、案件にはしません" : ""}`, batch: batchId });
   return { candidates, kept, scoring: { system: scoringSystem, user: scoringUser } };
   } finally {
     activities.delete(act);
