@@ -98,6 +98,8 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       },
       data: r.kind === "data" ? dataView(r, owner) : undefined,
       dev: r.kind === "dev" ? devView(r.project_id, r.payload, owner, r) : undefined,
+      // 設計書を書くルーティンが、書く前の下調べで止めた案（designRoutine.ts）
+      stop: r.kind === "idea" && !!r.payload && (JSON.parse(r.payload) as { stop?: boolean }).stop === true ? true : undefined,
       gates: r.kind === "publish" && owner ? gatesView(r.project_id) : undefined,
       gateMissing: r.kind === "publish" && owner ? gateMissingView(r.project_id) : undefined,
       decision: d ? { confidence: d.confidence, nextAction: d.next_action } : undefined,

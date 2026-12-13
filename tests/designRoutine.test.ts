@@ -7,6 +7,7 @@ import { autoDesignRoutine, designJob, designRoutineExtra, designRoutineOn, drop
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { decide, prepareLp } from "../src/lib/loop";
 import { routinesWorking } from "../src/lib/toolRoutine";
+import { pendingApprovals } from "../src/lib/views";
 import { proxy } from "../src/proxy";
 
 // ツールの設計書を、クラウドの Claude Code（ルーティン「案件の設計書を書く」）に書いてもらう（12/13 に運営者が決めた）
@@ -352,4 +353,83 @@ test("設計書のルーティン: 置き換えた古い依頼をクラウドが
   assert.equal(await autoDesignRoutine({ fetchImpl: fire(calls), now: t0 + 60_000 }), 0); // 古い依頼のクラウドの作業が終わるまで待つ
   assert.equal(await autoDesignRoutine({ fetchImpl: fire(calls), now: t0 + 2 * 60 * 60 * 1000 }), 1);
   assert.equal(calls.length, 2);
+});
+
+// 書く前の下調べで、アイデアを直す・作らない方がよいと止める（12/13 に運営者が決めた）
+// 最初の設計書の依頼（設計書がまだない案件）を作って、ルーティンに頼む
+async function newDesignCase(title = "ビニール傘の一生スロット") {
+  const pid = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep) VALUES (?, 't', 'p', 'リールを回す', 'h', 'r', 'idea', 'claude', 'tool', 1)").run(title).lastInsertRowid);
+  await prepareLp(pid);
+  const j = jobOf(pid);
+  const calls: string[] = [];
+  assert.equal(await autoDesignRoutine({ fetchImpl: fire(calls) }), 1);
+  return { pid, j, key: keyOf(calls[0]) };
+}
+const ideaCards = (pid: number) => db().prepare("SELECT * FROM approvals WHERE project_id = ? AND kind = 'idea' ORDER BY id").all(pid) as { id: number; status: string; reason: string; payload: string | null }[];
+
+test("設計書のルーティン: 最初の設計書では、下調べに合わせてアイデアを直して入れられる（指示がなくても）。形の違う idea は受け取らない", async () => {
+  const { pid, j, key } = await newDesignCase();
+  const text = await (await get(j.id, key)).text();
+  assert.ok(text.includes(designRoutineExtra(true, true)));
+  assert.match(text, /"idea": \{"title"/);
+  assert.match(text, /\{"stop":"作らない方がよい理由"\}/);
+  assert.equal((await post(j.id, key, { design: "## 一言で\nx", idea: { name: "違う項目名" } })).status, 400);
+  const ok = await post(j.id, key, { design: "## 一言で\n止める場所を選ぶスロット\n## 書く前に確かめたこと\n押せば止まるだけだったので、止める間合いを選ばせる", idea: { solution: "3つのリールを、自分の間合いで1つずつ止める" } });
+  assert.equal(ok.status, 202);
+  assert.equal((db().prepare("SELECT solution FROM projects WHERE id = ?").get(pid) as { solution: string }).solution, "3つのリールを、自分の間合いで1つずつ止める");
+  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'idea-revise'").get(pid) as { message: string }).message, /下調べで分かったことに合わせて/);
+  assert.equal(devCards(pid).length, 1);
+  assert.equal(ideaCards(pid).length, 0);
+});
+
+test("設計書のルーティン: 下調べで止めると、運営者の判断待ちに出る。このまま作ると決めたら、次の依頼ではもう止められない", async () => {
+  const { pid, j, key } = await newDesignCase();
+  assert.equal((await post(j.id, key, { stop: "" })).status, 400);
+  assert.equal((await post(j.id, key, { stop: "x", design: "## 一言で\nx" })).status, 400);
+  assert.equal((await post(j.id, key, { stop: "x", idea: { solution: "y" } })).status, 400); // stop だけを送る
+  assert.equal((await post(j.id, key, { stop: "あ".repeat(1501) })).status, 400);
+  const res = await post(j.id, key, { stop: "リールを止める操作がなく、押せば結果が出るだけ。止める間合いを選ばせても、出目は乱数なので差が付かない" });
+  assert.equal(res.status, 202);
+  assert.equal(((await res.json()) as { stopped?: boolean }).stopped, true);
+  assert.equal(designJob(j.id)!.status, "done");
+  assert.equal(devCards(pid).length, 0);
+  const cards = ideaCards(pid);
+  assert.equal(cards.length, 1);
+  assert.match(cards[0].reason, /押せば結果が出るだけ/);
+  const view = pendingApprovals(pid, true).find((a) => a.id === cards[0].id)!;
+  assert.equal(view.stop, true);
+  assert.ok(!routinesWorking().some((r) => r.id === pid)); // 作業中の枠も空く
+
+  await decide(cards[0].id, "approve");
+  const next = jobOf(pid);
+  assert.notEqual(next.id, j.id);
+  assert.equal(next.comment, null);
+  const calls: string[] = [];
+  await autoDesignRoutine({ fetchImpl: fire(calls), now: Date.now() });
+  const key2 = keyOf(calls[0]);
+  const text = await (await get(next.id, key2)).text();
+  assert.doesNotMatch(text, /\{"stop":"作らない方がよい理由"\}/);
+  assert.equal((await post(next.id, key2, { stop: "やはり止めたい" })).status, 400);
+  assert.equal((await post(next.id, key2, { design: "## 一言で\nこのまま作る" })).status, 202);
+  assert.equal(devCards(pid).length, 1);
+});
+
+test("設計書のルーティン: 止めた案への修正の指示は、指示つきの設計書の依頼になる（止められない）。却下すると見送り。指示で直す依頼では止められない", async () => {
+  // 止めて依頼を終えると、作業中の枠が空き、次の依頼を頼める
+  const b = await newDesignCase("別の案");
+  await post(b.j.id, b.key, { stop: "本物のデータが手に入らない" });
+  await decide(ideaCards(b.pid)[0].id, "reject");
+  assert.equal((db().prepare("SELECT stage FROM projects WHERE id = ?").get(b.pid) as { stage: string }).stage, "rejected");
+
+  const a = await newDesignCase();
+  await post(a.j.id, a.key, { stop: "差が付かない" });
+  await decide(ideaCards(a.pid)[0].id, "revise", "止める間合いで出目が変わる作りにする");
+  const next = jobOf(a.pid);
+  assert.equal(next.comment, "止める間合いで出目が変わる作りにする");
+  const calls: string[] = [];
+  await autoDesignRoutine({ fetchImpl: fire(calls), now: Date.now() });
+  const key = keyOf(calls[0]);
+  assert.equal((await post(next.id, key, { stop: "やはり差が付かない" })).status, 400);
+  assert.equal((await post(next.id, key, { design: "## 一言で\n間合いで出目が変わる", idea: { solution: "止める間合いで出目が変わる" } })).status, 202);
+  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'idea-revise'").get(a.pid) as { message: string }).message, /設計を直す指示に合わせて/);
 });
