@@ -56,19 +56,6 @@ export function queueDesignJob(projectId: number, o: { instruction?: string; com
   return id;
 }
 
-// API で直接書く依頼を残す（ルーティンを使わないとき。requestDev から）。書いている間に新しい指示が来たら置き換わり、古い答えは保存しない
-export function claimApiDesignJob(projectId: number, o: { instruction?: string; comment?: string; prev?: string | null }, now = Date.now()): { id: number; at: number } {
-  const id = db().transaction(() => {
-    dropDesignJobs(projectId);
-    return Number(db().prepare("INSERT INTO design_jobs (project_id, status, instruction, comment, prev, api_at) VALUES (?, 'api', ?, ?, ?, ?)").run(projectId, o.instruction ?? null, o.comment ?? null, o.prev ?? null, now).lastInsertRowid);
-  })();
-  return { id, at: now };
-}
-// 書き終えた（ok）・書けなかった。まだ最新で自分が書いている依頼なら閉じて true を返す（true のときだけ保存する）
-export function endApiDesignJob(job: { id: number; at: number }, ok: boolean): boolean {
-  return db().prepare("UPDATE design_jobs SET status = ? WHERE id = ? AND status = 'api' AND api_at = ?").run(ok ? "done" : "failed", job.id, job.at).changes > 0;
-}
-
 // ルーティンに足して頼むこと（API の設計担当と同じ指示の、あとに付ける）
 // 関数にしている: loop.ts と互いに読み込むので、読み込みの途中で loop.ts の値（DEV_DESIGN_MAX）を使わないように
 export const designRoutineExtra = () => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
@@ -122,30 +109,57 @@ function toApi(j: DesignJob, why: string): void {
   db().prepare("UPDATE design_jobs SET status = 'api', job_key = NULL, api_at = 0, error = ? WHERE id = ? AND status = 'waiting'").run(why, j.id);
 }
 
-// API の AI で書く（これまでの書き方）。書き始めた時刻を記録し、保存は、その依頼がまだ最新で、自分が書いている時だけにする
-// AI を呼べない間（緊急停止・予算の上限）は、書き始めを取り消して、次の見回りで試す
-async function writeByApi(j: DesignJob, now: number): Promise<void> {
-  if (!db().prepare("UPDATE design_jobs SET api_at = ? WHERE id = ? AND status = 'api' AND api_at = ?").run(now, j.id, j.api_at).changes) return;
+type DesignOut = Awaited<ReturnType<typeof writeDevDesign>>;
+
+// API の AI で書く（これまでの書き方）。保存は、その依頼がまだ最新で自分が書いていて、緊急停止でない時だけにする
+// 見回りから書くとき: AI を呼べない間（緊急停止・予算の上限）と、書き終えたら緊急停止だった時は、書き始めを取り消して、あとで書く
+// direct: ルーティンを使わず、指示を受けたその場で書くとき（requestDev から）。AI を呼べないときも含め、書けなかった理由は投げ返す
+// （呼んだ側が、元の開発待ち・人の作業待ちに戻す。これまでの決まり。運営者がもう一度指示できるように）
+async function runApiDesign(j: DesignJob, now: number, write: () => Promise<DesignOut>, direct: boolean): Promise<void> {
   const why = j.error ?? "クラウドの Claude Code で書けませんでした";
-  const p = getProject(j.project_id)!;
+  let out: DesignOut;
   try {
-    const out = await writeDevDesign(p, j.comment ?? undefined, j.prev);
-    const saved = db().transaction(() => {
-      if (!db().prepare("UPDATE design_jobs SET status = 'done' WHERE id = ? AND status = 'api' AND api_at = ?").run(j.id, now).changes) return false;
-      saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, j.comment ?? undefined, out.moment);
-      return true;
-    })();
-    if (saved) logEvent(j.project_id, "ai", "design-routine-api", `${why}。設計書は API の AI で書きました`);
+    out = await write();
   } catch (e) {
-    if (e instanceof GuardError) {
+    if (e instanceof GuardError && !direct) {
       db().prepare("UPDATE design_jobs SET api_at = 0 WHERE id = ? AND status = 'api' AND api_at = ?").run(j.id, now);
       return;
     }
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
-    if (!db().prepare("UPDATE design_jobs SET status = 'failed', error = ? WHERE id = ? AND status = 'api' AND api_at = ?").run(`${why}。API でも書けませんでした: ${msg}`, j.id, now).changes) return;
+    if (!db().prepare("UPDATE design_jobs SET status = 'failed', error = ? WHERE id = ? AND status = 'api' AND api_at = ?").run(direct ? msg : `${why}。API でも書けませんでした: ${msg}`, j.id, now).changes) return;
+    if (direct) throw e;
     logEvent(j.project_id, "system", "design-routine-failed", `${why}。API の AI でも設計書を書けませんでした（${msg}）`);
     notifyHuman(`${projectTitle(j.project_id)}設計書を書けませんでした（${msg}）。案件の画面から、もう一度指示してください`);
+    return;
   }
+  const stopped = getSettings().killSwitch;
+  const saved = db().transaction(() => {
+    if (stopped) {
+      db().prepare(direct ? "UPDATE design_jobs SET status = 'failed', error = '緊急停止' WHERE id = ? AND status = 'api' AND api_at = ?" : "UPDATE design_jobs SET api_at = 0 WHERE id = ? AND status = 'api' AND api_at = ?").run(j.id, now);
+      return false;
+    }
+    if (!db().prepare("UPDATE design_jobs SET status = 'done' WHERE id = ? AND status = 'api' AND api_at = ?").run(j.id, now).changes) return false;
+    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, j.comment ?? undefined, out.moment);
+    return true;
+  })();
+  if (stopped && direct) throw new GuardError("緊急停止中のため、設計書を保存しませんでした");
+  if (saved && !direct) logEvent(j.project_id, "ai", "design-routine-api", `${why}。設計書は API の AI で書きました`);
+}
+
+// 見回りから: API で書く依頼を、書き始めの時刻を取ってから書く
+async function writeByApi(j: DesignJob, now: number): Promise<void> {
+  if (!db().prepare("UPDATE design_jobs SET api_at = ? WHERE id = ? AND status = 'api' AND api_at = ?").run(now, j.id, j.api_at).changes) return;
+  const p = getProject(j.project_id)!;
+  await runApiDesign(j, now, () => writeDevDesign(p, j.comment ?? undefined, j.prev), false);
+}
+
+// ルーティンを使わないとき、指示を受けたその場で API の AI で書く（requestDev から）。依頼を残すので、書いている間に新しい指示が来たら置き換わり、古い答えは保存しない
+export async function writeDesignNow(projectId: number, o: { instruction?: string; comment?: string; prev?: string | null }, write: () => Promise<DesignOut>, now = Date.now()): Promise<void> {
+  const id = db().transaction(() => {
+    dropDesignJobs(projectId);
+    return Number(db().prepare("INSERT INTO design_jobs (project_id, status, instruction, comment, prev, api_at) VALUES (?, 'api', ?, ?, ?, ?)").run(projectId, o.instruction ?? null, o.comment ?? null, o.prev ?? null, now).lastInsertRowid);
+  })();
+  await runApiDesign(designJob(id)!, now, write, true);
 }
 
 // 依頼を1件、ルーティンに頼む
@@ -184,11 +198,16 @@ export async function autoDesignRoutine(opts: { fetchImpl?: Fetch; now?: number 
   if (!designRoutineOn()) for (const j of jobsIn("waiting")) toApi(j, "クラウドの Claude Code を使わない設定になっています");
   for (const j of jobsIn("waiting").filter((x) => x.routine_tries >= AUTO_TRIES && !designWorking(x, now))) toApi(j, `クラウドの Claude Code に${j.routine_tries}回頼みましたが、設計書が入りませんでした`);
   // API で書く依頼（まだ書き始めていない・止まって待っている・書き始めてから長く終わらない）を書く
-  for (const j of jobsIn("api").filter((x) => !x.api_at || now - x.api_at >= API_LEASE_MS)) await writeByApi(j, clock());
+  for (const j of jobsIn("api").filter((x) => !x.api_at || now - x.api_at >= API_LEASE_MS)) {
+    if (getSettings().killSwitch) return 0; // 書いている間に緊急停止になったら、後ろの依頼には進まない
+    await writeByApi(j, clock());
+  }
   if (!designRoutineOn() || routineBusy(clock())) return 0;
-  const next = jobsIn("waiting").find((j) => j.routine_tries < AUTO_TRIES && j.fire_retry_at <= now);
+  // 起動するかは、API で書き終えたあとの時刻で決める（API に時間がかかっても、再試行の時刻・24時間の数え方がずれないように）
+  const at = clock();
+  const next = jobsIn("waiting").find((j) => j.routine_tries < AUTO_TRIES && j.fire_retry_at <= at);
   if (!next) return 0;
-  const today = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'design-routine' AND at > datetime(?, 'unixepoch', '-1 day')").get(Math.floor(now / 1000)) as { n: number }).n;
+  const today = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'design-routine' AND at > datetime(?, 'unixepoch', '-1 day')").get(Math.floor(at / 1000)) as { n: number }).n;
   if (today >= DESIGN_ROUTINE_PER_DAY) {
     toApi(next, `クラウドの Claude Code に頼む数が、24時間で${DESIGN_ROUTINE_PER_DAY}件に達しました`);
     await writeByApi({ ...next, status: "api", api_at: 0, error: `クラウドの Claude Code に頼む数が、24時間で${DESIGN_ROUTINE_PER_DAY}件に達しました` }, clock());

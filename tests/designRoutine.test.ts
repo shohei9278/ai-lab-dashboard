@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { GET, POST } from "../src/app/api/design-jobs/[id]/route";
 import { autoDesignRoutine, designJob, designRoutineExtra, designRoutineOn, dropDesignJobs, type DesignJob } from "../src/lib/designRoutine";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { decide } from "../src/lib/loop";
+import { decide, prepareLp } from "../src/lib/loop";
 import { routinesWorking } from "../src/lib/toolRoutine";
 import { proxy } from "../src/proxy";
 
@@ -127,14 +127,70 @@ test("設計書のルーティン: 2回頼んでも入らない・使わない�
   }
 });
 
-test("設計書のルーティン: つながっていない（変数がない）間は、ルーティンに頼まず、これまでどおり API で書く", async () => {
+test("設計書のルーティン: つながっていない（変数がない）間は、ルーティンに頼まず API で書く。書けなければ（AI を呼べないときも）これまでどおり元の開発待ちに戻す。見回りの依頼は、呼べるようになってから書く", async () => {
   delete process.env.CLAUDE_DESIGN_ROUTINE_FIRE_URL;
   assert.equal(designRoutineOn(), false);
-  const { pid, card } = devCase();
-  // API の AI で書こうとする（テストでは鍵がないので書けず、元の開発待ちに戻る。これまでと同じ動き）
-  await assert.rejects(decide(card, "revise", "直す"));
-  assert.deepEqual([jobOf(pid).status, jobOf(pid).routine_at], ["failed", null]); // API で書いた記録だけが残る（起動はしない）
-  assert.equal(devCards(pid).length, 1);
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY, model: getSettings().loopModel };
+  saveSettings({ loopModel: "gpt-6.2-sol" });
+  delete process.env.OPENAI_API_KEY; // 鍵がない = AI を呼べない（予算の上限と同じ扱い）
+  try {
+    const z = devCase();
+    await assert.rejects(decide(z.card, "revise", "直す"));
+    assert.deepEqual([jobOf(z.pid).status, jobOf(z.pid).routine_at, devCards(z.pid).length], ["failed", null, 1]);
+    // 見回りの依頼（ルーティンで書けず API に回したもの）は、呼べない間は待ち、呼べるようになったら書く（開発待ちは1つだけ）
+    const a = devCase();
+    db().prepare("UPDATE approvals SET status = 'revised' WHERE id = ?").run(a.card);
+    db().prepare("INSERT INTO design_jobs (project_id, status, comment, prev) VALUES (?, 'api', '直す', '前')").run(a.pid);
+    await autoDesignRoutine();
+    assert.deepEqual([jobOf(a.pid).status, jobOf(a.pid).api_at], ["api", 0]);
+    process.env.OPENAI_API_KEY = "test";
+    const api = slowApi("## 一言で\nあとで書いた設計書");
+    api.release();
+    globalThis.fetch = api.f;
+    await autoDesignRoutine();
+    assert.equal(jobOf(a.pid).status, "done");
+    assert.equal(devCards(a.pid).length, 1);
+
+    // 呼べたのに答えが壊れているなど、ほかの失敗は、これまでどおり投げ返して元の開発待ちに戻す
+    globalThis.fetch = (async () => new Response("{}", { status: 500 })) as typeof fetch;
+    const b = devCase();
+    await assert.rejects(decide(b.card, "revise", "直す"));
+    assert.equal(jobOf(b.pid).status, "failed");
+    assert.equal(devCards(b.pid).length, 1);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    saveSettings({ loopModel: keep.model });
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
+});
+
+test("設計書のルーティン: 前の設計書を使う指示でも、書いている途中の古い依頼は置き換える。その場で書き終えたときに緊急停止なら保存せず、元の開発待ちに戻す", async () => {
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY, model: getSettings().loopModel };
+  process.env.OPENAI_API_KEY = "test";
+  saveSettings({ loopModel: "gpt-6.2-sol", toolRoutineAuto: false });
+  const api = slowApi("## 一言で\n停止中に返った答え");
+  globalThis.fetch = api.f;
+  try {
+    const { pid, card } = devCase();
+    const running = decide(card, "revise", "直す"); // API で直接書き始める
+    await new Promise((r) => setTimeout(r, 20));
+    saveSettings({ killSwitch: true });
+    api.release();
+    await assert.rejects(running);
+    saveSettings({ killSwitch: false });
+    assert.deepEqual([jobOf(pid).status, devCards(pid).length], ["failed", 1]); // 保存せず、元の開発待ちに戻す
+
+    // 前の設計書を使う改善の指示（設計を直さない）でも、書いている途中の古い依頼は置き換える
+    const b = devCase();
+    const old = Number(db().prepare("INSERT INTO design_jobs (project_id, status, comment) VALUES (?, 'waiting', '古い')").run(b.pid).lastInsertRowid);
+    await prepareLp(b.pid, "ボタンを大きくする");
+    assert.equal(designJob(old)!.status, "gone");
+    assert.equal(devCards(b.pid).length, 2); // 前からある開発待ちと、改善の開発待ち
+  } finally {
+    globalThis.fetch = keep.fetch;
+    saveSettings({ loopModel: keep.model, toolRoutineAuto: true, killSwitch: false });
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
 });
 
 test("設計書のルーティン: 入口は Bearer の付いた POST だけ通し、合言葉が違えば断る", async () => {

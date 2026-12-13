@@ -56,7 +56,7 @@ import { budgetState } from "./budget";
 import { challengeLabel, challengeOf, challengeRounds, challengeText, pickChallenge, type ChallengeMood } from "./challenge";
 import { deepAllowance, dataFactsText, designDeepData, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
-import { claimApiDesignJob, designRoutineOn, endApiDesignJob, queueDesignJob } from "./designRoutine";
+import { designRoutineOn, dropDesignJobs, queueDesignJob, writeDesignNow } from "./designRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
@@ -1280,21 +1280,13 @@ async function requestDev(projectId: number, instruction?: string, comment?: str
   }
   // API で書くときも依頼を残し（古い依頼は置き換える）、保存は、その依頼がまだ最新の時だけにする
   // （書いている間に新しい指示が来たら、古い答えで新しい設計書を上書きしないように。PR #412 の ai-review の指摘）
-  if (!prev || comment) {
-    const job = claimApiDesignJob(projectId, { instruction, comment, prev });
-    let out: Awaited<ReturnType<typeof writeDevDesign>>;
-    try {
-      out = await whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev));
-    } catch (e) {
-      endApiDesignJob(job, false);
-      throw e;
-    }
-    db().transaction(() => {
-      if (endApiDesignJob(job, true)) saveDevRequest(projectId, out.design, out.idea, instruction, comment, out.moment);
-    })();
-    return;
-  }
-  saveDevRequest(projectId, prev, null, instruction, comment, undefined);
+  // AI を呼べない間（緊急停止・予算の上限）は、依頼を残して、見回りがあとで書く（designRoutine.ts の writeDesignNow）
+  if (!prev || comment) return writeDesignNow(projectId, { instruction, comment, prev }, () => whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev)));
+  // 前の設計書を使うときも、書いている途中の古い依頼は置き換える（古い答えが、あとからこの開発待ちに重ならないように。PR #412 の ai-review の指摘）
+  db().transaction(() => {
+    dropDesignJobs(projectId);
+    saveDevRequest(projectId, prev, null, instruction, comment, undefined);
+  })();
 }
 
 // Claude Code に貼る依頼文の「画像（素材）」: 入れてある画像と、ツールでの使い方（運営者の依頼。#72 を、AIで作った景色の画像で作るため）

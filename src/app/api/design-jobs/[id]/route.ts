@@ -8,6 +8,22 @@ import { DesignJobGone, DesignPaused, designJob, designJobOk, designRequestText,
 
 const BODY_MAX = 200_000; // 本文の大きさの上限（バイト）。設計書は6,000文字まで
 
+// 本文を、上限まで読む。超えたら、残りを読まずに null を返す（大きな本文を全部ためないように。データの入口と同じ）
+async function readBody(req: Request): Promise<string | null> {
+  if (Number(req.headers.get("content-length") ?? 0) > BODY_MAX) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return "";
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(parts).toString("utf8");
+    size += value.byteLength;
+    if (size > BODY_MAX) { await reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+}
+
 const job = (id: string, req: Request) => {
   const j = /^\d{1,9}$/.test(id) ? designJob(Number(id)) : undefined;
   return designJobOk(j, req.headers.get("x-job-key")) ? j : null;
@@ -24,9 +40,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!dataTokenOk(req.headers.get("authorization"))) return new Response("Unauthorized", { status: 401 });
   const j = job((await params).id, req);
   if (!j) return new Response("Not found", { status: 404 });
-  if (Number(req.headers.get("content-length") ?? 0) > BODY_MAX) return NextResponse.json({ error: `本文は${BODY_MAX.toLocaleString("en-US")}バイトまでです` }, { status: 413 });
-  const text = await req.text();
-  if (Buffer.byteLength(text) > BODY_MAX) return NextResponse.json({ error: `本文は${BODY_MAX.toLocaleString("en-US")}バイトまでです` }, { status: 413 });
+  const text = await readBody(req);
+  if (text === null) return NextResponse.json({ error: `本文は${BODY_MAX.toLocaleString("en-US")}バイトまでです` }, { status: 413 });
   let body: unknown;
   try { body = JSON.parse(text); } catch { return NextResponse.json({ error: "JSON として読めませんでした" }, { status: 400 }); }
   try {
