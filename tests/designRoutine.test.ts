@@ -386,6 +386,7 @@ test("設計書のルーティン: 下調べで止めると、運営者の判断
   const { pid, j, key } = await newDesignCase();
   assert.equal((await post(j.id, key, { stop: "" })).status, 400);
   assert.equal((await post(j.id, key, { stop: "x", design: "## 一言で\nx" })).status, 400);
+  assert.equal((await post(j.id, key, { stop: "x", idea: { solution: "y" } })).status, 400); // stop だけを送る
   assert.equal((await post(j.id, key, { stop: "あ".repeat(1501) })).status, 400);
   const res = await post(j.id, key, { stop: "リールを止める操作がなく、押せば結果が出るだけ。止める間合いを選ばせても、出目は乱数なので差が付かない" });
   assert.equal(res.status, 202);

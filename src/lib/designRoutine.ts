@@ -70,7 +70,7 @@ export const designRoutineExtra = (fix = false, canStop = false) => `- 書く前
 - 確かめたことは、設計書（design）の最後に「## 書く前に確かめたこと」として短く書く（調べた出典・計算の結果・試作で分かったこと）。設計書は全体で${DEV_DESIGN_MAX.toLocaleString("en-US")}文字以内${fix ? `
 - 下調べで、アイデアの芯（名前・困りごと・何ができるか・作り込む所・仮説）が弱い・ずれていると分かり、直せば面白くなるなら、直してから設計書を書き、JSON に "idea": {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）を足す。誰向けとねらいは変えない。直した値は、元の文の書き方（長さ・無料・登録なしなどの決まり）に合わせる。直したことと理由は「## 書く前に確かめたこと」に書く。直さないときは idea を書かない` : ""}${canStop ? `
 - 直しても面白くならないと分かったとき（だれがやっても結果がほぼ同じで差を付ける所がない・名乗る遊びの形が出せない・要る本物のデータが手に入らない など）は、設計書を書かずに {"stop":"作らない方がよい理由"} だけを POST する（${PRECHECK_STOP_MAX.toLocaleString("en-US")}文字以内。確かめたこと・数字・出典を入れる）。運営者が、このまま作る・直して作る・見送るを決める。直せば良くなる見込みがあるなら、止めずに直して書く` : ""}
-- 答えは、上の「出力はJSONのみ」の形の JSON を、本文として POST する`;
+- 答えは、上の「出力はJSONのみ」の形の JSON を、本文として POST する${fix || canStop ? `（${[fix ? "idea を足す" : "", canStop ? "止めるときは stop だけを送る" : ""].filter(Boolean).join("・")}のは、この節に書いた例外）` : ""}`;
 
 // ルーティンが読む依頼文
 export function designRequestText(j: DesignJob): string {
@@ -116,7 +116,7 @@ export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: numbe
 
 // 下調べで「作らない方がよい」と止めたとき: 依頼を終え、運営者の判断待ちに出す（止めてよい依頼だけ）
 function stopRoutineDesign(j: DesignJob, body: { stop: unknown; design?: unknown }): { chars: number; stopped: true } {
-  if (Object.hasOwn(body, "design")) throw new Error("stop と design は、どちらか一方だけを書いてください");
+  if (Object.keys(body).some((k) => k !== "stop")) throw new Error("止めるときは、{\"stop\": \"理由\"} だけを送ってください（design・idea などは一緒に送らない）");
   if (!canStopDesign(j)) throw new Error("この依頼では止められません（運営者の指示で書く・前の設計書を直す・運営者がこのまま作ると決めた案件）。設計書を書いてください");
   const reason = typeof body.stop === "string" ? body.stop.trim() : "";
   if (!reason) throw new Error("stop には、作らない方がよい理由を文字で書いてください");
