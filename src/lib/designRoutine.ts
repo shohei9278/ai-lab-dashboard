@@ -56,6 +56,19 @@ export function queueDesignJob(projectId: number, o: { instruction?: string; com
   return id;
 }
 
+// API で直接書く依頼を残す（ルーティンを使わないとき。requestDev から）。書いている間に新しい指示が来たら置き換わり、古い答えは保存しない
+export function claimApiDesignJob(projectId: number, o: { instruction?: string; comment?: string; prev?: string | null }, now = Date.now()): { id: number; at: number } {
+  const id = db().transaction(() => {
+    dropDesignJobs(projectId);
+    return Number(db().prepare("INSERT INTO design_jobs (project_id, status, instruction, comment, prev, api_at) VALUES (?, 'api', ?, ?, ?, ?)").run(projectId, o.instruction ?? null, o.comment ?? null, o.prev ?? null, now).lastInsertRowid);
+  })();
+  return { id, at: now };
+}
+// 書き終えた（ok）・書けなかった。まだ最新で自分が書いている依頼なら閉じて true を返す（true のときだけ保存する）
+export function endApiDesignJob(job: { id: number; at: number }, ok: boolean): boolean {
+  return db().prepare("UPDATE design_jobs SET status = ? WHERE id = ? AND status = 'api' AND api_at = ?").run(ok ? "done" : "failed", job.id, job.at).changes > 0;
+}
+
 // ルーティンに足して頼むこと（API の設計担当と同じ指示の、あとに付ける）
 // 関数にしている: loop.ts と互いに読み込むので、読み込みの途中で loop.ts の値（DEV_DESIGN_MAX）を使わないように
 export const designRoutineExtra = () => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
@@ -82,9 +95,13 @@ ${designRoutineExtra()}`;
 }
 
 // ルーティンが書いた設計書を入れ、開発待ちにする。形が合わなければ理由を投げる（直して入れ直せる）
+// 緊急停止の間は、依頼も合い札も変えずに断る（止めたのを解いたら、入れ直せる）
+export class DesignPaused extends Error { constructor() { super("緊急停止中です。依頼は消えていません。しばらくしてから入れ直してください"); } }
+
 export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: number } {
   const p = getProject(j.project_id);
   if (!p) throw new DesignJobGone();
+  if (getSettings().killSwitch) throw new DesignPaused();
   const comment = j.comment ?? undefined;
   const spread = p.aim === "spread" && p.kind === "tool";
   if (!devDesignOutOk(body, spread, comment)) {
@@ -92,7 +109,8 @@ export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: numbe
   }
   const out = devDesignResult(body, spread, comment);
   db().transaction(() => {
-    if (!db().prepare("UPDATE design_jobs SET status = 'done', job_key = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(j.id, j.job_key).changes) throw new DesignJobGone();
+    // クラウドの作業はこれで終わったので、作業中の枠（routine_at）も空ける
+    if (!db().prepare("UPDATE design_jobs SET status = 'done', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(j.id, j.job_key).changes) throw new DesignJobGone();
     saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment);
     logEvent(j.project_id, "ai", "design-routine-done", `クラウドの Claude Code（ルーティン）が、設計書を書きました（${out.design.length.toLocaleString("en-US")}文字）`);
   })();
@@ -152,29 +170,32 @@ async function startDesignRoutine(j: DesignJob, now: number, fetchImpl?: Fetch):
 }
 
 const jobsIn = (status: DesignJob["status"]) => db().prepare("SELECT d.* FROM design_jobs d JOIN projects p ON p.id = d.project_id WHERE d.status = ? AND p.demo = 0 ORDER BY d.id").all(status) as DesignJob[];
-// クラウドで書いている途中のもの。置き換えた古い依頼も、作業中とみなす時間の間は数える（クラウドの作業は止められないので、同時に1件を守る）
-const routineBusy = (now: number) => (db().prepare("SELECT routine_at FROM design_jobs WHERE status IN ('waiting', 'gone') AND routine_at IS NOT NULL").all() as { routine_at: string }[]).some((r) => now - atMs(r.routine_at) < WORK_MS);
+// クラウドで書いている途中のもの。置き換えた・API に回した古い依頼も、作業中とみなす時間の間は数える（クラウドの作業は止められないので、同時に1件を守る）
+// ルーティンが設計書を入れ終えた依頼は、routine_at を消して枠を空ける
+const routineBusy = (now: number) => (db().prepare("SELECT routine_at FROM design_jobs WHERE routine_at IS NOT NULL").all() as { routine_at: string }[]).some((r) => now - atMs(r.routine_at) < WORK_MS);
 
 // 見回りから呼ぶ: 同時に1件・1日 DESIGN_ROUTINE_PER_DAY 件まで頼む。頼み直しても入らなかったもの・ルーティンを使わなくなったもの・1日の数を超えたものは、API で書く
 // 緊急停止の間は、何も変えずに待つ（止めたのを解いたら、書いていたルーティンがそのまま入れられるように）
 export async function autoDesignRoutine(opts: { fetchImpl?: Fetch; now?: number } = {}): Promise<number> {
-  const now = opts.now ?? Date.now();
+  // 時刻は、使うたびに取る（前の API の書き込みに時間がかかっても、次の書き始めや起動の時刻がずれないように）
+  const clock = () => opts.now ?? Date.now();
+  const now = clock();
   if (getSettings().killSwitch) return 0;
   if (!designRoutineOn()) for (const j of jobsIn("waiting")) toApi(j, "クラウドの Claude Code を使わない設定になっています");
   for (const j of jobsIn("waiting").filter((x) => x.routine_tries >= AUTO_TRIES && !designWorking(x, now))) toApi(j, `クラウドの Claude Code に${j.routine_tries}回頼みましたが、設計書が入りませんでした`);
   // API で書く依頼（まだ書き始めていない・止まって待っている・書き始めてから長く終わらない）を書く
-  for (const j of jobsIn("api").filter((x) => !x.api_at || now - x.api_at >= API_LEASE_MS)) await writeByApi(j, now);
-  if (!designRoutineOn() || routineBusy(now)) return 0;
+  for (const j of jobsIn("api").filter((x) => !x.api_at || now - x.api_at >= API_LEASE_MS)) await writeByApi(j, clock());
+  if (!designRoutineOn() || routineBusy(clock())) return 0;
   const next = jobsIn("waiting").find((j) => j.routine_tries < AUTO_TRIES && j.fire_retry_at <= now);
   if (!next) return 0;
   const today = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'design-routine' AND at > datetime(?, 'unixepoch', '-1 day')").get(Math.floor(now / 1000)) as { n: number }).n;
   if (today >= DESIGN_ROUTINE_PER_DAY) {
     toApi(next, `クラウドの Claude Code に頼む数が、24時間で${DESIGN_ROUTINE_PER_DAY}件に達しました`);
-    await writeByApi({ ...next, status: "api", api_at: 0, error: `クラウドの Claude Code に頼む数が、24時間で${DESIGN_ROUTINE_PER_DAY}件に達しました` }, now);
+    await writeByApi({ ...next, status: "api", api_at: 0, error: `クラウドの Claude Code に頼む数が、24時間で${DESIGN_ROUTINE_PER_DAY}件に達しました` }, clock());
     return 0;
   }
   try {
-    await startDesignRoutine(next, now, opts.fetchImpl);
+    await startDesignRoutine(next, clock(), opts.fetchImpl);
     return 1;
   } catch (e) {
     logEvent(next.project_id, "system", "design-routine-error", `設計書を書くルーティンに頼めませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);

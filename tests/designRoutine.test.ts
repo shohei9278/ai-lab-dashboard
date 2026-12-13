@@ -127,13 +127,13 @@ test("設計書のルーティン: 2回頼んでも入らない・使わない�
   }
 });
 
-test("設計書のルーティン: つながっていない（変数がない）間は、依頼を残さず、これまでどおり API で書く", async () => {
+test("設計書のルーティン: つながっていない（変数がない）間は、ルーティンに頼まず、これまでどおり API で書く", async () => {
   delete process.env.CLAUDE_DESIGN_ROUTINE_FIRE_URL;
   assert.equal(designRoutineOn(), false);
   const { pid, card } = devCase();
   // API の AI で書こうとする（テストでは鍵がないので書けず、元の開発待ちに戻る。これまでと同じ動き）
   await assert.rejects(decide(card, "revise", "直す"));
-  assert.equal(jobOf(pid), undefined);
+  assert.deepEqual([jobOf(pid).status, jobOf(pid).routine_at], ["failed", null]); // API で書いた記録だけが残る（起動はしない）
   assert.equal(devCards(pid).length, 1);
 });
 
@@ -205,11 +205,82 @@ test("設計書のルーティン: 緊急停止の間は何も変えない。API
     await autoDesignRoutine({ fetchImpl: fire(calls) });
     assert.equal(calls.length, n);
     assert.notEqual(jobOf(pid).status, "waiting");
-    // 書き始めたまま止まった（デプロイなど）依頼は、時間がたてば拾い直す
-    db().prepare("UPDATE design_jobs SET status = 'api', api_at = ? WHERE id = ?").run(Date.now() - 20 * 60 * 1000, before.id);
-    await autoDesignRoutine({ fetchImpl: fire(calls) });
-    assert.notEqual(jobOf(pid).api_at, Date.now() - 20 * 60 * 1000);
   } finally { globalThis.fetch = keep; }
+});
+
+test("設計書のルーティン: API で書き始めたまま止まった依頼は、15分たてば拾い直して書く。止まっていない依頼は拾わない", async () => {
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY, model: getSettings().loopModel };
+  process.env.OPENAI_API_KEY = "test";
+  saveSettings({ loopModel: "gpt-6.2-sol" });
+  let apiCalls = 0;
+  const api = slowApi("## 一言で\n拾い直した設計書");
+  api.release();
+  globalThis.fetch = (async (...a: Parameters<typeof fetch>) => { apiCalls++; return api.f(...a); }) as typeof fetch;
+  try {
+    const { pid } = devCase();
+    const t0 = 1_800_000_000_000;
+    db().prepare("INSERT INTO design_jobs (project_id, status, comment, prev, api_at) VALUES (?, 'api', '直す', '前', ?)").run(pid, t0);
+    await autoDesignRoutine({ now: t0 + 10 * 60 * 1000 }); // まだ書いている途中とみなす
+    assert.equal(apiCalls, 0);
+    await autoDesignRoutine({ now: t0 + 16 * 60 * 1000 });
+    assert.equal(apiCalls, 1);
+    assert.equal(jobOf(pid).status, "done");
+    assert.match((JSON.parse(devCards(pid).at(-1)!.payload) as { design: string }).design, /拾い直した設計書/); // 前からある開発待ちのあとに足される
+  } finally {
+    globalThis.fetch = keep.fetch;
+    saveSettings({ loopModel: keep.model });
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
+});
+
+test("設計書のルーティン: 緊急停止の間に入れようとしても、依頼と合い札を変えずに 503 で断る。止めたのを解けば入れられる", async () => {
+  const { pid, card } = devCase();
+  await decide(card, "revise", "直す");
+  const calls: string[] = [];
+  await autoDesignRoutine({ fetchImpl: fire(calls) });
+  const j = jobOf(pid);
+  saveSettings({ killSwitch: true });
+  try {
+    assert.equal((await post(j.id, keyOf(calls[0]), { design: "## 一言で\n新しい", idea: null })).status, 503);
+    assert.deepEqual(jobOf(pid), j);
+    assert.equal(devCards(pid).length, 0);
+  } finally { saveSettings({ killSwitch: false }); }
+  assert.equal((await post(j.id, keyOf(calls[0]), { design: "## 一言で\n新しい", idea: null })).status, 202);
+});
+
+test("設計書のルーティン: API で直接書いている途中に新しい指示が来たら、古い答えは保存しない。API に回した依頼をクラウドが書いている間は、次を起動しない", async () => {
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY, model: getSettings().loopModel };
+  process.env.OPENAI_API_KEY = "test";
+  saveSettings({ loopModel: "gpt-6.2-sol", toolRoutineAuto: false });
+  const api = slowApi("## 一言で\n古い答え");
+  globalThis.fetch = api.f;
+  try {
+    const { pid, card } = devCase();
+    const old = decide(card, "revise", "古い指示"); // ルーティンを使わない設定なので、API で直接書き始める
+    await new Promise((r) => setTimeout(r, 20));
+    saveSettings({ toolRoutineAuto: true });
+    const card2 = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', 'x', 'r', ?)").run(pid, JSON.stringify({ design: "前", instruction: null })).lastInsertRowid);
+    await decide(card2, "revise", "新しい指示"); // ルーティンに頼む依頼になる
+    api.release();
+    await old;
+    assert.equal(devCards(pid).length, 0); // 古い答えは開発待ちにしない
+    assert.equal(jobOf(pid).comment, "新しい指示");
+
+    // クラウドが書いている途中で API に回しても、作業中の枠は空けない
+    const calls: string[] = [];
+    const t0 = Date.now();
+    await autoDesignRoutine({ fetchImpl: fire(calls), now: t0 });
+    db().prepare("UPDATE design_jobs SET status = 'gone' WHERE project_id = ?").run(pid);
+    const b = devCase();
+    const card3 = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', 'x', 'r', ?)").run(b.pid, JSON.stringify({ design: "前", instruction: null })).lastInsertRowid);
+    await decide(card3, "revise", "別の案件");
+    assert.equal(await autoDesignRoutine({ fetchImpl: fire(calls), now: t0 + 60_000 }), 0);
+    assert.equal(calls.length, 1);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    saveSettings({ loopModel: keep.model, toolRoutineAuto: true });
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
 });
 
 test("設計書のルーティン: 置き換えた古い依頼をクラウドが書いている間は、次を起動しない。起動できたら、続けて起動できなかった数を0に戻す", async () => {

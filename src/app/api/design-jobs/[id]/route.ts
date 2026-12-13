@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { dataTokenOk } from "@/lib/dataRoutine";
-import { DesignJobGone, designJob, designJobOk, designRequestText, submitRoutineDesign } from "@/lib/designRoutine";
+import { DesignJobGone, DesignPaused, designJob, designJobOk, designRequestText, submitRoutineDesign } from "@/lib/designRoutine";
 
 // 設計書を書くルーティン（クラウドの Claude Code）専用の入口（designRoutine.ts・docs/routine-design-build.md）
 // 合言葉（LAB_DATA_TOKEN。データを作るルーティンと同じ）を Authorization: Bearer で、頼むときに渡した合い札を X-Job-Key で送ったときだけ使える
@@ -33,6 +33,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ accepted: true, ...submitRoutineDesign(j, body) }, { status: 202 });
   } catch (e) {
     if (e instanceof DesignJobGone) return NextResponse.json({ error: e.message }, { status: 404 });
+    if (e instanceof DesignPaused) return NextResponse.json({ error: e.message }, { status: 503 });
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
   }
 }
