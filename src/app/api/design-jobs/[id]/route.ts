@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { dataTokenOk } from "@/lib/dataRoutine";
 import { DesignJobGone, DesignPaused, designJob, designJobOk, designRequestText, submitRoutineDesign } from "@/lib/designRoutine";
+import { getProject, type Lp } from "@/lib/loop";
+import { wrapToolHtml } from "../../../../../lp-site/src/lp/toolHtml";
+import { libsForHtml } from "../../../../../lp-site/src/lp/toolLibs";
 
 // 設計書を書くルーティン（クラウドの Claude Code）専用の入口（designRoutine.ts・docs/routine-design-build.md）
 // 合言葉（LAB_DATA_TOKEN。データを作るルーティンと同じ）を Authorization: Bearer で、頼むときに渡した合い札を X-Job-Key で送ったときだけ使える
@@ -33,6 +36,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!dataTokenOk(req.headers.get("authorization"))) return new Response("Unauthorized", { status: 401 });
   const j = job((await params).id, req);
   if (!j) return new Response("Not found", { status: 404 });
+  // ?file=tool: 今のツールの HTML / ?file=page: 公開と同じ枠に入れたページ（ブラウザで開いて遊ぶ。作ったツールの見直しで使う）
+  const file = new URL(req.url).searchParams.get("file");
+  if (file === "tool" || file === "page") {
+    const p = getProject(j.project_id);
+    const html = p?.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+    if (!html) return new Response("Not found", { status: 404 });
+    const body = file === "tool" ? html : wrapToolHtml(html, { fonts: true, libs: await libsForHtml(html) });
+    return new Response(body, { headers: { "Content-Type": `${file === "tool" ? "text/plain" : "text/html"}; charset=utf-8`, "Cache-Control": "no-store" } });
+  }
   return new Response(designRequestText(j), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 

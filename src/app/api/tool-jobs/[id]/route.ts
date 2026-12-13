@@ -1,14 +1,15 @@
 import { after, NextResponse } from "next/server";
 import { db, type ApprovalRow } from "@/lib/db";
-import { approvedDeepData, devRequestText, getProject, logEvent, startDevUpload, type Lp } from "@/lib/loop";
+import { approvedDeepData, designIssueFromRoutine, devPrototype, devRequestText, getProject, logEvent, startDevUpload, type Lp } from "@/lib/loop";
 import { labTokenOk } from "@/lib/toolRoutine";
 import { toolHtmlForFix } from "@/lib/toolAi";
 
 // 案件のツールを作るルーティン（クラウドの Claude Code）専用の入口（toolRoutine.ts・docs/routine-tool-build.md）
 // 合言葉（LAB_TOOL_TOKEN）を Authorization: Bearer で送ったときだけ使える。[id] は開発待ちの番号
 // できるのは、開発待ちの依頼文・データ・今のツールを読むことと、作ったツールを入れることと、入れたあとの様子を見ることだけ
-// GET ?file=request（依頼文）/ data（承認したデータの JSON）/ tool（今のツールの HTML）/ status（開発待ちと案件の様子）
+// GET ?file=request（依頼文）/ data（承認したデータの JSON）/ tool（今のツールの HTML）/ prototype（設計書のルーティンの試作の HTML）/ status（開発待ちと案件の様子）
 // POST {"html": "..."}: ツールを入れる。決まりに合わないときは 400 と理由を返す（直して入れ直せる）。入れたら、チェック・紹介ページづくりは裏で進める
+// POST {"design_issue": "..."}: 設計書のとおりでは直せない穴を見つけたとき、ツールの代わりに理由を入れる。設計書のルーティンが直し、直った設計書で作り直しを頼む（1つの案件で1回だけ。loop.ts の designIssueFromRoutine）
 
 function devApproval(id: string): ApprovalRow | undefined {
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(Number(id)) as ApprovalRow | undefined;
@@ -37,6 +38,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // 添えてある AI への指示があれば、入れるときと同じ形で付ける（toolAi.ts）
     return html ? text(toolHtmlForFix(p.id, html)) : new Response("Not found", { status: 404 });
   }
+  if (file === "prototype") {
+    const proto = devPrototype(p.id);
+    return proto ? text(proto, "text/html") : new Response("Not found", { status: 404 });
+  }
   if (file === "status") {
     // 入れたあと、チェック・動作の確かめ・紹介ページづくりがどこまで進んだか（案件の今の判断待ちと、新しい経過）
     const pending = db().prepare("SELECT kind, proposal FROM approvals WHERE project_id = ? AND status = 'pending' ORDER BY id").all(p.id) as { kind: string; proposal: string }[];
@@ -51,7 +56,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const a = devApproval((await params).id);
   // もう開発待ちでない（人が先に入れた・見送った・入れ終わった）ものは 404（ルーティンは入れ直さずに終える。PR #130 の ai-review の指摘）
   if (!a || a.status !== "pending") return new Response("Not found", { status: 404 });
-  const body = (await req.json().catch(() => ({}))) as { html?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { html?: unknown; design_issue?: unknown };
+  if (body.design_issue !== undefined) {
+    if (body.html !== undefined) return NextResponse.json({ error: "html と design_issue は、どちらか一方だけを送ってください" }, { status: 400 });
+    let back: Promise<void>;
+    try {
+      back = designIssueFromRoutine(a.id, typeof body.design_issue === "string" ? body.design_issue : "");
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+    }
+    const done = back.catch((e) => logEvent(a.project_id, "system", "background-error", `設計書を直す依頼に失敗しました: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+    try { after(() => done); } catch { void done; }
+    return NextResponse.json({ accepted: true, designIssue: true }, { status: 202 });
+  }
   let job: Promise<void>;
   try {
     job = startDevUpload(a.id, typeof body.html === "string" ? body.html : "", "Claude Code（ルーティン）");
