@@ -32,7 +32,8 @@ export const SELECT_MISSING_MAX = 1; // 案件にする案のうち、今ない�
 const TEXT_MAX = { reason: 400, findings: 3000, check: 800, why: 1500 } as const;
 
 // count・aim: 取り置いた会議で、案件にする数と、運営者が選んだねらい（枠が空いて選び直すときに使う。holdSelectJob）
-export type SelectCtx = { origin: "daily" | "manual"; theme: string; daily: boolean; candidates: Candidate[]; kept: string[]; pauseRule?: PauseRule; count?: number; aim?: Aim };
+// batch: 元になったアイデア会議（idea_candidates.batch_id。同じ会議を2回取り置かないように）
+export type SelectCtx = { origin: "daily" | "manual"; theme: string; daily: boolean; candidates: Candidate[]; kept: string[]; pauseRule?: PauseRule; count?: number; aim?: Aim; batch?: string };
 export type SelectJob = {
   id: number; created_at: string; status: "held" | "waiting" | "chosen" | "fallback" | "finishing" | "done" | "gone"; finish_at: number; finish_key: string | null; ctx: string; scoring_system: string; scoring_user: string; result: string | null;
   job_key: string | null; routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; error: string | null;
@@ -64,13 +65,46 @@ export function queueSelectJob(ctx: SelectCtx, scoring: { system: string; user: 
 // 手でアイデアを出したが、枠がいっぱいで1件も案件にできなかった会議の案を取り置き、枠が空いたら、アイデア出しをやり直さずに選び直す
 // 取り置くのは、いちばん新しい1回分だけ（古いものは置き換える）。HOLD_DAYS たったら捨てる（話題や時期が古くなるため）
 export const HOLD_DAYS = 3;
-export function holdSelectJob(ctx: SelectCtx, scoring: { system: string; user: string }): number {
+export function holdSelectJob(ctx: SelectCtx, scoring: { system: string; user: string }, at?: string): number {
+  // 元の会議を残す（会議室の「取り置く」ボタンを、同じ会議に2回出さないように）
+  const batch = ctx.batch ?? (ctx.candidates[0]?.id ? (db().prepare("SELECT batch_id FROM idea_candidates WHERE id = ?").get(ctx.candidates[0].id) as { batch_id: string } | undefined)?.batch_id : undefined);
+  if (batch) ctx = { ...ctx, batch };
   return db().transaction(() => {
     db().prepare("UPDATE select_jobs SET status = 'gone', error = '新しい会議の案に置き換えた' WHERE status = 'held'").run();
-    const id = Number(db().prepare("INSERT INTO select_jobs (status, ctx, scoring_system, scoring_user) VALUES ('held', ?, ?, ?)").run(JSON.stringify(ctx), scoring.system, scoring.user).lastInsertRowid);
+    // at: 取り置きの日数を数え始める時刻（会議室から前の会議を取り置くときは、その会議の時刻。話題や時期の古さは会議から数える）
+    const id = Number(db().prepare("INSERT INTO select_jobs (status, ctx, scoring_system, scoring_user, created_at) VALUES ('held', ?, ?, ?, COALESCE(?, datetime('now')))").run(JSON.stringify(ctx), scoring.system, scoring.user, at ?? null).lastInsertRowid);
     logEvent(null, "system", "select-held", `枠がいっぱいで案件にできなかった会議の${ctx.candidates.length}件を取り置きました。${HOLD_DAYS}日のうちに枠が空いたら、アイデア出しをやり直さずに、この案から選び直します`);
     return id;
   })();
+}
+
+// 会議室から: 案件にしなかった、HOLD_DAYS 以内のアイデア会議の案を取り置く（12/14 に運営者が決めた。取り置きの仕組みより前の会議も選び直せるように）
+// 会議の案・3社の点（idea_candidates・idea_scores）と、採点のときに3社へ渡した指示（ai_traces の「アイデアの採点」）から作る。AI は呼ばない
+// 取り置いたあと、枠が空いていれば、すぐ選び直しに回す（次の見回りでルーティンに頼む）
+export function holdableBatch(batch: string, now = Date.now()): string | null {
+  const rows = db().prepare("SELECT at, selected, practice FROM idea_candidates WHERE batch_id = ?").all(batch) as { at: string; selected: number; practice: number }[];
+  if (!rows.length) return "その会議が見つかりません";
+  if (rows.some((r) => r.practice)) return "仮のテストの会議は取り置けません";
+  if (rows.some((r) => r.selected)) return "この会議からは、もう案件を作っています";
+  if (now - atMs(rows[0].at) > HOLD_DAYS * 24 * 60 * 60 * 1000) return `${HOLD_DAYS}日より前の会議は、話題や時期が古いので取り置けません`;
+  if (db().prepare("SELECT 1 FROM select_jobs WHERE json_extract(ctx, '$.batch') = ? AND status != 'gone'").get(batch)) return "この会議の案は、もう取り置いたか、選び直しています";
+  return null;
+}
+export function holdBatch(batch: string, now = Date.now()): { jobId: number; released: boolean } {
+  const why = holdableBatch(batch, now);
+  if (why) throw new Error(why);
+  const rows = db().prepare("SELECT * FROM idea_candidates WHERE batch_id = ? ORDER BY id").all(batch) as { id: number; at: string; label: string; author_model: string; payload: string; avg_score: number | null; pick_kind: string | null; explore: number }[];
+  const scoreOf = (id: number, author: string, f: "AVG" | "MAX") => (db().prepare(`SELECT ${f}(score) AS v FROM idea_scores WHERE candidate_id = ? AND scorer_model != ?`).get(id, author) as { v: number | null }).v;
+  const candidates: Candidate[] = rows.map((r) => ({
+    id: r.id, label: r.label, author: r.author_model, idea: JSON.parse(r.payload), explore: !!r.explore, avg: r.avg_score ?? 0,
+    peerAvg: scoreOf(r.id, r.author_model, "AVG"), top: scoreOf(r.id, r.author_model, "MAX"),
+    ...(r.pick_kind === "champion" || r.pick_kind === "challenge" ? { pick: r.pick_kind } : {}),
+  }));
+  // 採点の指示: その会議の時刻から15分の間の「アイデアの採点」の呼び出し（どの社にも同じ指示を渡している）
+  const trace = db().prepare("SELECT system, input FROM ai_traces WHERE purpose = 'アイデアの採点' AND at BETWEEN datetime(?, '-1 minute') AND datetime(?, '+15 minutes') ORDER BY id LIMIT 1").get(rows[0].at, rows[0].at) as { system: string; input: string } | undefined;
+  if (!trace) throw new Error("この会議の採点の指示が残っていないので、取り置けません");
+  const jobId = holdSelectJob({ origin: "manual", theme: "", daily: false, candidates, kept: [], count: 1, batch }, { system: trace.system, user: trace.input }, rows[0].at);
+  return { jobId, released: releaseHeld(now) === jobId };
 }
 
 // 見回りから: 取り置いた案があり、枠が空いたら、作れるねらいの案から点の高い順に候補を決め、ルーティンに頼む（つながっていなければ3社の点で選ぶ）

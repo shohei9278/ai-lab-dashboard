@@ -6,6 +6,7 @@ import { adhocRunning } from "@/lib/adhoc";
 import { members } from "@/lib/weekly";
 import { MeetingForm } from "./MeetingForm";
 import { AdoptIdea } from "./AdoptIdea";
+import { HoldBatch } from "./HoldBatch";
 import { jstDateTime } from "@/lib/format";
 import { modelInfo } from "@/lib/models";
 import { MEETING_LABEL, listMeetings, type DecideFollowUp, type FollowUp, type Meeting, type MeetingKind } from "@/lib/meetings";
@@ -93,6 +94,7 @@ function MeetingCard({ m, owner = false }: { m: Meeting; owner?: boolean }) {
         出席: {m.attendees.length ? m.attendees.map((a, i) => <span key={a}>{i > 0 && "・"}<Who id={a} /></span>) : <span className="text-muted">（作者を伏せて採点中）</span>}
       </div>
       <p className="text-sm"><span className="text-muted">結論: </span>{m.conclusion}</p>
+      {owner && m.holdBatch && <HoldBatch batch={m.holdBatch} />}
       {m.followUp && <FollowUpBox f={m.followUp} />}
       {m.decide && <DecideBox f={m.decide} />}
       {m.items.length > 0 && (
