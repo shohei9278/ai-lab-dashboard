@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { checkLook, HERO_GAP, HERO_MIN, lookGaps, parseLook, type Look, type LookDeps } from "../src/lib/lookCheck";
 import { LOOK_SCORES } from "../src/lib/lookScores";
-import { BIG_THING_RULE, FORM_NAME_DESIGN, FORM_NAME_SCORE, getProject, MOMENT_TEXT_CHECK } from "../src/lib/loop";
+import { BIG_THING_RULE, FORM_NAME_DESIGN, FORM_NAME_SCORE, getProject, MOMENT_TEXT_CHECK, SPOT_DESIGN, SPOT_SCORE } from "../src/lib/loop";
 
 // 遊びの形の名前（スロット・ガチャなど）だけを借りた案を見る（12/12 に運営者が決めた。#97 はレバーを引くたびに文が1枚出るだけだった）
 
@@ -22,7 +22,7 @@ test("設計書: 形を名乗るなら、その形の気持ちよさを売りの
   assert.match(FORM_NAME_DESIGN, /売りの瞬間（moment）に入れる。ボタンを押すと文が1つ出るだけにしない$/);
   const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   const rule = src.slice(src.indexOf("const momentRule = () =>"), src.indexOf("export const REF_DESIGN_NOTE"));
-  assert.match(rule, /\$\{FORM_NAME_DESIGN\}\n使えるライブラリ/);
+  assert.match(rule, /\$\{FORM_NAME_DESIGN\}\n(\$\{SPOT_DESIGN\}\n)?使えるライブラリ/);
 });
 
 test("設計書: 文や数字が売りなら、その出し方を確かめに入れ、大きく置いたものは売りでなくても見た目に手をかける（文を大きくさせない）", () => {
@@ -65,4 +65,17 @@ test("見た目の確かめ: いちばん大きく見えるものの作り込み
   } finally {
     if (keep === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep;
   }
+});
+
+test("見抜く・選ぶ遊び: 採点で迷う所があるかを見て、一目で分かれば減点し、設計書では正解と不正解をそろえて確かめに入れる（12/13 に運営者が決めた。#98）", () => {
+  assert.match(SPOT_SCORE, /正解が一目で分からず、迷う所があるかを見る/);
+  // 一目で分かる・全部押すだけで済む、のどちらか1つでも減点（PR #409 の ai-review の指摘）
+  assert.match(SPOT_SCORE, /答えが見た目・長さ・言い回しの調子だけで一目で分かるなら減点する。/);
+  assert.match(SPOT_SCORE, /全部押す・全部選ぶだけで済む作り（不正解を選んでも損がなく、全部選べば見抜かずに済む）も減点する$/);
+  assert.match(SPOT_DESIGN, /正解と不正解を、見た目・長さ・言い回しの調子で見分けられないようにそろえる/);
+  assert.match(SPOT_DESIGN, /そろっているかを、checks の1つにする$/);
+  const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  assert.match(src, /- \$\{FORM_NAME_SCORE\}\n- \$\{SPOT_SCORE\}\n/);
+  const rule = src.slice(src.indexOf("const momentRule = () =>"), src.indexOf("export const REF_DESIGN_NOTE"));
+  assert.match(rule, /\$\{FORM_NAME_DESIGN\}\n\$\{SPOT_DESIGN\}\n使えるライブラリ/);
 });
