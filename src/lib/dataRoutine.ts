@@ -26,6 +26,7 @@ const FIRE_TRIES = 3; // 起動できなかったときに、続けて試す回�
 const FIRE_WAIT_MS = 30 * 60 * 1000; // 起動できなかった依頼を、次に試すまでの時間（その間は、後ろの依頼を先に頼む）
 
 // ツール用と同じ合言葉は使わせない（分けた意味がなくなるため）
+export const dataTokenSet = () => tokenSet();
 const tokenSet = () => { const t = process.env.LAB_DATA_TOKEN ?? ""; return t.length >= 32 && t !== process.env.LAB_TOOL_TOKEN; };
 export const dataRoutineConfigured = () => routineConfigured(URL_VAR, TOKEN_VAR) && tokenSet();
 export const dataRoutineOn = () => { const s = getSettings(); return dataRoutineConfigured() && s.toolRoutineAuto && !s.killSwitch; };

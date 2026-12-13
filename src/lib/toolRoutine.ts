@@ -3,6 +3,7 @@ import { db, getSettings, type ApprovalRow } from "./db";
 import { getProject, lastDevDesign, logEvent, projectTitle, type Lp } from "./loop";
 import { atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 import { dataAutoWork, dataWorking } from "./dataRoutine";
+import { designsWorking } from "./designRoutine";
 import { notifyHuman } from "./liveNotify";
 
 // 案件のツールを、クラウドの Claude Code（ルーティン「案件のツールを作る」）に作ってもらう
@@ -247,5 +248,6 @@ export function routinesWorking(now = Date.now()): { id: number; what: string; s
   return [
     ...rows.filter((r) => now - atMs(r.routine_at) < ROUTINE_WORK_MS).map((r) => ({ id: r.project_id, what: "クラウドの Claude Code（ルーティン）でツールを作っています", since: atMs(r.routine_at) })),
     ...data.map((a) => ({ id: a.project_id, what: "クラウドの Claude Code（ルーティン）でデータを作っています", since: atMs(a.routine_at!) })),
+    ...designsWorking(now).map((d) => ({ id: d.id, since: d.since, what: d.by === "routine" ? "クラウドの Claude Code（ルーティン）で設計書を書いています" : "AI が設計書を書いています" })),
   ];
 }
