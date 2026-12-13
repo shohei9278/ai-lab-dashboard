@@ -89,7 +89,8 @@ export function releaseHeld(now = Date.now()): number | null {
   if (!open.length) return null;
   const kept = open.slice(0, Math.max(1, ctx.count ?? 1)).map((c) => c.label);
   const status = selectRoutineOn() ? "waiting" : "fallback";
-  if (!db().prepare("UPDATE select_jobs SET status = ?, ctx = ? WHERE id = ? AND status = 'held'").run(status, JSON.stringify({ ...ctx, kept }), j.id).changes) return null;
+  // ルーティンが選ぶ対象も、作れるねらいの案だけにする（まだ作れないねらいの案を選んで、案件にするときに弾かれないように）
+  if (!db().prepare("UPDATE select_jobs SET status = ?, ctx = ? WHERE id = ? AND status = 'held'").run(status, JSON.stringify({ ...ctx, candidates: open, kept }), j.id).changes) return null;
   logEvent(null, "system", "select-held-release", `枠が空いたので、取り置いていた会議の案から選び直します（${status === "waiting" ? "クラウドの Claude Code が調べて選ぶ" : "3社の点で選ぶ"}。候補: ${kept.map((l) => ctx.candidates.find((c) => c.label === l)?.idea.title ?? l).join("・")}）`);
   return j.id;
 }
