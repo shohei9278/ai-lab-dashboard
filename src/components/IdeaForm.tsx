@@ -5,7 +5,7 @@ import { ActionButton, BusyNote, useLoopAction } from "./LoopAction";
 import { useIdeaBusy } from "./useIdeaBusy";
 import { AIMS, AIM_KEYS, GENRES, IDEA_MECHANISMS as MECHANISM_LABEL, IDEA_MECHANISM_KEYS, type Aim, type IdeaMechanism } from "@/lib/aims";
 
-// blocked: 新しい案件を作れない理由。あるときは、会議と採点だけ行い案件にしない（アイデアの質の確かめには使える）
+// blocked: 新しい案件を作れない理由。あるときは、会議と採点だけ行い案件にしない。採点した案は取り置き、枠が空いたら選び直す（selectRoutine.ts の holdSelectJob）
 // allDeep: ツールを全部じっくり案件として作るとき（loop.ts の allToolsDeep）。「ふつう／じっくり案件だけ」の切り替えを出さない
 // （ふつうで出しても、ツールの案は全部じっくり案件になるので、切り替えの意味が分かりにくい。11/28 に運営者が言った）
 // priority: 今日の朝会が今のネックから決めた、次のアイデア出しで絞るねらい（plan.ts の planIdeaAim）。おまかせのときに、どのねらいで出すかを出す（12/2 に運営者が決めた。12/12 に、優先から絞るに変えた）
@@ -78,7 +78,7 @@ export function IdeaForm({ authors, blocked, allDeep = false, priority = null, p
             その回の案を全部、実験枠で出させます。これまでの数字・効いた手・人気のジャンルを渡さず、まだ作ったことのないジャンルや形で考えさせます。今の仕組みにないものが要る案も出ます（その案は、仕組み待ちができるまで案件にせず、候補として残します）。ジャンルは実験枠が選ぶので、選べません。
           </p>
         )}
-        {blocked && <p className="mt-1 text-xs text-ink-2">いまは{blocked}。押すと会議と採点だけ行い、案件にはしません（会議の記録には残ります）。</p>}
+        {blocked && <p className="mt-1 text-xs text-ink-2">いまは{blocked}。押すと会議と採点だけ行い、すぐには案件にしません。採点した案は取り置き、3日のうちに枠が空いたら、アイデア出しをやり直さずにこの案から選び直します（新しく出すと、前に取り置いた案は置き換わります）。</p>}
       </div>
       <div className="flex flex-wrap gap-2">
         <input
@@ -157,7 +157,7 @@ export function IdeaForm({ authors, blocked, allDeep = false, priority = null, p
         <p className="text-xs text-ink-2">
           {/* 案件を作れない間は、会議と採点だけなので、案件の選び方は書かない（PR #281 の ai-review の指摘） */}
           {blocked ? (
-            `今は案件を作れないので、おまかせでも案を出して採点するだけです（案件にはしません）。${priorityNow ? `案は、今日の朝会が決めた「${AIMS[priorityNow.aim].label}」だけを各社が出します。` : ""}`
+            `今は案件を作れないので、おまかせでも案を出して採点し、取り置きます（枠が空いたら、この案から選び直します）。${priorityNow ? `案は、今日の朝会が決めた「${AIMS[priorityNow.aim].label}」だけを各社が出します。` : ""}`
           ) : priorityNow ? (
             <>
               おまかせでは、今日の朝会が今のネックから決めた<b>「{AIMS[priorityNow.aim].label}」</b>に絞ります。各社がこのねらいの案だけを出し（実験枠の案を除く）、点の高い順に案件にします。
@@ -172,7 +172,7 @@ export function IdeaForm({ authors, blocked, allDeep = false, priority = null, p
       )}
       {accepted && !busy && (
         <p className="text-sm text-ink-2" role="status">
-          受け付けました。3社のアイデア会議は裏で進みます（その日まだなら、先にXの話題の投稿も検索するので、数分かかることがあります）。進み具合はホームのライブで見られ、{blocked ? "今回は案件にしません（会議の記録には残ります）" : "終わると案件の一覧に出ます"}。
+          受け付けました。3社のアイデア会議は裏で進みます（その日まだなら、先にXの話題の投稿も検索するので、数分かかることがあります）。進み具合はホームのライブで見られ、{blocked ? "今回はすぐには案件にせず、採点した案を取り置きます（枠が空いたら、この案から選び直します）" : "終わると案件の一覧に出ます"}。
         </p>
       )}
       {ideaBusy && !busy && <p className="text-xs text-muted">いま「{ideaBusy}」が動いています。終わると押せるようになります。</p>}

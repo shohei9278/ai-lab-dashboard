@@ -190,6 +190,7 @@ CREATE TABLE IF NOT EXISTS design_jobs (
   error TEXT
 );
 -- アイデア出しで3社が採点した案を、クラウドの Claude Code（ルーティン「案を選ぶ」）が調べて付け直し、案件にする案を決める依頼（selectRoutine.ts）
+-- held: 枠がいっぱいで案件にできなかった会議の案を取り置いている（枠が空いたら waiting か fallback にする。releaseHeld）
 -- status: waiting（ルーティンに頼む・選んでいる）/ chosen（ルーティンが選んだ）・fallback（ルーティンをやめ、3社の点で選ぶ）→ finishing（案件にしている）→ done（案件にした）/ gone（取りやめ）
 -- ctx: 案件にするときに要るもの（JSON。どこから来たか・テーマ・候補・本来の選び方で選んだ案・休む決まり など）
 -- scoring_system・scoring_user: 3社に渡した採点の指示（ルーティンにも同じ材料を渡す）

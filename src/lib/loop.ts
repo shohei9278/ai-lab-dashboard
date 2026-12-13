@@ -57,7 +57,7 @@ import { challengeLabel, challengeOf, challengeRounds, challengeText, pickChalle
 import { deepAllowance, dataFactsText, designDeepData, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
 import { designRoutineOn, dropDesignJobs, queueDesignJob, reviewToDesignRoutine, writeDesignNow } from "./designRoutine";
-import { queueSelectJob, selectRoutineOn } from "./selectRoutine";
+import { holdSelectJob, queueSelectJob, selectRoutineOn } from "./selectRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
@@ -832,6 +832,8 @@ export async function generateIdeas(theme: string, count = 3, deepAsked = false,
   const blockedNow = blocked ?? newProjectBlock(aim);
   if (blockedNow) {
     logEvent(null, "ai", "idea-skipped", `アイデア会議の${candidates.length}件は、案件にしませんでした（${blockedNow}）`);
+    // 予算で休んでいるとき以外は、採点した案を取り置き、枠が空いたら選び直す（selectRoutine.ts の holdSelectJob）
+    if (scoring && budgetState().creativeOk) holdSelectJob({ origin: "manual", theme, daily: false, candidates, kept: [], count, ...(aim ? { aim } : {}) }, scoring);
     return { ids: [], blocked: blockedNow };
   }
   // 案を選ぶルーティンにつながっていれば、調べて付け直してもらってから案件にする（毎日の自動実行と同じ。selectRoutine.ts）
