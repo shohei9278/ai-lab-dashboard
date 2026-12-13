@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { dataTokenOk } from "@/lib/dataRoutine";
-import { DesignJobGone, DesignPaused, designJob, designJobOk, designRequestText, submitRoutineDesign } from "@/lib/designRoutine";
+import { DesignJobGone, DesignPaused, designJob, designJobOk, designRequestText, reviewTool, submitRoutineDesign } from "@/lib/designRoutine";
+import { wrapToolHtml } from "../../../../../lp-site/src/lp/toolHtml";
+import { libsForHtml } from "../../../../../lp-site/src/lp/toolLibs";
 
 // 設計書を書くルーティン（クラウドの Claude Code）専用の入口（designRoutine.ts・docs/routine-design-build.md）
 // 合言葉（LAB_DATA_TOKEN。データを作るルーティンと同じ）を Authorization: Bearer で、頼むときに渡した合い札を X-Job-Key で送ったときだけ使える
@@ -33,6 +35,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!dataTokenOk(req.headers.get("authorization"))) return new Response("Unauthorized", { status: 401 });
   const j = job((await params).id, req);
   if (!j) return new Response("Not found", { status: 404 });
+  // 見直しの依頼だけ: ?file=tool（見直す版のツールの HTML）/ ?file=page（公開と同じ枠に、公開と同じデータ・画像で入れたページ）
+  // どちらも、ダッシュボードの上で動かないよう、文字の添付として返す（ルーティンはファイルに保存して、ブラウザで開く）
+  const file = new URL(req.url).searchParams.get("file");
+  if (file === "tool" || file === "page") {
+    const t = reviewTool(j);
+    if (!t) return new Response("Not found", { status: 404 });
+    const body = file === "tool" ? t.html : wrapToolHtml(t.html, { data: t.data, fonts: t.fonts, illustration: t.illustration, images: t.images, libs: await libsForHtml(t.html) });
+    return new Response(body, { headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Content-Disposition": `attachment; filename="review-${j.id}.${file === "tool" ? "txt" : "html"}"`, "Cache-Control": "no-store" } });
+  }
   return new Response(designRequestText(j), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 

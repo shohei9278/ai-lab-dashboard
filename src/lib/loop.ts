@@ -56,7 +56,7 @@ import { budgetState } from "./budget";
 import { challengeLabel, challengeOf, challengeRounds, challengeText, pickChallenge, type ChallengeMood } from "./challenge";
 import { deepAllowance, dataFactsText, designDeepData, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
-import { designRoutineOn, dropDesignJobs, queueDesignJob, writeDesignNow } from "./designRoutine";
+import { designRoutineOn, dropDesignJobs, queueDesignJob, reviewToDesignRoutine, writeDesignNow } from "./designRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
 import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
@@ -894,10 +894,12 @@ export async function setSiteCategory(projectId: number, value: unknown) {
 // 版がまだない（最初の作成で止まった）ものと、版がある（ツールの取り込み・紹介ページづくり・修正の途中で止まった）ものがある
 // 人の作業待ち（needs）の案件は、止まっているのではなく人を待っているので、見る側（waitingItems など）で外す
 // 公開を予約した案件（publish_at がある）は、止まっているのではなく時刻を待っているので外す（publishSchedule.ts）
-export const STUCK_SQL = "p.stage IN ('idea', 'lp') AND p.publish_at IS NULL AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending')";
+// 設計書のルーティンに頼んでいる（設計書を書く・作ったツールを見直す）間は、止まっていない（designRoutine.ts）
+export const STUCK_SQL = "p.stage IN ('idea', 'lp') AND p.publish_at IS NULL AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending') AND NOT EXISTS (SELECT 1 FROM design_jobs d WHERE d.project_id = p.id AND d.status IN ('waiting', 'api', 'pass', 'skip', 'publishing'))";
 export function isStuck(p: Pick<ProjectRow, "id" | "stage"> & { publish_at?: string | null }): boolean {
   return (p.stage === "idea" || p.stage === "lp") && !p.publish_at && !buildingNow(p.id)
-    && !db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(p.id);
+    && !db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(p.id)
+    && !db().prepare("SELECT 1 FROM design_jobs WHERE project_id = ? AND status IN ('waiting', 'api', 'pass', 'skip', 'publishing')").get(p.id);
 }
 
 // 途中で止まった案件の、やり直し方（止まる前の最後の操作から決める）。やり直し（resumeStuck）と、案件の画面の説明で同じものを使う
@@ -1260,7 +1262,8 @@ export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: str
 // 開発待ちを残す。指示でツールの中身が変わったなら、案件の中身も合わせる（設計書と、解決策・名前などが食い違わないように）
 // 案件の書き換え・経過・開発待ちの保存は、1つのトランザクションにする。途中で失敗すると、案件の中身だけ変わって、
 // 設計書は前のまま（失敗したら元の開発待ちに戻す）という食い違いが残るため（PR #109 の ai-review の指摘）
-export function saveDevRequest(projectId: number, design: string, idea: IdeaRevision | null, instruction?: string, comment?: string, moment?: Moment | null) {
+// prototype: 設計書のルーティンが、売りの瞬間を確かめた試作の HTML（ツールを作るルーティンが ?file=prototype で読む。designRoutine.ts）
+export function saveDevRequest(projectId: number, design: string, idea: IdeaRevision | null, instruction?: string, comment?: string, moment?: Moment | null, prototype?: string | null) {
   db().transaction(() => {
     applyIdeaRevision(projectId, idea, comment ? undefined : "設計書を書く前の下調べで分かったことに合わせて");
     // 設計書を書いた（書き直した）ときは、売りの瞬間も入れ替える（公開前の確かめに使う。lookCheck.ts）。前の設計書を使うときは、そのまま
@@ -1275,7 +1278,7 @@ export function saveDevRequest(projectId: number, design: string, idea: IdeaRevi
       first
         ? "AIが設計書を書きました。依頼文を Claude Code に貼って作り、できたツールのHTMLをここから入れてください。入れると、いつもどおりチェック・動作の確かめ・紹介ページづくりをして、公開の判断待ちに出します。"
         : `次の指示で直します: ${instruction ?? comment ?? "（指示なし）"}。依頼文を Claude Code に貼って直し、できたHTMLをここから入れてください。入れるまでは、今の版のままです。`,
-      { design, instruction: instruction ?? null },
+      { design, instruction: instruction ?? null, ...(prototype ? { prototype } : {}) },
     );
     const kindLabel = p.deep ? "じっくり案件の" : "";
     logEvent(projectId, "ai", "dev-design", first || comment ? `${kindLabel}ツールの設計書を書き、開発待ちにしました（Claude Code で作ります）${comment ? "・指示を反映" : ""}` : `${kindLabel}ツールを直すため、開発待ちにしました（Claude Code で直します）: ${(instruction ?? "").slice(0, 120)}`);
@@ -1320,6 +1323,36 @@ function imagesNote(projectId: number): string {
 }
 
 // Claude Code に貼る依頼文（設計書・作るときの決まり・データ・入れ方）
+// 設計書のルーティンが入れた試作（いちばん新しい開発待ちに付いているもの。直すときの開発待ちには付かないので、前のものを探す）。なければ null
+export function devPrototype(projectId: number): string | null {
+  const r = db().prepare("SELECT json_extract(payload, '$.prototype') AS p FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_extract(payload, '$.prototype') IS NOT NULL ORDER BY id DESC LIMIT 1").get(projectId) as { p: string } | undefined;
+  return r?.p ?? null;
+}
+
+// ツールを作るルーティンが、作る途中で設計書の穴を見つけたとき（設計書のとおりでは直せない）、設計書のルーティンに直してもらい、直った設計書で作り直す（12/13 に運営者が決めた）
+// 1つの案件で1回だけ（2回目は断る。今の設計書で作れる範囲で作ってもらう）。開発待ちは、運営者の「修正の指示」と同じく書き直しに回す。書けなければ、元の開発待ちに戻す
+export const DESIGN_ISSUE_MAX = 1500;
+export function designIssueFromRoutine(approvalId: number, issue: string): Promise<void> {
+  const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
+  if (!a || a.kind !== "dev" || a.status !== "pending") throw new Error("この開発待ちは、もうありません");
+  const text = issue.trim();
+  if (!text) throw new Error("design_issue に、設計書のとおりでは直せない理由を書いてください");
+  if (text.length > DESIGN_ISSUE_MAX) throw new Error(`design_issue は${DESIGN_ISSUE_MAX.toLocaleString("en-US")}文字以内にしてください`);
+  if (db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'design-issue'").get(a.project_id)) {
+    throw new Error("この案件では、もう1回設計書に戻しました。今の設計書で作れる範囲で作って入れ、直せなかった所は最後の報告に書いてください");
+  }
+  const card = JSON.parse(a.payload ?? "{}") as { instruction?: string | null; design?: string };
+  if (!card.design) throw new Error("この開発待ちには設計書がないので、戻せません。作れる範囲で作って入れてください");
+  const comment = `ツールを作るルーティンが、作る途中で設計書の穴を見つけました（設計書のとおりでは直せない）。次を手当てして、設計書を直してください: ${text}`;
+  if (!db().prepare("UPDATE approvals SET status = 'revised', comment = ?, decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(comment, approvalId).changes) throw new Error("この開発待ちは、もうありません");
+  logEvent(a.project_id, "ai", "design-issue", `ツールを作るルーティンが、設計書の穴を見つけて、設計書を直すよう戻しました: ${text.slice(0, 300)}`);
+  return requestDev(a.project_id, card.instruction ?? undefined, comment, card.design).catch((e) => {
+    db().prepare("UPDATE approvals SET status = 'pending', comment = NULL, decided_at = NULL WHERE id = ?").run(approvalId);
+    logEvent(a.project_id, "system", "dev-error", "設計書を直せなかったため、元の開発待ちに戻しました（今の設計書で作れます）");
+    throw e;
+  });
+}
+
 export function devRequestText(projectId: number, design: string, instruction: string | null): string {
   const p = getProject(projectId)!;
   let rules = "";
@@ -1336,6 +1369,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
     // 直す指示は、今のツールの有無にかかわらず全文を入れる（チェックで止まったツールの指摘も、ここでルーティンに渡る。PR #132 の ai-review の指摘）
     instruction ? `直す指示: ${instruction}${p.lp ? "\n今のツールのHTMLは、案件の画面の「今のツールを保存」から取れます。" : ""}${/^\d+\. 紹介ページ: /m.test(instruction) ? "\n「紹介ページ:」で始まる指摘は、ツールではなくAIが書く紹介ページのもの。ツールを入れたあとに、AIが紹介ページを作り直すときに直すので、ツールでは直さない。" : ""}` : "",
     `## 設計書\n${design}`,
+    devPrototype(projectId) ? "## 試作\n設計書を書いたルーティンが、売りの瞬間を確かめた小さな試作の HTML があります（ルーティンは開発待ちの ?file=prototype で読めます。手元の Claude Code では、案件の画面からは取れません）。そのまま使わず、確かめ済みの部品（計算の式・描き方・物理の決め方など）として読み、ツールの作りに合わせて書き直す" : "",
     `## データ\n${dataNote}`,
     `## 画像（素材）\n${imagesNote(projectId)}`,
     needsNote(p) ? `## 人が用意したもの（人の作業待ちで「済み」にしたもの）\n${needsNote(p)}\n素材の場所・使い方など、ここに書いていないことは、作る前に運営者に聞く。` : "",
@@ -2663,6 +2697,17 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   // 目安に足りなければ、1回だけルーティンに直してもらう（チェックの指摘もあれば、下で一緒に返す）。返せない・もう返したときは、見た目では止めずに先へ進む
   const look = looksBeforePublish({ ...p, lp_version: version }) && opts.toolHtml !== undefined ? await whileBuilding(projectId, "遊んでいる画面の見た目を確かめています", () => checkLook(p, version)) : [];
   if (review.ok && lookToRoutine(projectId, look)) return;
+  // 作ったあとの見直し: 設計書を書いた側（設計書のルーティン）が、出来たツールを遊んで、設計書のとおりかを見る（12/13 に運営者が決めた。designRoutine.ts）
+  // 頼んだら、答えが来てから（来なければ時間で）公開の判断に進む（continueAfterReview）。1つの案件で1回だけ
+  if (review.ok && opts.toolHtml !== undefined && reviewToDesignRoutine(projectId, version, !!opts.auto, instruction ?? null, look)) return;
+  return publishStep(projectId, version, { auto: opts.auto, review, look, instruction, lp, p });
+}
+
+// 公開の判断に進む（全自動なら公開か予約・チェックで止まったらルーティンに直してもらう・それ以外は公開の判断待ち）。prepareLp の最後と、見直しのあと（continueAfterReview）から呼ぶ
+// p: 版を作る前の案件（公開中の版を差し替えるかを見る）
+async function publishStep(projectId: number, version: number, o: { auto?: boolean; review: Review; look: string[]; instruction?: string; lp: Lp; p: ProjectRow }) {
+  const { review, look, instruction, lp, p } = o;
+  const opts = { auto: o.auto };
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）
   const blocked = opts.auto ? autoPublishBlocked(p, review) : "対象外";
   if (!blocked) {
@@ -2705,6 +2750,19 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
       : `見出し「${lp.headline}」で、${p.target}に向けて事前登録を募ります。`,
     { review },
   );
+}
+
+// 見直しが済んだ（直す所がなかった・頼めなかった・答えが来なかった）あとで、公開の判断に進む（designRoutine.ts）
+// 見直している間に新しい版ができていたら、その版の流れに任せて何もしない。もう公開の判断待ち・予約があれば（途中で止まってやり直したとき）、重ねて作らない
+// look: 見直しを頼んだときに残っていた見た目の指摘（公開の判断に、見直しを通らないときと同じく渡す）
+export async function continueAfterReview(projectId: number, version: number, auto: boolean, instruction: string | null, look: string[] = []): Promise<void> {
+  const p = getProject(projectId);
+  if (!p || p.lp_version !== version || p.stage !== "lp" || p.publish_at) return;
+  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind IN ('publish', 'dev')").get(projectId)) return;
+  const row = db().prepare("SELECT lp, review FROM lp_versions WHERE project_id = ? AND version = ?").get(projectId, version) as { lp: string; review: string | null } | undefined;
+  if (!row) return;
+  const review = (row.review ? JSON.parse(row.review) : { ok: true, issues: [] }) as Review;
+  await publishStep(projectId, version, { auto, review, look, instruction: instruction ?? undefined, lp: JSON.parse(row.lp) as Lp, p });
 }
 
 // ---- 3. 判断（続ける / 改善 / 撤退） ----
