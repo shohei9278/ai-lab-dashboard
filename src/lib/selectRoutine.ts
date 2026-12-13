@@ -3,7 +3,8 @@ import { dataTokenSet } from "./dataRoutine";
 import { db, getSettings } from "./db";
 import { missingOf, type MissingNeed } from "./explore";
 import { listInterventions } from "./interventions";
-import { askOshi, getProject, isStuck, jstToday, logEvent, logSkippedIdeas, makeIdeaProjects, parseIdeaRevision, projectTotals, proposeRevival, startProject, type Candidate, type IdeaRevision } from "./loop";
+import { aimBlocks, askOshi, getProject, isStuck, jstToday, logEvent, logSkippedIdeas, makeIdeaProjects, newProjectBlock, parseIdeaRevision, projectTotals, proposeRevival, startProject, type Candidate, type IdeaRevision } from "./loop";
+import { aimOfIdea, type Aim } from "./aims";
 import { NEED_KINDS } from "./needs";
 import { recordPauseProjects, type PauseRule } from "./plan";
 import { publicUrl } from "./publish";
@@ -30,9 +31,10 @@ const FIRE_WAIT_MS = 30 * 60 * 1000;
 export const SELECT_MISSING_MAX = 1; // 案件にする案のうち、今ない仕組みが要るもの（仕組み待ち）の数の上限（1回の選考で）
 const TEXT_MAX = { reason: 400, findings: 3000, check: 800, why: 1500 } as const;
 
-export type SelectCtx = { origin: "daily" | "manual"; theme: string; daily: boolean; candidates: Candidate[]; kept: string[]; pauseRule?: PauseRule };
+// count・aim: 取り置いた会議で、案件にする数と、運営者が選んだねらい（枠が空いて選び直すときに使う。holdSelectJob）
+export type SelectCtx = { origin: "daily" | "manual"; theme: string; daily: boolean; candidates: Candidate[]; kept: string[]; pauseRule?: PauseRule; count?: number; aim?: Aim };
 export type SelectJob = {
-  id: number; created_at: string; status: "waiting" | "chosen" | "fallback" | "finishing" | "done" | "gone"; finish_at: number; finish_key: string | null; ctx: string; scoring_system: string; scoring_user: string; result: string | null;
+  id: number; created_at: string; status: "held" | "waiting" | "chosen" | "fallback" | "finishing" | "done" | "gone"; finish_at: number; finish_key: string | null; ctx: string; scoring_system: string; scoring_user: string; result: string | null;
   job_key: string | null; routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; error: string | null;
 };
 // missing: 今ない仕組み。null は「要らない」、undefined は答えに書かれていない（元の案の指定を引き継ぐ）
@@ -56,6 +58,41 @@ export function queueSelectJob(ctx: SelectCtx, scoring: { system: string; user: 
   const id = Number(db().prepare("INSERT INTO select_jobs (ctx, scoring_system, scoring_user) VALUES (?, ?, ?)").run(JSON.stringify(ctx), scoring.system, scoring.user).lastInsertRowid);
   logEvent(null, "system", "select-routine-queued", `アイデア会議の${ctx.candidates.length}件から案件にする${ctx.kept.length}件を、クラウドの Claude Code（ルーティン「案を選ぶ」）に調べて選んでもらいます（3社の点で選ぶと: ${ctx.kept.map((l) => ctx.candidates.find((c) => c.label === l)?.idea.title ?? l).join("・")}）`);
   return id;
+}
+
+// ---- 枠がいっぱいの間の取り置き（12/13 に運営者が決めた）----
+// 手でアイデアを出したが、枠がいっぱいで1件も案件にできなかった会議の案を取り置き、枠が空いたら、アイデア出しをやり直さずに選び直す
+// 取り置くのは、いちばん新しい1回分だけ（古いものは置き換える）。HOLD_DAYS たったら捨てる（話題や時期が古くなるため）
+export const HOLD_DAYS = 3;
+export function holdSelectJob(ctx: SelectCtx, scoring: { system: string; user: string }): number {
+  return db().transaction(() => {
+    db().prepare("UPDATE select_jobs SET status = 'gone', error = '新しい会議の案に置き換えた' WHERE status = 'held'").run();
+    const id = Number(db().prepare("INSERT INTO select_jobs (status, ctx, scoring_system, scoring_user) VALUES ('held', ?, ?, ?)").run(JSON.stringify(ctx), scoring.system, scoring.user).lastInsertRowid);
+    logEvent(null, "system", "select-held", `枠がいっぱいで案件にできなかった会議の${ctx.candidates.length}件を取り置きました。${HOLD_DAYS}日のうちに枠が空いたら、アイデア出しをやり直さずに、この案から選び直します`);
+    return id;
+  })();
+}
+
+// 見回りから: 取り置いた案があり、枠が空いたら、作れるねらいの案から点の高い順に候補を決め、ルーティンに頼む（つながっていなければ3社の点で選ぶ）
+export function releaseHeld(now = Date.now()): number | null {
+  const j = db().prepare("SELECT * FROM select_jobs WHERE status = 'held' ORDER BY id DESC LIMIT 1").get() as SelectJob | undefined;
+  if (!j) return null;
+  if (now - atMs(j.created_at) > HOLD_DAYS * 24 * 60 * 60 * 1000) {
+    db().prepare("UPDATE select_jobs SET status = 'gone', error = ? WHERE id = ? AND status = 'held'").run(`${HOLD_DAYS}日たっても枠が空かなかった`, j.id);
+    logEvent(null, "system", "select-held-expired", `取り置いていた会議の案は、${HOLD_DAYS}日たっても枠が空かなかったので捨てました`);
+    return null;
+  }
+  const ctx = ctxOf(j);
+  if (newProjectBlock(ctx.aim)) return null;
+  const blocks = aimBlocks();
+  const open = ctx.candidates.filter((c) => { const a = aimOfIdea(c.idea); return !blocks[a] && (!ctx.aim || a === ctx.aim); }).sort((a, b) => b.avg - a.avg);
+  if (!open.length) return null;
+  const kept = open.slice(0, Math.max(1, ctx.count ?? 1)).map((c) => c.label);
+  const status = selectRoutineOn() ? "waiting" : "fallback";
+  // ルーティンが選ぶ対象も、作れるねらいの案だけにする（まだ作れないねらいの案を選んで、案件にするときに弾かれないように）
+  if (!db().prepare("UPDATE select_jobs SET status = ?, ctx = ? WHERE id = ? AND status = 'held'").run(status, JSON.stringify({ ...ctx, candidates: open, kept }), j.id).changes) return null;
+  logEvent(null, "system", "select-held-release", `枠が空いたので、取り置いていた会議の案から選び直します（${status === "waiting" ? "クラウドの Claude Code が調べて選ぶ" : "3社の点で選ぶ"}。候補: ${kept.map((l) => ctx.candidates.find((c) => c.label === l)?.idea.title ?? l).join("・")}）`);
+  return j.id;
 }
 
 // ---- ルーティンに渡す材料 ----
@@ -379,6 +416,8 @@ const routineBusy = (now: number) => (db().prepare("SELECT routine_at FROM selec
 export async function autoSelectRoutine(opts: { fetchImpl?: Fetch; now?: number } = {}): Promise<number> {
   const clock = () => opts.now ?? Date.now();
   if (getSettings().killSwitch) return 0;
+  // 取り置いた会議の案は、枠が空いたら選び直す（waiting か fallback になる）
+  releaseHeld(clock());
   if (!selectRoutineOn()) for (const j of jobsIn("waiting")) toFallback(j, "クラウドの Claude Code を使わない設定になっています");
   for (const j of jobsIn("waiting").filter((x) => x.routine_tries >= AUTO_TRIES && !working(x, clock()))) toFallback(j, `クラウドの Claude Code に${j.routine_tries}回頼みましたが、選考が入りませんでした`);
   await finishSelectJobs();
