@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+-- 利用0が続いて止めている場所×案件の型への、観測の1件の予約（送っている途中に、ほかの経路が同じ枠を使わないように。提案箱 #228・promoStop.ts）
+CREATE TABLE IF NOT EXISTS promo_observe_holds (
+  post_id INTEGER PRIMARY KEY, -- 送る投稿（sns_posts.id）
+  platform TEXT NOT NULL,
+  type TEXT NOT NULL, -- 案件の型（aims.ts の ProjectType）
+  used INTEGER NOT NULL DEFAULT 0, -- 0 = 送っている途中 / 1 = 送れたが投稿の URL が分からない（観測の1件として7日数える）
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 
 -- ここから製品ループ（AIが作るプロダクト案件）
 CREATE TABLE IF NOT EXISTS projects (
@@ -927,6 +935,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["sns_posts", "known_conversions", "INTEGER NOT NULL DEFAULT 0"],
   ["sns_posts", "inapp_visits", "INTEGER NOT NULL DEFAULT 0"],
   ["sns_posts", "inapp_conversions", "INTEGER NOT NULL DEFAULT 0"],
+  ["sns_posts", "last_conversion_day", "TEXT"], // その投稿から来た人が登録・利用した、いちばん新しい日（日本時間。宣伝を止めた組を戻す判定に使う。提案箱 #228）
   ["plan_tasks", "likes", "INTEGER"],
   ["plan_tasks", "replies", "INTEGER"],
   ["plan_tasks", "reposts", "INTEGER"],

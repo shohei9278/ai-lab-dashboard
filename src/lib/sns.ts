@@ -9,7 +9,7 @@ import { projectType, type ProjectType } from "./aims";
 import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
-import { promoStoppedFor } from "./promoStop";
+import { promoStoppedFor, reserveObserve, settleObserve } from "./promoStop";
 import { unsupportedNumbers } from "./numberCheck";
 import { inPublishHours } from "./publishSchedule";
 import { bufferConfigured, postX, type BufferDeps, type XPostResult } from "./bufferPost";
@@ -148,18 +148,22 @@ export function deletePost(id: number) {
 // 取り込んだ訪問と成果から、投稿ごとの数字を入れ直す（publish.ts の取り込みから呼ぶ）
 // 訪問: そのリンクから来た人（ブラウザ単位）。成果: その人がそのあと登録・利用した数
 // アプリの中のブラウザ（提案箱 #108）: 見分けられた人（inapp が記録された訪問がある人）・そのうちアプリの中で開いた人（1回でもアプリの中なら数える）と、それぞれの成果
-export function attributePosts(projectId: number, views: { visitor_id: string; source?: string | null; inapp?: string | null }[], conv: { visitor_id?: string | null }[]) {
+// 成果の日: その投稿から来て登録・利用した人の、いちばん新しい登録・利用の日（日本時間。宣伝を止めた組を戻す判定に使う。提案箱 #228）
+export function attributePosts(projectId: number, views: { visitor_id: string; source?: string | null; inapp?: string | null }[], conv: { visitor_id?: string | null; day?: string | null }[]) {
   const posts = db().prepare("SELECT id, code FROM sns_posts WHERE project_id = ?").all(projectId) as { id: number; code: string }[];
   if (!posts.length) return;
   const converted = new Set(conv.map((c) => c.visitor_id).filter(Boolean));
-  const upd = db().prepare("UPDATE sns_posts SET visits = ?, conversions = ?, inapp_known = ?, known_conversions = ?, inapp_visits = ?, inapp_conversions = ? WHERE id = ?");
+  const convDay = new Map<string, string>();
+  for (const c of conv) if (c.visitor_id && c.day && c.day > (convDay.get(c.visitor_id) ?? "")) convDay.set(c.visitor_id, c.day);
+  const upd = db().prepare("UPDATE sns_posts SET visits = ?, conversions = ?, inapp_known = ?, known_conversions = ?, inapp_visits = ?, inapp_conversions = ?, last_conversion_day = ? WHERE id = ?");
   for (const p of posts) {
     const mine = views.filter((v) => v.source === p.code);
     const visitors = new Set(mine.map((v) => v.visitor_id));
     const known = new Set(mine.filter((v) => typeof v.inapp === "string").map((v) => v.visitor_id));
     const inApp = new Set(mine.filter((v) => v.inapp).map((v) => v.visitor_id));
     const convOf = (s: Set<string>) => [...s].filter((v) => converted.has(v)).length;
-    upd.run(visitors.size, convOf(visitors), known.size, convOf(known), inApp.size, convOf(inApp), p.id);
+    const lastDay = [...visitors].reduce<string | null>((d, v) => { const x = convDay.get(v); return x && (!d || x > d) ? x : d; }, null);
+    upd.run(visitors.size, convOf(visitors), known.size, convOf(known), inApp.size, convOf(inApp), lastDay, p.id);
   }
 }
 
@@ -402,9 +406,12 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   if (!made) return skip("投稿文の案が長すぎる");
   const { id, link } = made;
   const drop = (why: string) => {
+    settleObserve(id, false, null);
     db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
     return skip(why);
   };
+  // 利用0が続いて止めている場所×案件の型なら、観測の1件を予約する（ふだんの経路と同じ。PR #425 のレビューの指摘）
+  if (reserveObserve("x", p.id, id) === "full") return drop("利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使った（提案箱 #228）");
   const record = (cost: number, error: string | null) =>
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, 'x-api', 0, 0, ?, ?)").run(p.id, `${def.label}への自動投稿（動画付き）`, cost, error);
   let posted: XPostResult;
@@ -416,6 +423,7 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
     return drop(msg);
   }
   db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ? WHERE id = ?").run(posted.url, posted.bufferId ?? null, id);
+  settleObserve(id, true, posted.url ?? null);
   record(posted.costUsd, null);
   if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
   logEvent(p.id, "ai", "sns-post", `${def.label}に動画付きで自動で投稿: ${text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
@@ -495,6 +503,14 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     if (xSending.has(p.id)) return null;
     xSending.add(p.id);
   }
+  // 利用0が続いて止めている場所×案件の型なら、観測の1件を送る直前に予約する（空きの確かめと予約を一度に。公開時の宣伝と計画の予定が重なっても、2件出さない。PR #425 のレビューの指摘）
+  if (reserveObserve(platform, p.id, draft.id) === "full") {
+    if (platform === "x") xSending.delete(p.id);
+    logEvent(p.id, "system", "sns-auto-skip", `利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使ったため、${def.label}への宣伝を送りませんでした（提案箱 #228）`);
+    return null;
+  }
+  let sent = false;
+  let sentUrl: string | null = null;
   try {
     let posted: Posted;
     try {
@@ -508,6 +524,8 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     }
     // 自動の投稿は画像・動画を付けないので、添付は文字だけ（効いた手の集計の添付の型。提案箱 #175）
     db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id);
+    sent = true;
+    sentUrl = posted.url ?? null;
     // 実際にかかった費用で記録する（Buffer 経由の X は 0。bufferPost.ts）
     record(posted.costUsd ?? def.costUsd, null);
     if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
@@ -515,6 +533,7 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     // 投稿のURLが分からなかったとき（Buffer の時間切れ）は、出したことが分かるよう、専用リンクを返す（null は「出さなかった」の意味なので返さない）
     return { id: draft.id, url: posted.url ?? link };
   } finally {
+    settleObserve(draft.id, sent, sentUrl);
     if (platform === "x") xSending.delete(p.id);
   }
 }

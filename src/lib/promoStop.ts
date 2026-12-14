@@ -34,25 +34,45 @@ function save(all: Record<string, PromoStop>) {
   db().prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(KEY, JSON.stringify(all));
 }
 
-// 直近14日の、場所×案件の型ごとのAIの宣伝の投稿の数・訪問・登録と利用（宣伝の投稿の成績と同じ数え方。お試しの案件は入れない）
-function recent(): Map<string, { platform: string; type: ProjectType; n: number; visits: number; conv: number }> {
-  const rows = db().prepare(
-    `SELECT s.platform, p.kind, p.aim, COUNT(*) AS n, COALESCE(SUM(s.visits), 0) AS visits, COALESCE(SUM(s.conversions), 0) AS conv
-     FROM sns_posts s JOIN projects p ON p.id = s.project_id
-     WHERE s.status = 'posted' AND s.author = 'ai' AND s.post_url IS NOT NULL AND p.demo = 0 AND s.posted_at >= datetime('now', ?)
-     GROUP BY s.platform, p.kind, p.aim`,
-  ).all(`-${PROMO_STOP_DAYS} days`) as { platform: string; kind: string; aim: string | null; n: number; visits: number; conv: number }[];
-  const m = new Map<string, { platform: string; type: ProjectType; n: number; visits: number; conv: number }>();
+// 宣伝として数える、AIの宣伝の投稿の条件（止める判定・戻す判定・観測の1件の判定で同じにする。PR #425 のレビューの指摘）
+// 宣伝の投稿の成績と同じ数え方。URL のない「出した」行（Buffer の時間切れなど）と、お試しの案件は入れない
+const AI_PROMO = "s.status = 'posted' AND s.author = 'ai' AND s.post_url IS NOT NULL AND p.demo = 0";
+
+function addUp<T extends { platform: string; kind: string; aim: string | null }>(rows: T[], each: (row: { platform: string; type: ProjectType; n: number; visits: number }, r: T) => void) {
+  const m = new Map<string, { platform: string; type: ProjectType; n: number; visits: number }>();
   for (const r of rows) {
     const type = projectType(r);
     const k = comboKey(r.platform, type);
-    const row = m.get(k) ?? { platform: r.platform, type, n: 0, visits: 0, conv: 0 };
-    row.n += r.n;
-    row.visits += r.visits;
-    row.conv += r.conv;
+    const row = m.get(k) ?? { platform: r.platform, type, n: 0, visits: 0 };
+    each(row, r);
     m.set(k, row);
   }
   return m;
+}
+
+// 止める判定に使う、直近14日の場所×案件の型ごとのAIの宣伝の投稿の数・訪問（投稿日で数える）
+function recent(): Map<string, { platform: string; type: ProjectType; n: number; visits: number }> {
+  const rows = db().prepare(
+    `SELECT s.platform, p.kind, p.aim, COUNT(*) AS n, COALESCE(SUM(s.visits), 0) AS visits
+     FROM sns_posts s JOIN projects p ON p.id = s.project_id
+     WHERE ${AI_PROMO} AND s.posted_at >= datetime('now', ?)
+     GROUP BY s.platform, p.kind, p.aim`,
+  ).all(`-${PROMO_STOP_DAYS} days`) as { platform: string; kind: string; aim: string | null; n: number; visits: number }[];
+  return addUp(rows, (row, r) => {
+    row.n += r.n;
+    row.visits += r.visits;
+  });
+}
+
+// 直近14日に、AIの宣伝の投稿から登録・利用が出た場所×案件の型（成果が出た日で数える。元の宣伝の投稿日は問わない。PR #425 のレビューの指摘）
+// 成果の日（last_conversion_day。日本時間）は、訪問と成果を取り込むときに入る（sns.ts の attributePosts）。まだ入っていない行は、今までどおり投稿日で見る
+function converted(): Set<string> {
+  const rows = db().prepare(
+    `SELECT DISTINCT s.platform, p.kind, p.aim FROM sns_posts s JOIN projects p ON p.id = s.project_id
+     WHERE ${AI_PROMO} AND s.conversions > 0
+       AND (s.last_conversion_day >= date('now', '+9 hours', ?) OR (s.last_conversion_day IS NULL AND s.posted_at >= datetime('now', ?)))`,
+  ).all(`-${PROMO_STOP_DAYS} days`, `-${PROMO_STOP_DAYS} days`) as { platform: string; kind: string; aim: string | null }[];
+  return new Set(rows.map((r) => comboKey(r.platform, projectType(r))));
 }
 
 // 今止めている組（呼ぶたびに数字を見て、止める・戻すを決め直す。変わったときだけ書き、経過に残す）
@@ -61,22 +81,19 @@ export function promoStops(): PromoStop[] {
   const next: Record<string, PromoStop> = {};
   let changed = false;
   const now = recent();
+  const conv = converted();
   for (const [k, r] of now) {
-    if (r.conv > 0) continue; // 登録・利用が出た組は止めない（止めていたら戻す）
-    if (prev[k]) {
-      next[k] = prev[k];
-    } else if (r.n >= PROMO_STOP_MIN_POSTS) {
+    if (conv.has(k) || prev[k]) continue; // 登録・利用が出た組は止めない（止めていた組は下で見る）
+    if (r.n >= PROMO_STOP_MIN_POSTS) {
       next[k] = { platform: r.platform, type: r.type, since: new Date().toISOString(), posts: r.n, visits: r.visits };
       changed = true;
       logEvent(null, "system", "promo-stop", `${comboLabel(r.platform, r.type)}の自動の宣伝を止めました（直近${PROMO_STOP_DAYS}日で投稿${r.n}件・訪問${r.visits}人・登録・利用0。観測のため直近${PROMO_STOP_OBSERVE_DAYS}日で1件だけ出します。提案箱 #228）`);
     }
   }
-  // 止めていた組で、登録・利用が出た（または直近14日に投稿がなくなった）ものは戻す
+  // 止めていた組は、直近14日に登録・利用が出たら戻す（直近14日に投稿がなくても、止めたまま）
   for (const [k, s] of Object.entries(prev)) {
-    if (next[k]) continue;
-    const r = now.get(k);
-    if (!r) {
-      next[k] = s; // 直近14日に投稿がないだけ（観測の投稿がまだ）なら、止めたままにする
+    if (!conv.has(k)) {
+      next[k] = s;
       continue;
     }
     changed = true;
@@ -86,13 +103,44 @@ export function promoStops(): PromoStop[] {
   return Object.values(next);
 }
 
-// その組の、直近7日のAIの宣伝の投稿の数（観測の1件を使ったか）
+// 観測の1件の予約（送っている間に、ほかの経路が同じ組の観測の1件を使わないように。PR #425 のレビューの指摘）
+// 送っている間の予約は1時間で切れる（途中で止まったときに残らないように）。送れて URL が分からなかった投稿は、宣伝として数えないので、予約を7日残して観測の1件に数える
+const HOLD_MINUTES = 60;
+
+// その組の、直近7日に使った観測の数（AIの宣伝の投稿と、送っている途中・URL の分からない投稿の予約）
 function observedRecently(platform: string, type: ProjectType): number {
   const rows = db().prepare(
     `SELECT p.kind, p.aim FROM sns_posts s JOIN projects p ON p.id = s.project_id
-     WHERE s.platform = ? AND s.status = 'posted' AND s.author = 'ai' AND p.demo = 0 AND s.posted_at >= datetime('now', ?)`,
+     WHERE s.platform = ? AND ${AI_PROMO} AND s.posted_at >= datetime('now', ?)`,
   ).all(platform, `-${PROMO_STOP_OBSERVE_DAYS} days`) as { kind: string; aim: string | null }[];
-  return rows.filter((r) => projectType(r) === type).length;
+  const held = db().prepare(
+    `SELECT COUNT(*) FROM promo_observe_holds h LEFT JOIN sns_posts s ON s.id = h.post_id
+     WHERE h.platform = ? AND h.type = ?
+       AND ((h.used = 0 AND h.created_at >= datetime('now', ?)) OR (h.used = 1 AND h.created_at >= datetime('now', ?) AND (s.id IS NULL OR s.post_url IS NULL)))`,
+  ).pluck().get(platform, type, `-${HOLD_MINUTES} minutes`, `-${PROMO_STOP_OBSERVE_DAYS} days`) as number;
+  return rows.filter((r) => projectType(r) === type).length + held;
+}
+
+// 自動の宣伝を送る直前に呼ぶ。止めている組なら、観測の1件を予約する（空きの確かめと予約を1つのまとまりで行う）
+// "free" = 止めていない組（予約は要らない）・"held" = 予約した・"full" = 観測の1件をもう使っている（送らない）
+export function reserveObserve(platform: string, projectId: number, postId: number): "free" | "held" | "full" {
+  const conn = db();
+  return conn.transaction((): "free" | "held" | "full" => {
+    const p = conn.prepare("SELECT kind, aim FROM projects WHERE id = ?").get(projectId) as { kind: string; aim: string | null } | undefined;
+    if (!p) return "free";
+    const type = projectType(p);
+    if (!promoStops().some((x) => x.platform === platform && x.type === type)) return "free";
+    conn.prepare("DELETE FROM promo_observe_holds WHERE created_at < datetime('now', ?)").run(`-${PROMO_STOP_OBSERVE_DAYS} days`);
+    if (observedRecently(platform, type) >= 1) return "full";
+    conn.prepare("INSERT OR REPLACE INTO promo_observe_holds (post_id, platform, type, used, created_at) VALUES (?, ?, ?, 0, datetime('now'))").run(postId, platform, type);
+    return "held";
+  })();
+}
+
+// 送り終えたら呼ぶ。送れたら予約を確定し（URL が分かれば、その投稿が観測の1件として数えられるので予約は消す）、送らなかったら予約を外す
+export function settleObserve(postId: number, sent: boolean, url: string | null) {
+  if (sent && !url) db().prepare("UPDATE promo_observe_holds SET used = 1, created_at = datetime('now') WHERE post_id = ?").run(postId);
+  else db().prepare("DELETE FROM promo_observe_holds WHERE post_id = ?").run(postId);
 }
 
 // この案件の、この場所への自動の宣伝を止めているか（止めている組で、観測の1件も直近7日で使ったとき）。止めていなければ null
