@@ -140,9 +140,15 @@ export function setPostStats(id: number, v: { postUrl?: string; impressions?: nu
   }
   if (v.impressions !== undefined) {
     const n = v.impressions === null ? null : Math.max(0, Math.round(Number(v.impressions)));
-    // 手で入れた数は、自動の読み取りで上書きしない。空にしたら、自動で読んだ数をまた入れる（postReactions.ts）
+    // 手で入れた数は、自動の読み取りで上書きしない（postReactions.ts）
+    // 空にしたら、自動で読んだいちばん新しい数（sns_post_reads）に戻す。まだ読んでいなければ空にして、このあとの読み取りに任せる（PR #431 の ai-review の指摘）
     const value = Number.isFinite(n) ? n : null;
-    db().prepare("UPDATE sns_posts SET impressions = ?, impressions_by_hand = ? WHERE id = ?").run(value, value === null ? 0 : 1, id);
+    if (value === null) {
+      const last = db().prepare("SELECT impressions FROM sns_post_reads WHERE post_id = ? AND impressions IS NOT NULL ORDER BY id DESC LIMIT 1").get(id) as { impressions: number } | undefined;
+      db().prepare("UPDATE sns_posts SET impressions = ?, impressions_by_hand = 0 WHERE id = ?").run(last?.impressions ?? null, id);
+    } else {
+      db().prepare("UPDATE sns_posts SET impressions = ?, impressions_by_hand = 1 WHERE id = ?").run(value, id);
+    }
   }
 }
 

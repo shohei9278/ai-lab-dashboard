@@ -1084,7 +1084,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["viral_posts", "page_shot", "INTEGER"], // 1 = 本文のリンク先の画面を撮って、まとめの AI に見せた / 0 = 撮れなかった・リンクがない / 空 = 撮る前に読んだ投稿（裏で撮り直す）。アイデア出しには 1 だけ渡す
   ["viral_posts", "shot_by", "TEXT"], // 画面を撮った所（'microlink' = 外の画面撮影サービス）。この列を足すとき、前に本番の中で撮れなかった印（page_shot = 0）を空に戻し、外のサービスで撮り直す（12/4 に運営者が決めた）
   // 運営者が画面で表示回数を入れたか（1 なら、自動の読み取りで上書きしない。12/14 から自動で読んだ数は読むたびに上書きする）
-  // 列を足すとき、反応を読んでいないのに表示回数が入っている投稿は、手で入れたものとして 1 にする（自動で読むときは、反応と表示回数を同時に入れるため）
+  // 列を足すとき、すでに表示回数が入っている投稿は、すべて手で入れたものとして 1 にする（前の作りでは、手で入れた数も自動で読んだ数も同じ所に入り、
+  // 手で入れたあとに自動で反応を読んだ投稿は見分けられない。読み直しで手で入れた数を消さないよう、出所の分からない数は守る。PR #431 の ai-review の指摘）
   ["sns_posts", "impressions_by_hand", "INTEGER NOT NULL DEFAULT 0"],
   ["sns_posts", "media", "TEXT"], // 投稿に付けたもの（video = 遊ぶ様子の動画 / image = 静止画 / none = 文字だけ / 空 = 記録なし）。効いた手の集計の添付の型の軸（提案箱 #175）。列を足すとき、前の投稿を記録から埋められる範囲で埋める（backfillPostMedia）
 ];
@@ -1110,7 +1111,7 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
         // 本番の中のブラウザで撮れなかった・撮らなかった投稿（自動の検索の投稿など）を、外の画面撮影サービスで撮り直す
         if (table === "viral_posts" && column === "shot_by") conn.exec("UPDATE viral_posts SET page_shot = NULL WHERE page_shot = 0");
         if (table === "sns_posts" && column === "media") backfillPostMedia(conn);
-        if (table === "sns_posts" && column === "impressions_by_hand") conn.exec("UPDATE sns_posts SET impressions_by_hand = 1 WHERE impressions IS NOT NULL AND reactions_at IS NULL");
+        if (table === "sns_posts" && column === "impressions_by_hand") conn.exec("UPDATE sns_posts SET impressions_by_hand = 1 WHERE impressions IS NOT NULL");
       })();
     }
   }

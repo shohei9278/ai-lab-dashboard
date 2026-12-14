@@ -82,14 +82,20 @@ test("読み直し: 運営者が手で入れた表示回数は上書きしない
   assert.deepEqual([row(gone).impressions, row(gone).likes], [900, 12], "読めなかったら、前の数のまま");
   assert.notEqual(row(gone).reactions_at, null);
   assert.deepEqual(reads(gone), [], "読めなかったときは履歴に入れない");
-  // 表示回数を空にしたら、自動で読んだ数をまた入れる
+  // 表示回数を空にしたら、自動で読んだいちばん新しい数に戻し、印を外す（PR #431 の ai-review の指摘）
   setPostStats(hand, { impressions: null });
-  assert.equal(row(hand).hand, 0);
+  assert.deepEqual([row(hand).impressions, row(hand).hand], [5000, 0]);
+  // まだ自動で読んでいない投稿は、空にする
+  const fresh = post(pid, 1, 0);
+  setPostStats(fresh, { impressions: 77 });
+  setPostStats(fresh, { impressions: null });
+  assert.deepEqual([row(fresh).impressions, row(fresh).hand], [null, 0]);
 });
 
 test("読み直し: 3日を過ぎた投稿・SNSで消した投稿は、伸びていても読み直さない", async () => {
   const pid = addProject();
-  const old = post(pid, 24 * 4, 300, 71);
+  // 70時間の区切りをまだ読んでいなくても、出してから82時間を過ぎたら読まない（期限で外れることを確かめる。PR #431 の ai-review の指摘）
+  const old = post(pid, 83, 300, 21);
   const removed = post(pid, 2, 300);
   db().prepare("UPDATE sns_posts SET status = 'deleted' WHERE id = ?").run(removed);
   const asked = await sync(() => ({ like_count: 1, impression_count: 10 }));
