@@ -26,7 +26,7 @@ import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, TH
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
-import { pageFieldsText, parseToolPageTexts, TOOL_PAGE_RULES, withToolPageTexts, type ToolPageTexts } from "./toolPage";
+import { pageFieldsText, parseToolPageTexts, TOOL_PAGE_LIMITS, TOOL_PAGE_RULES, withToolPageTexts, type ToolPageTexts } from "./toolPage";
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
@@ -1441,7 +1441,8 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     try { v = JSON.parse(pageTag.json); } catch { throw new Error("紹介ページの文（lab-page）が JSON として読めません"); }
     const r = parseToolPageTexts(v);
     if (typeof r === "string") throw new Error(r);
-    pageTexts = r;
+    // 何も書いていない {} は、添えなかったときと同じ（全部の欄を AI に任せる）
+    if (Object.keys(r).length) pageTexts = r;
   }
   const t = pageTag.html.trim();
   if (!t) throw new Error("ツールのHTMLが空です");
@@ -2551,7 +2552,8 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   // 文のチェック（reviewLp）は、重ねたあとの文で、今までどおり行う
   const { shareText: givenShare, ...page } = opts.page ? withToolPageTexts(written, opts.page) : written;
   // 保存するシェアの文をチェックの前に決め、同じ文をチェックにも渡す（前の版の文や見出しで補ったときも、今のツールで見直す。PR #421 の ai-review の指摘）
-  const shareText = givenShare ?? before?.tool?.shareText ?? page.headline;
+  // 公開側（normalizeLp）と同じ長さに先に切り、チェックした文と保存する文をそろえる（見出しは120文字まで入るので。PR #421 の ai-review の指摘）
+  const shareText = (givenShare ?? before?.tool?.shareText ?? page.headline).trim().slice(0, TOOL_PAGE_LIMITS.shareText);
   const pageReview = await reviewLp(p, toolPageForReview(page, shareText), opts.keepCore ? before : undefined, tool.html);
   // 紹介ページの文の指摘には「紹介ページ: 」を付けて、ツールの指摘と分ける（じっくり案件で、紹介ページだけを直せるように）
   let review: Review = { ok: tool.review.ok && pageReview.ok, issues: [...tool.review.issues, ...pageReview.issues.map((x) => `紹介ページ: ${x}`)] };

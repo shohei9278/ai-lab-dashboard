@@ -28,11 +28,12 @@ test("紹介ページの文: 決まった欄・上限の中の文だけを受け
     headline: "割って光る石", shareText: "割ったら金が出た", pains: ["中が気になる"],
     features: [{ title: "割る", body: "たたくと割れる" }], steps: [{ title: "たたく", body: "石を押す" }, { title: "見る", body: "断面を見る" }], faq: [{ q: "無料？", a: "無料です" }],
   });
+  // 何も書いていない {} は受け付ける（取り込みでは、添えなかったときと同じに扱う）
+  assert.deepEqual(parseToolPageTexts({}), {});
   // 1つの欄だけでもよい
   assert.deepEqual(parseToolPageTexts({ cta: "割ってみる" }), { cta: "割ってみる" });
   const bad: [unknown, RegExp][] = [
     [[], /\{\} の形/],
-    [{}, /書いた欄がありません/],
     [{ headline: "x", design: {} }, /使えない欄があります: design/],
     [{ headline: "" }, /headline は、空でない文字/],
     [{ headline: 3 }, /headline は、空でない文字/],
@@ -112,8 +113,13 @@ test("紹介ページの文: 依頼文に書き方を入れ、ツールを入れ
   assert.throws(() => startDevUpload(a.id, tool + tag({ headline: "x", theme: "dark" })), /使えない欄があります: theme/);
   assert.throws(() => startDevUpload(a.id, tool + tag("{")), /紹介ページの文（lab-page）が JSON として読めません/);
   assert.ok(pendingDev(id));
+  // 何も書いていない {} は、添えなかったときと同じ（経過に「添えました」と出さない）
+  const empty = startDevUpload(a.id, `${tool}\n${tag({})}`);
+  assert.doesNotMatch((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'dev-upload' ORDER BY id DESC").get(id) as { message: string }).message, /紹介ページの文/);
+  await assert.rejects(empty);
+  const b = pendingDev(id)!;
   // 使える文は受け付けて、経過に書いた欄を残す（このあとの紹介ページづくりは AI を呼ぶので、テストでは失敗で終わる）
-  const job = startDevUpload(a.id, `${tool}\n${tag({ headline: "割って光る", shareText: "金が出た" })}`);
-  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'dev-upload'").get(id) as { message: string }).message, /紹介ページの文（見出し・シェアの文）も添えました/);
+  const job = startDevUpload(b.id, `${tool}\n${tag({ headline: "割って光る", shareText: "金が出た" })}`);
+  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'dev-upload' ORDER BY id DESC").get(id) as { message: string }).message, /紹介ページの文（見出し・シェアの文）も添えました/);
   await assert.rejects(job);
 });

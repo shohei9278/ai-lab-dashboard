@@ -76,7 +76,7 @@ export function parseToolPageTexts(v: unknown): ToolPageTexts | string {
   if (features) out.features = features as { title: string; body: string }[];
   if (steps) out.steps = steps as { title: string; body: string }[];
   if (faq) out.faq = faq as { q: string; a: string }[];
-  if (!Object.keys(out).length) return `${L}に、書いた欄がありません`;
+  // 何も書いていない {} は受け付ける（呼ぶ側で、添えなかったときと同じに扱う。どの欄も任意なので。PR #421 の ai-review の指摘）
   return out;
 }
 
