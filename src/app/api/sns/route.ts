@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { GuardError } from "@/lib/ai";
-import { addPost, deletePost, draftPosts, markPosted, setPostStats, updatePostText } from "@/lib/sns";
+import { addPost, deletePost, draftPosts, markPostDeleted, markPosted, setPostStats, updatePostText } from "@/lib/sns";
 import { db } from "@/lib/db";
 import { ignoreComment, sendReply, syncComments } from "@/lib/snsComments";
 import { logEvent } from "@/lib/loop";
@@ -54,6 +54,10 @@ export async function POST(req: Request) {
         return NextResponse.json({ added: await syncComments() });
       case "delete":
         deletePost(Number(body.id));
+        return NextResponse.json({ ok: true });
+      case "removed":
+        // SNS で消した投稿に印を付け、画面と数字の集計から外す
+        markPostDeleted(Number(body.id));
         return NextResponse.json({ ok: true });
       default:
         return NextResponse.json({ error: "操作が不正です" }, { status: 400 });
