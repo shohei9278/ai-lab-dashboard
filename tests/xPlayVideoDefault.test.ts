@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { VIDEO_ON_DEMAND_PER_DAY, checkTextOnly, createPlan, mediaPromoRule, parseTextOnly, xPlayTextOnly } from "../src/lib/plan";
 import { logEvent } from "../src/lib/loop";
+import { safetyQuota } from "../src/lib/sns";
 import { postStatsText, xPlayTextOnlyLine } from "../src/lib/postStats";
 
 // 遊ぶツールの X の宣伝は、動画付きを既定にする。文字だけで出すときは理由が要る（提案箱 #227）
@@ -166,4 +167,25 @@ test("朝会: 上限の例外は、予定に残った動画の予定で確かめ
   const rows = db().prepare("SELECT angle FROM plan_tasks WHERE plan_id = ?").all(id);
   assert.deepEqual(rows, []);
   assert.equal(rejected(play), 2);
+});
+
+test("朝会: 上限の例外が動画の予定より先に並んでも、残り1件の枠は動画の予定に渡し、例外は枠がなければ入らない", { skip: jstHour >= 21 ? "日本時間の21時以降は、今日の予定を入れられない" : false }, async () => {
+  db().exec("UPDATE projects SET stage = 'killed' WHERE stage = 'live'; DELETE FROM plan_tasks; DELETE FROM daily_plans");
+  const play = project("朝会の遊ぶツール3", "spread");
+  const time = `${String(Math.max(jstHour + 1, 8)).padStart(2, "0")}:30`;
+  // X の安全装置の残りを1件にする（今日作った動画は0本）
+  const keepCap = getSettings().postSafetyPerDay;
+  saveSettings({ postSafetyPerDay: safetyQuota("x").used + 1 });
+  try {
+    const id = await planWith([
+      { time, kind: "promo", platform: "x", project_id: play, type: "other", angle: "遊び方を紹介", reason: "上限", text_only_reason: { kind: "video_cap", note: "動画は下の1本に使う" } },
+      { time, kind: "promo", platform: "x", project_id: play, type: "other", angle: "遊ぶ様子の動画で紹介", reason: "動画" },
+    ]);
+    const rows = db().prepare("SELECT angle, text_only_reason FROM plan_tasks WHERE plan_id = ?").all(id) as { angle: string; text_only_reason: string | null }[];
+    assert.deepEqual(rows, [{ angle: "遊ぶ様子の動画で紹介", text_only_reason: null }]);
+    // 例外の根拠（上限）は確かめられたので、差し戻しの記録は残さない（枠がなくて入らなかっただけ）
+    assert.equal(rejected(play), 0);
+  } finally {
+    saveSettings({ postSafetyPerDay: keepCap });
+  }
 });

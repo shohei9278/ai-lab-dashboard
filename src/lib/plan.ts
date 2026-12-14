@@ -637,14 +637,13 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     t.reason = `${String(t.reason ?? "")}（公開の予約と重ならないよう、${t.time}から${r.hm ?? "今日の予定の外"}にずらした）`;
     t.time = r.hm ?? "";
   }
-  const filtered = out.tasks.filter((t) => {
+  // 予定に入れてよいか（時刻・場所・案件・文字だけの例外の種別など）。枠（改善の回数・X の例外の残り・安全装置・30件）はここでは取らない
+  const allowed = (t: PlanOut["tasks"][number]): boolean => {
     if (!/^\d{2}:\d{2}$/.test(t.time) || t.time <= now.hm) return false;
     if (t.kind === "improve") {
       // 判断からの改善と同じ条件（承認モード・ツールの変更・改善の回数・予算など）に合わない案件は、予定に入れない
       const lp = liveProjects().find((x) => x.id === Number(t.project_id));
-      if (!lp || improves >= 1 || improveBlocked(lp)) return false;
-      improves++;
-      return true;
+      return !!lp && !improveBlocked(lp);
     }
     if (t.kind !== "promo" && t.kind !== "plain") return false;
     const h = Number(t.time.slice(0, 2));
@@ -653,7 +652,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     if (!postAllowed(t.platform, t.kind, t.kind === "promo" ? Number(t.project_id) : null)) return false;
     // 遊ぶツールの X の宣伝を動画なしで出すときは、例外の種別が要り、その根拠を記録と数字で確かめる。確かめられなければ差し戻す（予定から外す。提案箱 #227）
     if (xPlayTextOnly(t)) {
-      // 作る本数の上限（video_cap）は、予定が決まってから下で確かめる（ここで外れる動画の予定を数えないように。PR #429 のレビューの指摘）
+      // 作る本数の上限（video_cap）は、ほかの予定の枠が決まってから下で確かめる（ここで外れる動画の予定を数えないように。PR #429 のレビューの指摘）
       const v = checkTextOnly(Number(t.project_id), t.text_only_reason, null);
       if (!v.ok) {
         rejectTextOnly(t, v.why);
@@ -662,27 +661,47 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
       // 確かめた例外は、表示用の reason とは別に持つ（出したときの記録は、こちらだけを見る。runTask）
       verifiedTextOnly.set(t, v.value);
     }
-    if (t.kind === "promo" && t.platform === "x" && xPlayExempt) {
-      if (xPlayLeft <= 0) return false;
-      xPlayLeft--;
-    }
-    const n = (perPlatform.get(t.platform) ?? 0) + 1;
-    const q = safetyQuota(t.platform);
-    if (q.used + n > q.cap) return false;
-    perPlatform.set(t.platform, n);
     return true;
-  }).slice(0, 30);
-  // 上限（video_cap）の文字だけの例外は、実際に予定に残った、その場で動画を作る予定の数（＋今日作った本数）で確かめる。届かなければ外す
-  const plannedVideos = filtered.filter(isOnDemandVideo).length;
-  const tasks = filtered.filter((t) => {
-    const only = verifiedTextOnly.get(t);
-    if (!only || parseTextOnly(only)?.kind !== "video_cap") return true;
+  };
+  // 枠を取る（取れなければ予定に入れない）
+  let keptCount = 0;
+  const takeSlot = (t: PlanOut["tasks"][number]): boolean => {
+    if (keptCount >= 30) return false;
+    if (t.kind === "improve") {
+      if (improves >= 1) return false;
+      improves++;
+      keptCount++;
+      return true;
+    }
+    const platform = t.platform!;
+    const exempt = t.kind === "promo" && platform === "x" && xPlayExempt;
+    if (exempt && xPlayLeft <= 0) return false;
+    const n = (perPlatform.get(platform) ?? 0) + 1;
+    const q = safetyQuota(platform);
+    if (q.used + n > q.cap) return false;
+    if (exempt) xPlayLeft--;
+    perPlatform.set(platform, n);
+    keptCount++;
+    return true;
+  };
+  // 上限（video_cap）の文字だけの例外は、まだ確かめ終わっていないので、ほかの予定（動画の予定を含む）に先に枠を渡す。
+  // 先に並んだ例外が枠を取り、あとで例外も外れて、動画付きで出せた枠が空くのを防ぐ（PR #429 のレビューの指摘）
+  const isCapException = (t: PlanOut["tasks"][number]) => parseTextOnly(verifiedTextOnly.get(t) ?? null)?.kind === "video_cap";
+  const candidates = out.tasks.filter(allowed);
+  const kept = new Set(candidates.filter((t) => !isCapException(t) && takeSlot(t)));
+  // 上限の例外は、実際に予定に残った、その場で動画を作る予定の数（＋今日作った本数）で確かめる。届かなければ外し、届けば残りの枠に入れる
+  const plannedVideos = [...kept].filter(isOnDemandVideo).length;
+  for (const t of candidates) {
+    if (!isCapException(t)) continue;
     const v = checkTextOnly(Number(t.project_id), t.text_only_reason, plannedVideos);
-    if (v.ok) return true;
-    verifiedTextOnly.delete(t);
-    rejectTextOnly(t, v.why);
-    return false;
-  });
+    if (!v.ok) {
+      verifiedTextOnly.delete(t);
+      rejectTextOnly(t, v.why);
+      continue;
+    }
+    if (takeSlot(t)) kept.add(t);
+  }
+  const tasks = out.tasks.filter((t) => kept.has(t));
 
   const bottleneck = (Object.keys(BOTTLENECK_LABEL) as Bottleneck[]).includes(out.bottleneck) ? out.bottleneck : "other";
   const content: PlanContent = {
