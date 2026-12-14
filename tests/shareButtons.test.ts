@@ -40,7 +40,7 @@ test("ツールを作る決まり: 結果の一文にタグ・URL・「—」を
   assert.match(rules, /ハッシュタグ・URL は入れない（ページが付ける）/);
   assert.match(rules, /「—」「-」「\?」のような記号を入れない/);
   assert.match(rules, /「Xでポスト」と「共有」の2つにし、押したら window\.labShareTo/);
-  assert.match(rules, /window\.labShare を呼んだあとに window\.labShareImage && window\.labShareImage\(その Blob\)/);
+  assert.match(rules, /window\.labShare を呼んだあとに window\.labShareImage && window\.labShareImage\(その Blob, 番号\) で預ける。番号は window\.labShare が返す結果の番号/);
 });
 
 test("ツールの枠の窓口: labShareImage は画像だけをページに預け、labShareTo は X をページに頼み、共有は枠の中で開けなければページに頼む。ページの文とリンクを受け取る", async (t) => {
@@ -73,6 +73,67 @@ test("ツールの枠の窓口: labShareImage は画像だけをページに預�
       { __lab: "share-image", type: "image/png", size: 10, blob: true },
       { __lab: "share-to", kind: "x" },
       { __lab: "share-to", kind: "share" },
+    ]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("ツールの枠の窓口: 結果の番号で、作っている間に次の結果が出た画像を捨て、今の結果の文とリンクが届いているときだけ枠の中で共有を開く（PR #434 の ai-review の指摘）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<iframe id="f" sandbox="allow-scripts"></iframe><script>
+      window.got = [];
+      addEventListener("message", function (e) {
+        var d = e.data; if (!d || typeof d.__lab !== "string") return;
+        if (d.__lab === "share-image") window.got.push({ __lab: d.__lab, size: d.image.size, n: d.n });
+        else if (d.__lab === "share-text") window.got.push({ __lab: d.__lab, text: d.text, n: d.n });
+        else if (d.__lab === "share-to" || d.__lab === "shared") window.got.push(d);
+      });
+    </script>`);
+    // 枠の中の OS の共有の画面を、呼ばれた中身を残すものに差し替える
+    const tool = `<script>
+      window.calls = [];
+      Object.defineProperty(navigator, "share", { configurable: true, value: function (d) { window.calls.push({ text: d.text, url: d.url, files: (d.files || []).map(function (f) { return f.name + ":" + f.size; }) }); return Promise.resolve(); } });
+      Object.defineProperty(navigator, "canShare", { configurable: true, value: function () { return true; } });
+      window.png = function (n) { return new Blob([new Uint8Array(n)], { type: "image/png" }); };
+      window.step1 = function () { window.a = labShare("結果A"); return [window.a, labShareImage(png(10), window.a)]; };
+      window.step2 = function () { labShareTo("share"); };
+      window.step3 = function () { var b = labShare("結果B"); return [b, labShareImage(png(20), window.a)]; };
+    </script>`;
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(tool));
+    await page.waitForTimeout(300);
+    const frame = page.frames()[1];
+    const info = (text: string, n: number) => page.locator("#f").evaluate((el, a) => (el as HTMLIFrameElement).contentWindow!.postMessage({ __lab: "share-info", text: a.text, url: a.url, n: a.n }, "*"), { text, url: URL1, n });
+    // 結果A: 番号1。番号を付けて預けた画像は受け付ける
+    assert.deepEqual(await frame.evaluate("window.step1()"), [1, true]);
+    // ページから結果Aの文とリンクが届いたら、枠の中で画像つきの共有を開く
+    await info("結果A", 1);
+    await page.waitForTimeout(100);
+    await frame.evaluate("window.step2()");
+    await page.waitForTimeout(200);
+    assert.deepEqual(await frame.evaluate("window.calls"), [{ text: "結果A", url: URL1, files: ["result.png:10"] }]);
+    // 結果Aの画像を作っている間に結果B（番号2）が出た: 遅れて届いた結果Aの画像は捨てる
+    assert.deepEqual(await frame.evaluate("window.step3()"), [2, false]);
+    // ページの文とリンクがまだ結果Aのもの（番号1）なら、枠の中では開かず、ページに頼む
+    await frame.evaluate("window.step2()");
+    await page.waitForTimeout(200);
+    assert.equal((await frame.evaluate("window.calls") as unknown[]).length, 1);
+    // 結果Bの文とリンクが届いたら、画像なしで開く（結果Aの画像は付けない）
+    await info("結果B", 2);
+    await page.waitForTimeout(100);
+    await frame.evaluate("window.step2()");
+    await page.waitForTimeout(200);
+    assert.deepEqual((await frame.evaluate("window.calls") as unknown[])[1], { text: "結果B", url: URL1, files: [] });
+    assert.deepEqual(await page.evaluate("window.got"), [
+      { __lab: "share-text", text: "結果A", n: 1 },
+      { __lab: "share-image", size: 10, n: 1 },
+      { __lab: "shared", image: true },
+      { __lab: "share-text", text: "結果B", n: 2 },
+      { __lab: "share-to", kind: "share" },
+      { __lab: "shared", image: false },
     ]);
   } finally {
     await browser.close();

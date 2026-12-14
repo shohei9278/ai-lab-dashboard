@@ -175,18 +175,33 @@ export function ShareButtons({ slug, version, text, results }: { slug: string; v
   };
   const [url, setUrl] = useState("");
   // ツールで結果が出たら、その結果の一文をシェアの本文にする（出ていなければ紹介ページのシェアの文）
-  const [result, setResult] = useState("");
+  // n: 枠が振った結果の番号（toolHtml.ts の labShare）。画像と、枠に渡す文とリンクが、どの結果のものかを見分ける
+  const [result, setResult] = useState({ text: "", n: 0 });
+  const resultN = useRef(0);
+  const [resultNo, setResultNo] = useState<number | null>(null);
   // 新しい結果の一文が来たら、前の結果の画像は捨てる（枠の中でも捨てる。toolHtml.ts）
   const image = useRef<File | null>(null);
   useEffect(() => {
     const on = (e: Event) => {
+      const d = (e as CustomEvent<{ text: string; n: number }>).detail;
       image.current = null;
-      setResult(String((e as CustomEvent).detail ?? "").slice(0, 200));
+      resultN.current = d.n;
+      setResult({ text: String(d.text ?? "").slice(0, 200), n: d.n });
+    };
+    // 枠を作り直したら、前のツールの結果の文と画像を捨てる（ToolFrame）
+    const reset = () => {
+      image.current = null;
+      resultN.current = 0;
+      setResult({ text: "", n: 0 });
+      setResultNo(null);
     };
     window.addEventListener("lab-share-text", on);
-    return () => window.removeEventListener("lab-share-text", on);
+    window.addEventListener("lab-share-reset", reset);
+    return () => {
+      window.removeEventListener("lab-share-text", on);
+      window.removeEventListener("lab-share-reset", reset);
+    };
   }, []);
-  const [resultNo, setResultNo] = useState<number | null>(null);
   useEffect(() => {
     const on = (e: Event) => {
       const i = Number((e as CustomEvent).detail);
@@ -195,10 +210,11 @@ export function ShareButtons({ slug, version, text, results }: { slug: string; v
     window.addEventListener("lab-share-result", on);
     return () => window.removeEventListener("lab-share-result", on);
   }, [results]);
-  // ツールが預けた結果の画像（共有に付ける）
+  // ツールが預けた結果の画像（共有に付ける）。今の結果の番号の画像だけを受け付ける（作っている間に次の結果が出たときの、前の結果の画像は捨てる）
   useEffect(() => {
     const on = (e: Event) => {
-      const b = (e as CustomEvent<Blob>).detail;
+      const { image: b, n } = (e as CustomEvent<{ image: Blob; n: number }>).detail;
+      if (n !== resultN.current) return;
       image.current = new File([b], `${slug}-result.${b.type === "image/jpeg" ? "jpg" : "png"}`, { type: b.type });
     };
     window.addEventListener("lab-share-image", on);
@@ -208,13 +224,13 @@ export function ShareButtons({ slug, version, text, results }: { slug: string; v
   useEffect(() => setUrl(window.location.origin + window.location.pathname), []);
   // 結果の番号が分かっていれば、その結果のシェア画像が出るリンクにする
   const shareUrl = url && resultNo !== null ? `${url}?r=${resultNo}` : url;
-  const post = composeShare(result, text, shareUrl);
+  const post = composeShare(result.text, text, shareUrl);
   const xHref = xIntentUrl(post);
   // ツールにも、同じ文とリンクを渡す
   useEffect(() => {
     if (!shareUrl) return;
-    window.dispatchEvent(new CustomEvent("lab-share-info", { detail: { text: post.share.text, url: shareUrl } }));
-  }, [post.share.text, shareUrl]);
+    window.dispatchEvent(new CustomEvent("lab-share-info", { detail: { text: post.share.text, url: shareUrl, n: result.n } }));
+  }, [post.share.text, shareUrl, result.n]);
   // OS の共有の画面を開く。開けた・断られた（キャンセル）なら true、使えない・失敗なら false
   const nativeShare = async (): Promise<boolean> => {
     if (typeof navigator.share !== "function" || !shareUrl) return false;
