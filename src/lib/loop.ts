@@ -68,7 +68,7 @@ import { recordToolLibWishes } from "./libWishes";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
   db, getSettings, saveSettings,
-  type ApprovalRow, type LessonRow, type LpCandidateRow, type LpVersionRow, type MetricRow, type ProductKind, type ProjectRow, type Stage,
+  type ApprovalRow, type LessonRow, type LpCandidateRow, type LpVersionRow, type MetricRow, type ProductKind, type ProjectRow, type Settings, type Stage,
 } from "./db";
 
 // ---- AIが作るものの形 ----
@@ -4133,11 +4133,19 @@ export async function maybeAutoJudge(projectId: number) {
   // 当たらず、利用率が目標の半分以上なら、ふだんの判断（AI）へ。目標の半分未満なら判断せず、承認なしで撤退にする（ブラウザの中だけで動くツールは公開したまま遊べる）
   // 訪問が少なく判断できないときは、集客をお休みにする（お休みの見直しで、戻すか撤退かを決める。holdReview.ts）
   if (p.aim === "spread" && !p.growth_phase) {
-    const at = spreadJudgeAtMs(p);
-    if (at === null || Date.now() < at) return false;
     // 朝会が始めた試しが開いている間は、試しの判定日時（延ばしたあとも）が過ぎるまで判定しない
     // （提案箱 #105。試しを始めた日に、投稿の効果が出る前の数字で集客お休みになり、試しの答えも宣伝も失われたため）
-    if (openTrialJudgeAtMs(projectId) > Date.now()) return false;
+    const trialOpen = openTrialJudgeAtMs(projectId) > Date.now();
+    // 判定の日より前でも、動画付きの投稿で伸びないと分かったら、早めにお休みにする（earlyRestReason）
+    const early = trialOpen ? null : earlyRestReason(p, s);
+    if (early) {
+      db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
+      restSpread(projectId, early, spreadPlayNote(p));
+      return true;
+    }
+    const at = spreadJudgeAtMs(p);
+    if (at === null || Date.now() < at) return false;
+    if (trialOpen) return false;
     const r = spreadResult(p);
     const visits = spreadVisits(p);
     // 利用率（判定の起点からの遊んだ人 ÷ 訪問）も見る（12/5 に運営者が決めた）
@@ -4346,6 +4354,29 @@ function spreadVisits(p: ProjectRow): number {
 function spreadSince(p: ProjectRow): string | null {
   return [p.published_at ?? backfillPublishedAt(p), p.judged_at, p.resumed_at].filter((x): x is string => !!x).sort().at(-1) ?? null;
 }
+// 「広がる」で、判定の日より前でも、伸びないと分かった案件を早めに集客お休みにする（12/14 に運営者が決めた）
+// #101 は動画付きの X の投稿1件で訪問78人（その後270人超）だったが、ふだんの投稿は1件あたり0〜6人で、伸びない作品にも判定の日（5日）まで宣伝を続けていた
+// 判定の起点（公開・判断・再開）からあとに出した、動画付きの X の投稿（AI・手のどちらも）が、出してから EARLY_REST_POST_HOURS 時間たったものが
+// EARLY_REST_VIDEO_POSTS 件以上あり、どれも訪問が EARLY_REST_POST_VISITS 人未満で、起点からの訪問が判定に要る数（spreadMinVisits）未満なら、早めのお休み
+// （X 以外から人が来ている作品は、起点からの訪問で外す。当たりの数に届いた作品も外す）
+export const EARLY_REST_VIDEO_POSTS = 2;
+export const EARLY_REST_POST_VISITS = 5;
+export const EARLY_REST_POST_HOURS = 24;
+export function earlyRestReason(p: ProjectRow, s: Settings = getSettings()): string | null {
+  if (p.aim !== "spread" || p.growth_phase || p.stage !== "live") return null;
+  const since = spreadSince(p);
+  const posts = db().prepare(
+    `SELECT visits FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted' AND media = 'video' AND posted_at IS NOT NULL
+       AND posted_at <= datetime('now', ?) ${since ? "AND posted_at >= ?" : ""}`,
+  ).all(...[p.id, `-${EARLY_REST_POST_HOURS} hours`, ...(since ? [since] : [])]) as { visits: number }[];
+  if (posts.length < EARLY_REST_VIDEO_POSTS) return null;
+  const best = Math.max(...posts.map((x) => x.visits));
+  if (best >= EARLY_REST_POST_VISITS) return null;
+  const visits = spreadVisits(p);
+  if (visits >= s.spreadMinVisits || spreadResult(p).hit) return null;
+  return `「広がる」の早めの判断: 動画付きの X の投稿を${posts.length}回出したが、1件あたりの訪問がいちばん多くても${best}人（${EARLY_REST_POST_VISITS}人未満）で、判定の起点からの訪問も${visits}人だった`;
+}
+
 // その案件で開いている試しの、いちばん遅い判定日時（UTC のミリ秒）。なければ 0
 function openTrialJudgeAtMs(projectId: number): number {
   const r = db().prepare("SELECT MAX(judge_at) AS at FROM plan_trials WHERE project_id = ? AND status = 'open'").get(projectId) as { at: string | null };
