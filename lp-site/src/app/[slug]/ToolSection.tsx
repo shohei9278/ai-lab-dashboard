@@ -176,8 +176,13 @@ export function ShareButtons({ slug, version, text, results }: { slug: string; v
   const [url, setUrl] = useState("");
   // ツールで結果が出たら、その結果の一文をシェアの本文にする（出ていなければ紹介ページのシェアの文）
   const [result, setResult] = useState("");
+  // 新しい結果の一文が来たら、前の結果の画像は捨てる（枠の中でも捨てる。toolHtml.ts）
+  const image = useRef<File | null>(null);
   useEffect(() => {
-    const on = (e: Event) => setResult(String((e as CustomEvent).detail ?? "").slice(0, 200));
+    const on = (e: Event) => {
+      image.current = null;
+      setResult(String((e as CustomEvent).detail ?? "").slice(0, 200));
+    };
     window.addEventListener("lab-share-text", on);
     return () => window.removeEventListener("lab-share-text", on);
   }, []);
@@ -191,7 +196,6 @@ export function ShareButtons({ slug, version, text, results }: { slug: string; v
     return () => window.removeEventListener("lab-share-result", on);
   }, [results]);
   // ツールが預けた結果の画像（共有に付ける）
-  const image = useRef<File | null>(null);
   useEffect(() => {
     const on = (e: Event) => {
       const b = (e as CustomEvent<Blob>).detail;
@@ -253,7 +257,7 @@ export function ShareButtons({ slug, version, text, results }: { slug: string; v
   });
   useEffect(() => {
     const on = (e: Event) => handle.current(String((e as CustomEvent).detail));
-    const done = () => shared("share-in-tool");
+    const done = (e: Event) => shared((e as CustomEvent<{ image?: boolean }>).detail?.image ? "share-image-in-tool" : "share-in-tool");
     window.addEventListener("lab-share-to", on);
     window.addEventListener("lab-shared", done);
     return () => {

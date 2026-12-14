@@ -23,9 +23,14 @@ test("シェアの文: 結果の一文を本文にし、タグは両方から集
   // 結果がまだなければ、紹介ページのシェアの文を本文にする。タグがなければ本文 → リンク
   assert.equal(composeShare("", "何人連続でアウトにできるか。#野球", URL1).x, `何人連続でアウトにできるか。\n\n${URL1}\n\n#野球`);
   assert.equal(composeShare("", "何人いける？", URL1).x, `何人いける？\n\n${URL1}`);
-  // 文の途中のタグは本文のまま。本文がタグだけなら移さない
+  // 文の途中のタグは本文のまま。空白なしで続くタグも1つずつに分け、同じものは1つにする（PR #434 の ai-review の指摘）
   assert.deepEqual(splitTags("#野球 好きなら一度は"), { body: "#野球 好きなら一度は", tags: [] });
-  assert.deepEqual(splitTags("#野球 #ブラウザゲーム"), { body: "#野球 #ブラウザゲーム", tags: [] });
+  assert.equal(composeShare("結果。#野球#野球", "遊ぶ #野球", URL1).tags, "#野球");
+  // 結果の一文がタグだけなら、本文は紹介ページのシェアの文で補い、タグは重ねない
+  assert.deepEqual(splitTags("#野球 #ブラウザゲーム"), { body: "", tags: ["#野球", "#ブラウザゲーム"] });
+  assert.equal(composeShare("#野球", "何人いける？ #野球", URL1).x, `何人いける？\n\n${URL1}\n\n#野球`);
+  // 本文がどちらも空なら、空の段落を作らない
+  assert.deepEqual(composeShare("#野球", "", URL1).share, { text: "#野球", url: URL1 });
 });
 
 test("ツールを作る決まり: 結果の一文にタグ・URL・「—」を入れず、結果のシェアは Xでポスト・共有の2つ（labShareTo）にし、画像は先に預ける（labShareImage）", () => {
@@ -33,7 +38,7 @@ test("ツールを作る決まり: 結果の一文にタグ・URL・「—」を
   assert.match(rules, /ハッシュタグ・URL は入れない（ページが付ける）/);
   assert.match(rules, /「—」「-」「\?」のような記号を入れない/);
   assert.match(rules, /「Xでポスト」と「共有」の2つにし、押したら window\.labShareTo/);
-  assert.match(rules, /window\.labShareImage && window\.labShareImage\(その Blob\)/);
+  assert.match(rules, /window\.labShare を呼んだあとに window\.labShareImage && window\.labShareImage\(その Blob\)/);
 });
 
 test("ツールの枠の窓口: labShareImage は画像だけをページに預け、labShareTo は X をページに頼み、共有は枠の中で開けなければページに頼む。ページの文とリンクを受け取る", async (t) => {

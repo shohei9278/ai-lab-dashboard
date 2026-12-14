@@ -172,7 +172,7 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
         return;
       }
       if (e.data.__lab === "shared") {
-        window.dispatchEvent(new Event("lab-shared"));
+        window.dispatchEvent(new CustomEvent("lab-shared", { detail: { image: e.data.image === true } }));
         return;
       }
       if (e.data.__lab === "use" && !used.current) {

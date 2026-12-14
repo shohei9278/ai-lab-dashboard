@@ -68,17 +68,19 @@ const ERROR_CATCH = `<script>(function(){var ec=0,es={},q=[];function er(n,l){n=
 // （#86。ゲームの紹介サイトの人が見つけた）。もう入力先なら何もしない（入力欄の文字の入力をじゃましない）。指で触ったとき（キーを使わない）と、右クリック・中クリックでは何もしない（PR #395 の ai-review の指摘）
 // シェア（12/14 に運営者が決めた。#101 で、結果の画面のシェアが文のコピーだけで、ページのメニューのシェアと動きが違った）
 // - labShareImage(画像の Blob): 結果が出たときに、結果の画像を先に預ける（押してから作ると、iPhone では共有の画面が開かないことがある）。png・jpeg・8MB 未満だけ
+//   新しい結果の一文（labShare）が来たら、預けた画像は捨てる（前の結果の画像が、次の結果の共有に付かないように。PR #434 の ai-review の指摘）。なので labShare のあとに預ける
 // - labShareTo("x" | "share"): ツールの「Xでポスト」「共有」のボタンから呼ぶ
 //   - x: 枠からは別のページを開けない（sandbox）ので、ページに頼む（ページが X の投稿画面を開く）
 //   - share: 枠の中で OS の共有の画面を開く（預けた画像があれば付ける。枠には allow="web-share"）。開けない・断られたら、ページに頼む（ページが開くか、シェアの欄を出す）
 // - 文とリンクは、ページが組み立てて {__lab:"share-info"} で渡す（ページのメニューのシェアと同じ文・同じリンクにする。shareCompose.ts）
 const BRIDGE = `<script>(function(){var u=false;function h(){parent.postMessage({__lab:"height",h:Math.ceil(document.documentElement.scrollHeight)},"*")}
 function use(){if(u)return;u=true;parent.postMessage({__lab:"use"},"*")}
-window.labShare=function(t,o){if(typeof t==="string"&&t.trim())parent.postMessage({__lab:"share-text",text:t.trim().slice(0,200),quiet:!!(o&&o.quiet)},"*")};
+var si={text:"",url:""},sim=null;
+window.labShare=function(t,o){if(typeof t==="string"&&t.trim()){sim=null;parent.postMessage({__lab:"share-text",text:t.trim().slice(0,200),quiet:!!(o&&o.quiet)},"*")}};
 window.labResult=function(i,o){if(typeof i==="number"&&i>=0&&i<100&&Math.floor(i)===i)parent.postMessage({__lab:"result",i:i,quiet:!!(o&&o.quiet)},"*")};
-var si={text:"",url:""},sim=null;addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.__lab==="share-info")si={text:String(d.text||"").slice(0,400),url:String(d.url||"").slice(0,300)}});
+addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.__lab==="share-info")si={text:String(d.text||"").slice(0,400),url:String(d.url||"").slice(0,300)}});
 window.labShareImage=function(b){if(b&&typeof b==="object"&&typeof b.size==="number"&&typeof b.type==="string"&&(b.type==="image/png"||b.type==="image/jpeg")&&b.size>0&&b.size<8e6){sim=b;parent.postMessage({__lab:"share-image",image:b},"*")}};
-window.labShareTo=function(k){if(k==="x"){parent.postMessage({__lab:"share-to",kind:"x"},"*");return}if(k!=="share")return;var up=function(){parent.postMessage({__lab:"share-to",kind:"share"},"*")};var d={text:si.text,url:si.url},f=null;try{if(sim)f=new File([sim],"result."+(sim.type==="image/jpeg"?"jpg":"png"),{type:sim.type})}catch(x){}try{if(f&&navigator.canShare&&navigator.canShare({files:[f]}))d.files=[f]}catch(x){}if(!navigator.share||!d.url){up();return}try{navigator.share(d).then(function(){parent.postMessage({__lab:"shared"},"*")},function(x){if(!x||x.name!=="AbortError")up()})}catch(x){up()}};
+window.labShareTo=function(k){if(k==="x"){parent.postMessage({__lab:"share-to",kind:"x"},"*");return}if(k!=="share")return;var up=function(){parent.postMessage({__lab:"share-to",kind:"share"},"*")};var d={text:si.text,url:si.url},f=null;try{if(sim)f=new File([sim],"result."+(sim.type==="image/jpeg"?"jpg":"png"),{type:sim.type})}catch(x){}try{if(f&&navigator.canShare&&navigator.canShare({files:[f]}))d.files=[f]}catch(x){}if(!navigator.share||!d.url){up();return}try{navigator.share(d).then(function(){parent.postMessage({__lab:"shared",image:!!d.files},"*")},function(x){if(!x||x.name!=="AbortError")up()})}catch(x){up()}};
 addEventListener("load",h);if(window.ResizeObserver){new ResizeObserver(h).observe(document.documentElement)}setTimeout(h,300);
 addEventListener("message",function(e){if(e.source===parent&&e.data&&e.data.__lab==="ping")h()});
 var T="button,a,summary,canvas,[role=button],[role=tab],[role=option],[role=slider],[onclick]";var F="input,select,textarea,label";
