@@ -259,14 +259,17 @@ CREATE TABLE IF NOT EXISTS sns_posts (
   visits INTEGER NOT NULL DEFAULT 0,
   conversions INTEGER NOT NULL DEFAULT 0
 );
--- 投稿の専用リンクからの、日ごと（日本時間）の訪問した人と成果（取り込むたびに作り直す。sns.ts の attributePosts）
+-- 投稿の専用リンクから来た人の、日ごと（日本時間）・人ごとの訪問と成果（取り込むたびに作り直す。sns.ts の attributePosts）
 -- 試しの投稿分を、数える日の中だけで数えるため（sns_posts.visits は今までの累計で、全体の数字と期間がずれる。提案箱 #221）
-CREATE TABLE IF NOT EXISTS sns_post_days (
+-- visits: その日にそのリンクから来た訪問の行の数（全体の metrics.visits と同じ単位）。conv: その日のその人の成果の行の数（その投稿に初めて来た日より前の成果は入れない）
+-- 人ごとに残すのは、試しで複数の投稿を合わせるときに、同じ人の同じ日の成果を1回だけ数えるため（PR #426 のレビューの指摘）
+CREATE TABLE IF NOT EXISTS sns_post_hits (
   post_id INTEGER NOT NULL REFERENCES sns_posts(id),
   day TEXT NOT NULL,
-  visitors INTEGER NOT NULL DEFAULT 0,
+  visitor_id TEXT NOT NULL,
+  visits INTEGER NOT NULL DEFAULT 0,
   conv INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (post_id, day)
+  PRIMARY KEY (post_id, day, visitor_id)
 );
 -- 毎日の計画: 毎朝AIが全案件を振り返り、今のネックと今日やること（投稿・ページの改善など）を決める
 CREATE TABLE IF NOT EXISTS daily_plans (
@@ -1062,6 +1065,9 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_trials", "final_post_visits", "INTEGER"], // 判定に回したとき（閉じたとき）の、試しの間の投稿の専用リンクからの訪問・利用（全体の数字と分けて残す。提案箱 #161）
   ["plan_trials", "final_post_conversions", "INTEGER"],
   ["plan_trials", "promo_trial", "INTEGER"], // 1: 宣伝の投稿を評価する試し・0: 直しだけ・空: 判定に回していない。投稿分が0の win を unclear にするのに使う（trials.ts。PR #320 の ai-review の指摘）
+  // 判定に回したとき（閉じたとき）の、数える日より前（投稿の当日）の投稿分（提案箱 #221）。空なら、投稿分（final_post_*）は当日も含む今までの累計で残した前の形
+  ["plan_trials", "final_same_visits", "INTEGER"],
+  ["plan_trials", "final_same_conversions", "INTEGER"],
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
   ["projects", "fun_tags", "TEXT"], // 面白さの置き場・見た目の作り込み・型（funTraits.ts の物差し。JSON。「広がる」の案件だけ。説明と最初の画面から AI が付ける。viralTrends.ts）

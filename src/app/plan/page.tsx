@@ -7,7 +7,7 @@ import { autoPlatforms } from "@/lib/snsApi";
 import { planProgress, recentPlans, todayPlan } from "@/lib/plan";
 import { RequestCount, PlanHistory, PlanSummary, PlanTasks, dayLabel } from "./PlanView";
 import { Replan } from "./PlanActions";
-import { METRIC_LABEL, VERDICT_LABEL, keptStats, listTrials, trialBranches, trialSplitText, trialStats, trialWindow } from "@/lib/trials";
+import { METRIC_LABEL, VERDICT_LABEL, keptSplitText, keptStats, listTrials, trialBranches, trialSplitText, trialStats, trialWindow } from "@/lib/trials";
 
 export const dynamic = "force-dynamic";
 
@@ -74,8 +74,6 @@ export default async function PlanPage() {
               // 判定に回した・終えた試しは、判定の時点（下限を確かめたとき）に残した全体と投稿分で出す（持ち越したあとの訂正で、時点がずれないように。PR #320 の ai-review の指摘）
               const kept = t.started_at ? keptStats(t) : null;
               const st = t.status === "open" && t.started_at && !kept ? trialStats(t) : null; // 開始待ちは、まだ数えていないので数字を出さない
-              // 投稿の当日（数える日の前）の投稿分は、数える日の外なので、判定のあとも変わらない。残した数字の試しにも、今の数字で出す（提案箱 #221）
-              const same = st ?? (kept ? trialStats(t) : null);
               const w = trialWindow(t);
               const badge = t.status === "open" ? (!t.started_at ? "開始待ち" : t.extended ? "判断保留（延長中）" : "判定待ち") : t.verdict ? VERDICT_LABEL[t.verdict] : !t.started_at ? "始めずに終えた" : "判断できなかった";
               const branches = trialBranches(t);
@@ -96,7 +94,7 @@ export default async function PlanPage() {
                   {st ? (
                     <div className="num text-xs text-muted">{trialSplitText(st, { visits: st.postVisits, conversions: st.postConversions }, "（数える日の中）", { visits: st.sameDayVisits, conversions: st.sameDayConversions })}</div>
                   ) : kept ? (
-                    <div className="num text-xs text-muted">{trialSplitText(kept, { visits: kept.postVisits, conversions: kept.postConversions }, "（判定の時点）", same ? { visits: same.sameDayVisits, conversions: same.sameDayConversions } : undefined)}</div>
+                    <div className="num text-xs text-muted">{keptSplitText(kept)}</div>
                   ) : null}
                   {branches.length > 0 && (
                     <div className="mt-2 text-xs">

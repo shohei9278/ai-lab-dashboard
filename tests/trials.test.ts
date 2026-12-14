@@ -582,13 +582,71 @@ test("試し（提案箱 #221）: 夜に投稿した当日の投稿分は、数�
   // 取り込むたびに作り直す（同じ日の行がぶつからない）
   attributePosts(a, views, [{ visitor_id: "a", day: DAY0 }]);
   assert.equal(trialStats(t).sameDayVisits, 3);
+  // 判定に回す前の朝会の材料: 投稿ごとの数字も数える日の中の分（判定のあとの f は入らない。PR #426 のレビューの指摘）
+  assert.match(trialsText([], Date.parse(t.judge_at.replace(" ", "T") + "Z") - 2 * 24 * H), /x「夜の実画面」訪問2・成果0（数える日の中）/);
 
   const now = Date.parse(t.judge_at.replace(" ", "T") + "Z") + H;
   const due = settleDueTrials(now);
   assert.equal(due.length, 1);
   const text = trialsText(due, now);
   assert.match(text, /うち、この間の投稿の専用リンクから: 訪問2・利用0（判定の時点）／それ以外: 訪問4・利用1／投稿の当日（数える日の外）: 訪問3・利用1/);
+  assert.deepEqual([row(t.id).final_same_visits, row(t.id).final_same_conversions], [3, 1], "当日の分も判定に回した時点で残す");
+  // 判定に回したあと（持ち越すあいだ）に取り込み直して当日の利用が消えても、残した当日の分で見る（PR #426 のレビューの指摘）
+  attributePosts(a, views, []);
+  assert.equal(trialStats(t).sameDayConversions, 0);
+  assert.match(trialsText(due, now), /投稿の当日（数える日の外）: 訪問3・利用1/);
   // 数える日の中の投稿分の利用が0でも、当日の利用があれば、win は今までどおり残す（勝ちの判定を前より厳しくしない）
   assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "投稿から利用が出た" }], due, "claude-opus-5-5"), 1);
   assert.equal(row(t.id).verdict, "win");
+});
+
+test("試し（PR #426 のレビューの指摘）: 前の形で残した投稿分（当日も含む累計）は、それ以外と当日の分を出さず、NO_POST_WIN も残した累計で見る", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("前の形");
+  addTrials(1, [{ project_id: a, question: "前の形の試し", change: "投稿", metric: "visits", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  const night = S + 13 * H;
+  deliver(1, a, night);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 'ai', '前の形')").run(a, `old-${a}`, utcText(night));
+  startTrials(night + H);
+  const [t] = openTrials();
+  // 判定に回した時点で、前の形（当日も含む累計）で残した（final_same_* は空）
+  db().prepare("UPDATE plan_trials SET final_visits = 6, final_conversions = 1, final_post_visits = 5, final_post_conversions = 1, promo_trial = 1 WHERE id = ?").run(t.id);
+  attributePosts(a, [{ visitor_id: "a", day: DAY0, source: `old-${a}` }, { visitor_id: "b", day: trialWindow(t)!.from, source: `old-${a}` }], []);
+  const now = Date.parse(t.judge_at.replace(" ", "T") + "Z") + H;
+  const due = settleDueTrials(now);
+  assert.equal(due.length, 1);
+  const text = trialsText(due, now);
+  assert.match(text, /うち、この間の投稿の専用リンクから: 訪問5・利用1（判定の時点の今までの累計。数える日の外も含むので、それ以外は出さない）/);
+  assert.doesNotMatch(text, /それ以外: 訪問/);
+  assert.doesNotMatch(text, /投稿の当日/);
+  assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "投稿から来た" }], due, "claude-opus-5-5"), 1);
+  const d = row(t.id);
+  assert.deepEqual([d.verdict, d.final_post_visits, d.final_same_visits], ["win", 5, null], "前の形の行に、あとから今の当日の分を足さない");
+});
+
+test("試し（PR #426 のレビューの指摘）: 複数の投稿を踏んだ人の同じ利用は1回だけ数え、投稿に来る前の利用は投稿分に入れない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("2つの投稿");
+  addTrials(1, [{ project_id: a, question: "2つの投稿から利用が出るか", change: "投稿2つ", metric: "conversions", judge_after_hours: 24, min_visits: 1, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  const morning = S + H; // 11/28 9:03（日本時間）。昼より前なので、当日から数える
+  deliver(1, a, morning);
+  for (const c of ["p1", "p2"]) db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 'ai', ?)").run(a, `${c}-${a}`, utcText(morning), c);
+  startTrials(morning + H);
+  const [t] = openTrials();
+  const w = trialWindow(t)!;
+  assert.equal(w.from, DAY0);
+  // 全体: 訪問3（x が2つの投稿から・z が p1 から）、利用2（x の1回と、投稿を踏んでいない y の1回）
+  visits(a, DAY0, 3, 2);
+  const views = [
+    { visitor_id: "x", day: DAY0, source: `p1-${a}` },
+    { visitor_id: "x", day: DAY0, source: `p2-${a}` },
+    { visitor_id: "z", day: DAY0, source: `p1-${a}` },
+  ];
+  // z は、投稿の前の日に利用していた（前からの利用者）
+  attributePosts(a, views, [{ visitor_id: "x", day: DAY0 }, { visitor_id: "y", day: DAY0 }, { visitor_id: "z", day: "2026-11-20" }]);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM sns_post_hits WHERE day < ?").get(DAY0) as { n: number }).n, 0, "投稿に来る前の利用は入れない");
+  const s = trialStats(t);
+  assert.deepEqual([s.postVisits, s.otherVisits], [3, 0]);
+  assert.deepEqual([s.postConversions, s.otherConversions, s.sameDayConversions], [1, 1, 0], "x の1回の利用を2つの投稿で2回数えない");
+  assert.deepEqual(s.posts.map((p) => [p.angle, p.visits, p.conversions, p.cumulative]), [["p1", 2, 1, false], ["p2", 1, 1, false]], "投稿ごとの数字は、それぞれの投稿の分");
 });
