@@ -4136,14 +4136,15 @@ export async function maybeAutoJudge(projectId: number) {
     // 朝会が始めた試しが開いている間は、試しの判定日時（延ばしたあとも）が過ぎるまで判定しない
     // （提案箱 #105。試しを始めた日に、投稿の効果が出る前の数字で集客お休みになり、試しの答えも宣伝も失われたため）
     const trialOpen = openTrialJudgeAtMs(projectId) > Date.now();
+    const at = spreadJudgeAtMs(p);
     // 判定の日より前でも、動画付きの投稿で伸びないと分かったら、早めにお休みにする（earlyRestReason）
-    const early = trialOpen ? null : earlyRestReason(p, s);
+    // 判定の日を過ぎていれば、早めのお休みは見ず、ふだんの判定に回す（同じ見回りで重なったときも。PR #435 の ai-review の指摘）
+    const early = trialOpen || at === null || Date.now() >= at ? null : earlyRestReason(p, s);
     if (early) {
       db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
       restSpread(projectId, early, spreadPlayNote(p));
       return true;
     }
-    const at = spreadJudgeAtMs(p);
     if (at === null || Date.now() < at) return false;
     if (trialOpen) return false;
     const r = spreadResult(p);
@@ -4364,11 +4365,13 @@ export const EARLY_REST_POST_VISITS = 5;
 export const EARLY_REST_POST_HOURS = 24;
 export function earlyRestReason(p: ProjectRow, s: Settings = getSettings()): string | null {
   if (p.aim !== "spread" || p.growth_phase || p.stage !== "live") return null;
+  // 判定の起点が分からなければ、どの投稿が起点のあとか分からないので見送る（PR #435 の ai-review の指摘）
   const since = spreadSince(p);
+  if (!since) return null;
   const posts = db().prepare(
     `SELECT visits FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted' AND media = 'video' AND posted_at IS NOT NULL
-       AND posted_at <= datetime('now', ?) ${since ? "AND posted_at >= ?" : ""}`,
-  ).all(...[p.id, `-${EARLY_REST_POST_HOURS} hours`, ...(since ? [since] : [])]) as { visits: number }[];
+       AND posted_at <= datetime('now', ?) AND posted_at >= ?`,
+  ).all(p.id, `-${EARLY_REST_POST_HOURS} hours`, since) as { visits: number }[];
   if (posts.length < EARLY_REST_VIDEO_POSTS) return null;
   const best = Math.max(...posts.map((x) => x.visits));
   if (best >= EARLY_REST_POST_VISITS) return null;

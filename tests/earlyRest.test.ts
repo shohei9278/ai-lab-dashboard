@@ -78,3 +78,20 @@ test("早めのお休み: 次のときは見送る（判定の日まで待つ）
   assert.equal(await maybeAutoJudge(trial), false);
   assert.equal(stage(trial), "live");
 });
+
+test("早めのお休み: 判定の日を過ぎていれば、早めのお休みは見ず、ふだんの判定に回す。判定の起点が分からなければ見送る（PR #435 の ai-review の指摘）", async () => {
+  // 判定の日（初めの値は公開から3日）を過ぎた作品は、条件がそろっていても早めのお休みにしない
+  const past = add(5);
+  post(past, 40, 0);
+  post(past, 30, 1);
+  metrics(past, 3, 1);
+  await maybeAutoJudge(past);
+  assert.doesNotMatch(getProject(past)!.hold_reason ?? "", /早めの判断/);
+  // 公開・判断・再開の日時が分からない作品は見送る（どの投稿が起点のあとか分からない）
+  const unknown = Number(db().prepare(
+    "INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, public_slug) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'auto', 'spread', 'p' || abs(random()))",
+  ).run().lastInsertRowid);
+  post(unknown, 40, 0);
+  post(unknown, 30, 0);
+  assert.equal(earlyRestReason(getProject(unknown)!), null);
+});
