@@ -43,11 +43,11 @@ test("見た目の確かめ: いちばん大きく見えるものの作り込み
   assert.equal(parseLook(ans(), 0)?.hero, undefined, "答えになければ分からないとして扱う");
   for (const bad of [4, -1, 2.5, "1"]) assert.equal(parseLook(ans(bad), 0)?.hero, null, `${String(bad)}: 分からないとして、ほかの答えは使う`);
   assert.equal(HERO_MIN, 2);
-  assert.deepEqual(lookGaps({ scores: S, checks: [], hero: 1 }, null), [HERO_GAP]);
-  assert.deepEqual(lookGaps({ scores: S, checks: [], hero: 0 }, null), [HERO_GAP]);
-  assert.deepEqual(lookGaps({ scores: S, checks: [], hero: 2 }, null), []);
-  assert.deepEqual(lookGaps({ scores: S, checks: [], hero: null }, null), []);
-  assert.deepEqual(lookGaps({ scores: S, checks: [] }, null), []);
+  assert.deepEqual(lookGaps({ scores: S, checks: [], hero: 1 }), [HERO_GAP]);
+  assert.deepEqual(lookGaps({ scores: S, checks: [], hero: 0 }), [HERO_GAP]);
+  assert.deepEqual(lookGaps({ scores: S, checks: [], hero: 2 }), []);
+  assert.deepEqual(lookGaps({ scores: S, checks: [], hero: null }), []);
+  assert.deepEqual(lookGaps({ scores: S, checks: [] }), []);
   const keep = process.env.ANTHROPIC_API_KEY;
   process.env.ANTHROPIC_API_KEY = "test";
   try {
