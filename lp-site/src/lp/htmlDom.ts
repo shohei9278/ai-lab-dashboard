@@ -102,6 +102,11 @@ export function takeSharedScript(html: string): { html: string; json: string | n
   return takeJsonScript(html, "lab-shared", "共有の保存の決まり");
 }
 
+// ツールを作った側が書く、紹介ページの文（<script type="application/json" id="lab-page">{...}</script>）を取り出す（ダッシュボードの toolPage.ts）
+export function takePageScript(html: string): { html: string; json: string | null; error?: string } {
+  return takeJsonScript(html, "lab-page", "紹介ページの文");
+}
+
 // id の付いた JSON の script を1つだけ取り出し、その要素を除いた HTML（ほかの部分は1文字も変えない）も返す
 function takeJsonScript(html: string, id: string, label: string): { html: string; json: string | null; error?: string } {
   const tags = elementsOf(parseFragment(html, { sourceCodeLocationInfo: true })).filter((el) => el.tagName === "script" && attrOf(el, "id") === id);
