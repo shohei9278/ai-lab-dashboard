@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { devRequestText, prepareLp, startDevUpload, toolPageForReview } from "../src/lib/loop";
+import { devRequestText, lpReviewPrompt, prepareLp, startDevUpload, toolPageForReview } from "../src/lib/loop";
 import { parseToolPageTexts, TOOL_PAGE_LIMITS, TOOL_PAGE_LISTS, withToolPageTexts } from "../src/lib/toolPage";
 import { normalizeLp, type Lp } from "../lp-site/src/lp/content";
 import { takePageScript } from "../lp-site/src/lp/htmlDom";
@@ -70,6 +70,20 @@ test("文のチェックには、シェアの文も渡す（ページに出な�
   const page = { headline: "h", subheadline: "s", cta: "c", pains: [], features: [], faq: [] } as Lp;
   assert.equal(toolPageForReview(page, "そのまま投稿できる").shareText, "そのまま投稿できる");
   assert.equal("shareText" in toolPageForReview(page), false);
+});
+
+test("文のチェックに、ツールを作った側が書いた欄を伝え、動きの説明を画面の文字にないだけで止めないようにする（#101 の第4版。12/14）", () => {
+  const P = { kind: "tool", target: "t", solution: "s" } as const;
+  const page = { headline: "時速100マイルの打球をさばく", subheadline: "s", cta: "c", pains: [], features: [{ title: "帯", body: "帯は打者が進むほど細くなります" }], faq: [] } as Lp;
+  const facts = { text: "押して離すと送球", cut: false };
+  const withMaker = lpReviewPrompt(P, page, undefined, facts, ["headline", "features"]).user;
+  assert.match(withMaker, /次の欄は、ツールを作った側（ツールのコードを書いた本人）が書いた文: headline（見出し）・features（できること）/);
+  assert.match(withMaker, /ツールの中身にないというだけの理由では指摘しない/);
+  // 食い違い・誇大・架空の実績は、今までどおり見る
+  assert.match(withMaker, /ツールの中身と食い違うこと[^。]*誇大な約束・架空の実績・実在の人物や作品は、今までどおり指摘する/);
+  // AI が書いた文（作った側の欄がない）には付けない
+  assert.doesNotMatch(lpReviewPrompt(P, page, undefined, facts).user, /ツールを作った側/);
+  assert.doesNotMatch(lpReviewPrompt(P, page, undefined, facts, []).user, /ツールを作った側/);
 });
 
 test("紹介ページの文を重ねる: 書いた欄だけ置き換え、見た目と書かなかった欄は AI のまま。特徴のアイコンは同じ順番で引き継ぐ", () => {
