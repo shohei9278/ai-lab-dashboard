@@ -96,8 +96,8 @@ test("結果の知らせ: quiet を付けると、ページへの知らせに qu
     await page.frames()[1].evaluate("window.run()");
     await page.waitForTimeout(200);
     assert.deepEqual(await page.evaluate("window.got"), [
-      { __lab: "share-text", text: "一文A", quiet: false },
-      { __lab: "share-text", text: "一文B", quiet: true },
+      { __lab: "share-text", text: "一文A", n: 1, quiet: false },
+      { __lab: "share-text", text: "一文B", n: 2, quiet: true },
       { __lab: "result", i: 2, quiet: false },
       { __lab: "result", i: 3, quiet: true },
     ]);

@@ -36,6 +36,8 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   const apiBusy = useRef(new WeakSet<object>());
   const recordBusy = useRef(new WeakSet<object>());
   const ref = useRef<HTMLIFrameElement>(null);
+  // シェアの文とリンク（ページが組み立てたもの）。枠を作り直したときに渡し直すため、最後のものを覚えておく
+  const shareInfo = useRef<{ text: string; url: string; n: number } | null>(null);
   const [height, setHeight] = useState(480);
   // 縮めて収めるときの、枠（外の箱）の大きさ。測るまでは縮めない
   const box = useRef<HTMLDivElement>(null);
@@ -70,6 +72,11 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
   const libsReady = !libKey || (libs?.key === libKey && "src" in libs);
   // 枠の中身（srcDoc）ごとに作り直す。中身が入れ替わったら、前のツールの許可・受け取り・待っている頼みを片付ける
   const doc = libsReady ? wrapToolHtml(html, { data, fonts, illustration, images, fill, libs: libs && "src" in libs ? libs.src : undefined }) : "";
+  // 枠を作り直したら、前のツールの結果の文と画像を、ページのシェアのボタンでも捨てる（新しい枠は結果の番号を0から振り直す。PR #434 の ai-review の指摘）
+  useEffect(() => {
+    shareInfo.current = null;
+    window.dispatchEvent(new Event("lab-share-reset"));
+  }, [doc]);
   const gate = useRef<ReturnType<typeof motionGate> | null>(null);
   // 遊びの深さ（公開サイトで onDepth があるときだけ）。中身が入れ替わったら、測り直す
   const depthCb = useRef(onDepth);
@@ -150,7 +157,8 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
       // 中身を確かめた知らせのときだけ知らせる（本文のない・番号の形が違う知らせでは、欄を開かない。PR #113 の ai-review の指摘）
       const shown = () => { if (!e.data.quiet) window.dispatchEvent(new Event("lab-result-shown")); };
       if (e.data.__lab === "share-text" && typeof e.data.text === "string" && e.data.text.trim()) {
-        window.dispatchEvent(new CustomEvent("lab-share-text", { detail: e.data.text.slice(0, 200) }));
+        // n: 枠が振った結果の番号（toolHtml.ts の labShare）。画像と文が、どの結果のものかを見分ける
+        window.dispatchEvent(new CustomEvent("lab-share-text", { detail: { text: e.data.text.slice(0, 200), n: Number.isInteger(e.data.n) ? e.data.n : 0 } }));
         depth.current?.result(Date.now(), "share");
         shown();
       }
@@ -160,15 +168,37 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
         depth.current?.result(Date.now(), "result", e.data.i);
         shown();
       }
+      // シェア（toolHtml.ts の labShareImage・labShareTo）。動きはシェアのボタン（ShareButtons）がする
+      if (e.data.__lab === "share-image" && e.data.image instanceof Blob && /^image\/(png|jpeg)$/.test(e.data.image.type) && e.data.image.size < 8e6) {
+        window.dispatchEvent(new CustomEvent("lab-share-image", { detail: { image: e.data.image, n: Number.isInteger(e.data.n) ? e.data.n : 0 } }));
+        return;
+      }
+      if (e.data.__lab === "share-to" && (e.data.kind === "x" || e.data.kind === "share")) {
+        window.dispatchEvent(new CustomEvent("lab-share-to", { detail: e.data.kind }));
+        return;
+      }
+      if (e.data.__lab === "shared") {
+        window.dispatchEvent(new CustomEvent("lab-shared", { detail: { image: e.data.image === true } }));
+        return;
+      }
       if (e.data.__lab === "use" && !used.current) {
         used.current = true;
         onUse?.();
       }
     }
     window.addEventListener("message", onMessage);
+    // シェアの文とリンク（ShareButtons が組み立てる）を、枠の中の labShareTo に渡す。枠を作り直したときは、読み込みのときに渡し直す（iframe の onLoad）
+    const onInfo = (ev: Event) => {
+      shareInfo.current = (ev as CustomEvent<{ text: string; url: string; n: number }>).detail;
+      ref.current?.contentWindow?.postMessage({ __lab: "share-info", ...shareInfo.current }, "*");
+    };
+    window.addEventListener("lab-share-info", onInfo);
     // 受け取れるようになる前に枠が読み込まれていると、最初の高さの知らせを取りこぼすので、今の高さを聞き直す
     ref.current?.contentWindow?.postMessage({ __lab: "ping" }, "*");
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener("lab-share-info", onInfo);
+    };
   }, [onUse, onError, storeKey, askAi, askShared, askApi, askRecord]);
 
   return (
@@ -188,8 +218,10 @@ export function ToolFrame({ html, title, onUse, onDepth, onError, data, fonts, i
       ref={ref}
       title={title}
       sandbox="allow-scripts allow-downloads"
-      allow="clipboard-write; accelerometer; gyroscope"
+      // web-share: ツールの「共有」ボタンから、枠の中で OS の共有の画面を開く（toolHtml.ts の labShareTo）
+      allow="clipboard-write; accelerometer; gyroscope; web-share"
       srcDoc={doc}
+      onLoad={() => { if (shareInfo.current) ref.current?.contentWindow?.postMessage({ __lab: "share-info", ...shareInfo.current }, "*"); }}
       style={
         scaled && scaled.scale < 1
           ? { width: scaled.width, height: scaled.height, border: 0, display: "block", transform: `scale(${scaled.scale})`, transformOrigin: "0 0" }

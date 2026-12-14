@@ -34,9 +34,13 @@ export function ResultSheet({ slug, version, shareText, results, others, menu }:
     };
     // ツールが「静かに」知らせた結果（遊びが続くツールの途中の結果。labShare(…, { quiet: true })）では開かない（ToolFrame が lab-result-shown を流さない）
     window.addEventListener("lab-result-shown", on);
+    // ツールの中の「Xでポスト」「共有」で、X の画面・共有の画面を開けなかったときは、この欄を開いて、ここのボタンを押してもらう（ShareButtons）
+    const open = () => { setSeen(true); setOpen(true); };
+    window.addEventListener("lab-share-open", open);
     return () => {
       clearTimeout(timer);
       window.removeEventListener("lab-result-shown", on);
+      window.removeEventListener("lab-share-open", open);
     };
   }, []);
   useEffect(() => {
