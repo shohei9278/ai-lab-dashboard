@@ -27,5 +27,10 @@ export function composeShare(resultLine: string, shareText: string, url: string)
   return { body, tags, x, share: { text: [body, tags].filter(Boolean).join("\n\n"), url } };
 }
 
+// 運営の X のアカウント（@なし。ダッシュボードの設定「snsAccount」と同じ）
+// 遊んだ人の投稿に「via @…」を付け、広がった投稿からアカウントへたどれるようにする（12/14 に運営者が決めた。広がってもフォローにつながりにくかったため）
+export const X_VIA = "hitoride_app";
+
 // X の投稿画面の URL（リンクも本文に入れて渡す。url で別に渡すと、X が本文の最後（ハッシュタグの後ろ）に付けるため）
-export const xIntentUrl = (post: SharePost) => `https://x.com/intent/post?text=${encodeURIComponent(post.x)}`;
+export const xIntentUrl = (post: SharePost, via = X_VIA) =>
+  `https://x.com/intent/post?text=${encodeURIComponent(post.x)}${via ? `&via=${encodeURIComponent(via)}` : ""}`;

@@ -19,7 +19,9 @@ test("シェアの文: 結果の一文を本文にし、タグは両方から集
   // OS の共有は、本文とタグを text、リンクを url で渡す
   assert.deepEqual(post.share, { text: "三塁手で連続アウト0人。最後はふつうの打者のゴロでセーフ。\n\n#三塁手30人連続アウト #野球", url: URL1 });
   // X には、リンクも本文に入れて渡す（url で別に渡すと、X がタグの後ろに付ける）
-  assert.equal(xIntentUrl(post), `https://x.com/intent/post?text=${encodeURIComponent(post.x)}`);
+  // 運営のアカウントを via で付ける（遊んだ人の投稿に「via @hitoride_app」と出る）
+  assert.equal(xIntentUrl(post), `https://x.com/intent/post?text=${encodeURIComponent(post.x)}&via=hitoride_app`);
+  assert.equal(xIntentUrl(post, ""), `https://x.com/intent/post?text=${encodeURIComponent(post.x)}`);
   // 結果がまだなければ、紹介ページのシェアの文を本文にする。タグがなければ本文 → リンク
   assert.equal(composeShare("", "何人連続でアウトにできるか。#野球", URL1).x, `何人連続でアウトにできるか。\n\n${URL1}\n\n#野球`);
   assert.equal(composeShare("", "何人いける？", URL1).x, `何人いける？\n\n${URL1}`);
