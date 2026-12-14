@@ -42,6 +42,8 @@ import { channelRows, funnel, funnelVersions } from "@/lib/funnel";
 import { eventDetails } from "@/lib/eventDetails";
 import { SnsPosts } from "./SnsPosts";
 import { PlayVideos } from "./PlayVideos";
+import { ListingKitCard } from "./ListingKitCard";
+import { listingKit } from "@/lib/listingKit";
 import { listPlayVideos } from "@/lib/playVideo";
 import { listPosts, postLink } from "@/lib/sns";
 import { projectCost } from "@/lib/cost";
@@ -114,6 +116,8 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
   });
   // 毎回承認モードで、あなたが最初に承認するまでは、アイデアの作者を伏せる（先入観にならないように）。自動で進む案件は伏せない
   const authorHidden = !p.demo && p.mode === "manual" && !db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status != 'pending'").get(p.id);
+  // 掲載の申込みに貼る一式（運営者だけ。公開中の動くツールだけ。listingKit.ts）
+  const listing = owner ? await listingKit(p) : null;
   const journey = <ProjectJourney steps={projectJourney(p, { author: authorHidden ? null : modelInfo(p.idea_model ?? p.model_id).label, convNoun: conv.noun })} />;
 
   return (
@@ -446,6 +450,8 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           })}
         />
       )}
+
+      {owner && listing && <ListingKitCard items={listing} />}
 
       {p.public_slug && ["live", "hold", "lp", "deciding", "continued"].includes(p.stage) && (
         <SnsPosts
