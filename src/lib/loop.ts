@@ -2549,11 +2549,13 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   const written = await writeLp(p, opts.instruction, opts.keepCore, undefined, "LP作成", undefined, toolExceptionTexts(tool.html) || undefined, toolCaveatTexts(tool.html) || undefined);
   // ツールを作った側が紹介ページの文を添えたら、書いた欄はその文にする（見た目・イラスト・書かなかった欄は AI のまま。toolPage.ts）
   // 文のチェック（reviewLp）は、重ねたあとの文で、今までどおり行う
-  const { shareText, ...page } = opts.page ? withToolPageTexts(written, opts.page) : written;
+  const { shareText: givenShare, ...page } = opts.page ? withToolPageTexts(written, opts.page) : written;
+  // 保存するシェアの文をチェックの前に決め、同じ文をチェックにも渡す（前の版の文や見出しで補ったときも、今のツールで見直す。PR #421 の ai-review の指摘）
+  const shareText = givenShare ?? before?.tool?.shareText ?? page.headline;
   const pageReview = await reviewLp(p, toolPageForReview(page, shareText), opts.keepCore ? before : undefined, tool.html);
   // 紹介ページの文の指摘には「紹介ページ: 」を付けて、ツールの指摘と分ける（じっくり案件で、紹介ページだけを直せるように）
   let review: Review = { ok: tool.review.ok && pageReview.ok, issues: [...tool.review.issues, ...pageReview.issues.map((x) => `紹介ページ: ${x}`)] };
-  let lp: Lp = normalizeLp({ ...page, preview: undefined, tool: { html: tool.html, shareText: shareText ?? before?.tool?.shareText ?? page.headline, fonts: true, results: toolResultsOf(tool.html), ...(tool.deep ?? {}), ...(images ? { images } : {}) } });
+  let lp: Lp = normalizeLp({ ...page, preview: undefined, tool: { html: tool.html, shareText, fonts: true, results: toolResultsOf(tool.html), ...(tool.deep ?? {}), ...(images ? { images } : {}) } });
   // 理由を分けて出す（文字数は normalizeLp の判定と同じ数え方。PR #180 の ai-review の指摘）
   if (!lp.tool) throw new Error(!tool.html.trim() ? "ツールが空のため保存できませんでした" : `ツールが大きすぎるため保存できませんでした（${tool.html.length.toLocaleString("en-US")}文字。${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）`);
   if (tool.deep?.data && !lp.tool.data) throw new Error("じっくり案件のデータが大きすぎるため保存できませんでした");

@@ -104,6 +104,8 @@ test("紹介ページの文: 依頼文に書き方を入れ、ツールを入れ
   assert.match(text, /## 紹介ページの文（任意。添えるのがおすすめ）/);
   assert.match(text, /id="lab-page"/);
   assert.match(text, /ツールの画面に出る言葉・ボタンの名前/);
+  // 各項目の文字数の上限も書く（断られてから書き直さないように。PR #421 の ai-review の指摘）
+  assert.match(text, /steps（使い方の手順[^）]*title 40文字・body 160文字まで）/);
   // 紹介ページの指摘は、ツールのコードではなく lab-page で直すよう伝える
   assert.match(devRequestText(id, "## 一言で\n割る", "1. 紹介ページ: 「そのまま投稿」とあるが、コピーするだけ"), /ツールのコードでは直さない。文の指摘.*は、下の「紹介ページの文」（lab-page）で/);
   const tool = `<button id="b">割る</button><script>document.getElementById('b').onclick=()=>{}</script>`;
