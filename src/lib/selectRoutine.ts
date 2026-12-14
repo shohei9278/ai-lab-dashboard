@@ -475,6 +475,10 @@ export async function autoSelectRoutine(opts: { fetchImpl?: Fetch; now?: number 
 }
 
 // 選んでいる途中の依頼（ライブの「作業中」に出す。入れた直後に本番が入れ替わらないように）
-export function selectsWorking(now = Date.now()): { id: number; since: number }[] {
-  return jobsIn("waiting").filter((j) => working(j, now)).map((j) => ({ id: j.id, since: atMs(j.routine_at!) }));
+// 案件になる前の作業なので、ライブ・「AIが作業中」・オフィスには、案件の一覧ではなく作業の一覧（activities）として出す（12/14 に運営者が決めた。動いているのが見えにくかった）
+// 本番の「作業中」（/api/live の activities）にも入るので、選んでいる間はマージを待つ
+export function selectsWorking(now = Date.now()): { id: number; since: number; count: number }[] {
+  return jobsIn("waiting").filter((j) => working(j, now)).map((j) => ({ id: j.id, since: atMs(j.routine_at!), count: ctxOf(j).candidates.length }));
 }
+export const SELECT_WORKING_TITLE = "アイデア会議の選考（クラウドの Claude Code）";
+export const selectWorkingText = (count: number) => `${count}件の案を調べて、案件にする案を選んでいます`;

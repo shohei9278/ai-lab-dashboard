@@ -7,6 +7,8 @@ import { decide, getProject, makeIdeaProjects, slotCounts, type Candidate, type 
 import { autoSelectRoutine, finishSelectJobs, holdBatch, holdSelectJob, holdableBatch, queueSelectJob, releaseHeld, selectJob, selectRoutineOn, type SelectJob } from "../src/lib/selectRoutine";
 import { pendingApprovals } from "../src/lib/views";
 import { proxy } from "../src/proxy";
+import { liveSnapshot } from "../src/lib/live";
+import { GET as activityGET } from "../src/app/api/activity/route";
 import { NextRequest } from "next/server";
 
 // アイデア会議の案を、クラウドの Claude Code（ルーティン「案を選ぶ」）に調べて選んでもらう（12/13 に運営者が決めた）
@@ -300,4 +302,15 @@ test("案を選ぶルーティン: 会議室から、案件にしなかった3�
   assert.match(holdableBatch("m2")!, /3日より前/);
   db().prepare("INSERT INTO idea_candidates (at, batch_id, label, author_model, title, payload, avg_score, selected, practice) VALUES (datetime('now'), 'm3', 'A', 'gpt-6.2-sol', '選んだ案', '{}', 7, 1, 0)").run();
   assert.match(holdableBatch("m3")!, /もう案件を作って/);
+});
+
+test("案を選ぶルーティン: 選んでいる間は、ライブ・「AIが作業中」の作業の一覧に出る（本番の作業中にも入る）", async () => {
+  db().prepare("DELETE FROM select_jobs").run();
+  await asked();
+  const acts = liveSnapshot().activities.filter((a) => a.key.startsWith("select-"));
+  assert.equal(acts.length, 1);
+  assert.match(acts[0].title, /アイデア会議の選考/);
+  assert.match(Object.values(acts[0].steps)[0], /4件の案を調べて/);
+  const items = (await (await activityGET()).json()) as { items: { key: string; detail: string }[] };
+  assert.ok(items.items.some((i) => i.key.startsWith("s") && /案件にする案を選んで/.test(i.detail)));
 });
