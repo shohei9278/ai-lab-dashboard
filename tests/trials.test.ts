@@ -650,3 +650,49 @@ test("試し（PR #426 のレビューの指摘）: 複数の投稿を踏んだ�
   assert.deepEqual([s.postConversions, s.otherConversions, s.sameDayConversions], [1, 1, 0], "x の1回の利用を2つの投稿で2回数えない");
   assert.deepEqual(s.posts.map((p) => [p.angle, p.visits, p.conversions, p.cumulative]), [["p1", 2, 1, false], ["p2", 1, 1, false]], "投稿ごとの数字は、それぞれの投稿の分");
 });
+
+test("試し（PR #426 のレビューの指摘）: 午前に届いて当日から数える試しでは、試しを作った前の日の投稿分を「投稿の当日」に入れず、それだけで win を通さない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("翌朝に届く");
+  addTrials(1, [{ project_id: a, question: "翌朝に届いた変更で利用が出るか", change: "投稿と直し", metric: "conversions", judge_after_hours: 24, min_visits: 1, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  // 試しを作った日（11/28）の夜に同じ案件の投稿が出て、変更が届いたのは翌朝（11/29 9:03。昼より前なので、11/29 から数える）
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 'ai', '前の日の投稿')").run(a, `prev-${a}`, utcText(S + 13 * H));
+  const next = S + 25 * H;
+  deliver(1, a, next);
+  startTrials(next + H);
+  const [t] = openTrials();
+  const w = trialWindow(t)!;
+  assert.equal(w.from, "2026-11-29");
+  visits(a, w.from, 5, 0);
+  // 前の日（11/28）の利用は、数える日にも投稿の当日にも入らない
+  attributePosts(a, [{ visitor_id: "a", day: DAY0, source: `prev-${a}` }, { visitor_id: "b", day: w.from, source: `prev-${a}` }], [{ visitor_id: "a", day: DAY0 }]);
+  const s = trialStats(t);
+  assert.deepEqual([s.postVisits, s.postConversions, s.sameDayVisits, s.sameDayConversions], [1, 0, 0, 0]);
+  const now = Date.parse(t.judge_at.replace(" ", "T") + "Z") + H;
+  const due = settleDueTrials(now);
+  assert.equal(due.length, 1);
+  assert.doesNotMatch(trialsText(due, now), /投稿の当日/);
+  assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "利用が出た" }], due, "claude-opus-5-5"), 1);
+  assert.equal(row(t.id).verdict, "unclear", "前の日の利用だけで NO_POST_WIN を避けない");
+});
+
+test("試し（PR #426 のレビューの指摘）: 全体の数字を残す前の形で投稿分だけ残した試しは、残した投稿分で NO_POST_WIN を見る", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("投稿分だけ残した");
+  addTrials(1, [{ project_id: a, question: "投稿分だけ残した試し", change: "投稿", metric: "conversions", judge_after_hours: 24, min_visits: 1, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  const night = S + 13 * H;
+  deliver(1, a, night);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 'ai', '投稿分だけ')").run(a, `postonly-${a}`, utcText(night));
+  startTrials(night + H);
+  const [t] = openTrials();
+  // 判定に回した時点で、投稿分だけを残した（final_visits と final_same_* は空。提案箱 #161 の形）。そのあとの取り込みで投稿からの利用は0になった
+  db().prepare("UPDATE plan_trials SET final_post_visits = 2, final_post_conversions = 1 WHERE id = ?").run(t.id);
+  attributePosts(a, [{ visitor_id: "a", day: trialWindow(t)!.from, source: `postonly-${a}` }], []);
+  assert.equal(trialStats(t).postConversions, 0);
+  const now = Date.parse(t.judge_at.replace(" ", "T") + "Z") + H;
+  const due = settleDueTrials(now);
+  assert.equal(due.length, 1);
+  assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "投稿から利用が出た" }], due, "claude-opus-5-5"), 1);
+  const d = row(t.id);
+  assert.deepEqual([d.verdict, d.final_post_conversions, d.final_same_conversions], ["win", 1, null], "残した投稿の利用1件で見て、前の形に当日の分を足さない");
+});

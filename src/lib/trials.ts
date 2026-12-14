@@ -147,9 +147,12 @@ export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "star
   let sameDayVisits = 0, sameDayConversions = 0;
   if (counted.length) {
     const ids = counted.map(() => "?").join(", ");
+    // 投稿の当日として別に出すのは、昼以降に届いて翌日から数えるルールで外した、届いた日だけ（それより前の日・昼より前に届いた試しの前の日は数えない。PR #426 のレビューの指摘）
+    const startDay = jstDay(new Date(ms(t.started_at!)));
+    const lo = !isLegacy(t) && startDay < w.from ? startDay : w.from;
     // 訪問の行は、どれか1つの投稿のリンクから来たものなので、足すだけで重ならない。利用は、同じ人の同じ日の分を投稿のあいだで1回だけ数える
-    const days = db().prepare(`SELECT day, SUM(v) AS v, SUM(c) AS c FROM (SELECT day, visitor_id, SUM(visits) AS v, MAX(conv) AS c FROM sns_post_hits WHERE post_id IN (${ids}) AND day <= ? GROUP BY day, visitor_id) GROUP BY day`)
-      .all(...counted, w.to) as { day: string; v: number; c: number }[];
+    const days = db().prepare(`SELECT day, SUM(v) AS v, SUM(c) AS c FROM (SELECT day, visitor_id, SUM(visits) AS v, MAX(conv) AS c FROM sns_post_hits WHERE post_id IN (${ids}) AND day >= ? AND day <= ? GROUP BY day, visitor_id) GROUP BY day`)
+      .all(...counted, lo, w.to) as { day: string; v: number; c: number }[];
     for (const d of days) {
       if (d.day < w.from) {
         sameDayVisits += d.v;
@@ -187,9 +190,6 @@ export const keptStats = (t: Pick<TrialRow, KeptCols>): KeptStats | null =>
       sameDayVisits: t.final_same_visits ?? 0, sameDayConversions: t.final_same_conversions ?? 0, legacy: t.final_same_visits === null }
     : null;
 const readKept = (id: number) => db().prepare("SELECT final_visits, final_conversions, final_post_visits, final_post_conversions, final_same_visits, final_same_conversions FROM plan_trials WHERE id = ?").get(id) as Pick<TrialRow, KeptCols> | undefined;
-// 見る数字のうち、投稿の専用リンクから来た分（判定の時点に残したもの。投稿の当日の分も足す）。前の形は、残した累計（当日も含む）のまま
-export const keptPostMetric = (k: KeptStats, metric: TrialMetric): number =>
-  metric === "conversions" ? k.postConversions + (k.legacy ? 0 : k.sameDayConversions) : k.postVisits + (k.legacy ? 0 : k.sameDayVisits);
 // 判定の時点に残した数字の、投稿分とそれ以外の内訳の文
 // 前の形は、投稿分が当日も含む累計で、数える日だけの全体から引くと「それ以外」が小さく出るので、「それ以外」と当日の分は書かない（PR #426 のレビューの指摘）
 export const keptSplitText = (k: KeptStats): string =>
@@ -335,7 +335,11 @@ export function applyTrialResults(raw: unknown, due: TrialRow[], model: string):
     const s = k ?? trialStats(t);
     // 投稿の当日（数える日の前）の投稿分も足して見る（数える日の中だけにして、勝ちの判定を前より厳しくしないため。提案箱 #221）
     // 当日の分も判定に回した時点に残した値で見る（持ち越すあいだの取り込みで変わらないように。PR #426 のレビューの指摘）
-    const post = k ? keptPostMetric(k, kept.metric) : kept.metric === "conversions" ? s.postConversions + s.sameDayConversions : s.postVisits + s.sameDayVisits;
+    // 投稿分が残してあれば、全体の数字を残していない前の形でも、残した投稿分で見る（前の形は当日の分を足さない。投稿分を残していないときだけ今の数字。PR #426 のレビューの指摘）
+    const keptPost = kept.metric === "conversions" ? kept.final_post_conversions : kept.final_post_visits;
+    const post = kept.final_post_visits !== null
+      ? (keptPost ?? 0) + (kept.final_same_visits === null ? 0 : (kept.metric === "conversions" ? kept.final_same_conversions : kept.final_same_visits) ?? 0)
+      : kept.metric === "conversions" ? s.postConversions + s.sameDayConversions : s.postVisits + s.sameDayVisits;
     const promo = kept.promo_trial ?? promoDone(t);
     if (verdict === "win" && promo === 1 && post === 0) {
       verdict = "unclear";
