@@ -25,7 +25,8 @@ import { GuardError, callClaude, callJson, callJsonWithImages, canSendImages, ca
 import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
-import { hasResultsTag, takeAiScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
+import { hasResultsTag, takeAiScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
+import { pageFieldsText, parseToolPageTexts, TOOL_PAGE_LIMITS, TOOL_PAGE_RULES, withToolPageTexts, type ToolPageTexts } from "./toolPage";
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
@@ -1378,7 +1379,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
   return [
     `ai-lab の案件 #${p.id}「${p.title}」の、${p.deep ? "じっくり案件の" : ""}ツールを${p.lp ? "直して" : "作って"}ください。`,
     // 直す指示は、今のツールの有無にかかわらず全文を入れる（チェックで止まったツールの指摘も、ここでルーティンに渡る。PR #132 の ai-review の指摘）
-    instruction ? `直す指示: ${instruction}${p.lp ? "\n今のツールのHTMLは、案件の画面の「今のツールを保存」から取れます。" : ""}${/^\d+\. 紹介ページ: /m.test(instruction) ? "\n「紹介ページ:」で始まる指摘は、ツールではなくAIが書く紹介ページのもの。ツールを入れたあとに、AIが紹介ページを作り直すときに直すので、ツールでは直さない。" : ""}` : "",
+    instruction ? `直す指示: ${instruction}${p.lp ? "\n今のツールのHTMLは、案件の画面の「今のツールを保存」から取れます。" : ""}${/^\d+\. 紹介ページ: /m.test(instruction) ? "\n「紹介ページ:」で始まる指摘は、ツールではなく紹介ページのもの。ツールのコードでは直さない。文の指摘（言葉・ツールにない動きを書いている など）は、下の「紹介ページの文」（lab-page）で、指摘に合う文を添えて直す。見た目・配置・飾りの指摘は lab-page では直せないので、何もしなくてよい（ツールを入れたあとに、AI が紹介ページを作り直すときに直す）。" : ""}` : "",
     `## 設計書\n${design}`,
     devPrototype(projectId) ? "## 試作\n設計書を書いたルーティンが、売りの瞬間を確かめた小さな試作の HTML があります（ルーティンは開発待ちの ?file=prototype で読めます。手元の Claude Code では、案件の画面からは取れません）。そのまま使わず、確かめ済みの部品（計算の式・描き方・物理の決め方など）として読み、ツールの作りに合わせて書き直す" : "",
     `## データ\n${dataNote}`,
@@ -1387,6 +1388,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
     `## 作るときの決まり（AIが書くときと同じ。ただし Claude Code で作るときは、コードの長さは${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）\n${rules}`,
     lookGuide(p) ? `## 見た目と演出の目安\n${lookGuide(p)}\n入れたあと、公開の前に、遊んでいる画面（動画の台本で録画したコマ）を AI が見て、設計書の「売りの瞬間」の確かめと、画面の使い方を見る。足りなければ、1回だけ直しを頼む。動画の台本は、売りの瞬間が映るように書く。${playExamplesText(p)}` : "",
     `## 遊ぶ様子の動画の台本（任意。ねらいが「広がる」のツールは付ける）\nSNS に載せる縦長の動画（${PLAY_SECONDS_MAX}秒まで・スマホ幅360px・高さ510pxの枠で本物のツールを操作して録画する）の台本を、ツールの HTML の中に <script type="application/json" id="lab-play">{"hook":"動画の上の一言（${PLAY_HOOK_MAX}文字以内。20文字くらいまでが読みやすい。なくてもよい）","steps":[...]}</script> として入れる。入れると、本番の動画づくりで、AIが台本を書く代わりにこの手順で録画する（投稿文の案はAIが書く。この要素は公開するツールからは除く）。手順の書き方:\n${PLAY_STEP_RULES}\n手順の値は決まりの範囲の中で書く（範囲の外・形の違う手順があると、ツールを入れるときに断られる）。ai-lab のリポジトリで \`npx tsx scripts/play-check.mts <ツールのHTML>\` を実行すると、本番と同じ仕組みで録画して、どの手順ができたか・最初・途中・最後のコマを出すので、最後の結果まで映ることを確かめてから入れる`,
+    `## 紹介ページの文（任意。添えるのがおすすめ）\n${TOOL_PAGE_RULES}`,
     `## できたら\n1つのHTMLの断片（<html><head><body> は書かない）・${TOOL_HTML_MAX.toLocaleString("en-US")}文字以内にして、スマホ幅でブラウザで動かして確かめてから、案件の判断待ちの「ツールのHTMLを入れる」から入れる。入れると、いつもどおりチェック・動作の確かめ・紹介ページ・公開の判断に進む。`,
   ].filter(Boolean).join("\n\n");
 }
@@ -1430,7 +1432,19 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     if (typeof s === "string") throw new Error(s);
     sharedSpec = s;
   }
-  const t = sharedTag.html.trim();
+  // ツールを作った側が書く紹介ページの文（あれば）も取り出し、公開するツールからは除く（toolPage.ts。12/14 に運営者が決めた）
+  const pageTag = takePageScript(sharedTag.html);
+  if (pageTag.error) throw new Error(pageTag.error);
+  let pageTexts: ToolPageTexts | undefined;
+  if (pageTag.json !== null) {
+    let v: unknown;
+    try { v = JSON.parse(pageTag.json); } catch { throw new Error("紹介ページの文（lab-page）が JSON として読めません"); }
+    const r = parseToolPageTexts(v);
+    if (typeof r === "string") throw new Error(r);
+    // 何も書いていない {} は、添えなかったときと同じ（全部の欄を AI に任せる）
+    if (Object.keys(r).length) pageTexts = r;
+  }
+  const t = pageTag.html.trim();
   if (!t) throw new Error("ツールのHTMLが空です");
   if (t.length > TOOL_HTML_MAX) throw new Error(`ツールのHTMLが長すぎます（${t.length.toLocaleString("en-US")}文字。${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）`);
   const p = getProject(a.project_id)!;
@@ -1454,14 +1468,14 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   const undoPlay = replacePlayScript(p.id, t, given);
   const undoAi = replaceAiSpec(p.id, t, aiSpec);
   const undoShared = replaceGateSpec("shared", p.id, t, sharedSpec);
-  logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}`);
+  logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}${pageTexts ? `。紹介ページの文（${pageFieldsText(pageTexts)}）も添えました` : ""}`);
   const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null; improve?: { plan?: ImproveCheck }; plan_task_id?: number };
   const instruction = payload.instruction ?? undefined;
   // 朝の計画の直し（improveByRoutine）なら、チェックを通れば人の承認なしで差し替える
   // 頼んだ朝の計画の予定の番号（plan_task_id）も渡し、公開できたらその予定を「済み」にする（提案箱 #184）
   const improve = payload.improve?.plan ? { plan: payload.improve.plan, taskId: Number.isInteger(payload.plan_task_id) ? payload.plan_task_id : undefined } : undefined;
   // 取り込みの途中（紹介ページづくり・チェックなど）で失敗したら、開発待ちに戻す（同じHTMLをもう一度入れられるように。作り直しにはしない）
-  return prepareLp(p.id, instruction, { toolHtml: t, keepCore: !!p.lp, auto: p.mode === "auto" && !p.public_slug, improve }).catch((e) => {
+  return prepareLp(p.id, instruction, { toolHtml: t, page: pageTexts, keepCore: !!p.lp, auto: p.mode === "auto" && !p.public_slug, improve }).catch((e) => {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
     undoPlay();
     undoAi();
@@ -1581,7 +1595,8 @@ export const beforeForReview = (before: Lp): Lp => ({ ...before, tool: undefined
 
 // ツールの案件では、画面イメージ（preview）はページに出さずに捨てる。出ないものをチェックすると、
 // 本物のツールと食い違うと誤って指摘して公開が止まるので、チェックの前に外す
-export const toolPageForReview = (page: Lp): Lp => ({ ...page, preview: undefined });
+// シェアの文（shareText）も一緒に渡す。ツールを作った側が lab-page で書くようになり、ページに出ない所で、ツールにない動きを書いてもチェックされなかった（PR #421 の ai-review の指摘）
+export const toolPageForReview = (page: Lp, shareText?: string): Lp & { shareText?: string } => ({ ...page, preview: undefined, ...(shareText ? { shareText } : {}) });
 
 // 公開前チェックの指示文。本番のチェックと、チェックの評価（checkEval.ts）で同じものを使う
 export function lpReviewPrompt(p: Pick<ProjectRow, "kind" | "target" | "solution">, lp: Lp, before?: Lp, toolFacts?: ToolFacts): { system: string; user: string } {
@@ -1590,7 +1605,7 @@ export function lpReviewPrompt(p: Pick<ProjectRow, "kind" | "target" | "solution
 - 架空の利用者数・実績・お客様の声・受賞歴・具体的な効果の数字を断言している
 - 「必ず」「誰でも」「100%」などの誇大表現がある${p.kind === "tool" ? "" : "\n- 「開発中」「先行利用」「近日公開」など、まだ作ると決まっていないのに、作ることや提供の時期が決まっているかのような書き方"}
 ${p.kind === "tool"
-  ? "- ページの中のツールでできること以上のことを、できるかのように書いている\n- 見出し・例文・特徴・よくある質問に、ツールのコード（tool.html）にない選択肢や、ツールのテンプレートでは出ない例文を、ツールで作れるかのように載せている"
+  ? "- ページの中のツールでできること以上のことを、できるかのように書いている（shareText は X でシェアするときの文。ここも同じように見る）\n- 見出し・例文・特徴・よくある質問に、ツールのコード（tool.html）にない選択肢や、ツールのテンプレートでは出ない例文を、ツールで作れるかのように載せている"
   : "- 開発前なのに、すぐ使えるかのように書いている"}
 - 画面イメージ（preview）や使う前後の比較（beforeAfter）に、実在の会社名・個人を特定できる名前・効果の数字の断言が入っている
 - 想定の対象読者からずれている${before ? "\n- 前の版から、対象読者やサービスの中身まで変わっている（改善は文言の調整にとどめるべき）" : ""}
@@ -2358,13 +2373,13 @@ export async function switchLpCandidate(candidateId: number) {
 
 // LPを書き、チェックし、問題があれば1回だけ直す。新しい版として保存する
 // 動くツールの案件では、ツール本体も作る（改善のときは、指示がツールとページのどちらに向くかをAIの指示文に任せる）
-async function buildLpVersion(projectId: number, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean }) {
+async function buildLpVersion(projectId: number, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts }) {
   const kind = getProject(projectId)!.kind;
   const what = `${kind === "tool" ? (opts.keepTool ? "紹介ページ" : "ツール") : "LP"}を${opts.instruction || opts.keepCore ? "直して" : "作って"}います`;
   return whileBuilding(projectId, what, () => buildLpVersionNow(projectId, opts));
 }
 
-async function buildLpVersionNow(projectId: number, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean }) {
+async function buildLpVersionNow(projectId: number, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts }) {
   const p = getProject(projectId)!;
   const before = p.lp ? (JSON.parse(p.lp) as Lp) : undefined;
   if (p.kind === "tool") return buildToolVersion(p, before, opts);
@@ -2525,18 +2540,24 @@ export async function removePage(projectId: number) {
   if (now.public_slug && now.public_version === now.lp_version && now.stage !== "killed") await announcePublish(projectId);
 }
 
-async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean }) {
+async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts }) {
   const version = nextVersion(p.id);
   // ツールを今のまま使うとき（紹介ページの指摘だけを直す）は、ツールのチェックに紹介ページへの指示を渡さない（ツールで直していないと誤って指摘しないように）
   // 人が入れた画像（素材）: ツールを今のまま使うときは前の版の一覧、入れ直したツールは今の一覧（じっくり案件だけ）
   const images = opts.keepTool ? before?.tool?.images : p.deep ? toolImages(p.id) : undefined;
   const tool = await buildTool(p, `p${p.id}-v${version}`, opts.keepTool ? undefined : opts.instruction, before?.tool?.html, opts.toolHtml, images);
   // 紹介ページの文は、ツールができてから書く（ツールの中の、うまくいかないときの文言をよくある質問に反映するため）
-  const { shareText, ...page } = await writeLp(p, opts.instruction, opts.keepCore, undefined, "LP作成", undefined, toolExceptionTexts(tool.html) || undefined, toolCaveatTexts(tool.html) || undefined);
-  const pageReview = await reviewLp(p, toolPageForReview(page), opts.keepCore ? before : undefined, tool.html);
+  const written = await writeLp(p, opts.instruction, opts.keepCore, undefined, "LP作成", undefined, toolExceptionTexts(tool.html) || undefined, toolCaveatTexts(tool.html) || undefined);
+  // ツールを作った側が紹介ページの文を添えたら、書いた欄はその文にする（見た目・イラスト・書かなかった欄は AI のまま。toolPage.ts）
+  // 文のチェック（reviewLp）は、重ねたあとの文で、今までどおり行う
+  const { shareText: givenShare, ...page } = opts.page ? withToolPageTexts(written, opts.page) : written;
+  // 保存するシェアの文をチェックの前に決め、同じ文をチェックにも渡す（前の版の文や見出しで補ったときも、今のツールで見直す。PR #421 の ai-review の指摘）
+  // 公開側（normalizeLp）と同じ長さに先に切り、チェックした文と保存する文をそろえる（見出しは120文字まで入るので。PR #421 の ai-review の指摘）
+  const shareText = (givenShare ?? before?.tool?.shareText ?? page.headline).trim().slice(0, TOOL_PAGE_LIMITS.shareText);
+  const pageReview = await reviewLp(p, toolPageForReview(page, shareText), opts.keepCore ? before : undefined, tool.html);
   // 紹介ページの文の指摘には「紹介ページ: 」を付けて、ツールの指摘と分ける（じっくり案件で、紹介ページだけを直せるように）
   let review: Review = { ok: tool.review.ok && pageReview.ok, issues: [...tool.review.issues, ...pageReview.issues.map((x) => `紹介ページ: ${x}`)] };
-  let lp: Lp = normalizeLp({ ...page, preview: undefined, tool: { html: tool.html, shareText: shareText ?? before?.tool?.shareText ?? page.headline, fonts: true, results: toolResultsOf(tool.html), ...(tool.deep ?? {}), ...(images ? { images } : {}) } });
+  let lp: Lp = normalizeLp({ ...page, preview: undefined, tool: { html: tool.html, shareText, fonts: true, results: toolResultsOf(tool.html), ...(tool.deep ?? {}), ...(images ? { images } : {}) } });
   // 理由を分けて出す（文字数は normalizeLp の判定と同じ数え方。PR #180 の ai-review の指摘）
   if (!lp.tool) throw new Error(!tool.html.trim() ? "ツールが空のため保存できませんでした" : `ツールが大きすぎるため保存できませんでした（${tool.html.length.toLocaleString("en-US")}文字。${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）`);
   if (tool.deep?.data && !lp.tool.data) throw new Error("じっくり案件のデータが大きすぎるため保存できませんでした");
@@ -2566,7 +2587,7 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
     .run(p.id, version, JSON.stringify(lp), opts.note, JSON.stringify(review), getSettings().loopModel, JSON.stringify(tool.test), tool.model, tool.rewrites);
   const shot = firstShotNote(tool.test);
   if (shot) logEvent(p.id, "system", "tool-test", `第${version}版の${shot}`);
-  logEvent(p.id, "ai", "lp", `ツールと紹介ページを作成（第${version}版・${(tool.html.length / 1000).toFixed(1)}千文字・コードは${modelLabel(tool.model)}${tool.rewrites ? "・1回直した" : ""}）: ${lp.headline}${review.ok ? "" : "（チェックで問題が残っています）"}`);
+  logEvent(p.id, "ai", "lp", `ツールと紹介ページを作成（第${version}版・${(tool.html.length / 1000).toFixed(1)}千文字・コードは${modelLabel(tool.model)}${tool.rewrites ? "・1回直した" : ""}${opts.page ? `・紹介ページの${pageFieldsText(opts.page)}はツールを作った側の文` : ""}）: ${lp.headline}${review.ok ? "" : "（チェックで問題が残っています）"}`);
   return { lp, review, version };
 }
 
@@ -2666,7 +2687,8 @@ export function routineFixTurn(p: Pick<ProjectRow, "id" | "kind" | "deep" | "lp"
 }
 
 // keepTool: じっくり案件のツールを今のまま使い、紹介ページだけを作り直す（紹介ページの指摘だけを直すとき）
-export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; improve?: { plan: ImproveCheck; taskId?: number } } = {}) {
+// page: ツールを作った側が添えた紹介ページの文（startDevUpload が lab-page から取り出したもの。toolPage.ts）
+export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; improve?: { plan: ImproveCheck; taskId?: number } } = {}) {
   const p = getProject(projectId)!;
   holdIfMissing(p);
   const current = opts.keepTool && p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
@@ -2685,7 +2707,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   const toolHtml = opts.toolHtml ?? current;
   const note = !instruction ? "最初の版" : opts.byHuman ? `あなたの指示: ${instruction}` : `指示: ${instruction}`;
   const made = current !== undefined ? "（ツールは今のまま、紹介ページだけ直した）" : toolHtml !== undefined ? "（ツールは Claude Code で作った）" : "";
-  const { lp, review, version } = await buildLpVersion(projectId, { instruction, note: `${note}${made}`, keepCore: opts.keepCore, toolHtml, keepTool: current !== undefined });
+  const { lp, review, version } = await buildLpVersion(projectId, { instruction, note: `${note}${made}`, keepCore: opts.keepCore, toolHtml, keepTool: current !== undefined, page: opts.toolHtml !== undefined ? opts.page : undefined });
   setStage(projectId, "lp");
   // ルーティンに頼んだ朝の計画の直しは、自動の改善と同じ決まりで、人の承認なしで差し替える（12/6 に運営者が決めた）
   // チェック（ブラウザでの自動テストを含む）を通り、その場で AI を呼ぶツールのコードが変わっていないときだけ。それ以外は、下のふだんの流れ（ルーティンに直してもらう・人の承認）
