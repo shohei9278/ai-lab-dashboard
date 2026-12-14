@@ -2,6 +2,7 @@ import { db, getSettings, monthSpendUsd } from "./db";
 import { ongoingCalls } from "./ai";
 import { activityList, buildingList, jstToday } from "./loop";
 import { routinesWorking } from "./toolRoutine";
+import { selectsWorking } from "./selectRoutine";
 import { waitingItems } from "./overview";
 import { openRequests } from "./plan";
 import { pendingCount } from "./views";
@@ -104,6 +105,8 @@ export function officeWorking(): OfficeWorking[] {
     if (c && member) out.push({ member, room: roomOf(c.purpose), doing: doingOf(b.what), project: title(b.id), projectId: b.id, since: utc(b.since) });
   }
   for (const r of routinesWorking()) out.push({ member: "anthropic", room: "dev", doing: "ツールを作る（Claude Code）", project: title(r.id), projectId: r.id, since: utc(r.since) });
+  // クラウドの Claude Code（ルーティン「案を選ぶ」）は、会議室でアイデア会議の案を選んでいる（selectRoutine.ts）
+  for (const w of selectsWorking()) out.push({ member: "anthropic", room: "meeting", doing: "アイデア会議の案を選ぶ（Claude Code）", project: null, projectId: null, since: utc(w.since) });
   return out;
 }
 

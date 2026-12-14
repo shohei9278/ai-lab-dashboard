@@ -1,4 +1,5 @@
 import { routinesWorking } from "./toolRoutine";
+import { SELECT_WORKING_TITLE, selectWorkingText, selectsWorking } from "./selectRoutine";
 import { HIDDEN, maskCallError, maskEventMessage, maskHandles } from "./viewer";
 import { db, getSettings, jstThisMonth } from "./db";
 import { activityList, buildingList, ideaRunning, liveNotesList, type Activity } from "./loop";
@@ -183,7 +184,8 @@ export function liveSnapshot({ guest = false } = {}) {
     killSwitch: s.killSwitch,
     // ダッシュボードの中で作っているものと、クラウドの Claude Code（ルーティン）が作っているもの（同じ案件が両方にあれば、中のほうを出す）
     building: [...buildingList(), ...routinesWorking().filter((r) => !buildingList().some((b) => b.id === r.id))].map((b) => ({ ...b, title: titles.get(b.id) ?? `#${b.id}` })),
-    activities: activitiesWithCalls(),
+    // クラウドの Claude Code（ルーティン「案を選ぶ」）が選んでいる間も出す（案件になる前の作業なので、building ではなくこちら）
+    activities: [...activitiesWithCalls(), ...selectsWorking().map((w) => ({ key: `select-${w.id}`, title: SELECT_WORKING_TITLE, since: w.since, steps: { "Claude Code（ルーティン）": selectWorkingText(w.count) }, models: ["claude-code"], room: "meeting" as const, doing: "アイデア会議の案を選ぶ", projectId: null }))],
     ideaBusy: ideaRunning(),
     numbers: {
       visitsToday: today.v, convToday: today.c, visitsTotal: total.v, convTotal: total.c,
