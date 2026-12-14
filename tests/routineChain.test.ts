@@ -5,7 +5,7 @@ import { GET as designGET, POST as designPOST } from "../src/app/api/design-jobs
 import { GET as toolGET, POST as toolPOST } from "../src/app/api/tool-jobs/[id]/route";
 import { autoDesignRoutine, finishReviews, reviewToDesignRoutine, type DesignJob } from "../src/lib/designRoutine";
 import { db, saveSettings } from "../src/lib/db";
-import { devRequestText, isStuck, getProject, prepareLp } from "../src/lib/loop";
+import { devRequestText, isStuck, getProject, prepareLp, reviewableCheck } from "../src/lib/loop";
 
 // 3つのルーティン（案を選ぶ・設計書を書く・ツールを作る）をつなぐ（12/13 に運営者が決めた）
 // 試作の引き継ぎ・ツールを作る途中で見つけた設計書の穴を戻す・作ったツールを設計書を書いた側が見直す
@@ -174,4 +174,12 @@ test("つなぐ: 設計書を書く依頼の合い札では、ツールのペー
   const text = await (await dGet(rj.id, keyOf(calls[0]))).text();
   assert.match(text, /色で止める/);
   assert.doesNotMatch(text, /書き直した設計書/);
+});
+
+test("つなぐ: 作ったツールの見直しは、チェックが通ったときと、残った指摘が紹介ページの文だけのときに頼む（ツールの指摘が残れば頼まない）", () => {
+  assert.equal(reviewableCheck({ ok: true, issues: [] }), true);
+  assert.equal(reviewableCheck({ ok: false, issues: ["紹介ページ: 「桐箱」がツールの画面に出てこない"] }), true);
+  assert.equal(reviewableCheck({ ok: false, issues: ["デザイン: 題字が小さい", "紹介ページ: 呼び方がずれている"] }), true);
+  assert.equal(reviewableCheck({ ok: false, issues: ["紹介ページ: 呼び方がずれている", "結果が出るまで進めない"] }), false);
+  assert.equal(reviewableCheck({ ok: false, issues: [] }), false);
 });

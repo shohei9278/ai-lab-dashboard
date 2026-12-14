@@ -2710,7 +2710,9 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   if (review.ok && lookToRoutine(projectId, look)) return;
   // 作ったあとの見直し: 設計書を書いた側（設計書のルーティン）が、出来たツールを遊んで、設計書のとおりかを見る（12/13 に運営者が決めた。designRoutine.ts）
   // 頼んだら、答えが来てから（来なければ時間で）公開の判断に進む（continueAfterReview）。1つの案件で1回だけ
-  if (review.ok && opts.toolHtml !== undefined && reviewToDesignRoutine(projectId, version, !!opts.auto, instruction ?? null, look)) return;
+  // 残った指摘が紹介ページの文だけのとき（ツールそのものはチェックを通った）も見直す。紹介ページの文はツールのルーティンでは直らず、
+  // 見直しを飛ばすと、ツールを遊んで確かめないまま公開の判断に進むため（#100 で、紹介ページの言葉のずれだけで見直しが飛んだ。12/14 に運営者が決めた）
+  if (reviewableCheck(review) && opts.toolHtml !== undefined && reviewToDesignRoutine(projectId, version, !!opts.auto, instruction ?? null, look)) return;
   return publishStep(projectId, version, { auto: opts.auto, review, look, instruction, lp, p });
 }
 
@@ -2762,6 +2764,9 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
     { review },
   );
 }
+
+// 作ったツールの見直しを頼んでよいチェックの結果か: 通った、または残った指摘が紹介ページの文だけ（ツールそのものの指摘がない）
+export const reviewableCheck = (review: Pick<Review, "ok" | "issues">) => review.ok || pageOnlyIssues(review.issues);
 
 // 見直しが済んだ（直す所がなかった・頼めなかった・答えが来なかった）あとで、公開の判断に進む（designRoutine.ts）
 // 見直している間に新しい版ができていたら、その版の流れに任せて何もしない。もう公開の判断待ち・予約があれば（途中で止まってやり直したとき）、重ねて作らない

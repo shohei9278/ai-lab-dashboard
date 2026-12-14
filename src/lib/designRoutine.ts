@@ -321,7 +321,7 @@ function reviewRequestText(j: DesignJob): string {
   const snap = (j.snapshot ? JSON.parse(j.snapshot) : {}) as { design?: string | null; moment?: string | null };
   const design = snap.design ?? "（設計書がありません）";
   return `案件 #${p.id}「${p.title}」の、作ったツール（第${j.version}版）を見直してください。
-ツールを作るルーティンが、設計書をもとに作りました。ダッシュボードのチェック（作るときの決まり・ブラウザでの動作の自動テスト・見た目）は通っています。あなたは設計書を書いた側として、設計書のとおりに、遊んで面白く作れているかを、遊ぶ人として確かめます。
+ツールを作るルーティンが、設計書をもとに作りました。ダッシュボードのツールのチェック（作るときの決まり・ブラウザでの動作の自動テスト・見た目）は通っています（紹介ページの文の指摘が残っていることがありますが、それは別に直すので、ここでは見なくてよい）。あなたは設計書を書いた側として、設計書のとおりに、遊んで面白く作れているかを、遊ぶ人として確かめます。
 
 ## ツールの取り方と遊び方
 - \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=page\`: 公開と同じ枠に入れたページ（1つの HTML。ライブラリ・データ・画像の場所も入っている）。文字として返るので、\`review.html\` などのファイルに保存して、ブラウザ（Playwright の Chromium。なければ \`npx playwright install chromium\` で入れる）で、スマホ幅（360px）で開いて遊ぶ
