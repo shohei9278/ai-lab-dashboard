@@ -26,7 +26,7 @@ import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, TH
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
-import { pageFieldsText, parseToolPageTexts, TOOL_PAGE_LIMITS, TOOL_PAGE_RULES, withToolPageTexts, type ToolPageTexts } from "./toolPage";
+import { PAGE_FIELD_LABEL, pageFieldsText, parseToolPageTexts, TOOL_PAGE_LIMITS, TOOL_PAGE_RULES, withToolPageTexts, type ToolPageTexts } from "./toolPage";
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
@@ -1599,7 +1599,9 @@ export const beforeForReview = (before: Lp): Lp => ({ ...before, tool: undefined
 export const toolPageForReview = (page: Lp, shareText?: string): Lp & { shareText?: string } => ({ ...page, preview: undefined, ...(shareText ? { shareText } : {}) });
 
 // 公開前チェックの指示文。本番のチェックと、チェックの評価（checkEval.ts）で同じものを使う
-export function lpReviewPrompt(p: Pick<ProjectRow, "kind" | "target" | "solution">, lp: Lp, before?: Lp, toolFacts?: ToolFacts): { system: string; user: string } {
+// maker: ツールを作った側（ツールのコードを書いた本人）が書いた欄。ツールの中身（toolFacts）は画面の文字だけで、動きや難しさの変化は入らないため、
+// その欄の動きの説明を「ツールの文言にない」として止めないよう伝える（#101 の第4版で、カメラの動き・送球の帯が細くなる・時速100マイルを止めた。12/14）
+export function lpReviewPrompt(p: Pick<ProjectRow, "kind" | "target" | "solution">, lp: Lp, before?: Lp, toolFacts?: ToolFacts, maker?: (keyof ToolPageTexts)[]): { system: string; user: string } {
   return {
     system: `あなたはLPの公開前チェック担当です。次の点に1つでも当てはまれば ok を false にし、issues に具体的に書きます。
 - 架空の利用者数・実績・お客様の声・受賞歴・具体的な効果の数字を断言している
@@ -1612,15 +1614,16 @@ ${p.kind === "tool"
 問題がなければ {"ok":true,"issues":[]}。
 形式: {"ok":true または false,"issues":["問題点"]}
 ${EXTRAS_RULE}`,
-    user: `対象読者: ${p.target}\nサービスの中身: ${p.solution}${toolFacts?.text ? `\n\nツールの中身（tool.html から取り出した、選択肢・入力欄の最初の値・画面に出る文言。${toolFacts.cut ? "長いので途中までしか渡していない。ここにないからといって、ツールで作れないとは言い切らない" : "ここにない選択肢や例文は、ツールでは作れない"}）:\n${toolFacts.text}` : ""}\n\nチェックするLP:\n${JSON.stringify(lp)}${before ? `\n\n前の版:\n${JSON.stringify(beforeForReview(before))}` : ""}`,
+    user: `対象読者: ${p.target}\nサービスの中身: ${p.solution}${toolFacts?.text ? `\n\nツールの中身（tool.html から取り出した、選択肢・入力欄の最初の値・画面に出る文言。${toolFacts.cut ? "長いので途中までしか渡していない。ここにないからといって、ツールで作れないとは言い切らない" : "ここにない選択肢や例文は、ツールでは作れない"}）:\n${toolFacts.text}` : ""}${maker?.length ? `\n\nチェックするLPのうち、次の欄は、ツールを作った側（ツールのコードを書いた本人）が書いた文: ${maker.map((k) => `${k}（${PAGE_FIELD_LABEL[k]}）`).join("・")}\n上のツールの中身は、画面に出る文字だけを抜き出したもので、動き・演出・難しさの変化・判定の仕組み（カメラの動き・だんだん速く/細くなる・時速などの数）は入っていない。これらの欄では、ツールの中身にないというだけの理由では指摘しない。ツールの中身と食い違うこと（選択肢・例文・画面の言葉が違う など）・誇大な約束・架空の実績・実在の人物や作品は、今までどおり指摘する` : ""}\n\nチェックするLP:\n${JSON.stringify(lp)}${before ? `\n\n前の版:\n${JSON.stringify(beforeForReview(before))}` : ""}`,
   };
 }
 
-async function reviewLp(p: ProjectRow, lp: Lp, before?: Lp, toolHtml?: string): Promise<Review> {
+// maker: ツールを作った側が lab-page で書いた欄（toolPage.ts）。チェックに、作った本人の文だと伝える
+async function reviewLp(p: ProjectRow, lp: Lp, before?: Lp, toolHtml?: string, maker?: ToolPageTexts): Promise<Review> {
   const out = await callJson<Review>({
     purpose: "LPチェック",
     projectId: p.id,
-    ...lpReviewPrompt(p, lp, before, toolHtml ? toolFactsForReview(toolHtml) : undefined),
+    ...lpReviewPrompt(p, lp, before, toolHtml ? toolFactsForReview(toolHtml) : undefined, maker ? (Object.keys(maker) as (keyof ToolPageTexts)[]) : undefined),
     validate: isReview,
   });
   takeExtras(out, { modelId: getSettings().loopModel, scene: "LPのチェック", projectId: p.id });
@@ -2554,7 +2557,7 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   // 保存するシェアの文をチェックの前に決め、同じ文をチェックにも渡す（前の版の文や見出しで補ったときも、今のツールで見直す。PR #421 の ai-review の指摘）
   // 公開側（normalizeLp）と同じ長さに先に切り、チェックした文と保存する文をそろえる（見出しは120文字まで入るので。PR #421 の ai-review の指摘）
   const shareText = (givenShare ?? before?.tool?.shareText ?? page.headline).trim().slice(0, TOOL_PAGE_LIMITS.shareText);
-  const pageReview = await reviewLp(p, toolPageForReview(page, shareText), opts.keepCore ? before : undefined, tool.html);
+  const pageReview = await reviewLp(p, toolPageForReview(page, shareText), opts.keepCore ? before : undefined, tool.html, opts.page);
   // 紹介ページの文の指摘には「紹介ページ: 」を付けて、ツールの指摘と分ける（じっくり案件で、紹介ページだけを直せるように）
   let review: Review = { ok: tool.review.ok && pageReview.ok, issues: [...tool.review.issues, ...pageReview.issues.map((x) => `紹介ページ: ${x}`)] };
   let lp: Lp = normalizeLp({ ...page, preview: undefined, tool: { html: tool.html, shareText, fonts: true, results: toolResultsOf(tool.html), ...(tool.deep ?? {}), ...(images ? { images } : {}) } });
