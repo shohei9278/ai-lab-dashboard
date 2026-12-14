@@ -1379,7 +1379,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
   return [
     `ai-lab の案件 #${p.id}「${p.title}」の、${p.deep ? "じっくり案件の" : ""}ツールを${p.lp ? "直して" : "作って"}ください。`,
     // 直す指示は、今のツールの有無にかかわらず全文を入れる（チェックで止まったツールの指摘も、ここでルーティンに渡る。PR #132 の ai-review の指摘）
-    instruction ? `直す指示: ${instruction}${p.lp ? "\n今のツールのHTMLは、案件の画面の「今のツールを保存」から取れます。" : ""}${/^\d+\. 紹介ページ: /m.test(instruction) ? "\n「紹介ページ:」で始まる指摘は、ツールではなく紹介ページの文のもの。ツールのコードでは直さず、下の「紹介ページの文」（lab-page）で、指摘に合う文を添えて直す（添えなければ、ツールを入れたあとに AI が紹介ページを書き直す）。" : ""}` : "",
+    instruction ? `直す指示: ${instruction}${p.lp ? "\n今のツールのHTMLは、案件の画面の「今のツールを保存」から取れます。" : ""}${/^\d+\. 紹介ページ: /m.test(instruction) ? "\n「紹介ページ:」で始まる指摘は、ツールではなく紹介ページのもの。ツールのコードでは直さない。文の指摘（言葉・ツールにない動きを書いている など）は、下の「紹介ページの文」（lab-page）で、指摘に合う文を添えて直す。見た目・配置・飾りの指摘は lab-page では直せないので、何もしなくてよい（ツールを入れたあとに、AI が紹介ページを作り直すときに直す）。" : ""}` : "",
     `## 設計書\n${design}`,
     devPrototype(projectId) ? "## 試作\n設計書を書いたルーティンが、売りの瞬間を確かめた小さな試作の HTML があります（ルーティンは開発待ちの ?file=prototype で読めます。手元の Claude Code では、案件の画面からは取れません）。そのまま使わず、確かめ済みの部品（計算の式・描き方・物理の決め方など）として読み、ツールの作りに合わせて書き直す" : "",
     `## データ\n${dataNote}`,
@@ -1594,7 +1594,8 @@ export const beforeForReview = (before: Lp): Lp => ({ ...before, tool: undefined
 
 // ツールの案件では、画面イメージ（preview）はページに出さずに捨てる。出ないものをチェックすると、
 // 本物のツールと食い違うと誤って指摘して公開が止まるので、チェックの前に外す
-export const toolPageForReview = (page: Lp): Lp => ({ ...page, preview: undefined });
+// シェアの文（shareText）も一緒に渡す。ツールを作った側が lab-page で書くようになり、ページに出ない所で、ツールにない動きを書いてもチェックされなかった（PR #421 の ai-review の指摘）
+export const toolPageForReview = (page: Lp, shareText?: string): Lp & { shareText?: string } => ({ ...page, preview: undefined, ...(shareText ? { shareText } : {}) });
 
 // 公開前チェックの指示文。本番のチェックと、チェックの評価（checkEval.ts）で同じものを使う
 export function lpReviewPrompt(p: Pick<ProjectRow, "kind" | "target" | "solution">, lp: Lp, before?: Lp, toolFacts?: ToolFacts): { system: string; user: string } {
@@ -1603,7 +1604,7 @@ export function lpReviewPrompt(p: Pick<ProjectRow, "kind" | "target" | "solution
 - 架空の利用者数・実績・お客様の声・受賞歴・具体的な効果の数字を断言している
 - 「必ず」「誰でも」「100%」などの誇大表現がある${p.kind === "tool" ? "" : "\n- 「開発中」「先行利用」「近日公開」など、まだ作ると決まっていないのに、作ることや提供の時期が決まっているかのような書き方"}
 ${p.kind === "tool"
-  ? "- ページの中のツールでできること以上のことを、できるかのように書いている\n- 見出し・例文・特徴・よくある質問に、ツールのコード（tool.html）にない選択肢や、ツールのテンプレートでは出ない例文を、ツールで作れるかのように載せている"
+  ? "- ページの中のツールでできること以上のことを、できるかのように書いている（shareText は X でシェアするときの文。ここも同じように見る）\n- 見出し・例文・特徴・よくある質問に、ツールのコード（tool.html）にない選択肢や、ツールのテンプレートでは出ない例文を、ツールで作れるかのように載せている"
   : "- 開発前なのに、すぐ使えるかのように書いている"}
 - 画面イメージ（preview）や使う前後の比較（beforeAfter）に、実在の会社名・個人を特定できる名前・効果の数字の断言が入っている
 - 想定の対象読者からずれている${before ? "\n- 前の版から、対象読者やサービスの中身まで変わっている（改善は文言の調整にとどめるべき）" : ""}
@@ -2549,7 +2550,7 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   // ツールを作った側が紹介ページの文を添えたら、書いた欄はその文にする（見た目・イラスト・書かなかった欄は AI のまま。toolPage.ts）
   // 文のチェック（reviewLp）は、重ねたあとの文で、今までどおり行う
   const { shareText, ...page } = opts.page ? withToolPageTexts(written, opts.page) : written;
-  const pageReview = await reviewLp(p, toolPageForReview(page), opts.keepCore ? before : undefined, tool.html);
+  const pageReview = await reviewLp(p, toolPageForReview(page, shareText), opts.keepCore ? before : undefined, tool.html);
   // 紹介ページの文の指摘には「紹介ページ: 」を付けて、ツールの指摘と分ける（じっくり案件で、紹介ページだけを直せるように）
   let review: Review = { ok: tool.review.ok && pageReview.ok, issues: [...tool.review.issues, ...pageReview.issues.map((x) => `紹介ページ: ${x}`)] };
   let lp: Lp = normalizeLp({ ...page, preview: undefined, tool: { html: tool.html, shareText: shareText ?? before?.tool?.shareText ?? page.headline, fonts: true, results: toolResultsOf(tool.html), ...(tool.deep ?? {}), ...(images ? { images } : {}) } });

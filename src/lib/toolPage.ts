@@ -58,6 +58,9 @@ export function parseToolPageTexts(v: unknown): ToolPageTexts | string {
   };
   const pair = <A extends string, B extends string>(a: A, b: B, la: number, lb: number) => (x: unknown): Record<A | B, string> | Bad => {
     if (!isObj(x)) return { error: `{"${a}", "${b}"} の形にしてください` };
+    // 決まった2つの欄のほか（アイコンなど）は、黙って捨てずに断る（形が違えば理由を返す。PR #421 の ai-review の指摘）
+    const extra = Object.keys(x).filter((k) => k !== a && k !== b);
+    if (extra.length) return { error: `使えない欄があります: ${extra.join("・")}（使えるのは ${a} と ${b} だけ。アイコンなどの見た目は AI が決める）` };
     const ta = str(x[a]), tb = str(x[b]);
     if (!ta || !tb) return { error: `${a} と ${b} を、空でない文字で書いてください` };
     if (ta.length > la || tb.length > lb) return { error: `${a} は${la}文字・${b} は${lb}文字までです` };
