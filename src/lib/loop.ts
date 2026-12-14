@@ -1,4 +1,5 @@
 import { sliceText } from "./wellFormed";
+import { extractTags } from "./hashtags";
 import { markSeen } from "./materials";
 import { avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inPublishHours, nextPublishWindow, fromDbTime, jstLabel, parseJstTime, toDbTime, PUBLISH_HOURS, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
@@ -1544,7 +1545,8 @@ export function toolSendsNote(p: Pick<ProjectRow, "id" | "needs" | "needs_done">
 
 // toolExceptions: ツールの案件で、tool.html から取り出した、うまくいかないときや代わりの動きの文言（toolExceptionTexts）
 // toolCaveats: ツールの案件で、tool.html から取り出した、結果は目安だと断る注意書き（toolCaveatTexts）
-async function writeLp(p: ProjectRow, instruction?: string, keepCore = false, modelId?: string, purpose = "LP作成", direction?: string, toolExceptions?: string, toolCaveats?: string): Promise<Lp & { shareText?: string }> {
+// toolTags: ツールの案件で、tool.html の投稿文から取り出したハッシュタグ（toolShareTags）
+async function writeLp(p: ProjectRow, instruction?: string, keepCore = false, modelId?: string, purpose = "LP作成", direction?: string, toolExceptions?: string, toolCaveats?: string, toolTags?: string[]): Promise<Lp & { shareText?: string }> {
   const isTool = p.kind === "tool";
   const before = p.lp ? (JSON.parse(p.lp) as Lp) : null;
   // 自由に書いたページとツールのHTMLは長いので、文言の材料としては渡さない（書き返そうとして出力の上限で切れるため。ツールの修正は buildTool が担当）
@@ -1577,7 +1579,7 @@ ${(Object.keys(DESIGN_OPTIONS) as (keyof typeof DESIGN_OPTIONS)[]).map((k) => `-
 - pains・features・faq・steps の数は中身に合わせて決める（pains 2〜4、features 2〜5、faq 0〜4、steps 2〜4）。いつも同じ数にそろえない。形式の例の数は、例にすぎない
 - beforeAfter: 使う前の状態と、使ったあとに目指す状態を各2〜3個（任意。効果を断言しない）${isTool ? "\n- shareText: X でシェアするときの文（60文字以内。ハッシュタグは1つまで。誇張しない）" : ""}
 形式: {"headline":"見出し","subheadline":"補足の一文","pains":["悩み","悩み","悩み"],"features":[{"title":"特徴","body":"説明","icon":"clock"}×3],"cta":"ボタンの文言","faq":[{"q":"質問","a":"回答"}×2],"design":{"theme":"trust","layout":"split","font":"gothic","pattern":"none","corners":"round","painStyle":"cards","featureStyle":"cards","order":["pains","features","steps","faq"],"badge":"ラベル"},"illustrationStyle":"soft3d","illustrationPrompt":"A single ... placed ...","preview":{"title":"画面の名前","kind":"list","columns":[],"rows":[["項目","状態"]]},"steps":[{"title":"手順","body":"説明"}×3],"beforeAfter":{"before":["今の状態"],"after":["目指す状態"]}${isTool ? ',"shareText":"シェアの文"' : ""}}`,
-    user: `サービス名: ${p.title}\n対象: ${p.target}\n課題: ${p.problem}\n解決策: ${p.solution}${briefText(p)}${viralRefText(p)}\n仮説: ${p.hypothesis}${prev}${toolExceptions ? `\n\nツールの中の、うまくいかないときや代わりの動きの文言（tool.html から取り出したもの）:\n${toolExceptions}\nよくある質問（faq）で、これらの場合にどうなるかに触れる。保存・センサー・カメラ・通知などが使えない環境があるなら、「残ります」「使えます」のように言い切らない` : ""}${isTool && toolSendsNote(p) ? `\n\n${toolSendsNote(p)}\nよくある質問（faq）や特徴で、「入力はどこにも送られません」「すべてブラウザの中だけで処理します」「何も保存しません」のように言い切らない（送るもの・残すものは、上のとおりに書く）` : ""}${toolCaveats ? `\n\nツールの画面に出る、結果は目安だと断る注意書き（tool.html から取り出したもの）:\n${toolCaveats}\nこの注意書きを、よくある質問（faq）か、使ったあと（beforeAfter.after）の近くに必ず入れる（faq に入れるなら、design.order に faq を入れる）。ツールの結果を、見出し・特徴・使う前後の比較で「〜になります」「ぴったり」「正確に」のように言い切らず、ツールの画面と同じく目安として書く` : ""}${instruction ? `\n\n今回の修正指示: ${instruction}` : ""}`,
+    user: `サービス名: ${p.title}\n対象: ${p.target}\n課題: ${p.problem}\n解決策: ${p.solution}${briefText(p)}${viralRefText(p)}\n仮説: ${p.hypothesis}${prev}${toolExceptions ? `\n\nツールの中の、うまくいかないときや代わりの動きの文言（tool.html から取り出したもの）:\n${toolExceptions}\nよくある質問（faq）で、これらの場合にどうなるかに触れる。保存・センサー・カメラ・通知などが使えない環境があるなら、「残ります」「使えます」のように言い切らない` : ""}${isTool && toolSendsNote(p) ? `\n\n${toolSendsNote(p)}\nよくある質問（faq）や特徴で、「入力はどこにも送られません」「すべてブラウザの中だけで処理します」「何も保存しません」のように言い切らない（送るもの・残すものは、上のとおりに書く）` : ""}${toolCaveats ? `\n\nツールの画面に出る、結果は目安だと断る注意書き（tool.html から取り出したもの）:\n${toolCaveats}\nこの注意書きを、よくある質問（faq）か、使ったあと（beforeAfter.after）の近くに必ず入れる（faq に入れるなら、design.order に faq を入れる）。ツールの結果を、見出し・特徴・使う前後の比較で「〜になります」「ぴったり」「正確に」のように言い切らず、ツールの画面と同じく目安として書く` : ""}${toolTags?.length ? `\n\nツールの投稿文に入っているハッシュタグ（tool.html から取り出したもの）: ${toolTags.join(" ")}\nshareText にハッシュタグを付けるなら、この中から選び、書き換えずにそのまま使う（別のタグにすると、ツールからの投稿とページからのシェアが、2つのタグに分かれるため）` : ""}${instruction ? `\n\n今回の修正指示: ${instruction}` : ""}`,
     validate: isLp,
   });
   // 知らない値や長すぎる文は落としてから保存する
@@ -1733,11 +1735,33 @@ export function toolCaveatTexts(html: string, max = 400): string {
   return pickToolTexts(html, caveatSentences, max);
 }
 
-// 画面の文言とスクリプトの中の文字列から、pick が返す日本語の文（当たらなければ空）を、文の途中で切らずに max 文字まで取り出す
-function pickToolTexts(html: string, pick: (text: string) => string, max: number): string {
+// ツールの投稿文（X に投稿する文・intent の URL の hashtags=）に入っているハッシュタグを、出てくる順に取り出す。LP作成に渡し、
+// シェアの文（shareText）でも同じタグを使ってもらう
+// （ツールからの投稿は #暴走ろくろ、紹介ページからのシェアは #暴走ろくろ陶芸 になり、同じ遊びの投稿が2つのタグに分かれた。提案箱 #230）
+// 日本語を含む文の中のタグだけを見る（色の #fff やセレクターの #result を拾わないため）
+export function toolShareTags(html: string, max = 3): string[] {
+  const out = new Set<string>();
+  for (const x of toolTexts(html)) {
+    for (const m of x.matchAll(/[?&]hashtags=([^&\s"'#]+)/g)) {
+      let v = m[1];
+      try { v = decodeURIComponent(v); } catch { /* 読めないときはそのまま */ }
+      for (const t of v.split(",")) extractTags(`#${t.trim()}`).forEach((tag) => out.add(tag));
+    }
+    extractTags(x).filter((t) => !/^#[0-9a-f]{3,8}$/i.test(t)).forEach((tag) => out.add(tag));
+  }
+  return [...out].slice(0, max);
+}
+
+// 画面の文言とスクリプトの中の文字列のうち、日本語を含むもの（空白はまとめる）
+function toolTexts(html: string): string[] {
   const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).join("\n");
   const visible = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "").split(/<[^>]+>/);
-  const texts = [...visible, ...scriptStrings(scripts)].map((x) => x.replace(/\s+/g, " ").trim()).filter((x) => /[ぁ-んァ-ヶ一-龠]/.test(x)).map(pick).filter(Boolean);
+  return [...visible, ...scriptStrings(scripts)].map((x) => x.replace(/\s+/g, " ").trim()).filter((x) => /[ぁ-んァ-ヶ一-龠]/.test(x));
+}
+
+// 画面の文言とスクリプトの中の文字列から、pick が返す日本語の文（当たらなければ空）を、文の途中で切らずに max 文字まで取り出す
+function pickToolTexts(html: string, pick: (text: string) => string, max: number): string {
+  const texts = toolTexts(html).map(pick).filter(Boolean);
   const out: string[] = [];
   let len = 0;
   for (const t of new Set(texts)) {
@@ -2550,7 +2574,7 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   const images = opts.keepTool ? before?.tool?.images : p.deep ? toolImages(p.id) : undefined;
   const tool = await buildTool(p, `p${p.id}-v${version}`, opts.keepTool ? undefined : opts.instruction, before?.tool?.html, opts.toolHtml, images);
   // 紹介ページの文は、ツールができてから書く（ツールの中の、うまくいかないときの文言をよくある質問に反映するため）
-  const written = await writeLp(p, opts.instruction, opts.keepCore, undefined, "LP作成", undefined, toolExceptionTexts(tool.html) || undefined, toolCaveatTexts(tool.html) || undefined);
+  const written = await writeLp(p, opts.instruction, opts.keepCore, undefined, "LP作成", undefined, toolExceptionTexts(tool.html) || undefined, toolCaveatTexts(tool.html) || undefined, toolShareTags(tool.html));
   // ツールを作った側が紹介ページの文を添えたら、書いた欄はその文にする（見た目・イラスト・書かなかった欄は AI のまま。toolPage.ts）
   // 文のチェック（reviewLp）は、重ねたあとの文で、今までどおり行う
   const { shareText: givenShare, ...page } = opts.page ? withToolPageTexts(written, opts.page) : written;

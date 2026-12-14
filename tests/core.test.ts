@@ -919,6 +919,17 @@ test("LP作成に渡すツールの例外の文言: エラーや代わりの動�
   assert.match(cut, /保存できません$/);
 });
 
+test("LP作成に渡すツールのハッシュタグ: 投稿文と intent の hashtags= から取り出し、色やセレクターは拾わない（提案箱 #230）", async () => {
+  const { toolShareTags } = await import("../src/lib/loop");
+  const html = `<style>.a{color:#fff}</style><h2>ろくろを回す</h2><script>const el = document.querySelector("#result"); const c = "#ffcc00"; const text = \`\${name}ができた！ #暴走ろくろ\`; const url = "https://x.com/intent/tweet?text=" + encodeURIComponent(text);</script>`;
+  assert.deepEqual(toolShareTags(html), ["#暴走ろくろ"]);
+  // intent の URL の hashtags=（エンコードされていても読む）
+  assert.deepEqual(toolShareTags(`<script>open("https://twitter.com/intent/tweet?text=やってみた&hashtags=" + "x"); const u = "https://x.com/intent/tweet?text=結果&hashtags=%E6%9A%B4%E8%B5%B0%E3%82%8D%E3%81%8F%E3%82%8D,ゲーム";</script>`), ["#暴走ろくろ", "#ゲーム"]);
+  // 日本語の文に入っていないタグや、色の値は拾わない
+  assert.deepEqual(toolShareTags(`<p>色は #abc123 です</p><script>const t = "#result";</script>`), []);
+  assert.deepEqual(toolShareTags(`<button>はかる</button>`), []);
+});
+
 test("LP作成に渡すツールの注意書き: 結果は目安だと断る文だけを、画面とスクリプトの両方から取り出す", async () => {
   const { toolCaveatTexts, toolExceptionTexts } = await import("../src/lib/loop");
   const html = `<h2>必要な目数</h2><p class="note">目安です。試し編みで確かめてください。</p><button>計算する</button><script>out.textContent = "約" + n + "目（おおよその数です）"; const done = "計算しました";</script>`;
