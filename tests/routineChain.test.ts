@@ -97,6 +97,9 @@ test("つなぐ: 作ったツールは、公開の判断の前に設計書を書
   const text = await (await dGet(j.id, key)).text();
   assert.match(text, /作ったツール（第1版）を見直してください/);
   assert.match(text, /色で止める/);
+  // 速さで遊ぶツールは、人の速さで遊んで見直す（#101 は、公開したあとに運営者が遊んで、送球がタップだけで通りそうと気づいた。12/14）
+  assert.match(text, /人の速さで遊ぶ（Playwright で、見てから押すまでを0\.25〜0\.4秒遅らせて/);
+  assert.match(text, /ねらわずに押す（すぐ押す・連打・決まった時刻）だけで済まないか/);
   const page = await dGet(j.id, key, "page");
   assert.match(page.headers.get("content-type")!, /^text\/plain/); // ダッシュボードの上で動かないよう、文字の添付で返す
   assert.match(page.headers.get("content-disposition")!, /attachment/);
