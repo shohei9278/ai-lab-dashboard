@@ -17,7 +17,7 @@ import { viralHints } from "./viralPosts";
 import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
 import { ANGLE_TYPES, BOT_VISIT_NOTE, badPostsText, classifyUntyped, isAngleType, pairedPlayText, postStatsText } from "./postStats";
-import { countByCurrent, hasKey, modelInfo } from "./models";
+import { countByCurrent, hasKey, isOwnerIdea, modelInfo } from "./models";
 import { AIMS, AIM_KEYS, isAim, type Aim } from "./aims";
 import { addProposal, addVoice, type ProposalSource } from "./voices";
 import { outsideText, recordVoiceEffects } from "./outside";
@@ -202,6 +202,24 @@ export function dayActuals(day: string): Record<GoalMetric, number> {
   ).get(day) as { v: number; c: number };
   return { visits: r.v, conversions: r.c };
 }
+
+// その日の訪問の大半（半分以上）が1つの作品から来たときの内訳（合計が DAY_TOP_MIN_VISITS 人未満の日は出さない）
+// 合計だけだと、1つの作品が当たった日を「全体が伸びた」と読んでしまう（12/14、#101 だけで訪問1000人超の日。提案箱 #232）
+// 運営者の企画も合計から外さない（作って磨いたのは AI で、朝会がどこに力を入れるかを決めるのに要る。アイデアの成績からは外している。12/14 に運営者が決めた）
+export const DAY_TOP_MIN_VISITS = 20;
+export function dayTopProject(day: string): { id: number; title: string; visits: number; owner: boolean } | null {
+  const total = dayActuals(day).visits;
+  if (total < DAY_TOP_MIN_VISITS) return null;
+  const r = db().prepare(
+    "SELECT p.id, p.title, p.idea_model, SUM(m.visits) AS v FROM metrics m JOIN projects p ON p.id = m.project_id WHERE p.demo = 0 AND m.source != 'simulated' AND m.day = ? GROUP BY p.id ORDER BY v DESC, p.id LIMIT 1",
+  ).get(day) as { id: number; title: string; idea_model: string | null; v: number } | undefined;
+  if (!r || r.v * 2 < total) return null;
+  return { id: r.id, title: r.title.split(" ― ")[0].slice(0, 20), visits: r.v, owner: isOwnerIdea(r.idea_model) };
+}
+export const dayTopText = (day: string): string => {
+  const t = dayTopProject(day);
+  return t ? `（訪問のうち #${t.id}「${t.title}」${t.visits}人${t.owner ? "・運営者の企画" : ""}）` : "";
+};
 
 // どこまで達成したか（予定の消化と、目標の数字）
 export function planProgress(plan: PlanRow) {
@@ -419,13 +437,13 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
   const past = recentPlans(7).map((pl) => {
     const g = planProgress(pl);
     return `- ${pl.day}: ネック「${BOTTLENECK_LABEL[g.content.bottleneck]}」方針「${g.content.focus}」予定 ${g.done}/${g.total}件 済み${g.held ? `・改善したが承認待ちで未公開${g.held}` : ""}${g.failed ? `・失敗${g.failed}` : ""}${g.skipped ? `・見送り${g.skipped}` : ""}${pl.pause_new ? "・新しい案件は休み" : ""}
-  目標: ${g.goals.map((x) => `${GOAL_LABEL[x.metric]} ${x.actual}/${x.target}`).join("・") || "なし"}${g.prediction ? ` / 予想（${modelInfo(pl.model_id).label}）: 訪問${g.prediction.visits}→実測${g.actual.visits}・登録/利用${g.prediction.conversions}→実測${g.actual.conversions}` : ""}
+  目標: ${g.goals.map((x) => `${GOAL_LABEL[x.metric]} ${x.actual}/${x.target}`).join("・") || "なし"}${g.prediction ? ` / 予想（${modelInfo(pl.model_id).label}）: 訪問${g.prediction.visits}→実測${g.actual.visits}・登録/利用${g.prediction.conversions}→実測${g.actual.conversions}` : ""}${dayTopText(pl.day)}
   やったこと: ${g.tasks.map((t) => `${t.at_time} ${TASK_KIND_LABEL[t.kind]}${t.platform ? `(${t.platform})` : ""}${t.project_id ? ` #${t.project_id}` : ""}「${(t.angle ?? "").slice(0, 30)}」→${t.status}`).join(" / ") || "なし"}`;
   });
   const plains = (db().prepare("SELECT t.platform, t.angle, t.result, t.done_at, t.reactions_at, t.likes, t.replies, t.reposts FROM plan_tasks t WHERE t.kind = 'plain' AND t.status = 'done' ORDER BY t.id DESC LIMIT 10").all() as ({ platform: string; angle: string; result: string; done_at: string } & Reacts)[])
     .map((x) => `- ${jstDateTime(x.done_at)} ${x.platform}「${(x.result ?? x.angle).slice(0, 50)}」${reactText(x)}`);
   const days = Array.from({ length: 7 }, (_, i) => jstDay(new Date(Date.now() - (6 - i) * 86_400_000)));
-  const daily = days.map((d) => { const a = dayActuals(d); return `${d.slice(5)} 訪問${a.visits} 成果${a.conversions}`; }).join(" / ");
+  const daily = days.map((d) => { const a = dayActuals(d); return `${d.slice(5)} 訪問${a.visits} 成果${a.conversions}${dayTopText(d)}`; }).join(" / ");
   return [
     `今: ${now.day} ${now.hm}（日本時間。以下の日時もすべて日本時間）`,
     dayContextText(now.day, weather),
@@ -759,7 +777,7 @@ export async function maybeCreatePlan() {
 // 普通の投稿の材料のうち、時間で変わる数字（直近7日の日ごとの数字・宣伝の投稿の成績）。基準の時刻は1回だけ取る（途中で日付をまたいでも、7日がずれないように。PR #197 の ai-review の指摘）
 export function plainNumbersText(now = Date.now()): string {
   const days = Array.from({ length: 7 }, (_, i) => jstDay(new Date(now - (i + 1) * 86_400_000))).reverse();
-  const daily = days.map((d) => { const a = dayActuals(d); return `${d.slice(5)} 訪問${a.visits}人・登録/利用${a.conversions}人`; }).join(" / ");
+  const daily = days.map((d) => { const a = dayActuals(d); return `${d.slice(5)} 訪問${a.visits}人・登録/利用${a.conversions}人${dayTopText(d)}`; }).join(" / ");
   return `直近7日の全案件の数字（日ごと）: ${daily}\n\n${postStatsText() || "宣伝の投稿の成績: まだ投稿がない"}`;
 }
 
