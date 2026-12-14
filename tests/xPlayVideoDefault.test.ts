@@ -2,7 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { createPlan, mediaPromoRule, textOnlyReason, xPlayTextOnly } from "../src/lib/plan";
+import { VIDEO_ON_DEMAND_PER_DAY, checkTextOnly, createPlan, mediaPromoRule, parseTextOnly, xPlayTextOnly } from "../src/lib/plan";
+import { logEvent } from "../src/lib/loop";
 import { postStatsText, xPlayTextOnlyLine } from "../src/lib/postStats";
 
 // 遊ぶツールの X の宣伝は、動画付きを既定にする。文字だけで出すときは理由が要る（提案箱 #227）
@@ -69,15 +70,32 @@ test("遊ぶツールの X の宣伝を文字だけで出す予定か: 動画を
   }
 });
 
-test("文字だけの理由: 予定の理由の先頭の目印から読み出す", () => {
-  assert.equal(textOnlyReason("（文字だけの理由: 今日の動画を作る本数の上限を超える）訪問が伸びている"), "今日の動画を作る本数の上限を超える");
-  assert.equal(textOnlyReason("ふつうの理由（括弧あり）"), "");
-  assert.equal(textOnlyReason(null), "");
+test("文字だけの例外: 種別がない・根拠を記録や数字で確かめられないものは通さない", () => {
+  const p = project("例外の遊ぶツール", "spread");
+  // 種別がない（自由記述だけ）は通さない
+  assert.deepEqual(checkTextOnly(p, "文章のほうが伝わりやすい", 0), { ok: false, why: "例外の種別がない" });
+  assert.equal(checkTextOnly(p, { kind: "easier", note: "文章のほうが伝わりやすい" }, 0).ok, false);
+  // 失敗: 案件の記録に、動画を作る・確かめるのに失敗した記録があるときだけ
+  assert.equal(checkTextOnly(p, { kind: "video_failed", note: "失敗した" }, 0).ok, false);
+  logEvent(p, "system", "play-video-promo-ask", "動画はできましたが、投稿してよい時間の外なので、出さずに残します"); // 失敗ではない
+  assert.equal(checkTextOnly(p, { kind: "video_failed", note: "失敗した" }, 0).ok, false);
+  logEvent(p, "system", "play-video-error", "遊ぶ様子の動画を作れませんでした: x");
+  const ok = checkTextOnly(p, { kind: "video_failed", note: "12/13 に作れなかった" }, 0);
+  assert.ok(ok.ok);
+  assert.deepEqual(parseTextOnly(ok.ok ? ok.value : null), { kind: "video_failed", note: "12/13 に作れなかった" });
+  // 上限: 今日作った本数と、この計画で作る予定の本数で上限に届くときだけ
+  const q = project("上限の遊ぶツール", "spread");
+  assert.equal(checkTextOnly(q, { kind: "video_cap", note: "上限" }, 0).ok, false);
+  assert.ok(checkTextOnly(q, { kind: "video_cap", note: "上限" }, VIDEO_ON_DEMAND_PER_DAY).ok);
+  // 記録から読めない値は、例外として扱わない
+  assert.equal(parseTextOnly(null), null);
+  assert.equal(parseTextOnly("（文字だけの理由: 上限）"), null);
+  assert.equal(parseTextOnly(JSON.stringify({ kind: "easier", note: "x" })), null);
 });
 
 // 時刻の決まり（投稿してよい時間・今より後）に当たらない時間だけ確かめる（日本時間の 21 時台より後は、今日の予定が入らない）
 const jstHour = Number(new Date(Date.now() + 9 * 3_600_000).toISOString().slice(11, 13));
-test("朝会: 遊ぶツールの X の宣伝を文字だけで出す予定は、理由が空なら外し、理由があれば予定の理由の先頭に残す", { skip: jstHour >= 21 ? "日本時間の21時以降は、今日の予定を入れられない" : false }, async () => {
+test("朝会: 遊ぶツールの X の宣伝を文字だけで出す予定は、根拠を確かめられなければ外し、確かめた例外は reason とは別に残す", { skip: jstHour >= 21 ? "日本時間の21時以降は、今日の予定を入れられない" : false }, async () => {
   db().exec("UPDATE projects SET stage = 'killed' WHERE stage = 'live'; DELETE FROM daily_plans; DELETE FROM plan_tasks");
   const play = project("朝会の遊ぶツール", "spread");
   const time = `${String(Math.max(jstHour + 1, 8)).padStart(2, "0")}:30`;
@@ -88,7 +106,9 @@ test("朝会: 遊ぶツールの X の宣伝を文字だけで出す予定は、
         bottleneck: "reach", evidence: "e", certainty: "low", review: "r", focus: "f", goals: [], pause_new: false, pause_reason: "", idea_note: "", research: null,
         tasks: [
           { time, kind: "promo", platform: "x", project_id: play, type: "other", angle: "遊び方を紹介", reason: "理由なし" },
-          { time, kind: "promo", platform: "x", project_id: play, type: "other", angle: "遊び方を紹介2", reason: "数を増やす", text_only_reason: "動画の確かめに落ちた（12/13）" },
+          { time, kind: "promo", platform: "x", project_id: play, type: "other", angle: "遊び方を紹介3", reason: "（文字だけの理由: 目印だけ）", text_only_reason: "文章のほうが伝わりやすい" },
+          { time, kind: "promo", platform: "x", project_id: play, type: "other", angle: "遊び方を紹介4", reason: "失敗と書くだけ", text_only_reason: { kind: "video_failed", note: "失敗した" } },
+          { time, kind: "promo", platform: "x", project_id: play, type: "other", angle: "遊び方を紹介2", reason: "数を増やす", text_only_reason: { kind: "video_cap", note: "動画は1本目に使う" } },
           { time, kind: "promo", platform: "x", project_id: play, type: "other", angle: "遊ぶ様子の動画で紹介", reason: "動画" },
         ],
       };
@@ -107,11 +127,13 @@ test("朝会: 遊ぶツールの X の宣伝を文字だけで出す予定は、
   saveSettings({ autoPost: true, promoOff: "", killSwitch: false });
   try {
     const id = await createPlan({ force: true, ask: ask as never, weather: async () => [] });
-    const rows = db().prepare("SELECT angle, reason FROM plan_tasks WHERE plan_id = ? ORDER BY id").all(id) as { angle: string; reason: string }[];
+    const rows = db().prepare("SELECT angle, reason, text_only_reason FROM plan_tasks WHERE plan_id = ? ORDER BY id").all(id) as { angle: string; reason: string; text_only_reason: string | null }[];
+    // 動画の宣伝が1件あるので、上限の例外は通る。種別がない・失敗の記録がない予定は外れる
     assert.deepEqual(rows.map((r) => r.angle), ["遊び方を紹介2", "遊ぶ様子の動画で紹介"]);
-    assert.equal(rows[0].reason, "（文字だけの理由: 動画の確かめに落ちた 12/13）数を増やす");
-    assert.equal(textOnlyReason(rows[0].reason), "動画の確かめに落ちた 12/13");
-    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'plan-text-only-rejected' AND project_id = ?").get(play) as { n: number }).n, 1);
+    assert.equal(rows[0].reason, "数を増やす");
+    assert.deepEqual(parseTextOnly(rows[0].text_only_reason), { kind: "video_cap", note: "動画は1本目に使う" });
+    assert.equal(rows[1].text_only_reason, null);
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'plan-text-only-rejected' AND project_id = ?").get(play) as { n: number }).n, 3);
   } finally {
     keys.forEach((k, i) => (before[i] === undefined ? delete process.env[k] : (process.env[k] = before[i])));
     if (keepKey === undefined) delete process.env.BUFFER_API_KEY; else process.env.BUFFER_API_KEY = keepKey;
