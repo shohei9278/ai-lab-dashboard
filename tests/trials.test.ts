@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { addTrials, applyTrialResults, openTrials, parseBranches, settleDueTrials, startTrials, trialBranches, trialStartDay, trialStats, trialsText, trialWindow, type TrialRow } from "../src/lib/trials";
+import { addTrials, applyTrialResults, openTrials, parseBranches, settleDueTrials, startTrials, trialBranches, trialStartDay, trialStats, trialsText, trialWindow, keptPostOnlyText, keptSplitText, keptStats, type TrialRow } from "../src/lib/trials";
 import { attributePosts, jstDay } from "../src/lib/sns";
 
 // 試し: 朝会が決める「何を変えて、いつ・何の数字で判断するか」（運営者が決めた）
@@ -469,8 +469,9 @@ test("試し（提案箱 #161）: 投稿の専用リンクから来た分と、�
   assert.deepEqual([row(t.id).final_post_visits, row(t.id).final_post_conversions], [3, 0]);
   db().prepare("UPDATE sns_posts SET visits = 9, conversions = 4 WHERE code = ?").run(`split-1-${a}`);
   const text = trialsText(due, now);
-  assert.match(text, /今の数字: 訪問15・登録\/利用15（うち、この間の投稿の専用リンクから: 訪問3・利用0（判定の時点）／それ以外: 訪問12・利用15）/);
-  assert.doesNotMatch(text, /今までの累計/, "判定に回した試しには、投稿ごとの累計は出さない");
+  // 投稿は日ごとの数がまだない（取り込み前）ので累計で数え、数える日の中の分を確定できないので「それ以外」は出さない（PR #426 のレビューの指摘）
+  assert.match(text, /今の数字: 訪問15・登録\/利用15（うち、この間の投稿の専用リンクから: 訪問3・利用0（判定の時点）（日ごとの数がまだない投稿の今までの累計を含む。数える日の外も入りうるので、それ以外は出さない））/);
+  assert.doesNotMatch(text, /」訪問\d+・成果\d+（今までの累計）/, "判定に回した試しには、投稿ごとの累計は出さない");
   // 結論を入れても、判定に回した時点の投稿分は変えない
   assert.equal(applyTrialResults([{ id: t.id, verdict: "unclear", branch: 0, result: "投稿から来た利用が0" }], due, "claude-opus-5-5"), 1);
   assert.deepEqual([row(t.id).final_post_visits, row(t.id).final_post_conversions], [3, 0]);
@@ -545,7 +546,8 @@ test("試し（PR #320 の ai-review の指摘）: 判定に回したまま翌�
   // 下限を確かめたときの全体の数字（訪問12）を残し、判定の材料と最終結果にも、訂正後の数字（訪問4）ではなくその数字を使う（PR #320 の ai-review の指摘）
   assert.deepEqual([r.final_visits, r.final_conversions], [12, 2]);
   const text = trialsText(due, Date.parse("2026-11-29T23:00:00Z"));
-  assert.match(text, /今の数字: 訪問12・登録\/利用2（うち、この間の投稿の専用リンクから: 訪問3・利用1（判定の時点）／それ以外: 訪問9・利用1）/);
+  // 投稿は日ごとの数がまだない（取り込み前）ので、累計を含むと書いて「それ以外」は出さない（PR #426 のレビューの指摘）
+  assert.match(text, /今の数字: 訪問12・登録\/利用2（うち、この間の投稿の専用リンクから: 訪問3・利用1（判定の時点）（日ごとの数がまだない投稿の今までの累計を含む。/);
   assert.doesNotMatch(text, /訪問4・/);
   assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "利用が2" }], due, "claude-opus-5-5"), 1);
   const d = row(t.id);
@@ -695,4 +697,56 @@ test("試し（PR #426 のレビューの指摘）: 全体の数字を残す前�
   assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "投稿から利用が出た" }], due, "claude-opus-5-5"), 1);
   const d = row(t.id);
   assert.deepEqual([d.verdict, d.final_post_conversions, d.final_same_conversions], ["win", 1, null], "残した投稿の利用1件で見て、前の形に当日の分を足さない");
+});
+
+test("試し（PR #426 のレビューの指摘）: 投稿分だけ残した前の形は、/plan と朝会で残した投稿分と累計の注記だけを書き、それ以外と当日の分を書かない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("投稿分だけ・表示");
+  addTrials(1, [{ project_id: a, question: "投稿分だけ残した試しの表示", change: "投稿", metric: "visits", judge_after_hours: 24, min_visits: 1, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  deliver(1, a, S + H);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 'ai', '表示')").run(a, `postonly-view-${a}`, utcText(S + H));
+  startTrials(S + 2 * H);
+  const [t] = openTrials();
+  visits(a, DAY0, 6, 0);
+  db().prepare("UPDATE plan_trials SET final_post_visits = 4, final_post_conversions = 1 WHERE id = ?").run(t.id);
+  const r = row(t.id);
+  assert.equal(keptStats(r), null, "全体の数字がないので keptStats は使えない");
+  const want = "うち、この間の投稿の専用リンクから: 訪問4・利用1（判定の時点の今までの累計。数える日の外も含むので、それ以外は出さない）";
+  assert.equal(keptPostOnlyText(r), want);
+  const now = Date.parse(t.judge_at.replace(" ", "T") + "Z") + H;
+  const due = settleDueTrials(now);
+  const text = trialsText(due, now);
+  assert.ok(text.includes(want), "朝会にも残した投稿分を書く");
+  assert.doesNotMatch(text, /それ以外: 訪問|投稿の当日/);
+  // 全体の数字も残した新しい形には使わない
+  db().prepare("UPDATE plan_trials SET final_visits = 6 WHERE id = ?").run(t.id);
+  assert.equal(keptPostOnlyText(row(t.id)), null);
+});
+
+test("試し（PR #426 のレビューの指摘）: 日ごとの数がまだない投稿の累計を含めたときは、それ以外を出さず、判定に回すときに含めたことも残す", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("累計を含む");
+  addTrials(1, [{ project_id: a, question: "累計を含む試し", change: "投稿", metric: "visits", judge_after_hours: 24, min_visits: 1, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  deliver(1, a, S + H);
+  // 取り込み前の投稿（日ごとの数がない）。累計の3人は、数える日の外の訪問かもしれない。期間内の全体は6人
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 3, 0, 'ai', '取り込み前')").run(a, `cum-${a}`, utcText(S + H));
+  startTrials(S + 2 * H);
+  const [t] = openTrials();
+  visits(a, DAY0, 6, 0);
+  const s = trialStats(t);
+  assert.deepEqual([s.postVisits, s.cumulative], [3, true], "NO_POST_WIN のために累計は投稿分に残す");
+  const now = Date.parse(t.judge_at.replace(" ", "T") + "Z") + H;
+  const due = settleDueTrials(now);
+  assert.equal(due.length, 1);
+  assert.equal(row(t.id).final_post_cumulative, 1, "累計を含めたことを残す");
+  // そのあと取り込んで、期間の中の投稿からの訪問は0だった。残した内訳は、累計を含むと書いたまま
+  attributePosts(a, [{ visitor_id: "x", day: "2026-11-20", source: `cum-${a}` }], []);
+  assert.equal(trialStats(t).cumulative, false);
+  const text = trialsText(due, now);
+  assert.match(text, /訪問3・利用0（判定の時点）（日ごとの数がまだない投稿の今までの累計を含む。数える日の外も入りうるので、それ以外は出さない）/);
+  assert.doesNotMatch(text, /それ以外: 訪問/);
+  assert.equal(applyTrialResults([{ id: t.id, verdict: "unclear", branch: 0, result: "分からない" }], due, "claude-opus-5-5"), 1);
+  const k = keptStats(row(t.id))!;
+  assert.equal(k.cumulative, true);
+  assert.doesNotMatch(keptSplitText(k), /それ以外: 訪問/, "/plan にも「それ以外」を出さない");
 });

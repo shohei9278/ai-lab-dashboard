@@ -1068,6 +1068,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   // 判定に回したとき（閉じたとき）の、数える日より前（投稿の当日）の投稿分（提案箱 #221）。空なら、投稿分（final_post_*）は当日も含む今までの累計で残した前の形
   ["plan_trials", "final_same_visits", "INTEGER"],
   ["plan_trials", "final_same_conversions", "INTEGER"],
+  ["plan_trials", "final_post_cumulative", "INTEGER"], // 1: 判定に回したときの投稿分に、日ごとの数がまだない投稿の今までの累計を含めた（それ以外を出さない）。空は残していない・前の形（trials.ts。PR #426 のレビューの指摘）
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
   ["projects", "fun_tags", "TEXT"], // 面白さの置き場・見た目の作り込み・型（funTraits.ts の物差し。JSON。「広がる」の案件だけ。説明と最初の画面から AI が付ける。viralTrends.ts）

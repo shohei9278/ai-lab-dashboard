@@ -7,7 +7,7 @@ import { autoPlatforms } from "@/lib/snsApi";
 import { planProgress, recentPlans, todayPlan } from "@/lib/plan";
 import { RequestCount, PlanHistory, PlanSummary, PlanTasks, dayLabel } from "./PlanView";
 import { Replan } from "./PlanActions";
-import { METRIC_LABEL, VERDICT_LABEL, keptSplitText, keptStats, listTrials, trialBranches, trialSplitText, trialStats, trialWindow } from "@/lib/trials";
+import { METRIC_LABEL, VERDICT_LABEL, keptPostOnlyText, keptSplitText, keptStats, listTrials, trialBranches, trialSplitText, trialStats, trialWindow } from "@/lib/trials";
 
 export const dynamic = "force-dynamic";
 
@@ -74,6 +74,8 @@ export default async function PlanPage() {
               // 判定に回した・終えた試しは、判定の時点（下限を確かめたとき）に残した全体と投稿分で出す（持ち越したあとの訂正で、時点がずれないように。PR #320 の ai-review の指摘）
               const kept = t.started_at ? keptStats(t) : null;
               const st = t.status === "open" && t.started_at && !kept ? trialStats(t) : null; // 開始待ちは、まだ数えていないので数字を出さない
+              // 投稿分だけ残した前の形（提案箱 #161。全体の数字が空）は、keptStats が null なので、残した投稿分を別に読む（PR #426 のレビューの指摘）
+              const postOnly = t.started_at && !kept ? keptPostOnlyText(t) : null;
               const w = trialWindow(t);
               const badge = t.status === "open" ? (!t.started_at ? "開始待ち" : t.extended ? "判断保留（延長中）" : "判定待ち") : t.verdict ? VERDICT_LABEL[t.verdict] : !t.started_at ? "始めずに終えた" : "判断できなかった";
               const branches = trialBranches(t);
@@ -91,10 +93,12 @@ export default async function PlanPage() {
                     {st ? `・今 訪問${st.visits}・登録/利用${st.conversions}` : kept ? `・判定のとき 訪問${kept.visits}・登録/利用${kept.conversions}` : t.final_visits !== null && t.started_at ? `・判定のとき 訪問${t.final_visits}・登録/利用${t.final_conversions ?? 0}` : ""}
                   </div>
                   {/* 投稿から来た分とそれ以外の内訳（提案箱 #161）。判定に回した・終えた試しは、判定の時点の投稿分で出す */}
-                  {st ? (
-                    <div className="num text-xs text-muted">{trialSplitText(st, { visits: st.postVisits, conversions: st.postConversions }, "（数える日の中）", { visits: st.sameDayVisits, conversions: st.sameDayConversions })}</div>
-                  ) : kept ? (
+                  {kept ? (
                     <div className="num text-xs text-muted">{keptSplitText(kept)}</div>
+                  ) : postOnly ? (
+                    <div className="num text-xs text-muted">{postOnly}</div>
+                  ) : st ? (
+                    <div className="num text-xs text-muted">{trialSplitText(st, { visits: st.postVisits, conversions: st.postConversions }, "（数える日の中）", { visits: st.sameDayVisits, conversions: st.sameDayConversions }, st.cumulative)}</div>
                   ) : null}
                   {branches.length > 0 && (
                     <div className="mt-2 text-xs">
