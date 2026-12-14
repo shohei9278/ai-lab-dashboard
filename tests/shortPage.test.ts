@@ -104,6 +104,9 @@ test("遊びのツールを1画面に収める（#66 で運営者が見つけた
   assert.match(FIT_SCREEN_RULE, /28pxの細い帯/); // 遊ぶ画面の上には細い帯だけがあり、その下が枠になる（運営者が決めた遊ぶ画面の作り）
   assert.match(FIT_SCREEN_RULE, /640px/);
   assert.match(FIT_SCREEN_RULE, /100dvh/);
+  // 結果の続きを下に置くなら、続きがあると分かる形にする（#101 で運営者が気づけなかった。12/14）
+  assert.match(FIT_SCREEN_RULE, /押すと続きまでなめらかに動くボタン/);
+  assert.match(FIT_SCREEN_RULE, /続きの段の頭が、最初の画面の下の端に少しのぞく/);
   // 広がる・また来てもらうのツール（短いページ）には入れる
   assert.ok(devRequestText(add("spread"), "設計", null).includes(FIT_SCREEN_RULE));
   assert.ok(devRequestText(add("return"), "設計", null).includes(FIT_SCREEN_RULE));
