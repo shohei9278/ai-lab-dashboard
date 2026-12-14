@@ -190,6 +190,18 @@ ${recent.map(fmtMedia).join("\n") || "- （直近14日の投稿はない）"}
 ${all.map(fmtMedia).join("\n")}`;
 }
 
+// X×遊ぶツールの、文字だけの投稿の割合（提案箱 #227。動画付きを既定にしたので、文字だけがどれだけ残っているかを朝会・週の会議・週のまとめで見る）
+// 割合は、添付の型が分かる投稿だけで数える（「添付の記録なし」は分母に入れず、件数だけ添える）
+export function xPlayTextOnlyLine(days = 14): string {
+  const rows = mediaStats(days).filter((r) => r.platform === "x" && r.type === "play");
+  const n = (m: PostMedia | null) => rows.filter((r) => r.media === m).reduce((a, r) => a + r.n, 0);
+  const none = n("none"), video = n("video"), image = n("image"), unknown = n(null);
+  const known = none + video + image;
+  const head = `X×遊ぶツールの、文字だけの投稿の割合（直近${days}日）`;
+  if (!known) return `${head}: 添付の型が分かる投稿はまだない${unknown ? `（添付の記録なし ${unknown}件）` : ""}`;
+  return `${head}: ${Math.round((none / known) * 100)}%（文字だけ ${none}件・動画 ${video}件${image ? `・静止画 ${image}件` : ""}${unknown ? `。ほかに添付の記録なし ${unknown}件` : ""}）`;
+}
+
 // アイデア出しに渡す文（12/3 に運営者が決めた。案の channel（最初の届け方）を、どこで何が効いたかを知ったうえで書いてもらうため）
 export function postStatsIdeaText(): string {
   const t = postStatsText();
@@ -208,7 +220,7 @@ export function postStatsText(): string {
   const md = mediaText();
   return `効いた手の集計（これまでの全投稿。件数が少ない組み合わせは偶然の可能性が高い）:
 ${BOT_VISIT_NOTE}
-${pt ? `${pt}\n` : ""}${md ? `${md}\n` : ""}場所と種類:
+${pt ? `${pt}\n` : ""}${md ? `${md}\n${xPlayTextOnlyLine()}\n` : ""}場所と種類:
 ${s.byPlace.map(fmt).join("\n")}
 時間帯（日本時間）:
 ${s.byTime.map(fmt).join("\n")}
