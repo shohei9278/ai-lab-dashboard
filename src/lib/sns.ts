@@ -9,6 +9,7 @@ import { projectType, type ProjectType } from "./aims";
 import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
+import { promoStoppedFor } from "./promoStop";
 import { unsupportedNumbers } from "./numberCheck";
 import { inPublishHours } from "./publishSchedule";
 import { bufferConfigured, postX, type BufferDeps, type XPostResult } from "./bufferPost";
@@ -208,7 +209,8 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
      ORDER BY last_post IS NOT NULL, last_post, p.id DESC`,
   ).all(platform) as (ProjectRow & { last_post: string | null })[];
   // X は、運営者が画像・動画を付けて手で投稿するのを待っている案件を飛ばす（xWaitsForHand）
-  const p = candidates.find((c) => (!c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000) && !(platform === "x" && xWaitsForHand(c.id)));
+  // 利用0が続いて自動の宣伝を止めている場所×案件の型の案件も、観測の1件を使ったあとは飛ばす（提案箱 #228）
+  const p = candidates.find((c) => (!c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000) && !(platform === "x" && xWaitsForHand(c.id)) && !promoStoppedFor(platform, c.id));
   if (!p || !publicUrl(p.id)) return null;
   return (await postProject(p, platform))?.url ?? null;
 }
@@ -228,7 +230,8 @@ export async function postOnPublish(projectId: number, nowMs?: number): Promise<
   const p = getProject(projectId);
   if (!p?.public_slug || !publicUrl(p.id) || p.human_review === "bad" || p.sns_paused) return;
   for (const platform of autoPlatforms()) {
-    if (AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo")) continue;
+    // 利用0が続いて止めている場所×案件の型には、観測の1件が残っているときだけ出す（提案箱 #228）
+    if (AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo", p.id)) continue;
     if (db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = ? AND status = 'posted'").get(p.id, platform)) continue;
     // 1件ずつ、出す直前にも時間を確かめる（前の投稿に時間がかかって22時を過ぎたら、残りは翌朝のふだんの自動投稿に任せる。PR #285 の ai-review の指摘）
     // 下書きを書いたあと、実際に送る直前にも確かめる（postProject の beforeSend）

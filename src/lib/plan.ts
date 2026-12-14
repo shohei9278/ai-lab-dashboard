@@ -6,6 +6,7 @@ import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText,
 import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
+import { promoObserveLeft, promoStops, promoStopsText } from "./promoStop";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
 import { unsupportedNumbers } from "./numberCheck";
 import { jstDay, postPromo, postVideoPromo, promoVideo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
@@ -436,6 +437,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     `公開中の案件:\n${projectLines.join("\n") || "（なし）"}`,
     hotText(hot),
     `自動で投稿できる場所: ${platforms.map((p) => `${AUTO_PLATFORMS[p].label}（宣伝は${postAllowed(p, "promo") ? `1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円` : p === "x" && xPlayPromoOn() ? `運営者が止めている。ただし遊ぶツール（ねらいが 広がる・また来てもらう）の案件に限り、直近7日で${X_PLAY_PROMO_PER_WEEK}件まで入れてよい（いま あと${xPlayPromoLeft()}件・1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円）` : "運営者が止めている（予定に入れない）"}・普通の投稿は${postAllowed(p, "plain") ? `約${Math.round(AUTO_PLATFORMS[p].plainCostUsd * s.usdJpy)}円` : "運営者が止めている（予定に入れない）"}。直近24時間の投稿 ${safetyQuota(p).used}件・安全装置 ${s.postSafetyPerDay}件）`).join(" / ") || "なし（自動投稿がオフ、またはキーがない。投稿の予定は入れない）"}`,
+    promoStopsText(),
     `投稿してよい時間: ${POST_START}〜${POST_END}時`,
     `今日の公開の予約（公開した直後に、各場所へ宣伝を1件ずつ自動で出す。この前後${PUBLISH_POST_GAP_MIN}分には投稿の予定を入れない）: ${scheduledPublishesOn(now.day).map((x) => x.label).join("、") || "なし"}`,
     `予算: 今月の残り 約${Math.max(0, Math.round(s.monthlyBudgetJpy - monthSpendUsd() * s.usdJpy))}円（月${s.monthlyBudgetJpy}円）・新しい案件1件 約${Math.round(b.perProject)}円・今日の予算のペースで作れる新しい案件 ${b.newToday}件`,
@@ -597,7 +599,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 効かなかった手を同じように繰り返さない。回数を増やすより、切り口・場所・時刻を変えることを先に試す
 - 切り口どうしを比べるときは、場所と時間帯をそろえる（例: 同じ場所・同じ時間帯で、完成見本の切り口と共感の切り口を別の日に出す）。場所も時間帯も切り口も同時に変えると、どれが効いたか分からなくなる
 - 「効いた手の集計」で訪問・反応が多い組み合わせ（場所・時間帯・切り口の型）を多めに使う。ただし件数が少ないうちは決めつけず、まだ試していない組み合わせも毎日少し混ぜる（1日の投稿の3割くらい）
-- 宣伝先の配分（どの場所に、どの型の案件の宣伝を出すか）は、訪問の平均ではなく、「宣伝の投稿の成績（場所×案件の型）」の直近14日の利用数（事前登録LPなら登録数）と利用率で決める。直近14日で登録・利用が2件以上出た場所×型は、週の件数を決めずに増やしてよい（1成果あたりの費用と、増やしたあとの1投稿あたりの成果を見て決める。運営者が止めている場所は、材料に許しが書いてある分だけ）。件数が少ないので偶然の可能性も高く、決めつけない
+- 宣伝先の配分（どの場所に、どの型の案件の宣伝を出すか）は、訪問の平均ではなく、「宣伝の投稿の成績（場所×案件の型）」の直近14日の利用数（事前登録LPなら登録数）と利用率で決める。直近14日で登録・利用が2件以上出た場所×型は、週の件数を決めずに増やしてよい（1成果あたりの費用と、増やしたあとの1投稿あたりの成果を見て決める。運営者が止めている場所は、材料に許しが書いてある分だけ）。件数が少ないので偶然の可能性も高く、決めつけない。材料に「自動の宣伝を止めている場所×案件の型」があれば、その組には観測の1件（直近7日で1件まで）より多く入れない（超えた予定は外れる）
 - 返信・フォロー・いいねなど、他人への働きかけの予定は入れない
 形式: {"bottleneck":"reach","evidence":"根拠の数字","certainty":"low|mid|high","review":"振り返り","focus":"今日の方針を1文で","goals":[{"metric":"visits","target":数,"why":"理由"}],"prediction":{"visits":数,"conversions":数,"why":"理由"},"post_mix":"場所ごとの投稿の数と理由","pause_new":false,"pause_reason":"休む理由（休まないなら空）","idea_note":"","idea_aim":{"aim":"spread","why":"理由"} または null,"requests":[{"title":"短い題","how":"具体的な手順","why":"根拠"}],"voice":"ひとこと","voice_effects":[],"research":{"question":"","why":"","how":"","project_id":null} または null,"replies":[{"id":提案の番号,"reply":"返事"}],"trials":[],"trial_results":[],"tasks":[{"time":"HH:MM","kind":"promo|plain|improve","platform":"x|threads|bluesky","project_id":番号,"type":"切り口の型","angle":"切り口・話題・直す内容","reason":"理由","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"lessons":[{"id":教訓の番号,"change":"その教訓を見て、この予定をどう変えたか"}]（教訓を見て変えたときだけ）}]}`,
       user: material + opinionsText(opinions),
@@ -615,12 +617,15 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 
   // 決まりに合わない予定は落とす（時刻・場所・案件・安全装置・1日1件まで）
   const platforms = new Set<string>(s.autoPost ? autoPlatforms() : []);
-  const live = new Set(liveProjects().map((p) => p.id));
+  const liveList = liveProjects();
+  const live = new Set(liveList.map((p) => p.id));
   const perPlatform = new Map<string, number>();
   let improves = 0;
   // X の宣伝を止めているときの、遊ぶツールに限った例外の残り（同じ計画に何件も入れて、週の上限を超えないように）
   const xPlayExempt = !postAllowed("x", "promo");
   let xPlayLeft = xPlayPromoLeft();
+  const stops = promoStops();
+  const observeLeft = new Map<string, number>();
   // 公開の予約の前後60分にある投稿の予定は、公開の60分あとにずらす（その日の投稿してよい時間を過ぎるなら外す。12/5 に運営者が決めた）
   const publishes = scheduledPublishesOn(now.day).map((x) => x.at);
   for (const t of out.tasks) {
@@ -646,6 +651,17 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     if (h < POST_START || h >= POST_END || !t.platform || !platforms.has(t.platform)) return false;
     if (t.kind === "promo" && !live.has(Number(t.project_id))) return false;
     if (!postAllowed(t.platform, t.kind, t.kind === "promo" ? Number(t.project_id) : null)) return false;
+    // 利用0が続いて自動の宣伝を止めている場所×案件の型は、観測の1件まで（同じ計画に何件も入れないように。提案箱 #228）
+    if (t.kind === "promo") {
+      const pj = liveList.find((x) => x.id === Number(t.project_id));
+      const type = pj ? projectType(pj) : null;
+      if (type && stops.some((x) => x.platform === t.platform && x.type === type)) {
+        const k = `${t.platform}:${type}`;
+        const left = observeLeft.get(k) ?? promoObserveLeft(t.platform, type);
+        if (left <= 0) return false;
+        observeLeft.set(k, left - 1);
+      }
+    }
     if (t.kind === "promo" && t.platform === "x" && xPlayExempt) {
       if (xPlayLeft <= 0) return false;
       xPlayLeft--;

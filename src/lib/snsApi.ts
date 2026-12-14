@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { projectType } from "./aims";
 import { db, getSettings } from "./db";
 import { logEvent } from "./loop";
+import { promoStoppedFor } from "./promoStop";
 import { X_PLAIN_POST_COST_USD, X_POST_COST_USD, postToX, xConfigured } from "./xPost";
 import { bufferConfigured, postX } from "./bufferPost";
 
@@ -207,8 +208,10 @@ export const AUTO_PLATFORMS: Record<AutoPlatform, Def> = {
 // 設定で、場所ごとに宣伝の投稿・普通の投稿を止められる（例: X は宣伝の投稿が高いので止める）
 // X の宣伝を止めていても、設定の xPlayPromo がオンなら、遊ぶツールの案件に限って直近7日で X_PLAY_PROMO_PER_WEEK 件まで宣伝してよい（提案箱 #92）
 // 案件（projectId）を渡さないときは、その例外は使わない（計画のない日の決まった間隔の自動投稿は、止めたまま）
+// 案件を渡したときは、利用0が続いて自動の宣伝を止めている場所×案件の型（観測の1件も使ったもの）も止める（提案箱 #228。promoStop.ts）
 export function postAllowed(platform: string, kind: "promo" | "plain", projectId?: number | null): boolean {
   if (kind === "promo" && platform === "x" && projectId && xWaitsForHand(projectId)) return false;
+  if (kind === "promo" && projectId && promoStoppedFor(platform, projectId)) return false;
   const s = getSettings();
   if (!(kind === "promo" ? s.promoOff : s.plainOff).split(",").map((x) => x.trim()).includes(platform)) return true;
   return kind === "promo" && platform === "x" && !!projectId && isPlayProject(projectId) && xPlayPromoLeft() > 0;
