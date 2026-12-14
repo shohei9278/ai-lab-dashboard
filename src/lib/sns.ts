@@ -140,7 +140,9 @@ export function setPostStats(id: number, v: { postUrl?: string; impressions?: nu
   }
   if (v.impressions !== undefined) {
     const n = v.impressions === null ? null : Math.max(0, Math.round(Number(v.impressions)));
-    db().prepare("UPDATE sns_posts SET impressions = ? WHERE id = ?").run(Number.isFinite(n) ? n : null, id);
+    // 手で入れた数は、自動の読み取りで上書きしない。空にしたら、自動で読んだ数をまた入れる（postReactions.ts）
+    const value = Number.isFinite(n) ? n : null;
+    db().prepare("UPDATE sns_posts SET impressions = ?, impressions_by_hand = ? WHERE id = ?").run(value, value === null ? 0 : 1, id);
   }
 }
 
