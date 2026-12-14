@@ -422,8 +422,8 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
     record(0, msg);
     return drop(msg);
   }
-  db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ? WHERE id = ?").run(posted.url, posted.bufferId ?? null, id);
-  settleObserve(id, true, posted.url ?? null);
+  // 投稿の行の書き込みと、観測の1件の予約の確定は、1つのまとまりで行う（書き込みに失敗しても、送れた投稿のぶんの枠は空けない。PR #425 のレビューの指摘）
+  savePosted(id, () => db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ? WHERE id = ?").run(posted.url, posted.bufferId ?? null, id), posted.url ?? null);
   record(posted.costUsd, null);
   if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
   logEvent(p.id, "ai", "sns-post", `${def.label}に動画付きで自動で投稿: ${text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
@@ -503,15 +503,14 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     if (xSending.has(p.id)) return null;
     xSending.add(p.id);
   }
-  // 利用0が続いて止めている場所×案件の型なら、観測の1件を送る直前に予約する（空きの確かめと予約を一度に。公開時の宣伝と計画の予定が重なっても、2件出さない。PR #425 のレビューの指摘）
-  if (reserveObserve(platform, p.id, draft.id) === "full") {
-    if (platform === "x") xSending.delete(p.id);
-    logEvent(p.id, "system", "sns-auto-skip", `利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使ったため、${def.label}への宣伝を送りませんでした（提案箱 #228）`);
-    return null;
-  }
+  // 送っているかを外側の try で囲み、観測の1件の予約・確定が例外になっても、X の送信中の印を必ず外す（PR #425 のレビューの指摘）
   let sent = false;
-  let sentUrl: string | null = null;
   try {
+    // 利用0が続いて止めている場所×案件の型なら、観測の1件を送る直前に予約する（空きの確かめと予約を一度に。公開時の宣伝と計画の予定が重なっても、2件出さない。PR #425 のレビューの指摘）
+    if (reserveObserve(platform, p.id, draft.id) === "full") {
+      logEvent(p.id, "system", "sns-auto-skip", `利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使ったため、${def.label}への宣伝を送りませんでした（提案箱 #228）`);
+      return null;
+    }
     let posted: Posted;
     try {
       posted = await def.post(draft.text, link);
@@ -522,10 +521,13 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
       if (hint) throw new Error(msg);
       return null;
     }
-    // 自動の投稿は画像・動画を付けないので、添付は文字だけ（効いた手の集計の添付の型。提案箱 #175）
-    db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id);
+    // 送れたことを、データベースに書く前に覚える（書くのに失敗しても、観測の1件の予約を外さない。PR #425 のレビューの指摘）
     sent = true;
-    sentUrl = posted.url ?? null;
+    // 自動の投稿は画像・動画を付けないので、添付は文字だけ（効いた手の集計の添付の型。提案箱 #175）
+    // 投稿の行の書き込みと、観測の1件の予約の確定は、1つのまとまりで行う
+    savePosted(draft.id, () =>
+      db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id),
+      posted.url ?? null);
     // 実際にかかった費用で記録する（Buffer 経由の X は 0。bufferPost.ts）
     record(posted.costUsd ?? def.costUsd, null);
     if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
@@ -533,8 +535,29 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     // 投稿のURLが分からなかったとき（Buffer の時間切れ）は、出したことが分かるよう、専用リンクを返す（null は「出さなかった」の意味なので返さない）
     return { id: draft.id, url: posted.url ?? link };
   } finally {
-    settleObserve(draft.id, sent, sentUrl);
-    if (platform === "x") xSending.delete(p.id);
+    try {
+      // 送らなかったときだけ予約を外す（送れたあとは、savePosted が確定する）
+      if (!sent) settleObserve(draft.id, false, null);
+    } finally {
+      if (platform === "x") xSending.delete(p.id);
+    }
+  }
+}
+
+// 送れた投稿の行の書き込みと、観測の1件の予約の確定を、1つのまとまりで行う（PR #425 のレビューの指摘）
+// 書き込みに失敗したら、行には URL が入らないので、予約を「送れたが URL が分からない」として確定し、7日の間、観測の1件に数える（送れた投稿のぶん、枠を空けない）
+// その確定にも失敗したときは、予約を消さずに残す（送っている途中の予約として、1時間は枠に数える）
+function savePosted(postId: number, write: () => void, url: string | null) {
+  try {
+    db().transaction(() => {
+      write();
+      settleObserve(postId, true, url);
+    })();
+  } catch (e) {
+    try {
+      settleObserve(postId, true, null);
+    } catch { /* 予約は残っている */ }
+    throw e;
   }
 }
 const xSending = ((globalThis as { __aiLabXSending?: Set<number> }).__aiLabXSending ??= new Set<number>());

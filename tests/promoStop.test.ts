@@ -1,10 +1,10 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
+import { db, saveSettings } from "../src/lib/db";
 import { promoObserveLeft, promoStoppedFor, promoStops, promoStopsText, reserveObserve, settleObserve } from "../src/lib/promoStop";
-import { attributePosts } from "../src/lib/sns";
-import { postAllowed } from "../src/lib/snsApi";
+import { attributePosts, postPromo } from "../src/lib/sns";
+import { AUTO_PLATFORMS, postAllowed, type Posted } from "../src/lib/snsApi";
 
 const project = (kind: string, aim: string | null) =>
   Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'm', ?, ?)").run(kind, aim).lastInsertRowid);
@@ -124,4 +124,75 @@ test("止めた組は、元の宣伝の投稿日が14日より前でも、直近
   // 15日前の宣伝から、今日はじめて利用が出たら戻す
   attributePosts(play, [{ visitor_id: "v", source: code }], [{ visitor_id: "v", day: "2000-01-01" }, { visitor_id: "v", day: today }]);
   assert.deepEqual(promoStops(), []);
+});
+
+// 送る処理の途中で失敗したときの、観測の1件の予約と X の送信中の印（PR #425 のレビューの指摘）
+const xSendingSet = () => (globalThis as { __aiLabXSending?: Set<number> }).__aiLabXSending ?? new Set<number>();
+const publicProject = () => {
+  saveSettings({ lpBaseUrl: "https://example.com" });
+  const id = project("tool", "spread");
+  db().prepare("UPDATE projects SET public_slug = ?, public_version = 1, lp_version = 1 WHERE id = ?").run(`s${id}x${code}`, id);
+  return id;
+};
+const draft = (pid: number, platform: string) =>
+  Number(db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, ?, ?, '短い本文', 'draft', 'ai')").run(pid, platform, `d${++code}`).lastInsertRowid);
+const withPost = async (platform: "x" | "threads", fn: Posted | (() => never), body: () => Promise<void>) => {
+  const def = AUTO_PLATFORMS[platform];
+  const orig = def.post;
+  def.post = async () => (typeof fn === "function" ? fn() : fn);
+  try { await body(); } finally { def.post = orig; }
+};
+const holds = () => db().prepare("SELECT post_id, used FROM promo_observe_holds").all() as { post_id: number; used: number }[];
+
+test("送れたあと投稿の行の書き込みに失敗しても、観測の1件の予約を外さず、7日数える（PR #425 のレビューの指摘）", async () => {
+  reset();
+  const pid = publicProject();
+  for (let i = 0; i < 10; i++) post(pid, "threads", 1, 0, "-10 days");
+  assert.equal(promoStops().length, 1);
+  const id = draft(pid, "threads");
+  db().exec("CREATE TEMP TRIGGER fail_post BEFORE UPDATE OF post_url ON sns_posts BEGIN SELECT RAISE(ABORT, 'disk busy'); END");
+  try {
+    await withPost("threads", { url: "https://threads.net/p/1" }, async () => {
+      await assert.rejects(postPromo(pid, "threads", ""), /disk busy/);
+    });
+  } finally {
+    db().exec("DROP TRIGGER fail_post");
+  }
+  assert.deepEqual(holds(), [{ post_id: id, used: 1 }]);
+  assert.equal(promoObserveLeft("threads", "play"), 0);
+  assert.equal(postAllowed("threads", "promo", pid), false);
+});
+
+test("送れなかったときは予約を外す。予約・確定の書き込みが例外になっても、X の送信中の印は残さない（PR #425 のレビューの指摘）", async () => {
+  reset();
+  const pid = publicProject();
+  for (let i = 0; i < 10; i++) post(pid, "x", 1, 0, "-10 days");
+  assert.equal(promoStops().length, 1);
+  draft(pid, "x");
+  // 送るのに失敗したら、予約を外す
+  await withPost("x", () => { throw new Error("rate limited"); }, async () => {
+    assert.equal(await postPromo(pid, "x", ""), null);
+  });
+  assert.deepEqual(holds(), []);
+  assert.equal(xSendingSet().has(pid), false);
+  // 予約の書き込みが例外になっても、印を外す
+  db().exec("CREATE TEMP TRIGGER fail_hold BEFORE INSERT ON promo_observe_holds BEGIN SELECT RAISE(ABORT, 'locked'); END");
+  try {
+    await withPost("x", { url: "https://x.com/i/web/status/1" }, async () => {
+      await assert.rejects(postPromo(pid, "x", ""), /locked/);
+    });
+  } finally {
+    db().exec("DROP TRIGGER fail_hold");
+  }
+  assert.equal(xSendingSet().has(pid), false);
+  // 送らなかったときの予約の取り消しが例外になっても、印を外す
+  db().exec("CREATE TEMP TRIGGER fail_release BEFORE DELETE ON promo_observe_holds BEGIN SELECT RAISE(ABORT, 'locked'); END");
+  try {
+    await withPost("x", () => { throw new Error("rate limited"); }, async () => {
+      await assert.rejects(postPromo(pid, "x", ""), /locked/);
+    });
+  } finally {
+    db().exec("DROP TRIGGER fail_release");
+  }
+  assert.equal(xSendingSet().has(pid), false);
 });
