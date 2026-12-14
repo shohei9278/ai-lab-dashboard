@@ -40,7 +40,7 @@ test("じっくり案件（#62 で運営者が見つけた）: 指摘が紹介�
   assert.match(ev.message, /紹介ページだけ。ツールは今のまま/);
 });
 
-test("じっくり案件: ツールの指摘が混ざっていれば、開発待ちにする。依頼文で、紹介ページの指摘はツールで直さないと伝える", async () => {
+test("じっくり案件: ツールの指摘が混ざっていれば、開発待ちにする。依頼文で、紹介ページの指摘はツールのコードではなく紹介ページの文（lab-page）で直すと伝える", async () => {
   const { id, a } = pendingPublish(["デザイン: 見本カードの点線が見出しに重なる", "ボタンを押しても結果が出ない"]);
   await autoFixPublish(a);
   const w = devWait(id);
@@ -48,7 +48,8 @@ test("じっくり案件: ツールの指摘が混ざっていれば、開発待
   const instruction = (JSON.parse(w.payload) as { instruction: string }).instruction;
   assert.match(instruction, /1\. 紹介ページ: 見本カードの点線/);
   const text = devRequestText(id, "## 一言で\n目測ゲーム", instruction);
-  assert.match(text, /「紹介ページ:」で始まる指摘は、ツールではなくAIが書く紹介ページのもの/);
+  // 12/14 から、ツールを作った側が紹介ページの文を添えられる（toolPage.ts）。前は「AI が書き直すので、ツールでは直さない」と伝えていた
+  assert.match(text, /「紹介ページ:」で始まる指摘は、ツールではなく紹介ページの文のもの。ツールのコードでは直さず、下の「紹介ページの文」（lab-page）で/);
   // 紹介ページの指摘がない依頼には書かない
   assert.doesNotMatch(devRequestText(id, "d", "1. ボタンを押しても結果が出ない"), /「紹介ページ:」で始まる/);
 });
