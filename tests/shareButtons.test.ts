@@ -1,0 +1,73 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { launch } from "../src/lib/freePage";
+import { toolRules } from "../src/lib/loop";
+import { composeShare, splitTags, xIntentUrl } from "../lp-site/src/lp/shareCompose";
+import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
+
+// 遊んだ人のシェア: 「Xでポスト」と「共有」の2つにそろえ、ツールの中のボタンもページと同じ文・同じリンクにする（12/14 に運営者が決めた）
+// #101 で、結果の画面のシェアは文のコピーだけ、メニューのシェアは X の投稿画面で、動きが違った。文はハッシュタグが2回・真ん中にも入っていた
+
+const URL1 = "https://hitoride.vercel.app/p101?r=0";
+
+test("シェアの文: 結果の一文を本文にし、タグは両方から集めて1回だけ最後に。X は本文 → リンク → タグ", () => {
+  const post = composeShare("三塁手で連続アウト0人。最後はふつうの打者のゴロでセーフ。 #三塁手30人連続アウト", "三塁手の目線で打球をさばいて、何人連続でアウトにできるか。 #三塁手30人連続アウト #野球", URL1);
+  assert.equal(post.body, "三塁手で連続アウト0人。最後はふつうの打者のゴロでセーフ。");
+  assert.equal(post.tags, "#三塁手30人連続アウト #野球");
+  assert.equal(post.x, `三塁手で連続アウト0人。最後はふつうの打者のゴロでセーフ。\n\n${URL1}\n\n#三塁手30人連続アウト #野球`);
+  // OS の共有は、本文とタグを text、リンクを url で渡す
+  assert.deepEqual(post.share, { text: "三塁手で連続アウト0人。最後はふつうの打者のゴロでセーフ。\n\n#三塁手30人連続アウト #野球", url: URL1 });
+  // X には、リンクも本文に入れて渡す（url で別に渡すと、X がタグの後ろに付ける）
+  assert.equal(xIntentUrl(post), `https://x.com/intent/post?text=${encodeURIComponent(post.x)}`);
+  // 結果がまだなければ、紹介ページのシェアの文を本文にする。タグがなければ本文 → リンク
+  assert.equal(composeShare("", "何人連続でアウトにできるか。#野球", URL1).x, `何人連続でアウトにできるか。\n\n${URL1}\n\n#野球`);
+  assert.equal(composeShare("", "何人いける？", URL1).x, `何人いける？\n\n${URL1}`);
+  // 文の途中のタグは本文のまま。本文がタグだけなら移さない
+  assert.deepEqual(splitTags("#野球 好きなら一度は"), { body: "#野球 好きなら一度は", tags: [] });
+  assert.deepEqual(splitTags("#野球 #ブラウザゲーム"), { body: "#野球 #ブラウザゲーム", tags: [] });
+});
+
+test("ツールを作る決まり: 結果の一文にタグ・URL・「—」を入れず、結果のシェアは Xでポスト・共有の2つ（labShareTo）にし、画像は先に預ける（labShareImage）", () => {
+  const rules = toolRules(null, true);
+  assert.match(rules, /ハッシュタグ・URL は入れない（ページが付ける）/);
+  assert.match(rules, /「—」「-」「\?」のような記号を入れない/);
+  assert.match(rules, /「Xでポスト」と「共有」の2つにし、押したら window\.labShareTo/);
+  assert.match(rules, /window\.labShareImage && window\.labShareImage\(その Blob\)/);
+});
+
+test("ツールの枠の窓口: labShareImage は画像だけをページに預け、labShareTo は X をページに頼み、共有は枠の中で開けなければページに頼む。ページの文とリンクを受け取る", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<iframe id="f" sandbox="allow-scripts"></iframe><script>
+      window.got = [];
+      addEventListener("message", function (e) {
+        var d = e.data; if (!d || typeof d.__lab !== "string" || d.__lab.indexOf("share-") !== 0 || d.__lab === "share-text") return;
+        window.got.push(d.__lab === "share-image" ? { __lab: d.__lab, type: d.image.type, size: d.image.size, blob: d.image instanceof Blob } : d);
+      });
+    </script>`);
+    const tool = `<script>window.run = async function () {
+      labShareImage(new Blob(["x"], { type: "text/plain" }));
+      labShareImage(new Blob([new Uint8Array(10)], { type: "image/png" }));
+      labShareTo("x");
+      labShareTo("nope");
+      labShareTo("share");
+    };</script>`;
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(tool));
+    await page.waitForTimeout(300);
+    // ページが組み立てた文とリンクを渡す（この枠には web-share の許可がないので、共有は枠の中では開けず、ページに頼む）
+    await page.locator("#f").evaluate((el, u) => (el as HTMLIFrameElement).contentWindow!.postMessage({ __lab: "share-info", text: "本文\n\n#野球", url: u }, "*"), URL1);
+    await page.waitForTimeout(100);
+    await page.frames()[1].evaluate("window.run()");
+    await page.waitForTimeout(300);
+    assert.deepEqual(await page.evaluate("window.got"), [
+      { __lab: "share-image", type: "image/png", size: 10, blob: true },
+      { __lab: "share-to", kind: "x" },
+      { __lab: "share-to", kind: "share" },
+    ]);
+  } finally {
+    await browser.close();
+  }
+});

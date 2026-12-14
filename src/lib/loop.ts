@@ -1999,7 +1999,8 @@ ${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}${record
 - 名前・メールアドレスなど個人を特定できる情報は入力させない
 - スマホ幅（360px）でも崩れない。prefers-color-scheme でライト・ダークの両方で読めるようにする
 ${short ? `${FIT_SCREEN_RULE}\n` : ""}${isGachaGenre(genre) ? `${GACHA_STAGING_RULE}\n` : ""}- 日本語。開いた瞬間に使い方が分かるようにする。入力欄は空にし、入力例は placeholder で見せる（入力例の値で、結果を最初から出しておかない。結果は利用者が入力・選択・ボタンを押したときにすぐ表示する）。すぐ試したい人のために「例で試す」ボタンを置いてもよい
-- 結果は、シェアしたくなる見せ方を工夫する。結果が出るたびに、その結果を伝える短い一文（60文字くらい。個人を特定できる内容は入れない）を作り、window.labShare && window.labShare("その一文") を呼ぶ（ページのシェアのボタンの文に使われる。遊びの短いページでは、最初の結果のあとに下から「シェア・ほかの遊び」の欄が開く）。見つける・集めるなど、結果が出たあとも同じ画面で遊び続けるツールは、途中の結果では window.labShare("その一文", { quiet: true })・window.labResult(番号, { quiet: true }) と quiet を付ける（欄が開いて、遊んでいる操作を隠さないように）
+- 結果は、シェアしたくなる見せ方を工夫する。結果が出るたびに、その結果を伝える短い一文（60文字くらい。個人を特定できる内容は入れない。ハッシュタグ・URL は入れない（ページが付ける）。値がないときに「—」「-」「?」のような記号を入れない（その言葉ごと省く））を作り、window.labShare && window.labShare("その一文") を呼ぶ（ページのシェアのボタンの文に使われる。遊びの短いページでは、最初の結果のあとに下から「シェア・ほかの遊び」の欄が開く）。見つける・集めるなど、結果が出たあとも同じ画面で遊び続けるツールは、途中の結果では window.labShare("その一文", { quiet: true })・window.labResult(番号, { quiet: true }) と quiet を付ける（欄が開いて、遊んでいる操作を隠さないように）
+- 結果の画面にシェアのボタンを置くときは、文をコピーするボタンにせず、「Xでポスト」と「共有」の2つにし、押したら window.labShareTo && window.labShareTo("x")・window.labShareTo("share") を呼ぶ（ページが、ページのシェアと同じ文とリンクで、X の投稿画面・OS の共有の画面を開く。ツールの中で X を開いたり、URL を作ったりしない）。結果の画像を作れるツールは、結果が出たときに画像を先に作り（canvas の toBlob。png か jpeg・8MB 未満）、window.labShareImage && window.labShareImage(その Blob) で預ける（「共有」で画像が付く。押してから作ると、iPhone では共有の画面が開かないことがある）
 - 見つける・集めるツールでは、すでに見つけたものを、また新しく見つけたように知らせない（「見つけた」の表示は初めてのときだけ。演出は何度見せてもよい）。勝手に現れるもの（たまに起きること・くじなど）は、まだ見つけていないものから選び、見つけたものが何度も出て遊びを止めないようにする
 - 結果の種類が決まっているツール（診断・タイプ分け・くじなど）は、<script type="application/json" id="lab-results">["結果の名前", …]</script> に結果の名前をすべて書き（${TOOL_RESULTS_MAX}個まで・1つ${TOOL_RESULT_LEN}文字まで・短く印象に残る名前）、結果を出すたびに window.labResult && window.labResult(その結果の番号。0から) を呼ぶ（シェアされたリンクに、その結果の名前を大きく出した画像が付く）。数の計算など、結果が決まった種類でないツールは書かない
 - 架空の統計を事実のように書かない。診断・占いのような遊びのツールは、そうと分かる一言を入れる。医療・法律・お金の助言はしない
@@ -2149,7 +2150,7 @@ async function polishTool(p: ProjectRow, html: string, deep: { data: DeepData | 
     modelId: model,
     maxTokens: 48000,
     system: `あなたはWebツールの見た目を仕上げるデザインエンジニアです。動いているツールのコードと、スマホ幅（375px）で操作したあとの画面を見て、見た目だけを磨きます。
-- 機能・計算・${deep.data ? "window.labData の読み方・" : ""}ボタンの動き・window.labShare の呼び出しは変えない
+- 機能・計算・${deep.data ? "window.labData の読み方・" : ""}ボタンの動き・window.labShare・window.labShareTo・window.labShareImage の呼び出しは変えない
 - 色・余白・文字の大きさと太さ・並び・結果の画面の見せ方・動き（CSS のアニメーション）を整え、結果を人に見せたくなる仕上がりにする
 - 画面で読みにくい所・詰まって見える所・はみ出しそうな所を直す
 ${toolRules(deep, shortToolPage(p.aim))}

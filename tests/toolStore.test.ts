@@ -84,6 +84,8 @@ test("記録の窓口: 枠の中の window.labStore が、ページとやりと�
 
 test("枠: スマホの動きのセンサーの知らせが、枠の中にも届くように許す", async () => {
   const src = (await import("node:fs")).readFileSync("lp-site/src/lp/ToolFrame.tsx", "utf8");
-  assert.match(src, /allow="clipboard-write; accelerometer; gyroscope"/);
+  // web-share は、ツールの「共有」ボタンから OS の共有の画面を開くため（12/14。shareButtons.test.ts）
+  assert.match(src, /allow="clipboard-write; accelerometer; gyroscope; web-share"/);
+  // 別のページを開く（ポップアップ）許可は足さない。X の投稿画面は、ページが開く
   assert.match(src, /sandbox="allow-scripts allow-downloads"/);
 });

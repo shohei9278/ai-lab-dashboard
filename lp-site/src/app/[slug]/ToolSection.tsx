@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { gaEvent } from "@/lib/ga";
 import { ToolFrame } from "@/lp/ToolFrame";
 import type { DepthEvent } from "@/lp/playDepth";
 import { toolErrorDetail } from "@/lp/toolErrors";
 import type { ToolImages } from "@/lp/content";
 import { lpButtonClass, lpButtonStyle } from "@/lp/LpView";
+import { composeShare, xIntentUrl } from "@/lp/shareCompose";
 import { isExcluded, visitorId } from "./visitor";
 import { TOOL_AI_WAIT_MS, toolAiAnswerOf, type ToolAiAnswer } from "@/lp/toolAi";
 import { TOOL_SHARED_WAIT_MS, sharedOpWrites, toolSharedAnswerOf, type ToolSharedAnswer, type ToolSharedOp } from "@/lp/toolShared";
@@ -159,8 +160,13 @@ export function ToolSection({ slug, version, html, title, data, fonts, illustrat
   return <ToolFrame html={html} title={title} onUse={onUse} onDepth={onDepth} onError={onError} data={data} fonts={fonts} illustration={illustration} images={images} fill={fill} storeKey={slug} fit={fit} askAi={ai ? askAi : undefined} askShared={shared ? askShared : undefined} askApi={api ? askApi : undefined} askRecord={recordOn ? askRecord : undefined} />;
 }
 
-// シェアのボタン（X とリンクのコピー）
+// シェアのボタン（「Xでポスト」と「共有」。12/14 に運営者が決めた。ほかの人の遊びに多い形）
 // results: 結果の種類が決まっているツールの結果の名前。ツールが結果の番号を知らせたら、シェアのリンクに ?r=番号 を付ける（その結果のシェア画像になる）
+// - 文は shareCompose.ts で組み立てる（本文 → 空行 → リンク → 空行 → ハッシュタグ。タグは1回）
+// - 「共有」は OS の共有の画面（Web Share）。ツールが結果の画像を預けていれば（labShareImage）付ける。使えない端末では、リンクをコピーする
+// - ツールの中の「Xでポスト」「共有」のボタン（labShareTo）からの頼みも、ここで受け持つ（同じ文・同じリンクにする）。
+//   X の画面を開けない（ポップアップを止められた）・共有の画面を開けないときは、シェアの欄を開いて、ここのボタンを押してもらう（lab-share-open）
+// - 組み立てた文とリンクは、ツールにも渡す（lab-share-info。ToolFrame が枠に送る）
 export function ShareButtons({ slug, version, text, results }: { slug: string; version: number; text: string; results?: string[] }) {
   const [copied, setCopied] = useState(false);
   const shared = (method: string) => {
@@ -168,7 +174,7 @@ export function ShareButtons({ slug, version, text, results }: { slug: string; v
     gaEvent("share", { lp_slug: slug, lp_version: version, method });
   };
   const [url, setUrl] = useState("");
-  // ツールで結果が出たら、その結果の一文をシェアの文の頭に付ける（出ていなければ決まった文のまま）
+  // ツールで結果が出たら、その結果の一文をシェアの本文にする（出ていなければ紹介ページのシェアの文）
   const [result, setResult] = useState("");
   useEffect(() => {
     const on = (e: Event) => setResult(String((e as CustomEvent).detail ?? "").slice(0, 200));
@@ -184,35 +190,90 @@ export function ShareButtons({ slug, version, text, results }: { slug: string; v
     window.addEventListener("lab-share-result", on);
     return () => window.removeEventListener("lab-share-result", on);
   }, [results]);
-  const shareText = result ? `${result}\n${text}` : text;
+  // ツールが預けた結果の画像（共有に付ける）
+  const image = useRef<File | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => {
+      const b = (e as CustomEvent<Blob>).detail;
+      image.current = new File([b], `${slug}-result.${b.type === "image/jpeg" ? "jpg" : "png"}`, { type: b.type });
+    };
+    window.addEventListener("lab-share-image", on);
+    return () => window.removeEventListener("lab-share-image", on);
+  }, [slug]);
   // シェアするリンクには、どこから来たかの目印（?s=…）を引き継がない
   useEffect(() => setUrl(window.location.origin + window.location.pathname), []);
   // 結果の番号が分かっていれば、その結果のシェア画像が出るリンクにする
   const shareUrl = url && resultNo !== null ? `${url}?r=${resultNo}` : url;
+  const post = composeShare(result, text, shareUrl);
+  const xHref = xIntentUrl(post);
+  // ツールにも、同じ文とリンクを渡す
+  useEffect(() => {
+    if (!shareUrl) return;
+    window.dispatchEvent(new CustomEvent("lab-share-info", { detail: { text: post.share.text, url: shareUrl } }));
+  }, [post.share.text, shareUrl]);
+  // OS の共有の画面を開く。開けた・断られた（キャンセル）なら true、使えない・失敗なら false
+  const nativeShare = async (): Promise<boolean> => {
+    if (typeof navigator.share !== "function" || !shareUrl) return false;
+    const data: ShareData = { text: post.share.text, url: shareUrl };
+    const f = image.current;
+    try {
+      if (f && navigator.canShare?.({ files: [f] })) data.files = [f];
+    } catch {}
+    try {
+      await navigator.share(data);
+      shared(data.files ? "share-image" : "share");
+      return true;
+    } catch (e) {
+      return e instanceof DOMException && e.name === "AbortError";
+    }
+  };
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      shared("copy");
+    } catch {}
+  };
+  // ツールの中のボタンからの頼み
+  // 最新の文・リンク・画像で動くよう、描画のたびに入れ直す
+  const handle = useRef<(kind: string) => void>(() => {});
+  useEffect(() => {
+    handle.current = (kind: string) => {
+      if (kind === "x") {
+        // noopener を付けると、開けても null が返り、開けたかが分からない。開いたあとに、開いたページから元のページへのつながりを切る
+        const w = window.open(xHref, "_blank");
+        if (w) {
+          w.opener = null;
+          shared("x");
+        } else window.dispatchEvent(new Event("lab-share-open"));
+        return;
+      }
+      void nativeShare().then((ok) => { if (!ok) window.dispatchEvent(new Event("lab-share-open")); });
+    };
+  });
+  useEffect(() => {
+    const on = (e: Event) => handle.current(String((e as CustomEvent).detail));
+    const done = () => shared("share-in-tool");
+    window.addEventListener("lab-share-to", on);
+    window.addEventListener("lab-shared", done);
+    return () => {
+      window.removeEventListener("lab-share-to", on);
+      window.removeEventListener("lab-shared", done);
+    };
+    // shared は slug・version だけで決まる
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug, version]);
   return (
     <div className="flex flex-wrap justify-center gap-3">
-      <a
-        href={`https://x.com/intent/post?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(shareUrl)}`}
-        target="_blank"
-        rel="noreferrer"
-        onClick={() => shared("x")}
-        className={lpButtonClass}
-        style={lpButtonStyle}
-      >
-        X でシェア
+      <a href={xHref} target="_blank" rel="noreferrer" onClick={() => shared("x")} className={lpButtonClass} style={lpButtonStyle}>
+        Xでポスト
       </a>
       <button
         type="button"
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(shareUrl);
-            setCopied(true);
-            shared("copy");
-          } catch {}
-        }}
+        onClick={async () => { if (!(await nativeShare())) await copyLink(); }}
         className="rounded-full border border-[color:var(--border)] px-6 py-3 font-bold"
       >
-        {copied ? "コピーしました" : "リンクをコピー"}
+        {copied ? "リンクをコピーしました" : "共有"}
       </button>
     </div>
   );
