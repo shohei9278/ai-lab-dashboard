@@ -57,10 +57,11 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 -- 利用0が続いて止めている場所×案件の型への、観測の1件の予約（送っている途中に、ほかの経路が同じ枠を使わないように。提案箱 #228・promoStop.ts）
 CREATE TABLE IF NOT EXISTS promo_observe_holds (
-  post_id INTEGER PRIMARY KEY, -- 送る投稿（sns_posts.id）
+  token TEXT PRIMARY KEY, -- 予約ごとの識別子（確定・取り消しは、予約した呼び出しだけがこれで行う）
+  post_id INTEGER NOT NULL, -- 送る投稿（sns_posts.id）
   platform TEXT NOT NULL,
   type TEXT NOT NULL, -- 案件の型（aims.ts の ProjectType）
-  used INTEGER NOT NULL DEFAULT 0, -- 0 = 送っている途中 / 1 = 送れたが投稿の URL が分からない（観測の1件として7日数える）
+  used INTEGER NOT NULL DEFAULT 0, -- 0 = 送っている途中か、結果を確定できていない / 1 = 送れたが投稿の URL が分からない（どちらも観測の1件として7日数える）
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

@@ -78,24 +78,28 @@ test("観測の1件は、空きの確かめと予約を一度に行い、重な�
   const useful = project("tool", "useful");
   for (let i = 0; i < 10; i++) post(play, "threads", 1, 0, "-10 days");
   assert.equal(promoStops().length, 1);
-  assert.equal(reserveObserve("threads", useful, 9001), "free"); // 止めていない組は予約しない
+  assert.deepEqual(reserveObserve("threads", useful, 9001), { state: "free", token: null }); // 止めていない組は予約しない
   // 公開時の宣伝と計画の予定が重なっても、先に予約したほうだけが送れる
-  assert.equal(reserveObserve("threads", play, 9002), "held");
-  assert.equal(reserveObserve("threads", play, 9003), "full");
+  const first = reserveObserve("threads", play, 9002);
+  assert.equal(first.state, "held");
+  assert.equal(reserveObserve("threads", play, 9003).state, "full");
   assert.equal(promoObserveLeft("threads", "play"), 0);
   assert.equal(postAllowed("threads", "promo", play), false);
   // 送れなかったら予約を外し、次が使える
-  settleObserve(9002, false, null);
+  settleObserve(first.token!, false, null);
   assert.equal(promoObserveLeft("threads", "play"), 1);
   // 送れて URL が分からなかったときは、予約を残して観測の1件に数える
-  assert.equal(reserveObserve("threads", play, 9004), "held");
-  settleObserve(9004, true, null);
-  assert.equal(reserveObserve("threads", play, 9005), "full");
+  const second = reserveObserve("threads", play, 9004);
+  assert.equal(second.state, "held");
+  settleObserve(second.token!, true, null);
+  assert.equal(reserveObserve("threads", play, 9005).state, "full");
   db().prepare("DELETE FROM promo_observe_holds").run();
-  // 送っている途中の予約は1時間で切れる
-  assert.equal(reserveObserve("threads", play, 9006), "held");
-  db().prepare("UPDATE promo_observe_holds SET created_at = datetime('now', '-2 hours')").run();
-  assert.equal(reserveObserve("threads", play, 9007), "held");
+  // 結果を確定できていない予約も、1時間では切れず、7日の間は数える（PR #425 のレビューの指摘）
+  assert.equal(reserveObserve("threads", play, 9006).state, "held");
+  db().prepare("UPDATE promo_observe_holds SET created_at = datetime('now', '-6 days')").run();
+  assert.equal(reserveObserve("threads", play, 9007).state, "full");
+  db().prepare("UPDATE promo_observe_holds SET created_at = datetime('now', '-8 days')").run();
+  assert.equal(reserveObserve("threads", play, 9008).state, "held");
 });
 
 test("URL のない「出した」行は、止める判定と同じく、観測の1件にも数えない（PR #425 のレビューの指摘）", () => {
@@ -195,4 +199,54 @@ test("送れなかったときは予約を外す。予約・確定の書き込�
     db().exec("DROP TRIGGER fail_release");
   }
   assert.equal(xSendingSet().has(pid), false);
+});
+
+test("同じ投稿で、予約できなかった呼び出しは、先に予約した呼び出しの予約を消さない（PR #425 のレビューの指摘）", async () => {
+  reset();
+  const pid = publicProject();
+  for (let i = 0; i < 10; i++) post(pid, "threads", 1, 0, "-10 days");
+  assert.equal(promoStops().length, 1);
+  draft(pid, "threads");
+  // 先の呼び出しが送っている途中（予約したまま）に、後の呼び出しが同じ下書きで送ろうとする
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const orig = AUTO_PLATFORMS.threads.post;
+  let calls = 0;
+  AUTO_PLATFORMS.threads.post = async () => { calls++; await gate; return { url: "https://threads.net/p/1" }; };
+  try {
+    const firstSend = postPromo(pid, "threads", "");
+    await new Promise((r) => setImmediate(r));
+    assert.equal(holds().length, 1);
+    assert.equal(await postPromo(pid, "threads", ""), null); // 後の呼び出しは full で送らない
+    assert.equal(holds().length, 1); // 先の予約は残っている
+    assert.equal(promoObserveLeft("threads", "play"), 0);
+    release();
+    await firstSend;
+  } finally {
+    AUTO_PLATFORMS.threads.post = orig;
+  }
+  assert.equal(calls, 1);
+});
+
+test("送れたあと、投稿の結果の保存と予約の確定が両方失敗しても、予約は7日の間、観測の1件に数える（PR #425 のレビューの指摘）", async () => {
+  reset();
+  const pid = publicProject();
+  for (let i = 0; i < 10; i++) post(pid, "threads", 1, 0, "-10 days");
+  assert.equal(promoStops().length, 1);
+  const id = draft(pid, "threads");
+  db().exec("CREATE TEMP TRIGGER fail_post BEFORE UPDATE OF post_url ON sns_posts BEGIN SELECT RAISE(ABORT, 'disk busy'); END");
+  db().exec("CREATE TEMP TRIGGER fail_settle BEFORE UPDATE ON promo_observe_holds BEGIN SELECT RAISE(ABORT, 'disk busy'); END");
+  try {
+    await withPost("threads", { url: "https://threads.net/p/1" }, async () => {
+      await assert.rejects(postPromo(pid, "threads", ""), /disk busy/);
+    });
+  } finally {
+    db().exec("DROP TRIGGER fail_post");
+    db().exec("DROP TRIGGER fail_settle");
+  }
+  assert.deepEqual(holds(), [{ post_id: id, used: 0 }]);
+  // 1時間を過ぎても、枠は空かない
+  db().prepare("UPDATE promo_observe_holds SET created_at = datetime('now', '-2 hours')").run();
+  assert.equal(promoObserveLeft("threads", "play"), 0);
+  assert.equal(postAllowed("threads", "promo", pid), false);
 });

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { PROJECT_TYPE_LABEL, projectType, type ProjectType } from "./aims";
 import { db } from "./db";
 import { logEvent } from "./loop";
@@ -104,43 +105,45 @@ export function promoStops(): PromoStop[] {
 }
 
 // 観測の1件の予約（送っている間に、ほかの経路が同じ組の観測の1件を使わないように。PR #425 のレビューの指摘）
-// 送っている間の予約は1時間で切れる（途中で止まったときに残らないように）。送れて URL が分からなかった投稿は、宣伝として数えないので、予約を7日残して観測の1件に数える
-const HOLD_MINUTES = 60;
+// 予約ごとに識別子（token）を発行し、確定・取り消しはその識別子で行う（予約できなかった呼び出しが、ほかの呼び出しの予約を消さないように）
+// 予約は、送れて URL が分かったと確定するか、送らなかったと分かるまで、7日の間、観測の1件に数える
+// （送れたあと投稿の結果を書けず、確定もできなかったときに、実際には出ているのに枠が空かないように。途中で止まった予約も、7日で切れる）
 
-// その組の、直近7日に使った観測の数（AIの宣伝の投稿と、送っている途中・URL の分からない投稿の予約）
+// その組の、直近7日に使った観測の数（AIの宣伝の投稿と、送っている途中・結果の分からない・URL の分からない投稿の予約）
 function observedRecently(platform: string, type: ProjectType): number {
   const rows = db().prepare(
     `SELECT p.kind, p.aim FROM sns_posts s JOIN projects p ON p.id = s.project_id
      WHERE s.platform = ? AND ${AI_PROMO} AND s.posted_at >= datetime('now', ?)`,
   ).all(platform, `-${PROMO_STOP_OBSERVE_DAYS} days`) as { kind: string; aim: string | null }[];
   const held = db().prepare(
-    `SELECT COUNT(*) FROM promo_observe_holds h LEFT JOIN sns_posts s ON s.id = h.post_id
-     WHERE h.platform = ? AND h.type = ?
-       AND ((h.used = 0 AND h.created_at >= datetime('now', ?)) OR (h.used = 1 AND h.created_at >= datetime('now', ?) AND (s.id IS NULL OR s.post_url IS NULL)))`,
-  ).pluck().get(platform, type, `-${HOLD_MINUTES} minutes`, `-${PROMO_STOP_OBSERVE_DAYS} days`) as number;
+    "SELECT COUNT(*) FROM promo_observe_holds WHERE platform = ? AND type = ? AND created_at >= datetime('now', ?)",
+  ).pluck().get(platform, type, `-${PROMO_STOP_OBSERVE_DAYS} days`) as number;
   return rows.filter((r) => projectType(r) === type).length + held;
 }
 
 // 自動の宣伝を送る直前に呼ぶ。止めている組なら、観測の1件を予約する（空きの確かめと予約を1つのまとまりで行う）
-// "free" = 止めていない組（予約は要らない）・"held" = 予約した・"full" = 観測の1件をもう使っている（送らない）
-export function reserveObserve(platform: string, projectId: number, postId: number): "free" | "held" | "full" {
+// "free" = 止めていない組（予約は要らない）・"held" = 予約した（token で確定・取り消しする）・"full" = 観測の1件をもう使っている（送らない）
+export type ObserveHold = { state: "free" | "full"; token: null } | { state: "held"; token: string };
+export function reserveObserve(platform: string, projectId: number, postId: number): ObserveHold {
   const conn = db();
-  return conn.transaction((): "free" | "held" | "full" => {
+  return conn.transaction((): ObserveHold => {
     const p = conn.prepare("SELECT kind, aim FROM projects WHERE id = ?").get(projectId) as { kind: string; aim: string | null } | undefined;
-    if (!p) return "free";
+    if (!p) return { state: "free", token: null };
     const type = projectType(p);
-    if (!promoStops().some((x) => x.platform === platform && x.type === type)) return "free";
+    if (!promoStops().some((x) => x.platform === platform && x.type === type)) return { state: "free", token: null };
     conn.prepare("DELETE FROM promo_observe_holds WHERE created_at < datetime('now', ?)").run(`-${PROMO_STOP_OBSERVE_DAYS} days`);
-    if (observedRecently(platform, type) >= 1) return "full";
-    conn.prepare("INSERT OR REPLACE INTO promo_observe_holds (post_id, platform, type, used, created_at) VALUES (?, ?, ?, 0, datetime('now'))").run(postId, platform, type);
-    return "held";
+    if (observedRecently(platform, type) >= 1) return { state: "full", token: null };
+    const token = crypto.randomUUID();
+    conn.prepare("INSERT INTO promo_observe_holds (token, post_id, platform, type, used, created_at) VALUES (?, ?, ?, ?, 0, datetime('now'))").run(token, postId, platform, type);
+    return { state: "held", token };
   })();
 }
 
-// 送り終えたら呼ぶ。送れたら予約を確定し（URL が分かれば、その投稿が観測の1件として数えられるので予約は消す）、送らなかったら予約を外す
-export function settleObserve(postId: number, sent: boolean, url: string | null) {
-  if (sent && !url) db().prepare("UPDATE promo_observe_holds SET used = 1, created_at = datetime('now') WHERE post_id = ?").run(postId);
-  else db().prepare("DELETE FROM promo_observe_holds WHERE post_id = ?").run(postId);
+// 送り終えたら、予約した呼び出しだけが、その予約の token で呼ぶ
+// 送れて URL が分かれば、その投稿が観測の1件として数えられるので予約を消す。URL が分からなければ、予約を「送れた」として7日残す。送らなかったら予約を外す
+export function settleObserve(token: string, sent: boolean, url: string | null) {
+  if (sent && !url) db().prepare("UPDATE promo_observe_holds SET used = 1, created_at = datetime('now') WHERE token = ?").run(token);
+  else db().prepare("DELETE FROM promo_observe_holds WHERE token = ?").run(token);
 }
 
 // この案件の、この場所への自動の宣伝を止めているか（止めている組で、観測の1件も直近7日で使ったとき）。止めていなければ null

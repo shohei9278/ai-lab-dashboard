@@ -405,13 +405,17 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   })();
   if (!made) return skip("投稿文の案が長すぎる");
   const { id, link } = made;
+  // 予約した観測の1件の識別子（予約したときだけ。予約していない呼び出しは、確定も取り消しもしない。PR #425 のレビューの指摘）
+  let holdToken: string | null = null;
   const drop = (why: string) => {
-    settleObserve(id, false, null);
+    if (holdToken) settleObserve(holdToken, false, null);
     db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
     return skip(why);
   };
   // 利用0が続いて止めている場所×案件の型なら、観測の1件を予約する（ふだんの経路と同じ。PR #425 のレビューの指摘）
-  if (reserveObserve("x", p.id, id) === "full") return drop("利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使った（提案箱 #228）");
+  const hold = reserveObserve("x", p.id, id);
+  holdToken = hold.token;
+  if (hold.state === "full") return drop("利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使った（提案箱 #228）");
   const record = (cost: number, error: string | null) =>
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, 'x-api', 0, 0, ?, ?)").run(p.id, `${def.label}への自動投稿（動画付き）`, cost, error);
   let posted: XPostResult;
@@ -423,7 +427,7 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
     return drop(msg);
   }
   // 投稿の行の書き込みと、観測の1件の予約の確定は、1つのまとまりで行う（書き込みに失敗しても、送れた投稿のぶんの枠は空けない。PR #425 のレビューの指摘）
-  savePosted(id, () => db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ? WHERE id = ?").run(posted.url, posted.bufferId ?? null, id), posted.url ?? null);
+  savePosted(holdToken, () => db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ? WHERE id = ?").run(posted.url, posted.bufferId ?? null, id), posted.url ?? null);
   record(posted.costUsd, null);
   if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
   logEvent(p.id, "ai", "sns-post", `${def.label}に動画付きで自動で投稿: ${text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
@@ -505,9 +509,13 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
   }
   // 送っているかを外側の try で囲み、観測の1件の予約・確定が例外になっても、X の送信中の印を必ず外す（PR #425 のレビューの指摘）
   let sent = false;
+  // 予約した観測の1件の識別子（予約したときだけ。予約できなかった呼び出しは、ほかの呼び出しの予約を消さない。PR #425 のレビューの指摘）
+  let holdToken: string | null = null;
   try {
     // 利用0が続いて止めている場所×案件の型なら、観測の1件を送る直前に予約する（空きの確かめと予約を一度に。公開時の宣伝と計画の予定が重なっても、2件出さない。PR #425 のレビューの指摘）
-    if (reserveObserve(platform, p.id, draft.id) === "full") {
+    const hold = reserveObserve(platform, p.id, draft.id);
+    holdToken = hold.token;
+    if (hold.state === "full") {
       logEvent(p.id, "system", "sns-auto-skip", `利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使ったため、${def.label}への宣伝を送りませんでした（提案箱 #228）`);
       return null;
     }
@@ -525,7 +533,7 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     sent = true;
     // 自動の投稿は画像・動画を付けないので、添付は文字だけ（効いた手の集計の添付の型。提案箱 #175）
     // 投稿の行の書き込みと、観測の1件の予約の確定は、1つのまとまりで行う
-    savePosted(draft.id, () =>
+    savePosted(holdToken, () =>
       db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id),
       posted.url ?? null);
     // 実際にかかった費用で記録する（Buffer 経由の X は 0。bufferPost.ts）
@@ -537,7 +545,7 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
   } finally {
     try {
       // 送らなかったときだけ予約を外す（送れたあとは、savePosted が確定する）
-      if (!sent) settleObserve(draft.id, false, null);
+      if (!sent && holdToken) settleObserve(holdToken, false, null);
     } finally {
       if (platform === "x") xSending.delete(p.id);
     }
@@ -546,17 +554,18 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
 
 // 送れた投稿の行の書き込みと、観測の1件の予約の確定を、1つのまとまりで行う（PR #425 のレビューの指摘）
 // 書き込みに失敗したら、行には URL が入らないので、予約を「送れたが URL が分からない」として確定し、7日の間、観測の1件に数える（送れた投稿のぶん、枠を空けない）
-// その確定にも失敗したときは、予約を消さずに残す（送っている途中の予約として、1時間は枠に数える）
-function savePosted(postId: number, write: () => void, url: string | null) {
+// その確定にも失敗したときは、予約を消さずに残す（結果を確定できていない予約も、7日の間、観測の1件に数える）
+// 予約していない呼び出し（止めていない組）は、行だけを書く
+function savePosted(holdToken: string | null, write: () => void, url: string | null) {
   try {
     db().transaction(() => {
       write();
-      settleObserve(postId, true, url);
+      if (holdToken) settleObserve(holdToken, true, url);
     })();
   } catch (e) {
     try {
-      settleObserve(postId, true, null);
-    } catch { /* 予約は残っている */ }
+      if (holdToken) settleObserve(holdToken, true, null);
+    } catch { /* 予約は残っている（7日の間、枠に数える） */ }
     throw e;
   }
 }
