@@ -86,9 +86,9 @@ test("見た目の確かめ: 話題作の画像を比べる相手として並べ
   for (const bad of [3, -1, 1.5, "0"]) assert.equal(parseLook(answer(bad), 0, true)?.ref, null, `${String(bad)}: 比べられないとして、ほかの答えは使う`);
   assert.equal(parseLook(answer(), 0, true)?.ref, null, "比べる画像があるのに ref がないときは、比べられないとして、ほかの答えは使う");
   assert.equal(parseLook(answer(5), 0, false)?.ref, undefined, "比べる画像がないときは ref を見ない");
-  assert.deepEqual(lookGaps({ scores: SCORES, checks: [], ref: 0 }, null), [REF_GAP]);
-  assert.deepEqual(lookGaps({ scores: SCORES, checks: [], ref: 1 }, null), []);
-  assert.deepEqual(lookGaps({ scores: SCORES, checks: [], ref: null }, null), []);
+  assert.deepEqual(lookGaps({ scores: SCORES, checks: [], ref: 0 }), [REF_GAP]);
+  assert.deepEqual(lookGaps({ scores: SCORES, checks: [], ref: 1 }), []);
+  assert.deepEqual(lookGaps({ scores: SCORES, checks: [], ref: null }), []);
   assert.match(REF_GAP, /話題作の絵柄・配色・配置はまねしない/);
 
   const keep = process.env.ANTHROPIC_API_KEY;

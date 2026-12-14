@@ -118,15 +118,15 @@ test("作る依頼の目安: 「広がる」のツールだけに渡し、画面
   assert.equal(lookGuide(P(addTool(null, "useful"))), "");
 });
 
-test("足りない所: 画面の使い方と、売りの瞬間の確かめのうち「できていない」ものだけ。点の合計・分からないものでは返さない", () => {
-  assert.deepEqual(lookGaps(L(2, [true, true, true]), M), []);
-  assert.deepEqual(lookGaps({ scores: { ...SCORES, texture: 0, climax: 0, scenes: 0, full: 3 }, checks: [true, null, null] }, M), []);
-  assert.deepEqual(lookGaps({ scores: { ...SCORES, full: null, quiet: null }, checks: [null, null, null] }, M), [], "遊んでいる途中のコマがなければ、画面の使い方でも返さない（PR #357 の ai-review の指摘）");
-  const g = lookGaps(L(1, [true, false, null]), M);
-  assert.equal(g.length, 2);
+test("足りない所: 画面の使い方だけ（売りの瞬間の確かめは見ない。12/14）。点の合計・分からないものでは返さない", () => {
+  assert.deepEqual(lookGaps(L(2)), []);
+  assert.deepEqual(lookGaps({ scores: { ...SCORES, texture: 0, climax: 0, scenes: 0, full: 3 }, checks: [] }), []);
+  assert.deepEqual(lookGaps({ scores: { ...SCORES, full: null, quiet: null }, checks: [] }), [], "遊んでいる途中のコマがなければ、画面の使い方でも返さない（PR #357 の ai-review の指摘）");
+  const g = lookGaps(L(1));
+  assert.equal(g.length, 1);
   assert.match(g[0], /画面の大部分になっていない/);
-  assert.match(g[1], /見えなかった: 断面に光の粒が見える$/);
-  assert.deepEqual(lookGaps(L(3), null), [], "売りの瞬間のない案件は、画面の使い方だけ");
+  // 前の答えの形（checks に「できていない」がある）でも、売りの瞬間の確かめでは返さない
+  assert.deepEqual(lookGaps(L(2, [true, false, null])), []);
 });
 
 test("AI の答え: 数と はい・いいえ・分からない だけを読む（自由な文は受け取らない。PR #357 の ai-review の指摘）", () => {
@@ -149,14 +149,18 @@ const withKeys = async (fn: () => Promise<void> | void) => {
 
 test("確かめ: 足りない所を返して版に残す。答えを読めなければ1回だけ聞き直し、確かめられなければ空を返す（公開を止めない）", () => withKeys(async () => {
   const id = addTool(M);
-  const run = (answers: string[], images: LookDeps["images"] = async () => [Buffer.from([0xff, 0xd8])]) => { let n = 0; return checkLook(P(id), 1, { images, call: (async () => answers[n++] ?? "") as unknown as LookDeps["call"] }).then((gaps) => ({ gaps, n })); };
+  let sent = "";
+  const run = (answers: string[], images: LookDeps["images"] = async () => [Buffer.from([0xff, 0xd8])]) => { let n = 0; return checkLook(P(id), 1, { images, call: (async (o: { system: string }) => { sent = o.system; return answers[n++] ?? ""; }) as unknown as LookDeps["call"] }).then((gaps) => ({ gaps, n })); };
   const last = () => (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC LIMIT 1").get(id) as { message: string }).message;
-  const mid = answer(1, [true, false, null]);
+  const mid = answer(1);
   const r = await run(["読めない", mid]);
-  assert.deepEqual([r.n, r.gaps.length], [2, 2]);
+  assert.deepEqual([r.n, r.gaps.length], [2, 1]);
+  // 売りの瞬間のある案件でも、売りの瞬間の確かめは聞かない（12/14 に運営者が決めた）
+  assert.doesNotMatch(sent, /checks|破片が違う向きに飛ぶ/);
   const saved = JSON.parse((db().prepare("SELECT look FROM lp_versions WHERE project_id = ? AND version = 1").get(id) as { look: string }).look) as { scores: Look["scores"]; gaps: string[] };
   assert.deepEqual([saved.scores.full, saved.gaps], [1, r.gaps]);
-  assert.match(last(), /画面の使い方 1\/3・売りの瞬間の確かめ 1 できている、2 できていない、3 分からない。足りない所があります/);
+  assert.match(last(), /画面の使い方 1\/3。足りない所があります/);
+  assert.doesNotMatch(last(), /売りの瞬間/);
   assert.deepEqual(await run(["x", "y", mid]), { gaps: [], n: 2 });
   assert.match(last(), /確かめられませんでした（公開は止めません）/);
   assert.deepEqual(await run([mid], async () => []), { gaps: [], n: 0 }, "画面がない");
