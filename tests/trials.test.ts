@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { addTrials, applyTrialResults, openTrials, parseBranches, settleDueTrials, startTrials, trialBranches, trialStartDay, trialStats, trialsText, trialWindow, type TrialRow } from "../src/lib/trials";
-import { jstDay } from "../src/lib/sns";
+import { attributePosts, jstDay } from "../src/lib/sns";
 
 // 試し: 朝会が決める「何を変えて、いつ・何の数字で判断するか」（運営者が決めた）
 
@@ -550,4 +550,45 @@ test("試し（PR #320 の ai-review の指摘）: 判定に回したまま翌�
   assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "利用が2" }], due, "claude-opus-5-5"), 1);
   const d = row(t.id);
   assert.deepEqual([d.status, d.verdict, d.final_visits, d.final_conversions, d.final_post_visits, d.final_post_conversions], ["decided", "win", 12, 2, 3, 1]);
+});
+
+test("試し（提案箱 #221）: 夜に投稿した当日の投稿分は、数える日の外として別に出し、「それ以外」を0に押しつぶさない", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("夜の投稿");
+  addTrials(1, [{ project_id: a, question: "夜の投稿から利用が出るか", change: "夜に実画面を見せる投稿", metric: "conversions", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  const night = S + 13 * H; // 11/28 21:03（日本時間）。昼以降なので、翌日から数える
+  deliver(1, a, night);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, author, angle) VALUES (?, 'x', ?, 't', 'posted', ?, 'ai', '夜の実画面')").run(a, `night-${a}`, utcText(night));
+  startTrials(night + H);
+  const [t] = openTrials();
+  const w = trialWindow(t)!;
+  assert.equal(w.from, "2026-11-29");
+  // 全体は数える日だけ（当日の訪問は metrics にあっても数えない）
+  visits(a, DAY0, 4, 1);
+  visits(a, w.from, 6, 1);
+  const views = [
+    { visitor_id: "a", day: DAY0, source: `night-${a}` },
+    { visitor_id: "b", day: DAY0, source: `night-${a}` },
+    { visitor_id: "c", day: DAY0, source: `night-${a}` },
+    { visitor_id: "d", day: w.from, source: `night-${a}` },
+    { visitor_id: "e", day: w.from, source: `night-${a}` },
+    { visitor_id: "f", day: "2026-12-31", source: `night-${a}` }, // 数える日のあと（判定のあと）の訪問も数えない
+  ];
+  attributePosts(a, views, [{ visitor_id: "a", day: DAY0 }]);
+  assert.deepEqual(db().prepare("SELECT visits, conversions FROM sns_posts WHERE code = ?").get(`night-${a}`), { visits: 6, conversions: 1 }, "投稿ごとの累計はこれまでどおり");
+  const s = trialStats(t);
+  assert.deepEqual([s.visits, s.postVisits, s.otherVisits, s.sameDayVisits], [6, 2, 4, 3], "当日の3人を投稿分に入れると、それ以外が 6−5=1 になる（前は累計6人で0に切り上げていた）");
+  assert.deepEqual([s.conversions, s.postConversions, s.otherConversions, s.sameDayConversions], [1, 0, 1, 1]);
+  // 取り込むたびに作り直す（同じ日の行がぶつからない）
+  attributePosts(a, views, [{ visitor_id: "a", day: DAY0 }]);
+  assert.equal(trialStats(t).sameDayVisits, 3);
+
+  const now = Date.parse(t.judge_at.replace(" ", "T") + "Z") + H;
+  const due = settleDueTrials(now);
+  assert.equal(due.length, 1);
+  const text = trialsText(due, now);
+  assert.match(text, /うち、この間の投稿の専用リンクから: 訪問2・利用0（判定の時点）／それ以外: 訪問4・利用1／投稿の当日（数える日の外）: 訪問3・利用1/);
+  // 数える日の中の投稿分の利用が0でも、当日の利用があれば、win は今までどおり残す（勝ちの判定を前より厳しくしない）
+  assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "投稿から利用が出た" }], due, "claude-opus-5-5"), 1);
+  assert.equal(row(t.id).verdict, "win");
 });

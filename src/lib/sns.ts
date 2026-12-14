@@ -141,25 +141,38 @@ export function setPostStats(id: number, v: { postUrl?: string; impressions?: nu
 }
 
 export function deletePost(id: number) {
+  db().prepare("DELETE FROM sns_post_days WHERE post_id = ?").run(id);
   db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
 }
 
 // 取り込んだ訪問と成果から、投稿ごとの数字を入れ直す（publish.ts の取り込みから呼ぶ）
 // 訪問: そのリンクから来た人（ブラウザ単位）。成果: その人がそのあと登録・利用した数
 // アプリの中のブラウザ（提案箱 #108）: 見分けられた人（inapp が記録された訪問がある人）・そのうちアプリの中で開いた人（1回でもアプリの中なら数える）と、それぞれの成果
-export function attributePosts(projectId: number, views: { visitor_id: string; source?: string | null; inapp?: string | null }[], conv: { visitor_id?: string | null }[]) {
+// 日ごと（提案箱 #221）: 訪問の日ごとに来た人と、成果の日ごとにその投稿から来た人の成果を sns_post_days に入れ直す（試しの数える日だけで数えるため）
+export function attributePosts(projectId: number, views: { visitor_id: string; day?: string; source?: string | null; inapp?: string | null }[], conv: { visitor_id?: string | null; day?: string }[]) {
   const posts = db().prepare("SELECT id, code FROM sns_posts WHERE project_id = ?").all(projectId) as { id: number; code: string }[];
   if (!posts.length) return;
   const converted = new Set(conv.map((c) => c.visitor_id).filter(Boolean));
   const upd = db().prepare("UPDATE sns_posts SET visits = ?, conversions = ?, inapp_known = ?, known_conversions = ?, inapp_visits = ?, inapp_conversions = ? WHERE id = ?");
-  for (const p of posts) {
-    const mine = views.filter((v) => v.source === p.code);
-    const visitors = new Set(mine.map((v) => v.visitor_id));
-    const known = new Set(mine.filter((v) => typeof v.inapp === "string").map((v) => v.visitor_id));
-    const inApp = new Set(mine.filter((v) => v.inapp).map((v) => v.visitor_id));
-    const convOf = (s: Set<string>) => [...s].filter((v) => converted.has(v)).length;
-    upd.run(visitors.size, convOf(visitors), known.size, convOf(known), inApp.size, convOf(inApp), p.id);
-  }
+  const delDays = db().prepare("DELETE FROM sns_post_days WHERE post_id = ?");
+  const insDay = db().prepare("INSERT INTO sns_post_days (post_id, day, visitors, conv) VALUES (?, ?, ?, ?)");
+  const add = (m: Map<string, Set<string>>, day: string, v: string) => (m.get(day) ?? m.set(day, new Set()).get(day)!).add(v);
+  db().transaction(() => {
+    for (const p of posts) {
+      const mine = views.filter((v) => v.source === p.code);
+      const visitors = new Set(mine.map((v) => v.visitor_id));
+      const known = new Set(mine.filter((v) => typeof v.inapp === "string").map((v) => v.visitor_id));
+      const inApp = new Set(mine.filter((v) => v.inapp).map((v) => v.visitor_id));
+      const convOf = (s: Set<string>) => [...s].filter((v) => converted.has(v)).length;
+      upd.run(visitors.size, convOf(visitors), known.size, convOf(known), inApp.size, convOf(inApp), p.id);
+      const vDays = new Map<string, Set<string>>();
+      const cDays = new Map<string, Set<string>>();
+      for (const v of mine) if (v.day) add(vDays, v.day, v.visitor_id);
+      for (const c of conv) if (c.day && c.visitor_id && visitors.has(c.visitor_id)) add(cDays, c.day, c.visitor_id);
+      delDays.run(p.id);
+      for (const day of new Set([...vDays.keys(), ...cDays.keys()])) insDay.run(p.id, day, vDays.get(day)?.size ?? 0, cDays.get(day)?.size ?? 0);
+    }
+  })();
 }
 
 // ---- 自動投稿 ----

@@ -112,22 +112,42 @@ export function trialWindow(t: Pick<TrialRow, "started_at" | "judge_at" | "legac
 }
 
 // 数える期間の中の数字（訪問・登録/利用）と、試しを入れてから判定日時までの宣伝の投稿ごとの数字。開始待ちは 0
-// 投稿分（postVisits・postConversions）: この間の投稿の専用リンクからの訪問・利用の合計（今までの累計）。others: 全体から投稿分を引いた残り（0より下にしない）
+// 投稿分（postVisits・postConversions）: この間の投稿の専用リンクからの訪問・利用のうち、数える日の中の分。others: 全体から投稿分を引いた残り（0より下にしない）
 // 全体の数字だけだと、投稿の効果と、ほかの流入（検索・別の紹介など）を分けられないため（提案箱 #161）
-export type TrialStats = { visits: number; conversions: number; postVisits: number; postConversions: number; otherVisits: number; otherConversions: number; posts: { platform: string; angle: string; visits: number; conversions: number }[] };
+// 投稿の当日（sameDayVisits・sameDayConversions）: 数える日より前（昼以降に届いて翌日から数えるときの、投稿の当日）の投稿分。全体（数える日だけ）と期間をそろえるため、投稿分から外して別に出す（提案箱 #221）
+// 日ごとの数（sns_post_days）がまだない投稿（入れてから、まだ取り込んでいない）は、これまでどおり今までの累計を数える日の中として数える
+export type TrialStats = { visits: number; conversions: number; postVisits: number; postConversions: number; otherVisits: number; otherConversions: number; sameDayVisits: number; sameDayConversions: number; posts: { platform: string; angle: string; visits: number; conversions: number }[] };
 export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "started_at" | "judge_at" | "legacy_clock">): TrialStats {
   const w = trialWindow(t);
-  if (!w) return { visits: 0, conversions: 0, postVisits: 0, postConversions: 0, otherVisits: 0, otherConversions: 0, posts: [] };
+  if (!w) return { visits: 0, conversions: 0, postVisits: 0, postConversions: 0, otherVisits: 0, otherConversions: 0, sameDayVisits: 0, sameDayConversions: 0, posts: [] };
   const m = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics WHERE project_id = ? AND day >= ? AND day <= ? AND source != 'simulated'").get(t.project_id, w.from, w.to) as { v: number; c: number };
-  const posts = db().prepare("SELECT platform, COALESCE(angle, substr(text, 1, 30)) AS angle, COALESCE(visits, 0) AS visits, COALESCE(conversions, 0) AS conversions FROM sns_posts WHERE project_id = ? AND status = 'posted' AND posted_at >= ? AND posted_at < ? ORDER BY id")
-    .all(t.project_id, t.created_at, t.judge_at) as { platform: string; angle: string; visits: number; conversions: number }[];
-  const postVisits = posts.reduce((a, p) => a + p.visits, 0);
-  const postConversions = posts.reduce((a, p) => a + p.conversions, 0);
-  return { visits: m.v, conversions: m.c, postVisits, postConversions, otherVisits: Math.max(0, m.v - postVisits), otherConversions: Math.max(0, m.c - postConversions), posts };
+  const posts = db().prepare("SELECT id, platform, COALESCE(angle, substr(text, 1, 30)) AS angle, COALESCE(visits, 0) AS visits, COALESCE(conversions, 0) AS conversions FROM sns_posts WHERE project_id = ? AND status = 'posted' AND posted_at >= ? AND posted_at < ? ORDER BY id")
+    .all(t.project_id, t.created_at, t.judge_at) as { id: number; platform: string; angle: string; visits: number; conversions: number }[];
+  const daysOf = db().prepare("SELECT day, visitors, conv FROM sns_post_days WHERE post_id = ?");
+  let postVisits = 0, postConversions = 0, sameDayVisits = 0, sameDayConversions = 0;
+  for (const p of posts) {
+    const days = daysOf.all(p.id) as { day: string; visitors: number; conv: number }[];
+    if (!days.length) {
+      postVisits += p.visits;
+      postConversions += p.conversions;
+      continue;
+    }
+    for (const d of days) {
+      if (d.day < w.from) {
+        sameDayVisits += d.visitors;
+        sameDayConversions += d.conv;
+      } else if (d.day <= w.to) {
+        postVisits += d.visitors;
+        postConversions += d.conv;
+      }
+    }
+  }
+  return { visits: m.v, conversions: m.c, postVisits, postConversions, otherVisits: Math.max(0, m.v - postVisits), otherConversions: Math.max(0, m.c - postConversions), sameDayVisits, sameDayConversions, posts: posts.map((p) => ({ platform: p.platform, angle: p.angle, visits: p.visits, conversions: p.conversions })) };
 }
 // 投稿分とそれ以外の内訳の文（判定に回した試し・終わった試しは、残した判定の時点の投稿分で書く）
-export function trialSplitText(total: { visits: number; conversions: number }, post: { visits: number; conversions: number }, at = ""): string {
-  return `うち、この間の投稿の専用リンクから: 訪問${post.visits}・利用${post.conversions}${at}／それ以外: 訪問${Math.max(0, total.visits - post.visits)}・利用${Math.max(0, total.conversions - post.conversions)}`;
+// same: 投稿の当日（数える日の前）の投稿分。全体にも投稿分にも入れず、別に書く（0のときは書かない。昼より前に届いた試しは、当日も数える日の中のため。提案箱 #221）
+export function trialSplitText(total: { visits: number; conversions: number }, post: { visits: number; conversions: number }, at = "", same?: { visits: number; conversions: number }): string {
+  return `うち、この間の投稿の専用リンクから: 訪問${post.visits}・利用${post.conversions}${at}／それ以外: 訪問${Math.max(0, total.visits - post.visits)}・利用${Math.max(0, total.conversions - post.conversions)}${same && (same.visits || same.conversions) ? `／投稿の当日（数える日の外）: 訪問${same.visits}・利用${same.conversions}` : ""}`;
 }
 // 宣伝の投稿を評価する試しか（同じ朝会の、同じ案件の宣伝の投稿が済んでいるか）。1 か 0
 const promoDone = (t: Pick<TrialRow, "plan_id" | "project_id">): number =>
@@ -281,8 +301,10 @@ export function applyTrialResults(raw: unknown, due: TrialRow[], model: string):
     const t = due.find((d) => d.id === id)!;
     // 判定に回したときに残した値で見る（due は残す前に読んだ行なので、読み直す）。残していなければ今の数字
     const kept = db().prepare("SELECT metric, final_visits, final_conversions, final_post_visits, final_post_conversions, promo_trial FROM plan_trials WHERE id = ?").get(id) as Pick<TrialRow, "metric" | "final_visits" | "final_conversions" | "final_post_visits" | "final_post_conversions" | "promo_trial">;
-    const s = keptStats(kept) ?? trialStats(t);
-    const post = postMetricCount(kept) ?? (kept.metric === "conversions" ? s.postConversions : s.postVisits);
+    const cur = trialStats(t);
+    const s = keptStats(kept) ?? cur;
+    // 投稿の当日（数える日の前）の投稿分も足して見る（数える日の中だけにして、勝ちの判定を前より厳しくしないため。提案箱 #221）
+    const post = (postMetricCount(kept) ?? (kept.metric === "conversions" ? s.postConversions : s.postVisits)) + (kept.metric === "conversions" ? cur.sameDayConversions : cur.sameDayVisits);
     const promo = kept.promo_trial ?? promoDone(t);
     if (verdict === "win" && promo === 1 && post === 0) {
       verdict = "unclear";
@@ -317,7 +339,7 @@ export function trialsText(due: TrialRow[], now = Date.now()): string {
     // 全体の数字も、判定に回した時点（下限を確かめたとき）に残した値で渡す（持ち越したあとの訂正で、全体と投稿分の時点がずれないように。PR #320 の ai-review の指摘）
     const kept = ended ? keptStats(readKept(t.id) ?? t) : null;
     const nums = kept ?? s;
-    const split = ended ? `（${trialSplitText(nums, { visits: nums.postVisits, conversions: nums.postConversions }, "（判定の時点）")}）` : "";
+    const split = ended ? `（${trialSplitText(nums, { visits: nums.postVisits, conversions: nums.postConversions }, "（判定の時点）", { visits: s.sameDayVisits, conversions: s.sameDayConversions })}）` : "";
     const bs = trialBranches(t);
     return `【${t.id}】#${t.project_id} ${title(t.project_id)}: ${t.question}（変えたこと: ${t.change}・見る数字: ${METRIC_LABEL[t.metric]}・${t.started_at ? `数える日 ${trialWindow(t)!.from}〜${trialWindow(t)!.to}・判定 ${jstDateTime(t.judge_at)}${t.extended ? "（延長済み）" : ""}` : "開始待ち（変えることがまだ届いていない）"}・下限 訪問${t.min_visits}人）${bs.length ? `先に決めた次の手: ${branchesLine(bs)}。` : ""}${t.started_at ? `今の数字: 訪問${nums.visits}・登録/利用${nums.conversions}${split}` : "今の数字: まだ数えていない（0ではない）"}${posts ? `／この間の投稿: ${posts}` : ""}`;
   };

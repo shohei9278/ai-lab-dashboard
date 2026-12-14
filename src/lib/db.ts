@@ -259,6 +259,15 @@ CREATE TABLE IF NOT EXISTS sns_posts (
   visits INTEGER NOT NULL DEFAULT 0,
   conversions INTEGER NOT NULL DEFAULT 0
 );
+-- 投稿の専用リンクからの、日ごと（日本時間）の訪問した人と成果（取り込むたびに作り直す。sns.ts の attributePosts）
+-- 試しの投稿分を、数える日の中だけで数えるため（sns_posts.visits は今までの累計で、全体の数字と期間がずれる。提案箱 #221）
+CREATE TABLE IF NOT EXISTS sns_post_days (
+  post_id INTEGER NOT NULL REFERENCES sns_posts(id),
+  day TEXT NOT NULL,
+  visitors INTEGER NOT NULL DEFAULT 0,
+  conv INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (post_id, day)
+);
 -- 毎日の計画: 毎朝AIが全案件を振り返り、今のネックと今日やること（投稿・ページの改善など）を決める
 CREATE TABLE IF NOT EXISTS daily_plans (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
