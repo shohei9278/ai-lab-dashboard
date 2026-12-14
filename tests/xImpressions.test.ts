@@ -17,6 +17,8 @@ test("反応の取り込み: X の投稿の表示回数を、手入力がなけ�
   ).run(pid, code, `https://x.com/hitoride_app/status/${tweet}`, impressions).lastInsertRowid);
   const auto = post("c-impr-auto", "1001", null);
   const manual = post("c-impr-manual", "1002", 500);
+  // 手で入れた数には印が付く（12/14 から。画面で入れると setPostStats が付ける。前からある数は、列を足すときに付ける）
+  db().prepare("UPDATE sns_posts SET impressions_by_hand = 1 WHERE id = ?").run(manual);
   const gone = post("c-impr-gone", "1003", null);
   const noCount = post("c-impr-nocount", "1004", null);
 
