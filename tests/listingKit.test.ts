@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { getProject } from "../src/lib/loop";
-import { LISTING_BODY_MAX, LISTING_SHORT_MAX, buildListingKit, clipText, listingKit } from "../src/lib/listingKit";
+import { LISTING_BODY_MAX, LISTING_SHORT_MAX, buildListingKit, clipText, isListingLp, listingKit } from "../src/lib/listingKit";
 
 // ゲーム紹介サイトへの掲載に出す一式（提案箱 #222）。LP の文の切り出しだけで、AI は呼ばない
 
@@ -54,4 +54,21 @@ test("案件の一式: 公開中の版の LP と、その版の確かめを通�
   assert.equal(by.short, "第1版");
   assert.equal(by.video, "/api/videos/ok.mp4");
   assert.equal(await listingKit(getProject(add(null))!), null);
+});
+
+test("一式: 遊び方の各手順は文字数で切らない", () => {
+  const long = "画面の左下にあるハンマーのボタンを押してから、石の真ん中をゆっくり三回叩くと割れやすくなります";
+  const items = buildListingKit({ title: "t", lp: lp({ steps: [{ title: "叩く", body: long }] }), url: null, imageUrl: null, videoUrl: null });
+  assert.equal(items.find((i) => i.key === "how")!.text, `1. 叩く: ${long}`);
+});
+
+test("一式: 組み立てに使う項目が壊れた LP は通さず、案件の画面に一式を出さない", async () => {
+  assert.equal(isListingLp(lp()), true);
+  assert.equal(isListingLp(lp({ steps: undefined, tool: undefined })), true);
+  assert.equal(isListingLp(lp({ features: [{ body: "見出しがない" }] })), false);
+  assert.equal(isListingLp(lp({ steps: [{ title: "a", body: 1 }] })), false);
+  assert.equal(isListingLp(lp({ steps: "a" })), false);
+  assert.equal(isListingLp(lp({ tool: { shareText: 1 } })), false);
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, lp, lp_version, public_version, public_slug) VALUES ('壊れたLP', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', ?, 1, 1, 'p-broken')").run(JSON.stringify(lp({ features: [{ body: "x" }] }))).lastInsertRowid);
+  assert.equal(await listingKit(getProject(id)!), null);
 });

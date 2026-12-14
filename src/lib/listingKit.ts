@@ -35,8 +35,8 @@ export function buildListingKit(input: { title: string; lp: Pick<Lp, "headline" 
   // 紹介文: 説明の一文と、特徴の見出しをつないで 200 字に
   const features = lp.features.map((f) => flat(f.title)).filter(Boolean);
   const body = clipText([endSentence(flat(lp.subheadline)), features.length ? `${features.join("・")}。` : ""].join(""), LISTING_BODY_MAX);
-  // 遊び方: 手順（なければ特徴）の上から3つ
-  const how = (lp.steps?.length ? lp.steps : lp.features).slice(0, 3).map((s, i) => `${i + 1}. ${clipText(`${flat(s.title)}: ${flat(s.body)}`, 60)}`).join("\n");
+  // 遊び方: 手順（なければ特徴）の上から3つ。各手順の見出しと本文は切らない
+  const how = (lp.steps?.length ? lp.steps : lp.features).slice(0, 3).map((s, i) => `${i + 1}. ${flat(s.title)}: ${flat(s.body)}`).join("\n");
   const items: ListingItem[] = [
     { key: "name", label: "名前", text: flat(input.title) },
     { key: "short", label: `一言紹介（${LISTING_SHORT_MAX}字まで）`, text: short },
@@ -50,6 +50,23 @@ export function buildListingKit(input: { title: string; lp: Pick<Lp, "headline" 
   return items;
 }
 
+const isItem = (x: unknown) => !!x && typeof x === "object" && typeof (x as { title?: unknown }).title === "string" && typeof (x as { body?: unknown }).body === "string";
+
+// 掲載の一式の組み立てに使う項目がそろっているか（壊れた LP で案件の画面ごと落ちないように）
+export function isListingLp(lp: unknown): lp is Lp {
+  if (!lp || typeof lp !== "object") return false;
+  const l = lp as Record<string, unknown>;
+  if (typeof l.headline !== "string" || typeof l.subheadline !== "string") return false;
+  if (!Array.isArray(l.features) || !l.features.every(isItem)) return false;
+  if (l.steps != null && !(Array.isArray(l.steps) && l.steps.every(isItem))) return false;
+  if (l.tool != null) {
+    if (typeof l.tool !== "object") return false;
+    const share = (l.tool as { shareText?: unknown }).shareText;
+    if (share != null && typeof share !== "string") return false;
+  }
+  return true;
+}
+
 // 公開中の版の LP（今の LP が公開中の版ならそれ、そうでなければ公開した版の記録）
 function publishedLp(p: ProjectRow): Lp | null {
   if (p.public_version === null) return null;
@@ -58,8 +75,8 @@ function publishedLp(p: ProjectRow): Lp | null {
     : (db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ? ORDER BY id DESC LIMIT 1").get(p.id, p.public_version) as { lp: string } | undefined)?.lp;
   if (!raw) return null;
   try {
-    const lp = JSON.parse(raw) as Lp;
-    return typeof lp.headline === "string" && typeof lp.subheadline === "string" && Array.isArray(lp.features) ? lp : null;
+    const lp: unknown = JSON.parse(raw);
+    return isListingLp(lp) ? lp : null;
   } catch {
     return null;
   }
