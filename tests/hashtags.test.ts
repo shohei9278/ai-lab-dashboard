@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { extractTags, popularTags, tagHints, tagRule } from "../src/lib/hashtags";
+import { dropMakerTags, extractTags, popularTags, tagHints, tagRule } from "../src/lib/hashtags";
 import { AUTO_PLATFORMS } from "../src/lib/snsApi";
 
 test("ハッシュタグ（運営者の依頼）: 本文から取り出す（# と ＃。2〜30文字。同じものは1つ）", () => {
@@ -22,7 +22,8 @@ test("ハッシュタグ: 話題の投稿で使われているタグを、使わ
   add("古い #古いタグ", 999, "ok", 120);
   // どれも2件ずつなので、いいねの合計（心理テスト 510・個人開発 501・診断メーカー 15）の多い順
   assert.deepEqual(popularTags(), ["#心理テスト", "#個人開発", "#診断メーカー"]);
-  assert.match(tagHints(), /実際に使われているハッシュタグ（多い順。.*）: #心理テスト #個人開発 #診断メーカー/);
+  // 作る人向けのタグ（#個人開発 など）は、候補にしない（12/15 に運営者が決めた）
+  assert.match(tagHints(), /実際に使われているハッシュタグ（多い順。.*）: #心理テスト #診断メーカー$/);
 });
 
 test("ハッシュタグ: 数は投稿先ごと（X は2つ・Threads は1つ・Bluesky は3つ。普通の投稿は少なめ）。決まりの文に数と選び方が入る", () => {
@@ -30,6 +31,9 @@ test("ハッシュタグ: 数は投稿先ごと（X は2つ・Threads は1つ・
   assert.deepEqual([AUTO_PLATFORMS.x.plainTagMax, AUTO_PLATFORMS.threads.plainTagMax, AUTO_PLATFORMS.bluesky.plainTagMax], [1, 1, 2]);
   assert.match(tagRule(2), /ハッシュタグは2つまで/);
   assert.match(tagRule(2), /実際に検索・フォローしていそうな言葉/);
+  // 題材が好きな人のタグを先に付け、作る人向けのタグは付けない（12/15 に運営者が決めた。#101 は #野球 で届いた）
+  assert.match(tagRule(2), /まず、その題材が好きな人が実際に検索・フォローしていそうな言葉を付ける（例: 野球の遊びなら #野球/);
+  assert.match(tagRule(2), /#個人開発 のような、作る人向けのタグは付けない/);
   assert.match(tagRule(2), /作った言葉/);
   assert.equal(tagRule(0), "ハッシュタグは付けない");
 });
@@ -62,4 +66,10 @@ test("ハッシュタグ（PR #100 の ai-review の指摘）: 長いタグは�
   // 動画の投稿文の案も、決まりの数（2つ）までにそろえる
   const { parsePlayScript } = await import("../src/lib/playVideo");
   assert.equal(parsePlayScript({ hook: "h", caption: "置くだけ。 #目測ゲーム #無料ツール #診断 #多すぎ", steps: [{ do: "click", target: "決める" }] })!.caption, "置くだけ。 #目測ゲーム #無料ツール");
+});
+
+test("宣伝の文から、作る人向けのハッシュタグを外す（大文字・小文字は区別しない。題材やツールの種類のタグは残す）", () => {
+  assert.equal(dropMakerTags("三塁手の目線で打球を捕る。 #野球 #ブラウザゲーム #個人開発"), "三塁手の目線で打球を捕る。 #野球 #ブラウザゲーム");
+  assert.equal(dropMakerTags("遊んでみて #GameDev #indiedev"), "遊んでみて");
+  assert.equal(dropMakerTags("個人開発で作った遊び #野球"), "個人開発で作った遊び #野球");
 });

@@ -43,14 +43,26 @@ export function popularTags(limit = 15): string[] {
   return [...count.entries()].sort((a, b) => b[1].n - a[1].n || b[1].likes - a[1].likes).slice(0, limit).map(([t]) => t);
 }
 
-// 下書きを書くAIに渡す、ハッシュタグの決まり（max: 付けてよい数）
-export function tagRule(max: number): string {
-  if (max <= 0) return "ハッシュタグは付けない";
-  return `ハッシュタグは${max}つまで（見つけてもらうためのもの。付けなくてもよい）。対象の人が実際に検索・フォローしていそうな言葉（例: #ハンドメイド作家）や、ツールの種類の言葉（例: #診断メーカー #無料ツール）から選ぶ。作った言葉・長すぎる言葉・誰も使っていなさそうなタグは付けない。本文の最後にまとめて付け、文字数に含める`;
+// 作る人向けのハッシュタグ（宣伝の投稿には付けない。12/15 に運営者が決めた）
+// 見てほしいのは遊ぶ人・使う人。#101（三塁手30人連続アウト）は「#野球 #ブラウザゲーム」の投稿で表示9,000回超・訪問1,400人超になり、
+// AI の最初の投稿は「#ブラウザゲーム #個人開発」だった。候補に渡す「話題の投稿」は、個人開発の投稿を集めたものなので、作る人向けのタグに寄っていた
+// 大文字・小文字は区別しない。実験の記録（ふつうの投稿。読む人は作る人）には使わない
+export const MAKER_TAGS = ["個人開発", "個人開発者", "個人開発アプリ", "アプリ開発", "ゲーム開発", "インディーゲーム開発", "駆け出しエンジニア", "エンジニア", "プログラミング", "プログラミング初心者", "Web制作", "AI開発", "gamedev", "indiedev", "indiegamedev", "buildinpublic"];
+const isMakerTag = (tag: string) => MAKER_TAGS.some((t) => t.toLowerCase() === tag.replace(/^[#＃]/, "").toLowerCase());
+// 宣伝の文から、作る人向けのハッシュタグを外す（AI が決まりより多く付けたときと同じく、書き直させずに外す）
+export function dropMakerTags(text: string): string {
+  const out = text.replace(TAG, (m, _sp: string, name: string) => (isMakerTag(name) ? "" : m));
+  return out.replace(/[ \t\u3000]+$/gm, "").trim();
 }
 
-// 候補として渡す、実際に使われているタグの一覧（なければ空）
+// 下書きを書くAIに渡す、ハッシュタグの決まり（max: 付けてよい数）。宣伝の投稿（作品を遊ぶ人・使う人に届けるもの）で使う
+export function tagRule(max: number): string {
+  if (max <= 0) return "ハッシュタグは付けない";
+  return `ハッシュタグは${max}つまで（見つけてもらうためのもの。付けなくてもよい）。見てほしいのは遊ぶ人・使う人なので、まず、その題材が好きな人が実際に検索・フォローしていそうな言葉を付ける（例: 野球の遊びなら #野球、編み物の道具なら #編み物、#ハンドメイド作家）。次に、ツールの種類の言葉（例: #ブラウザゲーム #診断メーカー #無料ツール）を添える。#個人開発 のような、作る人向けのタグは付けない（作る人にしか届かない）。作った言葉・長すぎる言葉・誰も使っていなさそうなタグは付けない。本文の最後にまとめて付け、文字数に含める`;
+}
+
+// 候補として渡す、実際に使われているタグの一覧（なければ空）。作る人向けのタグは候補にしない
 export function tagHints(): string {
-  const tags = popularTags();
+  const tags = popularTags(30).filter((t) => !isMakerTag(t)).slice(0, 15);
   return tags.length ? `\n\n参考: 話題の投稿で実際に使われているハッシュタグ（多い順。対象や中身に合うものだけ使い、合わなければ使わない）: ${tags.join(" ")}` : "";
 }

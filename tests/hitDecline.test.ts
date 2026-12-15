@@ -284,6 +284,9 @@ test("「#番号」の読み方: 最初の #番号 のすぐあとだけを見�
   // 「のシリーズ」のあとに打ち消しが続くものも、シリーズとみなさない（PR #444 の ai-review の指摘）
   assert.equal(seriesParentOf("新しい遊びを作る。#101 のシリーズではなく、操作から変える"), null);
   assert.equal(seriesParentOf("#101のシリーズとは別の遊び"), null);
+  assert.equal(seriesParentOf("#101 のシリーズにせず、遊び方を変える"), null);
+  assert.equal(seriesParentOf("#101 のシリーズにはしない。打つ側の遊び"), null);
+  assert.equal(seriesParentOf("#101 のシリーズから外れ、守備でない遊び"), null);
   assert.equal(seriesParentOf("#101 のシリーズ。外野手"), 101);
   // そのような新作が公開されても、元の当たりの宣伝は止めない
   const hit = add({ hit: true });
