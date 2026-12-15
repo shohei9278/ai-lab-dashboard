@@ -164,25 +164,32 @@ export function seriesMadeRecently(parent: number, days = 7): boolean {
 
 const dueLine = (d: SeriesDue) => `#${d.id}「${d.title}」（いちばん多い日 ${d.peakDay.slice(5)} に訪問${d.peak}人・直近${SERIES_RECENT_DAYS}日の1日平均 ${d.recent}人）`;
 
-// アイデア出しに渡す（「広がる」を出す回だけ）
+// ふつうのアイデア出しに渡す（「広がる」を出す回だけ）。シリーズは、当たり判定をきっかけに、ふつうのアイデア出しとは別に作る（seriesOnlyIdeaText・loop.ts の makeSeriesNow。12/15 に運営者が決めた）
+// ここで渡すのは、シリーズを区切ったあとの、元にした新作だけ（ふつうの枠で作る）
 export function seriesDueIdeaText(due: readonly SeriesDue[]): string {
-  const series = due.filter((d) => d.kind === "series");
   const learn = due.filter((d) => d.kind === "learn");
-  const a = series.length
-    ? `\n\n当たりの作品が出た（12/15 に運営者が決めた。当たりが出たらすぐ、同じ遊びで題材を変えたシリーズを作り始める。公開は、元の作品が落ち始めてから）:\n${series.map((d) => `- ${dueLine(d)}`).join("\n")}\n「広がる」の案のうち1件は、この作品と同じ遊びで題材を変えたシリーズにする（例: 野球の三塁手なら、外野手のフライ。reason の最初に「#番号 のシリーズ」と書く。題材も同じ言い換えは出さない）。このシリーズは、「広がる」の集客中の上限とは別に、当たり1件につき1件だけ作れる`
-    : "";
-  const b = learn.length
+  return learn.length
     ? `\n\n当たりのシリーズを区切った（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため、シリーズは元を入れて${SERIES_MAX_WORKS}作まで・伸びなくなったら打ち切る）:\n${learn.map((d) => `- ${dueLine(d)}。区切った理由: ${d.why}${d.lesson ? `\n  なぜ当たったか（教訓）: ${d.lesson}` : ""}`).join("\n")}\n「広がる」の案のうち1件は、この当たりがなぜ当たったか（教訓）を使い、遊び方（何を、どう操作して、どんな形の結果が出るか）を変えた新作にする（reason の最初に「#番号 から学んだ」と書き、何を学んで何を変えたかを続ける。同じ遊びで題材を替えただけのシリーズにはしない）。この新作は、ふつうの枠で作る`
     : "";
-  return a + b;
 }
 
+// シリーズだけのアイデア出しに渡す（loop.ts の makeSeriesNow。当たり判定のあと、ふつうのアイデア出しとは別に、3社がこの当たりのシリーズだけを出す）
+// 元の作品の中身（何をする遊びか）と、なぜ当たったか（教訓）を渡す
+export function seriesOnlyIdeaText(d: SeriesDue): string {
+  const p = db().prepare("SELECT target, problem, solution FROM projects WHERE id = ?").get(d.id) as { target: string; problem: string; solution: string } | undefined;
+  const { root } = seriesChain(d.id);
+  const lesson = hitLesson([d.id, root]);
+  return `\n\n今回は、当たりの作品のシリーズだけを出す回（12/15 に運営者が決めた。当たりが出たらすぐ、同じ遊びで題材を変えたシリーズを作り始める。公開は、元の作品が落ち始めてから）:
+- ${dueLine(d)}${p ? `\n  対象: ${p.target}\n  刺さる気持ち: ${p.problem}\n  中身: ${p.solution}` : ""}${lesson ? `\n  なぜ当たったか（教訓）: ${lesson}` : ""}
+すべての案を、この作品と同じ遊び（何を、どう操作して、どんな形の結果が出るか）で、題材を変えたシリーズにする（例: 野球の三塁手なら、外野手のフライ）。当たった理由（教訓）が、新しい題材でも同じように効くものを選ぶ。元の作品を遊んだ人が、もう一度遊びたくなる題材にする
+reason の最初に「#${d.id} のシリーズ」と書き、何の題材に変えたかを続ける。元の作品・既にある案件・最近出た案と、題材が同じ言い換えは出さない。ねらいは spread`;
+}
 // 朝会に渡す
 export function seriesDuePlanText(due: readonly SeriesDue[]): string {
   const series = due.filter((d) => d.kind === "series");
   const learn = due.filter((d) => d.kind === "learn");
   return [
-    series.length ? `当たりの作品が出た（同じ遊びで題材を変えたシリーズを、次のアイデア出しで1件作り始める。「広がる」の集客中の上限とは別に作れる。公開は、元の作品が落ち始めてから）: ${series.map(dueLine).join(" / ")}` : "",
+    series.length ? `当たりの作品が出た（同じ遊びで題材を変えたシリーズを、当たり判定のあと、ふつうのアイデア出しとは別に1件作り始める。枠や今日の計画では止めない。公開は、元の作品が落ち始めてから）: ${series.map(dueLine).join(" / ")}` : "",
     learn.length ? `当たりのシリーズを区切った（次のアイデア出しで、なぜ当たったかを使い、遊び方を変えた新作を1件作る。ふつうの枠で作る）: ${learn.map((d) => `${dueLine(d)}・${d.why}`).join(" / ")}` : "",
   ].filter(Boolean).join("\n");
 }
