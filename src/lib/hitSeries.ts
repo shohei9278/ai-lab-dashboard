@@ -117,24 +117,22 @@ export function seriesDue(today: string): SeriesDue[] {
     // 打ち切ったシリーズ（当たらなかったもの。教訓の材料にも入れる。PR #444 の ai-review の指摘）
     let flopId: number | null = null;
     const rootPeak = depth === 0 ? top.v : peakOf(root, today);
-    if (depth + 1 >= SERIES_MAX_WORKS) {
+    // すでに作ったシリーズがあれば、種類に関係なく、ふつうはもう頼まない（当たり1件につき1件。PR #447 の ai-review の指摘）
+    // 作ったシリーズが当たらずに、公開から SERIES_OBSERVE_DAYS 日たっても元の当たりの3割に届かなければ、区切って元にした新作を頼む（当たったシリーズは、そのシリーズを当たりとして見る）
+    const kids = decided.filter((k) => k.id !== h.id && seriesParentOf(k.ai_reason) === h.id);
+    if (kids.length) {
+      const observed = (k: { published_at: string | null }) => !!k.published_at && Date.parse(`${k.published_at.replace(" ", "T")}Z`) <= Date.now() - SERIES_OBSERVE_DAYS * 86_400_000;
+      const flop = kids.find((k) => k.spread_hit !== 1 && observed(k) && peakOf(k.id, today) < rootPeak * SERIES_WEAK_RATE);
+      if (!flop) continue;
+      kind = "learn";
+      flopId = flop.id;
+      why = `シリーズ #${flop.id} が、公開から${SERIES_OBSERVE_DAYS}日たっても、いちばん多い日の訪問${peakOf(flop.id, today)}人で、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
+    } else if (depth + 1 >= SERIES_MAX_WORKS) {
       kind = "learn";
       why = `元の当たり #${root} から数えて${depth + 1}作目で、シリーズは${SERIES_MAX_WORKS}作まで`;
     } else if (depth >= 1 && top.v < rootPeak * SERIES_WEAK_RATE) {
       kind = "learn";
       why = `シリーズのいちばん多い日（訪問${top.v}人）が、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
-    }
-    if (kind === "series") {
-      const kids = decided.filter((k) => k.id !== h.id && seriesParentOf(k.ai_reason) === h.id);
-      if (kids.length) {
-        // 作ったシリーズが当たらずに、公開から SERIES_OBSERVE_DAYS 日たっても元の当たりの3割に届かなければ、区切って元にした新作を頼む（当たったシリーズは、そのシリーズを当たりとして見る）
-        const observed = (k: { published_at: string | null }) => !!k.published_at && Date.parse(`${k.published_at.replace(" ", "T")}Z`) <= Date.now() - SERIES_OBSERVE_DAYS * 86_400_000;
-        const flop = kids.find((k) => k.spread_hit !== 1 && observed(k) && peakOf(k.id, today) < rootPeak * SERIES_WEAK_RATE);
-        if (!flop) continue;
-        kind = "learn";
-        flopId = flop.id;
-        why = `シリーズ #${flop.id} が、公開から${SERIES_OBSERVE_DAYS}日たっても、いちばん多い日の訪問${peakOf(flop.id, today)}人で、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
-      }
     }
     out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([...(flopId ? [flopId] : []), h.id, root]) } : {}) });
   }

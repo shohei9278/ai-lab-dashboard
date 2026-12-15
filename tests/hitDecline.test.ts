@@ -416,3 +416,17 @@ test("次の作品の公開待ち: 予約の時刻を過ぎても、投稿して
   assert.equal(await publishScheduledDue(Date.parse(`${addDays(today, 1)}T09:00:00+09:00`)), 1);
   assert.equal(getProject(next)!.stage, "live");
 });
+
+test("次の作品は当たり1件につき1件: シリーズのシリーズを作ったあと、大元が伸び直して弱いシリーズになっても、元にした新作は頼まない（PR #447 の ai-review の指摘）", () => {
+  reset();
+  const today = jstToday();
+  const root = add({ hit: true, stage: "continued" });
+  visit(root, addDays(today, -3), 1000);
+  const s1 = add({ hit: true, reason: `#${root} のシリーズ。外野手`, createdDaysAgo: 10 });
+  visit(s1, addDays(today, -2), 500);
+  add({ reason: `#${s1} のシリーズ。捕手`, createdDaysAgo: 1, publishedDaysAgo: 0 });
+  assert.equal(seriesDue(today).find((d) => d.id === s1), undefined);
+  // 大元が伸び直して、s1 の山（500人）が大元の3割に届かなくなった
+  visit(root, addDays(today, -1), 3000);
+  assert.equal(seriesDue(today).find((d) => d.id === s1), undefined);
+});
