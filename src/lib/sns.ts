@@ -10,6 +10,7 @@ import { projectType, type ProjectType } from "./aims";
 import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
+import { promoStoppedFor, reserveObserve, settleObserve } from "./promoStop";
 import { unsupportedNumbers } from "./numberCheck";
 import { inPublishHours } from "./publishSchedule";
 import { bufferConfigured, postX, type BufferDeps, type XPostResult } from "./bufferPost";
@@ -172,18 +173,22 @@ const PLATFORM_LABEL: Record<string, string> = { x: "X", threads: "Threads", blu
 // 取り込んだ訪問と成果から、投稿ごとの数字を入れ直す（publish.ts の取り込みから呼ぶ）
 // 訪問: そのリンクから来た人（ブラウザ単位）。成果: その人がそのあと登録・利用した数
 // アプリの中のブラウザ（提案箱 #108）: 見分けられた人（inapp が記録された訪問がある人）・そのうちアプリの中で開いた人（1回でもアプリの中なら数える）と、それぞれの成果
-export function attributePosts(projectId: number, views: { visitor_id: string; source?: string | null; inapp?: string | null }[], conv: { visitor_id?: string | null }[]) {
+// 成果の日: その投稿から来て登録・利用した人の、いちばん新しい登録・利用の日（日本時間。宣伝を止めた組を戻す判定に使う。提案箱 #228）
+export function attributePosts(projectId: number, views: { visitor_id: string; source?: string | null; inapp?: string | null }[], conv: { visitor_id?: string | null; day?: string | null }[]) {
   const posts = db().prepare("SELECT id, code FROM sns_posts WHERE project_id = ?").all(projectId) as { id: number; code: string }[];
   if (!posts.length) return;
   const converted = new Set(conv.map((c) => c.visitor_id).filter(Boolean));
-  const upd = db().prepare("UPDATE sns_posts SET visits = ?, conversions = ?, inapp_known = ?, known_conversions = ?, inapp_visits = ?, inapp_conversions = ? WHERE id = ?");
+  const convDay = new Map<string, string>();
+  for (const c of conv) if (c.visitor_id && c.day && c.day > (convDay.get(c.visitor_id) ?? "")) convDay.set(c.visitor_id, c.day);
+  const upd = db().prepare("UPDATE sns_posts SET visits = ?, conversions = ?, inapp_known = ?, known_conversions = ?, inapp_visits = ?, inapp_conversions = ?, last_conversion_day = ? WHERE id = ?");
   for (const p of posts) {
     const mine = views.filter((v) => v.source === p.code);
     const visitors = new Set(mine.map((v) => v.visitor_id));
     const known = new Set(mine.filter((v) => typeof v.inapp === "string").map((v) => v.visitor_id));
     const inApp = new Set(mine.filter((v) => v.inapp).map((v) => v.visitor_id));
     const convOf = (s: Set<string>) => [...s].filter((v) => converted.has(v)).length;
-    upd.run(visitors.size, convOf(visitors), known.size, convOf(known), inApp.size, convOf(inApp), p.id);
+    const lastDay = [...visitors].reduce<string | null>((d, v) => { const x = convDay.get(v); return x && (!d || x > d) ? x : d; }, null);
+    upd.run(visitors.size, convOf(visitors), known.size, convOf(known), inApp.size, convOf(inApp), lastDay, p.id);
   }
 }
 
@@ -233,7 +238,8 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
      ORDER BY last_post IS NOT NULL, last_post, p.id DESC`,
   ).all(platform) as (ProjectRow & { last_post: string | null })[];
   // X は、運営者が画像・動画を付けて手で投稿するのを待っている案件を飛ばす（xWaitsForHand）
-  const p = candidates.find((c) => (!c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000) && !(platform === "x" && xWaitsForHand(c.id)));
+  // 利用0が続いて自動の宣伝を止めている場所×案件の型の案件も、観測の1件を使ったあとは飛ばす（提案箱 #228）
+  const p = candidates.find((c) => (!c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000) && !(platform === "x" && xWaitsForHand(c.id)) && !promoStoppedFor(platform, c.id));
   if (!p || !publicUrl(p.id)) return null;
   return (await postProject(p, platform))?.url ?? null;
 }
@@ -253,7 +259,8 @@ export async function postOnPublish(projectId: number, nowMs?: number): Promise<
   const p = getProject(projectId);
   if (!p?.public_slug || !publicUrl(p.id) || p.human_review === "bad" || p.sns_paused) return;
   for (const platform of autoPlatforms()) {
-    if (AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo")) continue;
+    // 利用0が続いて止めている場所×案件の型には、観測の1件が残っているときだけ出す（提案箱 #228）
+    if (AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo", p.id)) continue;
     if (db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = ? AND status = 'posted'").get(p.id, platform)) continue;
     // 1件ずつ、出す直前にも時間を確かめる（前の投稿に時間がかかって22時を過ぎたら、残りは翌朝のふだんの自動投稿に任せる。PR #285 の ai-review の指摘）
     // 下書きを書いたあと、実際に送る直前にも確かめる（postProject の beforeSend）
@@ -423,10 +430,18 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   })();
   if (!made) return skip("投稿文の案が長すぎる");
   const { id, link } = made;
-  const drop = (why: string) => {
+  // 予約した観測の1件の識別子（予約したときだけ。予約していない呼び出しは、確定も取り消しもしない。PR #425 のレビューの指摘）
+  let holdToken: string | null = null;
+  // unsure: 送信の途中で失敗した（相手が受け取ったあとに通信が切れたこともある）。予約は外さず、送れたかもしれないとして7日数える（PR #425 の協議の指摘）
+  const drop = (why: string, unsure = false) => {
+    if (holdToken) settleObserve(holdToken, unsure, null);
     db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
     return skip(why);
   };
+  // 利用0が続いて止めている場所×案件の型なら、観測の1件を予約する（ふだんの経路と同じ。PR #425 のレビューの指摘）
+  const hold = reserveObserve("x", p.id, id);
+  holdToken = hold.token;
+  if (hold.state === "full") return drop("利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使った（提案箱 #228）");
   const record = (cost: number, error: string | null) =>
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, 'x-api', 0, 0, ?, ?)").run(p.id, `${def.label}への自動投稿（動画付き）`, cost, error);
   let posted: XPostResult;
@@ -435,9 +450,11 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   } catch (e) {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
     record(0, msg);
-    return drop(msg);
+    return drop(msg, true);
   }
-  db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ? WHERE id = ?").run(posted.url, posted.bufferId ?? null, id);
+  // 投稿の行の書き込みと、観測の1件の予約の確定は、1つのまとまりで行う（書き込みに失敗しても、送れた投稿のぶんの枠は空けない。PR #425 のレビューの指摘）
+  // 投稿の時刻は、送れた時刻にする（送る前に「出した」にした時刻のままだと、観測の1件が実際の投稿から7日たつ前に空く。PR #425 の協議の指摘）
+  savePosted(holdToken, () => db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ?, posted_at = datetime('now') WHERE id = ?").run(posted.url, posted.bufferId ?? null, id).changes, posted.url ?? null);
   record(posted.costUsd, null);
   if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
   logEvent(p.id, "ai", "sns-post", `${def.label}に動画付きで自動で投稿: ${text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
@@ -517,19 +534,38 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     if (xSending.has(p.id)) return null;
     xSending.add(p.id);
   }
+  // 送っているかを外側の try で囲み、観測の1件の予約・確定が例外になっても、X の送信中の印を必ず外す（PR #425 のレビューの指摘）
+  let sent = false;
+  let unsure = false;
+  // 予約した観測の1件の識別子（予約したときだけ。予約できなかった呼び出しは、ほかの呼び出しの予約を消さない。PR #425 のレビューの指摘）
+  let holdToken: string | null = null;
   try {
+    // 利用0が続いて止めている場所×案件の型なら、観測の1件を送る直前に予約する（空きの確かめと予約を一度に。公開時の宣伝と計画の予定が重なっても、2件出さない。PR #425 のレビューの指摘）
+    const hold = reserveObserve(platform, p.id, draft.id);
+    holdToken = hold.token;
+    if (hold.state === "full") {
+      logEvent(p.id, "system", "sns-auto-skip", `利用0が続いて自動の宣伝を止めている組で、観測の1件（直近7日で1件）をもう使ったため、${def.label}への宣伝を送りませんでした（提案箱 #228）`);
+      return null;
+    }
     let posted: Posted;
     try {
       posted = await def.post(draft.text, link);
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+      // 送信の途中で失敗した（相手が受け取ったあとに通信が切れたこともある）ので、観測の1件の予約は外さず、送れたかもしれないとして7日数える（PR #425 の協議の指摘）
+      unsure = true;
       record(0, msg);
       logEvent(p.id, "system", "sns-auto-error", msg);
       if (hint) throw new Error(msg);
       return null;
     }
+    // 送れたことを、データベースに書く前に覚える（書くのに失敗しても、観測の1件の予約を外さない。PR #425 のレビューの指摘）
+    sent = true;
     // 自動の投稿は画像・動画を付けないので、添付は文字だけ（効いた手の集計の添付の型。提案箱 #175）
-    db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id);
+    // 投稿の行の書き込みと、観測の1件の予約の確定は、1つのまとまりで行う
+    savePosted(holdToken, () =>
+      db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id).changes,
+      posted.url ?? null);
     // 実際にかかった費用で記録する（Buffer 経由の X は 0。bufferPost.ts）
     record(posted.costUsd ?? def.costUsd, null);
     if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
@@ -537,7 +573,31 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     // 投稿のURLが分からなかったとき（Buffer の時間切れ）は、出したことが分かるよう、専用リンクを返す（null は「出さなかった」の意味なので返さない）
     return { id: draft.id, url: posted.url ?? link };
   } finally {
-    if (platform === "x") xSending.delete(p.id);
+    try {
+      // 送らなかったときだけ予約を外す（送れたあとは、savePosted が確定する）
+      if (!sent && holdToken) settleObserve(holdToken, unsure, null);
+    } finally {
+      if (platform === "x") xSending.delete(p.id);
+    }
+  }
+}
+
+// 送れた投稿の行の書き込みと、観測の1件の予約の確定を、1つのまとまりで行う（PR #425 のレビューの指摘）
+// 書き込みに失敗したら、行には URL が入らないので、予約を「送れたが URL が分からない」として確定し、7日の間、観測の1件に数える（送れた投稿のぶん、枠を空けない）
+// その確定にも失敗したときは、予約を消さずに残す（結果を確定できていない予約も、7日の間、観測の1件に数える）
+// 予約していない呼び出し（止めていない組）は、行だけを書く
+// write は書いた行の数を返す。送っている間に行が消えていた（0件）ときは、投稿は数えられないので、URL があっても予約を「URL の分からない送れた投稿」として残す（PR #425 の協議の指摘）
+function savePosted(holdToken: string | null, write: () => number, url: string | null) {
+  try {
+    db().transaction(() => {
+      const changed = write();
+      if (holdToken) settleObserve(holdToken, true, changed > 0 ? url : null);
+    })();
+  } catch (e) {
+    try {
+      if (holdToken) settleObserve(holdToken, true, null);
+    } catch { /* 予約は残っている（7日の間、枠に数える） */ }
+    throw e;
   }
 }
 const xSending = ((globalThis as { __aiLabXSending?: Set<number> }).__aiLabXSending ??= new Set<number>());
