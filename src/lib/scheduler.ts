@@ -106,12 +106,6 @@ async function tickNow() {
       logEvent(null, "system", "sync-error", `集客データの取り込みで、${n}回続けてエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
     }
   }
-  // 当たり判定のすぐあとに、当たりのシリーズを作り始める（ふつうのアイデア出しとは別。枠や今日の計画では止めない。12/15 に運営者が決めた）
-  try {
-    if (publishingConfigured()) await makeSeriesNow();
-  } catch (e) {
-    logEvent(null, "system", "series-ideas-error", `当たりのシリーズのアイデア出しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
-  }
   // 公開・受付終了に失敗したままの案件を、1時間に1回やり直す（提案箱 #84。失敗はそれぞれの案件に publish-error で残る）
   if (publishingConfigured()) {
     await retryFailedPublishing().catch((e) => logEvent(null, "system", "publish-retry-error", `公開・受付終了のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
@@ -255,6 +249,13 @@ async function tickNow() {
     await maybeAutoPost();
   } catch (e) {
     logEvent(null, "system", "sns-auto-error", `Xへの自動投稿でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+  }
+  // 当たり判定（上の syncAndJudge）のあとに、当たりのシリーズを作り始める（ふつうのアイデア出しとは別。枠や今日の計画では止めない。12/15 に運営者が決めた）
+  // 数分かかるので、見回りのほかの処理が済んでから呼ぶ（公開のやり直しなどを待たせない。PR #448 の ai-review の指摘）。止めるかどうかは makeSeriesNow の中で決める
+  try {
+    await makeSeriesNow();
+  } catch (e) {
+    logEvent(null, "system", "series-ideas-error", `当たりのシリーズのアイデア出しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   try {
     const s = getSettings();

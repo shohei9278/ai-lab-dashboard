@@ -6,7 +6,7 @@ import { addDays } from "../src/lib/dayContext";
 import { NEXT_WORK_HOLD_DAYS, SERIES_PEAK_MIN, learnedFromOf, nextWorkParentOf, seriesChain, startedFalling, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
 import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
-import { NEXT_WORK_HOLD, aimBlocks, askIdeas, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
+import { NEXT_WORK_HOLD, SERIES_ONLY_RULE, aimBlocks, askIdeas, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
 // 当たりの扱い（12/15 に運営者が決めた）
 // - 当たりの線を超えたら、判定の日を待たずに判定する
@@ -462,9 +462,12 @@ test("シリーズだけのアイデア出し: 当たり判定のあと、ふつ
   try {
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] }, [], undefined, [due], due);
     assert.match(body, /当たりの作品のシリーズだけを出す回/);
+    // 決まり（system）の側でも、この当たりと同じ遊びの題材替えは重なりにしない（PR #448 の ai-review の指摘）
+    assert.ok(body.includes(SERIES_ONLY_RULE(hit)));
     // ふつうのアイデア出しには、シリーズを頼まない
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] }, [], undefined, [due]);
     assert.doesNotMatch(body, /シリーズだけを出す回|この作品と同じ遊びで題材を変えたシリーズ/);
+    assert.ok(!body.includes(SERIES_ONLY_RULE(hit)));
   } finally {
     globalThis.fetch = keep.fetch;
     if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
@@ -493,5 +496,27 @@ test("シリーズだけのアイデア出し: 緊急停止・毎日の自動実
     assert.equal(tries(), 2);
   } finally {
     saveSettings({ killSwitch: s.killSwitch, dailyEnabled: s.dailyEnabled });
+  }
+});
+
+test("シリーズだけのアイデア出し: reason の最初に「#番号 のシリーズ」と書いていない案は、シリーズとして作らない（PR #448 の ai-review の指摘）", async () => {
+  reset();
+  const st = getSettings();
+  const today = jstToday();
+  const hit = add({ hit: true });
+  visit(hit, addDays(today, -1), 1000);
+  saveSettings({ killSwitch: false, dailyEnabled: true });
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY };
+  process.env.OPENAI_API_KEY = "test";
+  const ideas = [{ title: "別の遊び", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "遊び方を変えた", confidence: 0.5, aim: "spread", kind: "tool", genre: "g" }];
+  globalThis.fetch = (async () => new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+  try {
+    assert.deepEqual(await makeSeriesNow(), []);
+    assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'series-ideas-skipped'").pluck().get(hit) as string, new RegExp(`「#${hit} のシリーズ」と書いていないため外しました`));
+    assert.equal(db().prepare("SELECT COUNT(*) FROM projects WHERE ai_reason = '遊び方を変えた'").pluck().get(), 0);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+    saveSettings({ killSwitch: st.killSwitch, dailyEnabled: st.dailyEnabled });
   }
 });
