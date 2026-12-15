@@ -12,7 +12,7 @@ import { redesignWaiting, versionDesign } from "./redesign";
 import { playExamplesText } from "./reactionMedia";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
-import { seriesDue, seriesDueIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, type SeriesDue } from "./hitSeries";
+import { NEXT_WORK_HOLD_DAYS, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
@@ -2778,6 +2778,17 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
   if (!blocked) {
     // 全自動で公開した印は、予約か公開と同じ書き込みで付ける（AI に時刻を聞く間に止まって、予約も公開もしていないのに印だけ残らないように。PR #285 の ai-review の指摘）
     const markAuto = () => db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(projectId);
+    // 当たりの次の作品（シリーズ・元にした新作）を初めて公開するときは、元の作品が落ち始めるまで待つ（12/15 に運営者が決めた。hitSeries.ts の startedFalling）
+    // 待つ間は「作成」のまま予約にしておき、見回り（publishScheduledDue）が、元が落ち始めたら公開する。落ち始めなくても NEXT_WORK_HOLD_DAYS 日目に公開する
+    const parent = p.public_slug ? null : nextWorkParentOf(getProject(projectId)!.ai_reason);
+    if (parent !== null && !startedFalling(parent, jstToday())) {
+      const hold = Date.now() + NEXT_WORK_HOLD_DAYS * 86_400_000;
+      const at = inPublishHours(hold) ? hold : nextPublishWindow(hold);
+      const reason = `${NEXT_WORK_HOLD}元の作品 #${parent} がまだ落ち始めていないので、落ち始めるか、${NEXT_WORK_HOLD_DAYS}日目まで公開を待つ`;
+      db().transaction(() => { markAuto(); schedulePublish(projectId, at, "ai", reason); })();
+      logAutoPublishScheduled(projectId, at, reason);
+      return;
+    }
     // 初めて公開するときは、公開する時刻を AI に決めさせて予約する（設定。オフならすぐ。改善した版の差し替えはいつもすぐ。12/2 に運営者が決めた）
     if (!p.public_slug && getSettings().autoPublishTiming) {
       const when = await decidePublishTime(getProject(projectId)!);
@@ -2998,7 +3009,8 @@ async function applyRethink(projectId: number, d: Decision, by: "ai" | "human") 
 // 「広がる」で、遊んだ人・シェアが当たりの線を超えたら、AI の判断を待たずに「続ける」に決め、育てる段階に入れる（12/15 に運営者が決めた）
 // #101（三塁手30人連続アウト）は早めの判定で当たりになったが、AI の判断が「改善して再挑戦」で、育てる段階に入らず、教訓も残らなかった
 // 教訓は、なぜ当たったか（題材・入口・投稿の見せ方・数字）を分けて書かせ、次のアイデア出しと、シリーズを区切ったあとの新作の材料にする（hitSeries.ts）。改善は、育てる段階の判断で選ぶ
-export async function continueHit(projectId: number, r: { plays: number; shares: number }) {
+// already: 前に当たりと判定済み（もう一度は線を見ない）
+export async function continueHit(projectId: number, r: { plays: number; shares: number }, already = false) {
   const t = projectTotals(projectId);
   // 次の判断は、ここからの分で見る（judge と同じ）
   db().prepare("UPDATE projects SET judged_visits = ?, judged_ad_jpy = ?, judged_at = datetime('now') WHERE id = ?").run(t.visits, t.adSpendJpy, projectId);
@@ -3008,8 +3020,10 @@ export async function continueHit(projectId: number, r: { plays: number; shares:
   const bestLine = best && best.visits > 0
     ? `いちばん人を呼んだ投稿: ${best.platform}・${best.media === "video" ? "動画付き" : best.media === "image" ? "画像付き" : "文字だけ"}・訪問${best.visits}人${best.impressions ? `・表示${best.impressions}回` : ""}「${best.text.replace(/\s+/g, " ").slice(0, 80)}」`
     : "投稿から来た訪問は記録されていない";
-  logEvent(projectId, "system", "spread-hit", `「広がる」の当たり（遊んだ人${r.plays}人・シェア${r.shares}件）。AI の判断を待たずに、続けると決めました`);
-  await startGrowth(projectId, `「広がる」の当たりの線を超えた（判定の起点から遊んだ人${r.plays}人・シェア${r.shares}件。訪問の累計${t.visits}人）。${bestLine}。なぜ当たったかを、題材（だれが知っているか）・入口（何の遊びか一目で分かるか）・投稿の見せ方（動画・文・ハッシュタグ）・数字（どの投稿から何人来たか）に分けて書く`);
+  logEvent(projectId, "system", "spread-hit", already
+    ? `前に「広がる」の当たりと判定した作品なので、AI の判断を待たずに、続けると決めました（訪問の累計${t.visits}人）`
+    : `「広がる」の当たり（遊んだ人${r.plays}人・シェア${r.shares}件）。AI の判断を待たずに、続けると決めました`);
+  await startGrowth(projectId, `${already ? `前に「広がる」の当たりと判定した（訪問の累計${t.visits}人）` : `「広がる」の当たりの線を超えた（判定の起点から遊んだ人${r.plays}人・シェア${r.shares}件。訪問の累計${t.visits}人）`}。${bestLine}。なぜ当たったかを、題材（だれが知っているか）・入口（何の遊びか一目で分かるか）・投稿の見せ方（動画・文・ハッシュタグ）・数字（どの投稿から何人来たか）に分けて書く`);
 }
 
 async function startGrowth(projectId: number, reason: string) {
@@ -3857,6 +3871,21 @@ export function logAutoPublishScheduled(projectId: number, at: number, reason: s
   logEvent(projectId, "system", "publish-time", `公開の時刻: AI が${jstLabel(at)}に公開すると決めました（${reason}）`);
 }
 // by: human（運営者が時刻を決めた）/ human-ai（運営者が承認し、時刻は AI に任せた）/ ai（全自動の公開で AI が決めた）
+// 当たりの次の作品の公開待ちの印（予約の理由の頭に付ける。publishStep・publishScheduledDue）
+export const NEXT_WORK_HOLD = "【次の作品の公開待ち】";
+
+// 当たりの作品の落ち方を、教訓に残す（次の作品を公開したとき。12/15 に運営者が決めた）
+async function recordFall(parent: number, next: number) {
+  const today = jstToday();
+  const days = db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day ORDER BY day").all(parent, today) as { day: string; v: number }[];
+  if (!days.length) return;
+  const top = days.reduce((a, b) => (b.v > a.v || (b.v === a.v && b.day < a.day) ? b : a));
+  const after = days.filter((d) => d.day > top.day && d.day < today);
+  const line = after.map((d) => `${d.day.slice(5)} ${d.v}人（山の${Math.round((d.v / top.v) * 100)}%）`).join("・") || "まだ山の次の日がない";
+  const posts = (db().prepare("SELECT COUNT(*) AS n FROM sns_posts WHERE project_id = ? AND status = 'posted' AND date(posted_at, '+9 hours') >= ?").get(parent, top.day) as { n: number }).n;
+  await writeLesson(parent, `当たりの作品の落ち方（次の作品 #${next} に引き継いだ）。いちばん多い日 ${top.day.slice(5)} に訪問${top.v}人 → ${line}。山の日からの投稿${posts}件。何日で、どれくらい落ちたかと、その間に何をしたかを書く（なぜ落ちたかは言い切らない）`);
+}
+
 export function schedulePublish(projectId: number, at: number, by: "human" | "human-ai" | "ai", reason: string | null) {
   db().prepare("UPDATE projects SET publish_at = ?, publish_at_by = ?, publish_at_reason = ? WHERE id = ?").run(toDbTime(at), by, reason, projectId);
 }
@@ -3865,15 +3894,25 @@ const clearSchedule = (projectId: number) => db().prepare("UPDATE projects SET p
 // 予約した時刻になった案件を公開する（5分ごとの見回りから呼ぶ）。緊急停止中は待つ
 export async function publishScheduledDue(now = Date.now()): Promise<number> {
   if (getSettings().killSwitch) return 0;
-  const due = db().prepare("SELECT id, publish_at FROM projects WHERE stage = 'lp' AND demo = 0 AND publish_at IS NOT NULL ORDER BY publish_at").all() as { id: number; publish_at: string }[];
+  const due = db().prepare("SELECT id, publish_at, publish_at_reason, ai_reason FROM projects WHERE stage = 'lp' AND demo = 0 AND publish_at IS NOT NULL ORDER BY publish_at").all() as { id: number; publish_at: string; publish_at_reason: string | null; ai_reason: string | null }[];
   let n = 0;
   for (const r of due) {
     // 1件ずつ、公開する前に緊急停止を確かめる（前の案件を公開している間にオンにされたら、残りの予約はそのまま待つ。PR #285 の ai-review の指摘）
     if (getSettings().killSwitch) break;
-    if (fromDbTime(r.publish_at) > now) continue;
+    // 当たりの次の作品の公開待ちは、元の作品が落ち始めたら、予約の時刻より前でも公開する（投稿してよい時間のうちだけ。publishStep）
+    const holding = !!r.publish_at_reason?.startsWith(NEXT_WORK_HOLD);
+    const parent = holding ? nextWorkParentOf(r.ai_reason) : null;
+    const fell = parent !== null ? startedFalling(parent, jstToday()) : null;
+    const early = !!fell && inPublishHours(now);
+    if (fromDbTime(r.publish_at) > now && !early) continue;
     if (buildingNow(r.id) || db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(r.id)) continue;
     // 前の案件を公開している間に、予約が取り消された・入れ直された案件は飛ばす（読んだときの時刻のままのときだけ公開する。PR #285 の ai-review の指摘）
-    if (await publishScheduledNow(r.id, "予約した時刻になったので", r.publish_at)) n++;
+    const why = early ? `元の作品 #${parent} が落ち始めた（いちばん多い日 ${fell!.peakDay.slice(5)} に訪問${fell!.peak}人 → 前の日 ${fell!.yesterday}人）ので` : "予約した時刻になったので";
+    if (await publishScheduledNow(r.id, why, r.publish_at)) {
+      n++;
+      // 次の作品を出したら、元の作品の落ち方を教訓に残す（なぜ当たったかは、当たったときに残している。continueHit）
+      if (parent !== null) await recordFall(parent, r.id).catch((e) => logEvent(parent, "system", "lesson-error", `落ち方の教訓を書けませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+    }
   }
   return n;
 }
@@ -4200,6 +4239,13 @@ export async function maybeAutoJudge(projectId: number) {
     // 朝会が始めた試しが開いている間は、試しの判定日時（延ばしたあとも）が過ぎるまで判定しない
     // （提案箱 #105。試しを始めた日に、投稿の効果が出る前の数字で集客お休みになり、試しの答えも宣伝も失われたため）
     const trialOpen = openTrialJudgeAtMs(projectId) > Date.now();
+    // 一度当たりと判定した作品（育てる段階でないもの。前の判断で「改善」になったなど）は、もう一度当たりの線を待たずに「続ける」にする（12/15 に運営者が決めた。
+    // #101 は当たりの印が付いたあと、判断が「改善して再挑戦」で、判定の起点から遊んだ人100人をもう一度待つ形になっていた）
+    // 当たりの印は、今の判定の起点（いちばん遅い判断の日時）で付いたものだけを見る（公開し直す・再開したあとに残った前の起点の印では、続けない。PR #228 のレビューの指摘と同じ）
+    if (p.spread_hit === 1 && !!p.judged_at && spreadSince(p) === p.judged_at && !trialOpen) {
+      await continueHit(projectId, spreadResult(p), true);
+      return true;
+    }
     const at = spreadJudgeAtMs(p);
     // 判定の日より前でも、動画付きの投稿で伸びないと分かったら、早めにお休みにする（earlyRestReason）
     // 判定の日を過ぎていれば、早めのお休みは見ず、ふだんの判定に回す（同じ見回りで重なったときも。PR #435 の ai-review の指摘）

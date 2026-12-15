@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
-import { SERIES_PEAK_MIN, learnedFromOf, seriesChain, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
+import { NEXT_WORK_HOLD_DAYS, SERIES_PEAK_MIN, learnedFromOf, nextWorkParentOf, seriesChain, startedFalling, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
 import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
-import { aimBlocks, createGate, getProject, jstToday, maybeAutoJudge, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
+import { NEXT_WORK_HOLD, aimBlocks, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
 // 当たりの扱い（12/15 に運営者が決めた）
 // - 当たりの線を超えたら、判定の日を待たずに判定する
@@ -48,54 +48,62 @@ test("早めの当たり: 当たりの線（遊んだ人・シェア）を超え
   assert.equal(getProject(near)!.spread_hit, null);
 });
 
-test("落ちてきた当たり: いちばん多い日のあとの3日の1日平均が、いちばん多い日の2割以下になったら知らせる", () => {
+test("当たりが出たら、落ちるのを待たずに、次の作品（シリーズ）を頼む。撤退した当たりも頼む。ずっと前の当たり・山が小さい当たりは頼まない（12/15 に運営者が決めた）", () => {
   reset();
   const today = jstToday();
   const peakDay = addDays(today, -5);
   const down = add({ hit: true });
   visit(down, peakDay, 1000);
-  visit(down, addDays(today, -3), 150);
-  visit(down, addDays(today, -2), 100);
-  visit(down, addDays(today, -1), 50);
-  // まだ多い（1日平均 250人 > 200人）
-  const still = add({ hit: true });
-  visit(still, peakDay, 1000);
-  for (const i of [1, 2, 3]) visit(still, addDays(today, -i), 250);
-  // 見る3日に、いちばん多い日が入っている（落ちたかまだ分からない）
+  for (const i of [1, 2, 3]) visit(down, addDays(today, -i), 100);
+  // 山が2日前で、まだ伸びている途中でも頼む
   const fresh = add({ hit: true });
   visit(fresh, addDays(today, -2), 1000);
-  // ちょうど2割は落ちた。丸めると2割でも、丸める前に超えていれば、まだ（PR #440 の ai-review の指摘）
-  const edge = add({ hit: true });
-  visit(edge, peakDay, 100);
-  for (const [i, v] of [[1, 20], [2, 20], [3, 21]]) visit(edge, addDays(today, -i), v);
-  const exact = add({ hit: true });
-  visit(exact, peakDay, 100);
-  for (const i of [1, 2, 3]) visit(exact, addDays(today, -i), 20);
-  // 今日すでに過去最高を超えていれば、まだ落ちていない（PR #440 の ai-review の指摘）
-  const again = add({ hit: true });
-  visit(again, peakDay, 1000);
-  for (const i of [1, 2, 3]) visit(again, addDays(today, -i), 100);
-  visit(again, today, 1200);
+  visit(fresh, addDays(today, -1), 900);
   // いちばん多い日が少ない
   const small = add({ hit: true });
   visit(small, peakDay, SERIES_PEAK_MIN - 1);
   // 当たりでない
   const plain = add();
   visit(plain, peakDay, 1000);
-  // 撤退した当たり
+  // 撤退した当たり（育てる段階の判断で撤退になっても、次は作る）
   const killed = add({ hit: true, stage: "killed" });
   visit(killed, peakDay, 1000);
+  // ずっと前の当たり（山が14日より前）
+  const old = add({ hit: true });
+  visit(old, addDays(today, -20), 1000);
   const due = seriesDue(today);
-  assert.deepEqual(due.map((d) => d.id), [down, exact]);
+  assert.deepEqual(due.map((d) => d.id), [down, fresh, killed]);
   assert.deepEqual(due[0], { id: down, title: "当たりの遊び", peak: 1000, peakDay, recent: 100, kind: "series" });
-  assert.match(seriesDueIdeaText(due), new RegExp(`#${down}「当たりの遊び」（いちばん多い日 ${peakDay.slice(5)} に訪問1000人 → 直近3日の1日平均 100人）`));
+  assert.match(seriesDueIdeaText(due), new RegExp(`#${down}「当たりの遊び」（いちばん多い日 ${peakDay.slice(5)} に訪問1000人・直近3日の1日平均 100人）`));
+  assert.match(seriesDueIdeaText(due), /当たりの作品が出た.*公開は、元の作品が落ち始めてから/);
   assert.match(seriesDueIdeaText(due), /「広がる」の案のうち1件は、この作品と同じ遊びで題材を変えたシリーズにする/);
-  assert.match(seriesDuePlanText(due), /当たりの作品の訪問が落ちてきた/);
+  assert.match(seriesDuePlanText(due), /当たりの作品が出た（同じ遊びで題材を変えたシリーズを、次のアイデア出しで1件作り始める/);
   assert.equal(seriesDueIdeaText([]), "");
-  // いちばん多い日のあとに、その当たりのシリーズ（reason の最初の #番号）を作ったら、もう知らせない
+  // その当たりのシリーズを作ったら、もう頼まない（いつ作ったかは問わない。当たり1件につき1件）
   // （作ったばかりのシリーズ。公開から5日たっていないので、当たらなくても区切らない）
-  add({ reason: `#${down} のシリーズ。外野手のフライ`, createdDaysAgo: 1, publishedDaysAgo: 0 });
-  assert.deepEqual(seriesDue(today).map((d) => d.id), [exact]);
+  add({ reason: `#${down} のシリーズ。外野手のフライ`, createdDaysAgo: 30, publishedDaysAgo: 0 });
+  assert.deepEqual(seriesDue(today).map((d) => d.id), [fresh, killed]);
+});
+
+test("元の作品が落ち始めたか: 山のあとの前の日の訪問が、山の半分以下", () => {
+  reset();
+  const today = jstToday();
+  const fell = add({ hit: true });
+  visit(fell, addDays(today, -3), 1000);
+  visit(fell, addDays(today, -1), 500);
+  assert.deepEqual(startedFalling(fell, today), { peak: 1000, peakDay: addDays(today, -3), yesterday: 500 });
+  const strong = add({ hit: true });
+  visit(strong, addDays(today, -3), 1000);
+  visit(strong, addDays(today, -1), 501);
+  assert.equal(startedFalling(strong, today), null);
+  // 山が昨日なら、まだ落ち始めていない
+  const peakYesterday = add({ hit: true });
+  visit(peakYesterday, addDays(today, -1), 1000);
+  assert.equal(startedFalling(peakYesterday, today), null);
+  // 次の作品の元（シリーズ・元にした新作のどちらも）
+  assert.equal(nextWorkParentOf("#101 のシリーズ。外野手"), 101);
+  assert.equal(nextWorkParentOf("#101 から学んだ。打つ側"), 101);
+  assert.equal(nextWorkParentOf("新しい遊び"), null);
 });
 
 test("シリーズの元: reason の最初の #番号", () => {
@@ -215,14 +223,14 @@ test("シリーズの区切り: 元を入れて3作目と、元の当たりの3�
   assert.deepEqual(seriesChain(s2), { root, depth: 2 });
   const due = seriesDue(today);
   const by = new Map(due.map((d) => [d.id, d]));
-  assert.equal(by.get(s1)?.kind, "series");
+  // 1作目のシリーズ（s1）は、もう次のシリーズ（s2）を作ったので頼まない
+  assert.equal(by.get(s1), undefined);
   assert.equal(by.get(s2)?.kind, "learn");
   assert.match(by.get(s2)?.why ?? "", new RegExp(`元の当たり #${root} から数えて3作目で、シリーズは3作まで`));
   assert.equal(by.get(s2)?.lesson, `#${root}: 誰でも知っている題材と本物の数字で、自分の腕を試したくなった`);
   assert.equal(by.get(weak)?.kind, "learn");
   assert.match(by.get(weak)?.why ?? "", /元の当たり #\d+（1000人）の30%に届かなかった/);
   const text = seriesDueIdeaText(due);
-  assert.match(text, /同じ遊びで題材を変えたシリーズにする/);
   assert.match(text, /当たりのシリーズを区切った/);
   assert.match(text, /なぜ当たったか（教訓）: #\d+: 誰でも知っている題材と本物の数字/);
   assert.match(text, /reason の最初に「#番号 から学んだ」と書き/);
@@ -344,4 +352,40 @@ test("シリーズの区切り: 元を入れて3作を超えるシリーズの�
   } finally {
     saveSettings({ spreadMaxLive: s.spreadMaxLive, spreadPerDay: s.spreadPerDay });
   }
+});
+
+test("一度当たった作品: 今の起点で当たりの印が付いていれば、もう一度当たりの線を待たずに「続ける」にする。前の起点の印では続けない（12/15 に運営者が決めた）", async () => {
+  reset();
+  // 当たりと判定したあと、判断が「改善」になって育てる段階に入らなかった（#101 の形）
+  const again = add({ hit: true, publishedDaysAgo: 2 });
+  db().prepare("UPDATE projects SET judged_at = datetime('now', '-1 hours') WHERE id = ?").run(again);
+  await maybeAutoJudge(again).catch(() => undefined);
+  assert.equal(getProject(again)!.growth_phase, 1);
+  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'spread-hit'").get(again) as { message: string }).message, /前に「広がる」の当たりと判定した作品なので/);
+  // 印のあとに再開した（起点が変わった）作品は、印だけでは続けない
+  const resumed = add({ hit: true, publishedDaysAgo: 2 });
+  db().prepare("UPDATE projects SET judged_at = datetime('now', '-2 hours'), resumed_at = datetime('now', '-1 hours') WHERE id = ?").run(resumed);
+  await maybeAutoJudge(resumed).catch(() => undefined);
+  assert.equal(getProject(resumed)!.growth_phase, 0);
+});
+
+test("次の作品の公開待ち: 元の作品が落ち始めたら、予約の時刻より前でも公開する（投稿してよい時間のうち）。落ち始めていなければ待つ", async () => {
+  reset();
+  const today = jstToday();
+  const noon = Date.parse(`${today}T12:00:00+09:00`);
+  const parent = add({ hit: true });
+  visit(parent, addDays(today, -3), 1000);
+  visit(parent, addDays(today, -1), 900);
+  const next = add({ stage: "lp", reason: `#${parent} のシリーズ。外野手` });
+  db().prepare("UPDATE projects SET published_at = NULL, public_slug = NULL WHERE id = ?").run(next);
+  schedulePublish(next, noon + NEXT_WORK_HOLD_DAYS * 86_400_000, "ai", `${NEXT_WORK_HOLD}元の作品 #${parent} がまだ落ち始めていないので`);
+  // 前の日 900人（山の90%）: まだ待つ
+  assert.equal(await publishScheduledDue(noon), 0);
+  assert.equal(getProject(next)!.stage, "lp");
+  // 前の日 400人（山の40%）: 落ち始めたので公開する。元の作品の落ち方の教訓を書こうとする（テストでは AI のキーがないので、書けなかったと残る）
+  db().prepare("UPDATE metrics SET visits = 400 WHERE project_id = ? AND day = ?").run(parent, addDays(today, -1));
+  assert.equal(await publishScheduledDue(noon), 1);
+  assert.equal(getProject(next)!.stage, "live");
+  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").get(next) as { message: string }).message, new RegExp(`元の作品 #${parent} が落ち始めた（いちばん多い日 .* に訪問1000人 → 前の日 400人）`));
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind IN ('lesson', 'lesson-error')").get(parent));
 });

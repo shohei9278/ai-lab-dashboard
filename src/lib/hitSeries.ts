@@ -1,17 +1,21 @@
 import { db } from "./db";
 import { addDays } from "./dayContext";
 
-// 当たった作品の訪問が落ちてきたら、同じ遊びで題材を変えたシリーズを1件作る（12/15 に運営者が決めた）
+// 当たった作品から、次の作品（同じ遊びで題材を変えたシリーズ・なぜ当たったかを使った新作）を1件作る（12/15 に運営者が決めた）
 // - #101（三塁手30人連続アウト）は公開した日に訪問1400人超になった。当たりは、訪問が落ちてきたら、同じシリーズで次を出して引き継ぎたい（例: 外野手のフライキャッチ）
 // - シリーズを出してよい決まりはあった（loop.ts の HIT_SERIES_RULE。12/12）が、出すきっかけがなく、「広がる」の枠が埋まっていると作られなかった
-// - なので、落ちてきた当たりがあれば、朝会とアイデア出しに知らせ、そのシリーズは「広がる」の枠とは別に1件だけ作れるようにする
+// - なので、当たりが出たらすぐ朝会とアイデア出しに知らせ、そのシリーズは「広がる」の枠とは別に1件だけ作れるようにする（公開は、元の作品が落ち始めてから）
 //   （空き待ちのお休みより先に作れる。お休みの見直しが戻すのは、枠に空きがあるときだけなので、シリーズの分は取り合わない。holdReview.ts）
 
 // いちばん多い日の訪問がこれ以上の当たりだけ見る（数人の日から落ちたものは、シリーズで引き継ぐほどの当たりではない）
 export const SERIES_PEAK_MIN = 100;
-// 直近の1日あたりの訪問が、いちばん多い日のこの割合以下になったら「落ちてきた」
-export const SERIES_DROP_RATE = 0.2;
-// 直近の何日（今日を除く）の平均で見るか。いちばん多い日のあとの日だけで見る（いちばん多い日を平均に入れない）
+// 前の日の訪問が、いちばん多い日のこの割合以下になったら「落ち始めた」（次の作品を公開する。startedFalling）
+export const SERIES_FALL_RATE = 0.5;
+// 次の作品は、元の作品が落ち始めなくても、できてからこの日数たったら公開する（古くならないように。12/15 に運営者が決めた）
+export const NEXT_WORK_HOLD_DAYS = 7;
+// 当たりから次の作品を頼むのは、いちばん多い日がこの日数の中にある当たりだけ
+export const HIT_RECENT_DAYS = 14;
+// 知らせに添える、直近の1日あたりの訪問（今日を除く何日の平均か。表示だけ）
 export const SERIES_RECENT_DAYS = 3;
 // シリーズの区切り（12/15 に運営者が決めた。当たり続ける限りシリーズのシリーズが作られ続け、同じ遊びの題材替えばかりでは飽きられるため）
 // - シリーズは、元の当たりを入れて SERIES_MAX_WORKS 作まで
@@ -78,54 +82,49 @@ const hitLesson = (ids: number[]): string | null => {
   return lines.length ? lines.join(" / ") : null;
 };
 
-// 訪問が落ちてきて、まだシリーズを作っていない当たり（today: 日本時間の今日）
-// 当たり: 「広がる」の判定で当たった・育てる段階に入った・継続（loop.ts の isHitProject と同じ）で、集客中か継続のもの
-// シリーズを作った: いちばん多い日より後に作った案件で、reason の最初の #番号 がその当たりのもの（撤退していても、その山では作ったとみなす）
+// 次の作品（シリーズか、元にした新作）をまだ頼んでいない当たり（today: 日本時間の今日）
+// 当たったらすぐ、次の作品を作り始める（12/15 に運営者が決めた。前は訪問が落ちてから頼んでいて、アイデア出しと作るのに日がかかり、
+// 次の作品が出る頃には元の作品がかなり落ちていた。公開は、元の作品が落ち始めるまで待つ。loop.ts の publishStep・publishScheduledDue）
+// 当たり: 「広がる」の判定で当たった・育てる段階に入った・継続（loop.ts の isHitProject と同じ）。撤退・お休みにした当たりも見る（育てる段階の判断で撤退になっても、次は作る）
+// ただし、いちばん多い日が直近 HIT_RECENT_DAYS 日の中にある当たりだけ（ずっと前の当たりから、今になって次を作らない）
+// 次の作品を作った: その当たりの「#番号 のシリーズ」（kind series）・「#番号 から学んだ」（kind learn）の案件（決めていない推しは除く）。当たり1件につき1件
 export function seriesDue(today: string): SeriesDue[] {
   const hits = db().prepare(
-    "SELECT id, title FROM projects WHERE demo = 0 AND stage IN ('live', 'continued') AND (spread_hit = 1 OR growth_phase = 1 OR stage = 'continued') ORDER BY id",
+    "SELECT id, title FROM projects WHERE demo = 0 AND stage IN ('live', 'continued', 'killed', 'hold') AND (spread_hit = 1 OR growth_phase = 1 OR stage = 'continued') ORDER BY id",
   ).all() as { id: number; title: string }[];
   const out: SeriesDue[] = [];
+  const decided = db().prepare(`SELECT id, ai_reason, published_at, spread_hit FROM projects WHERE demo = 0 AND ${DECIDED}`).all() as
+    { id: number; ai_reason: string | null; published_at: string | null; spread_hit: number | null }[];
   for (const h of hits) {
-    // いちばん多い日は、今日の分も入れて探す（今日すでに過去最高なら、まだ落ちていない。PR #440 の ai-review の指摘）。平均は今日を除いた日で見る
     const days = db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day").all(h.id, today) as { day: string; v: number }[];
     if (!days.length) continue;
     const top = days.reduce((a, b) => (b.v > a.v || (b.v === a.v && b.day < a.day) ? b : a));
+    if (top.day < addDays(today, -HIT_RECENT_DAYS)) continue;
     // 元を入れて何作目か（元の当たりは 0）。いちばん多い日の下限（SERIES_PEAK_MIN）は、元の当たりにだけ当てる
     // （シリーズは、シェアで当たりになって訪問が100人に届かなくても、元の当たりの3割に届いたかを見て区切る。PR #444 の ai-review の指摘）
     const { root, depth } = seriesChain(h.id);
     if (depth === 0 && top.v < SERIES_PEAK_MIN) continue;
-    // 見る日（今日の前の SERIES_RECENT_DAYS 日）が、すべていちばん多い日より後のときだけ見る
-    const from = addDays(today, -SERIES_RECENT_DAYS);
-    if (from <= top.day) continue;
     const byDay = new Map(days.map((d) => [d.day, d.v]));
     let sum = 0;
     for (let i = 1; i <= SERIES_RECENT_DAYS; i++) sum += byDay.get(addDays(today, -i)) ?? 0;
-    // 丸める前の合計で比べる（丸めは表示だけ。PR #440 の ai-review の指摘）
-    if (sum > top.v * SERIES_DROP_RATE * SERIES_RECENT_DAYS) continue;
     const recent = Math.round(sum / SERIES_RECENT_DAYS);
-    // シリーズの区切り: 元を入れて SERIES_MAX_WORKS 作目、または元の当たりより伸びなかったシリーズなら、学んだ新作に切り替える
+    // シリーズの区切り: 元を入れて SERIES_MAX_WORKS 作目、または元の当たりより伸びなかったシリーズなら、元にした新作に切り替える
     let kind: SeriesDue["kind"] = "series";
     let why: string | undefined;
     // 打ち切ったシリーズ（当たらなかったもの。教訓の材料にも入れる。PR #444 の ai-review の指摘）
     let flopId: number | null = null;
+    const rootPeak = depth === 0 ? top.v : peakOf(root, today);
     if (depth + 1 >= SERIES_MAX_WORKS) {
       kind = "learn";
       why = `元の当たり #${root} から数えて${depth + 1}作目で、シリーズは${SERIES_MAX_WORKS}作まで`;
-    } else if (depth >= 1) {
-      const rootPeak = peakOf(root, today);
-      if (top.v < rootPeak * SERIES_WEAK_RATE) {
-        kind = "learn";
-        why = `シリーズのいちばん多い日（訪問${top.v}人）が、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
-      }
+    } else if (depth >= 1 && top.v < rootPeak * SERIES_WEAK_RATE) {
+      kind = "learn";
+      why = `シリーズのいちばん多い日（訪問${top.v}人）が、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
     }
     if (kind === "series") {
-      // いちばん多い日のあとに作った、この当たりのシリーズ
-      const kids = (db().prepare(`SELECT id, ai_reason, published_at, spread_hit FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND date(${MADE_AT}, '+9 hours') > ?`).all(h.id, top.day) as
-        { id: number; ai_reason: string | null; published_at: string | null; spread_hit: number | null }[]).filter((p) => seriesParentOf(p.ai_reason) === h.id);
+      const kids = decided.filter((k) => k.id !== h.id && seriesParentOf(k.ai_reason) === h.id);
       if (kids.length) {
-        // 作ったシリーズが当たらずに、公開から SERIES_OBSERVE_DAYS 日たっても元の当たりの3割に届かなければ、区切って学んだ新作を頼む（当たったシリーズは、自分が落ちたときに見る）
-        const rootPeak = peakOf(root, today);
+        // 作ったシリーズが当たらずに、公開から SERIES_OBSERVE_DAYS 日たっても元の当たりの3割に届かなければ、区切って元にした新作を頼む（当たったシリーズは、そのシリーズを当たりとして見る）
         const observed = (k: { published_at: string | null }) => !!k.published_at && Date.parse(`${k.published_at.replace(" ", "T")}Z`) <= Date.now() - SERIES_OBSERVE_DAYS * 86_400_000;
         const flop = kids.find((k) => k.spread_hit !== 1 && observed(k) && peakOf(k.id, today) < rootPeak * SERIES_WEAK_RATE);
         if (!flop) continue;
@@ -134,12 +133,26 @@ export function seriesDue(today: string): SeriesDue[] {
         why = `シリーズ #${flop.id} が、公開から${SERIES_OBSERVE_DAYS}日たっても、いちばん多い日の訪問${peakOf(flop.id, today)}人で、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
       }
     }
-    // 学んだ新作を作ったかは、日付で絞らずに見る（作ったあとに、この作品がまた伸びて落ちても、もう一度は頼まない。PR #444 の ai-review の指摘）
-    if (kind === "learn" && (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED}`).all(h.id) as { ai_reason: string | null }[]).some((p) => learnedFromOf(p.ai_reason) === h.id)) continue;
+    // 元にした新作を作ったかは、日付で絞らずに見る（当たり1件につき1件。PR #444 の ai-review の指摘）
+    if (kind === "learn" && decided.some((k) => k.id !== h.id && learnedFromOf(k.ai_reason) === h.id)) continue;
     out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([...(flopId ? [flopId] : []), h.id, root]) } : {}) });
   }
   return out;
 }
+
+// 元の作品が落ち始めたか（12/15 に運営者が決めた。次の作品は、これを満たすか、できてから NEXT_WORK_HOLD_DAYS 日たってから公開する）
+// 落ち始め: いちばん多い日より後の、前の日（today の前の日）の訪問が、いちばん多い日の SERIES_FALL_RATE 以下
+export function startedFalling(id: number, today: string): { peak: number; peakDay: string; yesterday: number } | null {
+  const days = db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day").all(id, today) as { day: string; v: number }[];
+  if (!days.length) return null;
+  const top = days.reduce((a, b) => (b.v > a.v || (b.v === a.v && b.day < a.day) ? b : a));
+  const y = addDays(today, -1);
+  if (y <= top.day) return null;
+  const yesterday = days.find((d) => d.day === y)?.v ?? 0;
+  return yesterday <= top.v * SERIES_FALL_RATE ? { peak: top.v, peakDay: top.day, yesterday } : null;
+}
+// 次の作品（シリーズ・元にした新作）の元の作品（なければ null）
+export const nextWorkParentOf = (reason: string | null | undefined): number | null => seriesParentOf(reason) ?? learnedFromOf(reason);
 
 // その当たりのシリーズを、直近 days 日に作ったか（案を選んでから作るまでの間に、同じ当たりのシリーズができていたら、2件目を作らないため。PR #440 の ai-review の指摘）
 export function seriesMadeRecently(parent: number, days = 7): boolean {
@@ -147,14 +160,14 @@ export function seriesMadeRecently(parent: number, days = 7): boolean {
     .some((p) => seriesParentOf(p.ai_reason) === parent);
 }
 
-const dueLine = (d: SeriesDue) => `#${d.id}「${d.title}」（いちばん多い日 ${d.peakDay.slice(5)} に訪問${d.peak}人 → 直近${SERIES_RECENT_DAYS}日の1日平均 ${d.recent}人）`;
+const dueLine = (d: SeriesDue) => `#${d.id}「${d.title}」（いちばん多い日 ${d.peakDay.slice(5)} に訪問${d.peak}人・直近${SERIES_RECENT_DAYS}日の1日平均 ${d.recent}人）`;
 
 // アイデア出しに渡す（「広がる」を出す回だけ）
 export function seriesDueIdeaText(due: readonly SeriesDue[]): string {
   const series = due.filter((d) => d.kind === "series");
   const learn = due.filter((d) => d.kind === "learn");
   const a = series.length
-    ? `\n\n当たりの作品の訪問が落ちてきた（12/15 に運営者が決めた。当たりは、落ちてきたら同じ遊びで題材を変えたシリーズを出して引き継ぐ）:\n${series.map((d) => `- ${dueLine(d)}`).join("\n")}\n「広がる」の案のうち1件は、この作品と同じ遊びで題材を変えたシリーズにする（例: 野球の三塁手なら、外野手のフライ。reason の最初に「#番号 のシリーズ」と書く。題材も同じ言い換えは出さない）。このシリーズは、「広がる」の集客中の上限とは別に、当たり1件につき1件だけ作れる`
+    ? `\n\n当たりの作品が出た（12/15 に運営者が決めた。当たりが出たらすぐ、同じ遊びで題材を変えたシリーズを作り始める。公開は、元の作品が落ち始めてから）:\n${series.map((d) => `- ${dueLine(d)}`).join("\n")}\n「広がる」の案のうち1件は、この作品と同じ遊びで題材を変えたシリーズにする（例: 野球の三塁手なら、外野手のフライ。reason の最初に「#番号 のシリーズ」と書く。題材も同じ言い換えは出さない）。このシリーズは、「広がる」の集客中の上限とは別に、当たり1件につき1件だけ作れる`
     : "";
   const b = learn.length
     ? `\n\n当たりのシリーズを区切った（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため、シリーズは元を入れて${SERIES_MAX_WORKS}作まで・伸びなくなったら打ち切る）:\n${learn.map((d) => `- ${dueLine(d)}。区切った理由: ${d.why}${d.lesson ? `\n  なぜ当たったか（教訓）: ${d.lesson}` : ""}`).join("\n")}\n「広がる」の案のうち1件は、この当たりがなぜ当たったか（教訓）を使い、遊び方（何を、どう操作して、どんな形の結果が出るか）を変えた新作にする（reason の最初に「#番号 から学んだ」と書き、何を学んで何を変えたかを続ける。同じ遊びで題材を替えただけのシリーズにはしない）。この新作は、ふつうの枠で作る`
@@ -167,7 +180,7 @@ export function seriesDuePlanText(due: readonly SeriesDue[]): string {
   const series = due.filter((d) => d.kind === "series");
   const learn = due.filter((d) => d.kind === "learn");
   return [
-    series.length ? `当たりの作品の訪問が落ちてきた（同じ遊びで題材を変えたシリーズを、次のアイデア出しで1件作る。「広がる」の集客中の上限とは別に作れる）: ${series.map(dueLine).join(" / ")}` : "",
+    series.length ? `当たりの作品が出た（同じ遊びで題材を変えたシリーズを、次のアイデア出しで1件作り始める。「広がる」の集客中の上限とは別に作れる。公開は、元の作品が落ち始めてから）: ${series.map(dueLine).join(" / ")}` : "",
     learn.length ? `当たりのシリーズを区切った（次のアイデア出しで、なぜ当たったかを使い、遊び方を変えた新作を1件作る。ふつうの枠で作る）: ${learn.map((d) => `${dueLine(d)}・${d.why}`).join(" / ")}` : "",
   ].filter(Boolean).join("\n");
 }
