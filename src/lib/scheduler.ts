@@ -1,7 +1,7 @@
 import { getSettings } from "./db";
 import { autopilotTick } from "./autopilot";
 import { reviewUndecidedHolds } from "./holdReview";
-import { logEvent, publishScheduledDue, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { logEvent, makeSeriesNow, publishScheduledDue, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -105,6 +105,12 @@ async function tickNow() {
     if (n === 3 || (n > 3 && n % 12 === 0)) {
       logEvent(null, "system", "sync-error", `集客データの取り込みで、${n}回続けてエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
     }
+  }
+  // 当たり判定のすぐあとに、当たりのシリーズを作り始める（ふつうのアイデア出しとは別。枠や今日の計画では止めない。12/15 に運営者が決めた）
+  try {
+    if (publishingConfigured()) await makeSeriesNow();
+  } catch (e) {
+    logEvent(null, "system", "series-ideas-error", `当たりのシリーズのアイデア出しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 公開・受付終了に失敗したままの案件を、1時間に1回やり直す（提案箱 #84。失敗はそれぞれの案件に publish-error で残る）
   if (publishingConfigured()) {

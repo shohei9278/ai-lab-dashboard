@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
-import { NEXT_WORK_HOLD_DAYS, SERIES_PEAK_MIN, learnedFromOf, nextWorkParentOf, seriesChain, startedFalling, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
+import { NEXT_WORK_HOLD_DAYS, SERIES_PEAK_MIN, learnedFromOf, nextWorkParentOf, seriesChain, startedFalling, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
 import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
-import { NEXT_WORK_HOLD, aimBlocks, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
+import { NEXT_WORK_HOLD, aimBlocks, askIdeas, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
 // 当たりの扱い（12/15 に運営者が決めた）
 // - 当たりの線を超えたら、判定の日を待たずに判定する
@@ -74,10 +74,15 @@ test("当たりが出たら、落ちるのを待たずに、次の作品（シ�
   const due = seriesDue(today);
   assert.deepEqual(due.map((d) => d.id), [down, fresh, killed]);
   assert.deepEqual(due[0], { id: down, title: "当たりの遊び", peak: 1000, peakDay, recent: 100, kind: "series" });
-  assert.match(seriesDueIdeaText(due), new RegExp(`#${down}「当たりの遊び」（いちばん多い日 ${peakDay.slice(5)} に訪問1000人・直近3日の1日平均 100人）`));
-  assert.match(seriesDueIdeaText(due), /当たりの作品が出た.*公開は、元の作品が落ち始めてから/);
-  assert.match(seriesDueIdeaText(due), /「広がる」の案のうち1件は、この作品と同じ遊びで題材を変えたシリーズにする/);
-  assert.match(seriesDuePlanText(due), /当たりの作品が出た（同じ遊びで題材を変えたシリーズを、次のアイデア出しで1件作り始める/);
+  // シリーズは、ふつうのアイデア出しには渡さず、シリーズだけのアイデア出しに渡す（12/15 に運営者が決めた）
+  assert.equal(seriesDueIdeaText(due), "");
+  const only = seriesOnlyIdeaText(due[0]);
+  assert.match(only, new RegExp(`#${down}「当たりの遊び」（いちばん多い日 ${peakDay.slice(5)} に訪問1000人・直近3日の1日平均 100人）`));
+  assert.match(only, /当たりの作品のシリーズだけを出す回.*公開は、元の作品が落ち始めてから/);
+  assert.match(only, /すべての案を、この作品と同じ遊び.*題材を変えたシリーズにする/);
+  assert.match(only, new RegExp(`reason の最初に「#${down} のシリーズ」と書き`));
+  assert.match(only, /中身: s/);
+  assert.match(seriesDuePlanText(due), /当たりの作品が出た（同じ遊びで題材を変えたシリーズを、当たり判定のあと、ふつうのアイデア出しとは別に1件作り始める/);
   assert.equal(seriesDueIdeaText([]), "");
   // その当たりのシリーズを作ったら、もう頼まない（いつ作ったかは問わない。当たり1件につき1件）
   // （作ったばかりのシリーズ。公開から5日たっていないので、当たらなくても区切らない）
@@ -127,8 +132,7 @@ test("シリーズの枠: 「広がる」が上限でも、落ちてきた当た
     visit(down, addDays(today, -5), 1000);
     // 当たりは「広がる」の判定で当たったが、まだ育てる段階に入っていない（集客中に数える）ので、上限1件が埋まっている
     assert.match(aimBlocks({ daily: true }).spread ?? "", /集客中の上限（1件）/);
-    // 毎日の自動のアイデア出しでは、シリーズのために「広がる」を止めない
-    assert.equal(aimBlocks({ daily: true, series: true }).spread, undefined);
+    // ふつうのアイデア出しは、シリーズのために「広がる」を開けない（シリーズは、シリーズだけのアイデア出しで作る。makeSeriesNow）
     const gate = createGate({ daily: true });
     // シリーズでない案は止める
     assert.match(gate("spread", "新しい遊び") ?? "", /集客中の上限/);
@@ -256,7 +260,7 @@ test("シリーズの区切り: 学んだ新作は、ふつうの枠で作る（
     const s2 = add({ hit: true, reason: `#${s1} のシリーズ`, createdDaysAgo: 10 });
     visit(s2, addDays(today, -5), 500);
     assert.equal(seriesDue(today).find((d) => d.id === s2)?.kind, "learn");
-    assert.match(aimBlocks({ daily: true, series: true }).spread ?? "", /集客中の上限/);
+    assert.match(aimBlocks({ daily: true }).spread ?? "", /集客中の上限/);
     assert.match(createGate({ daily: true })("spread", `#${s2} から学んだ。打撃`) ?? "", /集客中の上限/);
   } finally {
     saveSettings({ spreadMaxLive: s.spreadMaxLive });
@@ -439,4 +443,55 @@ test("次の作品は当たり1件につき1件: シリーズのシリーズを�
   // 大元が伸び直して、s1 の山（500人）が大元の3割に届かなくなった
   visit(root, addDays(today, -1), 3000);
   assert.equal(seriesDue(today).find((d) => d.id === s1), undefined);
+});
+
+test("シリーズだけのアイデア出し: 当たり判定のあと、ふつうのアイデア出しとは別に、3社にその当たりのシリーズだけを頼む（12/15 に運営者が決めた）", async () => {
+  reset();
+  const today = jstToday();
+  const hit = add({ hit: true });
+  visit(hit, addDays(today, -1), 1000);
+  const due = seriesDue(today)[0];
+  const keep = { fetch: globalThis.fetch, key: process.env.OPENAI_API_KEY };
+  process.env.OPENAI_API_KEY = "test";
+  let body = "";
+  const ideas = [{ title: "外野手フライ", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "外野手に変えた", confidence: 0.5, aim: "spread", kind: "tool", genre: "g" }];
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    body = String(init?.body);
+    return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] }, [], undefined, [due], due);
+    assert.match(body, /当たりの作品のシリーズだけを出す回/);
+    // ふつうのアイデア出しには、シリーズを頼まない
+    await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] }, [], undefined, [due]);
+    assert.doesNotMatch(body, /シリーズだけを出す回|この作品と同じ遊びで題材を変えたシリーズ/);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
+});
+
+test("シリーズだけのアイデア出し: 緊急停止・毎日の自動実行がオフなら動かず、案が出なくても同じ当たりで試すのは1日1回まで", async () => {
+  reset();
+  const s = getSettings();
+  try {
+    const today = jstToday();
+    const hit = add({ hit: true });
+    visit(hit, addDays(today, -1), 1000);
+    const tries = () => (db().prepare("SELECT COUNT(*) FROM events WHERE project_id = ? AND kind = 'series-ideas'").pluck().get(hit) as number);
+    saveSettings({ killSwitch: true, dailyEnabled: true });
+    assert.deepEqual(await makeSeriesNow(), []);
+    saveSettings({ killSwitch: false, dailyEnabled: false });
+    assert.deepEqual(await makeSeriesNow(), []);
+    assert.equal(tries(), 0);
+    // テストでは AI のキーがないので、案が出ずに作れない。試した印が残り、同じ日はもう試さない
+    saveSettings({ dailyEnabled: true });
+    assert.deepEqual(await makeSeriesNow(), []);
+    assert.equal(tries(), 2);
+    assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'series-ideas' ORDER BY id DESC").pluck().get(hit) as string), /シリーズの案を作れませんでした/);
+    assert.deepEqual(await makeSeriesNow(), []);
+    assert.equal(tries(), 2);
+  } finally {
+    saveSettings({ killSwitch: s.killSwitch, dailyEnabled: s.dailyEnabled });
+  }
 });
