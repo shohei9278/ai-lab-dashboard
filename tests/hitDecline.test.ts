@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
-import { SERIES_PEAK_MIN, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesMadeRecently, seriesParentOf } from "../src/lib/hitSeries";
+import { SERIES_PEAK_MIN, learnedFromOf, seriesChain, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
+import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
 import { aimBlocks, createGate, getProject, jstToday, maybeAutoJudge, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
@@ -18,7 +19,15 @@ const add = (o: { stage?: string; aim?: string; hit?: boolean; publishedDaysAgo?
     .run(o.reason ?? "r", o.stage ?? "live", o.aim ?? "spread", o.hit ? 1 : null).lastInsertRowid);
 const visit = (id: number, day: string, visits: number, plays = 0, shares = 0) =>
   db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, ?, ?, 0, 'real', 1)").run(id, day, visits, plays, shares);
-const reset = () => { db().prepare("DELETE FROM metrics").run(); db().prepare("DELETE FROM projects").run(); };
+// 当たりの判定で、経過（events）・教訓（lessons）・AI の呼び出しの記録も残るので、案件とつながった行もまとめて消す
+const reset = () => {
+  db().pragma("foreign_keys = OFF");
+  try {
+    for (const t of ["metrics", "lessons", "events", "ai_calls", "approvals", "sns_posts", "projects"]) db().prepare(`DELETE FROM ${t}`).run();
+  } finally {
+    db().pragma("foreign_keys = ON");
+  }
+};
 
 test("早めの当たり: 当たりの線（遊んだ人・シェア）を超えたら、判定の日を待たずに判定する。超えなければ判定の日まで待つ", async () => {
   reset();
@@ -29,6 +38,9 @@ test("早めの当たり: 当たりの線（遊んだ人・シェア）を超え
   // テストでは AI のキーがないので、判断の途中で止まる（当たりの印は付く）
   await maybeAutoJudge(hit).catch(() => undefined);
   assert.equal(getProject(hit)!.spread_hit, 1);
+  // 遊んだ人・シェアが当たりの線を超えたら、AI の判断を待たずに「続ける」（育てる段階）に決める（12/15 に運営者が決めた。教訓は AI が書く）
+  assert.equal(getProject(hit)!.growth_phase, 1);
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'spread-hit'").get(hit));
   // 遊んだ人もシェアも線に届かなければ、判定の日まで待つ（当たりは、遊んだ人かシェアのどちらかが線以上）
   const near = add({ publishedDaysAgo: 1 });
   visit(near, jstToday(), 500, s.spreadHitPlays - 1, s.spreadHitShares - 1);
@@ -75,13 +87,14 @@ test("落ちてきた当たり: いちばん多い日のあとの3日の1日平�
   visit(killed, peakDay, 1000);
   const due = seriesDue(today);
   assert.deepEqual(due.map((d) => d.id), [down, exact]);
-  assert.deepEqual(due[0], { id: down, title: "当たりの遊び", peak: 1000, peakDay, recent: 100 });
+  assert.deepEqual(due[0], { id: down, title: "当たりの遊び", peak: 1000, peakDay, recent: 100, kind: "series" });
   assert.match(seriesDueIdeaText(due), new RegExp(`#${down}「当たりの遊び」（いちばん多い日 ${peakDay.slice(5)} に訪問1000人 → 直近3日の1日平均 100人）`));
   assert.match(seriesDueIdeaText(due), /「広がる」の案のうち1件は、この作品と同じ遊びで題材を変えたシリーズにする/);
   assert.match(seriesDuePlanText(due), /当たりの作品の訪問が落ちてきた/);
   assert.equal(seriesDueIdeaText([]), "");
   // いちばん多い日のあとに、その当たりのシリーズ（reason の最初の #番号）を作ったら、もう知らせない
-  add({ reason: `#${down} のシリーズ。外野手のフライ`, createdDaysAgo: 1 });
+  // （作ったばかりのシリーズ。公開から5日たっていないので、当たらなくても区切らない）
+  add({ reason: `#${down} のシリーズ。外野手のフライ`, createdDaysAgo: 1, publishedDaysAgo: 0 });
   assert.deepEqual(seriesDue(today).map((d) => d.id), [exact]);
 });
 
@@ -128,7 +141,7 @@ test("シリーズの枠: 「広がる」が上限でも、落ちてきた当た
     assert.equal(roomy("spread", "新しい遊び"), null);
     // シリーズは「広がる」の1日の上限に数えない（ふつうの新作を止めない。PR #440 の ai-review の指摘）
     saveSettings({ spreadPerDay: 1 });
-    add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 0 });
+    add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 0, publishedDaysAgo: 0 });
     assert.equal(spreadMadeToday(), 0);
     // 案を選んでから作るまでの間に同じ当たりのシリーズができていたら、ふつうの枠に回さずに止める（PR #440 の ai-review の指摘）
     assert.match(createGate({ daily: true })("spread", `#${down} のシリーズ。捕手`) ?? "", /シリーズは、もう作りました/);
@@ -170,7 +183,7 @@ test("作ったシリーズの判定: まだ作ると決めていない推しは
   const down = add({ hit: true });
   visit(down, addDays(today, -5), 1000);
   // シリーズの案が推しとして止まっている（運営者がまだ決めていない）間は、知らせを消さず、作る門も止めない
-  const oshi = add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 1 });
+  const oshi = add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 1, publishedDaysAgo: 0 });
   db().prepare("UPDATE projects SET oshi = 1 WHERE id = ?").run(oshi);
   assert.deepEqual(seriesDue(today).map((d) => d.id), [down]);
   assert.equal(seriesMadeRecently(down), false);
@@ -178,4 +191,157 @@ test("作ったシリーズの判定: まだ作ると決めていない推しは
   db().prepare("UPDATE projects SET oshi = 0, oshi_decided_at = datetime('now') WHERE id = ?").run(oshi);
   assert.deepEqual(seriesDue(today), []);
   assert.equal(seriesMadeRecently(down), true);
+});
+
+test("シリーズの区切り: 元を入れて3作目と、元の当たりの3割に届かなかったシリーズは、シリーズでなく学んだ新作を頼む（12/15 に運営者が決めた）", () => {
+  reset();
+  const today = jstToday();
+  const peakDay = addDays(today, -5);
+  const declining = (id: number, peak: number) => {
+    visit(id, peakDay, peak);
+    for (const i of [1, 2, 3]) visit(id, addDays(today, -i), Math.floor(peak * 0.1));
+  };
+  // 元の当たり → 1作目のシリーズ → 2作目のシリーズ（元を入れて3作目）
+  const root = add({ hit: true, stage: "continued" });
+  visit(root, addDays(today, -30), 1000);
+  db().prepare("INSERT INTO lessons (project_id, text, fact, interpretation, certainty) VALUES (?, 'i', 'f', '誰でも知っている題材と本物の数字で、自分の腕を試したくなった', 'mid')").run(root);
+  const s1 = add({ hit: true, reason: `#${root} のシリーズ。外野手`, createdDaysAgo: 20 });
+  declining(s1, 500);
+  const s2 = add({ hit: true, reason: `#${s1} のシリーズ。捕手`, createdDaysAgo: 10 });
+  declining(s2, 400);
+  // 1作目のシリーズで、元の当たりの3割（300人）に届かなかった
+  const weak = add({ hit: true, reason: `#${root} のシリーズ。審判`, createdDaysAgo: 20 });
+  declining(weak, 200);
+  assert.deepEqual(seriesChain(s2), { root, depth: 2 });
+  const due = seriesDue(today);
+  const by = new Map(due.map((d) => [d.id, d]));
+  assert.equal(by.get(s1)?.kind, "series");
+  assert.equal(by.get(s2)?.kind, "learn");
+  assert.match(by.get(s2)?.why ?? "", new RegExp(`元の当たり #${root} から数えて3作目で、シリーズは3作まで`));
+  assert.equal(by.get(s2)?.lesson, `#${root}: 誰でも知っている題材と本物の数字で、自分の腕を試したくなった`);
+  assert.equal(by.get(weak)?.kind, "learn");
+  assert.match(by.get(weak)?.why ?? "", /元の当たり #\d+（1000人）の30%に届かなかった/);
+  const text = seriesDueIdeaText(due);
+  assert.match(text, /同じ遊びで題材を変えたシリーズにする/);
+  assert.match(text, /当たりのシリーズを区切った/);
+  assert.match(text, /なぜ当たったか（教訓）: #\d+: 誰でも知っている題材と本物の数字/);
+  assert.match(text, /reason の最初に「#番号 から学んだ」と書き/);
+  assert.match(seriesDuePlanText(due), /当たりのシリーズを区切った/);
+  // 元の当たりとその作品の両方に教訓があれば、両方を渡す（PR #444 の ai-review の指摘）
+  db().prepare("INSERT INTO lessons (project_id, text, fact, interpretation, certainty) VALUES (?, 'i', 'f', '捕手は題材が地味で、動画で見せる瞬間が弱かったかもしれない', 'low')").run(s2);
+  assert.equal(seriesDue(today).find((d) => d.id === s2)?.lesson, `#${s2}: 捕手は題材が地味で、動画で見せる瞬間が弱かったかもしれない / #${root}: 誰でも知っている題材と本物の数字で、自分の腕を試したくなった`);
+  // 学んだ新作を作ったら、もう頼まない
+  assert.equal(learnedFromOf(`#${s2} から学んだ。守備でなく打撃で`), s2);
+  add({ reason: `#${s2} から学んだ。守備でなく打撃で`, createdDaysAgo: 1 });
+  assert.equal(seriesDue(today).find((d) => d.id === s2), undefined);
+});
+
+test("シリーズの区切り: 学んだ新作は、ふつうの枠で作る（「広がる」の上限を開けない）", () => {
+  reset();
+  const s = getSettings();
+  saveSettings({ spreadMaxLive: 1 });
+  try {
+    const today = jstToday();
+    const root = add({ hit: true, stage: "continued" });
+    visit(root, addDays(today, -30), 1000);
+    const s1 = add({ hit: true, reason: `#${root} のシリーズ`, createdDaysAgo: 20 });
+    const s2 = add({ hit: true, reason: `#${s1} のシリーズ`, createdDaysAgo: 10 });
+    visit(s2, addDays(today, -5), 500);
+    assert.equal(seriesDue(today).find((d) => d.id === s2)?.kind, "learn");
+    assert.match(aimBlocks({ daily: true, series: true }).spread ?? "", /集客中の上限/);
+    assert.match(createGate({ daily: true })("spread", `#${s2} から学んだ。打撃`) ?? "", /集客中の上限/);
+  } finally {
+    saveSettings({ spreadMaxLive: s.spreadMaxLive });
+  }
+});
+
+test("シリーズに宣伝を渡す: その当たりのシリーズが公開されたら、元の当たりの自動の宣伝は止める（12/15 に運営者が決めた）", () => {
+  reset();
+  const hit = add({ hit: true });
+  const other = add({ hit: true });
+  const allowedBefore = postAllowed("threads", "promo", hit);
+  assert.equal(postAllowed("threads", "promo", other), allowedBefore);
+  // まだ公開していないシリーズでは止めない
+  const series = add({ reason: `#${hit} のシリーズ。外野手`, stage: "lp" });
+  db().prepare("UPDATE projects SET public_version = NULL WHERE id = ?").run(series);
+  assert.equal(seriesTookOver(hit), null);
+  // 公開したら止める（ふつうの投稿は止めない）
+  db().prepare("UPDATE projects SET public_version = 1, stage = 'live' WHERE id = ?").run(series);
+  assert.equal(seriesTookOver(hit), series);
+  assert.equal(postAllowed("threads", "promo", hit), false);
+  assert.equal(postAllowed("threads", "promo", other), allowedBefore);
+  // シリーズが撤退したら、元の当たりの宣伝に戻す
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE id = ?").run(series);
+  assert.equal(seriesTookOver(hit), null);
+});
+
+test("「#番号」の読み方: 最初の #番号 のすぐあとだけを見る（学んだ新作が、あとで「#番号 のシリーズ」に触れても、シリーズにしない。PR #444 の ai-review の指摘）", () => {
+  reset();
+  const reason = "#101 から学んだ。#101 のシリーズではなく、打つ側の遊びにした";
+  assert.equal(seriesParentOf(reason), null);
+  assert.equal(learnedFromOf(reason), 101);
+  assert.equal(seriesParentOf("外野手（#101 のシリーズ）と #86"), 101);
+  // 「のシリーズ」のあとに打ち消しが続くものも、シリーズとみなさない（PR #444 の ai-review の指摘）
+  assert.equal(seriesParentOf("新しい遊びを作る。#101 のシリーズではなく、操作から変える"), null);
+  assert.equal(seriesParentOf("#101のシリーズとは別の遊び"), null);
+  assert.equal(seriesParentOf("#101 のシリーズ。外野手"), 101);
+  // そのような新作が公開されても、元の当たりの宣伝は止めない
+  const hit = add({ hit: true });
+  add({ reason: `#${hit} から学んだ。#${hit} のシリーズではなく、打つ側の遊び` });
+  assert.equal(seriesTookOver(hit), null);
+});
+
+test("シリーズの区切り: 当たらなかったシリーズも、公開から5日たって元の当たりの3割に届かなければ区切り、学んだ新作を頼む。作った学んだ新作は日付で絞らずに見る（PR #444 の ai-review の指摘）", () => {
+  reset();
+  const today = jstToday();
+  const root = add({ hit: true, stage: "continued" });
+  visit(root, addDays(today, -10), 1000);
+  for (const i of [1, 2, 3]) visit(root, addDays(today, -i), 50);
+  // 山のあとに作ったシリーズが、まだ公開から5日たっていない: 待つ
+  const fresh = add({ reason: `#${root} のシリーズ。外野手`, createdDaysAgo: 4, publishedDaysAgo: 2 });
+  visit(fresh, addDays(today, -1), 40);
+  assert.deepEqual(seriesDue(today), []);
+  // 公開から6日たって、いちばん多い日が50人（元の1000人の3割に届かない）: 区切って、元の当たりから学んだ新作を頼む
+  db().prepare("UPDATE projects SET published_at = datetime('now', '-6 days') WHERE id = ?").run(fresh);
+  const due = seriesDue(today);
+  assert.equal(due.length, 1);
+  assert.equal(due[0].id, root);
+  assert.equal(due[0].kind, "learn");
+  assert.match(due[0].why ?? "", new RegExp(`シリーズ #${fresh} が、公開から5日たっても、いちばん多い日の訪問40人で、元の当たり #${root}（1000人）の30%に届かなかった`));
+  // 打ち切ったシリーズ自身の教訓も、元の当たりの教訓と一緒に渡す（PR #444 の ai-review の指摘）
+  db().prepare("INSERT INTO lessons (project_id, text, fact, interpretation, certainty) VALUES (?, 'i', 'f', '外野手は見せ場が遠く、動画で伝わりにくかったかもしれない', 'low')").run(fresh);
+  db().prepare("INSERT INTO lessons (project_id, text, fact, interpretation, certainty) VALUES (?, 'i', 'f', '三塁手の目線の近さが効いた', 'mid')").run(root);
+  assert.equal(seriesDue(today)[0].lesson, `#${fresh}: 外野手は見せ場が遠く、動画で伝わりにくかったかもしれない / #${root}: 三塁手の目線の近さが効いた`);
+  // 打ち切ったら、元の当たりのシリーズの案は、ふつうの枠でも作らない
+  assert.match(seriesRefusal(`#${root} のシリーズ。捕手`, today) ?? "", new RegExp(`#${root} のシリーズは打ち切り`));
+  // 学んだ新作をいちばん多い日より前に作っていても、作ったとみなす
+  add({ reason: `#${root} から学んだ。打つ側の遊び`, createdDaysAgo: 30 });
+  assert.deepEqual(seriesDue(today), []);
+});
+
+test("シリーズの区切り: 元を入れて3作を超えるシリーズの案は、ふつうの枠に空きがあっても作らない。シリーズには100人の下限を当てない（PR #444 の ai-review の指摘）", () => {
+  reset();
+  const s = getSettings();
+  saveSettings({ spreadMaxLive: 10, spreadPerDay: 10 });
+  try {
+    const today = jstToday();
+    const root = add({ hit: true, stage: "continued" });
+    visit(root, addDays(today, -30), 1000);
+    const s1 = add({ hit: true, reason: `#${root} のシリーズ`, createdDaysAgo: 20 });
+    const s2 = add({ hit: true, reason: `#${s1} のシリーズ`, createdDaysAgo: 10 });
+    // 3作目（s2）のシリーズ＝4作目は作らない。2作目（s1）のシリーズ＝3作目は作れる
+    assert.match(seriesRefusal(`#${s2} のシリーズ。審判`, today) ?? "", /元を入れて3作まで/);
+    assert.equal(seriesRefusal(`#${s1} のシリーズ。捕手`, today), null);
+    assert.equal(seriesRefusal("新しい遊び", today), null);
+    assert.match(createGate({ daily: true })("spread", `#${s2} のシリーズ。審判`) ?? "", /元を入れて3作まで/);
+    assert.equal(createGate({ daily: true })("spread", "新しい遊び"), null);
+    // シェアで当たりになった2作目で、いちばん多い日が80人（100人未満）でも、落ちたら3割を見て区切る
+    const low = add({ hit: true, reason: `#${root} のシリーズ。外野手`, createdDaysAgo: 8 });
+    visit(low, addDays(today, -5), 80);
+    const d = seriesDue(today).find((x) => x.id === low);
+    assert.equal(d?.kind, "learn");
+    assert.match(d?.why ?? "", /いちばん多い日（訪問80人）が、元の当たり #\d+（1000人）の30%に届かなかった/);
+  } finally {
+    saveSettings({ spreadMaxLive: s.spreadMaxLive, spreadPerDay: s.spreadPerDay });
+  }
 });

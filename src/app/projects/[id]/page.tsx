@@ -128,6 +128,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           <h1 className="text-xl font-bold"><span className="num mr-2 text-base font-normal text-muted">#{p.id}</span>{p.title}</h1>
           <span className="rounded border border-line px-1.5 py-0.5 text-xs">{STAGE_LABEL[stage]}{resultNote(p) ? `（${resultNote(p)}）` : ""}</span>
           {p.stage === "killed" && p.end_reason && <span className="rounded border border-line px-1.5 py-0.5 text-xs text-ink-2">撤退の理由: {END_REASON_LABEL[p.end_reason] ?? p.end_reason}</span>}
+          {(p.spread_hit === 1 || p.stage === "continued") && <span className="rounded px-1.5 py-0.5 text-xs font-bold" style={{ background: "var(--surface-2)", color: "var(--good)" }}>当たり</span>}
           {!!p.growth_phase && <span className="rounded px-1.5 py-0.5 text-xs font-medium" style={{ background: "var(--surface-2)", color: "var(--good)" }}>育てる段階（実験 {p.growth_count}回）</span>}
           {isAim(p.aim) && <span className="rounded border border-line px-1.5 py-0.5 text-xs text-ink-2" title={AIMS[p.aim].short}>ねらい: {AIMS[p.aim].label}{p.genre ? `・${p.genre}` : ""}</span>}
           <span className="rounded border border-line px-1.5 py-0.5 text-xs text-ink-2">{KIND_LABEL[p.kind]}</span>
