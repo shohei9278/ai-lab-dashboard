@@ -19,6 +19,9 @@ export const SERIES_RECENT_DAYS = 3;
 // 区切ったら、シリーズの代わりに「なぜ当たったか（教訓）を使い、遊び方を変えた新作」を1件頼む（kind: "learn"。ふつうの枠で作る）
 export const SERIES_MAX_WORKS = 3;
 export const SERIES_WEAK_RATE = 0.3;
+// 当たりにならなかったシリーズも、公開から SERIES_OBSERVE_DAYS 日たって、いちばん多い日が元の当たりの SERIES_WEAK_RATE に届かなければ区切る（PR #444 の ai-review の指摘。
+// 前は、シリーズ自身が当たって落ちたときだけ3割を見ていて、当たらずに終わったシリーズのあと、学んだ新作の知らせが出なかった）。公開直後には区切らない
+export const SERIES_OBSERVE_DAYS = 5;
 
 // 作ったシリーズとして数える案件: 運営者がまだ作ると決めていない「推し」（oshi = 1）は数えず、決めた推しは決めた時刻に作ったものとして数える
 // （loop.ts の spreadMadeToday と同じ数え方。推しのまま止まっている間に、知らせが消えたり、シリーズが止められたりしないように。PR #440 の ai-review の指摘）
@@ -30,14 +33,20 @@ export type SeriesDue = { id: number; title: string; peak: number; peakDay: stri
 
 // シリーズの案の元の当たり（「#番号 のシリーズ」と書いた #番号。HIT_SERIES_RULE で、reason の最初に、どの案件のシリーズかを書く決まり）
 // 「#番号 のシリーズ」「#番号のシリーズ」とそのまま書いたものだけ（「#101 を参考にした別シリーズ」のような言及は、シリーズとみなさない。PR #440 の ai-review の指摘）
+// 見るのは、reason の中の最初の #番号 と、そのすぐあとの言葉だけ（「#101 から学んだ。#101 のシリーズではなく…」のように、あとで触れただけのものを、シリーズとみなさない。PR #444 の ai-review の指摘）
+const firstTag = (reason: string | null | undefined): { id: number; kind: "series" | "learn" | null } | null => {
+  const m = /#(\d+)\s*(の\s*シリーズ|から\s*学んだ)?/.exec(reason ?? "");
+  if (!m) return null;
+  return { id: Number(m[1]), kind: !m[2] ? null : m[2].startsWith("の") ? "series" : "learn" };
+};
 export const seriesParentOf = (reason: string | null | undefined): number | null => {
-  const m = /#(\d+)\s*の\s*シリーズ/.exec(reason ?? "");
-  return m ? Number(m[1]) : null;
+  const t = firstTag(reason);
+  return t?.kind === "series" ? t.id : null;
 };
 // 当たりから学んだ新作の元の当たり（「#番号 から学んだ」と書いた #番号。seriesDueIdeaText で、reason の最初に書かせる）
 export const learnedFromOf = (reason: string | null | undefined): number | null => {
-  const m = /#(\d+)\s*から\s*学んだ/.exec(reason ?? "");
-  return m ? Number(m[1]) : null;
+  const t = firstTag(reason);
+  return t?.kind === "learn" ? t.id : null;
 };
 
 // シリーズの元をたどった、元の当たりと、何代目のシリーズか（元の当たりは 0）
@@ -58,9 +67,15 @@ export function seriesChain(id: number): { root: number; depth: number } {
 // 今日までの、いちばん多い日の訪問
 const peakOf = (id: number, today: string): number =>
   (db().prepare("SELECT MAX(v) FROM (SELECT SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day)").pluck().get(id, today) as number | null) ?? 0;
-// 当たりの教訓（その作品と元の当たりの、新しいもの。育てる段階に入るときに、なぜ当たったかを書かせている。loop.ts の continueHit）
-const hitLesson = (ids: number[]): string | null =>
-  (db().prepare(`SELECT interpretation FROM lessons WHERE project_id IN (${ids.map(() => "?").join(",")}) AND interpretation IS NOT NULL ORDER BY id DESC LIMIT 1`).pluck().get(...ids) as string | undefined) ?? null;
+// 当たりの教訓（育てる段階に入るときに、なぜ当たったかを書かせている。loop.ts の continueHit）
+// 元の当たりと、その作品の両方の新しいものを、作品の番号を添えて渡す（片方だけにしない。PR #444 の ai-review の指摘）
+const hitLesson = (ids: number[]): string | null => {
+  const lines = [...new Set(ids)].flatMap((id) => {
+    const t = db().prepare("SELECT interpretation FROM lessons WHERE project_id = ? AND interpretation IS NOT NULL ORDER BY id DESC LIMIT 1").pluck().get(id) as string | undefined;
+    return t ? [`#${id}: ${t}`] : [];
+  });
+  return lines.length ? lines.join(" / ") : null;
+};
 
 // 訪問が落ちてきて、まだシリーズを作っていない当たり（today: 日本時間の今日）
 // 当たり: 「広がる」の判定で当たった・育てる段階に入った・継続（loop.ts の isHitProject と同じ）で、集客中か継続のもの
@@ -99,10 +114,22 @@ export function seriesDue(today: string): SeriesDue[] {
         why = `シリーズのいちばん多い日（訪問${top.v}人）が、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
       }
     }
-    const of = kind === "series" ? seriesParentOf : learnedFromOf;
-    const made = (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND date(${MADE_AT}, '+9 hours') > ?`).all(h.id, top.day) as { ai_reason: string | null }[])
-      .some((p) => of(p.ai_reason) === h.id);
-    if (made) continue;
+    if (kind === "series") {
+      // いちばん多い日のあとに作った、この当たりのシリーズ
+      const kids = (db().prepare(`SELECT id, ai_reason, published_at, spread_hit FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND date(${MADE_AT}, '+9 hours') > ?`).all(h.id, top.day) as
+        { id: number; ai_reason: string | null; published_at: string | null; spread_hit: number | null }[]).filter((p) => seriesParentOf(p.ai_reason) === h.id);
+      if (kids.length) {
+        // 作ったシリーズが当たらずに、公開から SERIES_OBSERVE_DAYS 日たっても元の当たりの3割に届かなければ、区切って学んだ新作を頼む（当たったシリーズは、自分が落ちたときに見る）
+        const rootPeak = peakOf(root, today);
+        const observed = (k: { published_at: string | null }) => !!k.published_at && Date.parse(`${k.published_at.replace(" ", "T")}Z`) <= Date.now() - SERIES_OBSERVE_DAYS * 86_400_000;
+        const flop = kids.find((k) => k.spread_hit !== 1 && observed(k) && peakOf(k.id, today) < rootPeak * SERIES_WEAK_RATE);
+        if (!flop) continue;
+        kind = "learn";
+        why = `シリーズ #${flop.id} が、公開から${SERIES_OBSERVE_DAYS}日たっても、いちばん多い日の訪問${peakOf(flop.id, today)}人で、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
+      }
+    }
+    // 学んだ新作を作ったかは、日付で絞らずに見る（作ったあとに、この作品がまた伸びて落ちても、もう一度は頼まない。PR #444 の ai-review の指摘）
+    if (kind === "learn" && (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED}`).all(h.id) as { ai_reason: string | null }[]).some((p) => learnedFromOf(p.ai_reason) === h.id)) continue;
     out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([h.id, root]) } : {}) });
   }
   return out;
