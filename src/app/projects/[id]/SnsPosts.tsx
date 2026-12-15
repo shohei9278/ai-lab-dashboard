@@ -4,6 +4,7 @@ import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useState } from "react";
 import { ActionButton } from "@/components/LoopAction";
 import { jstDateTime } from "@/lib/format";
+import { composePost } from "@/lib/postCompose";
 
 // 投稿先（growth.ts の SNS_PLATFORMS と同じ）
 const PLATFORMS: Record<string, string> = {
@@ -15,14 +16,17 @@ export type PostView = {
   postedAt: string | null; postUrl: string | null; impressions: number | null; visits: number; conversions: number; link: string | null;
 };
 
-// X の文字数の数え方（日本語は2、URLは23）。サーバー側の xWeightedLength と同じ
+// X の文字数の数え方（日本語は2、URLは23）。サーバー側の xComposedLength と同じ（本文・空行・リンク・空行・ハッシュタグに組んだ形で数える）
 function weighted(text: string): number {
+  return plainWeighted(composePost(text, "").full) + 23;
+}
+function plainWeighted(text: string): number {
   let n = 0;
   for (const ch of text) {
     const c = ch.codePointAt(0)!;
     n += c <= 0x10ff || (c >= 0x2000 && c <= 0x200d) || (c >= 0x2010 && c <= 0x201f) || (c >= 0x2032 && c <= 0x2037) ? 1 : 2;
   }
-  return n + 24;
+  return n;
 }
 
 async function call(body: Record<string, unknown>) {
@@ -156,7 +160,8 @@ function Draft({ p, busy, act }: { p: PostView; busy: boolean; act: (label: stri
   const isX = p.platform === "x";
   const len = weighted(text);
   const over = isX && len > 280;
-  const full = `${text}\n${p.link ?? ""}`;
+  // 本文 → 空行 → リンク → 空行 → ハッシュタグ（ハッシュタグとリンクを離して、押し間違いを減らす。postCompose.ts）
+  const full = composePost(text, p.link ?? "").full;
   return (
     <li className="space-y-2 rounded-lg border border-line p-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
@@ -182,7 +187,8 @@ function Draft({ p, busy, act }: { p: PostView; busy: boolean; act: (label: stri
           </button>
         )}
         {isX && <a
-          href={p.link ? `https://x.com/intent/post?text=${encodeURIComponent(text)}&url=${encodeURIComponent(p.link)}` : undefined}
+          // リンクも本文に入れて渡す（url で別に渡すと、X が本文の最後に付けて、ハッシュタグのすぐ下に来るため）
+          href={p.link ? `https://x.com/intent/post?text=${encodeURIComponent(full)}` : undefined}
           target="_blank"
           rel="noreferrer"
           aria-disabled={!p.link || over || busy}
@@ -211,6 +217,8 @@ function Draft({ p, busy, act }: { p: PostView; busy: boolean; act: (label: stri
 
 function PostedRow({ p, act, convNoun }: { p: PostView; act: (label: string, body: Record<string, unknown>) => Promise<boolean>; convNoun: string }) {
   const [impr, setImpr] = useState(p.impressions === null ? "" : String(p.impressions));
+  // SNS で消した投稿に印を付ける（押すと確かめの文が出て、もう一度押すと外す。元に戻すボタンはない）
+  const [removing, setRemoving] = useState(false);
   const [url, setUrl] = useState(p.postUrl ?? "");
   const ctr = p.impressions ? p.visits / p.impressions : null;
   return (
@@ -218,6 +226,17 @@ function PostedRow({ p, act, convNoun }: { p: PostView; act: (label: string, bod
       <td className="m-wide max-w-md px-2 py-2">
         <div className="text-xs text-muted">{PLATFORMS[p.platform] ?? p.platform}・{p.postedAt ? jstDateTime(p.postedAt) : ""}{p.angle ? `・${p.angle}` : ""}</div>
         <div className="line-clamp-3">{p.text}</div>
+        {!removing ? (
+          <button type="button" onClick={() => setRemoving(true)} className="mt-1 text-xs text-ink-2 underline">SNSで消した</button>
+        ) : (
+          <div className="mt-1 space-y-1 rounded border border-line p-2 text-xs">
+            <p>この投稿を、画面と数字の集計（投稿ごとの訪問・効いた手など）から外します。元に戻すボタンはありません。</p>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => act("外しています…", { action: "removed", id: p.id })} className="rounded border border-line px-2 py-0.5">外す</button>
+              <button type="button" onClick={() => setRemoving(false)} className="px-2 py-0.5 underline">やめる</button>
+            </div>
+          </div>
+        )}
       </td>
       <td data-label="表示回数" className="px-2 py-2 text-right">
         <input

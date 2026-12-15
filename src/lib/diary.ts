@@ -4,7 +4,7 @@ import { logEvent } from "./loop";
 import { modelInfo } from "./models";
 import { NIGHTLY_HOUR, maybeDailyDigest } from "./notify";
 import { AIMS, isAim } from "./aims";
-import { BOTTLENECK_LABEL, TASK_KIND_LABEL, pauseRuleFor, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
+import { BOTTLENECK_LABEL, TASK_KIND_LABEL, dayTopText, pauseRuleFor, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
 import { jstDay } from "./sns";
 
 // 日報: 毎晩（その日の投稿が終わる22時以降）、朝会の担当AIが1日の結果を書く。朝の計画と違い「実際にどうだったか」の記録
@@ -91,7 +91,7 @@ ${madeLines.join("\n") || "（なし）"}
 予定: ${g.done}/${g.total}件 済み（失敗${g.failed}・見送り${g.skipped}・承認待ち${g.held}）
 ${g.tasks.map((t) => `- ${t.at_time} ${TASK_KIND_LABEL[t.kind]}${t.platform ? `(${t.platform})` : ""}「${(t.angle ?? "").slice(0, 60)}」→ ${t.status}`).join("\n")}
 目標と実測: ${g.goals.map((x) => `${x.metric} ${x.actual}/${x.target}`).join("・") || "なし"}
-朝の予想: ${g.prediction ? `訪問${g.prediction.visits}人・登録/利用${g.prediction.conversions}人 → 実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人` : "なし"}
+朝の予想: ${g.prediction ? `訪問${g.prediction.visits}人・登録/利用${g.prediction.conversions}人 → 実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人` : "なし"}${dayTopText(day)}
 
 今日の出来事:
 ${events.map((e) => `- ${e.message.slice(0, 140)}`).join("\n") || "（なし）"}

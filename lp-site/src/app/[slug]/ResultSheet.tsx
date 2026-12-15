@@ -34,9 +34,13 @@ export function ResultSheet({ slug, version, shareText, results, others, menu }:
     };
     // ツールが「静かに」知らせた結果（遊びが続くツールの途中の結果。labShare(…, { quiet: true })）では開かない（ToolFrame が lab-result-shown を流さない）
     window.addEventListener("lab-result-shown", on);
+    // ツールの中の「Xでポスト」「共有」で、X の画面・共有の画面を開けなかったときは、この欄を開いて、ここのボタンを押してもらう（ShareButtons）
+    const open = () => { setSeen(true); setOpen(true); };
+    window.addEventListener("lab-share-open", open);
     return () => {
       clearTimeout(timer);
       window.removeEventListener("lab-result-shown", on);
+      window.removeEventListener("lab-share-open", open);
     };
   }, []);
   useEffect(() => {
@@ -69,7 +73,12 @@ export function ResultSheet({ slug, version, shareText, results, others, menu }:
         // Tailwind v4 の translate-y-* は transform ではなく translate を動かすので、translate も動かす対象に入れる（PR #274 の ai-review の指摘）
         className={`fixed inset-x-0 bottom-0 z-40 transition-[transform,translate,visibility] duration-300 ${open ? "visible translate-y-0" : "invisible pointer-events-none translate-y-full"}`}
       >
-        <div className="mx-auto max-h-[85dvh] max-w-3xl overflow-y-auto rounded-t-2xl border border-b-0 border-[color:var(--border)] bg-[color:var(--bg)] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-8px_30px_rgba(0,0,0,0.18)]">
+        <div
+          // 下の余白: 端末の下の端の分と、SNS のアプリの中で下の端が隠れる分（globals.css の --lab-inapp-bottom）。欄の最後までスクロールして見られるように
+          // overscroll-contain: 欄の端までスクロールしても、後ろの遊ぶ画面を動かさない
+          className="mx-auto max-h-[85dvh] max-w-3xl overflow-y-auto overscroll-contain rounded-t-2xl border border-b-0 border-[color:var(--border)] bg-[color:var(--bg)] px-4 pt-3 shadow-[0_-8px_30px_rgba(0,0,0,0.18)]"
+          style={{ paddingBottom: "calc(max(1rem, env(safe-area-inset-bottom)) + var(--lab-inapp-bottom, 0px))" }}
+        >
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-bold">{SHORT_SHARE_HEADING}</p>
             <button type="button" onClick={() => setOpen(false)} aria-label="閉じる" className="-mr-2 grid size-9 shrink-0 place-items-center rounded-full text-xl leading-none text-ink-2">×</button>

@@ -7,9 +7,18 @@ import { X_READ_COST_USD, tweetMetrics, xConfigured } from "./xPost";
 // AIの投稿（宣伝・普通の投稿）と、運営者が手で出した投稿についた反応（いいね・返信・リポスト）を取り込む。毎日の計画で「どの手が効いたか」を見るため
 // - 投稿の翌日（20時間後）と、3日後（70時間後）の2回。10日より前の投稿は読まない
 // - Bluesky は無料の公開API。Threads は分析（insights）の権限があれば無料。X は1件読むごとに費用がかかるので、翌日の1回だけ
+// - ただし X で伸びている宣伝の投稿（訪問が GROW_VISITS 人以上・出してから3日以内）は、1・3・6・20・70時間の区切りごとに読み直す（12/14 に運営者が決めた）
+//   #101 の動画の投稿は、出した日のうちに表示が850回から3000回を超えたが、翌日の1回だけでは伸び方が分からず、その1回の数で止まっていた。
+//   訪問は自分たちのサイトの記録から無料で分かるので、それで伸びている投稿を見分け、当たった投稿にだけ読む費用を使う
+// - 自動で読んだ表示回数は、読むたびに新しい数に上書きする（運営者が画面で入れた数は上書きしない。impressions_by_hand）
+// - 宣伝の投稿は、読むたびの数を sns_post_reads に残す（どう伸びたかを後から見るため）
 
 type Target = { table: "sns_posts" | "plan_tasks"; id: number; platform: string; url: string; at: string; reactions_at: string | null };
 type Reaction = { likes: number; replies: number; reposts: number; impressions?: number | null };
+
+// 伸びている X の投稿とみなす訪問の人数と、読み直す区切り（出してからの時間）
+export const GROW_VISITS = 10;
+export const GROW_CHECKPOINTS_H = [1, 3, 6, 20, 70] as const;
 
 const g = globalThis as unknown as { __aiLabReactionsAt?: number; __aiLabThreadsInsightsOff?: number; __aiLabBufferLinkTried?: Map<number, number> };
 
@@ -25,22 +34,43 @@ function due(platform: string): Target[] {
     ? ` OR (author = 'human' AND (${when("posted_at")} OR (reactions_at IS NULL AND posted_at IS NOT NULL AND julianday('now') - julianday(posted_at) <= 30
         AND julianday('now') >= julianday(posted_at) + 20.0 / 24)))`
     : "";
+  // X で伸びている宣伝の投稿（AI・手のどちらも）は、まだ読んでいない区切りを過ぎていたら読む
+  const grow = platform === "x"
+    ? ` OR (visits >= ${GROW_VISITS} AND posted_at IS NOT NULL AND julianday('now') - julianday(posted_at) <= ${(GROW_CHECKPOINTS_H.at(-1)! + 12) / 24} AND (${GROW_CHECKPOINTS_H.map((h) =>
+        `(julianday('now') >= julianday(posted_at) + ${h}.0 / 24 AND (reactions_at IS NULL OR julianday(reactions_at) < julianday(posted_at) + ${h}.0 / 24))`).join(" OR ")}))`
+    : "";
   const a = db().prepare(`SELECT id, platform, post_url AS url, posted_at AS at, reactions_at FROM sns_posts
-    WHERE platform = ? AND status = 'posted' AND post_url IS NOT NULL AND ((author = 'ai' AND ${when("posted_at")})${human})`).all(platform) as Omit<Target, "table">[];
+    WHERE platform = ? AND status = 'posted' AND post_url IS NOT NULL AND ((author = 'ai' AND ${when("posted_at")})${human}${grow})`).all(platform) as Omit<Target, "table">[];
   const b = db().prepare(`SELECT id, platform, result_url AS url, done_at AS at, reactions_at FROM plan_tasks
     WHERE platform = ? AND kind = 'plain' AND status = 'done' AND result_url IS NOT NULL AND ${when("done_at")}`).all(platform) as Omit<Target, "table">[];
   return [...a.map((r) => ({ ...r, table: "sns_posts" as const })), ...b.map((r) => ({ ...r, table: "plan_tasks" as const }))];
 }
 
 function save(t: Target, r: Reaction) {
-  // X の宣伝の投稿は、表示回数も残す（案件の画面の「表示回数」の欄。12/4 に運営者が決めた）。翌日（20時間後）に読んだときの数
-  // 運営者が手で入れた数は上書きしない（COALESCE。読めなかったときも空のまま）
+  // X の宣伝の投稿は、表示回数も残す（案件の画面の「表示回数」の欄。12/4 に運営者が決めた）
+  // 自動で読んだ数は、読むたびに上書きする。運営者が手で入れた数（impressions_by_hand）は上書きしない。読めなかったときは今の数のまま
   // 反応と同じ1回の UPDATE で保存する（別々だと、途中で止まったときに読んだ印だけが付き、表示回数が空のまま残って読み直されない。PR #308 の ai-review の指摘）
-  if (t.table === "sns_posts" && typeof r.impressions === "number") {
-    db().prepare("UPDATE sns_posts SET likes = ?, replies = ?, reposts = ?, impressions = COALESCE(impressions, ?), reactions_at = datetime('now') WHERE id = ?").run(r.likes, r.replies, r.reposts, r.impressions, t.id);
-    return;
-  }
-  db().prepare(`UPDATE ${t.table} SET likes = ?, replies = ?, reposts = ?, reactions_at = datetime('now') WHERE id = ?`).run(r.likes, r.replies, r.reposts, t.id);
+  const conn = db();
+  conn.transaction(() => {
+    if (t.table === "sns_posts" && typeof r.impressions === "number") {
+      conn.prepare("UPDATE sns_posts SET likes = ?, replies = ?, reposts = ?, impressions = CASE WHEN impressions_by_hand = 1 THEN impressions ELSE ? END, reactions_at = datetime('now') WHERE id = ?").run(r.likes, r.replies, r.reposts, r.impressions, t.id);
+    } else {
+      conn.prepare(`UPDATE ${t.table} SET likes = ?, replies = ?, reposts = ?, reactions_at = datetime('now') WHERE id = ?`).run(r.likes, r.replies, r.reposts, t.id);
+    }
+    // 宣伝の投稿は、読んだときの数を履歴に残す（そのときの訪問も一緒に）
+    if (t.table === "sns_posts") {
+      conn.prepare("INSERT INTO sns_post_reads (post_id, impressions, likes, replies, reposts, visits) SELECT id, ?, ?, ?, ?, visits FROM sns_posts WHERE id = ?")
+        .run(typeof r.impressions === "number" ? r.impressions : null, r.likes, r.replies, r.reposts, t.id);
+    }
+  })();
+}
+
+// 読めなかった投稿（消えた投稿など）も、読んだことにする（毎回読みに行かないように）
+// 前に読んだ数があれば、その数のまま残す（伸びている投稿を読み直したときに、0 で上書きしない）。初めてなら今までどおり 0 を入れる
+// 読めなかったときは、読んだときの数の履歴（sns_post_reads）には入れない
+function markUnread(t: Target) {
+  if (t.reactions_at) db().prepare(`UPDATE ${t.table} SET reactions_at = datetime('now') WHERE id = ?`).run(t.id);
+  else db().prepare(`UPDATE ${t.table} SET likes = 0, replies = 0, reposts = 0, reactions_at = datetime('now') WHERE id = ?`).run(t.id);
 }
 
 async function bluesky(targets: Target[]): Promise<number> {
@@ -103,9 +133,12 @@ async function x(targets: Target[]): Promise<number> {
   let n = 0;
   for (const t of targets) {
     const r = m.get(t.url.match(/status\/(\d+)/)?.[1] ?? "");
-    // 消えた投稿などで読めなかったものも、読んだことにする（毎回読みに行かないように）
-    save(t, r ?? { likes: 0, replies: 0, reposts: 0 });
-    if (r) n++;
+    if (!r) {
+      markUnread(t);
+      continue;
+    }
+    save(t, r);
+    n++;
   }
   return n;
 }

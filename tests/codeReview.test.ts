@@ -179,3 +179,11 @@ test("概要ページの見直しの説明は、毎日1回で、入れる数を 
   assert.ok(src.includes("入れるのは1回に{REVIEW_MAX}件まで（攻めは{GROWTH_MAX}件まで"));
   assert.match(src, /import \{[^}]*\bGROWTH_MAX\b[^}]*\bREVIEW_MAX\b[^}]*\} from "@\/lib\/codeReview"/);
 });
+
+test("概要ページの自動マージの説明は、プロンプトを変えた PR と印の付いた提案も人がマージすると書く（提案箱 #215。mergeGate と合わせる）", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/app/showcase/page.tsx", import.meta.url), "utf8");
+  assert.ok(src.includes("AIへの指示（プロンプト）を変えている PR（GPT か Gemini のどちらかが変えていると答えたもの）"));
+  assert.ok(src.includes("人の承認が要る印の付いた提案（アイデアの実験枠の足りない仕組み）から作った PR も、レビューと直しまでは自動で進め、マージは人が決める"));
+  assert.ok(src.includes("プロンプトの変更・守りの所は人が決める"));
+});

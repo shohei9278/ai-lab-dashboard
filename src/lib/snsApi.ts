@@ -1,3 +1,4 @@
+import { composePost } from "./postCompose";
 import crypto from "node:crypto";
 import { projectType } from "./aims";
 import { db, getSettings } from "./db";
@@ -43,6 +44,9 @@ export function xWeightedLength(text: string, withUrl = true): number {
 }
 
 const graphemes = (s: string) => [...new Intl.Segmenter("ja", { granularity: "grapheme" }).segment(s)].length;
+
+// リンク付きの投稿の、X での長さ（本文・空行・リンク・空行・ハッシュタグに組んだ形で数える。リンクは長さに関係なく23。postCompose.ts）
+export const xComposedLength = (text: string) => xWeightedLength(composePost(text, "").full, false) + 23;
 
 // ---- Threads（Meta の公式API。無料） ----
 // THREADS_ACCESS_TOKEN … 長期のアクセストークン（60日で切れるので、こちらで定期的に延長して保存する）
@@ -128,7 +132,7 @@ export async function threadsPost(params: Record<string, string>): Promise<{ url
 }
 
 async function postToThreads(text: string, link: string): Promise<{ url: string }> {
-  return threadsPost({ text: `${text}\n${link}` });
+  return threadsPost({ text: composePost(text, link).full });
 }
 
 // ---- Bluesky（AT Protocol。無料） ----
@@ -158,9 +162,9 @@ async function blueskyRecord(record: Record<string, unknown>): Promise<{ url: st
 }
 
 async function postToBluesky(text: string, link: string): Promise<{ url: string }> {
-  const full = `${text}\n${link}`;
+  const { full, linkStart } = composePost(text, link);
   // リンクを押せるようにする（位置はバイト数で指定する）
-  const start = Buffer.byteLength(`${text}\n`);
+  const start = Buffer.byteLength(full.slice(0, linkStart));
   const record = {
     $type: "app.bsky.feed.post",
     text: full,
@@ -175,10 +179,10 @@ export const AUTO_PLATFORMS: Record<AutoPlatform, Def> = {
   x: {
     // costUsd は X の API で出したときの値（予算の見積もりと、X の宣伝を止める設定の判断に使う。Buffer で出せた分は、記録では 0 にする）
     label: "X", costUsd: X_POST_COST_USD, configured: () => xConfigured() || bufferConfigured(),
-    fits: (text) => xWeightedLength(text) <= 280,
+    fits: (text) => xComposedLength(text) <= 280,
     bodyHint: "日本語で110文字以内", tagMax: 2,
     // 画像・動画を付けるときは X の API で出す。文だけの投稿は、Buffer のキーがあれば Buffer で出す（費用がかからない。bufferPost.ts。12/6 に運営者が決めた）
-    post: (text, link, mediaIds) => (mediaIds?.length ? postToX(`${text}\n${link}`, mediaIds) : postX(`${text}\n${link}`)),
+    post: (text, link, mediaIds) => { const { full } = composePost(text, link); return mediaIds?.length ? postToX(full, mediaIds) : postX(full); },
     plainCostUsd: X_PLAIN_POST_COST_USD, plainFits: (text) => xWeightedLength(text, false) <= 280, plainHint: "日本語で130文字以内", plainTagMax: 1,
     postPlain: async (text) => {
       const r = await postX(text);
@@ -188,7 +192,7 @@ export const AUTO_PLATFORMS: Record<AutoPlatform, Def> = {
   },
   threads: {
     label: "Threads", costUsd: 0, configured: () => !!process.env.THREADS_ACCESS_TOKEN,
-    fits: (text, link) => [...`${text}\n${link}`].length <= 500,
+    fits: (text, link) => [...composePost(text, link).full].length <= 500,
     // Threads は、1投稿にトピック（ハッシュタグ）を1つだけ付けられる
     bodyHint: "日本語で250文字以内（会話のような、問いかけや体験談の書き方が向く）", tagMax: 1,
     post: postToThreads,
@@ -197,7 +201,7 @@ export const AUTO_PLATFORMS: Record<AutoPlatform, Def> = {
   },
   bluesky: {
     label: "Bluesky", costUsd: 0, configured: () => !!(process.env.BLUESKY_HANDLE && process.env.BLUESKY_APP_PASSWORD),
-    fits: (text, link) => graphemes(`${text}\n${link}`) <= 300,
+    fits: (text, link) => graphemes(composePost(text, link).full) <= 300,
     bodyHint: "日本語で140文字以内", tagMax: 3,
     post: postToBluesky,
     plainCostUsd: 0, plainFits: (text) => graphemes(text) <= 300, plainHint: "日本語で140文字以内", plainTagMax: 2,

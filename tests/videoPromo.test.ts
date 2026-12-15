@@ -83,7 +83,8 @@ test("動画付きの宣伝: 確かめを通った動画の投稿文の案と専
     assert.ok(r);
     assert.equal(r.url, "https://x.com/i/web/status/98765432101");
     const input = b.calls.find((c) => c.query.includes("createPost"))!.variables.input as { text: string; assets: { video: { url: string } }[] };
-    assert.match(input.text, /^石を割ると、中から鉱物が出てきます #個人開発\nhttps:\/\/example\.com\/.+\?s=/);
+    // 本文 → 空行 → リンク → 空行 → ハッシュタグ（ハッシュタグとリンクを離す。12/14 に運営者が決めた。postCompose.ts）
+    assert.match(input.text, /^石を割ると、中から鉱物が出てきます\n\nhttps:\/\/example\.com\/[^\n]+\?s=[^\n]+\n\n#個人開発$/);
     const v = new URL(input.assets[0].video.url);
     assert.match(v.pathname, new RegExp(`/api/videos/play-${pid}-1\\.mp4$`));
     assert.equal(videoSigOk(`play-${pid}-1.mp4`, v.searchParams.get("exp"), v.searchParams.get("sig")), true);

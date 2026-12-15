@@ -2,7 +2,7 @@ import { GuardError, callJson, isObj, isStr } from "./ai";
 import { AIMS, isAim } from "./aims";
 import { db, getSettings, type ProjectRow } from "./db";
 import { judgeBasis } from "./judgeBasis";
-import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, logEvent, projectTotals, rateOf, rateVerdict, resumeProject, slotCounts, spreadResult, targetRate } from "./loop";
+import { CONV, KIND_LABEL, UNDECIDED_HOLD_DAYS, buildingNow, concludeOrAsk, getProject, jstToday, logEvent, projectTotals, rateOf, rateVerdict, resumeProject, slotCounts, spreadResult, targetRate } from "./loop";
 
 // 再開日のないお休みの見直し（12/5 に運営者が決めた）
 // - 再開日を決めずに集客をお休みにした案件が、結論のないまま残り続けていた（撤退0件・教訓0件・お休み29件）
@@ -12,8 +12,8 @@ import { CONV, KIND_LABEL, buildingNow, concludeOrAsk, getProject, jstToday, log
 //   - 利用が0、または利用率が目標の半分未満と数字ではっきりしたら、日数を待たずに撤退（12/5 に運営者が決めた。明らかに0が続くものを待つのはもったいないため）
 //   - お休みから UNDECIDED_HOLD_DAYS 日たって、利用率が目標以上なら、集客に戻す（12/5 に運営者が決めた。利用率が高いのにお休みのままだったため。お休みにした理由を尊重して、日数は待つ）
 //   - 前にこの見直しで集客に戻した案件が、またお休みのまま決まらなかったら、利用率が目標以上でなければ撤退（戻す・休むを繰り返さないため。目標以上なら AI が決める）
-// - 14日から7日にした（12/5 に運営者が決めた。休む理由の多くが、もう当てはまらなくなっていたため）
-export const UNDECIDED_HOLD_DAYS = 7;
+// - 14日から7日にした（12/5 に運営者が決めた。休む理由の多くが、もう当てはまらなくなっていたため）。数は loop.ts に置く（loop.ts の記録の文でも使うため）
+export { UNDECIDED_HOLD_DAYS };
 // 3件から10件にした（12/5 に運営者が決めた。結論の付いていないお休みが22件残っていて、3件では片付くまで1週間ほどかかるため）
 export const HOLD_REVIEWS_PER_DAY = 10;
 

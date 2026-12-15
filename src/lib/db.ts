@@ -558,6 +558,17 @@ CREATE TABLE IF NOT EXISTS growth_plans (
   content TEXT NOT NULL, -- JSON（GrowthPlan 型）
   done TEXT NOT NULL DEFAULT '[]' -- 「今週やること」のうち済んだものの番号（JSON）
 );
+-- 宣伝の投稿の反応を読んだときの数（読むたびに1行。どう伸びたかを後から見るため。12/14 に運営者が決めた。postReactions.ts）
+CREATE TABLE IF NOT EXISTS sns_post_reads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL REFERENCES sns_posts(id),
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  impressions INTEGER,
+  likes INTEGER,
+  replies INTEGER,
+  reposts INTEGER,
+  visits INTEGER
+);
 -- 自分のSNSの投稿についたコメント。AIが返信の案を書き、人が「送る」を押したものだけ返信する
 CREATE TABLE IF NOT EXISTS sns_comments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -999,6 +1010,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["lessons", "restored_at", "TEXT"], // 運営者が保留を戻した日時（そのあとに新しい結果が出るまで、見直さない）
   ["lessons", "review_note", "TEXT"], // 前回の見直しで決めたことと理由（維持も含む）
   ["lessons", "reviewed_decided", "INTEGER"], // 前回の見直し・運営者が戻したときの、結果の出た使い方の数（これより増えたら、もう一度見直す）
+  ["plan_tasks", "text_only_reason", "TEXT"], // 朝会で確かめた、遊ぶツールの X の宣伝を文字だけで出す例外（JSON {kind, note}。提案箱 #227）。表示用の reason とは別に持ち、出したときの記録はこちらだけを見る
   ["plan_tasks", "lessons", "TEXT"], // 朝会の予定に付いた教訓の使い方（JSON。実行して変えた先が決まったら lesson_uses に残す。lessons.ts）
   ["lessons", "fact", "TEXT"], // 観測した事実（数字など）
   ["lessons", "interpretation", "TEXT"], // 仮の解釈
@@ -1082,6 +1094,10 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["viral_posts", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない投稿を先に渡す（viralPosts.ts の ideaViral）
   ["viral_posts", "page_shot", "INTEGER"], // 1 = 本文のリンク先の画面を撮って、まとめの AI に見せた / 0 = 撮れなかった・リンクがない / 空 = 撮る前に読んだ投稿（裏で撮り直す）。アイデア出しには 1 だけ渡す
   ["viral_posts", "shot_by", "TEXT"], // 画面を撮った所（'microlink' = 外の画面撮影サービス）。この列を足すとき、前に本番の中で撮れなかった印（page_shot = 0）を空に戻し、外のサービスで撮り直す（12/4 に運営者が決めた）
+  // 運営者が画面で表示回数を入れたか（1 なら、自動の読み取りで上書きしない。12/14 から自動で読んだ数は読むたびに上書きする）
+  // 列を足すとき、すでに表示回数が入っている投稿は、すべて手で入れたものとして 1 にする（前の作りでは、手で入れた数も自動で読んだ数も同じ所に入り、
+  // 手で入れたあとに自動で反応を読んだ投稿は見分けられない。読み直しで手で入れた数を消さないよう、出所の分からない数は守る。PR #431 の ai-review の指摘）
+  ["sns_posts", "impressions_by_hand", "INTEGER NOT NULL DEFAULT 0"],
   ["sns_posts", "media", "TEXT"], // 投稿に付けたもの（video = 遊ぶ様子の動画 / image = 静止画 / none = 文字だけ / 空 = 記録なし）。効いた手の集計の添付の型の軸（提案箱 #175）。列を足すとき、前の投稿を記録から埋められる範囲で埋める（backfillPostMedia）
 ];
 
@@ -1106,6 +1122,7 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
         // 本番の中のブラウザで撮れなかった・撮らなかった投稿（自動の検索の投稿など）を、外の画面撮影サービスで撮り直す
         if (table === "viral_posts" && column === "shot_by") conn.exec("UPDATE viral_posts SET page_shot = NULL WHERE page_shot = 0");
         if (table === "sns_posts" && column === "media") backfillPostMedia(conn);
+        if (table === "sns_posts" && column === "impressions_by_hand") conn.exec("UPDATE sns_posts SET impressions_by_hand = 1 WHERE impressions IS NOT NULL");
       })();
     }
   }

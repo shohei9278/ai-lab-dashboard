@@ -68,7 +68,7 @@ import { recordToolLibWishes } from "./libWishes";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
   db, getSettings, saveSettings,
-  type ApprovalRow, type LessonRow, type LpCandidateRow, type LpVersionRow, type MetricRow, type ProductKind, type ProjectRow, type Stage,
+  type ApprovalRow, type LessonRow, type LpCandidateRow, type LpVersionRow, type MetricRow, type ProductKind, type ProjectRow, type Settings, type Stage,
 } from "./db";
 
 // ---- AIが作るものの形 ----
@@ -1885,10 +1885,12 @@ type DeepData = { spec: DeepSpec; rows: DeepRow[] };
 // 12/8: 「ほかの部分の高さを引いた残りに縮める」と書いていたので、題字・説明・ボタンの場所を先に取り、遊びの場面が小さくなっていた（#89 は場面の高さから410pxを引いていた）。
 // 伸びた作品10件中9件は、遊びの場面が画面の大部分だった（自分たちは15件中3件）。場面を先に取り、結果の画面はスクロールしてよいことにした（運営者が決めた）
 // なぞる・ドラッグする所に touch-action を付けないと、なぞる途中で枠の中がスクロールする（提案箱 #113。#73 で運営者が見つけた）
+// 結果の続きを下に置くときは、続きがあると分かる形にする（12/14。#101 は「↓ 結果の画像・シェア・セーフの理由」の小さな文字だけで、運営者も下へスクロールできると気づけなかった）
 export const FIT_SCREEN_RULE = `- このツールは、公開ページで画面いっぱいの枠に出る（上に高さ28pxの細い帯（サイト名・ツール名・メニュー）があり、その下が枠になる）。枠の高さは 640px 以上として作られる（見える高さがそれより低い画面では、ページが枠ごと縮めて収める）。X などのアプリの中では、投稿を出し入れするたびに見える高さが変わるので、resize のたびに配置し直す（canvas の大きさも測り直す）。遊ぶのに要るもの（操作する所・押すボタン・その下に出す一言や合図）は、枠の中をスクロールしなくても1画面に入れる
 - 遊びの場面（絵・盤面・canvas）に、先に画面いっぱいを使う。題字・説明・数字・ボタンは、場面の上に小さく重ねるか、遊んでいる間は隠す（題字や説明の高さを引いた残りに、場面を縮めない）。場面は幅と高さの両方に合わせる（100dvh。古いブラウザのために、同じ指定を 100vh でも先に書く）。重ねるボタンは、場面の中の触る所・見せたい所を隠さない。読む・選ぶのが中心のツールは、いま読む・選ぶものに画面を使う。低い画面（@media (max-height: 600px) など）では、余白や説明の文を減らす
 - 指でなぞる・ドラッグして遊ぶ所（canvas・盤面・動かす要素）には CSS で touch-action: none を付ける。付けないと、スマホでなぞっている途中に枠の中がスクロールして、絵や位置がずれる（提案箱 #113。#73 で丸を描く途中にずれた。canvas だけは枠の側でも付けている）
-- 結果の画面は、主な結果と、「もう一度」などの主なボタン1つが、最初に見えるようにする。ほかのボタンやくわしい説明は、下にスクロールして見る形でよい（全部を1画面に詰め込まない）`;
+- 結果の画面は、主な結果と、「もう一度」などの主なボタン1つが、最初に見えるようにする。ほかのボタンやくわしい説明は、下にスクロールして見る形でよい（全部を1画面に詰め込まない）
+- 下に続き（くわしい説明・負けた理由・結果の画像・シェアなど）を置くときは、続きがあると一目で分かるようにする。主な結果の近くに、押すと続きまでなめらかに動くボタン（例「負けた理由を見る ↓」）を置き、続きの段の頭が、最初の画面の下の端に少しのぞくようにする。小さな「↓」の文字の案内だけにしない（下へのスクロールはそのまま残す）`;
 
 // スマホの動きの受け取り方と、振りの強さの測り方
 // #72 で、1つ前の値との差で振りを測ったら、知らせの間隔（約16ms）では差が小さく、強く振っても雪がほとんど舞わなかった（運営者が実機で見つけた）
@@ -1997,7 +1999,9 @@ ${ai ? `${TOOL_AI_RULE}\n` : ""}${shared ? `${TOOL_SHARED_RULE}\n` : ""}${record
 - 名前・メールアドレスなど個人を特定できる情報は入力させない
 - スマホ幅（360px）でも崩れない。prefers-color-scheme でライト・ダークの両方で読めるようにする
 ${short ? `${FIT_SCREEN_RULE}\n` : ""}${isGachaGenre(genre) ? `${GACHA_STAGING_RULE}\n` : ""}- 日本語。開いた瞬間に使い方が分かるようにする。入力欄は空にし、入力例は placeholder で見せる（入力例の値で、結果を最初から出しておかない。結果は利用者が入力・選択・ボタンを押したときにすぐ表示する）。すぐ試したい人のために「例で試す」ボタンを置いてもよい
-- 結果は、シェアしたくなる見せ方を工夫する。結果が出るたびに、その結果を伝える短い一文（60文字くらい。個人を特定できる内容は入れない）を作り、window.labShare && window.labShare("その一文") を呼ぶ（ページのシェアのボタンの文に使われる。遊びの短いページでは、最初の結果のあとに下から「シェア・ほかの遊び」の欄が開く）。見つける・集めるなど、結果が出たあとも同じ画面で遊び続けるツールは、途中の結果では window.labShare("その一文", { quiet: true })・window.labResult(番号, { quiet: true }) と quiet を付ける（欄が開いて、遊んでいる操作を隠さないように）
+- 結果は、シェアしたくなる見せ方を工夫する。結果が出るたびに、その結果を伝える短い一文（60文字くらい。個人を特定できる内容は入れない。ハッシュタグ・URL は入れない（ページが付ける）。値がないときに「—」「-」「?」のような記号を入れない（その言葉ごと省く））を作り、window.labShare && window.labShare("その一文") を呼ぶ（ページのシェアのボタンの文に使われる。遊びの短いページでは、最初の結果のあとに下から「シェア・ほかの遊び」の欄が開く）。見つける・集めるなど、結果が出たあとも同じ画面で遊び続けるツールは、途中の結果では window.labShare("その一文", { quiet: true })・window.labResult(番号, { quiet: true }) と quiet を付ける（欄が開いて、遊んでいる操作を隠さないように）
+- 結果の画面にシェアのボタンを置くときは、文をコピーするボタンにせず、「Xでポスト」と「共有」の2つにし、押したら window.labShareTo && window.labShareTo("x")・window.labShareTo("share") を呼ぶ（ページが、ページのシェアと同じ文とリンクで、X の投稿画面・OS の共有の画面を開く。ツールの中で X を開いたり、URL を作ったりしない）。結果の画像を作れるツールは、結果が出たときに画像を先に作り（canvas の toBlob。png か jpeg・8MB 未満）、window.labShare を呼んだあとに window.labShareImage && window.labShareImage(その Blob, 番号) で預ける。番号は window.labShare が返す結果の番号で、画像を作り始める前に控えておく（作っている間に次の結果が出たら、前の結果の画像は捨てられる。新しい結果の一文が来ても、前に預けた画像は捨てられる）（「共有」で画像が付く。押してから作ると、iPhone では共有の画面が開かないことがある）
+- 今あるツールを直すときに、結果のシェアが文をコピーするボタンなど、window.labShareTo を使わない形なら、今回の修正指示になくても、上の「Xでポスト」と「共有」の2つにそろえる。結果の画像を作れるツールなら、上のとおり window.labShareImage で預ける（12/14 に運営者が決めた。前に作ったツールは、直すときに少しずつそろえる）。ほかの所は、修正指示のとおりにする
 - 見つける・集めるツールでは、すでに見つけたものを、また新しく見つけたように知らせない（「見つけた」の表示は初めてのときだけ。演出は何度見せてもよい）。勝手に現れるもの（たまに起きること・くじなど）は、まだ見つけていないものから選び、見つけたものが何度も出て遊びを止めないようにする
 - 結果の種類が決まっているツール（診断・タイプ分け・くじなど）は、<script type="application/json" id="lab-results">["結果の名前", …]</script> に結果の名前をすべて書き（${TOOL_RESULTS_MAX}個まで・1つ${TOOL_RESULT_LEN}文字まで・短く印象に残る名前）、結果を出すたびに window.labResult && window.labResult(その結果の番号。0から) を呼ぶ（シェアされたリンクに、その結果の名前を大きく出した画像が付く）。数の計算など、結果が決まった種類でないツールは書かない
 - 架空の統計を事実のように書かない。診断・占いのような遊びのツールは、そうと分かる一言を入れる。医療・法律・お金の助言はしない
@@ -2147,7 +2151,7 @@ async function polishTool(p: ProjectRow, html: string, deep: { data: DeepData | 
     modelId: model,
     maxTokens: 48000,
     system: `あなたはWebツールの見た目を仕上げるデザインエンジニアです。動いているツールのコードと、スマホ幅（375px）で操作したあとの画面を見て、見た目だけを磨きます。
-- 機能・計算・${deep.data ? "window.labData の読み方・" : ""}ボタンの動き・window.labShare の呼び出しは変えない
+- 機能・計算・${deep.data ? "window.labData の読み方・" : ""}ボタンの動き・window.labShare・window.labShareTo・window.labShareImage の呼び出しは変えない
 - 色・余白・文字の大きさと太さ・並び・結果の画面の見せ方・動き（CSS のアニメーション）を整え、結果を人に見せたくなる仕上がりにする
 - 画面で読みにくい所・詰まって見える所・はみ出しそうな所を直す
 ${toolRules(deep, shortToolPage(p.aim))}
@@ -4131,11 +4135,20 @@ export async function maybeAutoJudge(projectId: number) {
   // 当たらず、利用率が目標の半分以上なら、ふだんの判断（AI）へ。目標の半分未満なら判断せず、承認なしで撤退にする（ブラウザの中だけで動くツールは公開したまま遊べる）
   // 訪問が少なく判断できないときは、集客をお休みにする（お休みの見直しで、戻すか撤退かを決める。holdReview.ts）
   if (p.aim === "spread" && !p.growth_phase) {
-    const at = spreadJudgeAtMs(p);
-    if (at === null || Date.now() < at) return false;
     // 朝会が始めた試しが開いている間は、試しの判定日時（延ばしたあとも）が過ぎるまで判定しない
     // （提案箱 #105。試しを始めた日に、投稿の効果が出る前の数字で集客お休みになり、試しの答えも宣伝も失われたため）
-    if (openTrialJudgeAtMs(projectId) > Date.now()) return false;
+    const trialOpen = openTrialJudgeAtMs(projectId) > Date.now();
+    const at = spreadJudgeAtMs(p);
+    // 判定の日より前でも、動画付きの投稿で伸びないと分かったら、早めにお休みにする（earlyRestReason）
+    // 判定の日を過ぎていれば、早めのお休みは見ず、ふだんの判定に回す（同じ見回りで重なったときも。PR #435 の ai-review の指摘）
+    const early = trialOpen || at === null || Date.now() >= at ? null : earlyRestReason(p, s);
+    if (early) {
+      db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
+      restSpread(projectId, early, spreadPlayNote(p));
+      return true;
+    }
+    if (at === null || Date.now() < at) return false;
+    if (trialOpen) return false;
     const r = spreadResult(p);
     const visits = spreadVisits(p);
     // 利用率（判定の起点からの遊んだ人 ÷ 訪問）も見る（12/5 に運営者が決めた）
@@ -4298,7 +4311,7 @@ export const HOLD_SEASONAL_MAX_DAYS = 365;
 export const jstToday = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
 
 // 保留にする。すでに保留中なら、理由と再開日を更新する（延長）
-// until: 再開日（日本時間 YYYY-MM-DD）。null なら再開日を決めない（手で戻すまでお休み。運営者が決めた。14日たったら holdReview.ts が戻すか撤退かを決める）
+// until: 再開日（日本時間 YYYY-MM-DD）。null なら再開日を決めない（手で戻すまでお休み。運営者が決めた。UNDECIDED_HOLD_DAYS 日たったら holdReview.ts が戻すか撤退かを決める）
 export function holdProject(projectId: number, reason: string, until: string | null, seasonal = false) {
   const p = getProject(projectId);
   if (!p || !["live", "hold"].includes(p.stage)) throw new Error("集客中かお休み中の案件だけ、集客をお休みにできます");
@@ -4344,6 +4357,31 @@ function spreadVisits(p: ProjectRow): number {
 function spreadSince(p: ProjectRow): string | null {
   return [p.published_at ?? backfillPublishedAt(p), p.judged_at, p.resumed_at].filter((x): x is string => !!x).sort().at(-1) ?? null;
 }
+// 「広がる」で、判定の日より前でも、伸びないと分かった案件を早めに集客お休みにする（12/14 に運営者が決めた）
+// #101 は動画付きの X の投稿1件で訪問78人（その後270人超）だったが、ふだんの投稿は1件あたり0〜6人で、伸びない作品にも判定の日（5日）まで宣伝を続けていた
+// 判定の起点（公開・判断・再開）からあとに出した、動画付きの X の投稿（AI・手のどちらも）が、出してから EARLY_REST_POST_HOURS 時間たったものが
+// EARLY_REST_VIDEO_POSTS 件以上あり、どれも訪問が EARLY_REST_POST_VISITS 人未満で、起点からの訪問が判定に要る数（spreadMinVisits）未満なら、早めのお休み
+// （X 以外から人が来ている作品は、起点からの訪問で外す。当たりの数に届いた作品も外す）
+export const EARLY_REST_VIDEO_POSTS = 2;
+export const EARLY_REST_POST_VISITS = 5;
+export const EARLY_REST_POST_HOURS = 24;
+export function earlyRestReason(p: ProjectRow, s: Settings = getSettings()): string | null {
+  if (p.aim !== "spread" || p.growth_phase || p.stage !== "live") return null;
+  // 判定の起点が分からなければ、どの投稿が起点のあとか分からないので見送る（PR #435 の ai-review の指摘）
+  const since = spreadSince(p);
+  if (!since) return null;
+  const posts = db().prepare(
+    `SELECT visits FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted' AND media = 'video' AND posted_at IS NOT NULL
+       AND posted_at <= datetime('now', ?) AND posted_at >= ?`,
+  ).all(p.id, `-${EARLY_REST_POST_HOURS} hours`, since) as { visits: number }[];
+  if (posts.length < EARLY_REST_VIDEO_POSTS) return null;
+  const best = Math.max(...posts.map((x) => x.visits));
+  if (best >= EARLY_REST_POST_VISITS) return null;
+  const visits = spreadVisits(p);
+  if (visits >= s.spreadMinVisits || spreadResult(p).hit) return null;
+  return `「広がる」の早めの判断: 動画付きの X の投稿を${posts.length}回出したが、1件あたりの訪問がいちばん多くても${best}人（${EARLY_REST_POST_VISITS}人未満）で、判定の起点からの訪問も${visits}人だった`;
+}
+
 // その案件で開いている試しの、いちばん遅い判定日時（UTC のミリ秒）。なければ 0
 function openTrialJudgeAtMs(projectId: number): number {
   const r = db().prepare("SELECT MAX(judge_at) AS at FROM plan_trials WHERE project_id = ? AND status = 'open'").get(projectId) as { at: string | null };
@@ -4385,9 +4423,13 @@ export function spreadResult(p: ProjectRow): { plays: number; shares: number; hi
 
 // 「広がる」で当たらなかった案件を、承認なしで集客お休みにする（ページは公開したまま遊べる。宣伝・判断・改善を止める。再開日は決めない）
 // note: 記録にだけ添える文（遊びの深さなど。お休みの理由（200文字まで）には入れない）
+// 再開日のないお休みを、お休みの見直し（holdReview.ts）が戻すか撤退かを決めるまでの日数
+// 14日から7日にした（12/5 に運営者が決めた）。holdReview.ts が loop.ts を読み込むので、循環しないようにこちらに置く
+export const UNDECIDED_HOLD_DAYS = 7;
+
 export function restSpread(projectId: number, why: string, note = "") {
   db().prepare("UPDATE projects SET stage = 'hold', hold_reason = ?, hold_until = NULL, updated_at = datetime('now') WHERE id = ?").run(why.slice(0, 200), projectId);
-  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、集客に戻すときは手で戻してください）${note}`);
+  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、お休みから${UNDECIDED_HOLD_DAYS}日を目安に、お休みの見直しが集客に戻すか撤退かを決めます。利用が0か利用率が目標の半分未満なら早めに撤退し、見直しの順番待ちで遅れることもあります）${note}`);
 }
 
 // 結論を付けて撤退にする（人の承認なし。数字の決まりで外れと決まったとき・お休みの見直しで撤退に決めたとき）

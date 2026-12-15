@@ -1,4 +1,5 @@
 import { viralHints } from "./viralPosts";
+import { composePost } from "./postCompose";
 import { limitTags, tagHints, tagRule } from "./hashtags";
 import { badPostsText, type PostMedia } from "./postStats";
 import crypto from "node:crypto";
@@ -22,9 +23,11 @@ import fs from "node:fs";
 // 投稿ごとに専用のリンクを付けるので、どの投稿から何人来て、何人が登録・利用したかが分かる
 
 // status の link は、以前の「集客の作戦」で場所ごとに作った専用リンク（投稿ではない）
+// status の deleted は、出したあとに SNS で消した投稿（運営者が画面で印を付ける。12/14 に運営者が決めた）。
+// 画面の一覧からも、status = 'posted' で絞っている数字の集計（投稿ごとの訪問・効いた手・場所ごとの成果など）からも外れる。行は残す
 export type SnsPost = {
   id: number; created_at: string; project_id: number; platform: string; code: string; angle: string | null; text: string;
-  author: "ai" | "human"; status: "draft" | "posted" | "link"; posted_at: string | null; post_url: string | null;
+  author: "ai" | "human"; status: "draft" | "posted" | "link" | "deleted"; posted_at: string | null; post_url: string | null;
   impressions: number | null; visits: number; conversions: number;
 };
 
@@ -37,7 +40,7 @@ export function postLink(projectId: number, code: string): string | null {
 }
 
 export function listPosts(projectId: number): SnsPost[] {
-  return db().prepare("SELECT * FROM sns_posts WHERE project_id = ? AND status != 'link' ORDER BY status = 'posted', id DESC").all(projectId) as SnsPost[];
+  return db().prepare("SELECT * FROM sns_posts WHERE project_id = ? AND status NOT IN ('link', 'deleted') ORDER BY status = 'posted', id DESC").all(projectId) as SnsPost[];
 }
 
 const newCode = () => crypto.randomBytes(4).toString("hex").slice(0, 6);
@@ -115,13 +118,14 @@ function getPost(id: number): SnsPost {
 export function updatePostText(id: number, text: string) {
   const t = text.trim().slice(0, 1000);
   if (!t) throw new Error("本文が空です");
-  if (getPost(id).status === "posted") throw new Error("投稿済みの文は変えられません");
+  if (getPost(id).status !== "draft") throw new Error("投稿済みの文は変えられません");
   db().prepare("UPDATE sns_posts SET text = ? WHERE id = ?").run(t, id);
 }
 
 export function markPosted(id: number, text?: string) {
   const p = getPost(id);
   if (p.status === "posted") return;
+  if (p.status !== "draft") throw new Error("下書きでない投稿は、投稿済みにできません");
   if (text?.trim()) db().prepare("UPDATE sns_posts SET text = ? WHERE id = ?").run(text.trim().slice(0, 1000), id);
   db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now') WHERE id = ?").run(id);
   logEvent(p.project_id, "human", "sns-post", `${p.platform === "x" ? "X" : p.platform}に投稿: ${(text ?? p.text).slice(0, 60)}…`);
@@ -137,13 +141,34 @@ export function setPostStats(id: number, v: { postUrl?: string; impressions?: nu
   }
   if (v.impressions !== undefined) {
     const n = v.impressions === null ? null : Math.max(0, Math.round(Number(v.impressions)));
-    db().prepare("UPDATE sns_posts SET impressions = ? WHERE id = ?").run(Number.isFinite(n) ? n : null, id);
+    // 手で入れた数は、自動の読み取りで上書きしない（postReactions.ts）
+    // 空にしたら、自動で読んだいちばん新しい数（sns_post_reads）に戻す。まだ読んでいなければ空にして、このあとの読み取りに任せる（PR #431 の ai-review の指摘）
+    const value = Number.isFinite(n) ? n : null;
+    if (value === null) {
+      const last = db().prepare("SELECT impressions FROM sns_post_reads WHERE post_id = ? AND impressions IS NOT NULL ORDER BY id DESC LIMIT 1").get(id) as { impressions: number } | undefined;
+      db().prepare("UPDATE sns_posts SET impressions = ?, impressions_by_hand = 0 WHERE id = ?").run(last?.impressions ?? null, id);
+    } else {
+      db().prepare("UPDATE sns_posts SET impressions = ?, impressions_by_hand = 1 WHERE id = ?").run(value, id);
+    }
   }
 }
 
+// 下書きを消す（投稿済み・SNSで消した投稿の行は消さない。訪問の記録と結び付いているため）
 export function deletePost(id: number) {
+  if (getPost(id).status !== "draft") throw new Error("下書きだけを消せます");
   db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
 }
+
+// 出したあとに SNS で消した投稿に印を付け、画面の一覧と数字の集計から外す（行と、来た人の記録は残す。12/14 に運営者が決めた）
+// #101 の、直す前の版で出してすぐ消した投稿が、訪問0人のまま一覧と集計に残っていた
+export function markPostDeleted(id: number) {
+  const p = getPost(id);
+  if (p.status !== "posted") throw new Error("投稿済みの投稿だけに付けられます");
+  db().prepare("UPDATE sns_posts SET status = 'deleted' WHERE id = ? AND status = 'posted'").run(id);
+  const label = PLATFORM_LABEL[p.platform] ?? p.platform;
+  logEvent(p.project_id, "human", "sns-deleted", `${label}で消した投稿を、画面と数字の集計から外しました（訪問 ${p.visits}人）: ${p.text.replace(/\s+/g, " ").slice(0, 60)}`);
+}
+const PLATFORM_LABEL: Record<string, string> = { x: "X", threads: "Threads", bluesky: "Bluesky", instagram: "Instagram", note: "note", facebook: "Facebook", line: "LINE" };
 
 // 取り込んだ訪問と成果から、投稿ごとの数字を入れ直す（publish.ts の取り込みから呼ぶ）
 // 訪問: そのリンクから来た人（ブラウザ単位）。成果: その人がそのあと登録・利用した数
@@ -421,7 +446,7 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, 'x-api', 0, 0, ?, ?)").run(p.id, `${def.label}への自動投稿（動画付き）`, cost, error);
   let posted: XPostResult;
   try {
-    posted = await postX(`${text}\n${link}`, { ...deps, videoUrl });
+    posted = await postX(composePost(text, link).full, { ...deps, videoUrl });
   } catch (e) {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
     record(0, msg);

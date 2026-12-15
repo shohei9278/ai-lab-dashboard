@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isExcluded, visitorId } from "./visitor";
 
 // 右下の「ひとこと聞かせてください」。匿名・1タップ（名前やメールは聞かない）
@@ -21,6 +21,12 @@ export function FeedbackWidget({ slug, version, kind, inline = false }: { slug: 
   const [choice, setChoice] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [sent, setSent] = useState(false);
+  // メニューの欄の中（inline）で開いたら、選ぶボタン・ひとこと・送るボタンが見える所までスクロールする
+  // （欄の最後にあるので、開いても画面の下に隠れたままで、うまくスクロールできなかった。12/14 に運営者が X のアプリの中で見つけた）
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open && inline) box.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [open, inline, sent]);
 
   useEffect(() => {
     try {
@@ -52,7 +58,7 @@ export function FeedbackWidget({ slug, version, kind, inline = false }: { slug: 
     );
   }
   return (
-    <div className={inline ? "space-y-3 rounded-2xl border border-black/10 bg-white p-4 text-sm text-neutral-800" : "fixed bottom-4 right-4 z-50 w-[min(92vw,340px)] space-y-3 rounded-2xl border border-black/10 bg-white p-4 text-sm text-neutral-800 shadow-xl"}>
+    <div ref={box} className={inline ? "scroll-mt-3 space-y-3 rounded-2xl border border-black/10 bg-white p-4 text-sm text-neutral-800" : "fixed bottom-4 right-4 z-50 w-[min(92vw,340px)] space-y-3 rounded-2xl border border-black/10 bg-white p-4 text-sm text-neutral-800 shadow-xl"}>
       {sent ? (
         <div className="space-y-2">
           <p className="font-medium">ありがとうございます。いただいた声は、改善に使います。</p>
