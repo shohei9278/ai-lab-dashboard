@@ -289,6 +289,10 @@ test("「#番号」の読み方: 最初の #番号 のすぐあとだけを見�
   // 「にしながら」は打ち消しでない（PR #446 の ai-review の指摘）
   assert.equal(seriesParentOf("#101 のシリーズにしながら、操作を変える"), 101);
   assert.equal(seriesParentOf("#101 のシリーズにしなかった。別の遊び"), null);
+  assert.equal(seriesParentOf("#101 のシリーズにはしなかった。別の遊びにした"), null);
+  assert.equal(seriesParentOf("#101 のシリーズを外野手編として続ける"), 101);
+  assert.equal(seriesParentOf("#101 のシリーズから外れた遊び"), null);
+  assert.equal(seriesParentOf("#101 のシリーズを外して、打つ側の遊び"), null);
   assert.equal(seriesParentOf("#101 のシリーズから外れ、守備でない遊び"), null);
   assert.equal(seriesParentOf("#101 のシリーズ。外野手"), 101);
   // そのような新作が公開されても、元の当たりの宣伝は止めない
