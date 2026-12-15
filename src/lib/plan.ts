@@ -18,6 +18,7 @@ import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
 import { ANGLE_TYPES, BOT_VISIT_NOTE, badPostsText, classifyUntyped, isAngleType, pairedPlayText, postStatsText } from "./postStats";
 import { countByCurrent, hasKey, isOwnerIdea, modelInfo } from "./models";
+import { seriesDue, seriesDuePlanText } from "./hitSeries";
 import { AIMS, AIM_KEYS, isAim, type Aim } from "./aims";
 import { addProposal, addVoice, type ProposalSource } from "./voices";
 import { outsideText, recordVoiceEffects } from "./outside";
@@ -448,7 +449,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     `今: ${now.day} ${now.hm}（日本時間。以下の日時もすべて日本時間）`,
     dayContextText(now.day, weather),
     `実験の累計: 案件${h.projects}件・公開${h.published}件・育てる段階${h.continued}件・撤退${h.killed}件 / 撤退の理由: ${ends.map((e) => `${e.label}${e.n}件`).join("・") || "まだなし"}`,
-    `全案件の1日ごとの数字（直近7日）: ${daily}`,
+    `全案件の1日ごとの数字（直近7日）: ${daily}${(() => { const t = seriesDuePlanText(seriesDue(now.day)); return t ? `\n${t}` : ""; })()}`,
     channelDaysText(),
     outsideText(undefined, "朝の計画"),
     researchText(undefined, "朝の計画") || "調べたこと: まだない",

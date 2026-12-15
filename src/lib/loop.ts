@@ -12,6 +12,7 @@ import { redesignWaiting, versionDesign } from "./redesign";
 import { playExamplesText } from "./reactionMedia";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
+import { seriesDue, seriesDueIdeaText, seriesParentOf } from "./hitSeries";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
@@ -584,7 +585,7 @@ ${places.length ? `${FUN_PLACE_RULE}\n` : ""}条件:
 過去の教訓がある場合は必ず踏まえる。既にある案件との重なりは、案件の段階で分けて扱う（題名や題材が違っても、遊び方・使い方（何を、どう操作して、どんな形の結果が出るか）が同じなら重なりとみなす。題材を変えただけの案も重なり）: ${OWN_OVERLAP_RULE}。教訓の確かさが「低」のものは仮説として扱い、それだけで題材や対象者を避けない。「最近出た案」と同じ題材・同じ困りごとの言い換えも出さない（別の対象者・別の困りごとを探す。ただし、止めた案件（撤退・集客なし・見送り）の作り直しで、上の扱いを満たすものは除く）。
 形式: {"ideas":[{"aim":"spread・useful・return・demand のどれか","genre":"ジャンル（短い言葉）",${places.length ? `"fun_place":"割り当てた面白さの置き場のキー（割り当てのある案だけ）",` : ""}"kind":"lp または tool（aim から決まる）","title":"サービス名","target":"誰向けか（具体的に）","problem":"useful・demand は、その人が困っていること・欲しいこと。spread は、その人のどんな気持ちに刺さるか。return は、毎日来る動機（考える順番のとおり）","solution":"どう解決するか（どんな種類のプロダクトか（Webサービス・スマホアプリなど）も書く。tool なら何ができるツールか。無料か有料か、登録が要るか要らないかも必ず書く）","hypothesis":"検証したい仮説（数字で判定できる形）","channel":"最初の利用者がいる具体的な場所と、そこでの届け方（spread 以外は、運営者が手で行う直接の接点も、ここに数つきで書く。spread は、どんな投稿・動画で広がるかを書けばよく、手作業の接点はなくてよい）","first_test":"公開から最初の1週間の数値と判定の基準だけ（何人に届けて、何が起きれば手応えありとするか。届け方はここに書かない）","judge":{"days":訪問が少なくても判断する日数,"why":"この案件だけ日数を変える理由"}（ねらいの基準と違う時間がかかる理由があるときだけ。なければ書かない。判断に入る訪問は目標の率から決まるので書かない）,"lessons_used":[{"id":教訓の番号,"change":"その教訓を見て、この案のどこをどう変えたか"}]（教訓を見て案を変えたときだけ。なければ空の配列）,"viral_used":[投稿の番号]（伸びた投稿から切り口を実際に借りたときだけ。借りていなければ空の配列。何も借りない案があってよい）,${!explore && !lean && mats.forms.length ? `"forms_used":[型の番号]（いま広がっている型を使ったときだけ。使っていなければ空の配列）,` : ""}"alternative":"代わりになる既存の無料サービスの名前と、それとの違い（spread は空でよい）","season":"seasonal（その時期だけの需要）または evergreen（1年中ある需要）","reason":"このアイデアとこの形を選んだ理由","confidence":0から1の数値（反応がある見込み）,"want_id":元にした「欲しい」の声の番号（声から作ったときだけ。数値）,"deep":"${allDeep ? "tool のときは必ず: 何を作り込むか（見せ方・演出・データの大きさなど）" : "じっくり案件にするときだけ: 何を作り込むか"}","deep_data":"じっくり案件で大きなデータが要るときだけ: 要るデータ","needs":[{"kind":"store・api・ai・asset・other のどれか（じっくり案件で、要るとき・使うとねらいに明らかに効くときだけ。ai は、訪問者の入力にその場で AI が短い文で答えるとき（1ブラウザ1日10回まで・絵は描けない・AI が使えないときも遊べる作りにする。人が許すまで作り始めない）。store は、みんなの投票（決めた選択肢から選んだ人数）・スコアの順位・遊んだ人数を見せるとき（自由な文は保存できない。人が許すまで作り始めない）。api は、外のサービスのデータを呼ぶとき（下の API の決まりを api に書く。人が承認するまで作り始めず、却下されたら案件は終わる））","what":"何が要るか（短く）","why":"なぜ要るか","api":{API の決まり（kind が api のときだけ）}}],${explore ? `"missing":[{"what":"今ない仕組みで、何が要るか","why":"ねらいにどう効くか","how":"どう作れば足りるか（ページの窓口・公開サイトのサーバー・データの置き場など）","human":"人の作業（契約・鍵・審査・お金など。なければ「なし」とだけ書く）"}]（今ない仕組みが要るときだけ）,` : ""}"api_wish":{"name":"使いたい API の名前（あるときだけ）","purpose":"何に使うか","key":true または false（鍵が要るか）,"sends":"訪問者のどんな情報を送ることになるか（送らないなら「なし」）"},"lib_wish":{"name":"使いたいライブラリの名前（一覧にないもので、あるときだけ）","purpose":"何に使うか"}}]}`,
     // 仮説の基準と、判断で使う目標がずれないように揃える
-    user: `テーマ: ${theme ? `${theme}${SEASONAL_THEME_IDEA}` : "おまかせ"}\n件数: ${count}${aims.length ? `\n今回のねらい（この順に1件ずつ出す）: ${aims.map((a, i) => `${i + 1}件目=${a}（${AIMS[a].label}）${placeOf[i] ? `・面白さの置き場=${placeOf[i]}（${FUN_PLACES[placeOf[i]!]}）` : ""}`).join("、")}` : ""}\nジャンル: ${explore ? `これまで作ったジャンル（これ以外から選ぶ）: ${madeGenres().join("・") || "まだなし"}` : genres.length ? `運営者が選んだもの（合うものがなければ、ないジャンルを使ってよい）: ${genres.join("・")}` : lean ? "おまかせ" : `おまかせ（最近の案件のジャンル: ${recentGenres.join("・") || "まだなし"}。同じジャンルが続かないようにする）`}${explore ? `\n今回は${EXPLORE_LABEL}: まだ作ったことのないジャンルや形（遊び方・見た目・使う場面）を1つ選び、過去の成功に似せないこと。これまでの数字・効いた手・人気のジャンルは、わざと渡していない。題材や対象者も、既にある案件の言い換えにしない${EXPLORE_FREE_RULE}${exploreMissing.length ? `\n今回の各案（この順に）: ${exploreMissing.map((m, i) => `${i + 1}件目=${m ? "今ない仕組みを1つ以上使う案（missing に書く）" : "今ある仕組みで作れる案（missing は書かない）"}`).join("、")}` : ""}` : ""}${deepOnly ? "\n今回は運営者の依頼で、すべてをじっくり案件（kind は tool、deep に何を作り込むかを書く。大きなデータが要るときは deep_data も書く）で出すこと。ふつうの tool の制限では面白さが出ない題材を選ぶ" : ""}${mechanism ? `\n今回は運営者の依頼で、どの案も「${IDEA_MECHANISMS[mechanism]}」を使う案にすること。needs に kind が ${mechanism} のものを必ず書き${mechanism === "api" ? "、API の決まり（api）も添え" : ""}、その仕組みがねらいに明らかに効く使い方にする（飾りで使う案・使わない案は出さない。その仕組みが使えないときも遊べる・使える作りにする）` : ""}\n仮説の判定基準（形ごと。この基準を使うこと）:\n- lp: 訪問者の事前登録率 ${(s.targetSignupRate * 100).toFixed(1)}% 以上\n- tool: 訪問者のうち実際に使った人の割合 ${(s.targetUseRate * 100).toFixed(0)}% 以上（シェア数も参考にする）\n- 判断に入る基準（ねらいごと）: ${aimJudgeLine(s)}。この案件だけ違う時間がかかる理由（例: 週に1回しか使わない道具なので再訪に日がかかる）があれば、judge に書く（ねらいの基準の半分〜1.5倍まで。公開のあとは変えられない）。judge で変わるのは、訪問が少なくても判断する日数だけ（判断に入る訪問は、目標の率と最近の流入から自動で決まるので、judge では変えられない）。「広がる」では当たったあとの基準にだけ使い、最初の当たりの判定（公開から${s.spreadJudgeDays}日・遊んだ人${s.spreadHitPlays}人・シェア${s.spreadHitShares}件・利用率）は案件ごとには変えられない\n- spread は上の tool の基準に加えて、公開から${s.spreadJudgeDays}日の、遊んだ人の数とシェアの数も見る。return は、何日かあとにまた来た人がいるかも見る${explore || lean ? "" : `\n\n参考のヒント（使わなくてよい。${theme ? "テーマ自体が季節や行事でなければ、" : ""}spread 以外の案は、季節もの以外を半分以上にすること）\n時期のネタ:\n${seasonalContext(new Date(), s.trendNotes)}\n\n${trendsText() || "（いまの話題はまだ取得していません）"}\n\n過去の教訓（${LESSON_USE_RULE}。lessons_used に書く）:\n${lessons}${hitsText()}${hotIdeaHint()}`}${explore || lean ? "" : postStatsIdeaText()}${explore || lean ? "" : trendUseText("idea")}\n\n既にある案件:\n${existing}\n\n最近出た案（選ばれなかったものも含む。同じ題材は出さない。止めた案件の作り直しで、決まりの扱いを満たすものは除く）:\n${recent}${explore || lean ? "" : `${viralIdeaText(mats.viral)}${viralFormsText(mats.forms)}${wantsText(aims, mats.wants)}${planIdeaNote()}\n\n${ideaOutsideText()}`}${challenge ? challengeText(challenge) : ""}`,
+    user: `テーマ: ${theme ? `${theme}${SEASONAL_THEME_IDEA}` : "おまかせ"}\n件数: ${count}${aims.length ? `\n今回のねらい（この順に1件ずつ出す）: ${aims.map((a, i) => `${i + 1}件目=${a}（${AIMS[a].label}）${placeOf[i] ? `・面白さの置き場=${placeOf[i]}（${FUN_PLACES[placeOf[i]!]}）` : ""}`).join("、")}` : ""}\nジャンル: ${explore ? `これまで作ったジャンル（これ以外から選ぶ）: ${madeGenres().join("・") || "まだなし"}` : genres.length ? `運営者が選んだもの（合うものがなければ、ないジャンルを使ってよい）: ${genres.join("・")}` : lean ? "おまかせ" : `おまかせ（最近の案件のジャンル: ${recentGenres.join("・") || "まだなし"}。同じジャンルが続かないようにする）`}${explore ? `\n今回は${EXPLORE_LABEL}: まだ作ったことのないジャンルや形（遊び方・見た目・使う場面）を1つ選び、過去の成功に似せないこと。これまでの数字・効いた手・人気のジャンルは、わざと渡していない。題材や対象者も、既にある案件の言い換えにしない${EXPLORE_FREE_RULE}${exploreMissing.length ? `\n今回の各案（この順に）: ${exploreMissing.map((m, i) => `${i + 1}件目=${m ? "今ない仕組みを1つ以上使う案（missing に書く）" : "今ある仕組みで作れる案（missing は書かない）"}`).join("、")}` : ""}` : ""}${deepOnly ? "\n今回は運営者の依頼で、すべてをじっくり案件（kind は tool、deep に何を作り込むかを書く。大きなデータが要るときは deep_data も書く）で出すこと。ふつうの tool の制限では面白さが出ない題材を選ぶ" : ""}${mechanism ? `\n今回は運営者の依頼で、どの案も「${IDEA_MECHANISMS[mechanism]}」を使う案にすること。needs に kind が ${mechanism} のものを必ず書き${mechanism === "api" ? "、API の決まり（api）も添え" : ""}、その仕組みがねらいに明らかに効く使い方にする（飾りで使う案・使わない案は出さない。その仕組みが使えないときも遊べる・使える作りにする）` : ""}\n仮説の判定基準（形ごと。この基準を使うこと）:\n- lp: 訪問者の事前登録率 ${(s.targetSignupRate * 100).toFixed(1)}% 以上\n- tool: 訪問者のうち実際に使った人の割合 ${(s.targetUseRate * 100).toFixed(0)}% 以上（シェア数も参考にする）\n- 判断に入る基準（ねらいごと）: ${aimJudgeLine(s)}。この案件だけ違う時間がかかる理由（例: 週に1回しか使わない道具なので再訪に日がかかる）があれば、judge に書く（ねらいの基準の半分〜1.5倍まで。公開のあとは変えられない）。judge で変わるのは、訪問が少なくても判断する日数だけ（判断に入る訪問は、目標の率と最近の流入から自動で決まるので、judge では変えられない）。「広がる」では当たったあとの基準にだけ使い、最初の当たりの判定（公開から${s.spreadJudgeDays}日・遊んだ人${s.spreadHitPlays}人・シェア${s.spreadHitShares}件・利用率）は案件ごとには変えられない\n- spread は上の tool の基準に加えて、公開から${s.spreadJudgeDays}日の、遊んだ人の数とシェアの数も見る。return は、何日かあとにまた来た人がいるかも見る${explore || lean ? "" : `\n\n参考のヒント（使わなくてよい。${theme ? "テーマ自体が季節や行事でなければ、" : ""}spread 以外の案は、季節もの以外を半分以上にすること）\n時期のネタ:\n${seasonalContext(new Date(), s.trendNotes)}\n\n${trendsText() || "（いまの話題はまだ取得していません）"}\n\n過去の教訓（${LESSON_USE_RULE}。lessons_used に書く）:\n${lessons}${hitsText()}${hotIdeaHint()}`}${explore || lean ? "" : postStatsIdeaText()}${explore || lean ? "" : trendUseText("idea")}\n\n既にある案件:\n${existing}${explore || (aims.length && !aims.includes("spread")) ? "" : seriesDueIdeaText(seriesDue(jstToday()))}\n\n最近出た案（選ばれなかったものも含む。同じ題材は出さない。止めた案件の作り直しで、決まりの扱いを満たすものは除く）:\n${recent}${explore || lean ? "" : `${viralIdeaText(mats.viral)}${viralFormsText(mats.forms)}${wantsText(aims, mats.wants)}${planIdeaNote()}\n\n${ideaOutsideText()}`}${challenge ? challengeText(challenge) : ""}`,
     validate: (v): v is { ideas: Idea[] } => isObj(v) && Array.isArray(v.ideas) && v.ideas.length > 0 && v.ideas.every(isIdea),
   });
   // 「作り込むツールだけ」「使う仕組み」を頼んだときは、頼みに沿わない案を、ねらいごとの件数で切る前に外す
@@ -731,22 +732,24 @@ export function ideaPriorityNow(): { aim: Aim; why: string } | null {
   return a && !Object.hasOwn(aimBlocks(), a.aim) ? { aim: a.aim, why: a.why } : null;
 }
 
-export function aimBlocks({ daily = false } = {}): Partial<Record<Aim, string>> {
+// series: 落ちてきた当たりのシリーズ（hitSeries.ts）があれば、「広がる」を止めない（シリーズだけ、上限とは別に作れる。作る門で、シリーズでない案は止める）。毎日の自動のアイデア出しだけで使う
+export function aimBlocks({ daily = false, series = false } = {}): Partial<Record<Aim, string>> {
   const s = autoSettings(); // 「広がる」の1日の数は、予算の自動運転で絞ることがある
   // 集客中・作っている途中・空き待ちのお休みを合わせて、上限に数える（slotCounts・waitingCounts）
   const c = slotCounts();
   const w = waitingCounts();
   const full = (kind: "normal" | "spread", max: number) => {
     const live = c[kind] - c.making[kind];
-    const parts = [`集客中${live}件`, c.making[kind] ? `作っている途中${c.making[kind]}件` : "", w[kind] ? `空きを待っているお休み${w[kind]}件` : ""].filter(Boolean).join("・");
+    const parts = [`集客中${live}件`, c.making[kind] ? `作っている途中・判断待ち${c.making[kind]}件` : "", w[kind] ? `空きを待っているお休み${w[kind]}件` : ""].filter(Boolean).join("・");
     return c[kind] + w[kind] >= max ? `${kind === "spread" ? "「広がる」" : "「広がる」以外"}の案件が${parts}で、集客中の上限（${max}件）に達しています${w[kind] ? "（空き待ちのお休みを、新しい案件より先に集客へ戻す）" : ""}` : null;
   };
   const out: Partial<Record<Aim, string>> = {};
   const normalFull = full("normal", s.maxLive);
   if (normalFull) for (const a of AIM_KEYS) if (a !== "spread") out[a] = normalFull;
   const spreadFull = full("spread", s.spreadMaxLive);
-  if (spreadFull) out.spread = spreadFull;
-  else if (daily && spreadMadeToday() >= s.spreadPerDay) out.spread = s.spreadPerDay ? `今日の「広がる」の案件は、もう${s.spreadPerDay}件作りました` : "「広がる」の案件は、毎日の自動では作らない設定です";
+  const seriesOpen = series && seriesDue(jstToday()).length > 0;
+  if (spreadFull) { if (!seriesOpen) out.spread = spreadFull; }
+  else if (daily && spreadMadeToday() >= s.spreadPerDay && !seriesOpen) out.spread = s.spreadPerDay ? `今日の「広がる」の案件は、もう${s.spreadPerDay}件作りました` : "「広がる」の案件は、毎日の自動では作らない設定です";
   return out;
 }
 
@@ -760,9 +763,18 @@ export function spreadRoom({ daily = false } = {}): number {
 // 会議のあと、案件を作る直前の確かめ直し。1件作るたびに呼び、作れないならその理由を返す（作れるなら null）
 // 会議の間（1〜2分）にお休みの案件を集客に戻すなどして上限が変わることがあるので、会議の前の確かめだけに頼らない
 // 「広がる」は、作ったばかりの案件（まだ集客中ではない）も数えるよう、確かめ直した時点の残りの件数を、作るたびに減らす
-export function createGate({ daily = false } = {}): (aim: Aim) => string | null {
+// 落ちてきた当たりのシリーズ（reason の最初の #番号 がその当たり）は、「広がる」の上限・1日の上限とは別に、当たり1件につき1件だけ通す（hitSeries.ts。12/15 に運営者が決めた）
+export function createGate({ daily = false } = {}): (aim: Aim, reason?: string | null) => string | null {
   let room = spreadRoom({ daily });
-  return (aim) => {
+  const series = new Set(seriesDue(jstToday()).map((d) => d.id));
+  return (aim, reason) => {
+    if (aim === "spread") {
+      const parent = seriesParentOf(reason);
+      if (parent !== null && series.has(parent)) {
+        series.delete(parent);
+        return null;
+      }
+    }
     const late = aimBlocks({ daily })[aim] ?? (aim === "spread" && room <= 0 ? "今回作ってよい「広がる」の件数に達しています" : undefined);
     if (late) return late;
     if (aim === "spread") room--;
@@ -772,10 +784,11 @@ export function createGate({ daily = false } = {}): (aim: Aim) => string | null 
 
 // 集客中の上限に数える案件の数（12/6 に運営者が決めた。集客中だけを数えていたので、作っている途中の案件が公開されると上限を超えていた）
 // 集客中と、作っている途中・公開待ちの案件（アイデア・作成の段階）を合わせて数える。人の作業待ちで止まっている案件は、枠をふさがないよう数えない
+// 判断待ち（AI の判断を人が承認するのを待つ段階）も数える（12/15 に運営者が決めた。数えていなかったので、判断待ちの間は枠が空いたように見え、空き待ちのお休みが戻り、判断のあと集客中に戻ると上限を超えた）
 export function slotCounts(): { normal: number; spread: number; making: { normal: number; spread: number } } {
   const making = { normal: 0, spread: 0 };
   for (const r of db().prepare(`SELECT CASE WHEN p.aim = 'spread' THEN 'spread' ELSE 'normal' END AS k, COUNT(*) AS n FROM projects p
-      WHERE p.stage IN ('idea', 'lp') AND p.demo = 0 AND p.growth_phase = 0 AND p.oshi = 0 AND NOT (${NEEDS_WAIT_SQL}) GROUP BY k`).all() as { k: "normal" | "spread"; n: number }[]) making[r.k] = r.n;
+      WHERE p.stage IN ('idea', 'lp', 'deciding') AND p.demo = 0 AND p.growth_phase = 0 AND p.oshi = 0 AND NOT (${NEEDS_WAIT_SQL}) GROUP BY k`).all() as { k: "normal" | "spread"; n: number }[]) making[r.k] = r.n;
   const live = liveCounts();
   return { normal: live.normal + making.normal, spread: live.spread + making.spread, making };
 }
@@ -4147,7 +4160,10 @@ export async function maybeAutoJudge(projectId: number) {
       restSpread(projectId, early, spreadPlayNote(p));
       return true;
     }
-    if (at === null || Date.now() < at) return false;
+    // 当たりの線（遊んだ人・シェア）を超えたら、判定の日を待たずに判定する（12/15 に運営者が決めた。#101 は公開した日に遊んだ人1,300人超・シェア30件超で、
+    // 判定の日（公開から5日）まで「当たり」が付かず、「広がる」の枠を使ったまま、題材を変えたシリーズも出せなかった）。試しが開いている間は待つ
+    const hitEarly = !trialOpen && at !== null && Date.now() < at && spreadResult(p).hit;
+    if (!hitEarly && (at === null || Date.now() < at)) return false;
     if (trialOpen) return false;
     const r = spreadResult(p);
     const visits = spreadVisits(p);
@@ -4614,7 +4630,7 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     // 「広がる」の案件は別に数え、上限に達したねらいだけを出さない（全部のねらいが作れないときだけ休む）
     if (pending >= s.maxPending) return skip(`承認待ちが${pending}件たまっているため、アイデア出しを休みました（上限${s.maxPending}件）`);
     const live = liveCounts().normal;
-    const blocks = aimBlocks({ daily: true });
+    const blocks = aimBlocks({ daily: true, series: true });
     // 今の流入で、判断の基準まで届けられる件数（「広がる」は自分の投稿で広がるかを見るので、ここでは数えない）
     const cap = trafficCapacity();
     if (live < s.maxLive && live >= cap.projects) {
@@ -4644,7 +4660,7 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     if (busy) return { ran: false, message: `いま「${busy}」が動いているため、終わってから実行します`, projectIds: [] };
     const exclude = Object.keys(blocks) as Aim[];
     if (exclude.length) logEvent(null, "system", "daily", `毎日の自動実行: 今日は ${exclude.map((a) => AIMS[a].label).join("・")} を出しません（${[...new Set(Object.values(blocks))].join("。")}）`);
-    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, b.newToday, false, { exclude, spreadRoom: spreadRoom({ daily: true }), champion: true, challenge: true }));
+    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, b.newToday, false, { exclude, spreadRoom: spreadRoom({ daily: true }), series: seriesDue(jstToday()).map((d) => d.id), champion: true, challenge: true }));
     if (!candidates.length) return skip("どのAIからもアイデアを得られなかったため休みました");
     // 案を選ぶルーティンにつながっていれば、3社の点の高い案を調べ、直し、付け直してもらってから案件にする（selectRoutine.ts。12/13 に運営者が決めた）
     // 答えが来たら（来なければ3社の点で）、見回りが案件にする。休む決まりは、そのときに案件ごとに残す
@@ -4688,7 +4704,7 @@ export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number
     const { c } = pk;
     const idea = ideaWithRevision(c.idea, pk.revise);
     // 会議の間（ルーティンが選んでいる間）に、そのねらいの上限に達していたら作らない（会議の前の確かめだけに頼らない）
-    const late = gate(aimOfIdea(idea));
+    const late = gate(aimOfIdea(idea), idea.reason);
     if (late) {
       logEvent(null, "ai", "idea-skipped", `アイデア「${idea.title}」は、案件にしませんでした（${late}）`);
       continue;
@@ -4768,7 +4784,7 @@ export function ideaAuthors(): string[] {
 }
 
 // exclude: いま作れないねらい（集客中の上限など）。spreadRoom: 今回案件にしてよい「広がる」の件数
-async function gatherAndScoreIdeas(perModel: number, keep: number, practice = false, opts: { title?: string; alsoExisting?: string[]; theme?: string; noRevival?: boolean; deepOnly?: boolean; aim?: Aim; genre?: string; exclude?: Aim[]; spreadRoom?: number; champion?: boolean; mechanism?: IdeaMechanism; exploreOnly?: boolean; challenge?: boolean } = {}): Promise<{ candidates: Candidate[]; kept: Candidate[]; scoring?: { system: string; user: string } }> {
+async function gatherAndScoreIdeas(perModel: number, keep: number, practice = false, opts: { title?: string; alsoExisting?: string[]; theme?: string; noRevival?: boolean; deepOnly?: boolean; aim?: Aim; genre?: string; exclude?: Aim[]; spreadRoom?: number; series?: number[]; champion?: boolean; mechanism?: IdeaMechanism; exploreOnly?: boolean; challenge?: boolean } = {}): Promise<{ candidates: Candidate[]; kept: Candidate[]; scoring?: { system: string; user: string } }> {
   const authors = ideaAuthors();
   // ねらいの配分: 運営者がねらいを選んだらそれだけ、じっくり案件だけならツールのねらいだけ。いま作れないねらいは出させない。各社に交互に配る
   const weights = aimWeightsOf(getSettings());
@@ -4950,6 +4966,11 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   let missingMade = 0;
   // 案件にする案は、点の高い順に選ぶ（ねらいの配分では選ばない。12/2 に運営者が決めた。aims.ts の pickByAims）
   let spreadLeft = practice ? Infinity : opts.spreadRoom ?? Infinity;
+  // 落ちてきた当たりのシリーズの案は、「広がる」の残りの件数とは別に、当たり1件につき1件だけ通す（hitSeries.ts）
+  const seriesLeft = new Set(practice ? [] : opts.series ?? []);
+  const seriesOf = (c: Candidate) => { const pid = seriesParentOf(c.idea.reason); return pid !== null && seriesLeft.has(pid) ? pid : null; };
+  const spreadOver = (c: Candidate) => spreadLeft <= 0 && seriesOf(c) === null;
+  const takeSpread = (c: Candidate) => { const pid = seriesOf(c); if (pid !== null) seriesLeft.delete(pid); else spreadLeft--; };
   // 同じ元の声の組の決め（過半数が「作り分ける」なら組のすべて、ほかは1つに絞る）。絞る組は、点の高い順で先に選ばれた1件だけを案件にする
   const sameDecided = new Map<number, SameSourceChoice>(groups.map((g) => [g.wantId, decideSameSource(sameVotes.get(g.wantId) ?? [])]));
   const wantOf = new Map<number, number>(groups.flatMap((g) => g.items.map((x) => [x.c.id, g.wantId] as [number, number])));
@@ -4978,7 +4999,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
         return skip("missing-skipped", `アイデア「${c.idea.title}」は、今ない仕組み（${missing.map((m) => m.what).join("・")}）が要りますが、仕組み待ちが${MISSING_WAIT_MAX}件以上になるため、今回は案件にしません（候補として残します）`);
       }
       // 「広がる」の残り枠は、人の作業待ちの案と同じく、確かめてから使う（PR #259 の ai-review の指摘）
-      if (aim === "spread" && spreadLeft <= 0) {
+      if (aim === "spread" && spreadOver(c)) {
         return skip("spread-skipped", `アイデア「${c.idea.title}」は「広がる」ですが、今回作ってよい件数を超えるため、案件にしません`);
       }
       // じっくり案件の直近7日の上限も当てる（ツールを全部じっくり案件で作る設定のときは、ふつうの案と同じく使わない。PR #259 の ai-review の指摘・第4段）
@@ -4987,7 +5008,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
         return skip("deep-skipped", `アイデア「${c.idea.title}」はじっくり案件ですが、直近7日の上限に達しているため、今回は案件にしません`);
       }
       if (!dry) {
-        if (aim === "spread") spreadLeft--;
+        if (aim === "spread") takeSpread(c);
         if (missingDeep) deepLeft--;
         missingMade++;
       }
@@ -4997,7 +5018,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
     // どちらの条件も通ってから枠を減らす（片方で外れた案が、もう片方の枠を使わないように）
     const deep = deepOf(c.idea, allDeep);
     const needs = deep ? needsOf(c.idea.needs) : [];
-    if (aim === "spread" && spreadLeft <= 0) {
+    if (aim === "spread" && spreadOver(c)) {
       return skip("spread-skipped", `アイデア「${c.idea.title}」は「広がる」ですが、今回作ってよい件数を超えるため、案件にしません`);
     }
     // 要るもの（人が許す仕組み・人が用意するもの）がある案は、人の作業待ちに止めるだけなので、週の上限や開発待ちには数えず、人の作業待ちの上限で見る（人が頼んだときは止めない）
@@ -5009,7 +5030,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
         return skip("needs-skipped", `アイデア「${c.idea.title}」は、人の許可や用意が要るもの（${waitFor.map((n) => NEED_KINDS[n.kind].label).join("・")}）がありますが、人の作業待ちが${getSettings().needsWaitMax}件以上になるため、今回は案件にしません`);
       }
       if (!dry) {
-        if (aim === "spread") spreadLeft--;
+        if (aim === "spread") takeSpread(c);
         needsMade++;
       }
       return true;
@@ -5022,7 +5043,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
       return skip("deep-skipped", `アイデア「${c.idea.title}」は${allDeep ? "ツールですが、Claude Code で作る・直すのを待っている" : "じっくり案件ですが、"}開発待ちが${getSettings().deepDevWaitMax}件以上になるため、今回は案件にしません`);
     }
     if (dry) return true;
-    if (aim === "spread") spreadLeft--;
+    if (aim === "spread") takeSpread(c);
     if (deep) {
       deepLeft--;
       deepMade++;
