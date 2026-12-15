@@ -13,8 +13,10 @@ const project = (title: string, aim: string | null, kind = "tool") =>
   Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, public_slug) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', ?, ?, ?)")
     .run(title, kind, aim, `xv-${Math.random().toString(36).slice(2, 10)}`).lastInsertRowid);
 let code = 0;
+// 投稿の時刻は2日前にする（直近14日の割合には入り、X の安全装置が数える直近24時間には入らない）。
+// 前は「ちょうど24時間前」で、安全装置の数の境目に乗り、テストの途中で24時間の外に出て、残りの枠が増えることがあった（CI でたまに落ちた）
 const post = (projectId: number, platform: string, media: string | null, visits: number) =>
-  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, post_url, visits, conversions, media) VALUES (?, ?, ?, 't', 'posted', datetime('now', '-1 days'), 'https://x.com/a/status/1', ?, 0, ?)")
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, post_url, visits, conversions, media) VALUES (?, ?, ?, 't', 'posted', datetime('now', '-2 days'), 'https://x.com/a/status/1', ?, 0, ?)")
     .run(projectId, platform, `xv${++code}`, visits, media);
 
 function withVideoOn<T>(fn: () => T): T {
