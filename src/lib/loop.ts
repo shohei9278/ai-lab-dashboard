@@ -13,6 +13,7 @@ import { playExamplesText } from "./reactionMedia";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
 import { NEXT_WORK_HOLD_DAYS, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
+import { addDays } from "./dayContext";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
@@ -3880,7 +3881,10 @@ async function recordFall(parent: number, next: number) {
   const days = db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day ORDER BY day").all(parent, today) as { day: string; v: number }[];
   if (!days.length) return;
   const top = days.reduce((a, b) => (b.v > a.v || (b.v === a.v && b.day < a.day) ? b : a));
-  const after = days.filter((d) => d.day > top.day && d.day < today);
+  // 山の次の日から前の日までを日付で並べ、数字のない日は0人とする（落ち始めの判定 startedFalling と同じ扱い。PR #447 の ai-review の指摘）
+  const byDay = new Map(days.map((d) => [d.day, d.v]));
+  const after: { day: string; v: number }[] = [];
+  for (let d = addDays(top.day, 1); d < today; d = addDays(d, 1)) after.push({ day: d, v: byDay.get(d) ?? 0 });
   const line = after.map((d) => `${d.day.slice(5)} ${d.v}人（山の${Math.round((d.v / top.v) * 100)}%）`).join("・") || "まだ山の次の日がない";
   const posts = (db().prepare("SELECT COUNT(*) AS n FROM sns_posts WHERE project_id = ? AND status = 'posted' AND date(posted_at, '+9 hours') >= ?").get(parent, top.day) as { n: number }).n;
   await writeLesson(parent, `当たりの作品の落ち方（次の作品 #${next} に引き継いだ）。いちばん多い日 ${top.day.slice(5)} に訪問${top.v}人 → ${line}。山の日からの投稿${posts}件。何日で、どれくらい落ちたかと、その間に何をしたかを書く（なぜ落ちたかは言い切らない）`);
@@ -3905,6 +3909,8 @@ export async function publishScheduledDue(now = Date.now()): Promise<number> {
     const fell = parent !== null ? startedFalling(parent, jstToday()) : null;
     const early = !!fell && inPublishHours(now);
     if (fromDbTime(r.publish_at) > now && !early) continue;
+    // 公開待ちは、予約の時刻を過ぎても、投稿してよい時間の外なら次の見回りまで待つ（緊急停止・承認待ちが夜に解けたときなど。PR #447 の ai-review の指摘）
+    if (holding && !inPublishHours(now)) continue;
     if (buildingNow(r.id) || db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(r.id)) continue;
     // 前の案件を公開している間に、予約が取り消された・入れ直された案件は飛ばす（読んだときの時刻のままのときだけ公開する。PR #285 の ai-review の指摘）
     const why = early ? `元の作品 #${parent} が落ち始めた（いちばん多い日 ${fell!.peakDay.slice(5)} に訪問${fell!.peak}人 → 前の日 ${fell!.yesterday}人）ので` : "予約した時刻になったので";

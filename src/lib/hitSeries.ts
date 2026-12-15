@@ -87,7 +87,7 @@ const hitLesson = (ids: number[]): string | null => {
 // 次の作品が出る頃には元の作品がかなり落ちていた。公開は、元の作品が落ち始めるまで待つ。loop.ts の publishStep・publishScheduledDue）
 // 当たり: 「広がる」の判定で当たった・育てる段階に入った・継続（loop.ts の isHitProject と同じ）。撤退・お休みにした当たりも見る（育てる段階の判断で撤退になっても、次は作る）
 // ただし、いちばん多い日が直近 HIT_RECENT_DAYS 日の中にある当たりだけ（ずっと前の当たりから、今になって次を作らない）
-// 次の作品を作った: その当たりの「#番号 のシリーズ」（kind series）・「#番号 から学んだ」（kind learn）の案件（決めていない推しは除く）。当たり1件につき1件
+// 次の作品を作った: その当たりの「#番号 のシリーズ」（kind series）・「#番号 から学んだ」（kind learn）の案件（決めていない推しは除く）。当たり1件につき1件（シリーズが伸びなかったときだけ、続けて元にした新作を1件頼む）
 export function seriesDue(today: string): SeriesDue[] {
   const hits = db().prepare(
     "SELECT id, title FROM projects WHERE demo = 0 AND stage IN ('live', 'continued', 'killed', 'hold') AND (spread_hit = 1 OR growth_phase = 1 OR stage = 'continued') ORDER BY id",
@@ -96,6 +96,9 @@ export function seriesDue(today: string): SeriesDue[] {
   const decided = db().prepare(`SELECT id, ai_reason, published_at, spread_hit FROM projects WHERE demo = 0 AND ${DECIDED}`).all() as
     { id: number; ai_reason: string | null; published_at: string | null; spread_hit: number | null }[];
   for (const h of hits) {
+    // 元にした新作を作った当たりからは、シリーズも新作も頼まない（種類と日付で絞らずに見る。当たり1件につき1件。PR #444・#447 の ai-review の指摘）
+    // 作ったシリーズが伸びなかったときに、元にした新作を頼むのは、区切りの決まりどおり（12/15 に運営者が決めた）
+    if (decided.some((k) => k.id !== h.id && learnedFromOf(k.ai_reason) === h.id)) continue;
     const days = db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day").all(h.id, today) as { day: string; v: number }[];
     if (!days.length) continue;
     const top = days.reduce((a, b) => (b.v > a.v || (b.v === a.v && b.day < a.day) ? b : a));
@@ -133,8 +136,6 @@ export function seriesDue(today: string): SeriesDue[] {
         why = `シリーズ #${flop.id} が、公開から${SERIES_OBSERVE_DAYS}日たっても、いちばん多い日の訪問${peakOf(flop.id, today)}人で、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
       }
     }
-    // 元にした新作を作ったかは、日付で絞らずに見る（当たり1件につき1件。PR #444 の ai-review の指摘）
-    if (kind === "learn" && decided.some((k) => k.id !== h.id && learnedFromOf(k.ai_reason) === h.id)) continue;
     out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([...(flopId ? [flopId] : []), h.id, root]) } : {}) });
   }
   return out;

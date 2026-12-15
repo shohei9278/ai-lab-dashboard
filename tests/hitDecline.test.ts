@@ -389,3 +389,30 @@ test("次の作品の公開待ち: 元の作品が落ち始めたら、予約の
   assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").get(next) as { message: string }).message, new RegExp(`元の作品 #${parent} が落ち始めた（いちばん多い日 .* に訪問1000人 → 前の日 400人）`));
   assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind IN ('lesson', 'lesson-error')").get(parent));
 });
+
+test("次の作品は当たり1件につき1件: 元にした新作を作った当たりからは、シリーズも頼まない（PR #447 の ai-review の指摘）", () => {
+  reset();
+  const today = jstToday();
+  const hit = add({ hit: true });
+  visit(hit, addDays(today, -2), 1000);
+  assert.deepEqual(seriesDue(today).map((d) => [d.id, d.kind]), [[hit, "series"]]);
+  add({ reason: `#${hit} から学んだ。操作を変える`, createdDaysAgo: 30 });
+  assert.deepEqual(seriesDue(today), []);
+});
+
+test("次の作品の公開待ち: 予約の時刻を過ぎても、投稿してよい時間の外なら公開しない（PR #447 の ai-review の指摘）", async () => {
+  reset();
+  const today = jstToday();
+  const parent = add({ hit: true });
+  visit(parent, addDays(today, -3), 1000);
+  visit(parent, addDays(today, -1), 900);
+  const next = add({ stage: "lp", reason: `#${parent} のシリーズ。外野手` });
+  db().prepare("UPDATE projects SET published_at = NULL, public_slug = NULL WHERE id = ?").run(next);
+  const night = Date.parse(`${today}T23:30:00+09:00`);
+  schedulePublish(next, night - 86_400_000, "ai", `${NEXT_WORK_HOLD}元の作品 #${parent} がまだ落ち始めていないので`);
+  assert.equal(await publishScheduledDue(night), 0);
+  assert.equal(getProject(next)!.stage, "lp");
+  // 朝の投稿してよい時間になったら公開する
+  assert.equal(await publishScheduledDue(Date.parse(`${addDays(today, 1)}T09:00:00+09:00`)), 1);
+  assert.equal(getProject(next)!.stage, "live");
+});
