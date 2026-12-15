@@ -4,6 +4,7 @@ import { projectType } from "./aims";
 import { db, getSettings } from "./db";
 import { logEvent } from "./loop";
 import { promoStoppedFor } from "./promoStop";
+import { seriesTookOver } from "./hitSeries";
 import { X_PLAIN_POST_COST_USD, X_POST_COST_USD, postToX, xConfigured } from "./xPost";
 import { bufferConfigured, postX } from "./bufferPost";
 
@@ -216,6 +217,8 @@ export const AUTO_PLATFORMS: Record<AutoPlatform, Def> = {
 export function postAllowed(platform: string, kind: "promo" | "plain", projectId?: number | null): boolean {
   if (kind === "promo" && platform === "x" && projectId && xWaitsForHand(projectId)) return false;
   if (kind === "promo" && projectId && promoStoppedFor(platform, projectId)) return false;
+  // 当たりのシリーズが公開されたら、元の当たりの自動の宣伝は止め、人を呼ぶ役をシリーズに渡す（12/15 に運営者が決めた。hitSeries.ts の seriesTookOver。ページは公開したまま）
+  if (kind === "promo" && projectId && seriesTookOver(projectId) !== null) return false;
   const s = getSettings();
   if (!(kind === "promo" ? s.promoOff : s.plainOff).split(",").map((x) => x.trim()).includes(platform)) return true;
   return kind === "promo" && platform === "x" && !!projectId && isPlayProject(projectId) && xPlayPromoLeft() > 0;

@@ -749,7 +749,7 @@ export function aimBlocks({ daily = false, series = false } = {}): Partial<Recor
   const normalFull = full("normal", s.maxLive);
   if (normalFull) for (const a of AIM_KEYS) if (a !== "spread") out[a] = normalFull;
   const spreadFull = full("spread", s.spreadMaxLive);
-  const seriesOpen = series && seriesDue(jstToday()).length > 0;
+  const seriesOpen = series && seriesDue(jstToday()).some((d) => d.kind === "series");
   if (spreadFull) { if (!seriesOpen) out.spread = spreadFull; }
   else if (daily && spreadMadeToday() >= s.spreadPerDay && !seriesOpen) out.spread = s.spreadPerDay ? `今日の「広がる」の案件は、もう${s.spreadPerDay}件作りました` : "「広がる」の案件は、毎日の自動では作らない設定です";
   return out;
@@ -769,7 +769,7 @@ export function spreadRoom({ daily = false } = {}): number {
 export function createGate({ daily = false } = {}): (aim: Aim, reason?: string | null) => string | null {
   let room = spreadRoom({ daily });
   // 毎日の自動のアイデア出しのときだけ（運営者が手で出すときは、特別扱いしない。PR #440 の ai-review の指摘）
-  const series = new Set(daily ? seriesDue(jstToday()).map((d) => d.id) : []);
+  const series = new Set(daily ? seriesDue(jstToday()).filter((d) => d.kind === "series").map((d) => d.id) : []);
   const used = new Set<number>();
   return (aim, reason) => {
     if (aim === "spread") {
@@ -2992,6 +2992,23 @@ async function applyRethink(projectId: number, d: Decision, by: "ai" | "human") 
 }
 
 // 「続ける」: 終わりにせず、育てる段階に入る。公開・自動投稿・定期的な判断はそのまま続き、判断では次の育てる実験を選ぶ
+// 「広がる」で、遊んだ人・シェアが当たりの線を超えたら、AI の判断を待たずに「続ける」に決め、育てる段階に入れる（12/15 に運営者が決めた）
+// #101（三塁手30人連続アウト）は早めの判定で当たりになったが、AI の判断が「改善して再挑戦」で、育てる段階に入らず、教訓も残らなかった
+// 教訓は、なぜ当たったか（題材・入口・投稿の見せ方・数字）を分けて書かせ、次のアイデア出しと、シリーズを区切ったあとの新作の材料にする（hitSeries.ts）。改善は、育てる段階の判断で選ぶ
+export async function continueHit(projectId: number, r: { plays: number; shares: number }) {
+  const t = projectTotals(projectId);
+  // 次の判断は、ここからの分で見る（judge と同じ）
+  db().prepare("UPDATE projects SET judged_visits = ?, judged_ad_jpy = ?, judged_at = datetime('now') WHERE id = ?").run(t.visits, t.adSpendJpy, projectId);
+  markSpreadBase(projectId);
+  const best = db().prepare("SELECT platform, media, visits, impressions, text FROM sns_posts WHERE project_id = ? AND status = 'posted' ORDER BY visits DESC, id LIMIT 1").get(projectId) as
+    { platform: string; media: string | null; visits: number; impressions: number | null; text: string } | undefined;
+  const bestLine = best && best.visits > 0
+    ? `いちばん人を呼んだ投稿: ${best.platform}・${best.media === "video" ? "動画付き" : best.media === "image" ? "画像付き" : "文字だけ"}・訪問${best.visits}人${best.impressions ? `・表示${best.impressions}回` : ""}「${best.text.replace(/\s+/g, " ").slice(0, 80)}」`
+    : "投稿から来た訪問は記録されていない";
+  logEvent(projectId, "system", "spread-hit", `「広がる」の当たり（遊んだ人${r.plays}人・シェア${r.shares}件）。AI の判断を待たずに、続けると決めました`);
+  await startGrowth(projectId, `「広がる」の当たりの線を超えた（判定の起点から遊んだ人${r.plays}人・シェア${r.shares}件。訪問の累計${t.visits}人）。${bestLine}。なぜ当たったかを、題材（だれが知っているか）・入口（何の遊びか一目で分かるか）・投稿の見せ方（動画・文・ハッシュタグ）・数字（どの投稿から何人来たか）に分けて書く`);
+}
+
 async function startGrowth(projectId: number, reason: string) {
   db().prepare("UPDATE projects SET growth_phase = 1, judged_at = datetime('now') WHERE id = ?").run(projectId);
   setStage(projectId, "live");
@@ -3519,7 +3536,7 @@ async function writeLesson(projectId: number, outcome: string) {
   const out = await callJson<{ fact: string; interpretation: string; unknown: string; certainty: Certainty }>({
     purpose: "教訓メモ",
     projectId,
-    system: `終わった案件から、次のアイデア出しに活かせる教訓を書きます。少ない数字から強い結論を作らないことが最も大切です。次の3つに分けて書きます。
+    system: `終わった案件・当たった案件から、次のアイデア出しに活かせる教訓を書きます。少ない数字から強い結論を作らないことが最も大切です。次の3つに分けて書きます。
 - fact: 観測した事実だけ（数字・したこと）。解釈を混ぜない
 - interpretation: 事実から考えられる仮の解釈を1〜2文。次の案件にも当てはまりそうな形で書く。言い切らず「〜かもしれない」の確かさで書く
 - unknown: この結果からは、まだ判断できないこと（例: 届いた人が少なく、需要の有無は分からない）
@@ -4203,6 +4220,11 @@ export async function maybeAutoJudge(projectId: number) {
     if (r.hit || (visits >= s.spreadMinVisits && rate >= target)) {
       // 判定の結果を残す（当たりから学ぶ: ねらい・ジャンルごとの成績に使う）
       db().prepare("UPDATE projects SET spread_hit = 1 WHERE id = ?").run(projectId);
+      // 遊んだ人・シェアが当たりの線を超えたら、AI の判断を待たずに「続ける」（育てる段階）に決め、なぜ当たったかを教訓に残す（continueHit）
+      if (r.hit) {
+        await continueHit(projectId, r);
+        return true;
+      }
       await judge(projectId, "spread");
       return true;
     }
@@ -4997,7 +5019,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   let spreadLeft = practice ? Infinity : opts.spreadRoom ?? Infinity;
   // 落ちてきた当たりのシリーズの案は、「広がる」の残りの件数とは別に、当たり1件につき1件だけ通す（hitSeries.ts。毎日の自動のアイデア出しだけ）
   // 同じ当たりの2件目のシリーズは、ふつうの残りがあっても通さない（PR #440 の ai-review の指摘）
-  const seriesAll = new Set(practice ? [] : (opts.series ?? []).map((d) => d.id));
+  const seriesAll = new Set(practice ? [] : (opts.series ?? []).filter((d) => d.kind === "series").map((d) => d.id));
   const seriesUsed = new Set<number>();
   const seriesOf = (c: Candidate) => { const pid = seriesParentOf(c.idea.reason); return pid !== null && seriesAll.has(pid) ? pid : null; };
   const spreadOver = (c: Candidate) => { const pid = seriesOf(c); return pid !== null ? seriesUsed.has(pid) : spreadLeft <= 0; };

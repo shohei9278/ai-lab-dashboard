@@ -139,6 +139,8 @@ function ProjectCard({ p, pending, target, owner }: { p: ProjectRow; pending: Ap
         {p.kind === "tool" && <span className="rounded border border-line px-1 text-[10px] text-ink-2">ツール</span>}
         {/* 印は進め方のモードだけにする（「AIだけで公開」は結果なので、下の行に出す。11/28 に運営者が、ステータスが分かりづらいと言った） */}
         <span className="rounded border border-line px-1 text-[10px] text-ink-2">{MODE_LABEL[p.mode]}</span>
+        {/* 当たり（「広がる」の判定で当たった・継続）は、育てる段階とは分けて出す（12/15 に運営者が決めた。一覧で当たりが分からなかった） */}
+        {(p.spread_hit === 1 || p.stage === "continued") && <span className="rounded px-1 text-[10px] font-bold" style={{ background: "var(--surface-2)", color: "var(--good)" }}>当たり</span>}
         {!!p.growth_phase && <span className="rounded border border-line px-1 text-[10px]" style={{ color: "var(--good)" }}>育成中</span>}
         {p.demo ? <span className="rounded border border-line px-1 text-[10px] text-muted">デモ</span> : null}
       </div>
