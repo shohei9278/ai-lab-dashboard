@@ -1243,7 +1243,7 @@ export type Settings = {
   toolRoutineConcurrent: number;
   toolRoutinePerDay: number;
   toolRoutineFixHeld: boolean;
-  toolRoutineNormal: boolean; // 通常案件のツールもルーティンに作ってもらうか（新しいツールと、ルーティンが作ったツールの直し。loop.ts の routineTurnForNew・routineFixTurn。オフなら AI が1回で書く） // 公開の前のチェックで止まったツールを、ルーティンに直してもらうか（toolRoutine.ts の heldToRoutine）
+  toolRoutineNormal: boolean; // 通常案件のツールもじっくり案件として作り、朝の計画・判断からのツールの自動の改善をルーティンに頼むか。オフでも、ツールのコードは AI に書かせず開発待ちにする（12/15 に運営者が決めた。loop.ts の prepareLp・improveFromJudge） // 公開の前のチェックで止まったツールを、ルーティンに直してもらうか（toolRoutine.ts の heldToRoutine）
   // アイデア出しのねらいの配分（重み。0〜10）。広がる・役に立つ・また来てもらう・需要を確かめる
   aimSpread: number;
   aimUseful: number;

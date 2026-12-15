@@ -2723,15 +2723,14 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   // 運営者が「指示した所だけ変える」を外して指示したら、設計書から書き直す。前は、外しても前の設計書をそのまま渡していて、
   // #90 を 3D で作り直す指示が、前の設計書の「やらないこと: 3D表示」とぶつかるところだった（12/8 に運営者が作り直すと決めた）
   const redesign = opts.byHuman && !opts.keepCore ? instruction : undefined;
-  // じっくり案件のツールは、AIが1回で書かずに、ここ（Claude Code）で作る・直す。AIは設計書を書き、開発待ちにする
-  if (p.kind === "tool" && p.deep && opts.toolHtml === undefined && current === undefined) return requestDev(projectId, instruction, redesign);
-  // 通常案件の新しいツールも、ルーティンに作ってもらう（AIは設計書を書き、開発待ちにする。ルーティンが作って入れる）
-  if (opts.toolHtml === undefined && current === undefined && routineTurnForNew(p)) {
-    db().prepare("UPDATE projects SET tool_maker = 'claude-code' WHERE id = ?").run(projectId);
-    return requestDev(projectId, instruction);
+  // ツールのコードは、作るのも直すのも、だれが作ったツールでも、クラウドの Claude Code（ルーティン）に頼む（12/15 に運営者が決めた。API で AI がツール全体を1回で書くと品質が下がるため）
+  // AIは設計書を書き、開発待ちにする。ルーティンが使えないとき（設定でオフ・止めるスイッチ・つながっていない）も、API で書かずに開発待ちのまま止める（ルーティンが戻るか、人が入れるのを待つ）
+  // 前は、じっくり案件・ルーティンが作った通常案件のツールだけをルーティンにし、AI が書いた古いツールの直しと、ルーティンが使えないときは AI が書いていた
+  if (p.kind === "tool" && opts.toolHtml === undefined && current === undefined) {
+    const fresh = !p.deep && !p.lp && !db().prepare("SELECT 1 FROM lp_versions WHERE project_id = ?").get(p.id);
+    if (fresh) db().prepare("UPDATE projects SET tool_maker = 'claude-code' WHERE id = ?").run(projectId);
+    return requestDev(projectId, instruction, fresh ? undefined : redesign);
   }
-  // ルーティンが書いた通常案件のツールを直すときも、ルーティンに頼む（作った担当が直す。routineFixTurn）
-  if (opts.toolHtml === undefined && current === undefined && routineFixTurn(p)) return requestDev(projectId, instruction, redesign);
   const toolHtml = opts.toolHtml ?? current;
   const note = !instruction ? "最初の版" : opts.byHuman ? `あなたの指示: ${instruction}` : `指示: ${instruction}`;
   const made = current !== undefined ? "（ツールは今のまま、紹介ページだけ直した）" : toolHtml !== undefined ? "（ツールは Claude Code で作った）" : "";
@@ -3059,7 +3058,7 @@ async function applyDecision(p: ProjectRow, d: Decision, adSpendJpy: number): Pr
       return null;
     }
     if (!gate) {
-      await autoImprove(projectId, d);
+      await improveFromJudge(p, d);
       return null;
     }
     const blocked = gate.reason;
@@ -3384,8 +3383,29 @@ export async function planImprove(projectId: number, instruction: string, check?
   if (gate) return { kind: "blocked", detail: gate.reason };
   // 動くツールの直しは、だれが作ったツールでも、クラウドの Claude Code（ルーティン）に頼む（12/6 に運営者が決めた。API で AI がツール全体を書き直すと1回 約90円かかり、
   // チェックで落ちてルーティンに回ると二重にかかっていた。品質もルーティンのほうがよい）。ルーティンにつながっていない・設定でオフ・止めるスイッチのときは、これまでどおり AI が直す
-  if (p.kind === "tool" && routineImproveTurn()) return improveByRoutine(p, instruction, check, taskId);
+  // ルーティンが使えないときも、API で AI にツールを書き直させない（12/15 に運営者が決めた。improveFromJudge）
+  if (p.kind === "tool") return routineImproveTurn() ? improveByRoutine(p, instruction, check, taskId) : { kind: "blocked", detail: ROUTINE_OFF };
   return autoImprove(projectId, { next_action: instruction, check } as Decision);
+}
+
+const ROUTINE_OFF = "ツールの直しを頼むクラウドの Claude Code（ルーティン）が使えない（設定でオフ・止めるスイッチ・つながっていない）ため";
+
+// 判断（撤退・継続の判断）で「改善して再挑戦」になったときの、自動の改善
+// ツールは、だれが作ったものでも、クラウドの Claude Code（ルーティン）に頼む（12/15 に運営者が決めた。前はここだけ、API で AI がツール全体を1回で書き直していて、
+// 直近14日の自動の改善7回がすべてそうだった。#101（三塁手30人連続アウト。Claude Code で作り込んだ約7.7万文字のツール）は、当たったあとの判断で GPT が書き直そうとして時間切れになった。
+// 成功していれば、チェックを通った書き直しが、当たっている作品と自動で差し替わるところだった）。入れたあと、チェックを通れば、朝の計画の直しと同じく人の承認なしで差し替える
+// ルーティンが使えないときは、書き直さずに今の版のまま集客を続ける（次の判断で、また直すかを決める）。紹介ページ（ツールでない案件）は、これまでどおり AI が直す
+export async function improveFromJudge(p: ProjectRow, d: Decision) {
+  if (p.kind !== "tool") {
+    await autoImprove(p.id, d);
+    return;
+  }
+  if (routineImproveTurn()) {
+    improveByRoutine(p, d.next_action, d.check, undefined, "判断");
+    return;
+  }
+  setStage(p.id, "live");
+  logEvent(p.id, "system", "collect", `改善の判断でしたが、${ROUTINE_OFF}、ツールは書き直さずに今の版のまま集客を続けます: ${d.next_action}`);
 }
 
 // 朝の計画の直しを、ルーティンに頼めるか
@@ -3396,14 +3416,15 @@ export function routineImproveTurn(): boolean {
 
 // 朝の計画の直しを、ルーティンへの開発待ちにする。答え合わせ（予想・見る数字・いつ判断するか）は、頼む時に決めて開発待ちに残し、差し替えた時から始める
 // 入れたあと、チェックを通れば、自動の改善と同じく人の承認なしで差し替える（prepareLp の improve。publishImproved）
-function improveByRoutine(p: ProjectRow, instruction: string, check?: unknown, taskId?: number): ImproveOutcome {
+// by: だれが決めた直しか（朝の計画・判断。案件の経過と承認待ちの文に出す）
+function improveByRoutine(p: ProjectRow, instruction: string, check?: unknown, taskId?: number, by: "朝の計画" | "判断" = "朝の計画"): ImproveOutcome {
   const before = p.public_version ?? p.lp_version;
   const plan = parseCheck(check, p, instruction, before);
   const design = lastDevDesign(p.id) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください。ツールの目的は、案件の名前と、依頼文の作るときの決まりから読み取ります）";
-  addApproval(p.id, "dev", `「${p.title}」のツールを、朝の計画の指示で直す`,
-    `朝の計画が決めた直しを、クラウドの Claude Code（ルーティン）に頼みます: ${instruction}。入れたあと、チェックを通れば、人の承認なしで公開中の版と差し替えます（その場で AI を呼ぶツールのコードが変わるときは、人の承認に回します）。入れるまでは、今の版のまま集客を続けます。`.slice(0, 600),
+  addApproval(p.id, "dev", `「${p.title}」のツールを、${by}の指示で直す`,
+    `${by}が決めた直しを、クラウドの Claude Code（ルーティン）に頼みます: ${instruction}。入れたあと、チェックを通れば、人の承認なしで公開中の版と差し替えます（その場で AI を呼ぶツールのコードが変わるときは、人の承認に回します）。入れるまでは、今の版のまま集客を続けます。`.slice(0, 600),
     { design, instruction, improve: { plan }, ...(taskId ? { plan_task_id: taskId } : {}) });
-  logEvent(p.id, "ai", "dev-design", `朝の計画の直しを、クラウドの Claude Code（ルーティン）に頼みました: ${instruction.slice(0, 200)}`);
+  logEvent(p.id, "ai", "dev-design", `${by}の直しを、クラウドの Claude Code（ルーティン）に頼みました: ${instruction.slice(0, 200)}`);
   return { kind: "held", detail: "ツールの直しを、クラウドの Claude Code（ルーティン）に頼んだ（入れたあと、チェックを通れば自動で差し替える）" };
 }
 
