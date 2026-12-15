@@ -124,3 +124,19 @@ test("動画付きの宣伝: 出せないとき（キーがない・確かめを
     assert.deepEqual(posts(long), []);
   });
 });
+
+test("動画付きの宣伝: 出した時刻は、送れた時刻にする（送る前に付けた時刻のままにしない。PR #425 の協議の指摘）", async () => {
+  saveSettings({ lpBaseUrl: "https://example.com" });
+  await withKey(async () => {
+    const pid = addProject("出した時刻");
+    addVideo(pid, 1);
+    const b = fakeBuffer();
+    const f = (async (...a: Parameters<typeof b.f>) => {
+      db().prepare("UPDATE sns_posts SET posted_at = '2000-01-01 00:00:00' WHERE project_id = ?").run(pid);
+      return b.f(...a);
+    }) as typeof b.f;
+    assert.ok(await postVideoPromo(pid, { fetch: f, sleep: async () => {} }));
+    const at = db().prepare("SELECT posted_at FROM sns_posts WHERE project_id = ?").pluck().get(pid) as string;
+    assert.ok(at > "2026-01-01", at);
+  });
+});

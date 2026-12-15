@@ -407,8 +407,9 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   const { id, link } = made;
   // 予約した観測の1件の識別子（予約したときだけ。予約していない呼び出しは、確定も取り消しもしない。PR #425 のレビューの指摘）
   let holdToken: string | null = null;
-  const drop = (why: string) => {
-    if (holdToken) settleObserve(holdToken, false, null);
+  // unsure: 送信の途中で失敗した（相手が受け取ったあとに通信が切れたこともある）。予約は外さず、送れたかもしれないとして7日数える（PR #425 の協議の指摘）
+  const drop = (why: string, unsure = false) => {
+    if (holdToken) settleObserve(holdToken, unsure, null);
     db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
     return skip(why);
   };
@@ -424,10 +425,11 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   } catch (e) {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
     record(0, msg);
-    return drop(msg);
+    return drop(msg, true);
   }
   // 投稿の行の書き込みと、観測の1件の予約の確定は、1つのまとまりで行う（書き込みに失敗しても、送れた投稿のぶんの枠は空けない。PR #425 のレビューの指摘）
-  savePosted(holdToken, () => db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ? WHERE id = ?").run(posted.url, posted.bufferId ?? null, id), posted.url ?? null);
+  // 投稿の時刻は、送れた時刻にする（送る前に「出した」にした時刻のままだと、観測の1件が実際の投稿から7日たつ前に空く。PR #425 の協議の指摘）
+  savePosted(holdToken, () => db().prepare("UPDATE sns_posts SET post_url = ?, buffer_post_id = ?, posted_at = datetime('now') WHERE id = ?").run(posted.url, posted.bufferId ?? null, id).changes, posted.url ?? null);
   record(posted.costUsd, null);
   if (posted.note) logEvent(p.id, "system", "sns-auto", posted.note.slice(0, 300));
   logEvent(p.id, "ai", "sns-post", `${def.label}に動画付きで自動で投稿: ${text.slice(0, 60)}…${posted.url ? ` ${posted.url}` : ""}`);
@@ -509,6 +511,7 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
   }
   // 送っているかを外側の try で囲み、観測の1件の予約・確定が例外になっても、X の送信中の印を必ず外す（PR #425 のレビューの指摘）
   let sent = false;
+  let unsure = false;
   // 予約した観測の1件の識別子（予約したときだけ。予約できなかった呼び出しは、ほかの呼び出しの予約を消さない。PR #425 のレビューの指摘）
   let holdToken: string | null = null;
   try {
@@ -524,6 +527,8 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
       posted = await def.post(draft.text, link);
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+      // 送信の途中で失敗した（相手が受け取ったあとに通信が切れたこともある）ので、観測の1件の予約は外さず、送れたかもしれないとして7日数える（PR #425 の協議の指摘）
+      unsure = true;
       record(0, msg);
       logEvent(p.id, "system", "sns-auto-error", msg);
       if (hint) throw new Error(msg);
@@ -534,7 +539,7 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
     // 自動の投稿は画像・動画を付けないので、添付は文字だけ（効いた手の集計の添付の型。提案箱 #175）
     // 投稿の行の書き込みと、観測の1件の予約の確定は、1つのまとまりで行う
     savePosted(holdToken, () =>
-      db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id),
+      db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now'), post_url = ?, buffer_post_id = ?, media = COALESCE(media, 'none') WHERE id = ?").run(posted.url, posted.bufferId ?? null, draft.id).changes,
       posted.url ?? null);
     // 実際にかかった費用で記録する（Buffer 経由の X は 0。bufferPost.ts）
     record(posted.costUsd ?? def.costUsd, null);
@@ -545,7 +550,7 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
   } finally {
     try {
       // 送らなかったときだけ予約を外す（送れたあとは、savePosted が確定する）
-      if (!sent && holdToken) settleObserve(holdToken, false, null);
+      if (!sent && holdToken) settleObserve(holdToken, unsure, null);
     } finally {
       if (platform === "x") xSending.delete(p.id);
     }
@@ -556,11 +561,12 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
 // 書き込みに失敗したら、行には URL が入らないので、予約を「送れたが URL が分からない」として確定し、7日の間、観測の1件に数える（送れた投稿のぶん、枠を空けない）
 // その確定にも失敗したときは、予約を消さずに残す（結果を確定できていない予約も、7日の間、観測の1件に数える）
 // 予約していない呼び出し（止めていない組）は、行だけを書く
-function savePosted(holdToken: string | null, write: () => void, url: string | null) {
+// write は書いた行の数を返す。送っている間に行が消えていた（0件）ときは、投稿は数えられないので、URL があっても予約を「URL の分からない送れた投稿」として残す（PR #425 の協議の指摘）
+function savePosted(holdToken: string | null, write: () => number, url: string | null) {
   try {
     db().transaction(() => {
-      write();
-      if (holdToken) settleObserve(holdToken, true, url);
+      const changed = write();
+      if (holdToken) settleObserve(holdToken, true, changed > 0 ? url : null);
     })();
   } catch (e) {
     try {

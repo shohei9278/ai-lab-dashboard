@@ -167,18 +167,21 @@ test("送れたあと投稿の行の書き込みに失敗しても、観測の1�
   assert.equal(postAllowed("threads", "promo", pid), false);
 });
 
-test("送れなかったときは予約を外す。予約・確定の書き込みが例外になっても、X の送信中の印は残さない（PR #425 のレビューの指摘）", async () => {
+test("送信が例外になったときは、送れたかもしれないとして予約を7日残す（PR #425 の協議の指摘）。予約・確定の書き込みが例外になっても、X の送信中の印は残さない（PR #425 のレビューの指摘）", async () => {
   reset();
   const pid = publicProject();
   for (let i = 0; i < 10; i++) post(pid, "x", 1, 0, "-10 days");
   assert.equal(promoStops().length, 1);
   draft(pid, "x");
-  // 送るのに失敗したら、予約を外す
-  await withPost("x", () => { throw new Error("rate limited"); }, async () => {
+  // 送る途中で例外になったら、相手が受け取ったあとに通信が切れたこともあるので、予約を外さず、送れたかもしれないとして7日数える
+  await withPost("x", () => { throw new Error("socket hang up"); }, async () => {
     assert.equal(await postPromo(pid, "x", ""), null);
   });
-  assert.deepEqual(holds(), []);
+  assert.equal(holds().length, 1);
+  assert.equal(holds()[0].used, 1);
+  assert.equal(promoObserveLeft("x", "play"), 0);
   assert.equal(xSendingSet().has(pid), false);
+  db().exec("DELETE FROM promo_observe_holds");
   // 予約の書き込みが例外になっても、印を外す
   db().exec("CREATE TEMP TRIGGER fail_hold BEFORE INSERT ON promo_observe_holds BEGIN SELECT RAISE(ABORT, 'locked'); END");
   try {
@@ -189,8 +192,8 @@ test("送れなかったときは予約を外す。予約・確定の書き込�
     db().exec("DROP TRIGGER fail_hold");
   }
   assert.equal(xSendingSet().has(pid), false);
-  // 送らなかったときの予約の取り消しが例外になっても、印を外す
-  db().exec("CREATE TEMP TRIGGER fail_release BEFORE DELETE ON promo_observe_holds BEGIN SELECT RAISE(ABORT, 'locked'); END");
+  // 送れたか分からないときの予約の確定が例外になっても、印を外す
+  db().exec("CREATE TEMP TRIGGER fail_release BEFORE UPDATE ON promo_observe_holds BEGIN SELECT RAISE(ABORT, 'locked'); END");
   try {
     await withPost("x", () => { throw new Error("rate limited"); }, async () => {
       await assert.rejects(postPromo(pid, "x", ""), /locked/);
@@ -249,4 +252,20 @@ test("送れたあと、投稿の結果の保存と予約の確定が両方失�
   db().prepare("UPDATE promo_observe_holds SET created_at = datetime('now', '-2 hours')").run();
   assert.equal(promoObserveLeft("threads", "play"), 0);
   assert.equal(postAllowed("threads", "promo", pid), false);
+});
+
+test("送っている間に投稿の行が消えていたら、URL があっても予約を消さず、7日数える（PR #425 の協議の指摘）", async () => {
+  reset();
+  const pid = publicProject();
+  for (let i = 0; i < 10; i++) post(pid, "threads", 1, 0, "-10 days");
+  assert.equal(promoStops().length, 1);
+  const id = draft(pid, "threads");
+  await withPost("threads", () => {
+    db().prepare("DELETE FROM sns_posts WHERE id = ?").run(id);
+    return { url: "https://threads.net/p/2" } as never;
+  }, async () => {
+    await postPromo(pid, "threads", "");
+  });
+  assert.deepEqual(holds(), [{ post_id: id, used: 1 }]);
+  assert.equal(promoObserveLeft("threads", "play"), 0);
 });
