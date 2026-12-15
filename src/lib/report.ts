@@ -7,6 +7,7 @@ import { NOTE_TOPICS, addNote, type NoteTopic } from "./notes";
 import { headline, endReasons, rankings } from "./experiment";
 import { jstDateTime } from "./format";
 import { BOTTLENECK_LABEL, GOAL_LABEL, planProgress, recentPlans } from "./plan";
+import { xPlayTextOnlyLine } from "./postStats";
 
 // 週のまとめ: 1週間の数字と動きをAIがまとめ、実験メモに残すとよい気づきも出す（気づきは、社内の知見に自動で入れる）
 // 11/28 に運営者が、発信用の下書き（運営者の個人の X の「実験ログ」・note の記事）はやめると決めた（note の記事は記事のルーティンが書くため）
@@ -63,6 +64,7 @@ export function gather(start: string) {
     `今週のAI費用（目的別）:\n${cost.map((c) => `- ${c.purpose}: ${c.n}回・${Math.round(c.usd * s.usdJpy)}円`).join("\n") || "（なし）"}`,
     `成果1件あたりの費用（累計）: ${ce.perConversion === null ? "成果なし" : `${Math.round(ce.perConversion)}円`}（AI ${Math.round(ce.aiJpy)}円＋広告 ${Math.round(ce.adJpy)}円、成果 ${ce.conversions}件）`,
     `アイデア出しのAI別の成績（累計）:\n${authors.join("\n") || "（なし）"}`,
+    xPlayTextOnlyLine(7), // 動画付きを既定にした X×遊ぶツールの宣伝に、文字だけがどれだけ残ったか（提案箱 #227）
     `今週のSNS投稿:\n${posts.map((x) => `- ${x.title}: 「${x.text.slice(0, 50)}…」訪問${x.visits} 成果${x.conversions}`).join("\n") || "（なし）"}`,
     `毎日の計画（AIが毎朝決めたネックと、予定・目標の達成）:\n${recentPlans(7).map((pl) => { const g = planProgress(pl); return `- ${pl.day}: ${BOTTLENECK_LABEL[g.content.bottleneck].split("（")[0]}・${g.content.focus}・予定 ${g.done}/${g.total}件・目標 ${g.goals.map((x) => `${GOAL_LABEL[x.metric]} ${x.actual}/${x.target}`).join("・")}`; }).join("\n") || "（なし）"}`,
     `今週書かれた実験メモ:\n${notes.map((n) => `- ${n.title}（${n.certainty}）`).join("\n") || "（なし）"}`,

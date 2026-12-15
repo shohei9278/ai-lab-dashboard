@@ -83,6 +83,7 @@ export type TaskRow = {
   angle: string | null; reason: string | null; status: TaskStatus; result: string | null; result_url: string | null; done_at: string | null;
   angle_type: string | null; likes: number | null; replies: number | null; reposts: number | null; reactions_at: string | null;
   human_review: string | null; human_note: string | null; plain_facts: string | null; improve_check: string | null; lessons: string | null;
+  text_only_reason: string | null; // 朝会で確かめた、遊ぶツールの X の宣伝を文字だけで出す例外（JSON。TextOnly）。表示用の reason とは別に持つ
 };
 export const TASK_KIND_LABEL: Record<TaskKind, string> = { promo: "宣伝の投稿", plain: "普通の投稿", improve: "ページを直す" };
 
@@ -501,7 +502,7 @@ type PlanOut = PlanContent & {
   research?: { question?: unknown; why?: unknown; how?: unknown; project_id?: unknown } | null;
   trials?: unknown; // 試し（trials.ts の addTrials）
   trial_results?: unknown; // 判定日時が来た試しの結論（trials.ts の applyTrialResults）
-  tasks: { time: string; kind: TaskKind; platform?: string; project_id?: number; type?: string; angle: string; reason: string; check?: unknown; lessons?: unknown }[];
+  tasks: { time: string; kind: TaskKind; platform?: string; project_id?: number; type?: string; angle: string; reason: string; text_only_reason?: unknown; check?: unknown; lessons?: unknown }[];
 };
 
 const isPlanOut = (v: unknown): v is PlanOut =>
@@ -628,7 +629,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 「効いた手の集計」で訪問・反応が多い組み合わせ（場所・時間帯・切り口の型）を多めに使う。ただし件数が少ないうちは決めつけず、まだ試していない組み合わせも毎日少し混ぜる（1日の投稿の3割くらい）
 - 宣伝先の配分（どの場所に、どの型の案件の宣伝を出すか）は、訪問の平均ではなく、「宣伝の投稿の成績（場所×案件の型）」の直近14日の利用数（事前登録LPなら登録数）と利用率で決める。直近14日で登録・利用が2件以上出た場所×型は、週の件数を決めずに増やしてよい（1成果あたりの費用と、増やしたあとの1投稿あたりの成果を見て決める。運営者が止めている場所は、材料に許しが書いてある分だけ）。件数が少ないので偶然の可能性も高く、決めつけない
 - 返信・フォロー・いいねなど、他人への働きかけの予定は入れない
-形式: {"bottleneck":"reach","evidence":"根拠の数字","certainty":"low|mid|high","review":"振り返り","focus":"今日の方針を1文で","goals":[{"metric":"visits","target":数,"why":"理由"}],"prediction":{"visits":数,"conversions":数,"why":"理由"},"post_mix":"場所ごとの投稿の数と理由","pause_new":false,"pause_reason":"休む理由（休まないなら空）","idea_note":"","idea_aim":{"aim":"spread","why":"理由"} または null,"requests":[{"title":"短い題","how":"具体的な手順","why":"根拠"}],"voice":"ひとこと","voice_effects":[],"research":{"question":"","why":"","how":"","project_id":null} または null,"replies":[{"id":提案の番号,"reply":"返事"}],"trials":[],"trial_results":[],"tasks":[{"time":"HH:MM","kind":"promo|plain|improve","platform":"x|threads|bluesky","project_id":番号,"type":"切り口の型","angle":"切り口・話題・直す内容","reason":"理由","check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"lessons":[{"id":教訓の番号,"change":"その教訓を見て、この予定をどう変えたか"}]（教訓を見て変えたときだけ）}]}`,
+形式: {"bottleneck":"reach","evidence":"根拠の数字","certainty":"low|mid|high","review":"振り返り","focus":"今日の方針を1文で","goals":[{"metric":"visits","target":数,"why":"理由"}],"prediction":{"visits":数,"conversions":数,"why":"理由"},"post_mix":"場所ごとの投稿の数と理由","pause_new":false,"pause_reason":"休む理由（休まないなら空）","idea_note":"","idea_aim":{"aim":"spread","why":"理由"} または null,"requests":[{"title":"短い題","how":"具体的な手順","why":"根拠"}],"voice":"ひとこと","voice_effects":[],"research":{"question":"","why":"","how":"","project_id":null} または null,"replies":[{"id":提案の番号,"reply":"返事"}],"trials":[],"trial_results":[],"tasks":[{"time":"HH:MM","kind":"promo|plain|improve","platform":"x|threads|bluesky","project_id":番号,"type":"切り口の型","angle":"切り口・話題・直す内容","reason":"理由","text_only_reason":{"kind":"video_failed|video_cap","note":"遊ぶツールの X の宣伝を動画なしで出す理由（そのときだけ）"},"check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"lessons":[{"id":教訓の番号,"change":"その教訓を見て、この予定をどう変えたか"}]（教訓を見て変えたときだけ）}]}`,
       user: material + opinionsText(opinions),
       validate: isPlanOut,
     });
@@ -652,6 +653,10 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   let xPlayLeft = xPlayPromoLeft();
   // 公開の予約の前後60分にある投稿の予定は、公開の60分あとにずらす（その日の投稿してよい時間を過ぎるなら外す。12/5 に運営者が決めた）
   const publishes = scheduledPublishesOn(now.day).map((x) => x.at);
+  // 文字だけの例外を確かめた予定（表示用の reason とは別に、plan_tasks.text_only_reason に残す）
+  const verifiedTextOnly = new Map<object, string>();
+  // angle は、保存するときと同じ形（先頭300文字）に先にそろえる（動画の予定の数え方・文字だけの判定・保存で、同じ値を見るように。PR #429 のレビューの指摘）
+  for (const t of out.tasks) t.angle = String(t.angle ?? "").slice(0, 300);
   for (const t of out.tasks) {
     if ((t.kind !== "promo" && t.kind !== "plain") || !isStr(t.time) || !/^\d{2}:\d{2}$/.test(t.time)) continue;
     // もう過ぎた時刻の予定は、ずらさない（下の決まりで外れる。ずらして残さないように。PR #316 の ai-review の指摘）
@@ -661,30 +666,71 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     t.reason = `${String(t.reason ?? "")}（公開の予約と重ならないよう、${t.time}から${r.hm ?? "今日の予定の外"}にずらした）`;
     t.time = r.hm ?? "";
   }
-  const tasks = out.tasks.filter((t) => {
+  // 予定に入れてよいか（時刻・場所・案件・文字だけの例外の種別など）。枠（改善の回数・X の例外の残り・安全装置・30件）はここでは取らない
+  const allowed = (t: PlanOut["tasks"][number]): boolean => {
     if (!/^\d{2}:\d{2}$/.test(t.time) || t.time <= now.hm) return false;
     if (t.kind === "improve") {
       // 判断からの改善と同じ条件（承認モード・ツールの変更・改善の回数・予算など）に合わない案件は、予定に入れない
       const lp = liveProjects().find((x) => x.id === Number(t.project_id));
-      if (!lp || improves >= 1 || improveBlocked(lp)) return false;
-      improves++;
-      return true;
+      return !!lp && !improveBlocked(lp);
     }
     if (t.kind !== "promo" && t.kind !== "plain") return false;
     const h = Number(t.time.slice(0, 2));
     if (h < POST_START || h >= POST_END || !t.platform || !platforms.has(t.platform)) return false;
     if (t.kind === "promo" && !live.has(Number(t.project_id))) return false;
     if (!postAllowed(t.platform, t.kind, t.kind === "promo" ? Number(t.project_id) : null)) return false;
-    if (t.kind === "promo" && t.platform === "x" && xPlayExempt) {
-      if (xPlayLeft <= 0) return false;
-      xPlayLeft--;
+    // 遊ぶツールの X の宣伝を動画なしで出すときは、例外の種別が要り、その根拠を記録と数字で確かめる。確かめられなければ差し戻す（予定から外す。提案箱 #227）
+    if (xPlayTextOnly(t)) {
+      // 作る本数の上限（video_cap）は、ほかの予定の枠が決まってから下で確かめる（ここで外れる動画の予定を数えないように。PR #429 のレビューの指摘）
+      const v = checkTextOnly(Number(t.project_id), t.text_only_reason, null);
+      if (!v.ok) {
+        rejectTextOnly(t, v.why);
+        return false;
+      }
+      // 確かめた例外は、表示用の reason とは別に持つ（出したときの記録は、こちらだけを見る。runTask）
+      verifiedTextOnly.set(t, v.value);
     }
-    const n = (perPlatform.get(t.platform) ?? 0) + 1;
-    const q = safetyQuota(t.platform);
-    if (q.used + n > q.cap) return false;
-    perPlatform.set(t.platform, n);
     return true;
-  }).slice(0, 30);
+  };
+  // 枠を取る（取れなければ予定に入れない）
+  let keptCount = 0;
+  const takeSlot = (t: PlanOut["tasks"][number]): boolean => {
+    if (keptCount >= 30) return false;
+    if (t.kind === "improve") {
+      if (improves >= 1) return false;
+      improves++;
+      keptCount++;
+      return true;
+    }
+    const platform = t.platform!;
+    const exempt = t.kind === "promo" && platform === "x" && xPlayExempt;
+    if (exempt && xPlayLeft <= 0) return false;
+    const n = (perPlatform.get(platform) ?? 0) + 1;
+    const q = safetyQuota(platform);
+    if (q.used + n > q.cap) return false;
+    if (exempt) xPlayLeft--;
+    perPlatform.set(platform, n);
+    keptCount++;
+    return true;
+  };
+  // 上限（video_cap）の文字だけの例外は、まだ確かめ終わっていないので、ほかの予定（動画の予定を含む）に先に枠を渡す。
+  // 先に並んだ例外が枠を取り、あとで例外も外れて、動画付きで出せた枠が空くのを防ぐ（PR #429 のレビューの指摘）
+  const isCapException = (t: PlanOut["tasks"][number]) => parseTextOnly(verifiedTextOnly.get(t) ?? null)?.kind === "video_cap";
+  const candidates = out.tasks.filter(allowed);
+  const kept = new Set(candidates.filter((t) => !isCapException(t) && takeSlot(t)));
+  // 上限の例外は、実際に予定に残った、その場で動画を作る予定の数（＋今日作った本数）で確かめる。届かなければ外し、届けば残りの枠に入れる
+  const plannedVideos = [...kept].filter(isOnDemandVideo).length;
+  for (const t of candidates) {
+    if (!isCapException(t)) continue;
+    const v = checkTextOnly(Number(t.project_id), t.text_only_reason, plannedVideos);
+    if (!v.ok) {
+      verifiedTextOnly.delete(t);
+      rejectTextOnly(t, v.why);
+      continue;
+    }
+    if (takeSlot(t)) kept.add(t);
+  }
+  const tasks = out.tasks.filter((t) => kept.has(t));
 
   const bottleneck = (Object.keys(BOTTLENECK_LABEL) as Bottleneck[]).includes(out.bottleneck) ? out.bottleneck : "other";
   const content: PlanContent = {
@@ -719,10 +765,10 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   })();
   // 朝会に渡した教訓の番号だけを受け付ける（PR #211 の ai-review の指摘）
   const shownLessons = new Set(activeLessons().slice(0, 10).map((l) => l.id));
-  const ins = conn.prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, project_id, angle, reason, angle_type, plain_facts, improve_check, lessons) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const ins = conn.prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, project_id, angle, reason, angle_type, plain_facts, improve_check, lessons, text_only_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   for (const t of tasks) {
     const type = t.kind === "improve" ? null : isAngleType(t.type) ? t.type : "other";
-    ins.run(id, t.time, t.kind, t.kind === "improve" ? null : t.platform, t.kind === "plain" ? null : Number(t.project_id), String(t.angle ?? "").slice(0, 300), String(t.reason ?? "").slice(0, 300), type, t.kind === "plain" ? numbersAtPlan : null, t.kind === "improve" ? checkJson(t.check) : null, lessonsJson(t.lessons, shownLessons));
+    ins.run(id, t.time, t.kind, t.kind === "improve" ? null : t.platform, t.kind === "plain" ? null : Number(t.project_id), t.angle, String(t.reason ?? "").slice(0, 300), type, t.kind === "plain" ? numbersAtPlan : null, t.kind === "improve" ? checkJson(t.check) : null, lessonsJson(t.lessons, shownLessons), verifiedTextOnly.get(t) ?? null);
   }
   // 試し（判定日時と見る数字・下限）と、判定日時が来た試しの結論
   applyTrialResults(out.trial_results, due, model);
@@ -924,7 +970,68 @@ export function mediaPromoRule(): string {
   const readyText = ready.length
     ? `いま、すぐ出せる動画がある案件: ${ready.map((p) => `#${p.id}（${p.title.slice(0, 20)}）`).join("・")}。この案件の動画の宣伝は、動画を作る本数の上限に数えない（X の宣伝の投稿の枠は、ふだんどおり数える）。それ以外の案件は、動画を作ってから出すので1日${VIDEO_ON_DEMAND_PER_DAY}件まで`
     : `いま、すぐ出せる動画がある案件はない（どの案件も、動画を作ってから出すので1日${VIDEO_ON_DEMAND_PER_DAY}件まで）`;
-  return `X で遊ぶ様子の動画を見せる宣伝（${target}・platform が x・angle に「動画」と書く）は、自動で動画付きで出せる: 確かめを通った動画があれば Buffer で動画付きで出し、なければその場で作ってから出す（作るのは1日${VIDEO_ON_DEMAND_PER_DAY}本まで・1本 約20円。上限を超えた・作れなかったときは運営者への頼み（提案箱）に回る）。${readyText}。画像だけを見せたい宣伝と、X 以外の場所で画像・動画を見せたい宣伝は、自動では出せず、tasks に入れても運営者への頼み（提案箱）に回る。それ以外の自動の投稿は文だけ`;
+  return `X で遊ぶ様子の動画を見せる宣伝（${target}・platform が x・angle に「動画」と書く）は、自動で動画付きで出せる: 確かめを通った動画があれば Buffer で動画付きで出し、なければその場で作ってから出す（作るのは1日${VIDEO_ON_DEMAND_PER_DAY}本まで・1本 約20円。上限を超えた・作れなかったときは運営者への頼み（提案箱）に回る）。${readyText}。画像だけを見せたい宣伝と、X 以外の場所で画像・動画を見せたい宣伝は、自動では出せず、tasks に入れても運営者への頼み（提案箱）に回る。それ以外の自動の投稿は文だけ。${XPLAY_VIDEO_DEFAULT_RULE}`;
+}
+
+// 遊ぶツールの X の宣伝は、動画付きを既定にする（提案箱 #227。動画付きは文字だけの約2倍の訪問だったが、文字だけが半分を占めていた）
+// 文字だけで出すときは、tasks の text_only_reason に例外の種別（kind）と理由（note）を書く。種別の根拠を確かめられなければ予定から外す（createPlan）
+export const TEXT_ONLY_KINDS = { video_failed: "動画を作る・確かめるのに失敗した", video_cap: "今日の動画を作る本数の上限を超える" } as const;
+export type TextOnlyKind = keyof typeof TEXT_ONLY_KINDS;
+export type TextOnly = { kind: TextOnlyKind; note: string };
+// 例外の種別か（継承したプロパティ名などを通さないよう、2つの値とだけ比べる。PR #429 のレビューの指摘）
+export const isTextOnlyKind = (v: unknown): v is TextOnlyKind => v === "video_failed" || v === "video_cap";
+// 例外の理由（note）: 前後の空白を除いて空でない文字列だけ
+const textOnlyNote = (v: unknown): string | null => (isStr(v) && v.trim() ? v.trim().slice(0, 150) : null);
+// 予定が、その場で動画を作って出す X の宣伝か（すぐ出せる動画がない案件で、angle に「動画」と書いたもの）
+function isOnDemandVideo(t: { kind: string; platform?: string; project_id?: number; angle?: unknown }): boolean {
+  return t.kind === "promo" && t.platform === "x" && wantsVideo(String(t.angle ?? "")) && !promoVideo(Number(t.project_id));
+}
+function rejectTextOnly(t: { project_id?: number; angle?: unknown }, why: string) {
+  logEvent(Number(t.project_id), "system", "plan-text-only-rejected", `遊ぶツールの X の宣伝を、動画なしで出す根拠を確かめられないため、予定から外しました（動画付きが既定。${why}）: ${String(t.angle ?? "").slice(0, 100)}`.slice(0, 300));
+}
+// 動画を作る・確かめるのに失敗した記録を、何日前まで見るか
+const TEXT_ONLY_FAIL_DAYS = 7;
+// 案件の記録に、この日数のうちに動画を作る・確かめる・動画の宣伝で出すのに失敗した記録があるか（出す時間の外で残しただけの記録は数えない）
+function videoFailedRecently(projectId: number): boolean {
+  return !!db().prepare(`SELECT 1 FROM events WHERE project_id = ? AND at >= datetime('now', ?) AND (kind = 'play-video-error'
+    OR (kind = 'play-video-promo-ask' AND message NOT LIKE '動画はできましたが%') OR (kind = 'play-video' AND message LIKE '%確かめで残った問題%')) LIMIT 1`)
+    .get(projectId, `-${TEXT_ONLY_FAIL_DAYS} days`);
+}
+// 文字だけの例外を確かめる。plannedVideos: この計画で、その場で動画を作る予定の数（null なら、上限の数はまだ確かめない）
+export function checkTextOnly(projectId: number, raw: unknown, plannedVideos: number | null): { ok: true; value: string } | { ok: false; why: string } {
+  const r = isObj(raw) ? (raw as { kind?: unknown; note?: unknown }) : null;
+  const kind = r && isTextOnlyKind(r.kind) ? r.kind : null;
+  if (!kind) return { ok: false, why: "例外の種別がない" };
+  const note = textOnlyNote(r!.note);
+  if (!note) return { ok: false, why: "例外の理由（note）がない" };
+  // すぐ出せる動画があるなら、作る必要も上限もないので、文字だけにする理由にならない
+  if (promoVideo(projectId)) return { ok: false, why: "すぐ出せる動画がある" };
+  if (kind === "video_failed" && !videoFailedRecently(projectId)) return { ok: false, why: `直近${TEXT_ONLY_FAIL_DAYS}日の案件の記録に、動画を作る・確かめるのに失敗した記録がない` };
+  if (kind === "video_cap" && plannedVideos !== null) {
+    const made = videoOnDemandToday();
+    if (made + plannedVideos < VIDEO_ON_DEMAND_PER_DAY) return { ok: false, why: `今日作った動画 ${made}本・この計画で作る予定 ${plannedVideos}本で、上限（${VIDEO_ON_DEMAND_PER_DAY}本）に届いていない` };
+  }
+  return { ok: true, value: JSON.stringify({ kind, note } satisfies TextOnly) };
+}
+export function parseTextOnly(v: string | null): TextOnly | null {
+  if (!v) return null;
+  try {
+    const o = JSON.parse(v) as unknown;
+    if (!isObj(o) || !isTextOnlyKind(o.kind)) return null;
+    const note = textOnlyNote(o.note);
+    return note ? { kind: o.kind, note } : null;
+  } catch {
+    return null;
+  }
+}
+export const XPLAY_VIDEO_DEFAULT_RULE = "遊ぶツールの案件を X で宣伝するときは、動画付きを既定にする: すぐ出せる動画がある案件は必ず angle に「動画」と書き、ない案件も angle に「動画」と書いて、作ってから出す。文字だけで出してよいのは、その案件の動画を作る・確かめるのに失敗したとき（直近7日の案件の記録にある。kind は video_failed）と、今日の動画を作る本数の上限を超えるとき（すぐ出せる動画がなく、今日作った本数とこの計画で作る予定の本数で上限に届く。kind は video_cap）だけ。そのときは text_only_reason に kind と理由（note）を書く（kind がない・記録や数字で確かめられない予定は外す）";
+
+// 遊ぶツールの X の宣伝を、文字だけで出す予定か（画像・動画を見せたい宣伝は、ここでは数えない。自動で動画付きにできる日だけ。できない日は文字だけが当たり前なので、理由を求めない）
+export function xPlayTextOnly(t: { kind: string; platform?: string; project_id?: number; angle?: unknown }): boolean {
+  if (t.kind !== "promo" || t.platform !== "x" || !t.project_id) return false;
+  const p = db().prepare("SELECT kind, aim FROM projects WHERE id = ?").get(Number(t.project_id)) as Pick<ProjectRow, "kind" | "aim"> | undefined;
+  if (!p || projectType(p) !== "play") return false;
+  return !wantsMedia(String(t.angle ?? "")) && xVideoAutoOn(Number(t.project_id));
 }
 
 // 画像・動画を付けた宣伝を、運営者に頼む（提案箱。案件の画面の「遊ぶ様子の動画」から落として、手で投稿してもらう）
@@ -996,6 +1103,12 @@ export async function runTask(t: TaskRow): Promise<TaskResult> {
     // 効いた手の集計のため、投稿にも切り口の型を付ける
     // 行の番号で探す（URL が返らなかった投稿は専用リンクが返るので、URL では見つからない。提案箱 #172）
     if (t.angle_type) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(t.angle_type, posted.id);
+    // 朝会で確かめた文字だけの例外がある予定で、実際に X へ文字だけで出たときだけ、その理由を案件の記録に残す（提案箱 #227）
+    const only = parseTextOnly(t.text_only_reason);
+    const sp = only ? db().prepare("SELECT platform, status, media FROM sns_posts WHERE id = ?").get(posted.id) as { platform: string; status: string; media: string | null } | undefined : undefined;
+    if (only && sp?.platform === "x" && sp.status === "posted" && sp.media === "none") {
+      logEvent(t.project_id, "ai", "x-text-only", `遊ぶツールの X の宣伝を、文字だけで出しました。理由: ${TEXT_ONLY_KINDS[only.kind]}${only.note ? `（${only.note}）` : ""}${posted.url ? ` ${posted.url}` : ""}`.slice(0, 300));
+    }
     const text = (db().prepare("SELECT text FROM sns_posts WHERE id = ?").get(posted.id) as { text: string } | undefined)?.text ?? "";
     return { status: "done", result: text, url: posted.url };
   }

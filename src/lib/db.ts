@@ -1000,6 +1000,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["lessons", "restored_at", "TEXT"], // 運営者が保留を戻した日時（そのあとに新しい結果が出るまで、見直さない）
   ["lessons", "review_note", "TEXT"], // 前回の見直しで決めたことと理由（維持も含む）
   ["lessons", "reviewed_decided", "INTEGER"], // 前回の見直し・運営者が戻したときの、結果の出た使い方の数（これより増えたら、もう一度見直す）
+  ["plan_tasks", "text_only_reason", "TEXT"], // 朝会で確かめた、遊ぶツールの X の宣伝を文字だけで出す例外（JSON {kind, note}。提案箱 #227）。表示用の reason とは別に持ち、出したときの記録はこちらだけを見る
   ["plan_tasks", "lessons", "TEXT"], // 朝会の予定に付いた教訓の使い方（JSON。実行して変えた先が決まったら lesson_uses に残す。lessons.ts）
   ["lessons", "fact", "TEXT"], // 観測した事実（数字など）
   ["lessons", "interpretation", "TEXT"], // 仮の解釈
