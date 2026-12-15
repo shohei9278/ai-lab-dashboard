@@ -51,3 +51,27 @@ export function showcaseNumbers(): ShowcaseNumbers {
     routines: showcaseRoutineStats(),
   };
 }
+
+// 概要ページの上の数字の欄（12/15 に運営者が決めた）
+// 前は totals（AIの案だけ）を出していたので、運営者の企画から作った #101 の訪問1,800人超が入らず、数字が動かないように見え、
+// 同じページの「分かったこと」（全部の訪問）とも食い違っていた。欄は全部の数字にし、運営者の企画の分を内訳に添える
+// 数字の API（totals・owner）は、ポートフォリオが読むので変えない
+export type ShowcaseTile = { label: string; value: string; sub?: string };
+export function showcaseTiles(n: Pick<ShowcaseNumbers, "totals" | "owner">): ShowcaseTile[] {
+  const t = n.totals;
+  const o = n.owner;
+  const num = (x: number) => x.toLocaleString("ja-JP");
+  const yen = (x: number) => `${Math.round(x).toLocaleString("ja-JP")}円`;
+  const withOwner = (label: string, ai: number, owner: number, unit: string): ShowcaseTile =>
+    ({ label, value: `${num(ai + owner)}${unit}`, ...(owner > 0 ? { sub: `うち運営者の企画 ${num(owner)}${unit}` } : {}) });
+  const conversions = t.conversions + o.conversions;
+  return [
+    { label: "AIが出したアイデア", value: `${num(t.ideas)}件` },
+    withOwner("進めた案件", t.projects, o.projects, "件"),
+    withOwner("公開した案件", t.published, o.published, "件"),
+    withOwner("訪問（累計）", t.visits, o.visits, "人"),
+    withOwner("登録・利用（累計）", t.conversions, o.conversions, "件"),
+    // AI の費用は、全部の呼び出し（運営者の企画の作品を作った分も入る）なので、成果1件も全部の登録・利用で割る
+    { label: "AI費用（累計）", value: yen(t.aiCostJpy), ...(conversions > 0 ? { sub: `成果1件 ${yen(t.aiCostJpy / conversions)}` } : {}) },
+  ];
+}

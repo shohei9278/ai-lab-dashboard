@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { showcaseNumbers } from "../src/lib/showcaseNumbers";
+import { showcaseNumbers, showcaseTiles } from "../src/lib/showcaseNumbers";
 import { showcaseProjects } from "../src/lib/showcase";
 import { OWNER_IDEA } from "../src/lib/models";
 import { GET } from "../src/app/api/showcase/numbers/route";
@@ -44,4 +44,25 @@ test("公開の数字: 運営者の企画の案件は totals（AIの案）に入
   assert.equal(card.author, null);
   assert.equal(card.authorLabel, "運営者の企画");
   assert.equal(card.owner, true);
+});
+
+test("概要ページの上の数字の欄: 全部の数字にして、運営者の企画の分を内訳に添える（12/15 に運営者が決めた。数字の API は変えない）", () => {
+  const tiles = showcaseTiles({
+    totals: { ideas: 309, projects: 63, published: 48, visits: 727, conversions: 187, aiCostJpy: 49266, perConversionJpy: 248 },
+    owner: { projects: 2, published: 1, visits: 1896, conversions: 1786 },
+  });
+  assert.deepEqual(tiles, [
+    { label: "AIが出したアイデア", value: "309件" },
+    { label: "進めた案件", value: "65件", sub: "うち運営者の企画 2件" },
+    { label: "公開した案件", value: "49件", sub: "うち運営者の企画 1件" },
+    { label: "訪問（累計）", value: "2,623人", sub: "うち運営者の企画 1,896人" },
+    { label: "登録・利用（累計）", value: "1,973件", sub: "うち運営者の企画 1,786件" },
+    { label: "AI費用（累計）", value: "49,266円", sub: "成果1件 25円" },
+  ]);
+  // 運営者の企画がなければ、内訳は付けない。登録・利用が0なら、成果1件は出さない
+  const none = showcaseTiles({
+    totals: { ideas: 1, projects: 1, published: 0, visits: 3, conversions: 0, aiCostJpy: 100, perConversionJpy: null },
+    owner: { projects: 0, published: 0, visits: 0, conversions: 0 },
+  });
+  assert.deepEqual(none.map((t) => t.sub), [undefined, undefined, undefined, undefined, undefined, undefined]);
 });
