@@ -2191,6 +2191,9 @@ ${toolRules(deep, shortToolPage(p.aim))}
 // given: ここ（Claude Code）で作ったツールのHTML。あれば、AIは書かずに、チェックと動作の確かめだけをする（書き直し・見た目を磨く段は通さない）
 // images: じっくり案件で人が入れた画像（素材）。動作の確かめでも、公開と同じく window.labAssets.images として渡す
 async function buildTool(p: ProjectRow, shotName: string, instruction?: string, prevHtml?: string, given?: string, images?: ToolImages): Promise<{ html: string; review: Review; test: ToolTest; model: string; rewrites: number; deep: { data?: DeepRow[]; fonts: true } | null }> {
+  // ツールのコードは、ルーティン（Claude Code）だけが書く（12/15 に運営者が決めた。prepareLp・improveFromJudge）。ここで API に書かせる道は、もう通らないはずだが、
+  // 新しく呼ぶ所ができても書かないように、ルーティンのツールがないときは止める（下の AI が書く道は、前の作りの名残）
+  if (given === undefined) throw new Error("ツールのコードは、クラウドの Claude Code（ルーティン）が作ります（API の AI には書かせません）");
   let model = given !== undefined ? CLAUDE_CODE : toolModelFor(p);
   const deep = deepContext(p);
   const frame = deep ? { data: deep.data?.rows, fonts: true as const, images } : { fonts: true as const };
