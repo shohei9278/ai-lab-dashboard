@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { planImprove, routineImproveTurn } from "../src/lib/loop";
+import { getProject, improveFromJudge, planImprove, prepareLp, routineImproveTurn } from "../src/lib/loop";
 
 // 朝の計画の、動くツールの直しは、だれが作ったツールでもクラウドの Claude Code（ルーティン）に頼む（12/6 に運営者が決めた）
 const configure = () => {
@@ -57,7 +57,7 @@ test("朝の計画の直し: ルーティンにつながっていれば、AI が
   }
 });
 
-test("朝の計画の直し: ルーティンにつながっていない・設定でオフ・止めるスイッチのときは、ルーティンに頼まない（これまでどおり AI が直す）", () => {
+test("朝の計画の直し: ルーティンにつながっていない・設定でオフ・止めるスイッチのときは、ルーティンに頼まない（AI にも書き直させない。12/15 に運営者が決めた）", async () => {
   const keep = getSettings();
   try {
     unconfigure();
@@ -68,8 +68,60 @@ test("朝の計画の直し: ルーティンにつながっていない・設定
     assert.equal(routineImproveTurn(), false);
     saveSettings({ toolRoutineNormal: true, killSwitch: true });
     assert.equal(routineImproveTurn(), false);
+    // ルーティンが使えないときも、ツールは AI に書き直させず、直しを見送る
+    saveSettings({ toolRoutineNormal: false, killSwitch: false, fullAuto: true });
+    const pid = addLiveTool();
+    const before = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls").get() as { n: number }).n;
+    const r = await planImprove(pid, "結果の画面に、もう一回のボタンを足す");
+    assert.equal(r.kind, "blocked");
+    assert.match(r.detail, /ルーティン）が使えない/);
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM ai_calls").get() as { n: number }).n, before);
+    assert.deepEqual(devs(pid), []);
   } finally {
     unconfigure();
+    saveSettings({ toolRoutineNormal: keep.toolRoutineNormal, killSwitch: keep.killSwitch, fullAuto: keep.fullAuto });
+  }
+});
+
+// 判断で「改善して再挑戦」になったときも、ツールはだれが作ったものでもルーティンに頼む（12/15 に運営者が決めた。前は API で AI がツール全体を書き直していた。#101 で GPT が時間切れ）
+test("判断からの自動の改善: ツールはルーティンへの開発待ちにし、AI を呼ばない。ルーティンが使えなければ、書き直さずに今の版のまま集客を続ける", async () => {
+  const keep = getSettings();
+  try {
+    configure();
+    saveSettings({ toolRoutineNormal: true, killSwitch: false, fullAuto: true });
+    const pid = addLiveTool();
+    const before = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls").get() as { n: number }).n;
+    await improveFromJudge(getProject(pid)!, { decision: "improve", reason: "r", next_action: "結果の画面に、もう一回のボタンを足す", check: { why: "w", part: "結果の画面", metric: "uses", min_visits: 20, days: 3 } } as never);
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM ai_calls").get() as { n: number }).n, before);
+    const d = devs(pid);
+    assert.equal(d.length, 1);
+    assert.match(d[0].proposal, /判断の指示で直す/);
+    assert.equal((JSON.parse(d[0].payload) as { instruction: string }).instruction, "結果の画面に、もう一回のボタンを足す");
+    // ルーティンが使えないとき
+    unconfigure();
+    const off = addLiveTool();
+    await improveFromJudge(getProject(off)!, { decision: "improve", reason: "r", next_action: "直す", check: null } as never);
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM ai_calls").get() as { n: number }).n, before);
+    assert.deepEqual(devs(off), []);
+    assert.equal(getProject(off)!.stage, "live");
+    assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'collect' AND message LIKE '%書き直さずに今の版のまま%'").get(off));
+  } finally {
+    unconfigure();
+    saveSettings({ toolRoutineNormal: keep.toolRoutineNormal, killSwitch: keep.killSwitch, fullAuto: keep.fullAuto });
+  }
+});
+
+test("ツールを作る・直す: ルーティンが使えないときも、AI が書いたツールの直しも、API でツールを書かない（開発待ちにする。12/15 に運営者が決めた）", async () => {
+  const keep = getSettings();
+  try {
+    unconfigure();
+    saveSettings({ toolRoutineNormal: false, killSwitch: false });
+    const pid = addLiveTool();
+    await prepareLp(pid, "結果の画面を大きくする", { keepCore: true, byHuman: true }).catch(() => undefined);
+    // ツールを書く AI（ツール作成）は呼ばない
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE project_id = ? AND purpose = 'ツール作成'").get(pid) as { n: number }).n, 0);
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM lp_versions WHERE project_id = ?").get(pid) as { n: number }).n, 1);
+  } finally {
     saveSettings({ toolRoutineNormal: keep.toolRoutineNormal, killSwitch: keep.killSwitch });
   }
 });

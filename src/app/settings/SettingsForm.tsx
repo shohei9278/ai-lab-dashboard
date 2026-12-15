@@ -202,7 +202,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <input type="checkbox" className="mt-1" checked={v.toolRoutineNormal} onChange={(e) => set("toolRoutineNormal", e.target.checked)} />
             <span>
               通常案件のツールも、ルーティンに作ってもらう
-              <span className="block text-xs text-muted">新しいツールは、全部じっくり案件として、AIが「作り込む所」を書いた設計書を書いて開発待ちにし、ルーティンが作ります（フォント・人が入れる画像・長いコードが使え、大きなデータが要る案は先に人がデータを確かめます）。ルーティンが作ったツールを直すときも、ルーティンに頼みます（作った担当が直す）。AI（Claude Opus・Claude Sonnet・GPT）が前に書いたツールの直しと、自動の改善は、これまでどおりAIが直します。オフにすると、AIが選んだ案だけをじっくり案件にし、ほかのツールはAIが1回で書きます。頼む数は、下の数の範囲です。</span>
+              <span className="block text-xs text-muted">新しいツールは、全部じっくり案件として、AIが「作り込む所」を書いた設計書を書いて開発待ちにし、ルーティンが作ります（フォント・人が入れる画像・長いコードが使え、大きなデータが要る案は先に人がデータを確かめます）。ツールを直すときも、だれが作ったツールでも、朝の計画や判断で決まった自動の改善も、ルーティンに頼みます（12/15 から。AIにツールのコードを1回で書き直させると品質が下がるため）。オフにすると、AIが選んだ案だけをじっくり案件にし、朝の計画・判断からのツールの自動の改善はしません。オフでもAIにツールのコードは書かせず、開発待ちにします。頼む数は、下の数の範囲です。</span>
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm">
