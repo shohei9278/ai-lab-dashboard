@@ -14,6 +14,11 @@ export const SERIES_DROP_RATE = 0.2;
 // 直近の何日（今日を除く）の平均で見るか。いちばん多い日のあとの日だけで見る（いちばん多い日を平均に入れない）
 export const SERIES_RECENT_DAYS = 3;
 
+// 作ったシリーズとして数える案件: 運営者がまだ作ると決めていない「推し」（oshi = 1）は数えず、決めた推しは決めた時刻に作ったものとして数える
+// （loop.ts の spreadMadeToday と同じ数え方。推しのまま止まっている間に、知らせが消えたり、シリーズが止められたりしないように。PR #440 の ai-review の指摘）
+const DECIDED = "oshi = 0";
+const MADE_AT = "COALESCE(oshi_decided_at, created_at)";
+
 export type SeriesDue = { id: number; title: string; peak: number; peakDay: string; recent: number };
 
 // シリーズの案の元の当たり（「#番号 のシリーズ」と書いた #番号。HIT_SERIES_RULE で、reason の最初に、どの案件のシリーズかを書く決まり）
@@ -46,7 +51,7 @@ export function seriesDue(today: string): SeriesDue[] {
     // 丸める前の合計で比べる（丸めは表示だけ。PR #440 の ai-review の指摘）
     if (sum > top.v * SERIES_DROP_RATE * SERIES_RECENT_DAYS) continue;
     const recent = Math.round(sum / SERIES_RECENT_DAYS);
-    const made = (db().prepare("SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND date(created_at, '+9 hours') > ?").all(h.id, top.day) as { ai_reason: string | null }[])
+    const made = (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND date(${MADE_AT}, '+9 hours') > ?`).all(h.id, top.day) as { ai_reason: string | null }[])
       .some((p) => seriesParentOf(p.ai_reason) === h.id);
     if (made) continue;
     out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent });
@@ -56,7 +61,7 @@ export function seriesDue(today: string): SeriesDue[] {
 
 // その当たりのシリーズを、直近 days 日に作ったか（案を選んでから作るまでの間に、同じ当たりのシリーズができていたら、2件目を作らないため。PR #440 の ai-review の指摘）
 export function seriesMadeRecently(parent: number, days = 7): boolean {
-  return (db().prepare("SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND created_at >= datetime('now', ?)").all(parent, `-${days} days`) as { ai_reason: string | null }[])
+  return (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND ${MADE_AT} >= datetime('now', ?)`).all(parent, `-${days} days`) as { ai_reason: string | null }[])
     .some((p) => seriesParentOf(p.ai_reason) === parent);
 }
 

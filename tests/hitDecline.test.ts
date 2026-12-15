@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
-import { SERIES_PEAK_MIN, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesParentOf } from "../src/lib/hitSeries";
+import { SERIES_PEAK_MIN, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesMadeRecently, seriesParentOf } from "../src/lib/hitSeries";
 import { ruleDecision } from "../src/lib/holdReview";
 import { aimBlocks, createGate, getProject, jstToday, maybeAutoJudge, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
@@ -162,4 +162,20 @@ test("枠の数え方: 判断待ち（人の承認を待つ段階）も、作っ
   } finally {
     saveSettings({ spreadMaxLive: s.spreadMaxLive });
   }
+});
+
+test("作ったシリーズの判定: まだ作ると決めていない推しは数えず、決めた推しは決めた時刻で数える（PR #440 の ai-review の指摘）", () => {
+  reset();
+  const today = jstToday();
+  const down = add({ hit: true });
+  visit(down, addDays(today, -5), 1000);
+  // シリーズの案が推しとして止まっている（運営者がまだ決めていない）間は、知らせを消さず、作る門も止めない
+  const oshi = add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 1 });
+  db().prepare("UPDATE projects SET oshi = 1 WHERE id = ?").run(oshi);
+  assert.deepEqual(seriesDue(today).map((d) => d.id), [down]);
+  assert.equal(seriesMadeRecently(down), false);
+  // 運営者が作ると決めたら、作ったシリーズとして数える
+  db().prepare("UPDATE projects SET oshi = 0, oshi_decided_at = datetime('now') WHERE id = ?").run(oshi);
+  assert.deepEqual(seriesDue(today), []);
+  assert.equal(seriesMadeRecently(down), true);
 });
