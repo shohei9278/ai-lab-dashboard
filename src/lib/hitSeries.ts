@@ -35,7 +35,8 @@ export type SeriesDue = { id: number; title: string; peak: number; peakDay: stri
 // 「#番号 のシリーズ」「#番号のシリーズ」とそのまま書いたものだけ（「#101 を参考にした別シリーズ」のような言及は、シリーズとみなさない。PR #440 の ai-review の指摘）
 // 見るのは、reason の中の最初の #番号 と、そのすぐあとの言葉だけ（「#101 から学んだ。#101 のシリーズではなく…」のように、あとで触れただけのものを、シリーズとみなさない。PR #444 の ai-review の指摘）
 const firstTag = (reason: string | null | undefined): { id: number; kind: "series" | "learn" | null } | null => {
-  const m = /#(\d+)\s*(の\s*シリーズ|から\s*学んだ)?/.exec(reason ?? "");
+  // 「#101 のシリーズではなく」「#101 のシリーズとは別の」のような打ち消しは、シリーズとみなさない（PR #444 の ai-review の指摘）
+  const m = /#(\d+)\s*(の\s*シリーズ(?!\s*(?:では|でな|でも|とは|と違|と異|じゃ))|から\s*学んだ)?/.exec(reason ?? "");
   if (!m) return null;
   return { id: Number(m[1]), kind: !m[2] ? null : m[2].startsWith("の") ? "series" : "learn" };
 };
@@ -90,7 +91,10 @@ export function seriesDue(today: string): SeriesDue[] {
     const days = db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day").all(h.id, today) as { day: string; v: number }[];
     if (!days.length) continue;
     const top = days.reduce((a, b) => (b.v > a.v || (b.v === a.v && b.day < a.day) ? b : a));
-    if (top.v < SERIES_PEAK_MIN) continue;
+    // 元を入れて何作目か（元の当たりは 0）。いちばん多い日の下限（SERIES_PEAK_MIN）は、元の当たりにだけ当てる
+    // （シリーズは、シェアで当たりになって訪問が100人に届かなくても、元の当たりの3割に届いたかを見て区切る。PR #444 の ai-review の指摘）
+    const { root, depth } = seriesChain(h.id);
+    if (depth === 0 && top.v < SERIES_PEAK_MIN) continue;
     // 見る日（今日の前の SERIES_RECENT_DAYS 日）が、すべていちばん多い日より後のときだけ見る
     const from = addDays(today, -SERIES_RECENT_DAYS);
     if (from <= top.day) continue;
@@ -101,9 +105,10 @@ export function seriesDue(today: string): SeriesDue[] {
     if (sum > top.v * SERIES_DROP_RATE * SERIES_RECENT_DAYS) continue;
     const recent = Math.round(sum / SERIES_RECENT_DAYS);
     // シリーズの区切り: 元を入れて SERIES_MAX_WORKS 作目、または元の当たりより伸びなかったシリーズなら、学んだ新作に切り替える
-    const { root, depth } = seriesChain(h.id);
     let kind: SeriesDue["kind"] = "series";
     let why: string | undefined;
+    // 打ち切ったシリーズ（当たらなかったもの。教訓の材料にも入れる。PR #444 の ai-review の指摘）
+    let flopId: number | null = null;
     if (depth + 1 >= SERIES_MAX_WORKS) {
       kind = "learn";
       why = `元の当たり #${root} から数えて${depth + 1}作目で、シリーズは${SERIES_MAX_WORKS}作まで`;
@@ -125,12 +130,13 @@ export function seriesDue(today: string): SeriesDue[] {
         const flop = kids.find((k) => k.spread_hit !== 1 && observed(k) && peakOf(k.id, today) < rootPeak * SERIES_WEAK_RATE);
         if (!flop) continue;
         kind = "learn";
+        flopId = flop.id;
         why = `シリーズ #${flop.id} が、公開から${SERIES_OBSERVE_DAYS}日たっても、いちばん多い日の訪問${peakOf(flop.id, today)}人で、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
       }
     }
     // 学んだ新作を作ったかは、日付で絞らずに見る（作ったあとに、この作品がまた伸びて落ちても、もう一度は頼まない。PR #444 の ai-review の指摘）
     if (kind === "learn" && (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED}`).all(h.id) as { ai_reason: string | null }[]).some((p) => learnedFromOf(p.ai_reason) === h.id)) continue;
-    out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([h.id, root]) } : {}) });
+    out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([...(flopId ? [flopId] : []), h.id, root]) } : {}) });
   }
   return out;
 }
@@ -164,6 +170,18 @@ export function seriesDuePlanText(due: readonly SeriesDue[]): string {
     series.length ? `当たりの作品の訪問が落ちてきた（同じ遊びで題材を変えたシリーズを、次のアイデア出しで1件作る。「広がる」の集客中の上限とは別に作れる）: ${series.map(dueLine).join(" / ")}` : "",
     learn.length ? `当たりのシリーズを区切った（次のアイデア出しで、なぜ当たったかを使い、遊び方を変えた新作を1件作る。ふつうの枠で作る）: ${learn.map((d) => `${dueLine(d)}・${d.why}`).join(" / ")}` : "",
   ].filter(Boolean).join("\n");
+}
+
+// そのシリーズの案を作ってはいけない理由（なければ null）。特別枠かどうかに関係なく、ふつうの枠でも止める（PR #444 の ai-review の指摘）
+// - 元を入れて SERIES_MAX_WORKS 作を超える（区切った作品のシリーズ）
+// - その作品のシリーズを打ち切り、学んだ新作を頼んでいる
+export function seriesRefusal(reason: string | null | undefined, today: string): string | null {
+  const parent = seriesParentOf(reason);
+  if (parent === null) return null;
+  const { root, depth } = seriesChain(parent);
+  if (depth + 2 > SERIES_MAX_WORKS) return `元の当たり #${root} のシリーズは、元を入れて${SERIES_MAX_WORKS}作までのため`;
+  if (seriesDue(today).some((d) => d.id === parent && d.kind === "learn")) return `#${parent} のシリーズは打ち切り、学んだ新作を頼んでいるため`;
+  return null;
 }
 
 // シリーズに宣伝を渡したか（12/15 に運営者が決めた。その当たりのシリーズが公開されたら、元の当たりの自動の宣伝は止める。ページは公開したまま）

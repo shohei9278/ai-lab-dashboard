@@ -12,7 +12,7 @@ import { redesignWaiting, versionDesign } from "./redesign";
 import { playExamplesText } from "./reactionMedia";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
-import { seriesDue, seriesDueIdeaText, seriesMadeRecently, seriesParentOf, type SeriesDue } from "./hitSeries";
+import { seriesDue, seriesDueIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, type SeriesDue } from "./hitSeries";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
@@ -773,6 +773,9 @@ export function createGate({ daily = false } = {}): (aim: Aim, reason?: string |
   const used = new Set<number>();
   return (aim, reason) => {
     if (aim === "spread") {
+      // 区切ったシリーズの案は、ふつうの枠でも作らない（hitSeries.ts の seriesRefusal）
+      const refused = seriesRefusal(reason, jstToday());
+      if (refused) return refused;
       const parent = seriesParentOf(reason);
       // 案を選んでから作るまでの間に、同じ当たりのシリーズができていたら、ふつうの枠に回さずに止める（PR #440 の ai-review の指摘）
       if (parent !== null && daily && !series.has(parent) && seriesMadeRecently(parent)) return `当たり #${parent} のシリーズは、もう作りました`;
@@ -5042,6 +5045,9 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   const accept = gate.accept;
   const acceptOne = ({ c, aim }: { c: Candidate; aim: Aim }, dry = false) => {
     const skip = (kind: string, text: string) => { if (!dry) logEvent(null, "system", kind, text); return false; };
+    // 区切ったシリーズの案は、ふつうの枠に空きがあっても案件にしない（作る門と同じ。hitSeries.ts の seriesRefusal）
+    const refused = aim === "spread" && !practice ? seriesRefusal(c.idea.reason, jstToday()) : null;
+    if (refused) return skip("spread-skipped", `アイデア「${c.idea.title}」は、${refused}、案件にしません`);
     // 今ない仕組みが要る案（docs/design-idea-free.md の第3段）: 実験枠の案で、足りない仕組みがそろって書いてあれば、仕組み待ちの案件にする（3件まで）
     // ふつうの枠の案・書きかけ（形が正しくない）の案は、案件にしない（PR #258 の ai-review の指摘）
     if (missingDeclared(c.idea.missing, c.idea.missing_declared)) {

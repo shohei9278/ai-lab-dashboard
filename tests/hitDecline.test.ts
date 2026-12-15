@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
-import { SERIES_PEAK_MIN, learnedFromOf, seriesChain, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesMadeRecently, seriesParentOf, seriesTookOver } from "../src/lib/hitSeries";
+import { SERIES_PEAK_MIN, learnedFromOf, seriesChain, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
 import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
 import { aimBlocks, createGate, getProject, jstToday, maybeAutoJudge, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
@@ -141,7 +141,7 @@ test("シリーズの枠: 「広がる」が上限でも、落ちてきた当た
     assert.equal(roomy("spread", "新しい遊び"), null);
     // シリーズは「広がる」の1日の上限に数えない（ふつうの新作を止めない。PR #440 の ai-review の指摘）
     saveSettings({ spreadPerDay: 1 });
-    add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 0 });
+    add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 0, publishedDaysAgo: 0 });
     assert.equal(spreadMadeToday(), 0);
     // 案を選んでから作るまでの間に同じ当たりのシリーズができていたら、ふつうの枠に回さずに止める（PR #440 の ai-review の指摘）
     assert.match(createGate({ daily: true })("spread", `#${down} のシリーズ。捕手`) ?? "", /シリーズは、もう作りました/);
@@ -281,6 +281,10 @@ test("「#番号」の読み方: 最初の #番号 のすぐあとだけを見�
   assert.equal(seriesParentOf(reason), null);
   assert.equal(learnedFromOf(reason), 101);
   assert.equal(seriesParentOf("外野手（#101 のシリーズ）と #86"), 101);
+  // 「のシリーズ」のあとに打ち消しが続くものも、シリーズとみなさない（PR #444 の ai-review の指摘）
+  assert.equal(seriesParentOf("新しい遊びを作る。#101 のシリーズではなく、操作から変える"), null);
+  assert.equal(seriesParentOf("#101のシリーズとは別の遊び"), null);
+  assert.equal(seriesParentOf("#101 のシリーズ。外野手"), 101);
   // そのような新作が公開されても、元の当たりの宣伝は止めない
   const hit = add({ hit: true });
   add({ reason: `#${hit} から学んだ。#${hit} のシリーズではなく、打つ側の遊び` });
@@ -304,7 +308,40 @@ test("シリーズの区切り: 当たらなかったシリーズも、公開か
   assert.equal(due[0].id, root);
   assert.equal(due[0].kind, "learn");
   assert.match(due[0].why ?? "", new RegExp(`シリーズ #${fresh} が、公開から5日たっても、いちばん多い日の訪問40人で、元の当たり #${root}（1000人）の30%に届かなかった`));
+  // 打ち切ったシリーズ自身の教訓も、元の当たりの教訓と一緒に渡す（PR #444 の ai-review の指摘）
+  db().prepare("INSERT INTO lessons (project_id, text, fact, interpretation, certainty) VALUES (?, 'i', 'f', '外野手は見せ場が遠く、動画で伝わりにくかったかもしれない', 'low')").run(fresh);
+  db().prepare("INSERT INTO lessons (project_id, text, fact, interpretation, certainty) VALUES (?, 'i', 'f', '三塁手の目線の近さが効いた', 'mid')").run(root);
+  assert.equal(seriesDue(today)[0].lesson, `#${fresh}: 外野手は見せ場が遠く、動画で伝わりにくかったかもしれない / #${root}: 三塁手の目線の近さが効いた`);
+  // 打ち切ったら、元の当たりのシリーズの案は、ふつうの枠でも作らない
+  assert.match(seriesRefusal(`#${root} のシリーズ。捕手`, today) ?? "", new RegExp(`#${root} のシリーズは打ち切り`));
   // 学んだ新作をいちばん多い日より前に作っていても、作ったとみなす
   add({ reason: `#${root} から学んだ。打つ側の遊び`, createdDaysAgo: 30 });
   assert.deepEqual(seriesDue(today), []);
+});
+
+test("シリーズの区切り: 元を入れて3作を超えるシリーズの案は、ふつうの枠に空きがあっても作らない。シリーズには100人の下限を当てない（PR #444 の ai-review の指摘）", () => {
+  reset();
+  const s = getSettings();
+  saveSettings({ spreadMaxLive: 10, spreadPerDay: 10 });
+  try {
+    const today = jstToday();
+    const root = add({ hit: true, stage: "continued" });
+    visit(root, addDays(today, -30), 1000);
+    const s1 = add({ hit: true, reason: `#${root} のシリーズ`, createdDaysAgo: 20 });
+    const s2 = add({ hit: true, reason: `#${s1} のシリーズ`, createdDaysAgo: 10 });
+    // 3作目（s2）のシリーズ＝4作目は作らない。2作目（s1）のシリーズ＝3作目は作れる
+    assert.match(seriesRefusal(`#${s2} のシリーズ。審判`, today) ?? "", /元を入れて3作まで/);
+    assert.equal(seriesRefusal(`#${s1} のシリーズ。捕手`, today), null);
+    assert.equal(seriesRefusal("新しい遊び", today), null);
+    assert.match(createGate({ daily: true })("spread", `#${s2} のシリーズ。審判`) ?? "", /元を入れて3作まで/);
+    assert.equal(createGate({ daily: true })("spread", "新しい遊び"), null);
+    // シェアで当たりになった2作目で、いちばん多い日が80人（100人未満）でも、落ちたら3割を見て区切る
+    const low = add({ hit: true, reason: `#${root} のシリーズ。外野手`, createdDaysAgo: 8 });
+    visit(low, addDays(today, -5), 80);
+    const d = seriesDue(today).find((x) => x.id === low);
+    assert.equal(d?.kind, "learn");
+    assert.match(d?.why ?? "", /いちばん多い日（訪問80人）が、元の当たり #\d+（1000人）の30%に届かなかった/);
+  } finally {
+    saveSettings({ spreadMaxLive: s.spreadMaxLive, spreadPerDay: s.spreadPerDay });
+  }
 });
