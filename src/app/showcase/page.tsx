@@ -12,7 +12,7 @@ import { BOTTLENECK_LABEL, GOAL_LABEL, planProgress, recentPlans } from "@/lib/p
 import { jstDay } from "@/lib/sns";
 import { INTERVENTION_KIND, listInterventions } from "@/lib/interventions";
 import { showcaseOfficeSnapshot } from "@/lib/office";
-import { showcaseNumbers } from "@/lib/showcaseNumbers";
+import { showcaseNumbers, showcaseTiles } from "@/lib/showcaseNumbers";
 import { memberMaker, memberProfiles, reachText, showcaseLearnings, showcaseProjects, showcaseRoutineStats, type MemberProfile, type ShowcaseProject } from "@/lib/showcase";
 import { checkEvalOverview } from "@/lib/checkEval";
 import { GROWTH_MAX, REVIEW_MAX } from "@/lib/codeReview";
@@ -58,12 +58,11 @@ export default async function Showcase() {
   const interventions = listInterventions();
   const projects = showcaseProjects();
   const members = memberProfiles();
-  // 上の数字のタイルは、ポートフォリオが読む /api/showcase/numbers と同じ数え方
-  const n = showcaseNumbers().totals;
+  // 上の数字のタイルは、ポートフォリオが読む /api/showcase/numbers の数字から作る（全部の数字に、運営者の企画の分を内訳で添える。showcaseTiles）
+  const numbers = showcaseNumbers();
   const notes = db().prepare("SELECT * FROM notes WHERE is_public = 1 ORDER BY at DESC").all() as NoteRow[];
   const latest = listReports()[0];
   const report = latest ? (JSON.parse(latest.content) as Report) : null;
-  const yen = (x: number) => `${Math.round(x).toLocaleString("ja-JP")}円`;
   const learnings = await showcaseLearnings();
   const evals = checkEvalOverview();
   const routine = showcaseRoutineStats();
@@ -88,12 +87,7 @@ export default async function Showcase() {
       </header>
 
       <section className="grid grid-cols-3 gap-2 sm:gap-3 lg:grid-cols-6" aria-label="これまでの数字">
-        <Tile label="AIが出したアイデア" value={`${n.ideas}件`} />
-        <Tile label="進めた案件" value={`${n.projects}件`} />
-        <Tile label="公開した案件" value={`${n.published}件`} />
-        <Tile label="訪問（累計）" value={`${n.visits}人`} />
-        <Tile label="登録・利用（累計）" value={`${n.conversions}件`} />
-        <Tile label="AI費用（累計）" value={yen(n.aiCostJpy)} sub={n.perConversionJpy === null ? undefined : `成果1件 ${yen(n.perConversionJpy)}`} />
+        {showcaseTiles(numbers).map((t) => <Tile key={t.label} label={t.label} value={t.value} sub={t.sub} />)}
       </section>
 
       {/* 採用担当の人などが最初に読む要点。数字はいまの記録から入る */}
