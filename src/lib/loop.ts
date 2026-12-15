@@ -12,7 +12,7 @@ import { redesignWaiting, versionDesign } from "./redesign";
 import { playExamplesText } from "./reactionMedia";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
-import { seriesDue, seriesDueIdeaText, seriesParentOf, type SeriesDue } from "./hitSeries";
+import { seriesDue, seriesDueIdeaText, seriesMadeRecently, seriesParentOf, type SeriesDue } from "./hitSeries";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
@@ -720,7 +720,9 @@ export function liveCounts(): { normal: number; spread: number } {
 export function spreadMadeToday(): number {
   // 案を選ぶルーティンの推しで、運営者がまだ作ると決めていないものは数えない（selectRoutine.ts）
   // 推しは、作ると決めた日（oshi_decided_at）に作ったものとして数える
-  return (db().prepare("SELECT COUNT(*) AS n FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND date(COALESCE(oshi_decided_at, created_at), '+9 hours') = ?").get(jstToday()) as { n: number }).n;
+  // 落ちてきた当たりのシリーズ（「#番号 のシリーズ」の案）は、1日の上限に数えない（上限とは別に作るので、ふつうの新作を止めないように。PR #440 の ai-review の指摘）
+  return (db().prepare("SELECT ai_reason FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND date(COALESCE(oshi_decided_at, created_at), '+9 hours') = ?").all(jstToday()) as { ai_reason: string | null }[])
+    .filter((p) => seriesParentOf(p.ai_reason) === null).length;
 }
 
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
@@ -772,6 +774,8 @@ export function createGate({ daily = false } = {}): (aim: Aim, reason?: string |
   return (aim, reason) => {
     if (aim === "spread") {
       const parent = seriesParentOf(reason);
+      // 案を選んでから作るまでの間に、同じ当たりのシリーズができていたら、ふつうの枠に回さずに止める（PR #440 の ai-review の指摘）
+      if (parent !== null && daily && !series.has(parent) && seriesMadeRecently(parent)) return `当たり #${parent} のシリーズは、もう作りました`;
       if (parent !== null && series.has(parent)) {
         // 同じ当たりの2件目のシリーズは、ふつうの枠に空きがあっても作らない（PR #440 の ai-review の指摘）
         if (used.has(parent)) return `当たり #${parent} のシリーズは、今回もう1件作りました`;

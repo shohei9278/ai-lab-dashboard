@@ -17,9 +17,9 @@ export const SERIES_RECENT_DAYS = 3;
 export type SeriesDue = { id: number; title: string; peak: number; peakDay: string; recent: number };
 
 // シリーズの案の元の当たり（「#番号 のシリーズ」と書いた #番号。HIT_SERIES_RULE で、reason の最初に、どの案件のシリーズかを書く決まり）
-// 番号のすぐあと（20文字以内・句点や別の # より前）に「シリーズ」とあるものだけ（「#101 を参考にした」のような言及は、シリーズとみなさない。PR #440 の ai-review の指摘）
+// 「#番号 のシリーズ」「#番号のシリーズ」とそのまま書いたものだけ（「#101 を参考にした別シリーズ」のような言及は、シリーズとみなさない。PR #440 の ai-review の指摘）
 export const seriesParentOf = (reason: string | null | undefined): number | null => {
-  const m = /#(\d+)[^#。\n]{0,20}?シリーズ/.exec(reason ?? "");
+  const m = /#(\d+)\s*の\s*シリーズ/.exec(reason ?? "");
   return m ? Number(m[1]) : null;
 };
 
@@ -32,7 +32,8 @@ export function seriesDue(today: string): SeriesDue[] {
   ).all() as { id: number; title: string }[];
   const out: SeriesDue[] = [];
   for (const h of hits) {
-    const days = db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day < ? GROUP BY day").all(h.id, today) as { day: string; v: number }[];
+    // いちばん多い日は、今日の分も入れて探す（今日すでに過去最高なら、まだ落ちていない。PR #440 の ai-review の指摘）。平均は今日を除いた日で見る
+    const days = db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day").all(h.id, today) as { day: string; v: number }[];
     if (!days.length) continue;
     const top = days.reduce((a, b) => (b.v > a.v || (b.v === a.v && b.day < a.day) ? b : a));
     if (top.v < SERIES_PEAK_MIN) continue;
@@ -51,6 +52,12 @@ export function seriesDue(today: string): SeriesDue[] {
     out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent });
   }
   return out;
+}
+
+// その当たりのシリーズを、直近 days 日に作ったか（案を選んでから作るまでの間に、同じ当たりのシリーズができていたら、2件目を作らないため。PR #440 の ai-review の指摘）
+export function seriesMadeRecently(parent: number, days = 7): boolean {
+  return (db().prepare("SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND created_at >= datetime('now', ?)").all(parent, `-${days} days`) as { ai_reason: string | null }[])
+    .some((p) => seriesParentOf(p.ai_reason) === parent);
 }
 
 const dueLine = (d: SeriesDue) => `#${d.id}「${d.title}」（いちばん多い日 ${d.peakDay.slice(5)} に訪問${d.peak}人 → 直近${SERIES_RECENT_DAYS}日の1日平均 ${d.recent}人）`;

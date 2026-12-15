@@ -5,7 +5,7 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { SERIES_PEAK_MIN, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesParentOf } from "../src/lib/hitSeries";
 import { ruleDecision } from "../src/lib/holdReview";
-import { aimBlocks, createGate, getProject, jstToday, maybeAutoJudge, slotCounts, spreadJudgeAtMs } from "../src/lib/loop";
+import { aimBlocks, createGate, getProject, jstToday, maybeAutoJudge, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
 // 当たりの扱い（12/15 に運営者が決めた）
 // - 当たりの線を超えたら、判定の日を待たずに判定する
@@ -59,6 +59,11 @@ test("落ちてきた当たり: いちばん多い日のあとの3日の1日平�
   const exact = add({ hit: true });
   visit(exact, peakDay, 100);
   for (const i of [1, 2, 3]) visit(exact, addDays(today, -i), 20);
+  // 今日すでに過去最高を超えていれば、まだ落ちていない（PR #440 の ai-review の指摘）
+  const again = add({ hit: true });
+  visit(again, peakDay, 1000);
+  for (const i of [1, 2, 3]) visit(again, addDays(today, -i), 100);
+  visit(again, today, 1200);
   // いちばん多い日が少ない
   const small = add({ hit: true });
   visit(small, peakDay, SERIES_PEAK_MIN - 1);
@@ -87,6 +92,7 @@ test("シリーズの元: reason の最初の #番号", () => {
   // 番号に触れているだけでは、シリーズとみなさない（PR #440 の ai-review の指摘）
   assert.equal(seriesParentOf("#101 を参考に、守備ではなく打撃の遊びにした。シリーズではない"), null);
   assert.equal(seriesParentOf("#101のシリーズ"), 101);
+  assert.equal(seriesParentOf("#101 を参考にした別シリーズ"), null);
   assert.equal(seriesParentOf(null), null);
 });
 
@@ -120,6 +126,12 @@ test("シリーズの枠: 「広がる」が上限でも、落ちてきた当た
     assert.equal(daily("spread", `#${down} のシリーズ。外野手`), null);
     assert.match(daily("spread", `#${down} のシリーズ。捕手`) ?? "", /シリーズは、今回もう1件作りました/);
     assert.equal(roomy("spread", "新しい遊び"), null);
+    // シリーズは「広がる」の1日の上限に数えない（ふつうの新作を止めない。PR #440 の ai-review の指摘）
+    saveSettings({ spreadPerDay: 1 });
+    add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 0 });
+    assert.equal(spreadMadeToday(), 0);
+    // 案を選んでから作るまでの間に同じ当たりのシリーズができていたら、ふつうの枠に回さずに止める（PR #440 の ai-review の指摘）
+    assert.match(createGate({ daily: true })("spread", `#${down} のシリーズ。捕手`) ?? "", /シリーズは、もう作りました/);
   } finally {
     saveSettings({ spreadMaxLive: s.spreadMaxLive, spreadPerDay: s.spreadPerDay });
   }
