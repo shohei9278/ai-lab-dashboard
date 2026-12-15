@@ -40,6 +40,8 @@ test("ツールを作る決まり: 結果の一文にタグ・URL・「—」を
   assert.match(rules, /ハッシュタグ・URL は入れない（ページが付ける）/);
   assert.match(rules, /「—」「-」「\?」のような記号を入れない/);
   assert.match(rules, /「Xでポスト」と「共有」の2つにし、押したら window\.labShareTo/);
+  // 今あるツールを直すときも、コピーのボタンなどなら2つのボタンにそろえる（12/14 に運営者が決めた）
+  assert.match(rules, /今あるツールを直すときに、結果のシェアが文をコピーするボタンなど、window\.labShareTo を使わない形なら、今回の修正指示になくても、上の「Xでポスト」と「共有」の2つにそろえる/);
   assert.match(rules, /window\.labShare を呼んだあとに window\.labShareImage && window\.labShareImage\(その Blob, 番号\) で預ける。番号は window\.labShare が返す結果の番号/);
 });
 
