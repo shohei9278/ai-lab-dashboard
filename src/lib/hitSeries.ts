@@ -37,7 +37,8 @@ export type SeriesDue = { id: number; title: string; peak: number; peakDay: stri
 const firstTag = (reason: string | null | undefined): { id: number; kind: "series" | "learn" | null } | null => {
   // 「#101 のシリーズではなく」「#101 のシリーズとは別の」「#101 のシリーズにせず」のような打ち消しは、シリーズとみなさない
   // （PR #444 の ai-review の指摘。打ち消しの言い方を並べる形なので、「にせず」「にしない」「にはしない」「から外れ」などは、あとから足した）
-  const m = /#(\d+)\s*(の\s*シリーズ(?!\s*(?:では|でな|でも|とは|と違|と異|じゃ|にせず|にしな|にはせず|にはしな|から外|を外|をやめ|ではない))|から\s*学んだ)?/.exec(reason ?? "");
+  // 「にしない」は「ない・なく・なかっ」まで見る（「#101 のシリーズにしながら」はシリーズ。PR #446 の ai-review の指摘）
+  const m = /#(\d+)\s*(の\s*シリーズ(?!\s*(?:では|でな|でも|とは|と違|と異|じゃ|にせず|にしない|にしなく|にしなかっ|にはせず|にはしない|にはしなく|から外|を外|をやめ|ではない))|から\s*学んだ)?/.exec(reason ?? "");
   if (!m) return null;
   return { id: Number(m[1]), kind: !m[2] ? null : m[2].startsWith("の") ? "series" : "learn" };
 };

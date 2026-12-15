@@ -92,8 +92,11 @@ export function parsePlayScript(v: unknown): PlayScript | null {
   // 押すかドラッグする手順が1つもない台本は使わない（入れて待つだけでは、遊ぶ様子にならない）
   if (!steps.some((s) => s.do === "click" || s.do === "drag")) return null;
   // 動画の上の一言と投稿文の案は必ず要る（欠けた台本は使わず、AIに書き直させる）
-  if (!isStr(v.hook) || !v.hook.trim() || !isStr(v.caption) || !v.caption.trim()) return null;
-  return { hook: v.hook.trim().slice(0, PLAY_HOOK_MAX), steps, caption: limitTags(dropMakerTags(v.caption.trim()), PLAY_TAG_MAX).slice(0, 200) };
+  // 投稿文は、作る人向けのタグを外したあとで見る（タグだけの投稿文は欠けたものとして扱う。PR #446 の ai-review の指摘）
+  if (!isStr(v.hook) || !v.hook.trim() || !isStr(v.caption)) return null;
+  const caption = limitTags(dropMakerTags(v.caption.trim()), PLAY_TAG_MAX).slice(0, 200).trim();
+  if (!caption) return null;
+  return { hook: v.hook.trim().slice(0, PLAY_HOOK_MAX), steps, caption };
 }
 
 // コマの確かめの答えを読む。読めない・形が違う答えは「確かめられなかった」として問題に残す（問題なしにはしない）

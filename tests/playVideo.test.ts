@@ -41,6 +41,8 @@ test("遊ぶ様子の動画の台本: 決めた形にそろえ、押す所がな
   assert.equal(parsePlayScript({ caption: "c", steps }), null);
   assert.equal(parsePlayScript({ hook: " ", caption: "c", steps }), null);
   assert.equal(parsePlayScript({ hook: "h", caption: 3, steps }), null);
+  // 作る人向けのタグだけの投稿文は、外すと空になるので、欠けた台本として扱う（PR #446 の ai-review の指摘）
+  assert.equal(parsePlayScript({ hook: "h", caption: "#個人開発 #GameDev", steps }), null);
   assert.ok(parsePlayScript({ hook: "h", caption: "c", steps }));
   // 動画のファイル名は決めた形だけ（ほかの場所のファイルを返さない）
   assert.ok(playVideoPath("play-12-1763380000000.mp4"));

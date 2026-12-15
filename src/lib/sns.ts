@@ -104,7 +104,9 @@ export async function draftPosts(projectId: number, count: number, hint?: string
     if (bad.length) logEvent(projectId, "system", "sns-number-skip", `材料にない数字（${bad.join("・")}）が入ったため、SNS投稿の下書きを捨てました: ${x.text.slice(0, 40)}…`);
     return !bad.length;
   });
-  const ids = posts.map((x) => addPost(projectId, limitTags(dropMakerTags(x.text.trim()), AUTO_PLATFORMS[platform].tagMax).slice(0, 500), "ai", typeof x.angle === "string" ? x.angle.slice(0, 40) : null, platform));
+  // 作る人向けのタグを外したら中身が残らない下書き（タグだけの文）は残さない（PR #446 の ai-review の指摘）
+  const texts = posts.map((x) => ({ x, text: limitTags(dropMakerTags(x.text.trim()), AUTO_PLATFORMS[platform].tagMax).slice(0, 500).trim() })).filter((t) => t.text);
+  const ids = texts.map(({ x, text }) => addPost(projectId, text, "ai", typeof x.angle === "string" ? x.angle.slice(0, 40) : null, platform));
   logEvent(projectId, "ai", "sns-draft", `SNS投稿の下書きを${ids.length}件作成`);
   return ids;
 }
