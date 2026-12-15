@@ -54,7 +54,7 @@ test("早めのお休み: 次のときは見送る（判定の日まで待つ）
   post(elsewhere, 40, 0);
   post(elsewhere, 30, 1);
   metrics(elsewhere, 25, 3);
-  // 当たりの数に届いた（シェア3件）
+  // 当たりの数に届いた（シェア3件）。早めのお休みにはせず、判定の日を待たずに当たりとして判断へ回す（12/15 に運営者が決めた。テストでは AI のキーがないので、判断の途中で止まる）
   const shared = add();
   post(shared, 40, 0);
   post(shared, 30, 1);
@@ -66,9 +66,10 @@ test("早めのお休み: 次のときは見送る（判定の日まで待つ）
   db().prepare("UPDATE projects SET resumed_at = datetime('now', '-2 days') WHERE id = ?").run(resumed);
   for (const id of [one, good, fresh, other, elsewhere, shared, resumed]) {
     assert.equal(earlyRestReason(getProject(id)!), null, `#${id}`);
-    await maybeAutoJudge(id);
+    await maybeAutoJudge(id).catch(() => undefined);
     assert.equal(stage(id), "live", `#${id}`);
   }
+  assert.equal(getProject(shared)!.spread_hit, 1);
   // 試しが開いている間も見送る
   const trial = add();
   post(trial, 40, 0);

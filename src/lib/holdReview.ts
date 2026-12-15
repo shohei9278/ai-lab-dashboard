@@ -31,7 +31,7 @@ export function liveRoom(p: Pick<ProjectRow, "aim">): { room: number; note: stri
   const n = c[kind];
   const making = c.making[kind];
   const max = kind === "spread" ? s.spreadMaxLive : s.maxLive;
-  return { room: max - n, note: `集客中の${kind === "spread" ? "「広がる」" : "「広がる」以外"}の案件 ${n - making}件${making ? `・作っている途中 ${making}件` : ""}・上限 ${max}件` };
+  return { room: max - n, note: `集客中の${kind === "spread" ? "「広がる」" : "「広がる」以外"}の案件 ${n - making}件${making ? `・作っている途中・判断待ち ${making}件` : ""}・上限 ${max}件` };
 }
 // 空き待ちの期限（12/6 に運営者が決めた。お休み中は宣伝しないので数字が動かず、空きが出ないと空き待ちのまま残り続けるため）
 // 空き待ちになってから WAIT_MAX_DAYS 日たっても空きが出なければ、決まりで撤退にする（AI を呼ばない。撤退してもツールは公開のまま）
@@ -98,7 +98,7 @@ const daysHeld = (p: HeldRow, now: number) => Math.floor((now - utcMs(p.held_at!
 
 // 決まりで決まるなら、その決定と理由（AI を呼ばない）。決まらなければ null
 // due: お休みから UNDECIDED_HOLD_DAYS 日たったか（撤退は日数を待たない。戻すのと、繰り返しの撤退は待つ）
-export function ruleDecision(p: Pick<ProjectRow, "id" | "kind">, due: boolean, resumedBefore = resumedByReviewBefore(p.id)): { decision: "resume" | "kill"; reason: string } | null {
+export function ruleDecision(p: Pick<ProjectRow, "id" | "kind"> & { aim?: string | null }, due: boolean, resumedBefore = resumedByReviewBefore(p.id)): { decision: "resume" | "kill"; reason: string } | null {
   const t = projectTotals(p.id);
   const target = targetRate(p.kind, getSettings());
   const c = CONV[p.kind];
@@ -109,7 +109,9 @@ export function ruleDecision(p: Pick<ProjectRow, "id" | "kind">, due: boolean, r
   if (!due) return null;
   // 繰り返しのお休みは、訪問が少なくても実際の利用率で比べる（目標以上なら AI に任せ、少ない訪問だけを理由に撤退にしない。PR #319 の ai-review の指摘）
   if (resumedBefore) return rateOf(t.visits, t.signups) >= target ? null : { decision: "kill", reason: `前にお休みの見直しで集客に戻したが、またお休みのまま結論が出なかった（${nums}）` };
-  if (v === "high") return { decision: "resume", reason: `${nums}で、${c.rate}が目標以上あるので、集客に戻す` };
+  // 「広がる」は、利用率だけを理由に決まりで戻さない（12/15 に運営者が決めた。来た人の多くが遊ぶので、訪問が少なくても利用率は高くなりやすく、
+  // 枠を絞るためにお休みにした作品が、空いた枠に戻って、また埋まっていた）。届いたか（訪問・遊んだ人・シェア）を見て、AI が戻すか撤退かを決める
+  if (v === "high" && p.aim !== "spread") return { decision: "resume", reason: `${nums}で、${c.rate}が目標以上あるので、集客に戻す` };
   return null;
 }
 

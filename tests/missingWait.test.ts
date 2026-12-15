@@ -122,7 +122,8 @@ test("似た提案のまとめは、足りない仕組みの提案と印のあ�
 test("仕組み待ちの案も、「広がる」の残り枠を確かめてから使う（PR #259 の ai-review の指摘）", () => {
   const loop = fs.readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   const branch = loop.slice(loop.indexOf("if (missingDeclared(c.idea.missing"), loop.indexOf("// 「広がる」は今回案件にしてよい件数まで"));
-  assert.ok(branch.indexOf("spreadLeft <= 0") > 0 && branch.indexOf("spreadLeft <= 0") < branch.indexOf("spreadLeft--"));
+  // 残り枠の確かめ（spreadOver）のあとに使う（takeSpread）。落ちてきた当たりのシリーズは、残り枠とは別に通す（hitSeries.ts。12/15 に運営者が決めた）
+  assert.ok(branch.indexOf("spreadOver(c)") > 0 && branch.indexOf("spreadOver(c)") < branch.indexOf("takeSpread(c)"));
 });
 
 test("印を付けられなかった提案は、入れたばかりなら提案箱から消し、案件とつながない（PR #259 の ai-review の指摘）", () => {
