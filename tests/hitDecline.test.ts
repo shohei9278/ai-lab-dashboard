@@ -52,6 +52,13 @@ test("落ちてきた当たり: いちばん多い日のあとの3日の1日平�
   // 見る3日に、いちばん多い日が入っている（落ちたかまだ分からない）
   const fresh = add({ hit: true });
   visit(fresh, addDays(today, -2), 1000);
+  // ちょうど2割は落ちた。丸めると2割でも、丸める前に超えていれば、まだ（PR #440 の ai-review の指摘）
+  const edge = add({ hit: true });
+  visit(edge, peakDay, 100);
+  for (const [i, v] of [[1, 20], [2, 20], [3, 21]]) visit(edge, addDays(today, -i), v);
+  const exact = add({ hit: true });
+  visit(exact, peakDay, 100);
+  for (const i of [1, 2, 3]) visit(exact, addDays(today, -i), 20);
   // いちばん多い日が少ない
   const small = add({ hit: true });
   visit(small, peakDay, SERIES_PEAK_MIN - 1);
@@ -62,7 +69,7 @@ test("落ちてきた当たり: いちばん多い日のあとの3日の1日平�
   const killed = add({ hit: true, stage: "killed" });
   visit(killed, peakDay, 1000);
   const due = seriesDue(today);
-  assert.deepEqual(due.map((d) => d.id), [down]);
+  assert.deepEqual(due.map((d) => d.id), [down, exact]);
   assert.deepEqual(due[0], { id: down, title: "当たりの遊び", peak: 1000, peakDay, recent: 100 });
   assert.match(seriesDueIdeaText(due), new RegExp(`#${down}「当たりの遊び」（いちばん多い日 ${peakDay.slice(5)} に訪問1000人 → 直近3日の1日平均 100人）`));
   assert.match(seriesDueIdeaText(due), /「広がる」の案のうち1件は、この作品と同じ遊びで題材を変えたシリーズにする/);
@@ -70,13 +77,16 @@ test("落ちてきた当たり: いちばん多い日のあとの3日の1日平�
   assert.equal(seriesDueIdeaText([]), "");
   // いちばん多い日のあとに、その当たりのシリーズ（reason の最初の #番号）を作ったら、もう知らせない
   add({ reason: `#${down} のシリーズ。外野手のフライ`, createdDaysAgo: 1 });
-  assert.deepEqual(seriesDue(today), []);
+  assert.deepEqual(seriesDue(today).map((d) => d.id), [exact]);
 });
 
 test("シリーズの元: reason の最初の #番号", () => {
   assert.equal(seriesParentOf("#101 のシリーズ。外野手"), 101);
   assert.equal(seriesParentOf("外野手（#101 のシリーズ）と #86"), 101);
   assert.equal(seriesParentOf("シリーズではない"), null);
+  // 番号に触れているだけでは、シリーズとみなさない（PR #440 の ai-review の指摘）
+  assert.equal(seriesParentOf("#101 を参考に、守備ではなく打撃の遊びにした。シリーズではない"), null);
+  assert.equal(seriesParentOf("#101のシリーズ"), 101);
   assert.equal(seriesParentOf(null), null);
 });
 
@@ -99,9 +109,19 @@ test("シリーズの枠: 「広がる」が上限でも、落ちてきた当た
     assert.match(gate("spread", "#9999 のシリーズ") ?? "", /集客中の上限/);
     // 落ちてきた当たりのシリーズは1件だけ通す
     assert.equal(gate("spread", `#${down} のシリーズ。外野手のフライ`), null);
-    assert.match(gate("spread", `#${down} のシリーズ。捕手`) ?? "", /集客中の上限/);
+    assert.match(gate("spread", `#${down} のシリーズ。捕手`) ?? "", /シリーズは、今回もう1件作りました/);
+    // 運営者が手で出すアイデア出し（毎日の自動でない）では、シリーズを特別扱いしない（PR #440 の ai-review の指摘）
+    assert.match(createGate()("spread", `#${down} のシリーズ。外野手のフライ`) ?? "", /集客中の上限/);
+    // ふつうの枠に空きがあっても、同じ当たりの2件目のシリーズは作らない。シリーズでない案は空きを使う
+    saveSettings({ spreadMaxLive: 5 });
+    const roomy = createGate();
+    saveSettings({ spreadPerDay: 5 });
+    const daily = createGate({ daily: true });
+    assert.equal(daily("spread", `#${down} のシリーズ。外野手`), null);
+    assert.match(daily("spread", `#${down} のシリーズ。捕手`) ?? "", /シリーズは、今回もう1件作りました/);
+    assert.equal(roomy("spread", "新しい遊び"), null);
   } finally {
-    saveSettings({ spreadMaxLive: s.spreadMaxLive });
+    saveSettings({ spreadMaxLive: s.spreadMaxLive, spreadPerDay: s.spreadPerDay });
   }
 });
 

@@ -16,9 +16,10 @@ export const SERIES_RECENT_DAYS = 3;
 
 export type SeriesDue = { id: number; title: string; peak: number; peakDay: string; recent: number };
 
-// シリーズの案の元の当たり（reason の最初に書いた #番号。HIT_SERIES_RULE で、reason の最初に、どの案件のシリーズかを書く決まり）
+// シリーズの案の元の当たり（「#番号 のシリーズ」と書いた #番号。HIT_SERIES_RULE で、reason の最初に、どの案件のシリーズかを書く決まり）
+// 番号のすぐあと（20文字以内・句点や別の # より前）に「シリーズ」とあるものだけ（「#101 を参考にした」のような言及は、シリーズとみなさない。PR #440 の ai-review の指摘）
 export const seriesParentOf = (reason: string | null | undefined): number | null => {
-  const m = /#(\d+)/.exec(reason ?? "");
+  const m = /#(\d+)[^#。\n]{0,20}?シリーズ/.exec(reason ?? "");
   return m ? Number(m[1]) : null;
 };
 
@@ -41,8 +42,9 @@ export function seriesDue(today: string): SeriesDue[] {
     const byDay = new Map(days.map((d) => [d.day, d.v]));
     let sum = 0;
     for (let i = 1; i <= SERIES_RECENT_DAYS; i++) sum += byDay.get(addDays(today, -i)) ?? 0;
+    // 丸める前の合計で比べる（丸めは表示だけ。PR #440 の ai-review の指摘）
+    if (sum > top.v * SERIES_DROP_RATE * SERIES_RECENT_DAYS) continue;
     const recent = Math.round(sum / SERIES_RECENT_DAYS);
-    if (recent > top.v * SERIES_DROP_RATE) continue;
     const made = (db().prepare("SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND date(created_at, '+9 hours') > ?").all(h.id, top.day) as { ai_reason: string | null }[])
       .some((p) => seriesParentOf(p.ai_reason) === h.id);
     if (made) continue;
