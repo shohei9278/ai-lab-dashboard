@@ -478,6 +478,9 @@ test("シリーズだけのアイデア出し: 当たり判定のあと、ふつ
     assert.match(body, /当たりの作品のシリーズだけを出す回/);
     // 決まり（system）の側でも、この当たりと同じ遊びの題材替えは重なりにしない（PR #448 の ai-review の指摘）
     assert.ok(body.includes(SERIES_ONLY_RULE(hit)));
+    // 芯は、当たった理由になった所。題材ならではの変更は、芯の変更とみなさない（PR #457 の ai-review の指摘）
+    assert.match(SERIES_ONLY_RULE(hit), /当たった理由になった所/);
+    assert.match(SERIES_ONLY_RULE(hit), /芯の変更とみなさない/);
     // ふつうのアイデア出しには、シリーズを頼まない
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] }, [], undefined, [due]);
     assert.doesNotMatch(body, /シリーズだけを出す回|この作品と同じ遊びで題材を変えたシリーズ/);
