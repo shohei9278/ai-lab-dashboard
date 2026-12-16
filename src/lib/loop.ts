@@ -3600,6 +3600,9 @@ export type ApprovalAction = "approve" | "reject" | "revise";
 // publishAt: 公開の承認で、運営者が決めた公開の時刻（日本時間の "YYYY-MM-DD HH:MM"）。初めて公開する案件だけ予約できる（publishSchedule.ts）
 // 送られてきた値をそのまま受け取り、文字でない・読めないなら断る（未指定と区別する。PR #285 の ai-review の指摘）
 // opts.publishAsk: 時刻を AI に任せたときに使う AI の呼び方（テストで差し替える）
+// 修正の指示に、遊んでみた感想を添える（感想がなければ指示のまま）
+export const withFunNote = (instruction: string | undefined, funNote: string | null): string | undefined =>
+  funNote ? `${instruction ?? ""}\n（運営者が遊んでみた感想。直す理由として読む: ${funNote}）` : instruction;
 // funNote: 「広がる」の初めての公開で、人が遊んでみた感想（却下の理由・修正の指示とは別。教訓に残す。funCheck.ts）
 export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown; publishAsk?: typeof callJson; funNote?: string } = {}) {
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
@@ -3738,8 +3741,17 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     // 「広がる」の初めての公開で、人が遊んで残した感想は、教訓にする（funCheck.ts。承認・却下・修正の指示のどれでも）
     const before = getProject(pid);
     const funNote = before && needsFunCheck(before) && opts.funNote?.trim() ? opts.funNote.trim() : null;
+    // 判断を受けた時点で残す（作り直しが途中で失敗しても、感想は残す。PR #450 の ai-review の指摘）
+    if (funNote && before) {
+      try {
+        recordFunCheck(pid, before.title, action === "approve" ? "公開を承認した" : action === "reject" ? "見送った" : "直すよう指示した", funNote);
+      } catch (e) {
+        console.error("遊んで確かめた感想を、教訓に残せませんでした", e);
+      }
+    }
     if (action === "reject") rejectPublish(pid);
-    else if (action === "revise") await prepareLp(pid, comment);
+    // 修正の指示には、遊んでみた感想も添えて、直す側に「なぜ直すか」を渡す（ブラッシュアップのため。12/16 に運営者が決めた）
+    else if (action === "revise") await prepareLp(pid, withFunNote(comment, funNote));
     else {
       // ツールに添えた決まりは、この関数の最初（承認リクエストの状態を変える前）に承認した（toolAi.ts）
       if (publishAt !== null) {
@@ -3761,13 +3773,6 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
           setStage(pid, "live");
           await announcePublish(pid);
         }
-      }
-    }
-    if (funNote && before) {
-      try {
-        recordFunCheck(pid, before.title, action === "approve" ? "公開を承認した" : action === "reject" ? "見送った" : "直すよう指示した", funNote);
-      } catch (e) {
-        console.error("遊んで確かめた感想を、教訓に残せませんでした", e);
       }
     }
     // 公開前チェックの結果を人が覆したら、試験問題の候補に残し、裏でAIにおすすめを付けさせる（evalSeeds.ts）
