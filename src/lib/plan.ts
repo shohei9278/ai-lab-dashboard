@@ -11,6 +11,7 @@ import { promoObserveLeft, promoStops, promoStopsText } from "./promoStop";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
 import { unsupportedNumbers } from "./numberCheck";
 import { jstDay, postPromo, postVideoPromo, promoVideo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
+import { dormantPick, isDormantDay } from "./dormant";
 import { makePlayVideo } from "./playVideo";
 import { bufferConfigured } from "./bufferPost";
 import { autopilotLevel } from "./autopilot";
@@ -562,6 +563,20 @@ export function opinionsText(opinions: PlanOpinion[]): string {
   return `\n\n朝会での、ほかの社員の意見（あなたが計画を書く前に出たもの。取り入れるかはあなたが決める。review に、どの意見を取り入れ、どれを取り入れなかったかと、その理由を一言ずつ書く。意見に書かれた優先するねらいと違う idea_aim を選ぶとき（null にするときも）は、その意見を取り入れなかった理由も review に書く）:\n${opinions.map((o) => `- ${modelInfo(o.modelId).label}: ${o.text.replace(/\n/g, " ")}`).join("\n")}`;
 }
 
+// 宣伝の予定のうち、いちばん遅い1件（文字だけの例外を確かめた予定は除く）を、眠っている作品の宣伝に替える。替えたら、その作品と時刻を返す
+export function swapDormant(tasks: PlanOut["tasks"]): { id: number; time: string; platform: string } | null {
+  const promos = tasks.filter((t) => t.kind === "promo" && t.platform && t.text_only_reason === undefined).sort((a, b) => b.time.localeCompare(a.time));
+  const t = promos[0];
+  if (!t) return null;
+  const pick = dormantPick((id) => !tasks.some((x) => Number(x.project_id) === id) && postAllowed(t.platform!, "promo", id));
+  if (!pick) return null;
+  t.project_id = pick.id;
+  t.type = "other";
+  t.angle = `しばらく宣伝していなかった作品をもう一度届ける。前の投稿とは違う切り口にする${promoVideo(pick.id) ? "。遊ぶ様子の動画を付ける" : ""}`;
+  t.reason = "眠っている作品の枠（週2回。お休み・撤退にした「広がる」の作品にも、たまに宣伝を出して、遅れて広がる機会を残す。12/16 に運営者が決めた）";
+  return { id: pick.id, time: t.time, platform: t.platform! };
+}
+
 export async function createPlan({ force = false, ask = callJson, weather = tokyoWeather }: { force?: boolean; ask?: Ask; weather?: (today: string) => Promise<DayWeather[]> } = {}): Promise<number> {
   const startedAt = Date.now();
   const s = getSettings();
@@ -748,6 +763,8 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     if (takeSlot(t)) kept.add(t);
   }
   const tasks = out.tasks.filter((t) => kept.has(t));
+  // 眠っている作品の枠（週2回。dormant.ts。12/16 に運営者が決めた）: その日の宣伝の予定のうち、いちばん遅い1件を、眠っている作品の宣伝に替える
+  const dormant = isDormantDay(now.day) ? swapDormant(tasks) : null;
 
   const bottleneck = (Object.keys(BOTTLENECK_LABEL) as Bottleneck[]).includes(out.bottleneck) ? out.bottleneck : "other";
   const content: PlanContent = {
@@ -787,6 +804,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     const type = t.kind === "improve" ? null : isAngleType(t.type) ? t.type : "other";
     ins.run(id, t.time, t.kind, t.kind === "improve" ? null : t.platform, t.kind === "plain" ? null : Number(t.project_id), t.angle, String(t.reason ?? "").slice(0, 300), type, t.kind === "plain" ? numbersAtPlan : null, t.kind === "improve" ? checkJson(t.check) : null, lessonsJson(t.lessons, shownLessons), verifiedTextOnly.get(t) ?? null);
   }
+  if (dormant) logEvent(dormant.id, "system", "dormant-promo", `眠っている作品の枠（週2回）で、今日の${dormant.time}の宣伝（${AUTO_PLATFORMS[dormant.platform as AutoPlatform]?.label ?? dormant.platform}）を、この作品にしました（伸びたら集客に戻します）`);
   // 試し（判定日時と見る数字・下限）と、判定日時が来た試しの結論
   applyTrialResults(out.trial_results, due, model);
   const focusNeed = out.pause_new !== true ? null : bottleneck === "reach" ? "promo" : bottleneck === "use" ? "improve" : null;

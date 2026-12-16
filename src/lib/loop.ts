@@ -13,6 +13,7 @@ import { playExamplesText } from "./reactionMedia";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
 import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
+import { dormantSurges } from "./dormant";
 import { NEXT_WORK_HOLD_DAYS, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { addDays } from "./dayContext";
 import { postStatsIdeaText } from "./postStats";
@@ -4700,6 +4701,38 @@ export function resumeProject(projectId: number, by: "human" | "system" | "ai" =
   // 「広がる」は、戻したあとの遊んだ人とシェアだけで次の判定をする
   markSpreadBase(projectId);
   logEvent(projectId, by, "resume", why ?? (by === "human" ? "集客のお休みをやめて、集客に戻しました" : "再開日になったので、集客のお休みから集客に戻しました"));
+}
+
+// 撤退した案件を、集客に戻せるか（ページを公開のまま残したツールだけ。閉じたページは、戻しても誰も来ない）
+export const canRevive = (p: Pick<ProjectRow, "stage" | "public_kept" | "public_slug" | "demo">): boolean =>
+  p.stage === "killed" && p.public_kept === 1 && !!p.public_slug && !p.demo;
+
+// 撤退した案件を、集客に戻す（12/16 に運営者が決めた。「広がる」の撤退は、ほとんど届かないまま判定していて、
+// #86 のように投稿を続けたあとで伸びることがあるため）。撤退の理由と教訓は残し、戻したあとの数字で次の判定をする（お休みからの再開と同じ）
+export function reviveProject(projectId: number, by: "human" | "system" | "ai" = "human", why?: string) {
+  const p = getProject(projectId);
+  if (!p || !canRevive(p)) throw new Error("ページを公開のまま残して撤退した案件ではありません");
+  db().prepare("UPDATE projects SET stage = 'live', resumed_at = datetime('now'), judged_visits = ?, updated_at = datetime('now') WHERE id = ? AND stage = 'killed'")
+    .run(projectTotals(projectId).visits, projectId);
+  markSpreadBase(projectId);
+  logEvent(projectId, by, "revive", why ?? "撤退から、集客に戻しました（撤退の理由と教訓は残し、戻したあとの数字で次の判定をします）");
+}
+
+// 眠っている「広がる」の作品（お休み・ページを残した撤退）が前の日に伸びたら、自動で集客に戻す（dormant.ts。12/16 に運営者が決めた）
+// 伸びたものは逃さないよう、集客中の枠に空きがなくても戻す。見回りで、集客の数字を取り込んだあとに呼ぶ
+export function reviveSurging(today = jstToday()): number {
+  let n = 0;
+  for (const s of dormantSurges(today)) {
+    const why = `眠っていた作品が、前の日に訪問${s.yesterday}人（その前の7日の1日平均 ${s.avg}人）に伸びたので、自動で集客に戻しました（${s.stage === "hold" ? "お休み" : "撤退"}から。撤退の理由と教訓は残し、戻したあとの数字で次の判定をします）`;
+    try {
+      if (s.stage === "hold") resumeProject(s.id, "system", why);
+      else reviveProject(s.id, "system", why);
+      n++;
+    } catch (e) {
+      logEvent(s.id, "system", "revive-error", `伸びた作品を集客に戻せませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+    }
+  }
+  return n;
 }
 
 // 再開日が来た案件を、集客に戻す（毎回の定期処理から呼ぶ）
