@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { declineLowProvisional, scoreProvisional, unscoredProposals } from "../src/lib/provisionalScore";
+import { PROVISIONAL_MAX, canScore, declineLowProvisional, scoreProvisional, unscoredProposals } from "../src/lib/provisionalScore";
 import { nextAutoAsk } from "../src/lib/autoAsk";
 import { scoringExisting } from "../src/lib/weekly";
 import { REVIEW_SCENE } from "../src/lib/codeReview";
@@ -194,4 +194,18 @@ test("定例会議の点: 書き換えは必ず行い、見送りは返事待ち
   assert.deepEqual(row(asked), { score: 4, score_provisional: 0, status: "open" }, "見送りにはしないが、点は正式なものにする");
   assert.equal(applyMeetingScore(ok, 6.44), false);
   assert.deepEqual(row(ok), { score: 6.4, score_provisional: 0, status: "open" });
+});
+
+test("仮の採点: 同じ会社の AI は、別のモデルでも採点しない。採点できる会社がいない提案で1回の枠を埋めない（PR #461 の ai-review の指摘）", async () => {
+  db().exec("DELETE FROM plan_requests");
+  // Sonnet（Anthropic）が出した提案は、Opus（同じ会社）が採点しない
+  assert.equal(canScore("claude-opus-5-5", "claude-sonnet-5-5"), false);
+  assert.equal(canScore("gpt-6.2-sol", "claude-sonnet-5-5"), true);
+  assert.equal(canScore("claude-opus-5-5", null), true);
+  // 使える会社が Anthropic だけなら、Anthropic の提案は飛ばし、後ろのほかの提案から選ぶ
+  const own = Array.from({ length: PROVISIONAL_MAX }, (_, i) => add(`Claude の提案${i}`, { proposer: "claude-opus-5-5", ago: "-3 days" }));
+  const other = add("GPT の提案", { proposer: "gpt-6.2-sol" });
+  assert.deepEqual(unscoredProposals(["claude-opus-5-5"]).map((r) => r.id), [other]);
+  // 一覧を渡さなければ、今までどおり古い順に枠の数だけ
+  assert.deepEqual(unscoredProposals().map((r) => r.id), own);
 });
