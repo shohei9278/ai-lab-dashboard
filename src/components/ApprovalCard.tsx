@@ -9,6 +9,7 @@ import { plainIssue } from "@/lib/issueText";
 import { fixInstruction, pageOnlyIssues } from "@/lib/fixText";
 import { hasUnpublishedVersion, versionLabel } from "@/lib/versionLabel";
 import { TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME } from "../../lp-site/src/lp/content";
+import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
 
 export type ApprovalView = {
   id: number;
@@ -246,8 +247,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         <textarea
           value={comment}
           onChange={(e) => setComment(e.target.value)}
-          rows={2}
-          maxLength={500}
+          rows={4}
+          maxLength={INSTRUCTION_MAX}
           placeholder="例: ターゲットを個人ではなく小さな会社に変えて"
           className="w-full rounded-lg border border-line bg-surface p-2 text-sm"
         />
@@ -271,7 +272,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           value={feel}
           onChange={(e) => setFeel(e.target.value)}
           rows={2}
-          maxLength={500}
+          maxLength={FUN_NOTE_MAX}
           aria-label="遊んでみた感想"
           placeholder={revising ? "遊んでみた感想（なくてもよい。修正の指示と一緒に、直す理由として渡す）。例: 送球のゲージが三塁手と同じで、捕手らしい緊張がない" : "遊んでみた感想（なくてもよい）。例: 送球のゲージが三塁手と同じで、捕手らしい緊張がない"}
           className="w-full rounded-lg border border-line bg-surface p-2 text-sm"

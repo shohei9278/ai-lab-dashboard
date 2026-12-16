@@ -1,5 +1,6 @@
 "use client";
 
+import { INSTRUCTION_MAX } from "@/lib/limits";
 import { useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
@@ -22,7 +23,7 @@ export function RevisionForm({ id, isTool, isPublic }: { id: number; isTool: boo
         value={text}
         onChange={(e) => setText(e.target.value)}
         rows={3}
-        maxLength={1000}
+        maxLength={INSTRUCTION_MAX}
         placeholder={isTool ? "例: 結果の画面に、もう一度やり直すボタンを付けて" : "例: 見出しを、店長が自分ごとに感じる言い方に変えて"}
         className="block w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
         aria-label="修正の内容"
