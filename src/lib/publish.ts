@@ -49,7 +49,8 @@ async function categoryFor(p: ProjectRow): Promise<SiteCategory | null> {
 // ツールの中身の形がおかしくても（html が文字列でない など）、紛れたものは先に外す（PR #240 の ai-review の指摘）
 export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id" | "needs" | "needs_done">, content: T): T {
   if (!content.tool || typeof content.tool !== "object" || Array.isArray(content.tool)) return content;
-  const { ai: _ai, shared: _shared, api: _api, record: _record, ...tool } = content.tool as Record<string, unknown>;
+  const { ai: _ai, shared: _shared, api: _api, record: _record, sharedFrom: _from, ...tool } = content.tool as Record<string, unknown>;
+  void _from;
   void _record;
   void _ai;
   void _shared;
@@ -63,6 +64,25 @@ export function withToolAi<T extends { tool?: unknown }>(p: Pick<ProjectRow, "id
   return { ...content, tool: { ...tool, ...(ai ? { ai } : {}), ...(shared ? { shared } : {}), ...(api?.length ? { api } : {}), ...(record ? { record: true } : {}) } };
 }
 
+// 共有の保存の決まりが同じか（選択肢・スコア・設問。並びの違いは見ない）
+const sharedKey = (v: unknown): string | null => {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as { choices?: unknown; score?: { order?: unknown; min?: unknown; max?: unknown }; polls?: { questions?: unknown; choices?: unknown } };
+  return JSON.stringify([o.choices ?? null, o.score ? [o.score.order, o.score.min, o.score.max] : null, o.polls ? [o.polls.questions, o.polls.choices] : null]);
+};
+export const sameSharedSpec = (a: unknown, b: unknown): boolean => { const k = sharedKey(a); return k !== null && k === sharedKey(b); };
+
+// 共有の記録を引き継ぐ版（12/16 に運営者が決めた。#86 は人が増えたところで新しい版に差し替えると、順位と人数が0に戻るところだった）
+// 公開中の版と、共有の保存の決まりが同じなら、その版が引き継いでいる版（なければその版）を返す。違えば undefined（新しい版から数え直す）
+// Supabase の関数（supabase/schema.sql の shared_bucket）が、公開の中身の tool.sharedFrom を見て、その版の記録を使う
+export function sharedFromFor(prev: { version: number; content: unknown } | null, shared: unknown, version: number): number | undefined {
+  if (!prev || !shared) return undefined;
+  const ptool = (prev.content as { tool?: { shared?: unknown; sharedFrom?: unknown } } | null)?.tool;
+  if (!ptool || !sameSharedSpec(ptool.shared, shared)) return undefined;
+  const from = typeof ptool.sharedFrom === "number" && Number.isInteger(ptool.sharedFrom) && ptool.sharedFrom >= 1 && ptool.sharedFrom <= prev.version ? ptool.sharedFrom : prev.version;
+  return from <= version ? from : undefined;
+}
+
 // 今のLPの版を公開する（すでに公開中なら新しい版に差し替える）
 export async function publishLp(p: ProjectRow) {
   if (!publishingConfigured() || p.demo || !p.lp) return false;
@@ -73,7 +93,16 @@ export async function publishLp(p: ProjectRow) {
   const category = await categoryFor(p).catch(() => null);
   // その場で AI の許可は、待つ処理（写真・カテゴリ）が終わったあとに案件を読み直して見る（待つ間に人の作業待ちへ戻されることがある。PR #240 の ai-review の指摘）
   const fresh = db().prepare("SELECT id, needs, needs_done FROM projects WHERE id = ?").get(p.id) as Pick<ProjectRow, "id" | "needs" | "needs_done"> | undefined;
-  const content = withToolAi(fresh ?? { id: p.id, needs: null, needs_done: 0 }, { ...JSON.parse(p.lp), category, shot: shot ?? undefined, play: play ?? undefined });
+  const built = withToolAi(fresh ?? { id: p.id, needs: null, needs_done: 0 }, { ...JSON.parse(p.lp), category, shot: shot ?? undefined, play: play ?? undefined });
+  // 共有の保存を使うツールは、公開中の版と決まりが同じなら、記録を引き継ぐ（読めなければ引き継がずに公開する）
+  const tool = built.tool as { shared?: unknown } | undefined;
+  let content = built;
+  if (tool?.shared) {
+    // 引き継ぐのは、いま公開中の版からだけ（非公開にしたページの記録は持ち込まない。PR #452 の ai-review の指摘）
+    const prev = await sb().from("lps").select("version, content").eq("slug", slugOf(p.id)).eq("status", "published").maybeSingle().then((r) => (r.error ? null : r.data), () => null);
+    const from = sharedFromFor(prev as { version: number; content: unknown } | null, tool.shared, p.lp_version);
+    if (from !== undefined) content = { ...built, tool: { ...tool, sharedFrom: from } };
+  }
   const { error } = await sb().from("lps").upsert({
     slug: slugOf(p.id),
     project_id: p.id,

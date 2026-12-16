@@ -333,24 +333,41 @@ revoke all on function shared_write_ok(text, text, date) from public, anon, auth
 
 -- 選ぶ。公開中の同じ版で、承認した選択肢の範囲の番号だけ
 -- 答えは { status: ok, counts: 選択肢ごとの人数, mine: 自分の選んだ番号 } か { status: unavailable / invalid / stale / limit }（PR #244 の ai-review の指摘で、断った理由を返す）
+-- 共有の記録を入れる版（12/16 に運営者が決めた）。新しい版でも、共有の保存の決まり（選択肢・スコア・設問）が前の版と同じなら、
+-- ダッシュボードが公開の中身に tool.sharedFrom（記録を始めた版）を入れる。そのときは、その版の記録を引き継ぐ（版を変えるたびに順位や人数が0に戻らないように）
+-- 印がない・おかしいときは、公開中の版の記録を使う（今までどおり）
+create or replace function shared_bucket(p_content jsonb, p_version integer) returns integer
+language plpgsql immutable as $$
+declare
+  f jsonb := p_content->'tool'->'sharedFrom';
+  v integer;
+begin
+  if f is null or jsonb_typeof(f) <> 'number' or (f #>> '{}') !~ '^[0-9]{1,9}$' then return p_version; end if;
+  v := (f #>> '{}')::integer;
+  if v < 1 or v > p_version then return p_version; end if;
+  return v;
+end $$;
+revoke all on function shared_bucket(jsonb, integer) from public, anon, authenticated;
+
 create or replace function shared_pick(p_slug text, p_version integer, p_visitor text, p_ip text, p_ip_day date, p_choice integer) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   n integer;
   w text;
+  bv integer;
 begin
-  select jsonb_array_length(content->'tool'->'shared'->'choices') into n from lps
+  select jsonb_array_length(content->'tool'->'shared'->'choices'), shared_bucket(content, version) into n, bv from lps
   where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'choices') = 'array' for share;
   if n is null then return jsonb_build_object('status', 'unavailable'); end if;
   if p_choice is null or p_choice < 0 or p_choice >= n then return jsonb_build_object('status', 'invalid'); end if;
   w := shared_write_ok(p_visitor, p_ip, p_ip_day);
   if w <> 'ok' then return jsonb_build_object('status', w); end if;
-  insert into tool_shared_picks (slug, version, visitor_id, choice) values (p_slug, p_version, p_visitor, p_choice)
+  insert into tool_shared_picks (slug, version, visitor_id, choice) values (p_slug, bv, p_visitor, p_choice)
   on conflict (slug, version, visitor_id) do update set choice = excluded.choice, updated_at = now();
   return jsonb_build_object(
     'status', 'ok',
     'counts', (select jsonb_agg(coalesce(c.cnt, 0) order by i) from generate_series(0, n - 1) i
-               left join (select choice, count(*) as cnt from tool_shared_picks where slug = p_slug and version = p_version group by choice) c on c.choice = i),
+               left join (select choice, count(*) as cnt from tool_shared_picks where slug = p_slug and version = bv group by choice) c on c.choice = i),
     'mine', p_choice);
 end $$;
 revoke all on function shared_pick(text, integer, text, text, date, integer) from public, anon, authenticated;
@@ -369,8 +386,9 @@ declare
   b numeric;
   r bigint;
   t bigint;
+  bv integer;
 begin
-  select content->'tool'->'shared'->'score' into sc from lps
+  select content->'tool'->'shared'->'score', shared_bucket(content, version) into sc, bv from lps
   where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'score') = 'object' for share;
   -- 公開中の決まりが、数の上下限（下限 < 上限）と並び順（desc・asc）をそろえているときだけ使う。書き込みの回数を使う前に確かめる（PR #244 の ai-review の指摘）
   -- （項目がないと比べた結果が null になり、条件を通ってしまうので、coalesce で空にしてから比べる）
@@ -382,17 +400,17 @@ begin
   descending := (sc->>'order') = 'desc';
   w := shared_write_ok(p_visitor, p_ip, p_ip_day);
   if w <> 'ok' then return jsonb_build_object('status', w); end if;
-  insert into tool_shared_scores (slug, version, visitor_id, best) values (p_slug, p_version, p_visitor, p_value)
+  insert into tool_shared_scores (slug, version, visitor_id, best) values (p_slug, bv, p_visitor, p_value)
   on conflict (slug, version, visitor_id) do update
     set best = case when descending then greatest(tool_shared_scores.best, excluded.best) else least(tool_shared_scores.best, excluded.best) end,
         updated_at = now()
   returning best into b;
   if descending then
-    select count(*) into r from tool_shared_scores where slug = p_slug and version = p_version and best > b;
+    select count(*) into r from tool_shared_scores where slug = p_slug and version = bv and best > b;
   else
-    select count(*) into r from tool_shared_scores where slug = p_slug and version = p_version and best < b;
+    select count(*) into r from tool_shared_scores where slug = p_slug and version = bv and best < b;
   end if;
-  select count(*) into t from tool_shared_scores where slug = p_slug and version = p_version;
+  select count(*) into t from tool_shared_scores where slug = p_slug and version = bv;
   return jsonb_build_object('status', 'ok', 'rank', r + 1, 'total', t, 'best', b);
 end $$;
 revoke all on function shared_score(text, integer, text, text, date, numeric) from public, anon, authenticated;
@@ -455,8 +473,9 @@ declare
   bad integer;
   answered integer;
   w text;
+  bv integer;
 begin
-  select content->'tool'->'shared'->'polls' into pl from lps
+  select content->'tool'->'shared'->'polls', shared_bucket(content, version) into pl, bv from lps
   where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'polls') = 'object' for share;
   if pl is null or coalesce(jsonb_typeof(pl->'questions'), '') <> 'number' or coalesce(jsonb_typeof(pl->'choices'), '') <> 'number' then return jsonb_build_object('status', 'unavailable'); end if;
   q := (pl->>'questions')::integer;
@@ -478,9 +497,9 @@ begin
   if bad > 0 or answered = 0 then return jsonb_build_object('status', 'invalid'); end if;
   w := shared_write_ok(p_visitor, p_ip, p_ip_day);
   if w <> 'ok' then return jsonb_build_object('status', w); end if;
-  insert into tool_shared_polls (slug, version, visitor_id, picks) values (p_slug, p_version, p_visitor, p_picks)
+  insert into tool_shared_polls (slug, version, visitor_id, picks) values (p_slug, bv, p_visitor, p_picks)
   on conflict (slug, version, visitor_id) do update set picks = excluded.picks, updated_at = now();
-  return jsonb_build_object('status', 'ok', 'counts', shared_poll_counts(p_slug, p_version, q, c));
+  return jsonb_build_object('status', 'ok', 'counts', shared_poll_counts(p_slug, bv, q, c));
 end $$;
 revoke all on function shared_answers(text, integer, text, text, date, jsonb) from public, anon, authenticated;
 grant execute on function shared_answers(text, integer, text, text, date, jsonb) to service_role;
@@ -493,8 +512,9 @@ declare
   pl jsonb;
   q integer;
   c integer;
+  bv integer;
 begin
-  select content->'tool'->'shared'->'polls' into pl from lps
+  select content->'tool'->'shared'->'polls', shared_bucket(content, version) into pl, bv from lps
   where slug = p_slug and status = 'published' and version = p_version and jsonb_typeof(content->'tool'->'shared'->'polls') = 'object' for share;
   if pl is null or coalesce(jsonb_typeof(pl->'questions'), '') <> 'number' or coalesce(jsonb_typeof(pl->'choices'), '') <> 'number' then return jsonb_build_object('status', 'unavailable'); end if;
   q := (pl->>'questions')::integer;
@@ -502,7 +522,7 @@ begin
   if q < 1 or q > 30 or c < 2 or c > 12 then return jsonb_build_object('status', 'unavailable'); end if;
   perform 1 from tool_ai_settings where id = 1 and enabled for share;
   if not found then return jsonb_build_object('status', 'unavailable'); end if;
-  return jsonb_build_object('status', 'ok', 'counts', shared_poll_counts(p_slug, p_version, q, c));
+  return jsonb_build_object('status', 'ok', 'counts', shared_poll_counts(p_slug, bv, q, c));
 end $$;
 revoke all on function shared_tally(text, integer) from public, anon, authenticated;
 grant execute on function shared_tally(text, integer) to service_role;
