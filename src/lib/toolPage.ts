@@ -95,6 +95,13 @@ export function withToolPageTexts<T extends Lp & { shareText?: string }>(lp: T, 
 export const PAGE_FIELD_LABEL: Record<keyof ToolPageTexts, string> = {
   headline: "見出し", subheadline: "一言", cta: "ボタンの文", shareText: "シェアの文", pains: "困りごと", features: "できること", steps: "使い方の手順", faq: "よくある質問",
 };
+// 直すときに渡す、今の紹介ページのよくある質問（直すたびに前の版の質問が消えていた。チェックの AI も「データの扱いの FAQ が新版で消えた」と書いていた。12/16 に運営者が見直すと決めた）
+// 残すのは、ツールを直して正しくなくなったもの以外（言い換え・答えの更新はよい）
+export const FAQ_KEEP_RULE = `今の紹介ページのよくある質問は、ツールを直して正しくなくなったもの以外は残す（言い換え・答えの更新はよい。新しい質問を足して上限の${TOOL_PAGE_LISTS.faq.max}件を超えるときは、記録やデータの扱い・うまくいかないときの質問を優先して残す）`;
+export function keepFaqText(faq: readonly { q: string; a: string }[] | undefined): string {
+  if (!faq?.length) return "";
+  return `${faq.map((f) => `- Q: ${f.q}\n  A: ${f.a}`).join("\n")}\n${FAQ_KEEP_RULE}。lab-page で faq を書くときも、書かずに AI に任せるときも、この決まりで残す`;
+}
 export const pageFieldsText = (texts: ToolPageTexts) => (Object.keys(texts) as (keyof ToolPageTexts)[]).map((k) => PAGE_FIELD_LABEL[k]).join("・");
 
 // 作るときの依頼文に足す、書き方（loop.ts の devRequestText）

@@ -3,8 +3,12 @@
 // - 公開した直後の宣伝の投稿は、投稿してよい時間（日本時間の8〜22時）だけ（提案箱 #143。#85 が 23:58 に公開され、夜中に投稿が出た）
 // ここは時刻の計算だけ（AIもDBも使わない）。予約・公開は loop.ts の schedulePublish・publishScheduledDue
 
-// 投稿・AIが決める公開の時刻の範囲（日本時間の時）
+// 投稿してよい時間（日本時間の時）
 export const PUBLISH_HOURS = { from: 8, to: 22 } as const;
+// AI が決める初めての公開の時刻の範囲（日本時間の時）。人がよく見る夜に出す（12/16 に運営者が決めた。前は投稿してよい時間と同じ8〜22時で、次の作品は朝8時台に出やすかった）
+// ふつうの作品の初めての公開・当たりの次の作品の公開（loop.ts の decidePublishTime・publishStep・publishScheduledDue）で使う。運営者が時刻を決めるときは使わない
+export const AI_PUBLISH_HOURS = { from: 18, to: 22 } as const;
+type Hours = { readonly from: number; readonly to: number };
 // AI が決めてよい公開の時刻の先（今から）
 export const AI_PUBLISH_MAX_HOURS = 48;
 // 運営者が予約してよい先（今から）
@@ -15,16 +19,34 @@ export const PUBLISH_NOW_WITHIN_MS = 10 * 60_000;
 const JST_MS = 9 * 3_600_000;
 // 日本時間の時（0〜23）
 export const jstHourAt = (ms: number) => new Date(ms + JST_MS).getUTCHours();
-export const inPublishHours = (ms: number) => {
+const inHours = (ms: number, w: Hours) => {
   const h = jstHourAt(ms);
-  return h >= PUBLISH_HOURS.from && h < PUBLISH_HOURS.to;
+  return h >= w.from && h < w.to;
 };
-// 次に投稿してよい時刻（今が8〜22時なら今。夜なら次の朝8時）
-export function nextPublishWindow(ms: number): number {
-  if (inPublishHours(ms)) return ms;
+const nextWindow = (ms: number, w: Hours): number => {
+  if (inHours(ms, w)) return ms;
   const d = new Date(ms + JST_MS);
-  const morning = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), PUBLISH_HOURS.from) - JST_MS;
-  return d.getUTCHours() < PUBLISH_HOURS.from ? morning : morning + 86_400_000;
+  const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), w.from) - JST_MS;
+  return d.getUTCHours() < w.from ? start : start + 86_400_000;
+};
+export const inPublishHours = (ms: number) => inHours(ms, PUBLISH_HOURS);
+// 次に投稿してよい時刻（今が8〜22時なら今。夜なら次の朝8時）
+export const nextPublishWindow = (ms: number): number => nextWindow(ms, PUBLISH_HOURS);
+// AI が決める公開の時間か・次にその時間になる時刻（今が18〜22時なら今。それ以外は次の18時）
+export const inAiPublishHours = (ms: number) => inHours(ms, AI_PUBLISH_HOURS);
+export const nextAiPublishWindow = (ms: number): number => nextWindow(ms, AI_PUBLISH_HOURS);
+// その日（日本時間）の18時
+const aiStartOn = (ms: number) => {
+  const d = new Date(ms + JST_MS);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), AI_PUBLISH_HOURS.from) - JST_MS;
+};
+// その日（日本時間）の18〜22時の時刻: 18〜22時ならそのまま、ほかはその日の18時（22時を過ぎていても、次の日にしない。次の作品の7日目の予約。PR #449 の ai-review の指摘）
+export const aiPublishTimeOnDay = (ms: number): number => (inAiPublishHours(ms) ? ms : aiStartOn(ms));
+// 今夜の18〜22時（もう22時を過ぎていれば、次の日の夜）。start〜end（end は含まない）
+export function tonight(now: number): { start: number; end: number } {
+  const start = aiStartOn(now);
+  const end = start + (AI_PUBLISH_HOURS.to - AI_PUBLISH_HOURS.from) * 3_600_000;
+  return now < end ? { start, end } : { start: start + 86_400_000, end: end + 86_400_000 };
 }
 // DB に入れる形（UTC の "YYYY-MM-DD HH:MM:SS"。datetime('now') と比べられる）
 export const toDbTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
@@ -60,21 +82,22 @@ export function checkHumanPublishAt(v: unknown, now = Date.now()): { at: number 
   return { at };
 }
 
-// AI が決めた時刻を、決まりに合わせる（8〜22時・48時間以内。読めない・外れたときは、次に投稿してよい時刻）
+// AI が決めた時刻を、決まりに合わせる（18〜22時・48時間以内。読めない・外れたときは、次の18〜22時）
 // 返す at が今から10分以内なら、すぐ公開する
+const AI_HOURS_LABEL = `${AI_PUBLISH_HOURS.from}〜${AI_PUBLISH_HOURS.to}時`;
 export function fitAiPublishAt(when: unknown, now = Date.now()): { at: number; adjusted: string | null } {
-  const fallback = nextPublishWindow(now);
-  if (when === "now") return inPublishHours(now) ? { at: now, adjusted: null } : { at: fallback, adjusted: "今は投稿してよい時間の外なので、次の朝8時にした" };
+  const fallback = nextAiPublishWindow(now);
+  if (when === "now") return inAiPublishHours(now) ? { at: now, adjusted: null } : { at: fallback, adjusted: `今は公開する時間（${AI_HOURS_LABEL}）の外なので、次の${AI_PUBLISH_HOURS.from}時にした` };
   const at = parseJstTime(when);
-  if (at === null) return { at: fallback, adjusted: "時刻が読めなかったので、次に投稿してよい時刻にした" };
-  if (at < now) return { at: fallback, adjusted: "過ぎた時刻だったので、次に投稿してよい時刻にした" };
-  if (at > now + AI_PUBLISH_MAX_HOURS * 3_600_000) return { at: fallback, adjusted: `${AI_PUBLISH_MAX_HOURS}時間より先だったので、次に投稿してよい時刻にした` };
-  if (!inPublishHours(at)) {
-    // 次の朝に合わせた結果が48時間より先になるなら、今から見て次に投稿してよい時刻にする（PR #285 の ai-review の指摘）
-    const morning = nextPublishWindow(at);
-    return morning <= now + AI_PUBLISH_MAX_HOURS * 3_600_000
-      ? { at: morning, adjusted: "投稿してよい時間（8〜22時）の外だったので、次の朝8時にした" }
-      : { at: fallback, adjusted: `投稿してよい時間の外で、次の朝だと${AI_PUBLISH_MAX_HOURS}時間より先になるので、次に投稿してよい時刻にした` };
+  if (at === null) return { at: fallback, adjusted: `時刻が読めなかったので、次の公開する時間（${AI_HOURS_LABEL}）にした` };
+  if (at < now) return { at: fallback, adjusted: `過ぎた時刻だったので、次の公開する時間（${AI_HOURS_LABEL}）にした` };
+  if (at > now + AI_PUBLISH_MAX_HOURS * 3_600_000) return { at: fallback, adjusted: `${AI_PUBLISH_MAX_HOURS}時間より先だったので、次の公開する時間（${AI_HOURS_LABEL}）にした` };
+  if (!inAiPublishHours(at)) {
+    // 次の18時に合わせた結果が48時間より先になるなら、今から見て次の公開する時間にする（PR #285 の ai-review の指摘）
+    const next = nextAiPublishWindow(at);
+    return next <= now + AI_PUBLISH_MAX_HOURS * 3_600_000
+      ? { at: next, adjusted: `公開する時間（${AI_HOURS_LABEL}）の外だったので、次の${AI_PUBLISH_HOURS.from}時にした` }
+      : { at: fallback, adjusted: `公開する時間の外で、次の${AI_PUBLISH_HOURS.from}時だと${AI_PUBLISH_MAX_HOURS}時間より先になるので、次の公開する時間にした` };
   }
   return { at, adjusted: null };
 }
@@ -82,7 +105,7 @@ export function fitAiPublishAt(when: unknown, now = Date.now()): { at: number; a
 // 計画の投稿の前後、この分だけは公開しない（公開した直後に各場所へ宣伝を1件ずつ出すので、計画の投稿と重ねない。12/5 に運営者が決めた）
 export const PUBLISH_POST_GAP_MIN = 60;
 
-// 公開の時刻（want）に近い、計画の投稿の前後 gapMs に入らない時刻を、今から AI_PUBLISH_MAX_HOURS 時間以内・投稿してよい時間の中で、15分刻みで探す。なければ null
+// 公開の時刻（want）に近い、計画の投稿の前後 gapMs に入らない時刻を、今から AI_PUBLISH_MAX_HOURS 時間以内・AI が決める公開の時間（18〜22時）の中で、15分刻みで探す。なければ null
 // （あとにずらすと48時間の上限を超えるとき、上限の中の別の枠を選ぶため。PR #316 の ai-review の指摘）
 export function nearestFreePublishTime(want: number, posts: number[], now: number, gapMs = PUBLISH_POST_GAP_MIN * 60_000): number | null {
   const step = 15 * 60_000;
@@ -90,14 +113,14 @@ export function nearestFreePublishTime(want: number, posts: number[], now: numbe
   const end = now + AI_PUBLISH_MAX_HOURS * 3_600_000;
   let best: number | null = null;
   for (let t = start; t <= end; t += step) {
-    if (!inPublishHours(t) || posts.some((p) => Math.abs(t - p) < gapMs)) continue;
+    if (!inAiPublishHours(t) || posts.some((p) => Math.abs(t - p) < gapMs)) continue;
     if (best === null || Math.abs(t - want) < Math.abs(best - want)) best = t;
   }
   return best;
 }
 
 // 公開の時刻を、計画の投稿（posts。それぞれの時刻）の前後 gapMs から外す。重なったら、その投稿の gapMs あとにずらし、
-// 投稿してよい時間の外になったら次の朝8時にする（ずらした先でまた重なれば、くり返す）。ずらさなかったら null
+// AI が決める公開の時間（18〜22時）の外になったら次の18時にする（ずらした先でまた重なれば、くり返す）。ずらさなかったら null
 export function avoidPlannedPosts(at: number, posts: number[], gapMs = PUBLISH_POST_GAP_MIN * 60_000): { at: number; moved: number | null } {
   let t = at;
   let moved: number | null = null;
@@ -106,7 +129,7 @@ export function avoidPlannedPosts(at: number, posts: number[], gapMs = PUBLISH_P
     if (hit === undefined) return { at: t, moved };
     moved = hit;
     t = hit + gapMs;
-    if (!inPublishHours(t)) t = nextPublishWindow(t);
+    if (!inAiPublishHours(t)) t = nextAiPublishWindow(t);
   }
   return { at: t, moved };
 }
