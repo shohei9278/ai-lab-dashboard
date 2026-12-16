@@ -42,18 +42,20 @@ function pruneLocal(dir: string, keep: number) {
 // 写しは .tmp に書いてから名前を変える（途中で失敗した書きかけを、その日の写しと見なして外に送らないため。提案箱 #142）
 // 書く前に、日付にかかわらず残っている書きかけ（前に落ちたとき）と古い写しを消して、置き場を空けておく
 // 書けたら、その日の写しだけを残す（KEEP 件）
-// それでも置き場がいっぱいで失敗したら、外に送った写しがあるときだけ、手元の写しをすべて消して1回だけやり直す
+// それでも置き場がいっぱいで失敗したら、手元のいちばん新しい写しが外の保存領域に本当にあると確かめられたときだけ、手元の写しをすべて消して1回だけやり直す
+// （送った記録だけでは、外で消されていることがあるので、消す前に保存領域を見る。確かめられなければ、手元の1件を残して失敗を返す。PR #458 の ai-review の指摘）
+// offsiteHas は、テストで保存領域の答えを差し替えるためのもの
 // 同じプロセスの中で重ねて呼ばれても、1つずつ動かす（同じ .tmp を取り合わないため）
 // backupTo は、テストで書き込みの失敗を起こすためのもの
 let running: Promise<string | null> = Promise.resolve(null);
 
-export function maybeDailyBackup(backupTo: (dest: string) => Promise<unknown> = (dest) => db().backup(dest)): Promise<string | null> {
-  const next = running.catch(() => null).then(() => dailyBackup(backupTo));
+export function maybeDailyBackup(backupTo: (dest: string) => Promise<unknown> = (dest) => db().backup(dest), offsiteHas: (name: string) => Promise<boolean> = offsiteExists): Promise<string | null> {
+  const next = running.catch(() => null).then(() => dailyBackup(backupTo, offsiteHas));
   running = next;
   return next;
 }
 
-async function dailyBackup(backupTo: (dest: string) => Promise<unknown>): Promise<string | null> {
+async function dailyBackup(backupTo: (dest: string) => Promise<unknown>, offsiteHas: (name: string) => Promise<boolean>): Promise<string | null> {
   const dir = dataDir("backups");
   const file = `ai-lab-${jstDay()}.db`;
   if (fs.existsSync(path.join(dir, file))) return null;
@@ -72,7 +74,10 @@ async function dailyBackup(backupTo: (dest: string) => Promise<unknown>): Promis
   try {
     await write();
   } catch (e) {
-    if (!isDiskFull(e) || !offsiteState()) throw e;
+    if (!isDiskFull(e)) throw e;
+    const latest = backupList()[0];
+    const safe = !latest || await offsiteHas(`${latest.file}.gz`).catch(() => false);
+    if (!safe) throw e;
     pruneLocal(dir, 0);
     await write();
   }
@@ -81,6 +86,14 @@ async function dailyBackup(backupTo: (dest: string) => Promise<unknown>): Promis
 }
 
 export type OffsiteState = { file: string; at: string; bytes: number }; // file は保存領域での名前（.gz）
+
+// 外の保存領域に、その名前の写しが今あるか（つながっていない・読めないときは false）
+async function offsiteExists(name: string): Promise<boolean> {
+  if (!publishingConfigured()) return false;
+  const { data, error } = await sb().storage.from(OFFSITE_BUCKET).list("", { limit: 100, search: name });
+  if (error) return false;
+  return (data ?? []).some((f) => f.name === name && ((f.metadata as { size?: number } | null)?.size ?? 1) > 0);
+}
 
 const offsitePath = () => path.join(dataDir("backups"), "offsite.json");
 
