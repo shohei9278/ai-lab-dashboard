@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
+import { toDbTime } from "../src/lib/publishSchedule";
 import { NEXT_WORK_HOLD_DAYS, SERIES_PEAK_MIN, learnedFromOf, nextWorkParentOf, seriesChain, startedFalling, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
 import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
-import { NEXT_WORK_HOLD, SERIES_ONLY_RULE, aimBlocks, askIdeas, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
+import { NEXT_WORK_FELL, NEXT_WORK_HOLD, SERIES_ONLY_RULE, aimBlocks, askIdeas, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
 // 当たりの扱い（12/15 に運営者が決めた）
 // - 当たりの線を超えたら、判定の日を待たずに判定する
@@ -383,7 +384,7 @@ test("一度当たった作品: 今の起点で当たりの印が付いていれ
   assert.equal(getProject(resumed)!.growth_phase, 0);
 });
 
-test("次の作品の公開待ち: 元の作品が落ち始めたら、予約の時刻より前でも公開する（投稿してよい時間のうち）。落ち始めていなければ待つ", async () => {
+test("次の作品の公開待ち: 元の作品が落ち始めたら、予約の時刻より前でも、AI が決める夜の時刻（18〜22時）に予約し直して公開する。落ち始めていなければ待つ（12/16 に運営者が決めた）", async () => {
   reset();
   const today = jstToday();
   const noon = Date.parse(`${today}T12:00:00+09:00`);
@@ -395,12 +396,21 @@ test("次の作品の公開待ち: 元の作品が落ち始めたら、予約の
   schedulePublish(next, noon + NEXT_WORK_HOLD_DAYS * 86_400_000, "ai", `${NEXT_WORK_HOLD}元の作品 #${parent} がまだ落ち始めていないので`);
   // 前の日 900人（山の90%）: まだ待つ
   assert.equal(await publishScheduledDue(noon), 0);
-  assert.equal(getProject(next)!.stage, "lp");
-  // 前の日 400人（山の40%）: 落ち始めたので公開する。元の作品の落ち方の教訓を書こうとする（テストでは AI のキーがないので、書けなかったと残る）
+  assert.equal(getProject(next)!.publish_at_reason?.startsWith(NEXT_WORK_HOLD), true);
+  // 前の日 400人（山の40%）: 落ち始めたので、昼でもすぐには出さず、夜の時刻に予約し直す（テストでは AI のキーがないので、決められずに次の18時）
   db().prepare("UPDATE metrics SET visits = 400 WHERE project_id = ? AND day = ?").run(parent, addDays(today, -1));
-  assert.equal(await publishScheduledDue(noon), 1);
+  assert.equal(await publishScheduledDue(noon), 0);
+  const p = getProject(next)!;
+  assert.equal(p.stage, "lp");
+  assert.equal(p.publish_at, toDbTime(Date.parse(`${today}T18:00:00+09:00`)));
+  assert.match(p.publish_at_reason ?? "", new RegExp(`^${NEXT_WORK_FELL}元の作品 #${parent} が落ち始めた（いちばん多い日 .* に訪問1000人 → 前の日 400人）`));
+  // 予約し直したら、もう聞き直さない
+  assert.equal(await publishScheduledDue(noon + 60_000), 0);
+  assert.equal(getProject(next)!.publish_at, p.publish_at);
+  // 夜の時刻になったら公開し、元の作品の落ち方の教訓を書こうとする（テストでは AI のキーがないので、書けなかったと残る）
+  assert.equal(await publishScheduledDue(Date.parse(`${today}T18:05:00+09:00`)), 1);
   assert.equal(getProject(next)!.stage, "live");
-  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").get(next) as { message: string }).message, new RegExp(`元の作品 #${parent} が落ち始めた（いちばん多い日 .* に訪問1000人 → 前の日 400人）`));
+  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").get(next) as { message: string }).message, new RegExp(`元の作品 #${parent} が落ち始めたあと、AI が決めた時刻になったので`));
   assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind IN ('lesson', 'lesson-error')").get(parent));
 });
 
@@ -426,8 +436,9 @@ test("次の作品の公開待ち: 予約の時刻を過ぎても、投稿して
   schedulePublish(next, night - 86_400_000, "ai", `${NEXT_WORK_HOLD}元の作品 #${parent} がまだ落ち始めていないので`);
   assert.equal(await publishScheduledDue(night), 0);
   assert.equal(getProject(next)!.stage, "lp");
-  // 朝の投稿してよい時間になったら公開する
-  assert.equal(await publishScheduledDue(Date.parse(`${addDays(today, 1)}T09:00:00+09:00`)), 1);
+  // 朝はまだ待ち、夜の公開する時間（18〜22時）になったら公開する（12/16 に運営者が決めた）
+  assert.equal(await publishScheduledDue(Date.parse(`${addDays(today, 1)}T09:00:00+09:00`)), 0);
+  assert.equal(await publishScheduledDue(Date.parse(`${addDays(today, 1)}T18:30:00+09:00`)), 1);
   assert.equal(getProject(next)!.stage, "live");
 });
 

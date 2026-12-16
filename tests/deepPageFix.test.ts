@@ -55,3 +55,14 @@ test("じっくり案件: ツールの指摘が混ざっていれば、開発待
   // 紹介ページの指摘がない依頼には書かない
   assert.doesNotMatch(devRequestText(id, "d", "1. ボタンを押しても結果が出ない"), /「紹介ページ:」で始まる/);
 });
+
+test("直すとき、今の紹介ページのよくある質問をルーティンに渡し、正しくなくなったもの以外は残すと伝える（直すたびに FAQ が消えていた。12/16 に運営者が見直すと決めた）", () => {
+  const lp = JSON.stringify({ headline: "のびろ", faq: [{ q: "記録はどこかに送られますか？", a: "送りません" }, { q: "「上位何%」が出ないことがあります", a: "数が少ないときは出ません" }], tool: { html: TOOL, shareText: "s" } });
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp, lp_version) VALUES ('のびろ', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', 'spread', ?, 3)").run(lp).lastInsertRowid);
+  const text = devRequestText(id, "## 一言で\n餅", "1. ボタンを大きく");
+  assert.match(text, /## 今の紹介ページのよくある質問\n- Q: 記録はどこかに送られますか？\n  A: 送りません\n- Q: 「上位何%」が出ないことがあります/);
+  assert.match(text, /ツールを直して正しくなくなったもの以外は残す/);
+  // まだ紹介ページのない（初めて作る）案件には書かない
+  const fresh = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('新しい', 't', 'p', 's', 'h', 'r', 'idea', 'claude', 'tool', 'spread')").run().lastInsertRowid);
+  assert.doesNotMatch(devRequestText(fresh, "d", null), /今の紹介ページのよくある質問/);
+});
