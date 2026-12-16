@@ -1,4 +1,5 @@
 import { NextResponse, after } from "next/server";
+import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
 import { GuardError } from "@/lib/ai";
 import {
   holdProject, ideaRunning, logEvent, resumeProject, reviveProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, reattachGates, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
@@ -67,14 +68,14 @@ export async function POST(req: Request) {
       case "decide": {
         const action = body.decision as ApprovalAction;
         if (!["approve", "reject", "revise"].includes(action)) throw new Error("操作が不正です");
-        await decide(Number(body.approvalId), action, typeof body.comment === "string" ? body.comment.slice(0, 500) : undefined, { aiDigest: typeof body.aiDigest === "string" ? body.aiDigest.slice(0, 100) : undefined, publishAt: body.publishAt, funNote: typeof body.funNote === "string" ? body.funNote.slice(0, 500) : undefined });
+        await decide(Number(body.approvalId), action, typeof body.comment === "string" ? body.comment.slice(0, INSTRUCTION_MAX) : undefined, { aiDigest: typeof body.aiDigest === "string" ? body.aiDigest.slice(0, 100) : undefined, publishAt: body.publishAt, funNote: typeof body.funNote === "string" ? body.funNote.slice(0, FUN_NOTE_MAX) : undefined });
         return NextResponse.json({ ok: true });
       }
       case "initial":
         setInitialChoice(Number(body.approvalId), String(body.choice));
         return NextResponse.json({ ok: true });
       case "final":
-        await finalizeDecision(Number(body.approvalId), String(body.choice), typeof body.comment === "string" ? body.comment.slice(0, 500) : undefined);
+        await finalizeDecision(Number(body.approvalId), String(body.choice), typeof body.comment === "string" ? body.comment.slice(0, INSTRUCTION_MAX) : undefined);
         return NextResponse.json({ ok: true });
       case "generate-lp": {
         // 途中で止まった案件の作り直し・やり直し（止まる前の操作からやり直す。resumeStuck）
@@ -82,7 +83,7 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       }
       case "revise": {
-        const instruction = typeof body.instruction === "string" ? body.instruction.trim().slice(0, 1000) : "";
+        const instruction = typeof body.instruction === "string" ? body.instruction.trim().slice(0, INSTRUCTION_MAX) : "";
         if (!instruction) throw new Error("修正の内容を書いてください");
         await requestRevision(requireProject(body).id, instruction, body.keepCore !== false);
         return NextResponse.json({ ok: true });

@@ -1,5 +1,6 @@
 "use client";
 
+import { INSTRUCTION_MAX } from "@/lib/limits";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -158,7 +159,7 @@ export function DecisionCard({ a }: { a: ApprovalView }) {
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
                 rows={2}
-                maxLength={500}
+                maxLength={INSTRUCTION_MAX}
                 placeholder="改善の指示（空欄なら、改善を提案したAIの案を使います）"
                 className="w-full rounded-lg border border-line bg-surface p-2 text-sm"
               />
