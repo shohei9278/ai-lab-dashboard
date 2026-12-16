@@ -80,10 +80,13 @@ test("当たりが出たら、落ちるのを待たずに、次の作品（シ�
   const only = seriesOnlyIdeaText(due[0]);
   assert.match(only, new RegExp(`#${down}「当たりの遊び」（いちばん多い日 ${peakDay.slice(5)} に訪問1000人・直近3日の1日平均 100人）`));
   assert.match(only, /当たりの作品のシリーズだけを出す回.*公開は、元の作品が落ち始めてから/);
-  assert.match(only, /すべての案を、この作品と同じ遊び.*題材を変えたシリーズにする/);
+  assert.match(only, /すべての案を、この作品の当たった芯.*を残したまま、題材を変えたシリーズにする/);
+  // 題材ならではの遊びの違いを1つ必ず入れる（12/16 に運営者が決めた。#103 は #86 と操作が同じで、見た目を替えただけだった）
+  assert.match(only, /新しい題材ならではの遊びの違いを1つ必ず入れる（操作・勝ち方・結果の形のどれか/);
+  assert.match(only, /何を残し、何を題材ならではに変えたかを続ける/);
   assert.match(only, new RegExp(`reason の最初に「#${down} のシリーズ」と書き`));
   assert.match(only, /中身: s/);
-  assert.match(seriesDuePlanText(due), /当たりの作品が出た（同じ遊びで題材を変えたシリーズを、当たり判定のあと、ふつうのアイデア出しとは別に1件作り始める/);
+  assert.match(seriesDuePlanText(due), /当たりの作品が出た（当たった芯を残して題材を変え、題材ならではの遊びの違いを1つ入れたシリーズを、当たり判定のあと、ふつうのアイデア出しとは別に1件作り始める/);
   assert.equal(seriesDueIdeaText([]), "");
   // その当たりのシリーズを作ったら、もう頼まない（いつ作ったかは問わない。当たり1件につき1件）
   // （作ったばかりのシリーズ。公開から5日たっていないので、当たらなくても区切らない）
@@ -475,6 +478,9 @@ test("シリーズだけのアイデア出し: 当たり判定のあと、ふつ
     assert.match(body, /当たりの作品のシリーズだけを出す回/);
     // 決まり（system）の側でも、この当たりと同じ遊びの題材替えは重なりにしない（PR #448 の ai-review の指摘）
     assert.ok(body.includes(SERIES_ONLY_RULE(hit)));
+    // 芯は、当たった理由になった所。題材ならではの変更は、芯の変更とみなさない（PR #457 の ai-review の指摘）
+    assert.match(SERIES_ONLY_RULE(hit), /当たった理由になった所/);
+    assert.match(SERIES_ONLY_RULE(hit), /芯の変更とみなさない/);
     // ふつうのアイデア出しには、シリーズを頼まない
     await askIdeas("", 1, "gpt-6.2-sol", [], false, ["spread"], false, undefined, undefined, [], { viral: [], wants: [], forms: [] }, [], undefined, [due]);
     assert.doesNotMatch(body, /シリーズだけを出す回|この作品と同じ遊びで題材を変えたシリーズ/);
