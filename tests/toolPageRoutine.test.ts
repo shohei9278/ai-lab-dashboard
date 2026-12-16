@@ -92,7 +92,8 @@ test("ルーティンの入口: 紹介ページの全部の欄と、要るとき
   assert.match(text, /POST \/api\/tool-jobs\/<番号> で入れる（本文 \{"html": "ツール", "page": "まわりのページ"\}/);
   // 画面（手元の Claude Code）向けの依頼文には、まわりのページを求めない（画面からは添えられない）
   const screen = devRequestText(projectId, "## 一言で\n雪玉", null);
-  assert.doesNotMatch(screen, /## ツールのまわりのページ|"page"/);
+  assert.doesNotMatch(screen, /## ツールのまわりのページ|"page"|\?file=lab-page/);
+  assert.match(text, /\?file=lab-page/);
   assert.match(screen, /「ツールのHTMLを入れる」から入れる/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL })), /書いていない欄があります: headline・subheadline/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag({ ...full, design: undefined }) })), /書いていない欄があります: design（/);

@@ -2527,7 +2527,8 @@ export const wantsToolPageHtml = (p: Pick<ProjectRow, "aim" | "lp">) => !shortTo
 // ツールを作った側が書いたページを、画面を撮って確かめて使う（指摘が残れば、チェックの結果に「デザイン: 」で入り、直しをルーティンに頼む）
 async function withGivenPage(p: ProjectRow, lp: Lp, version: number, html: string): Promise<{ lp: Lp; check: PageCheck | null }> {
   const made = await checkGivenPage(p, lp, html, `p${p.id}-v${version}-page`);
-  logEvent(p.id, "ai", "page", `ツールを作った側が書いたページ全体を使います（${(html.length / 1000).toFixed(1)}千文字）${made.check.ok ? "" : `。確認で残った指摘: ${made.check.issues.join(" / ")}`}`);
+  // 撮れなかったとき（ブラウザがない など）は、確かめていないと経過に残す（PR #462 の ai-review の指摘）
+  logEvent(p.id, "ai", "page", `ツールを作った側が書いたページ全体を使います（${(html.length / 1000).toFixed(1)}千文字）${made.check.skipped ? `。画面で確かめられませんでした（${made.check.skipped}）` : ""}${made.check.ok ? "" : `。確認で残った指摘: ${made.check.issues.join(" / ")}`}`);
   // 見出しと要約は、ページの h1・meta で上書きしない（文のチェックを通した lab-page の文を、シェア画像や検索結果に使う。PR #462 の ai-review の指摘）
   return { lp: { ...lp, page: { html } }, check: made.check };
 }
@@ -2674,14 +2675,16 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
     // ツールを作った側がページも添えたら、それを確かめて使う（API の AI では書かない。決まりを守れていなければ、API の AI で作る。12/16 に運営者が決めた）
     // 確かめ自体が失敗したとき（画面を見る AI・撮影の失敗）は、作り直さずに、確かめていないページとして使う（PR #462 の ai-review の指摘）
     const made = opts.pageHtml
-      ? await withGivenPage(p, lp, version, opts.pageHtml).catch((e) => {
+      ? await withGivenPage(p, lp, version, opts.pageHtml).catch(async (e) => {
         const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
         if (!(e instanceof PageRuleError)) {
           logEvent(p.id, "system", "page-error", `ツールを作った側が書いたページを、画面で確かめられませんでした（確かめずに使います）: ${msg}`);
           return { lp: { ...lp, page: { html: opts.pageHtml! } }, check: null };
         }
         logEvent(p.id, "system", "page-error", `ツールを作った側が書いたページを使えないため、AI がページを作ります: ${msg}`);
-        return withPage(p, lp, version, { prevHtml: toolPage?.html, instruction: opts.instruction, keepCore: opts.keepCore });
+        // AI が作ったページからは、ページだけを使う（見出しと一言は、文のチェックを通した lab-page の文のまま。PR #462 の ai-review の指摘）
+        const r = await withPage(p, lp, version, { prevHtml: toolPage?.html, instruction: opts.instruction, keepCore: opts.keepCore });
+        return { ...r, lp: { ...r.lp, headline: lp.headline, subheadline: lp.subheadline } };
       })
       : await withPage(p, lp, version, { prevHtml: toolPage?.html, instruction: opts.instruction, keepCore: opts.keepCore });
     lp = made.lp;
