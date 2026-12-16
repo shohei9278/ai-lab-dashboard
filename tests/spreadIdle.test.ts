@@ -12,7 +12,7 @@ const reset = () => {
   try { for (const t of ["metrics", "events", "approvals", "projects"]) db().prepare(`DELETE FROM ${t}`).run(); } finally { db().pragma("foreign_keys = ON"); }
 };
 const add = (daysAgo: number, o: { reason?: string; aim?: string; stage?: string; publishedAgo?: number } = {}) =>
-  Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, created_at, published_at) VALUES ('t', 't', 'p', 's', 'h', ?, ?, 'claude', 'tool', ?, datetime('now', '-${daysAgo} days'), ${o.publishedAgo === undefined ? "NULL" : `datetime('now', '-${o.publishedAgo} days')`})`)
+  Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, created_at, updated_at, published_at) VALUES ('t', 't', 'p', 's', 'h', ?, ?, 'claude', 'tool', ?, datetime('now', '-${daysAgo} days'), datetime('now', '-${daysAgo} days'), ${o.publishedAgo === undefined ? "NULL" : `datetime('now', '-${o.publishedAgo} days')`})`)
     .run(o.reason ?? "r", o.stage ?? "live", o.aim ?? "spread").lastInsertRowid);
 
 test("「広がる」を作っていない日数: 前の日までで数え、シリーズは数えない", () => {
@@ -42,8 +42,9 @@ test("「広がる」を作っていない日数: 公開待ち（シリーズも
   db().prepare("UPDATE projects SET stage = 'idea' WHERE id = ?").run(series);
   assert.equal(spreadIdleDays(), 0);
   // ほかのねらいの公開待ち・見送った作品は関係ない
+  // （見送った作品は、昨日より前の日にして、昨日を数え始めにできるのがシリーズの公開の日だけになるようにする。PR #463 の ai-review の指摘）
   add(1, { aim: "useful", stage: "lp" });
-  add(1, { stage: "killed" });
+  add(5, { stage: "killed", publishedAgo: 4 });
   db().prepare("UPDATE projects SET stage = 'live', published_at = datetime('now', '-1 days') WHERE id = ?").run(series);
   // 昨日公開したので、まだ0日
   assert.equal(spreadIdleDays(), 0);
@@ -53,6 +54,20 @@ test("「広がる」を作っていない日数: 公開待ち（シリーズも
   // 今日公開したら0
   db().prepare("UPDATE projects SET published_at = datetime('now') WHERE id = ?").run(series);
   assert.equal(spreadIdleDays(), 0);
+});
+
+test("「広がる」を作っていない日数: 最後の公開待ちを公開せずに見送ったら、見送った日から数え直す（PR #463 の ai-review の指摘）", () => {
+  reset();
+  add(10, { publishedAgo: 9 });
+  const series = add(3, { reason: "#1 のシリーズ。外野手", stage: "lp" });
+  assert.equal(spreadIdleDays(), 0);
+  // 今日見送ったら、今日は0
+  db().prepare("UPDATE projects SET stage = 'killed', updated_at = datetime('now') WHERE id = ?").run(series);
+  assert.equal(spreadIdleDays(), 0);
+  // 昨日見送ったなら、明後日に2日
+  db().prepare("UPDATE projects SET updated_at = datetime('now', '-1 days') WHERE id = ?").run(series);
+  assert.equal(spreadIdleDays(), 0);
+  assert.equal(spreadIdleDays(addDays(jstToday(), 2)), SPREAD_IDLE_FORCE_DAYS);
 });
 
 test("作る門: 続いた日は、「広がる」を1件だけ、枠を越えて通す", () => {

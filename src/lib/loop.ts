@@ -735,14 +735,16 @@ export function spreadMadeToday(): number {
 export const SPREAD_IDLE_FORCE_DAYS = 2;
 // 「広がる」の新しい作品（シリーズを除く。作ると決めていない推しも除く）を作っていない日数（今日の前の日まで。today: 日本時間の今日）。一度も作っていなければ大きな数
 // 「広がる」に公開待ち（作っている途中・公開の判断待ち・公開の予約。シリーズも含む）があるあいだは数えない（0）。
-// 公開待ちが全部なくなったら、最後に公開した日（シリーズも含む）と、最後に作った日の遅いほうから数え直す（12/17 に運営者が決めた。
+// 公開待ちが全部なくなったら、最後に公開した日（シリーズも含む）・公開せずに見送った日・最後に作った日のいちばん遅い日から数え直す（12/17 に運営者が決めた。
 // 公開待ちの作品があるなら、新しく作らなくても出すものは途切れない。予算のペースを越えて作り、運営者の公開前の確認を詰まらせないように）
 export function spreadIdleDays(today = jstToday()): number {
   const waiting = db().prepare("SELECT 1 FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND stage IN ('idea', 'lp', 'deciding') AND published_at IS NULL LIMIT 1").get();
   if (waiting) return 0;
   const rows = db().prepare("SELECT ai_reason, date(COALESCE(oshi_decided_at, created_at), '+9 hours') AS day FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' ORDER BY day DESC").all() as { ai_reason: string | null; day: string }[];
   const published = db().prepare("SELECT date(published_at, '+9 hours') FROM projects WHERE demo = 0 AND aim = 'spread' AND published_at IS NOT NULL").pluck().all() as string[];
-  const days = [...rows.filter((r) => seriesParentOf(r.ai_reason) === null).map((r) => r.day), ...published];
+  // 公開せずに公開待ちでなくなった（見送り・お休みにした）日。見送った日を残す欄はないので、最後に更新した日で見る（遅めに出るだけで、早く作ることはない。PR #463 の ai-review の指摘）
+  const ended = db().prepare("SELECT date(updated_at, '+9 hours') FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND published_at IS NULL AND stage IN ('killed', 'hold')").pluck().all() as string[];
+  const days = [...rows.filter((r) => seriesParentOf(r.ai_reason) === null).map((r) => r.day), ...published, ...ended];
   if (days.includes(today)) return 0;
   const last = days.filter((d) => d < today).sort().at(-1);
   if (!last) return 999;
