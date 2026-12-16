@@ -90,6 +90,11 @@ const TOOL_RULES = `守ること:
 - 出力は <!doctype html> から始まるHTMLだけ。説明やコードブロックは付けない`;
 const TOOL_SYSTEM = `${ROLE}${TOOL_TASK}${STEPS.replace("説明の横に、その世界観を表す小さなUIの演出（実際の画面風のモック、カード、ログ、チャットなど）をHTML/CSSで作る", "ツールより下の説明に、その世界観を表す小さな演出（カード・図・アイコンなど）をHTML/CSSで作る")}${TOOL_RULES}`;
 
+// ツールを作るルーティンに、ツールのまわりのページも書いてもらうときの決まり（12/16 に運営者が決めた。loop.ts の devRequestText）
+// API の AI に渡すのと同じ進め方と守ること。出力の形の決まり（「HTMLだけを出力」）は、ルーティンでは入れ口の欄の説明に置き換える
+// イラストの URL は渡さない（ツールの紹介イラストは自動では描かない。illustration.ts）ので、画像は使わないと伝える
+export const TOOL_PAGE_HTML_RULES = `${TOOL_TASK.replace("ツール本体はこちらで差し込むので", "ツール本体は入れたあとにこちらで差し込むので")}${TOOL_SYSTEM.slice(ROLE.length + TOOL_TASK.length).replace(/\n- 出力は <!doctype html> から始まるHTMLだけ。説明やコードブロックは付けない$/, "\n- <!doctype html> から始まる1つのHTMLファイルにする").replace("画像は、指定されたイラストのURLがあればそれだけ使ってよい。", "画像は使わない（ツールの紹介イラストは自動では描かない）。")}`;
+
 function material(p: ProjectRow, lp: Lp): string {
   const ill = lp.design?.illustration;
   return `サービス名: ${p.title}
@@ -311,6 +316,21 @@ export async function buildPage(p: ProjectRow, lp: Lp, name: string, opts: { pre
     r = await check(p, html, imgOriginsOf(lp.design?.illustration?.url, html), name, tool);
   }
   if (r.fixed.length) throw new Error(`自由なデザインのページが決まりを守れていません: ${r.fixed.join(" / ")}`);
+  return {
+    html,
+    check: {
+      kind: "page", ok: r.issues.length === 0, issues: r.issues, skipped: r.shots.skipped,
+      shots: r.shots.sp.map((s) => s.file), pc: r.shots.pc?.file, at: new Date().toISOString(),
+    },
+  };
+}
+
+// ツールを作った側（ルーティン）が書いたページを確かめる（API の AI では書き直さない。指摘はチェックの結果として返し、直しはルーティンに頼む）
+// 決まり（外部との通信・ツールを入れる場所など）を守れていなければ使わない（PageRuleError を投げる。呼ぶ側が API の AI で作り直す。ほかの例外は確かめ自体の失敗）
+export class PageRuleError extends Error {}
+export async function checkGivenPage(p: ProjectRow, lp: Lp, html: string, name: string): Promise<{ html: string; check: PageCheck }> {
+  const r = await check(p, html, imgOriginsOf(lp.design?.illustration?.url, html), name, true);
+  if (r.fixed.length) throw new PageRuleError(`ツールを作った側が書いたページが決まりを守れていません: ${r.fixed.join(" / ")}`);
   return {
     html,
     check: {
