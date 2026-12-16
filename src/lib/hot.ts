@@ -26,8 +26,9 @@ export function hotProjects(now = Date.now()): HotProject[] {
 }
 
 // 流入元の記録（lp_channel_days）が、見る日すべてにある案件は、公開サイトの中（'site'）を除いた人数・利用で数える（提案箱 #237）。
-// 1つの作品が跳ねた日に、そこからの回遊で、ほかの作品まで兆しにしないため。記録が欠ける日（訪問があるのに流入元の記録がない日）が
+// 1つの作品が跳ねた日に、そこからの回遊で、ほかの作品まで兆しにしないため。記録が欠ける日（訪問か登録があるのに流入元の記録がない日）が
 // 1日でもあれば、伸びの比較は metrics の訪問・登録で数える（funnel.ts の missingChannelDays と同じ考え。欠けた分を0人として比べないため）。
+// 訪問が0人で登録だけの日も欠けに数える（PR #460 のレビューの指摘）。
 // ただし、昨日の流入元の記録で半分以上が公開サイトの中と分かる案件は、普段の記録の欠けに関わらず兆しにしない。昨日の記録がなければ割合は分からないので、metrics で見る
 export function hotScan(now = Date.now()): { hot: HotProject[]; roaming: RoamingProject[] } {
   const yesterday = dayOf(now, 1);
@@ -36,7 +37,7 @@ export function hotScan(now = Date.now()): { hot: HotProject[]; roaming: Roaming
   const rows = db().prepare("SELECT id, title, published_at FROM projects WHERE stage = 'live' AND demo = 0 AND public_slug IS NOT NULL ORDER BY id").all() as { id: number; title: string; published_at: string | null }[];
   const sum = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics WHERE project_id = ? AND day >= ? AND day <= ? AND source != 'simulated'");
   const missing = db().prepare(
-    `SELECT COUNT(*) AS n FROM (SELECT day FROM metrics WHERE project_id = ? AND source != 'simulated' AND day >= ? AND day <= ? GROUP BY day HAVING SUM(visits) > 0) m
+    `SELECT COUNT(*) AS n FROM (SELECT day FROM metrics WHERE project_id = ? AND source != 'simulated' AND day >= ? AND day <= ? GROUP BY day HAVING SUM(visits) + SUM(signups) > 0) m
      WHERE NOT EXISTS (SELECT 1 FROM lp_channel_days d WHERE d.project_id = ? AND d.day = m.day)`,
   );
   const ch = db().prepare(
