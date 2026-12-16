@@ -173,7 +173,8 @@ export const pageFieldsText = (texts: ToolPageTexts) => (Object.keys(texts) as (
 export function toolPageOf(lp: Lp): ToolPageTexts {
   const d = lp.design;
   return {
-    headline: lp.headline, subheadline: lp.subheadline, cta: lp.cta, ...(lp.tool?.shareText ? { shareText: lp.tool.shareText } : {}),
+    // シェアの文のない前の版は、保存のときと同じく見出しで補う（そのまま添え直しても欠けた欄で断られないように。PR #462 の ai-review の指摘）
+    headline: lp.headline, subheadline: lp.subheadline, cta: lp.cta, shareText: (lp.tool?.shareText || lp.headline).trim().slice(0, TOOL_PAGE_LIMITS.shareText),
     pains: lp.pains, features: lp.features.map((f) => ({ title: f.title, body: f.body, ...(f.icon ? { icon: f.icon } : {}) })),
     ...(lp.steps?.length ? { steps: lp.steps } : {}), faq: lp.faq,
     ...(d ? { design: { theme: d.theme, layout: d.layout, font: d.font, pattern: d.pattern, corners: d.corners, painStyle: d.painStyle, featureStyle: d.featureStyle, order: d.order, ...(d.badge ? { badge: d.badge } : {}) } } : {}),

@@ -128,5 +128,10 @@ test("ルーティンの入口: 直すときに、今の紹介ページ（lab-pa
   assert.equal(page.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(await page.text(), PAGE);
   assert.match(devRequestText(projectId, "## 一言で\n雪玉", null, true), /今のページは \?file=page で読める/);
-  assert.match(devRequestText(projectId, "d", "1. デザイン: 見出しが大きすぎる"), /「デザイン:」で始まる指摘は、ツールのまわりのページ（page）のもの/);
+  assert.match(devRequestText(projectId, "d", "1. デザイン: 見出しが大きすぎる", true), /「デザイン:」で始まる指摘は、ツールのまわりのページ（page）のもの/);
+  // 画面向けの依頼文では、画面から添えられないページの直しを求めない（PR #462 の ai-review の指摘）
+  assert.doesNotMatch(devRequestText(projectId, "d", "1. デザイン: 見出しが大きすぎる"), /「デザイン:」で始まる指摘|\?file=page/);
+  // シェアの文のない前の版も、読んだ JSON に見出しで補ったシェアの文が入る
+  db().prepare("UPDATE projects SET lp = ? WHERE id = ?").run(JSON.stringify({ ...lp, tool: { html: "<p>x</p>" } }), projectId);
+  assert.equal(((await (await call(approvalId, "GET", "?file=lab-page")).json()) as ToolPageTexts).shareText, full.headline);
 });
