@@ -730,6 +730,18 @@ export function spreadMadeToday(): number {
     .filter((p) => seriesParentOf(p.ai_reason) === null).length;
 }
 
+// 「広がる」の新しい作品を作らない日が続いたら、休む・予算のペース・枠・承認待ちを越えて1件作る（12/16 に運営者が決めた）
+// 直近14日で、毎日の自動実行が「広がる」を作ったのは5日だけだった（朝会の休み6日・予算のペース2日・枠が満杯1日）
+export const SPREAD_IDLE_FORCE_DAYS = 2;
+// 「広がる」の新しい作品（シリーズを除く。作ると決めていない推しも除く）を作っていない日数（今日の前の日まで。today: 日本時間の今日）。一度も作っていなければ大きな数
+export function spreadIdleDays(today = jstToday()): number {
+  const rows = db().prepare("SELECT ai_reason, date(COALESCE(oshi_decided_at, created_at), '+9 hours') AS day FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' ORDER BY day DESC").all() as { ai_reason: string | null; day: string }[];
+  const last = rows.find((r) => seriesParentOf(r.ai_reason) === null && r.day < today)?.day;
+  if (rows.some((r) => seriesParentOf(r.ai_reason) === null && r.day === today)) return 0;
+  if (!last) return 999;
+  return Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${last}T00:00:00Z`)) / 86_400_000) - 1;
+}
+
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
 // 「広がる」は、同時に集客中の上限と、毎日の自動アイデア出しのときだけ1日の上限を見る（人が頼んだときは1日の上限で止めない）。ほかのねらいは、集客中の上限
 // 手でアイデアを出すときに、おまかせで絞るねらい（今日の朝会が決めたもの）。いま作れないねらい（集客中の上限など）なら null
@@ -769,8 +781,10 @@ export function spreadRoom({ daily = false } = {}): number {
 // 会議の間（1〜2分）にお休みの案件を集客に戻すなどして上限が変わることがあるので、会議の前の確かめだけに頼らない
 // 「広がる」は、作ったばかりの案件（まだ集客中ではない）も数えるよう、確かめ直した時点の残りの件数を、作るたびに減らす
 // 落ちてきた当たりのシリーズ（reason の最初の #番号 がその当たり）は、「広がる」の上限・1日の上限とは別に、当たり1件につき1件だけ通す（hitSeries.ts。12/15 に運営者が決めた）
-export function createGate({ daily = false } = {}): (aim: Aim, reason?: string | null) => string | null {
+// force: 「広がる」を作らない日が続いた日（spreadIdleDays）。「広がる」を1件だけ、枠・1日の上限を越えて通す
+export function createGate({ daily = false, force = false } = {}): (aim: Aim, reason?: string | null) => string | null {
   let room = spreadRoom({ daily });
+  let forced = force ? 1 : 0;
   // 毎日の自動のアイデア出しのときだけ（運営者が手で出すときは、特別扱いしない。PR #440 の ai-review の指摘）
   const series = new Set(daily ? seriesDue(jstToday()).filter((d) => d.kind === "series").map((d) => d.id) : []);
   const used = new Set<number>();
@@ -788,6 +802,10 @@ export function createGate({ daily = false } = {}): (aim: Aim, reason?: string |
         used.add(parent);
         return null;
       }
+    }
+    if (aim === "spread" && forced > 0) {
+      forced--;
+      return null;
     }
     const late = aimBlocks({ daily })[aim] ?? (aim === "spread" && room <= 0 ? "今回作ってよい「広がる」の件数に達しています" : undefined);
     if (late) return late;
@@ -4864,6 +4882,10 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     if (!force && s.lastDailyRun === today()) return { ran: false, message: "今日はもう実行済みです", projectIds: [] };
 
     expireStale(s.staleDays);
+    // 「広がる」を作らない日が続いたら、今日は「広がる」だけを1件、朝会の休み・予算のペース・枠・承認待ちを越えて作る（12/16 に運営者が決めた。月の予算の上限と緊急停止では止める）
+    const idle = spreadIdleDays();
+    const spreadForce = idle >= SPREAD_IDLE_FORCE_DAYS && (aimWeightsOf(s).spread > 0 || AIM_KEYS.every((a) => !(aimWeightsOf(s)[a] > 0)));
+    const FORCE_WHY = `「広がる」の新しい作品を作らない日が${idle >= 999 ? "ずっと" : `${idle}日`}続いたので、今日は「広がる」だけを1件作る`;
     // デモ案件の承認待ちは数えない
     const pending = (db()
       // 案を選ぶルーティンの推し（運営者が見るだけの判断待ち・上限なし）は数えない（selectRoutine.ts）
@@ -4871,7 +4893,7 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
       .get() as { n: number }).n;
     // 育てる段階に入った案件は数えない（うまくいった案件があっても、新しいアイデアは止めない）
     // 「広がる」の案件は別に数え、上限に達したねらいだけを出さない（全部のねらいが作れないときだけ休む）
-    if (pending >= s.maxPending) return skip(`承認待ちが${pending}件たまっているため、アイデア出しを休みました（上限${s.maxPending}件）`);
+    if (pending >= s.maxPending && !spreadForce) return skip(`承認待ちが${pending}件たまっているため、アイデア出しを休みました（上限${s.maxPending}件）`);
     const live = liveCounts().normal;
     const blocks = aimBlocks({ daily: true });
     // 今の流入で、判断の基準まで届けられる件数（「広がる」は自分の投稿で広がるかを見るので、ここでは数えない）
@@ -4880,6 +4902,10 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
       const why = `直近7日の訪問は1日あたり約${cap.perDay}人で、集客中の${live}件を${cap.days * 2}日のうちに判断の基準（${cap.visits}人）まで届けられる見込みがない（今の流入で育てられるのは${cap.projects}件まで）`;
       for (const a of AIM_KEYS) if (a !== "spread") blocks[a] = why;
     }
+    if (spreadForce) {
+      for (const a of AIM_KEYS) if (a !== "spread") blocks[a] = FORCE_WHY;
+      delete blocks.spread;
+    }
     const weights = aimWeightsOf(s);
     const used = AIM_KEYS.filter((a) => weights[a] > 0);
     if ((used.length ? used : AIM_KEYS).every((a) => blocks[a])) return skip(`${[...new Set(Object.values(blocks))].join("。")}ため、アイデア出しを休みました`);
@@ -4887,7 +4913,8 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     // この時点の休む理由と決まりを残す（日報は、日報を書く時点の設定や、作り直したあとの計画ではなく、これを読む）
     // 休まない日も「休まない」として残す。止まった実行は、先に進んだ実行の記録を上書きしない（plan.ts の recordPauseRule）
     const pauseRule = { reason: paused, spread_on_pause: s.spreadOnPause, hot: paused ? planPausedForHot() : false };
-    if (paused) {
+    if (paused && spreadForce) recordPauseRule({ ...pauseRule, passed: true });
+    else if (paused) {
       const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot: pauseRule.hot });
       recordPauseRule({ ...pauseRule, passed: !("skip" in r) });
       if ("skip" in r) return skip(r.skip);
@@ -4897,22 +4924,24 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     // 月の予算のペースに合わせて、今日新しく作る案件の数を決める（1件ごとの作り方は変えない）
     const b = budgetState();
     if (!b.creativeOk) return skip(`今月の予算の${Math.round((b.creativeCap / b.budget) * 100)}%を使ったため、新しい案件は休みました（残りはSNSの投稿と判断に使います）`);
-    if (b.newToday === 0) return skip(`予算のペースを守るため、今日は新しい案件を休みました（今日使える額 約${Math.round(b.allowanceToday)}円・1件 約${Math.round(b.perProject)}円）`);
+    if (b.newToday === 0 && !spreadForce) return skip(`予算のペースを守るため、今日は新しい案件を休みました（今日使える額 約${Math.round(b.allowanceToday)}円・1件 約${Math.round(b.perProject)}円）`);
     // ほかのアイデア出しが動いていたら、今回は見送って次の確認（5分後）に回す（実行済みの印は付けない）
     const busy = ideaRunning();
     if (busy) return { ran: false, message: `いま「${busy}」が動いているため、終わってから実行します`, projectIds: [] };
     const exclude = Object.keys(blocks) as Aim[];
     if (exclude.length) logEvent(null, "system", "daily", `毎日の自動実行: 今日は ${exclude.map((a) => AIMS[a].label).join("・")} を出しません（${[...new Set(Object.values(blocks))].join("。")}）`);
-    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, b.newToday, false, { exclude, spreadRoom: spreadRoom({ daily: true }), series: seriesDue(jstToday()).filter((d) => d.kind === "learn"), champion: true, challenge: true }));
+    if (spreadForce) logEvent(null, "system", "spread-force", `毎日の自動実行: ${FORCE_WHY}（朝会の休み・予算のペース・「広がる」の枠・承認待ちを越える。12/16 に運営者が決めた）`);
+    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, spreadForce ? 1 : b.newToday, false, { exclude, spreadRoom: spreadForce ? 1 : spreadRoom({ daily: true }), series: seriesDue(jstToday()).filter((d) => d.kind === "learn"), champion: true, challenge: true }));
     if (!candidates.length) return skip("どのAIからもアイデアを得られなかったため休みました");
     // 案を選ぶルーティンにつながっていれば、3社の点の高い案を調べ、直し、付け直してもらってから案件にする（selectRoutine.ts。12/13 に運営者が決めた）
     // 答えが来たら（来なければ3社の点で）、見回りが案件にする。休む決まりは、そのときに案件ごとに残す
-    if (scoring && kept.length && selectRoutineOn()) {
+    // 「広がる」を越えて作る日は、ルーティンに選ばせずに作る（ルーティンの答えを待つ間に、枠の門で止まらないように）
+    if (scoring && kept.length && selectRoutineOn() && !spreadForce) {
       queueSelectJob({ origin: "daily", theme: "", daily: true, candidates, kept: kept.map((c) => c.label), pauseRule }, scoring);
       saveSettings({ lastDailyRun: today() });
       return { ran: true, message: `${candidates.length}件の候補から案件にする${kept.length}件を、クラウドの Claude Code（ルーティン「案を選ぶ」）に調べて選んでもらいます`, projectIds: [] };
     }
-    const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "daily", theme: "", daily: true, wait: true });
+    const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "daily", theme: "", daily: true, wait: true, force: spreadForce });
     logSkippedIdeas(candidates, kept.map((c) => c.id));
     // 作った案件ごとに、作ったときの決まりを残す（あとで同じ日に設定や計画が変わっても、日報はこれを渡す）
     recordPauseProjects(ids, pauseRule);
@@ -4940,9 +4969,9 @@ export const ideaWithRevision = (idea: Idea, r: IdeaRevision | null | undefined)
   return { ...idea, ...rest, ...(deep_plan ? { deep: deep_plan } : {}) };
 };
 // beat: 1件作るごとに呼ぶ（案を選ぶルーティンの答えで作るとき、作っている途中だと知らせる。selectRoutine.ts）
-export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine"; beat?: () => void }): Promise<number[]> {
+export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine"; beat?: () => void; force?: boolean }): Promise<number[]> {
   const ids: number[] = [];
-  const gate = createGate({ daily: o.daily });
+  const gate = createGate({ daily: o.daily, force: o.force });
   for (const pk of picks) {
     const { c } = pk;
     const idea = ideaWithRevision(c.idea, pk.revise);
