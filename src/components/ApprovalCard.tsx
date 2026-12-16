@@ -40,6 +40,10 @@ export type ApprovalView = {
   // 窓口（window.labAi・window.labShared）を使っているのに、決まりが添えられていない仕組みの呼び名（運営者にだけ入る。toolAi.ts の gatesMissing）
   // ever: この案件で前に決まりを承認したことがある（作り直しで外れた）
   gateMissing?: { labels: string[]; ever: boolean };
+  // 「広がる」の初めての公開: 人が遊んで面白いかを確かめる（funCheck.ts）。moment: 設計書の売りの瞬間（運営者にだけ入る）
+  funCheck?: { moment: string | null };
+  // 当たりの次の作品の初めての公開なら、元の作品の番号（承認しても、元が落ち始めた夜まで待つ）
+  nextWorkOf?: number;
   conv: { noun: string; rate: string }; // 成果の呼び方（事前登録LPは登録、動くツールは利用）
   decision?: { confidence: number; nextAction: string };
   review?: { ok: boolean; issues: string[] };
@@ -87,6 +91,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   // 却下の理由（任意。12/12 に運営者が決めた。承認の記録と経過に残り、見送った案件はアイデア出しの「既にある案件」に理由を添えて渡す）
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
+  // 遊んでみた感想（任意。「広がる」の初めての公開だけ。承認と一緒に送り、教訓として AI に渡す。12/16 に運営者が決めた）
+  const [feel, setFeel] = useState("");
   // 公開の時刻（予約公開。初めて公開するときだけ。空ならすぐ公開。publishSchedule.ts。12/2 に運営者が決めた）
   const canSchedule = a.kind === "publish" && a.project.publicVersion === null && !a.project.demo;
   // 公開の時: now = 今すぐ / ai = 時刻を AI に任せる（全自動と同じ決め方。12/5 に運営者が決めた）/ time = 運営者が時刻を決める
@@ -101,7 +107,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
     decision === "approve" && badTime ? undefined :
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
-    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
+    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : undefined, funNote: a.funCheck ? feel.trim() || undefined : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
 
   return (
     <article className="card space-y-3 p-4">
@@ -205,6 +211,18 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
               </p>
             </div>
           )}
+          {a.funCheck && (
+            <div className="rounded-lg border border-line p-3 text-sm">
+              <p className="font-bold">遊んで面白いかを確かめてください</p>
+              <p className="mt-1 text-xs text-ink-2">「広がる」の遊びは、初めての公開の前に、人が触って確かめます（AI のチェックは、壊れていないか・設計書どおりかまでで、面白いかは見ていません）。承認・却下・修正の指示のどれでも、感想は教訓として AI に渡します。</p>
+              {a.funCheck.moment && (
+                <>
+                  <p className="mt-2 text-xs text-muted">設計書の「売りの瞬間」（ここが面白いかを見る）</p>
+                  <p className="mt-1 whitespace-pre-wrap break-words rounded bg-surface-2 p-2 text-ink">{a.funCheck.moment}</p>
+                </>
+              )}
+            </div>
+          )}
           {a.review && !a.review.ok && a.review.issues.length > 0 && (
             <AutoFix approvalId={a.id} issues={a.review.issues} isTool={a.project.kind === "tool"} deep={a.project.deep} />
           )}
@@ -222,7 +240,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         </dl>
       )}
 
-      <p className="text-xs text-muted">{a.kind === "data" && !a.data?.id ? "修正を指示すると、データを作り直します。データを自分で入れると、承認できるようになります。" : k.after}</p>
+      <p className="text-xs text-muted">{a.kind === "data" && !a.data?.id ? "修正を指示すると、データを作り直します。データを自分で入れると、承認できるようになります。" : a.nextWorkOf !== undefined ? `当たり #${a.nextWorkOf} の次の作品なので、承認しても、#${a.nextWorkOf} の訪問が落ち始めた夜（18〜22時）まで公開を待ちます（落ち始めなくても7日目の夜に公開。すぐ出すときは、承認のあと案件の画面の「今すぐ公開」）。` : k.after}</p>
 
       {revising && (
         <textarea
@@ -247,16 +265,32 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         />
       )}
 
+      {/* 感想は、承認・却下・修正の指示のどれでも送る（却下の理由・修正の指示とは別。PR #450 の ai-review の指摘） */}
+      {a.funCheck && (
+        <textarea
+          value={feel}
+          onChange={(e) => setFeel(e.target.value)}
+          rows={2}
+          maxLength={500}
+          aria-label="遊んでみた感想"
+          placeholder="遊んでみた感想（なくてもよい）。例: 送球のゲージが三塁手と同じで、捕手らしい緊張がない"
+          className="w-full rounded-lg border border-line bg-surface p-2 text-sm"
+        />
+      )}
+
       {canSchedule && !revising && !rejecting && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <label className="flex items-center gap-1">
             <input type="radio" name={`when-${a.id}`} checked={when === "now"} onChange={() => setWhen("now")} />
-            今すぐ公開
+            {a.nextWorkOf !== undefined ? "元が落ち始めた夜に公開" : "今すぐ公開"}
           </label>
-          <label className="flex items-center gap-1">
-            <input type="radio" name={`when-${a.id}`} checked={when === "ai"} onChange={() => setWhen("ai")} />
-            時刻を AI に任せる
-          </label>
+          {/* 当たりの次の作品は、時刻を AI に任せない（元が落ち始めた夜に、AI が時刻を選ぶ。PR #450 の ai-review の指摘） */}
+          {a.nextWorkOf === undefined && (
+            <label className="flex items-center gap-1">
+              <input type="radio" name={`when-${a.id}`} checked={when === "ai"} onChange={() => setWhen("ai")} />
+              時刻を AI に任せる
+            </label>
+          )}
           <label className="flex items-center gap-1">
             <input type="radio" name={`when-${a.id}`} checked={scheduling} onChange={() => setWhen("time")} />
             時刻を決めて公開
@@ -295,7 +329,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           <>
             {!(a.kind === "data" && !a.data?.id) && a.kind !== "dev" && (
               <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
-                ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : k.approve}
+                ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
               </ActionButton>
             )}
             <ActionButton disabled={!!busy} onClick={() => setRevising(true)}>修正を指示</ActionButton>
