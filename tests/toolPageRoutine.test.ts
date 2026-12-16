@@ -135,4 +135,9 @@ test("ルーティンの入口: 直すときに、今の紹介ページ（lab-pa
   // シェアの文のない前の版も、読んだ JSON に見出しで補ったシェアの文が入る
   db().prepare("UPDATE projects SET lp = ? WHERE id = ?").run(JSON.stringify({ ...lp, tool: { html: "<p>x</p>" } }), projectId);
   assert.equal(((await (await call(approvalId, "GET", "?file=lab-page")).json()) as ToolPageTexts).shareText, full.headline);
+  // よくある質問・見た目のない前の版は、その欄を返さない（欠けた欄として書き足してもらう。[] のまま添え直して件数で断られないように）
+  db().prepare("UPDATE projects SET lp = ? WHERE id = ?").run(JSON.stringify({ ...lp, faq: [], design: undefined, illustrationStyle: undefined, illustrationPrompt: undefined }), projectId);
+  const old = (await (await call(approvalId, "GET", "?file=lab-page")).json()) as ToolPageTexts;
+  assert.deepEqual(missingPageFields(old), ["faq", "design", "illustrationStyle", "illustrationPrompt"]);
+  assert.equal(typeof parseToolPageTexts(old), "object");
 });

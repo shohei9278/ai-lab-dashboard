@@ -175,8 +175,9 @@ export function toolPageOf(lp: Lp): ToolPageTexts {
   return {
     // シェアの文のない前の版は、保存のときと同じく見出しで補う（そのまま添え直しても欠けた欄で断られないように。PR #462 の ai-review の指摘）
     headline: lp.headline, subheadline: lp.subheadline, cta: lp.cta, shareText: (lp.tool?.shareText || lp.headline).trim().slice(0, TOOL_PAGE_LIMITS.shareText),
-    pains: lp.pains, features: lp.features.map((f) => ({ title: f.title, body: f.body, ...(f.icon ? { icon: f.icon } : {}) })),
-    ...(lp.steps?.length ? { steps: lp.steps } : {}), faq: lp.faq,
+    features: lp.features.map((f) => ({ title: f.title, body: f.body, ...(f.icon ? { icon: f.icon } : {}) })),
+    // 空の一覧は書かない（[] のまま添え直すと件数で断られるので、欠けた欄として返し、書き足してもらう。PR #462 の ai-review の指摘）
+    ...(lp.pains.length ? { pains: lp.pains } : {}), ...(lp.steps?.length ? { steps: lp.steps } : {}), ...(lp.faq.length ? { faq: lp.faq } : {}),
     ...(d ? { design: { theme: d.theme, layout: d.layout, font: d.font, pattern: d.pattern, corners: d.corners, painStyle: d.painStyle, featureStyle: d.featureStyle, order: d.order, ...(d.badge ? { badge: d.badge } : {}) } } : {}),
     ...(lp.illustrationStyle ? { illustrationStyle: lp.illustrationStyle } : {}), ...(lp.illustrationPrompt ? { illustrationPrompt: lp.illustrationPrompt } : {}),
     ...(lp.beforeAfter ? { beforeAfter: lp.beforeAfter } : {}),
@@ -192,4 +193,4 @@ export const toolPageRules = (required: boolean) => `ツールの HTML の最後
 - 上限を超える・ほかの欄がある・選べない値があると、ツールを入れるときに断られる
 - ツールの画面に出る言葉・ボタンの名前・結果の呼び方をそのまま使う。ツールにない機能や動き（例: 「そのまま投稿できる」が、実際は文をコピーするだけ）は書かない。誇大な約束・架空の実績・実在の人物や作品は書かない
 - 遊び（広がる）・毎日のお題（また来てもらう）の短いページでは、見出し・一言・シェアの文がいちばん読まれる
-- 直すとき、前の版の lab-page は ?file=tool では読めない（入れるときに除くため）。${required ? "今の紹介ページは ?file=lab-page で同じ形の JSON を読める。変えない欄はそのまま、" : ""}直したツールに合わなくなった欄は書き直して添える`;
+- 直すとき、前の版の lab-page は ?file=tool では読めない（入れるときに除くため）。${required ? "今の紹介ページは ?file=lab-page で同じ形の JSON を読める。変えない欄はそのまま、前の仕組みで作った版で欠けている欄（必ず書く欄のうち JSON にないもの。見た目・イラスト・よくある質問など）は書き足し、" : ""}直したツールに合わなくなった欄は書き直して添える`;
