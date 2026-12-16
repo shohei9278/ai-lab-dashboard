@@ -1,3 +1,5 @@
+import { nextWorkParentOf } from "./hitSeries";
+import { needsFunCheck, sellingMoment } from "./funCheck";
 import type { ApprovalView } from "@/components/ApprovalCard";
 import { db, getSettings, type ApprovalRow, type ProjectRow } from "./db";
 import { CONV, approvedDeepData, debateFor, devRequestText, projectTotals, shadowModels, targetRate, type Decision, type Lp, type Review, type ShadowRow } from "./loop";
@@ -72,7 +74,7 @@ function dataView(a: ApprovalRow, owner: boolean): ApprovalView["data"] {
 export function pendingApprovals(projectId?: number, owner = false, which: "all" | "human" | "auto" = "all"): ApprovalView[] {
   const rows = db()
     .prepare(
-      `SELECT a.*, p.title, p.target, p.problem, p.solution, p.hypothesis, p.ai_confidence, p.demo, p.kind AS product_kind, p.lp_version, p.public_version, p.deep, p.aim, p.guest_hidden
+      `SELECT a.*, p.title, p.target, p.problem, p.solution, p.hypothesis, p.ai_confidence, p.demo, p.kind AS product_kind, p.lp_version, p.public_version, p.deep, p.aim, p.guest_hidden, p.ai_reason
        FROM approvals a JOIN projects p ON p.id = a.project_id
        WHERE a.status = 'pending' ${projectId ? "AND a.project_id = ?" : ""}
        ORDER BY a.id`,
@@ -104,6 +106,10 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       oshi: r.kind === "idea" && !!r.payload && (JSON.parse(r.payload) as { oshi?: boolean }).oshi === true ? true : undefined,
       gates: r.kind === "publish" && owner ? gatesView(r.project_id) : undefined,
       gateMissing: r.kind === "publish" && owner ? gateMissingView(r.project_id) : undefined,
+      // 「広がる」の初めての公開: 人が遊んで面白いかを確かめる（funCheck.ts。設計書の売りの瞬間は運営者にだけ出す）
+      funCheck: r.kind === "publish" && needsFunCheck({ aim: r.aim, public_version: r.public_version }) ? { moment: owner ? sellingMoment(r.project_id) : null } : undefined,
+      // 当たりの次の作品の初めての公開: 承認しても、元の作品が落ち始めた夜まで待つ（loop.ts の decide）
+      nextWorkOf: r.kind === "publish" && r.public_version === null ? nextWorkParentOf((r as { ai_reason?: string | null }).ai_reason) ?? undefined : undefined,
       decision: d ? { confidence: d.confidence, nextAction: d.next_action } : undefined,
       review,
       totals: t ? { visits: t.visits, signups: t.signups, rate: t.rate, adSpendJpy: t.adSpendJpy, simulated: t.simulated } : undefined,

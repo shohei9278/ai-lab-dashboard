@@ -542,7 +542,8 @@ test("次の作品の公開待ち: 予約し直した回も、AI が選んだ時
     visit(parent, addDays(today, -3), 1000);
     visit(parent, addDays(today, -1), 400);
     const lp = JSON.stringify({ headline: "h", tool: { html: "<button>押す</button>", shareText: "s" } });
-    const next = add({ stage: "lp", reason: `#${parent} のシリーズ。外野手` });
+    // 全自動の流れを見るため、ねらいは「役に立つ」にする（「広がる」の初めての公開は、人が遊んで確かめる。funCheck.test.ts）
+    const next = add({ stage: "lp", aim: "useful", reason: `#${parent} から学んだ。打撃` });
     db().prepare("UPDATE projects SET published_at = NULL, public_slug = NULL, public_version = NULL, mode = 'auto', lp = ?, lp_version = 1 WHERE id = ?").run(lp, next);
     db().prepare("INSERT INTO lp_versions (project_id, version, lp, review) VALUES (?, 1, ?, ?)").run(next, lp, JSON.stringify({ ok: true, issues: [] }));
     await continueAfterReview(next, 1, true, null);

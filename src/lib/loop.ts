@@ -12,6 +12,7 @@ import { redesignWaiting, versionDesign } from "./redesign";
 import { playExamplesText } from "./reactionMedia";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
+import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { NEXT_WORK_HOLD_DAYS, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { addDays } from "./dayContext";
 import { postStatsIdeaText } from "./postStats";
@@ -2684,6 +2685,8 @@ function autoPublishBlocked(p: ProjectRow, review: Review): string | null {
   if (html && usesToolApi(html)) return "外部の API を使うツールは、人が確かめてから公開するため";
   // URLで呼び出せる記録を使うツールも、人が公開を承認する（docs/design-tool-limits.md の「AIだけで公開できる範囲は、新しい仕組みごとに決める。決めるまでは人の承認に回す」）
   if (html && usesToolRecord(html)) return "URLで呼び出せる記録を使うツールは、人が確かめてから公開するため";
+  // 「広がる」の初めての公開は、人が遊んで面白いかを確かめる（funCheck.ts。12/16 に運営者が決めた）
+  if (needsFunCheck(p)) return FUN_CHECK_BLOCK;
   const n = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'auto-publish' AND at >= datetime('now', '-7 days')").get() as { n: number }).n;
   if (n >= s.autoPublishPerWeek) return `直近7日に人の承認なしで公開した件数が上限（${s.autoPublishPerWeek}件）に達したため`;
   return null;
@@ -2791,8 +2794,7 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
     const parent = p.public_slug ? null : nextWorkParentOf(getProject(projectId)!.ai_reason);
     // 元がもう落ち始めていても、いったん公開待ちに入れる（見回りが、すぐ夜の時刻に予約し直し、公開したら落ち方を教訓に残す。PR #449 の ai-review の指摘）
     if (parent !== null) {
-      // 7日目の公開も、その日の18〜22時にそろえる（22時を過ぎた時刻から数えても、8日目にしない。12/16 に運営者が決めた）
-      const at = aiPublishTimeOnDay(Date.now() + NEXT_WORK_HOLD_DAYS * 86_400_000);
+      const at = nextWorkHoldAt(Date.now());
       const reason = `${NEXT_WORK_HOLD}元の作品 #${parent} が落ち始めるか、${NEXT_WORK_HOLD_DAYS}日目まで公開を待つ`;
       db().transaction(() => { markAuto(); schedulePublish(projectId, at, "ai", reason); })();
       logAutoPublishScheduled(projectId, at, reason);
@@ -2831,7 +2833,7 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
     replacing
       ? `${instruction ? `指示「${instruction}」で直しました。` : ""}承認すると公開中の第${p.public_version}版と差し替えます。却下すると第${p.public_version}版のまま集客を続けます。${p.kind === "tool" ? "差し替える前に、プレビューでツールを触って確かめてください。" : ""}`
     : p.kind === "tool"
-      ? `${p.target}に向けたツールを公開します。公開する前に、プレビューで実際にツールを触って、動くか確かめてください。`
+      ? `${p.target}に向けたツールを公開します。公開する前に、プレビューで実際にツールを触って、動くか確かめてください。${needsFunCheck(p) ? "「広がる」の遊びなので、遊んで面白いかも確かめてください。面白かった所・物足りない所を一言残すと、教訓として AI に渡します。" : ""}`
       : `見出し「${lp.headline}」で、${p.target}に向けて事前登録を募ります。`,
     { review },
   );
@@ -3729,6 +3731,9 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     return prepareLp(pid, action === "revise" ? comment : undefined);
   }
   if (a.kind === "publish") {
+    // 「広がる」の初めての公開で、人が遊んで残した感想は、教訓にする（funCheck.ts。承認・却下・修正の指示のどれでも）
+    const before = getProject(pid);
+    const funNote = before && needsFunCheck(before) && comment?.trim() ? comment.trim() : null;
     if (action === "reject") rejectPublish(pid);
     else if (action === "revise") await prepareLp(pid, comment);
     else {
@@ -3739,9 +3744,26 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
         // AI が決めた理由は、運営者だけに見える経過に分けて残す（来訪者には伏せる。viewer.ts の maskEventMessage）
         if (publishReason) logEvent(pid, "system", "publish-time", `公開の時刻: ${publishReason}`);
       } else {
-        if (aiNowReason) logEvent(pid, "system", "publish-time", `公開の時刻: AI がすぐ公開すると決めました（${aiNowReason}）`);
-        setStage(pid, "live");
-        await announcePublish(pid);
+        // 当たりの次の作品は、人が承認しても、元の作品が落ち始めた夜まで公開を待つ（全自動のときと同じ。publishStep。今すぐ出すときは、案件の画面の「今すぐ公開」）
+        const cur = getProject(pid)!;
+        const parent = !cur.public_slug ? nextWorkParentOf(cur.ai_reason) : null;
+        // 元がもう落ち始めていても、いったん公開待ちに入れる（見回りが、すぐ夜の時刻に予約し直し、公開したら落ち方を教訓に残す。publishStep と同じ）
+        if (parent !== null) {
+          const at = nextWorkHoldAt(Date.now());
+          schedulePublish(pid, at, "human-ai", `${NEXT_WORK_HOLD}元の作品 #${parent} が落ち始めるか、${NEXT_WORK_HOLD_DAYS}日目まで公開を待つ`);
+          logEvent(pid, "human", "publish-scheduled", `公開を承認しました。当たりの次の作品なので、元の作品 #${parent} が落ち始めたら、その夜（18〜22時）に AI が時刻を選んで公開します。落ち始めなくても${jstLabel(at)}（${NEXT_WORK_HOLD_DAYS}日目）に公開します（今すぐ出すときは「今すぐ公開」）`);
+        } else {
+          if (aiNowReason) logEvent(pid, "system", "publish-time", `公開の時刻: AI がすぐ公開すると決めました（${aiNowReason}）`);
+          setStage(pid, "live");
+          await announcePublish(pid);
+        }
+      }
+    }
+    if (funNote && before) {
+      try {
+        recordFunCheck(pid, before.title, action === "approve" ? "公開した" : action === "reject" ? "見送った" : "直すよう指示した", funNote);
+      } catch (e) {
+        console.error("遊んで確かめた感想を、教訓に残せませんでした", e);
       }
     }
     // 公開前チェックの結果を人が覆したら、試験問題の候補に残し、裏でAIにおすすめを付けさせる（evalSeeds.ts）
@@ -3884,6 +3906,8 @@ export function logAutoPublishScheduled(projectId: number, at: number, reason: s
 export const NEXT_WORK_HOLD = "【次の作品の公開待ち】";
 // 元の作品が落ち始めたので、AI が決めた夜の時刻に予約し直した印（publishScheduledDue。12/16 に運営者が決めた）
 export const NEXT_WORK_FELL = "【次の作品・元が落ち始めた】";
+// 次の作品の公開待ちの予約の時刻（NEXT_WORK_HOLD_DAYS 日目の18〜22時。22時を過ぎた時刻から数えても、8日目にしない。publishStep・decide）
+export const nextWorkHoldAt = (now: number): number => aiPublishTimeOnDay(now + NEXT_WORK_HOLD_DAYS * 86_400_000);
 
 // 当たりの作品の落ち方を、教訓に残す（次の作品を公開したとき。12/15 に運営者が決めた）
 async function recordFall(parent: number, next: number) {
