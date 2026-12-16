@@ -1,7 +1,7 @@
 import { getSettings } from "./db";
 import { autopilotTick } from "./autopilot";
 import { reviewUndecidedHolds } from "./holdReview";
-import { logEvent, makeSeriesNow, publishScheduledDue, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { logEvent, makeSeriesNow, publishScheduledDue, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -105,6 +105,12 @@ async function tickNow() {
     if (n === 3 || (n > 3 && n % 12 === 0)) {
       logEvent(null, "system", "sync-error", `集客データの取り込みで、${n}回続けてエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
     }
+  }
+  // 眠っている「広がる」の作品が前の日に伸びていたら、集客に戻す（取り込んだ数字で見る。dormant.ts。12/16 に運営者が決めた）
+  try {
+    reviveSurging();
+  } catch (e) {
+    logEvent(null, "system", "revive-error", `伸びた作品を集客に戻す見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 公開・受付終了に失敗したままの案件を、1時間に1回やり直す（提案箱 #84。失敗はそれぞれの案件に publish-error で残る）
   if (publishingConfigured()) {
