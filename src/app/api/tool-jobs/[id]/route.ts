@@ -3,12 +3,13 @@ import { db, type ApprovalRow } from "@/lib/db";
 import { approvedDeepData, designIssueFromRoutine, devPrototype, devRequestText, getProject, logEvent, startDevUpload, type Lp } from "@/lib/loop";
 import { labTokenOk } from "@/lib/toolRoutine";
 import { toolHtmlForFix } from "@/lib/toolAi";
+import { toolPageOf } from "@/lib/toolPage";
 
 // 案件のツールを作るルーティン（クラウドの Claude Code）専用の入口（toolRoutine.ts・docs/routine-tool-build.md）
 // 合言葉（LAB_TOOL_TOKEN）を Authorization: Bearer で送ったときだけ使える。[id] は開発待ちの番号
 // できるのは、開発待ちの依頼文・データ・今のツールを読むことと、作ったツールを入れることと、入れたあとの様子を見ることだけ
-// GET ?file=request（依頼文）/ data（承認したデータの JSON）/ tool（今のツールの HTML）/ prototype（設計書のルーティンの試作の HTML）/ status（開発待ちと案件の様子）
-// POST {"html": "..."}: ツールを入れる。決まりに合わないときは 400 と理由を返す（直して入れ直せる）。入れたら、チェック・紹介ページづくりは裏で進める
+// GET ?file=request（依頼文）/ data（承認したデータの JSON）/ tool（今のツールの HTML）/ lab-page（今の紹介ページの文と見た目の JSON）/ page（今のまわりのページの HTML）/ prototype（設計書のルーティンの試作の HTML）/ status（開発待ちと案件の様子）
+// POST {"html": "...", "page": "..."}: ツールを入れる（page はツールのまわりのページ。依頼文で要るとした案件では必ず添える。紹介ページの文と見た目の lab-page も必ず添える。12/16 に運営者が決めた）。決まりに合わないときは 400 と理由を返す（直して入れ直せる）。入れたら、チェック・紹介ページづくりは裏で進める
 // POST {"design_issue": "..."}: 設計書のとおりでは直せない穴を見つけたとき、ツールの代わりに理由を入れる。設計書のルーティンが直し、直った設計書で作り直しを頼む（1つの案件で1回だけ。loop.ts の designIssueFromRoutine）
 
 function devApproval(id: string): ApprovalRow | undefined {
@@ -38,6 +39,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // 添えてある AI への指示があれば、入れるときと同じ形で付ける（toolAi.ts）
     return html ? text(toolHtmlForFix(p.id, html)) : new Response("Not found", { status: 404 });
   }
+  // 直すときに、今の紹介ページを読む（入れるときに lab-page はツールから除くため、?file=tool では読めない）
+  if (file === "lab-page") {
+    const lp = p.lp ? (JSON.parse(p.lp) as Lp) : undefined;
+    return lp?.tool ? text(JSON.stringify(toolPageOf(lp)), "application/json") : new Response("Not found", { status: 404 });
+  }
+  if (file === "page") {
+    const html = p.lp ? (JSON.parse(p.lp) as Lp).page?.html : undefined;
+    // 読むための部品なので、ダッシュボードの上で動かないよう、文字として返す
+    return html ? new Response(html, { headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } }) : new Response("Not found", { status: 404 });
+  }
   if (file === "prototype") {
     const proto = devPrototype(p.id);
     // 読むための部品なので、ダッシュボードの上で動かないよう、文字として返す
@@ -57,9 +68,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const a = devApproval((await params).id);
   // もう開発待ちでない（人が先に入れた・見送った・入れ終わった）ものは 404（ルーティンは入れ直さずに終える。PR #130 の ai-review の指摘）
   if (!a || a.status !== "pending") return new Response("Not found", { status: 404 });
-  const body = (await req.json().catch(() => ({}))) as { html?: unknown; design_issue?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { html?: unknown; page?: unknown; design_issue?: unknown };
   if (body.design_issue !== undefined) {
-    if (body.html !== undefined) return NextResponse.json({ error: "html と design_issue は、どちらか一方だけを送ってください" }, { status: 400 });
+    if (body.html !== undefined || body.page !== undefined) return NextResponse.json({ error: "html と design_issue は、どちらか一方だけを送ってください" }, { status: 400 });
     let back: Promise<void>;
     try {
       back = designIssueFromRoutine(a.id, typeof body.design_issue === "string" ? body.design_issue : "");
@@ -72,7 +83,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   let job: Promise<void>;
   try {
-    job = startDevUpload(a.id, typeof body.html === "string" ? body.html : "", "Claude Code（ルーティン）");
+    if (body.page !== undefined && typeof body.page !== "string") return NextResponse.json({ error: "page は、ページの HTML を文字で送ってください" }, { status: 400 });
+    job = startDevUpload(a.id, typeof body.html === "string" ? body.html : "", "Claude Code（ルーティン）", { pageHtml: body.page, requirePage: true });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
   }
