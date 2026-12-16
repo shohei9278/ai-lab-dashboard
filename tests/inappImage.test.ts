@@ -13,6 +13,9 @@ test("ツールを作る決まり: アプリの中のブラウザでは、画像
   assert.match(INAPP_IMAGE_RULE, /アプリの中のブラウザでは効かず/);
   assert.match(INAPP_IMAGE_RULE, /長押しで保存できます/);
   assert.match(text, /結果の画像を作るときは、画像にも何人中何位/);
+  // 画像のファイルを共有できるかで分ける・順位は自己ベストのものと分かるようにする（PR #455 の ai-review の指摘）
+  assert.match(INAPP_IMAGE_RULE, /navigator\.canShare\(\{ files: \[その画像\] \}\)/);
+  assert.match(text, /自己ベスト○○で何人中何位/);
   // 共有の保存を使わない案件にも、画像の見せ方の決まりは渡す
   const plain = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('t', 't', 'p', 's', 'h', 'r', 'idea', 'claude', 'tool', 'spread')").run().lastInsertRowid);
   const t2 = devRequestText(plain, "d", null);
