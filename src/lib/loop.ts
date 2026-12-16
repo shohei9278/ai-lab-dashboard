@@ -1,6 +1,6 @@
 import { sliceText } from "./wellFormed";
 import { markSeen } from "./materials";
-import { avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, AI_PUBLISH_HOURS, PUBLISH_NOW_WITHIN_MS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
+import { aiPublishTimeOnDay, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -1577,8 +1577,10 @@ async function writeLp(p: ProjectRow, instruction?: string, keepCore = false, mo
   // 自由に書いたページとツールのHTMLは長いので、文言の材料としては渡さない（書き返そうとして出力の上限で切れるため。ツールの修正は buildTool が担当）
   const prev = before ? `\n\n今のLP:\n${JSON.stringify({ ...before, page: undefined, tool: undefined, shareText: before.tool?.shareText })}` : "";
   const core = keepCore
-    ? `\n- 今回は改善なので、対象読者・サービスの中身・仮説は変えない。変えるのは指示された1か所だけにし、それ以外は今のLPのまま残す\n- ${FAQ_KEEP_RULE}`
+    ? "\n- 今回は改善なので、対象読者・サービスの中身・仮説は変えない。変えるのは指示された1か所だけにし、それ以外は今のLPのまま残す"
     : "";
+  // 今の LP によくある質問があれば、改善かどうかにかかわらず、残す決まりを渡す（ルーティンが FAQ を書かずに AI に任せたときも。PR #449 の ai-review の指摘）
+  const faqKeep = before?.faq?.length ? `\n- ${FAQ_KEEP_RULE}` : "";
   const lp = await callJson<Lp>({
     purpose,
     modelId,
@@ -1590,7 +1592,7 @@ async function writeLp(p: ProjectRow, instruction?: string, keepCore = false, mo
 - 架空の利用者数・実績・お客様の声・受賞歴などは書かない
 - 「必ず」「誰でも」などの誇大表現は使わない
 - ターゲットが自分ごとだと感じる、具体的な言葉で書く
-- ${isTool ? "ボタンの文言（cta）は、すぐ使えることが分かるもの（例「さっそく使ってみる」）。preview は不要。pains は使う人の動機（〜したい・〜が気になる）でもよい。完成例・例文・選択肢を書くなら、ツールで実際に選べるもの・出せる文だけにする（分からなければ書かない）" : "ボタンの文言（cta）は事前登録であることが分かるようにする"}${core}
+- ${isTool ? "ボタンの文言（cta）は、すぐ使えることが分かるもの（例「さっそく使ってみる」）。preview は不要。pains は使う人の動機（〜したい・〜が気になる）でもよい。完成例・例文・選択肢を書くなら、ツールで実際に選べるもの・出せる文だけにする（分からなければ書かない）" : "ボタンの文言（cta）は事前登録であることが分かるようにする"}${core}${faqKeep}
 見た目も対象読者に合わせて選ぶ（決まった部品の組み合わせで表示される。いつも同じ組み合わせにせず、このサービスらしさが出るものを選ぶ）:${direction ? `\n- 今回のデザインの方向性: ${direction}（これに合う組み合わせ・言葉づかいにする）` : ""}
 - design.theme（テーマ色）: ${Object.entries(THEMES).map(([k, t]) => `${k}=${t.label}`).join(" / ")}
 ${(Object.keys(DESIGN_OPTIONS) as (keyof typeof DESIGN_OPTIONS)[]).map((k) => `- design.${k}: ${Object.entries(DESIGN_OPTIONS[k]).map(([v, l]) => `${v}=${l}`).join(" / ")}`).join("\n")}
@@ -2787,11 +2789,11 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
     // 当たりの次の作品（シリーズ・元にした新作）を初めて公開するときは、元の作品が落ち始めるまで待つ（12/15 に運営者が決めた。hitSeries.ts の startedFalling）
     // 待つ間は「作成」のまま予約にしておき、見回り（publishScheduledDue）が、元が落ち始めたら公開する。落ち始めなくても NEXT_WORK_HOLD_DAYS 日目に公開する
     const parent = p.public_slug ? null : nextWorkParentOf(getProject(projectId)!.ai_reason);
-    if (parent !== null && !startedFalling(parent, jstToday())) {
-      const hold = Date.now() + NEXT_WORK_HOLD_DAYS * 86_400_000;
-      // 7日目の公開も、AI が決める公開の時間（18〜22時）にそろえる（12/16 に運営者が決めた）
-      const at = inAiPublishHours(hold) ? hold : nextAiPublishWindow(hold);
-      const reason = `${NEXT_WORK_HOLD}元の作品 #${parent} がまだ落ち始めていないので、落ち始めるか、${NEXT_WORK_HOLD_DAYS}日目まで公開を待つ`;
+    // 元がもう落ち始めていても、いったん公開待ちに入れる（見回りが、すぐ夜の時刻に予約し直し、公開したら落ち方を教訓に残す。PR #449 の ai-review の指摘）
+    if (parent !== null) {
+      // 7日目の公開も、その日の18〜22時にそろえる（22時を過ぎた時刻から数えても、8日目にしない。12/16 に運営者が決めた）
+      const at = aiPublishTimeOnDay(Date.now() + NEXT_WORK_HOLD_DAYS * 86_400_000);
+      const reason = `${NEXT_WORK_HOLD}元の作品 #${parent} が落ち始めるか、${NEXT_WORK_HOLD_DAYS}日目まで公開を待つ`;
       db().transaction(() => { markAuto(); schedulePublish(projectId, at, "ai", reason); })();
       logAutoPublishScheduled(projectId, at, reason);
       return;
@@ -3906,7 +3908,10 @@ const clearSchedule = (projectId: number) => db().prepare("UPDATE projects SET p
 // 予約した時刻になった案件を公開する（5分ごとの見回りから呼ぶ）。緊急停止中は待つ
 export async function publishScheduledDue(now = Date.now()): Promise<number> {
   if (getSettings().killSwitch) return 0;
-  const due = db().prepare("SELECT id, publish_at, publish_at_reason, ai_reason FROM projects WHERE stage = 'lp' AND demo = 0 AND publish_at IS NOT NULL ORDER BY publish_at").all() as { id: number; publish_at: string; publish_at_reason: string | null; ai_reason: string | null }[];
+  const due = db().prepare("SELECT id, publish_at, publish_at_by, publish_at_reason, ai_reason FROM projects WHERE stage = 'lp' AND demo = 0 AND publish_at IS NOT NULL ORDER BY publish_at").all() as { id: number; publish_at: string; publish_at_by: string | null; publish_at_reason: string | null; ai_reason: string | null }[];
+  // 1件ずつ、その時点の時刻で見る（前の案件の公開や AI への問い合わせの間に、22時を過ぎることがあるため。PR #449 の ai-review の指摘）
+  const started = Date.now();
+  const at = () => now + (Date.now() - started);
   let n = 0;
   for (const r of due) {
     // 1件ずつ、公開する前に緊急停止を確かめる（前の案件を公開している間にオンにされたら、残りの予約はそのまま待つ。PR #285 の ai-review の指摘）
@@ -3915,26 +3920,29 @@ export async function publishScheduledDue(now = Date.now()): Promise<number> {
     const holding = !!r.publish_at_reason?.startsWith(NEXT_WORK_HOLD);
     const fellMark = !!r.publish_at_reason?.startsWith(NEXT_WORK_FELL);
     const parent = holding || fellMark ? nextWorkParentOf(r.ai_reason) : null;
-    const fell = holding && parent !== null && fromDbTime(r.publish_at) > now ? startedFalling(parent, jstToday()) : null;
+    const fell = holding && parent !== null && fromDbTime(r.publish_at) > at() ? startedFalling(parent, jstToday()) : null;
     if (fell) {
       const p = getProject(r.id);
       if (!p) continue;
-      const when = await decidePublishTime(p, callJson, now);
-      const at = Math.max(when.at, now);
+      // その夜（もう22時を過ぎていれば次の夜）の時刻にする（PR #449 の ai-review の指摘）
+      const when = await decidePublishTime(p, callJson, at(), tonight(at()).end);
+      const t = Math.max(when.at, at());
       const reason = `${NEXT_WORK_FELL}元の作品 #${parent} が落ち始めた（いちばん多い日 ${fell.peakDay.slice(5)} に訪問${fell.peak}人 → 前の日 ${fell.yesterday}人）。${when.reason}`;
       // AI に聞いている間に、予約が取り消された・入れ直されたら変えない
-      if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_by = 'ai', publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ?").run(toDbTime(at), reason, r.id, r.publish_at).changes) continue;
-      logEvent(r.id, "system", "publish-time", `公開の時刻: 元の作品 #${parent} が落ち始めたので、AI が${jstLabel(at)}に公開すると決めました（${reason.slice(NEXT_WORK_FELL.length)}）`);
-      r.publish_at = toDbTime(at);
+      if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_by = 'ai', publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ?").run(toDbTime(t), reason, r.id, r.publish_at).changes) continue;
+      logEvent(r.id, "system", "publish-time", `公開の時刻: 元の作品 #${parent} が落ち始めたので、AI が${jstLabel(t)}に公開すると決めました（${reason.slice(NEXT_WORK_FELL.length)}）`);
+      r.publish_at = toDbTime(t);
+      r.publish_at_by = "ai";
       r.publish_at_reason = reason;
-      if (at > now + PUBLISH_NOW_WITHIN_MS) continue;
     }
-    if (fromDbTime(r.publish_at) > now + (fell ? PUBLISH_NOW_WITHIN_MS : 0)) continue;
-    // 次の作品は、予約の時刻を過ぎても、公開する時間（18〜22時）の外なら次の見回りまで待つ（緊急停止・承認待ちが夜に解けたときなど。PR #447 の ai-review の指摘）
-    if ((holding || fellMark || fell) && !inAiPublishHours(now)) continue;
+    // 予約し直した回も、決めた時刻まで待つ（早出ししない。PR #449 の ai-review の指摘）
+    if (fromDbTime(r.publish_at) > at()) continue;
+    // AI が時刻を決めた予約（全自動・承認して時刻を任せた・次の作品）は、予約の時刻を過ぎても、18〜22時の外なら次の見回りまで待つ（緊急停止・承認待ちが夜に解けたときなど。PR #447・#449 の ai-review の指摘）
+    // 運営者が時刻を決めた予約は、その時刻に出す
+    if ((holding || fellMark || r.publish_at_by === "ai" || r.publish_at_by === "human-ai") && !inAiPublishHours(at())) continue;
     if (buildingNow(r.id) || db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(r.id)) continue;
     // 前の案件を公開している間に、予約が取り消された・入れ直された案件は飛ばす（読んだときの時刻のままのときだけ公開する。PR #285 の ai-review の指摘）
-    const why = fell || fellMark ? `元の作品 #${parent} が落ち始めたあと、AI が決めた時刻になったので` : "予約した時刻になったので";
+    const why = fell || fellMark || r.publish_at_reason?.startsWith(NEXT_WORK_FELL) ? `元の作品 #${parent} が落ち始めたあと、AI が決めた時刻になったので` : "予約した時刻になったので";
     if (await publishScheduledNow(r.id, why, r.publish_at)) {
       n++;
       // 次の作品を出したら、元の作品の落ち方を教訓に残す（なぜ当たったかは、当たったときに残している。continueHit）
@@ -3992,7 +4000,15 @@ export function plannedPostTimes(from: number, to: number): { at: number; label:
     .sort((a, b) => a.at - b.at);
 }
 
-export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = callJson, nowMs?: number): Promise<{ at: number; reason: string }> {
+// latest: これより前に決める（次の作品で、元が落ち始めた夜に出すとき。PR #449 の ai-review の指摘）。決まった時刻が外れたら、今夜のいちばん早い時刻にする
+export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = callJson, nowMs?: number, latest?: number): Promise<{ at: number; reason: string }> {
+  const r = await decidePublishTimeIn(p, ask, nowMs, latest);
+  if (latest === undefined) return r;
+  const now = nowMs ?? Date.now();
+  const first = Math.max(now, latest - (AI_PUBLISH_HOURS.to - AI_PUBLISH_HOURS.from) * 3_600_000);
+  return r.at >= first && r.at < latest ? r : { at: first, reason: `${r.reason}。今夜（${jstLabel(latest)}まで）を外れたので、${jstLabel(first)}にした` };
+}
+async function decidePublishTimeIn(p: ProjectRow, ask: typeof callJson, nowMs: number | undefined, latest: number | undefined): Promise<{ at: number; reason: string }> {
   const now = () => nowMs ?? Date.now();
   // 計画の投稿の前後は公開しない（AI に伝え、決めた時刻が重なっていたら、あとにずらす。12/5 に運営者が決めた）
   const gapMs = PUBLISH_POST_GAP_MIN * 60_000;
@@ -4020,7 +4036,7 @@ export async function decidePublishTime(p: ProjectRow, ask: typeof callJson = ca
       system: `あなたは、小さなWebツール・紹介ページを、いつ公開するかを決める担当です。公開した直後に、Threads・Bluesky へ宣伝を1件ずつ投稿します。対象の人が見ていそうな時間に公開します。
 決まり:
 - 日本時間の${AI_PUBLISH_HOURS.from}〜${AI_PUBLISH_HOURS.to}時の間（人がよく見る夜。12/16 に運営者が決めた）で、今から${AI_PUBLISH_MAX_HOURS}時間以内
-- 今が良い時間なら "now" でよい。待つ理由がはっきりしないときも "now"（今が${AI_PUBLISH_HOURS.from}〜${AI_PUBLISH_HOURS.to}時のとき）
+- 今が良い時間なら "now" でよい。待つ理由がはっきりしないときも "now"（今が${AI_PUBLISH_HOURS.from}〜${AI_PUBLISH_HOURS.to}時のとき）${latest !== undefined ? `\n- 今回は、元の作品の訪問が落ち始めたので、今夜（${jstLabel(latest)}より前）に公開する` : ""}
 - 時間帯ごとの投稿の成績は件数が少ないと偶然のことがある。対象の人の暮らし（通勤・昼休み・夜など）と合わせて決める
 - 毎日の計画にある投稿の時刻の前後${PUBLISH_POST_GAP_MIN}分は避ける（公開した直後の宣伝と、計画の投稿を重ねない）。今がその中なら "now" にしない
 形式: {"when":"now または YYYY-MM-DD HH:MM（日本時間）","why":"理由（60文字以内）"}`,

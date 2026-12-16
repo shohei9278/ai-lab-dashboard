@@ -2,8 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings, splitAutoPublishReasons } from "../src/lib/db";
-import { PUBLISH_POST_GAP_MIN, avoidPlannedPosts, nearestFreePublishTime, shiftPostAroundPublishes, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, inPublishHours, nextAiPublishWindow, nextPublishWindow, parseJstTime } from "../src/lib/publishSchedule";
-import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, logAutoPublishScheduled, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
+import { PUBLISH_POST_GAP_MIN, avoidPlannedPosts, nearestFreePublishTime, shiftPostAroundPublishes, checkHumanPublishAt, aiPublishTimeOnDay, fitAiPublishAt, inAiPublishHours, inPublishHours, nextAiPublishWindow, nextPublishWindow, parseJstTime, tonight } from "../src/lib/publishSchedule";
+import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, jstToday, logAutoPublishScheduled, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
 import { maskEventsForGuest } from "../src/lib/viewer";
 import { scheduledPublishesOn } from "../src/lib/plan";
 import { postOnPublish } from "../src/lib/sns";
@@ -357,4 +357,36 @@ test("前の形の予約公開の経過は、理由を 'publish-time' に分け�
   assert.equal(rows[2].at, "2026-12-02 01:00:00"); // 元の経過と同じ時刻
   assert.ok(maskEventsForGuest(rows, false).every((e) => !e.message.includes(reason)));
   assert.ok(maskEventsForGuest(rows, true).some((e) => e.message.includes(reason)));
+});
+
+test("7日目の夜と今夜（PR #449 の ai-review の指摘）: 22時を過ぎた時刻からでも次の日にしない。今夜がもう過ぎていれば次の夜", () => {
+  assert.equal(aiPublishTimeOnDay(jst("2026-12-09 22:30")), jst("2026-12-09 18:00"));
+  assert.equal(aiPublishTimeOnDay(jst("2026-12-09 03:00")), jst("2026-12-09 18:00"));
+  assert.equal(aiPublishTimeOnDay(jst("2026-12-09 19:10")), jst("2026-12-09 19:10"));
+  assert.deepEqual(tonight(jst("2026-12-02 12:00")), { start: jst("2026-12-02 18:00"), end: jst("2026-12-02 22:00") });
+  assert.deepEqual(tonight(jst("2026-12-02 22:10")), { start: jst("2026-12-03 18:00"), end: jst("2026-12-03 22:00") });
+});
+
+test("AI が公開の時刻を決める: 今夜までと決めたときは、次の日を選んでも今夜にする（PR #449 の ai-review の指摘）", async () => {
+  const p = addProject("今夜に出す");
+  const now = jst("2026-12-02 12:00");
+  const ask = (when: string) => (async () => ({ when, why: "夜" })) as unknown as Parameters<typeof decidePublishTime>[1];
+  const r = await decidePublishTime(getProject(p)!, ask("2026-12-03 19:00"), now, jst("2026-12-02 22:00"));
+  assert.equal(r.at, jst("2026-12-02 18:00"));
+  assert.match(r.reason, /今夜/);
+  assert.equal((await decidePublishTime(getProject(p)!, ask("2026-12-02 20:30"), now, jst("2026-12-02 22:00"))).at, jst("2026-12-02 20:30"));
+});
+
+test("予約した案件: AI が時刻を決めた予約は、時刻を過ぎても18〜22時の外なら待つ。運営者が決めた時刻はそのまま出す（PR #449 の ai-review の指摘）", async () => {
+  const day = jstToday();
+  const ai = addProject("AI の予約");
+  const human = addProject("人の予約");
+  schedulePublish(ai, Date.parse(`${day}T19:00:00+09:00`), "ai", "夜に見てもらう");
+  schedulePublish(human, Date.parse(`${day}T19:00:00+09:00`), "human", null);
+  // 緊急停止などで、23時まで残った
+  await publishScheduledDue(Date.parse(`${day}T23:00:00+09:00`));
+  assert.equal(getProject(ai)!.stage, "lp");
+  assert.equal(getProject(human)!.stage, "live");
+  await publishScheduledDue(Date.parse(`${day}T23:00:00+09:00`) + 19.5 * 3_600_000);
+  assert.equal(getProject(ai)!.stage, "live");
 });

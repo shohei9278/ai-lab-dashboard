@@ -35,6 +35,19 @@ export const nextPublishWindow = (ms: number): number => nextWindow(ms, PUBLISH_
 // AI が決める公開の時間か・次にその時間になる時刻（今が18〜22時なら今。それ以外は次の18時）
 export const inAiPublishHours = (ms: number) => inHours(ms, AI_PUBLISH_HOURS);
 export const nextAiPublishWindow = (ms: number): number => nextWindow(ms, AI_PUBLISH_HOURS);
+// その日（日本時間）の18時
+const aiStartOn = (ms: number) => {
+  const d = new Date(ms + JST_MS);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), AI_PUBLISH_HOURS.from) - JST_MS;
+};
+// その日（日本時間）の18〜22時の時刻: 18〜22時ならそのまま、ほかはその日の18時（22時を過ぎていても、次の日にしない。次の作品の7日目の予約。PR #449 の ai-review の指摘）
+export const aiPublishTimeOnDay = (ms: number): number => (inAiPublishHours(ms) ? ms : aiStartOn(ms));
+// 今夜の18〜22時（もう22時を過ぎていれば、次の日の夜）。start〜end（end は含まない）
+export function tonight(now: number): { start: number; end: number } {
+  const start = aiStartOn(now);
+  const end = start + (AI_PUBLISH_HOURS.to - AI_PUBLISH_HOURS.from) * 3_600_000;
+  return now < end ? { start, end } : { start: start + 86_400_000, end: end + 86_400_000 };
+}
 // DB に入れる形（UTC の "YYYY-MM-DD HH:MM:SS"。datetime('now') と比べられる）
 export const toDbTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 export const fromDbTime = (s: string) => Date.parse(`${s.replace(" ", "T")}Z`);

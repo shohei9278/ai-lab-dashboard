@@ -7,7 +7,7 @@ import { toDbTime } from "../src/lib/publishSchedule";
 import { NEXT_WORK_HOLD_DAYS, SERIES_PEAK_MIN, learnedFromOf, nextWorkParentOf, seriesChain, startedFalling, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
 import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
-import { NEXT_WORK_FELL, NEXT_WORK_HOLD, SERIES_ONLY_RULE, aimBlocks, askIdeas, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
+import { NEXT_WORK_FELL, NEXT_WORK_HOLD, SERIES_ONLY_RULE, aimBlocks, askIdeas, continueAfterReview, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
 // 当たりの扱い（12/15 に運営者が決めた）
 // - 当たりの線を超えたら、判定の日を待たずに判定する
@@ -529,5 +529,28 @@ test("シリーズだけのアイデア出し: reason の最初に「#番号 の
     globalThis.fetch = keep.fetch;
     if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
     saveSettings({ killSwitch: st.killSwitch, dailyEnabled: st.dailyEnabled });
+  }
+});
+
+test("次の作品の公開待ち: 予約し直した回も、AI が選んだ時刻まで待つ。元がもう落ちていても、いったん公開待ちに入る（PR #449 の ai-review の指摘）", async () => {
+  reset();
+  const s = getSettings();
+  saveSettings({ fullAuto: true });
+  try {
+    const today = jstToday();
+    const parent = add({ hit: true });
+    visit(parent, addDays(today, -3), 1000);
+    visit(parent, addDays(today, -1), 400);
+    const lp = JSON.stringify({ headline: "h", tool: { html: "<button>押す</button>", shareText: "s" } });
+    const next = add({ stage: "lp", reason: `#${parent} のシリーズ。外野手` });
+    db().prepare("UPDATE projects SET published_at = NULL, public_slug = NULL, public_version = NULL, mode = 'auto', lp = ?, lp_version = 1 WHERE id = ?").run(lp, next);
+    db().prepare("INSERT INTO lp_versions (project_id, version, lp, review) VALUES (?, 1, ?, ?)").run(next, lp, JSON.stringify({ ok: true, issues: [] }));
+    await continueAfterReview(next, 1, true, null);
+    assert.ok(getProject(next)!.publish_at_reason?.startsWith(NEXT_WORK_HOLD), "落ちていても、いったん公開待ち");
+    // 18:59 の見回りで落ち始めを見つけ、予約し直す（テストでは AI のキーがないので「今すぐ」の扱いで 18:59）。決めた時刻になっているので、その回で出す
+    assert.equal(await publishScheduledDue(Date.parse(`${today}T18:59:00+09:00`)), 1);
+    assert.equal(getProject(next)!.stage, "live");
+  } finally {
+    saveSettings({ fullAuto: s.fullAuto });
   }
 });
