@@ -98,7 +98,8 @@ export async function publishLp(p: ProjectRow) {
   const tool = built.tool as { shared?: unknown } | undefined;
   let content = built;
   if (tool?.shared) {
-    const prev = await sb().from("lps").select("version, content").eq("slug", slugOf(p.id)).maybeSingle().then((r) => (r.error ? null : r.data), () => null);
+    // 引き継ぐのは、いま公開中の版からだけ（非公開にしたページの記録は持ち込まない。PR #452 の ai-review の指摘）
+    const prev = await sb().from("lps").select("version, content").eq("slug", slugOf(p.id)).eq("status", "published").maybeSingle().then((r) => (r.error ? null : r.data), () => null);
     const from = sharedFromFor(prev as { version: number; content: unknown } | null, tool.shared, p.lp_version);
     if (from !== undefined) content = { ...built, tool: { ...tool, sharedFrom: from } };
   }
