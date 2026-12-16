@@ -113,6 +113,7 @@ test("ルーティンの入口: 短い形の紹介ページのツールには、
   const { projectId, approvalId } = devCase("spread");
   assert.doesNotMatch(devRequestText(projectId, "## 一言で\n雪玉", null, true), /## ツールのまわりのページ/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag(full), page: PAGE })), /短い形の紹介ページなので、まわりのページ（page）は添えないで/);
+  assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag(full), page: "  " })), /短い形の紹介ページなので、まわりのページ（page）は添えないで/);
 });
 
 test("ルーティンの入口: 直すときに、今の紹介ページ（lab-page の形）と、まわりのページを読める", async () => {

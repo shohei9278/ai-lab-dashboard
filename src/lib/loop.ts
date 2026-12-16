@@ -1525,6 +1525,8 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     if (missing.length) throw new Error(`紹介ページの文と見た目（lab-page）に、書いていない欄があります: ${missing.join("・")}（全部の欄を添えてください）`);
     if (wantsPage && !pageHtml) throw new Error("このツールには、まわりのページ（page）も添えてください（依頼文の「ツールのまわりのページ」）");
   }
+  // ページが要らない案件では、空の page を送っても断る（中身でなく、送ったかで見る。PR #462 の ai-review の指摘）
+  if (!wantsPage && opts.pageHtml !== undefined) throw new Error(shortToolPage(p.aim) ? "このツールは短い形の紹介ページなので、まわりのページ（page）は添えないでください" : "このツールは部品で作る紹介ページのままにするので、まわりのページ（page）は添えないでください");
   if (pageHtml) {
     if (!wantsPage) throw new Error(shortToolPage(p.aim) ? "このツールは短い形の紹介ページなので、まわりのページ（page）は添えないでください" : "このツールは部品で作る紹介ページのままにするので、まわりのページ（page）は添えないでください");
     const pi = staticPageIssues(pageHtml, true);
