@@ -25,7 +25,7 @@ import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdea
 import { X_HAND_NOTE, firstChannelMedia } from "./snsApi";
 import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
-import { GuardError, callClaude, callJson, callJsonWithImages, canSendImages, callLong, claudeModelId, isObj, isStr } from "./ai";
+import { GuardError, callClaude, callJson, callJsonWithImages, canSendImages, callLong, claudeModelId, isObj, isStr, lightModelId } from "./ai";
 import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
@@ -1603,7 +1603,7 @@ async function writeLp(p: ProjectRow, instruction?: string, keepCore = false, mo
   const faqKeep = before?.faq?.length ? `\n- ${FAQ_KEEP_RULE}` : "";
   const lp = await callJson<Lp>({
     purpose,
-    modelId,
+    modelId: modelId ?? lightModelId(),
     projectId: p.id,
     system: `あなたはLP（サービス紹介ページ）のコピーライター兼デザイナーです。${isTool
       ? "このページには、すでに動くツール本体が埋め込まれていて、訪問者はその場で無料・登録不要で使えます。ツールを使ってもらい、気に入ったらシェアしてもらうことが目的です。"
@@ -1672,6 +1672,7 @@ async function reviewLp(p: ProjectRow, lp: Lp, before?: Lp, toolHtml?: string, m
   const out = await callJson<Review>({
     purpose: "LPチェック",
     projectId: p.id,
+    modelId: lightModelId(),
     ...lpReviewPrompt(p, lp, before, toolHtml ? toolFactsForReview(toolHtml) : undefined, maker ? (Object.keys(maker) as (keyof ToolPageTexts)[]) : undefined),
     validate: isReview,
   });
@@ -2166,6 +2167,7 @@ async function reviewTool(p: ProjectRow, html: string, instruction?: string): Pr
   const out = await callJson<Review>({
     purpose: "ツールチェック",
     projectId: p.id,
+    modelId: lightModelId(),
     system: toolReviewSystem(p),
     user: instruction ? `今回の修正指示: ${instruction}\n\nツールのコード:\n${html}` : html,
     validate: isReview,

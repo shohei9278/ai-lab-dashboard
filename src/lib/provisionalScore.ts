@@ -1,6 +1,6 @@
 import { callJson, isObj } from "./ai";
 import { db } from "./db";
-import { currentModelId } from "./models";
+import { currentModelId, getModel } from "./models";
 import { logEvent } from "./loop";
 import { SCORE_RULES, adjustScores, members, scoringExisting } from "./weekly";
 
@@ -13,9 +13,9 @@ import { SCORE_RULES, adjustScores, members, scoringExisting } from "./weekly";
 // - 月曜の定例会議で、1週間分をまとめて採点し直し、正式な点にする（採点者ごとの甘さ・辛さをならす・同じ提案をまとめる・5点未満を見送る）
 // 採点するものは、定例会議と同じ決まり（weekly.ts の scoringExisting。運営者の提案・コードの見直しの守り・Claude Code に頼んだもの・似た話題作の知らせ・週の外の調べものの提案は採点しない）
 export const PROVISIONAL_MAX = 20; // 1回の朝会で採点する数（古い順）
-// 仮の点にするのに要る採点の数。1社だけの点で決めない（失敗した社があれば、足りない提案は次の朝会でまた採点する）。
-// 3社全部を条件にすると、1社の不調で何日も採点されなくなるので2社にした（PR #183 の ai-review の指摘）
-export const PROVISIONAL_MIN_SCORERS = 2;
+// 仮の点は、提案ごとに1社で付ける（12/16 に運営者が決めた。3社で付けていて、直近7日で約2.7ドルかかっていた。月曜の定例会議で3社が採点し直して正式な点にするので、仮の点は1社で足りる）
+// 採点するのは、その提案を出していない会社のうち、いちばん安い AI（失敗したら、その提案は次の朝会でまた採点する）
+export const PROVISIONAL_MIN_SCORERS = 1;
 
 type Ask = typeof callJson;
 
@@ -43,9 +43,12 @@ export async function scoreProvisional({ material, ask = callJson }: { material:
   if (!rows.length || list.length < PROVISIONAL_MIN_SCORERS) return { scored: 0, high: 0, declined: declineLowProvisional() };
   const order = rows.map((_, i) => i).sort(() => Math.random() - 0.5);
   const label = (i: number) => `P${order.indexOf(i) + 1}`;
+  // 提案ごとに、出していない会社のうちいちばん安い AI を1社だけ選ぶ（同じ値段なら一覧の順）
+  const cheap = [...list].sort((a, b) => getModel(a).inputPerM - getModel(b).inputPerM);
+  const scorerOf = rows.map((r) => cheap.find((m) => currentModelId(r.proposer ?? "") !== m) ?? null);
   const got = await Promise.allSettled(list.map((modelId) => {
     // 自分が出した提案は採点しない（作者は伏せてあるが、自分の案をひいきしないように）。一覧から外した前のモデルが出した提案も、同じ会社の代わりのモデルは採点しない（models.ts の RETIRED）
-    const mine = rows.map((r, i) => ({ r, i })).filter((x) => currentModelId(x.r.proposer ?? "") !== modelId).sort((a, b) => order.indexOf(a.i) - order.indexOf(b.i));
+    const mine = rows.map((r, i) => ({ r, i })).filter((x) => scorerOf[x.i] === modelId).sort((a, b) => order.indexOf(a.i) - order.indexOf(b.i));
     if (!mine.length) return Promise.resolve({ who: modelId, scores: [] as { id: string; score: number }[] });
     return ask<{ scores: { id: string; score: number }[] }>({
       purpose: "朝会（提案の仮の採点）",

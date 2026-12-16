@@ -60,8 +60,8 @@ test("モデルの切り替え: 前の GPT が出した提案は、代わりの 
     }) as never;
     await scoreProvisional({ material: "材料", ask });
     assert.equal(seen.has("gpt-6.2-sol"), false);
-    assert.ok(seen.get("claude-opus-5-5")?.includes("前のGPTの案"));
-    assert.ok(seen.get("gemini-4-carbon")?.includes("前のGPTの案"));
+    // 仮の採点は1社（12/16 に運営者が決めた）。GPT 以外のどちらか1社だけが採点する
+    assert.equal([...seen.values()].filter((u) => u.includes("前のGPTの案")).length, 1);
   } finally {
     KEYS.forEach((k, i) => (before[i] === undefined ? delete process.env[k] : (process.env[k] = before[i])));
     db().exec("DELETE FROM plan_requests");
