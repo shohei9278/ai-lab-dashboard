@@ -188,7 +188,7 @@ test("バックアップ: 書きかけの .tmp を残さず、その日の写し
   assert.equal(await maybeDailyBackup(), null);
 });
 
-test("バックアップ: 置き場がいっぱいなら、外に送った写しがあるときだけ手元を3件まで減らして1回やり直す（提案箱 #142）", async () => {
+test("バックアップ: 手元は、書く前に前の日の1件まで減らし、書けたらその日の1件だけ残す。置き場がいっぱいなら、外に送った写しがあるときだけ手元をすべて消して1回やり直す（提案箱 #142・12/16 に運営者が決めた）", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const { dataDir } = await import("../src/lib/db");
@@ -203,20 +203,24 @@ test("バックアップ: 置き場がいっぱいなら、外に送った写し
   };
   const tmps = () => fs.readdirSync(dir).filter((f) => f.endsWith(".tmp"));
 
-  // 外に送った記録がない: 書く前に13件まで減らすだけで、やり直さずに失敗する
+  // 外に送った記録がない: 書く前に前の日の1件まで減らすだけで、やり直さずに失敗する（手元に1件は残る）
   reset(false);
   let calls = 0;
   await assert.rejects(maybeDailyBackup(async (dest) => { calls++; fs.writeFileSync(dest, "途中"); throw full(); }), /disk is full/);
   assert.equal(calls, 1);
-  assert.equal(backupList().length, 13);
+  assert.deepEqual(backupList().map((b) => b.file), ["ai-lab-2020-01-20.db"]);
   assert.deepEqual(tmps(), []);
 
-  // 外に送った記録がある: 3件まで減らして1回だけやり直す
+  // 外に送った記録がある: 手元をすべて消して1回だけやり直し、書けたらその日の1件だけ残す
   reset(true);
   calls = 0;
   const file = await maybeDailyBackup(async (dest) => { calls++; if (calls === 1) throw full(); fs.writeFileSync(dest, "ok"); });
   assert.equal(calls, 2);
-  assert.deepEqual(backupList().map((b) => b.file), [file, "ai-lab-2020-01-20.db", "ai-lab-2020-01-19.db", "ai-lab-2020-01-18.db"]);
+  assert.deepEqual(backupList().map((b) => b.file), [file]);
+  // ふつうに書けた日も、その日の1件だけ残す
+  reset(true);
+  const ok = await maybeDailyBackup(async (dest) => { fs.writeFileSync(dest, "ok"); });
+  assert.deepEqual(backupList().map((b) => b.file), [ok]);
   assert.deepEqual(tmps(), []);
 
   // やり直しも失敗したら、それ以上はやらず、書きかけも残さない
@@ -231,7 +235,7 @@ test("バックアップ: 置き場がいっぱいなら、外に送った写し
   calls = 0;
   await assert.rejects(maybeDailyBackup(async () => { calls++; throw new Error("database is locked"); }), /locked/);
   assert.equal(calls, 1);
-  assert.equal(backupList().length, 13);
+  assert.equal(backupList().length, 1);
   for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { force: true });
 });
 

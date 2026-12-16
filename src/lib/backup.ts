@@ -9,8 +9,10 @@ import { publishingConfigured, sb } from "./publish";
 // 同じ場所の写しは、ボリュームごと失うと一緒に消えるので、Supabase の非公開の保存領域にも圧縮して送る
 // 戻すとき: Supabase の Storage（db-backups）から戻したい日の .gz を取り出して展開し、サーバーを止めて、データベースのファイルと置き換える
 
-const KEEP = 14;
-const MIN_KEEP = 3; // 置き場がいっぱいのときに、手元に残す写しの数（外の保存領域には OFFSITE_KEEP 件ある）
+// 手元（ボリューム）に残す写しは、その日の1件だけ（12/16 に運営者が決めた。ボリュームが434MBで、14日分を残す決まりの写し（1件約40MB）が置き場をいっぱいにし、
+// ツールのチェックが「空きがない」で失敗した。外の保存領域に OFFSITE_KEEP 日分あるので、手元は、すぐ戻したいときのための最新の1件で足りる）
+// 書いている間だけ、前の日の写しも残す（書くのに失敗しても、手元に1件は残るように）
+const KEEP = 1;
 const OFFSITE_KEEP = 30;
 const OFFSITE_BUCKET = "db-backups";
 const TMP_NAME = /^ai-lab-\d{4}-\d{2}-\d{2}\.db\.tmp$/;
@@ -39,7 +41,8 @@ function pruneLocal(dir: string, keep: number) {
 
 // 写しは .tmp に書いてから名前を変える（途中で失敗した書きかけを、その日の写しと見なして外に送らないため。提案箱 #142）
 // 書く前に、日付にかかわらず残っている書きかけ（前に落ちたとき）と古い写しを消して、置き場を空けておく
-// それでも置き場がいっぱいで失敗したら、外に送った写しがあるときだけ、手元の写しを MIN_KEEP 件まで減らして1回だけやり直す
+// 書けたら、その日の写しだけを残す（KEEP 件）
+// それでも置き場がいっぱいで失敗したら、外に送った写しがあるときだけ、手元の写しをすべて消して1回だけやり直す
 // 同じプロセスの中で重ねて呼ばれても、1つずつ動かす（同じ .tmp を取り合わないため）
 // backupTo は、テストで書き込みの失敗を起こすためのもの
 let running: Promise<string | null> = Promise.resolve(null);
@@ -65,14 +68,15 @@ async function dailyBackup(backupTo: (dest: string) => Promise<unknown>): Promis
     }
   };
   for (const f of fs.readdirSync(dir).filter((f) => TMP_NAME.test(f))) fs.rmSync(path.join(dir, f), { force: true });
-  pruneLocal(dir, KEEP - 1);
+  pruneLocal(dir, KEEP);
   try {
     await write();
   } catch (e) {
     if (!isDiskFull(e) || !offsiteState()) throw e;
-    pruneLocal(dir, MIN_KEEP);
+    pruneLocal(dir, 0);
     await write();
   }
+  pruneLocal(dir, KEEP);
   return file;
 }
 
