@@ -166,7 +166,7 @@ async function tickNow() {
   // 古い動画と写真を片付けてから、バックアップを取る（置き場の空きを先に作る。storageCleanup.ts。12/16 に運営者が決めた）
   try {
     const c = maybeCleanupStorage();
-    if (c && (c.videos || c.shots)) logEvent(null, "system", "storage-cleanup", `本番の置き場を片付けました（古い動画${c.videos}本・写真${c.shots}枚・${Math.round(c.bytes / 1024 / 1024)}MB）`);
+    if (c && (c.videos || c.thumbs || c.shots)) logEvent(null, "system", "storage-cleanup", `本番の置き場を片付けました（古い動画${c.videos}本・動画の写真${c.thumbs}枚・画面の写真${c.shots}枚・${Math.round(c.bytes / 1024 / 1024)}MB）`);
   } catch (e) {
     logEvent(null, "system", "storage-cleanup-error", `本番の置き場の片付けでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }

@@ -51,8 +51,32 @@ test("片付け: 動画は各作品の投稿に使う1本と最新の1本を残�
   assert.equal(has(sdir, "cmp1-a-pc.jpg"), false);
   assert.equal(has(sdir, "new-check.png"), true);
   assert.equal(r.videos, 3);
+  assert.equal(r.thumbs, 2);
   assert.equal(r.shots, 1);
   assert.equal(r.bytes, 10 * 4 + 100 + 50);
+});
+
+test("片付け: 最新の行の動画ファイルが消えていたら、ファイルが残っているうちで最新の1本を残す。今の版と公開中の版が違えば、両方の1画面を残す", () => {
+  const vdir = dataDir("videos");
+  const sdir = dataDir("screenshots");
+  for (const d of [vdir, sdir]) for (const f of fs.readdirSync(d)) fs.rmSync(path.join(d, f), { force: true });
+  const pid = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, lp_version, public_version) VALUES ('t', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 5, 4)").run().lastInsertRowid);
+  // 投稿の文がない（promoVideo では選ばれない）動画で、最新の行（第3版）のファイルだけがない
+  const video = (file: string, version: number) => db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, ?, ?, 'h', '', '[]', 1)").run(pid, version, file);
+  for (const n of [1, 2, 3]) video(`play-${pid}-${n}.mp4`, n);
+  for (const n of [1, 2]) put(vdir, `play-${pid}-${n}.mp4`, old);
+  for (const v of [4, 5]) {
+    db().prepare("INSERT INTO lp_versions (project_id, version, lp, test) VALUES (?, ?, '{}', ?)").run(pid, v, JSON.stringify({ firstShot: `shot-${pid}-v${v}.png` }));
+    put(sdir, `shot-${pid}-v${v}.png`, old);
+  }
+  put(sdir, `shot-${pid}-v3.png`, old);
+
+  cleanupStorage(now);
+  assert.equal(has(vdir, `play-${pid}-2.mp4`), true);
+  assert.equal(has(vdir, `play-${pid}-1.mp4`), false);
+  assert.equal(has(sdir, `shot-${pid}-v5.png`), true);
+  assert.equal(has(sdir, `shot-${pid}-v4.png`), true);
+  assert.equal(has(sdir, `shot-${pid}-v3.png`), false);
 });
 
 test("片付け: 1日1回だけ動く", () => {
