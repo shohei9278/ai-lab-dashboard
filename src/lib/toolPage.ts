@@ -104,9 +104,11 @@ function parseLook(v: Record<string, unknown>): Pick<ToolPageTexts, (typeof LOOK
     const keys = ["theme", ...Object.keys(DESIGN_OPTIONS), "order", "badge"];
     const extra = Object.keys(d).filter((k) => !keys.includes(k));
     if (extra.length) return `${L}の design に、使えない欄があります: ${extra.join("・")}（使える欄: ${keys.join("・")}。イラストはこちらで描く）`;
-    if (!Object.hasOwn(THEMES, String(d.theme))) return `${L}の design.theme は ${Object.keys(THEMES).join(" / ")} のどれかにしてください`;
+    // 文字かを先に見る（["warm"] のような配列は、文字にすると通ってしまうため。PR #462 の ai-review の指摘）
+    const pick = (x: unknown, from: object) => typeof x === "string" && Object.hasOwn(from, x);
+    if (!pick(d.theme, THEMES)) return `${L}の design.theme は ${Object.keys(THEMES).join(" / ")} のどれかにしてください`;
     for (const k of Object.keys(DESIGN_OPTIONS) as (keyof typeof DESIGN_OPTIONS)[]) {
-      if (!Object.hasOwn(DESIGN_OPTIONS[k], String(d[k]))) return `${L}の design.${k} は ${Object.keys(DESIGN_OPTIONS[k]).join(" / ")} のどれかにしてください`;
+      if (!pick(d[k], DESIGN_OPTIONS[k])) return `${L}の design.${k} は ${Object.keys(DESIGN_OPTIONS[k]).join(" / ")} のどれかにしてください`;
     }
     if (!Array.isArray(d.order) || !d.order.length || d.order.some((x) => !SECTIONS.includes(x as (typeof SECTIONS)[number])) || new Set(d.order).size !== d.order.length) return `${L}の design.order は ${SECTIONS.join(" / ")} を、重ねずに並べた配列にしてください`;
     const badge = d.badge === undefined ? undefined : str(d.badge);
@@ -114,7 +116,7 @@ function parseLook(v: Record<string, unknown>): Pick<ToolPageTexts, (typeof LOOK
     out.design = { theme: d.theme, layout: d.layout, font: d.font, pattern: d.pattern, corners: d.corners, painStyle: d.painStyle, featureStyle: d.featureStyle, order: d.order, ...(badge ? { badge } : {}) } as PageDesign;
   }
   if (v.illustrationStyle !== undefined) {
-    if (!Object.hasOwn(ILLUSTRATION_STYLES, String(v.illustrationStyle))) return `${L}の illustrationStyle は ${Object.keys(ILLUSTRATION_STYLES).join(" / ")} のどれかにしてください`;
+    if (typeof v.illustrationStyle !== "string" || !Object.hasOwn(ILLUSTRATION_STYLES, v.illustrationStyle)) return `${L}の illustrationStyle は ${Object.keys(ILLUSTRATION_STYLES).join(" / ")} のどれかにしてください`;
     out.illustrationStyle = v.illustrationStyle as IllustrationStyle;
   }
   if (v.illustrationPrompt !== undefined) {
@@ -181,8 +183,9 @@ export function toolPageOf(lp: Lp): ToolPageTexts {
 }
 
 // 作るときの依頼文に足す、書き方（loop.ts の devRequestText）
-export const TOOL_PAGE_RULES = `ツールの HTML の最後に <script type="application/json" id="lab-page">{...}</script> で、紹介ページの文と見た目を必ず添える（ツールを作った人がいちばん中身を知っているので、紹介ページも作った人が作る。12/16 に運営者が決めた）。この要素は公開するツールからは除く。添えないと、ツールを入れるときに断られる
-- 必ず書く欄: ${PAGE_REQUIRED.join("・")}。任意の欄: steps・beforeAfter
+// required: ルーティン向け（全部の欄を必ず添える。12/16）。false は、手元の Claude Code が画面から入れるとき（どの欄も任意。書かなかった欄は API の AI が書く）
+export const toolPageRules = (required: boolean) => `ツールの HTML の最後に <script type="application/json" id="lab-page">{...}</script> で、紹介ページの文と見た目を${required ? "必ず添える（ツールを作った人がいちばん中身を知っているので、紹介ページも作った人が作る。12/16 に運営者が決めた）。この要素は公開するツールからは除く。添えないと、ツールを入れるときに断られる" : "添えてよい（添えるのがおすすめ）。書いた欄は AI が書く文より優先し、書かなかった欄は AI が書く。この要素は公開するツールからは除く"}
+- ${required ? `必ず書く欄: ${PAGE_REQUIRED.join("・")}。任意の欄: steps・beforeAfter` : "どの欄も任意"}
 - 文の欄: headline（見出し。${TOOL_PAGE_LIMITS.headline}文字まで）・subheadline（一言。${TOOL_PAGE_LIMITS.subheadline}文字まで）・cta（ツールへ進むボタンの文。${TOOL_PAGE_LIMITS.cta}文字まで。すぐ使えると分かる文）・shareText（X でシェアするときの文。${TOOL_PAGE_LIMITS.shareText}文字まで。60文字くらいが読みやすい。ハッシュタグは1つまで）・pains（困りごと・使いたくなる気持ち ["…"]。${TOOL_PAGE_LISTS.pains.min}〜${TOOL_PAGE_LISTS.pains.max}件・1つ${TOOL_PAGE_LISTS.pains.len}文字まで）・features（できること [{"title":"","body":"","icon":""}]。${TOOL_PAGE_LISTS.features.max}件まで・title ${TOOL_PAGE_LISTS.features.title}文字・body ${TOOL_PAGE_LISTS.features.body}文字まで。icon は任意で ${ICONS.join(" / ")}）・steps（使い方の手順 [{"title":"","body":""}]。${TOOL_PAGE_LISTS.steps.min}〜${TOOL_PAGE_LISTS.steps.max}件・title ${TOOL_PAGE_LISTS.steps.title}文字・body ${TOOL_PAGE_LISTS.steps.body}文字まで）・faq（よくある質問 [{"q":"","a":""}]。${TOOL_PAGE_LISTS.faq.max}件まで・q ${TOOL_PAGE_LISTS.faq.q}文字・a ${TOOL_PAGE_LISTS.faq.a}文字まで。うまくいかないとき・結果は目安という注意書きがあるなら、ここで触れる）・beforeAfter（使う前と、使ったあとに目指す状態 {"before":["…"],"after":["…"]}。それぞれ1〜${TOOL_PAGE_LOOK.beforeAfter.max}件・1つ${TOOL_PAGE_LOOK.beforeAfter.len}文字まで。効果を断言しない）
 - 見た目の欄（部品で作る紹介ページ・一覧のカード・シェア画像の色に使う。いつも同じ組み合わせにせず、この題材らしいものを選ぶ）: design（{"theme","layout","font","pattern","corners","painStyle","featureStyle","order","badge"}。theme: ${Object.entries(THEMES).map(([k, t]) => `${k}=${t.label}`).join(" / ")}。${(Object.keys(DESIGN_OPTIONS) as (keyof typeof DESIGN_OPTIONS)[]).map((k) => `${k}: ${Object.entries(DESIGN_OPTIONS[k]).map(([v, l]) => `${v}=${l}`).join(" / ")}`).join("。")}。order: ${SECTIONS.join(" / ")} を読んでほしい順に並べたもの。badge: 見出しの上の短いラベル。任意・${TOOL_PAGE_LOOK.badge}文字まで）・illustrationStyle（紹介イラストの画風: ${Object.entries(ILLUSTRATION_STYLES).map(([k, l]) => `${k}=${l}`).join(" / ")}）・illustrationPrompt（紹介イラストを描く AI への指示。英語で1〜2文。この題材を象徴する主役の物を1つだけと、その置き方。画風は書かない。手・顔・人物・体の一部・スマホや PC の画面・文字・ロゴ・実在の商品は描かせない）
 - 上限を超える・ほかの欄がある・選べない値があると、ツールを入れるときに断られる

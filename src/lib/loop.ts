@@ -30,7 +30,7 @@ import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, TH
 import { toolAssets, toolImages } from "./toolAssets";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
-import { FAQ_KEEP_RULE, keepFaqText, lpFromToolPage, missingPageFields, PAGE_FIELD_LABEL, pageFieldsText, parseToolPageTexts, TOOL_PAGE_LIMITS, TOOL_PAGE_RULES, withToolPageTexts, type ToolPageTexts } from "./toolPage";
+import { FAQ_KEEP_RULE, keepFaqText, lpFromToolPage, missingPageFields, PAGE_FIELD_LABEL, pageFieldsText, parseToolPageTexts, TOOL_PAGE_LIMITS, toolPageRules, withToolPageTexts, type ToolPageTexts } from "./toolPage";
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_INSTRUCTION_MAX, TOOL_AI_OUTPUT_MAX, toolAiSpecOf, usesToolAi, type ToolAiSpec } from "../../lp-site/src/lp/toolAi";
@@ -43,7 +43,7 @@ import { FUN_PLACES, FUN_PLACE_RULE, FUN_PLACE_SCORE_RULE, attachFunPlaces, funP
 import { seasonalContext } from "./season";
 import { trendsText } from "./trends";
 import { withIllustration } from "./illustration";
-import { buildPage, checkGivenPage, judgePages, pageTexts, staticPageIssues, TOOL_PAGE_HTML_RULES, type PageCheck } from "./freePage";
+import { buildPage, checkGivenPage, judgePages, PageRuleError, pageTexts, staticPageIssues, TOOL_PAGE_HTML_RULES, type PageCheck } from "./freePage";
 import { funnelText, spreadPlayNote } from "./funnel";
 import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineFor, cutoffText, earlyJudgeDays, judgeAim, judgeBasis, parseJudgeAdjust, unreachedVisits } from "./judgeBasis";
 import { jstDateTime } from "./format";
@@ -1410,7 +1410,9 @@ export function designIssueFromRoutine(approvalId: number, issue: string): Promi
   });
 }
 
-export function devRequestText(projectId: number, design: string, instruction: string | null): string {
+// routine: ルーティンが読む依頼文（?file=request）。紹介ページの文と見た目・まわりのページを必ず添え、POST で入れる（12/16）
+// 画面（手元の Claude Code）向けは、今までどおり lab-page は任意で、まわりのページは添えられない（PR #462 の ai-review の指摘）
+export function devRequestText(projectId: number, design: string, instruction: string | null, routine = false): string {
   const p = getProject(projectId)!;
   let rules = "";
   let dataNote = "なし（コードの中に書く）";
@@ -1433,12 +1435,12 @@ export function devRequestText(projectId: number, design: string, instruction: s
     `## 作るときの決まり（AIが書くときと同じ。ただし Claude Code で作るときは、コードの長さは${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）\n${rules}`,
     lookGuide(p) ? `## 見た目と演出の目安\n${lookGuide(p)}\n入れたあと、公開の前に、遊んでいる画面（動画の台本で録画したコマ）を AI が見て、設計書の「売りの瞬間」の確かめと、画面の使い方を見る。足りなければ、1回だけ直しを頼む。動画の台本は、売りの瞬間が映るように書く。${playExamplesText(p)}` : "",
     `## 遊ぶ様子の動画の台本（任意。ねらいが「広がる」のツールは付ける）\nSNS に載せる縦長の動画（${PLAY_SECONDS_MAX}秒まで・スマホ幅360px・高さ510pxの枠で本物のツールを操作して録画する）の台本を、ツールの HTML の中に <script type="application/json" id="lab-play">{"hook":"動画の上の一言（${PLAY_HOOK_MAX}文字以内。20文字くらいまでが読みやすい。なくてもよい）","steps":[...]}</script> として入れる。入れると、本番の動画づくりで、AIが台本を書く代わりにこの手順で録画する（投稿文の案はAIが書く。この要素は公開するツールからは除く）。手順の書き方:\n${PLAY_STEP_RULES}\n手順の値は決まりの範囲の中で書く（範囲の外・形の違う手順があると、ツールを入れるときに断られる）。ai-lab のリポジトリで \`npx tsx scripts/play-check.mts <ツールのHTML>\` を実行すると、本番と同じ仕組みで録画して、どの手順ができたか・最初・途中・最後のコマを出すので、最後の結果まで映ることを確かめてから入れる`,
-    `## 紹介ページの文と見た目（必ず添える）\n${TOOL_PAGE_RULES}`,
+    routine ? `## 紹介ページの文と見た目（必ず添える）\n${toolPageRules(true)}` : `## 紹介ページの文と見た目（任意。添えるのがおすすめ）\n${toolPageRules(false)}`,
     // ツールのまわりのページ（自由なページ）も、ツールを作った側が書く（12/16 に運営者が決めた。前は API の AI が2案を作り、3社が画面で見比べて選んでいた）
-    wantsToolPageHtml(p) ? `## ツールのまわりのページ（必ず添える）\nツールを入れるとき、本文の page に、ツールのまわりのページ全体の HTML を添える（{"html": "ツール", "page": "ページ"}。ルーティンの手順書 docs/routine-tool-build.md）。添えたページは、入れたあとにダッシュボードが本物のブラウザで撮り、AI が画面を見て確かめる。指摘が残れば「デザイン:」で直す依頼が来る\n${p.lp && (JSON.parse(p.lp) as Lp).page ? "今のページは ?file=page で読める。直すときは、世界観と見た目は今のページのまま、ツールの直しと指示に合わせて直す\n" : ""}文言は、上の lab-page で書いた文と食い違わないようにする（見出しの h1 と meta の description は、シェア画像と検索結果の文にも使う）\n${TOOL_PAGE_HTML_RULES}` : "",
+    routine && wantsToolPageHtml(p) ? `## ツールのまわりのページ（必ず添える）\nツールを入れるとき、本文の page に、ツールのまわりのページ全体の HTML を添える（{"html": "ツール", "page": "ページ"}。ルーティンの手順書 docs/routine-tool-build.md）。添えたページは、入れたあとにダッシュボードが本物のブラウザで撮り、AI が画面を見て確かめる。指摘が残れば「デザイン:」で直す依頼が来る\n${p.lp && (JSON.parse(p.lp) as Lp).page ? "今のページは ?file=page で読める。直すときは、世界観と見た目は今のページのまま、ツールの直しと指示に合わせて直す\n" : ""}文言は、上の lab-page で書いた文と食い違わないようにする（見出しの h1 と meta の description は、シェア画像と検索結果の文にも使う）\n${TOOL_PAGE_HTML_RULES}` : "",
     // 直すときは、今の紹介ページのよくある質問を渡し、正しくなくなったもの以外は残してもらう（前の版の lab-page はルーティンから読めないため、直すたびに消えていた。12/16）
     (() => { const t = p.lp ? keepFaqText((JSON.parse(p.lp) as Lp).faq) : ""; return t ? `## 今の紹介ページのよくある質問\n${t}` : ""; })(),
-    `## できたら\n1つのHTMLの断片（<html><head><body> は書かない）・${TOOL_HTML_MAX.toLocaleString("en-US")}文字以内にして、スマホ幅でブラウザで動かして確かめてから、案件の判断待ちの「ツールのHTMLを入れる」から入れる。入れると、いつもどおりチェック・動作の確かめ・紹介ページ・公開の判断に進む。紹介ページの文と見た目（lab-page）${wantsToolPageHtml(p) ? "・まわりのページ（page）" : ""}が欠けていると、ルーティンからは入れられない（画面から入れるときは、欠けた所を AI が作る）。`,
+    `## できたら\n1つのHTMLの断片（<html><head><body> は書かない）・${TOOL_HTML_MAX.toLocaleString("en-US")}文字以内にして、スマホ幅でブラウザで動かして確かめてから、${routine ? `POST /api/tool-jobs/<番号> で入れる（本文 {"html": "ツール"${wantsToolPageHtml(p) ? ', "page": "まわりのページ"' : ""}}。手順書 docs/routine-tool-build.md）。紹介ページの文と見た目（lab-page）${wantsToolPageHtml(p) ? "・まわりのページ（page）" : ""}が欠けていると断られる` : "案件の判断待ちの「ツールのHTMLを入れる」から入れる"}。入れると、いつもどおりチェック・動作の確かめ・紹介ページ・公開の判断に進む。`,
   ].filter(Boolean).join("\n\n");
 }
 
@@ -1447,7 +1449,7 @@ export function devRequestText(projectId: number, design: string, instruction: s
 // by: 入れた人（経過に残す。運営者が画面から入れたときは「Claude Code」、ルーティンが入れたときは「Claude Code（ルーティン）」）
 // pageHtml: ツールのまわりのページ（自由なページ）の HTML。page: true なら、紹介ページの文と見た目の全部の欄と、要るときはページも、必ず添えさせる
 // （ルーティンが入れるとき。紹介ページは全部ルーティンが作ると、12/16 に運営者が決めた。手元の Claude Code が画面から入れるときは任意のまま）
-export function startDevUpload(approvalId: number, html: string, by = "Claude Code", opts: { pageHtml?: string; requirePage?: boolean } = {}): Promise<void> {
+export function startDevUpload(approvalId: number, html: string, by = "Claude Code", opts: { pageHtml?: unknown; requirePage?: boolean } = {}): Promise<void> {
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a || a.kind !== "dev" || a.status !== "pending") throw new Error("ツールを入れられる開発待ちが見つかりません");
   // 遊ぶ様子の動画の台本（あれば）を取り出し、公開するツールからは除く。形が違う台本は、理由を返して入れない
@@ -1497,7 +1499,6 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   }
   const t = pageTag.html.trim();
   if (!t) throw new Error("ツールのHTMLが空です");
-  const pageHtml = opts.pageHtml?.trim() || undefined;
   if (t.length > TOOL_HTML_MAX) throw new Error(`ツールのHTMLが長すぎます（${t.length.toLocaleString("en-US")}文字。${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）`);
   const p = getProject(a.project_id)!;
   // 同じ案件で作業中（ほかの取り込み・作り直しの途中）なら、何も書かずに断る（取り込みが重なって、途中の指示が残ったり、
@@ -1516,6 +1517,8 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   const issues = staticToolIssues(t, false, { ai: !!aiSpec, shared: !!sharedSpec, api: apiAllowedSpecs(p)?.map((s) => s.name), record: recordAllowed(p) });
   if (issues.length) throw new Error(`決まりに合わないため入れられません: ${issues.join(" / ")}`);
   // 紹介ページの文と見た目・まわりのページ（ツールの決まりを見たあとに見る。ツールの直しが先に要るときは、そちらを先に返す）
+  if (opts.pageHtml !== undefined && typeof opts.pageHtml !== "string") throw new Error("page は、ページの HTML を文字で送ってください");
+  const pageHtml = (opts.pageHtml as string | undefined)?.trim() || undefined;
   const wantsPage = wantsToolPageHtml(p);
   if (opts.requirePage) {
     const missing = missingPageFields(pageTexts);
@@ -2525,7 +2528,8 @@ export const wantsToolPageHtml = (p: Pick<ProjectRow, "aim" | "lp">) => !shortTo
 async function withGivenPage(p: ProjectRow, lp: Lp, version: number, html: string): Promise<{ lp: Lp; check: PageCheck | null }> {
   const made = await checkGivenPage(p, lp, html, `p${p.id}-v${version}-page`);
   logEvent(p.id, "ai", "page", `ツールを作った側が書いたページ全体を使います（${(html.length / 1000).toFixed(1)}千文字）${made.check.ok ? "" : `。確認で残った指摘: ${made.check.issues.join(" / ")}`}`);
-  return { lp: { ...lp, ...pageTexts(html), page: { html } }, check: made.check };
+  // 見出しと要約は、ページの h1・meta で上書きしない（文のチェックを通した lab-page の文を、シェア画像や検索結果に使う。PR #462 の ai-review の指摘）
+  return { lp: { ...lp, page: { html } }, check: made.check };
 }
 
 // 紹介ページを作らず、短い形（名前と一行 → ツール → シェア）で出すねらい（ShortToolView）
@@ -2668,9 +2672,15 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
     lp = { ...lp, page: undefined, short: true };
   } else if (shouldDesignToolPage(getSettings().freePage, before)) {
     // ツールを作った側がページも添えたら、それを確かめて使う（API の AI では書かない。決まりを守れていなければ、API の AI で作る。12/16 に運営者が決めた）
+    // 確かめ自体が失敗したとき（画面を見る AI・撮影の失敗）は、作り直さずに、確かめていないページとして使う（PR #462 の ai-review の指摘）
     const made = opts.pageHtml
       ? await withGivenPage(p, lp, version, opts.pageHtml).catch((e) => {
-        logEvent(p.id, "system", "page-error", `ツールを作った側が書いたページを使えないため、AI がページを作ります: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+        const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+        if (!(e instanceof PageRuleError)) {
+          logEvent(p.id, "system", "page-error", `ツールを作った側が書いたページを、画面で確かめられませんでした（確かめずに使います）: ${msg}`);
+          return { lp: { ...lp, page: { html: opts.pageHtml! } }, check: null };
+        }
+        logEvent(p.id, "system", "page-error", `ツールを作った側が書いたページを使えないため、AI がページを作ります: ${msg}`);
         return withPage(p, lp, version, { prevHtml: toolPage?.html, instruction: opts.instruction, keepCore: opts.keepCore });
       })
       : await withPage(p, lp, version, { prevHtml: toolPage?.html, instruction: opts.instruction, keepCore: opts.keepCore });

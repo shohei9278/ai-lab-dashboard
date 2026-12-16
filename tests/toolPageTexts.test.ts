@@ -117,8 +117,12 @@ test("紹介ページの文: 依頼文に書き方を入れ、ツールを入れ
   await prepareLp(id);
   const a = pendingDev(id)!;
   const text = devRequestText(id, (JSON.parse(a.payload) as { design: string }).design, null);
-  assert.match(text, /## 紹介ページの文と見た目（必ず添える）/);
-  assert.match(text, /必ず書く欄: headline・subheadline・cta・shareText・pains・features・faq・design・illustrationStyle・illustrationPrompt/);
+  // 画面（手元の Claude Code）向けは任意、ルーティン向けは必ず添える（12/16。PR #462 の ai-review の指摘で分けた）
+  assert.match(text, /## 紹介ページの文と見た目（任意。添えるのがおすすめ）/);
+  assert.match(text, /どの欄も任意/);
+  const forRoutine = devRequestText(id, "## 一言で\n割る遊び", null, true);
+  assert.match(forRoutine, /## 紹介ページの文と見た目（必ず添える）/);
+  assert.match(forRoutine, /必ず書く欄: headline・subheadline・cta・shareText・pains・features・faq・design・illustrationStyle・illustrationPrompt/);
   assert.match(text, /id="lab-page"/);
   assert.match(text, /ツールの画面に出る言葉・ボタンの名前/);
   // 各項目の文字数の上限も書く（断られてから書き直さないように。PR #421 の ai-review の指摘）

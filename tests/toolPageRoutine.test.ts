@@ -39,6 +39,10 @@ test("紹介ページの見た目の欄: 選べる値だけを受け付け、全
     [{ design: { ...design, badge: "あ".repeat(16) } }, /design\.badge は/],
     [{ design: { ...design, illustration: { url: "https://x" } } }, /design に、使えない欄があります: illustration/],
     [{ illustrationStyle: "oil" }, /illustrationStyle は photo/],
+    // 文字にすると通る配列も断る（PR #462 の ai-review の指摘）
+    [{ illustrationStyle: ["flat"] }, /illustrationStyle は photo/],
+    [{ design: { ...design, theme: ["warm"] } }, /design\.theme は trust/],
+    [{ design: { ...design, font: ["gothic"] } }, /design\.font は gothic/],
     [{ illustrationPrompt: "" }, /illustrationPrompt は/],
     [{ beforeAfter: { before: [], after: ["a"] } }, /beforeAfter は/],
     [{ beforeAfter: { before: ["a"], after: ["b"], mid: ["c"] } }, /beforeAfter は/],
@@ -82,17 +86,23 @@ test("ルーティンの入口: 紹介ページの全部の欄と、要るとき
   process.env.LAB_TOOL_TOKEN = LAB;
   saveSettings({ freePage: true });
   const { projectId, approvalId } = devCase("solve");
-  const text = devRequestText(projectId, "## 一言で\n雪玉", null);
+  const text = devRequestText(projectId, "## 一言で\n雪玉", null, true);
   assert.match(text, /## ツールのまわりのページ（必ず添える）/);
   assert.match(text, /"page": "ページ"/);
+  assert.match(text, /POST \/api\/tool-jobs\/<番号> で入れる（本文 \{"html": "ツール", "page": "まわりのページ"\}/);
+  // 画面（手元の Claude Code）向けの依頼文には、まわりのページを求めない（画面からは添えられない）
+  const screen = devRequestText(projectId, "## 一言で\n雪玉", null);
+  assert.doesNotMatch(screen, /## ツールのまわりのページ|"page"/);
+  assert.match(screen, /「ツールのHTMLを入れる」から入れる/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL })), /書いていない欄があります: headline・subheadline/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag({ ...full, design: undefined }) })), /書いていない欄があります: design（/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag(full) })), /まわりのページ（page）も添えてください/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag(full), page: 3 })), /page は、ページの HTML を文字で/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag(full), page: PAGE.replace('<div id="lab-tool"></div>', "") })), /まわりのページ（page）が決まりに合わない.*lab-tool/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag(full), page: PAGE.replace("<p>説明</p>", "<script>fetch('/x')</script>") })), /外部と通信している/);
-  // ツールの決まりに合わないときは、そちらを先に返す
+  // ツールの決まりに合わないときは、そちらを先に返す（page の形が違っても）
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: `<script>fetch("https://example.com")</script>` })), /決まりに合わない/);
+  assert.match(await errorOf(await call(approvalId, "POST", "", { html: `<script>fetch("https://example.com")</script>`, page: 3 })), /決まりに合わない/);
   assert.equal((db().prepare("SELECT status FROM approvals WHERE id = ?").get(approvalId) as { status: string }).status, "pending");
 });
 
@@ -100,7 +110,7 @@ test("ルーティンの入口: 短い形の紹介ページのツールには、
   process.env.LAB_TOOL_TOKEN = LAB;
   saveSettings({ freePage: true });
   const { projectId, approvalId } = devCase("spread");
-  assert.doesNotMatch(devRequestText(projectId, "## 一言で\n雪玉", null), /## ツールのまわりのページ/);
+  assert.doesNotMatch(devRequestText(projectId, "## 一言で\n雪玉", null, true), /## ツールのまわりのページ/);
   assert.match(await errorOf(await call(approvalId, "POST", "", { html: TOOL + tag(full), page: PAGE })), /短い形の紹介ページなので、まわりのページ（page）は添えないで/);
 });
 
@@ -117,6 +127,6 @@ test("ルーティンの入口: 直すときに、今の紹介ページ（lab-pa
   const page = await call(approvalId, "GET", "?file=page");
   assert.equal(page.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(await page.text(), PAGE);
-  assert.match(devRequestText(projectId, "## 一言で\n雪玉", null), /今のページは \?file=page で読める/);
+  assert.match(devRequestText(projectId, "## 一言で\n雪玉", null, true), /今のページは \?file=page で読める/);
   assert.match(devRequestText(projectId, "d", "1. デザイン: 見出しが大きすぎる"), /「デザイン:」で始まる指摘は、ツールのまわりのページ（page）のもの/);
 });

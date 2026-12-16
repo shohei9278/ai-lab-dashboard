@@ -326,10 +326,11 @@ export async function buildPage(p: ProjectRow, lp: Lp, name: string, opts: { pre
 }
 
 // ツールを作った側（ルーティン）が書いたページを確かめる（API の AI では書き直さない。指摘はチェックの結果として返し、直しはルーティンに頼む）
-// 決まり（外部との通信・ツールを入れる場所など）を守れていなければ使わない（例外を投げる。呼ぶ側が API の AI で作り直す）
+// 決まり（外部との通信・ツールを入れる場所など）を守れていなければ使わない（PageRuleError を投げる。呼ぶ側が API の AI で作り直す。ほかの例外は確かめ自体の失敗）
+export class PageRuleError extends Error {}
 export async function checkGivenPage(p: ProjectRow, lp: Lp, html: string, name: string): Promise<{ html: string; check: PageCheck }> {
   const r = await check(p, html, imgOriginsOf(lp.design?.illustration?.url, html), name, true);
-  if (r.fixed.length) throw new Error(`ツールを作った側が書いたページが決まりを守れていません: ${r.fixed.join(" / ")}`);
+  if (r.fixed.length) throw new PageRuleError(`ツールを作った側が書いたページが決まりを守れていません: ${r.fixed.join(" / ")}`);
   return {
     html,
     check: {

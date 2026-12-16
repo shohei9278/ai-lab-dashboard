@@ -28,7 +28,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const file = new URL(req.url).searchParams.get("file");
   if (file === "request") {
     const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null };
-    return text(devRequestText(p.id, payload.design ?? "", payload.instruction ?? null));
+    return text(devRequestText(p.id, payload.design ?? "", payload.instruction ?? null, true));
   }
   if (file === "data") {
     const d = approvedDeepData(p.id);
@@ -83,7 +83,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   let job: Promise<void>;
   try {
-    if (body.page !== undefined && typeof body.page !== "string") return NextResponse.json({ error: "page は、ページの HTML を文字で送ってください" }, { status: 400 });
     job = startDevUpload(a.id, typeof body.html === "string" ? body.html : "", "Claude Code（ルーティン）", { pageHtml: body.page, requirePage: true });
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
