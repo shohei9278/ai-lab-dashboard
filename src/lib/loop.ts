@@ -3600,7 +3600,8 @@ export type ApprovalAction = "approve" | "reject" | "revise";
 // publishAt: 公開の承認で、運営者が決めた公開の時刻（日本時間の "YYYY-MM-DD HH:MM"）。初めて公開する案件だけ予約できる（publishSchedule.ts）
 // 送られてきた値をそのまま受け取り、文字でない・読めないなら断る（未指定と区別する。PR #285 の ai-review の指摘）
 // opts.publishAsk: 時刻を AI に任せたときに使う AI の呼び方（テストで差し替える）
-export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown; publishAsk?: typeof callJson } = {}) {
+// funNote: 「広がる」の初めての公開で、人が遊んでみた感想（却下の理由・修正の指示とは別。教訓に残す。funCheck.ts）
+export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown; publishAsk?: typeof callJson; funNote?: string } = {}) {
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a) throw new Error("承認リクエストが見つかりません");
   if (a.status !== "pending") throw new Error("この承認リクエストは処理済みです");
@@ -3635,6 +3636,9 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   let publishReason: string | null = null;
   // 時刻を AI に任せたが、AI がすぐ公開すると決めたときの理由（記録に残す）
   let aiNowReason: string | null = null;
+  // 当たりの次の作品で、時刻を AI に任せたときは、公開待ちに入れる（元が落ち始めた夜に AI が時刻を選ぶ。PR #450 の ai-review の指摘）。運営者が時刻を決めたときは、その時刻に出す
+  const holdTarget = a.kind === "publish" && action === "approve" ? getProject(a.project_id) : undefined;
+  if (opts.publishAt === "ai" && holdTarget && !holdTarget.public_slug && nextWorkParentOf(holdTarget.ai_reason) !== null) opts = { ...opts, publishAt: undefined };
   if (a.kind === "publish" && action === "approve" && opts.publishAt !== undefined) {
     const target = getProject(a.project_id);
     if (target?.public_slug) throw new Error("公開中の差し替えは、予約できません（すぐ差し替えます）");
@@ -3733,7 +3737,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   if (a.kind === "publish") {
     // 「広がる」の初めての公開で、人が遊んで残した感想は、教訓にする（funCheck.ts。承認・却下・修正の指示のどれでも）
     const before = getProject(pid);
-    const funNote = before && needsFunCheck(before) && comment?.trim() ? comment.trim() : null;
+    const funNote = before && needsFunCheck(before) && opts.funNote?.trim() ? opts.funNote.trim() : null;
     if (action === "reject") rejectPublish(pid);
     else if (action === "revise") await prepareLp(pid, comment);
     else {
@@ -3761,7 +3765,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     }
     if (funNote && before) {
       try {
-        recordFunCheck(pid, before.title, action === "approve" ? "公開した" : action === "reject" ? "見送った" : "直すよう指示した", funNote);
+        recordFunCheck(pid, before.title, action === "approve" ? "公開を承認した" : action === "reject" ? "見送った" : "直すよう指示した", funNote);
       } catch (e) {
         console.error("遊んで確かめた感想を、教訓に残せませんでした", e);
       }

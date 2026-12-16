@@ -46,19 +46,19 @@ test("「広がる」の初めての公開は、全自動でも人の承認に�
   }
 });
 
-test("遊んで確かめた感想は、承認・却下のどちらでも教訓に残す（AI を呼ばずにそのまま）。感想がなければ残さない", async () => {
+test("遊んで確かめた感想は、承認・却下のどちらでも教訓に残す（AI を呼ばずにそのまま）。感想がなければ残さない。却下の理由は感想にしない（PR #450 の ai-review の指摘）", async () => {
   const s = getSettings();
   saveSettings({ fullAuto: true });
   try {
     const a = add({ title: "捕手の遊び" });
     await continueAfterReview(a, 1, true, null);
-    await decide(publishCard(a)!.id, "reject", "送球のゲージが三塁手と同じで、捕手らしい緊張がない");
+    await decide(publishCard(a)!.id, "reject", "却下の理由", { funNote: "送球のゲージが三塁手と同じで、捕手らしい緊張がない" });
     const l = db().prepare("SELECT fact, interpretation, certainty FROM lessons WHERE project_id = ?").get(a) as { fact: string; interpretation: string; certainty: string };
-    assert.match(l.fact, new RegExp(`#${a}「捕手の遊び」を、公開の前に運営者が遊んで確かめ、見送った`));
+    assert.equal(l.fact, `#${a}「捕手の遊び」を、公開の前に運営者が遊んで確かめ、見送った`);
     assert.equal(l.interpretation, "運営者の感想: 送球のゲージが三塁手と同じで、捕手らしい緊張がない");
     const b = add();
     await continueAfterReview(b, 1, true, null);
-    await decide(publishCard(b)!.id, "reject");
+    await decide(publishCard(b)!.id, "reject", "却下の理由だけ");
     assert.equal(db().prepare("SELECT COUNT(*) FROM lessons WHERE project_id = ?").pluck().get(b), 0);
   } finally {
     saveSettings({ fullAuto: s.fullAuto });
@@ -74,14 +74,15 @@ test("当たりの次の作品は、人が承認しても、公開待ちに入�
     for (const [d, v] of [[-2, 1000], [-1, 900]] as const) db().prepare("INSERT INTO metrics (project_id, day, visits, signups, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, 0, 0, 'real', 1)").run(parent, addDays(today, d), v);
     const next = add({ reason: `#${parent} のシリーズ。外野手` });
     await continueAfterReview(next, 1, true, null);
-    await decide(publishCard(next)!.id, "approve", "面白い");
+    // 時刻を AI に任せても、公開待ちに入れる（PR #450 の ai-review の指摘）
+    await decide(publishCard(next)!.id, "approve", undefined, { publishAt: "ai", funNote: "面白い" });
     const p = getProject(next)!;
     assert.equal(p.stage, "lp");
     assert.equal(p.publish_at_by, "human-ai");
     assert.ok(p.publish_at_reason?.startsWith(NEXT_WORK_HOLD));
     assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").pluck().get(next) as string, new RegExp(`元の作品 #${parent} が落ち始めたら、その夜（18〜22時）に AI が時刻を選んで公開します`));
-    // 感想は承認でも残す
-    assert.match(db().prepare("SELECT fact FROM lessons WHERE project_id = ?").pluck().get(next) as string, /公開した/);
+    // 感想は承認でも残す（公開待ちなので「公開した」ではなく「公開を承認した」。PR #450 の ai-review の指摘）
+    assert.match(db().prepare("SELECT fact FROM lessons WHERE project_id = ?").pluck().get(next) as string, /公開を承認した$/);
   } finally {
     saveSettings({ fullAuto: s.fullAuto });
   }

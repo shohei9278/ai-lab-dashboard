@@ -28,12 +28,12 @@ export function sellingMoment(projectId: number): string | null {
 }
 
 // 人が遊んで確かめた感想を、教訓として残す（アイデア出し・採点に渡り、人の感覚とのずれを少しずつ縮める）
-// AI を呼ばずにそのまま入れる（人の言葉を AI が言い換えないように）
+// AI を呼ばずにそのまま入れる（人の言葉を AI が言い換えないように）。verb: 「公開を承認した」「見送った」「直すよう指示した」
 export function recordFunCheck(projectId: number, title: string, verb: string, comment: string) {
   db().prepare("INSERT INTO lessons (project_id, text, fact, interpretation, unknown, certainty) VALUES (?, ?, ?, ?, ?, 'mid')").run(
     projectId,
     `運営者が公開の前に遊んで${verb}: ${comment}`,
-    `#${projectId}「${title}」を、公開の前に運営者が遊んで確かめ、${verb}した`,
+    `#${projectId}「${title}」を、公開の前に運営者が遊んで確かめ、${verb}`,
     `運営者の感想: ${comment}`,
     "遊んだ人も同じように感じるかは、公開したあとの数字で確かめる",
   );

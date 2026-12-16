@@ -107,7 +107,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
     decision === "approve" && badTime ? undefined :
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
-    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : a.funCheck ? feel.trim() || undefined : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
+    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : undefined, funNote: a.funCheck ? feel.trim() || undefined : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
 
   return (
     <article className="card space-y-3 p-4">
@@ -265,7 +265,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         />
       )}
 
-      {a.funCheck && !revising && !rejecting && (
+      {/* 感想は、承認・却下・修正の指示のどれでも送る（却下の理由・修正の指示とは別。PR #450 の ai-review の指摘） */}
+      {a.funCheck && (
         <textarea
           value={feel}
           onChange={(e) => setFeel(e.target.value)}
@@ -283,10 +284,13 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
             <input type="radio" name={`when-${a.id}`} checked={when === "now"} onChange={() => setWhen("now")} />
             {a.nextWorkOf !== undefined ? "元が落ち始めた夜に公開" : "今すぐ公開"}
           </label>
-          <label className="flex items-center gap-1">
-            <input type="radio" name={`when-${a.id}`} checked={when === "ai"} onChange={() => setWhen("ai")} />
-            時刻を AI に任せる
-          </label>
+          {/* 当たりの次の作品は、時刻を AI に任せない（元が落ち始めた夜に、AI が時刻を選ぶ。PR #450 の ai-review の指摘） */}
+          {a.nextWorkOf === undefined && (
+            <label className="flex items-center gap-1">
+              <input type="radio" name={`when-${a.id}`} checked={when === "ai"} onChange={() => setWhen("ai")} />
+              時刻を AI に任せる
+            </label>
+          )}
           <label className="flex items-center gap-1">
             <input type="radio" name={`when-${a.id}`} checked={scheduling} onChange={() => setWhen("time")} />
             時刻を決めて公開
