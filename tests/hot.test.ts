@@ -139,12 +139,34 @@ test("当たりの兆し: 流入元の記録がそろう案件は、公開サイ
   assert.equal(h?.id, mixed);
   assert.match(h.why, /訪問20人（普段は1日2人。うち公開サイトの中5人は除いた）/);
 
-  // 流入元の記録が欠ける日があれば、今までどおり metrics で数える
+  // 普段の記録だけが欠けても、昨日の記録で半分以上が公開サイトの中と分かれば兆しにしない（PR #460 のレビューの指摘）
   reset();
-  const gap = live("記録が欠ける");
+  const gap = live("普段の記録が欠ける");
   for (let b = 2; b <= 8; b++) metric(gap, b, 2);
   metric(gap, 1, 32);
   channel(gap, 1, "site", 30);
   channel(gap, 1, "x", 2);
-  assert.deepEqual(hotScan().hot.map((x) => x.id), [gap]);
+  const g = hotScan();
+  assert.deepEqual(g.hot, []);
+  assert.deepEqual(g.roaming, [{ id: gap, title: "普段の記録が欠ける", site: 30, total: 32 }]);
+
+  // 普段の記録が欠け、昨日の回遊が半分に満たなければ、伸びは metrics で比べる
+  reset();
+  const gap2 = live("普段の記録が欠けるが回遊は少ない");
+  for (let b = 2; b <= 8; b++) metric(gap2, b, 2);
+  metric(gap2, 1, 32);
+  channel(gap2, 1, "site", 2);
+  channel(gap2, 1, "x", 30);
+  const [g2] = hotProjects();
+  assert.equal(g2?.id, gap2);
+  assert.match(g2.why, /訪問32人（普段は1日2人）/);
+
+  // 昨日の流入元の記録がなければ、回遊の割合は分からないので、今までどおり metrics で数える
+  reset();
+  const noY = live("昨日の記録がない");
+  for (let b = 2; b <= 8; b++) { metric(noY, b, 2); channel(noY, b, "x", 2); }
+  metric(noY, 1, 32);
+  const n = hotScan();
+  assert.deepEqual(n.hot.map((x) => x.id), [noY]);
+  assert.deepEqual(n.roaming, []);
 });

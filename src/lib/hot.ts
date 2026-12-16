@@ -27,7 +27,8 @@ export function hotProjects(now = Date.now()): HotProject[] {
 
 // 流入元の記録（lp_channel_days）が、見る日すべてにある案件は、公開サイトの中（'site'）を除いた人数・利用で数える（提案箱 #237）。
 // 1つの作品が跳ねた日に、そこからの回遊で、ほかの作品まで兆しにしないため。記録が欠ける日（訪問があるのに流入元の記録がない日）が
-// 1日でもあれば、metrics の訪問・登録で数える（funnel.ts の missingChannelDays と同じ考え。欠けた分を0人として比べないため）
+// 1日でもあれば、伸びの比較は metrics の訪問・登録で数える（funnel.ts の missingChannelDays と同じ考え。欠けた分を0人として比べないため）。
+// ただし、昨日の流入元の記録で半分以上が公開サイトの中と分かる案件は、普段の記録の欠けに関わらず兆しにしない。昨日の記録がなければ割合は分からないので、metrics で見る
 export function hotScan(now = Date.now()): { hot: HotProject[]; roaming: RoamingProject[] } {
   const yesterday = dayOf(now, 1);
   const from = dayOf(now, 1 + BASE_DAYS);
@@ -63,23 +64,31 @@ export function hotScan(now = Date.now()): { hot: HotProject[]; roaming: Roaming
       const byConv = y.c >= HOT_MIN_CONVERSIONS && rc >= HOT_RATIO;
       return { baseV, baseC, rv, rc, byVisits, byConv };
     };
+    // 昨日の回遊の割合は、普段の記録がそろっているかに関わらず、昨日の流入元の記録があれば見る（PR #460 のレビューの指摘）
+    const yc = ch.get(p.id, yesterday, yesterday) as { v: number; c: number; sv: number; tc: number };
+    const yTotal = yc.v + yc.sv;
+    if (yc.sv > 0 && yc.sv * 2 >= yTotal) {
+      // 昨日の人数の半分以上が公開サイトの中なら兆しにしない。公開サイトの中も含めた数で跳ねていたときだけ、朝会の材料に1行添える
+      let all: ReturnType<typeof check>;
+      if (byChannel) {
+        const bc = ch.get(p.id, start, to) as { v: number; c: number; sv: number; tc: number };
+        all = check({ v: yTotal, c: yc.tc }, { v: bc.v + bc.sv, c: bc.tc });
+      } else {
+        all = check(sum.get(p.id, yesterday, yesterday) as { v: number; c: number }, sum.get(p.id, start, to) as { v: number; c: number });
+      }
+      if (all.byVisits || all.byConv) roaming.push({ id: p.id, title: p.title, site: yc.sv, total: yTotal });
+      continue;
+    }
     let y: { v: number; c: number };
     let b: { v: number; c: number };
     let site = 0;
     if (byChannel) {
-      const yc = ch.get(p.id, yesterday, yesterday) as { v: number; c: number; sv: number; tc: number };
       const bc = ch.get(p.id, start, to) as { v: number; c: number; sv: number; tc: number };
       site = yc.sv;
-      const total = yc.v + yc.sv;
-      // 昨日の人数の半分以上が公開サイトの中なら兆しにしない。公開サイトの中も含めた数で跳ねていたときだけ、朝会の材料に1行添える
-      if (site > 0 && site * 2 >= total) {
-        const all = check({ v: total, c: yc.tc }, { v: bc.v + bc.sv, c: bc.tc });
-        if (all.byVisits || all.byConv) roaming.push({ id: p.id, title: p.title, site, total });
-        continue;
-      }
       y = yc;
       b = bc;
     } else {
+      // 普段の記録が欠けるので伸びは metrics で比べる（公開サイトの中も含んだ数。回遊が半分に満たないことは上で確かめた）
       y = sum.get(p.id, yesterday, yesterday) as { v: number; c: number };
       b = sum.get(p.id, start, to) as { v: number; c: number };
     }
