@@ -1,4 +1,5 @@
 import { getSettings } from "./db";
+import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
 import { reviewUndecidedHolds } from "./holdReview";
 import { logEvent, makeSeriesNow, publishScheduledDue, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
@@ -162,6 +163,13 @@ async function tickNow() {
   await backfillViralApps().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿のアプリの説明の追加でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
   // 面白さの置き場と型を足す前にまとめた投稿に、まとめと本文から付ける（12/7 に運営者が決めた。funTraits.ts）
   await backfillViralTags().catch((e) => logEvent(null, "system", "viral-error", `話題の投稿の置き場と型の追加でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)));
+  // 古い動画と写真を片付けてから、バックアップを取る（置き場の空きを先に作る。storageCleanup.ts。12/16 に運営者が決めた）
+  try {
+    const c = maybeCleanupStorage();
+    if (c && (c.videos || c.shots)) logEvent(null, "system", "storage-cleanup", `本番の置き場を片付けました（古い動画${c.videos}本・写真${c.shots}枚・${Math.round(c.bytes / 1024 / 1024)}MB）`);
+  } catch (e) {
+    logEvent(null, "system", "storage-cleanup-error", `本番の置き場の片付けでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
   try {
     const file = await maybeDailyBackup();
     if (file) logEvent(null, "system", "backup", `データベースのバックアップを取りました（${file}）`);
