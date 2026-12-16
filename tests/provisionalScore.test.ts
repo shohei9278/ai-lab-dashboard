@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { declineLowProvisional, scoreProvisional, unscoredProposals } from "../src/lib/provisionalScore";
+import { PROVISIONAL_MAX, canScore, declineLowProvisional, scoreProvisional, unscoredProposals } from "../src/lib/provisionalScore";
 import { nextAutoAsk } from "../src/lib/autoAsk";
 import { scoringExisting } from "../src/lib/weekly";
 import { REVIEW_SCENE } from "../src/lib/codeReview";
@@ -32,7 +32,7 @@ const fakeAsk = (calls: string[]) => (async (o: { purpose: string; user: string;
   return v;
 }) as never;
 
-test("仮の採点: 点のない返事待ちの提案だけに、3社が作者を伏せて仮の点を付ける。仮の点が5点未満なら月曜を待たずに見送る（12/5 に運営者が決めた）", async () => {
+test("仮の採点: 点のない返事待ちの提案だけに、出していない会社のうちいちばん安い1社が、作者を伏せて仮の点を付ける（12/16 に運営者が1社にした）。仮の点が5点未満なら月曜を待たずに見送る（12/5 に運営者が決めた）", async () => {
   db().exec("DELETE FROM plan_requests");
   const important = add("重要な直し");
   const dull = add("地味な直し");
@@ -43,7 +43,7 @@ test("仮の採点: 点のない返事待ちの提案だけに、3社が作者�
   const calls: string[] = [];
   const r = await withKeys(() => scoreProvisional({ material: "材料", ask: fakeAsk(calls) }));
   assert.deepEqual(r, { scored: 2, high: 1, declined: 1 });
-  assert.ok(calls.length >= 2 && calls.every((c) => c === "朝会（提案の仮の採点）"));
+  assert.ok(calls.length === 1 && calls.every((c) => c === "朝会（提案の仮の採点）"), "提案はどちらも GPT が出したので、ほかの1社だけが採点する");
   assert.deepEqual(row(important), { score: 8, score_provisional: 1, status: "open" });
   assert.deepEqual(row(dull), { score: 4, score_provisional: 1, status: "declined" }, "仮の点が5点未満なら見送り");
   assert.match((db().prepare("SELECT note FROM plan_requests WHERE id = ?").get(dull) as { note: string }).note, /朝会の仮の採点で低評価（4点）/);
@@ -157,7 +157,7 @@ test("朝会: その日の最初の計画のあとに仮の採点をし、作り
   assert.equal(row(id).score, null);
 });
 
-test("仮の採点: 点が2社以上そろった提案だけ仮の点にする（1社だけの点では決めず、次の朝会でまた採点する）。別軸の案の見方も定例会議と同じ文を渡す。古い順に選ぶ", async () => {
+test("仮の採点: 提案ごとに、出していない会社のうちいちばん安い1社が採点し、その社が失敗したら仮の点にせず次の朝会でまた採点する（12/16 に運営者が1社にした）。別軸の案の見方も定例会議と同じ文を渡す。古い順に選ぶ", async () => {
   db().exec("DELETE FROM plan_requests");
   const newer = add("重要な新しい提案", { ago: "-1 hours", proposer: "claude-opus-5-5" });
   const older = add("重要な古い提案", { ago: "-3 days", proposer: "claude-opus-5-5" });
@@ -165,7 +165,7 @@ test("仮の採点: 点が2社以上そろった提案だけ仮の点にする�
   assert.deepEqual(unscoredProposals().map((r) => r.id), [older, newer]);
   const systems: string[] = [];
   const base = fakeAsk([]);
-  // GPT だけ失敗する。提案者は Claude なので、採点できるのは Gemini だけ（1社）→ 仮の点にしない
+  // GPT だけ失敗する。提案者は Claude なので、いちばん安い GPT が採点するが失敗する → 仮の点にしない
   const gptFails = (async (o: { modelId: string; system: string }) => {
     systems.push(o.system);
     if (o.modelId.startsWith("gpt")) throw new Error("通信の失敗");
@@ -174,7 +174,7 @@ test("仮の採点: 点が2社以上そろった提案だけ仮の点にする�
   assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: gptFails })), { scored: 0, high: 0, declined: 0 });
   assert.equal(row(older).score, null);
   assert.ok(systems.every((s) => s.includes("「別軸:」で始まる案は、まだ実績がないので数字の根拠では比べない")));
-  // 提案者が Claude でなければ、GPT が失敗しても Claude と Gemini の2社で仮の点にする
+  // 提案者が GPT なら、GPT 以外の1社が採点して仮の点にする
   db().prepare("UPDATE plan_requests SET proposer = 'gpt-6.2-sol' WHERE id IN (?, ?)").run(older, newer);
   assert.deepEqual(await withKeys(() => scoreProvisional({ material: "材料", ask: gptFails })), { scored: 2, high: 2, declined: 0 });
   assert.deepEqual(row(older), { score: 8, score_provisional: 1, status: "open" });
@@ -194,4 +194,18 @@ test("定例会議の点: 書き換えは必ず行い、見送りは返事待ち
   assert.deepEqual(row(asked), { score: 4, score_provisional: 0, status: "open" }, "見送りにはしないが、点は正式なものにする");
   assert.equal(applyMeetingScore(ok, 6.44), false);
   assert.deepEqual(row(ok), { score: 6.4, score_provisional: 0, status: "open" });
+});
+
+test("仮の採点: 同じ会社の AI は、別のモデルでも採点しない。採点できる会社がいない提案で1回の枠を埋めない（PR #461 の ai-review の指摘）", async () => {
+  db().exec("DELETE FROM plan_requests");
+  // Sonnet（Anthropic）が出した提案は、Opus（同じ会社）が採点しない
+  assert.equal(canScore("claude-opus-5-5", "claude-sonnet-5-5"), false);
+  assert.equal(canScore("gpt-6.2-sol", "claude-sonnet-5-5"), true);
+  assert.equal(canScore("claude-opus-5-5", null), true);
+  // 使える会社が Anthropic だけなら、Anthropic の提案は飛ばし、後ろのほかの提案から選ぶ
+  const own = Array.from({ length: PROVISIONAL_MAX }, (_, i) => add(`Claude の提案${i}`, { proposer: "claude-opus-5-5", ago: "-3 days" }));
+  const other = add("GPT の提案", { proposer: "gpt-6.2-sol" });
+  assert.deepEqual(unscoredProposals(["claude-opus-5-5"]).map((r) => r.id), [other]);
+  // 一覧を渡さなければ、今までどおり古い順に枠の数だけ
+  assert.deepEqual(unscoredProposals().map((r) => r.id), own);
 });

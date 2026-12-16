@@ -104,6 +104,12 @@ export async function callJsonWithImages<T>(opts: JsonOpts<T> & { images: Claude
 
 // 長い出力（ページのHTMLなど）や、画像を見せる呼び出し用。Claude だけで、出力は文字のまま返す
 // 製品ループのAIが Claude ならそれを、違えば Claude Opus を使う
+// 決まった点を見る確かめ・決まった形で書く下書きに使う、軽い AI（Anthropic のキーがあれば Sonnet。なければ設定の AI）
+// 12/16 に運営者が決めた。ツールのチェック・紹介ページのチェックと下書き・遊ぶ様子の動画の台本と確かめを Opus で動かしていて、
+// 直近7日の AI の費用（約45ドル）のうち約14ドルを占め、30日では月の予算を超えていた
+export const LIGHT_MODEL = "claude-sonnet-5-5";
+export const lightModelId = (): string | undefined => (hasKey("anthropic") ? LIGHT_MODEL : undefined);
+
 export function claudeModelId(): string | null {
   const id = getSettings().loopModel;
   if (getModel(id).provider === "anthropic") return hasKey("anthropic") ? id : null;

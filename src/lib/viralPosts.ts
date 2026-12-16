@@ -372,8 +372,9 @@ export const VIRAL_QUERIES_EN = [
 // 取り込む下限（いいね）と、言葉ごとに取り込む最大の件数（反応の大きい順）
 // 前は「いいね50以上」の固い線だったが、生まれたばかりの投稿ではほとんど超えず、0件の日が続いた
 export const VIRAL_MIN_LIKES = 20;
-// 1回の検索で取り込む件数（日本語14件・英語6件の20件）。アイデア出しに1日12件渡すのに、10件・7日に1回では材料がすぐ尽きるため、20件にした（12/6 に運営者が決めた）
-export const VIRAL_PICKS = { ja: 14, en: 6 } as const;
+// 1回の検索で取り込む件数（日本語7件・英語3件の10件）。12/6 に20件にしたが、12/16 に運営者が費用を削るため半分にすると決めた
+// （話題の投稿の分析・反応のまとめ・遊んでいる画面・X の検索で、直近7日に約5ドルかかっていた。アイデア出しの材料は少し減る）
+export const VIRAL_PICKS = { ja: 7, en: 3 } as const;
 
 // 1回の検索（話題の投稿と「欲しい」の声）で読む投稿の数。X の API は、読んだ投稿1件ごとに費用がかかる
 // 1回の検索の費用の目安（円。読み取り先の1件の値段で見積もる。画面に出す）
@@ -743,7 +744,8 @@ export const VIRAL_REACTION_DAYS = 60;
 const MANUAL_NO_SHOT = "(source = 'manual' AND page_shot = 0)";
 // 1日の上限は40件（12/7 に運営者が、たまっていた約35件を先に読み終えると決めた。対象はいいね5千以上・30日以内の投稿だけで、
 // 読み終えたあとは、検索で新しく取り込んだ大きな投稿の分しか増えないので、ふだんは数件。1件あたり約0.06ドル）
-export const VIRAL_REACTIONS_PER_DAY = 40;
+// 12/16 に、費用を削るため20件にした（運営者が決めた）
+export const VIRAL_REACTIONS_PER_DAY = 20;
 export const VIRAL_REACTION_ROWS = 120;
 
 export function reactionTargets(limit: number): ViralPost[] {
@@ -878,7 +880,8 @@ function retryPlay(id: number, e: unknown) {
 
 // 反応はまとめたが、遊んでいる画面をまだ読んでいない投稿（12/8 より前にまとめたもの・前の日に失敗したもの）。画像・動画の付いた反応があったものだけ、いいねの多い順
 // 画像・動画の置き場所は残していないので、反応を読み直す（1件 読み取り約3円・AI 約3円）。1日 VIRAL_PLAYS_PER_DAY 件まで
-export const VIRAL_PLAYS_PER_DAY = 40;
+// 12/16 に、費用を削るため20件にした（運営者が決めた）
+export const VIRAL_PLAYS_PER_DAY = 20;
 export function playTargets(limit: number): ViralPost[] {
   return db().prepare(
     `SELECT * FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND (COALESCE(likes, 0) >= ? OR ${MANUAL_NO_SHOT}) AND at >= datetime('now', '-60 days')

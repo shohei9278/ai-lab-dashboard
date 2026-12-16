@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Frame, Locator } from "playwright-core";
-import { callClaude, callJson, claudeModelId, isObj, isStr } from "./ai";
+import { callClaude, callJson, claudeModelId, isObj, isStr, lightModelId } from "./ai";
 import { dataDir, db, getSettings, type ProjectRow } from "./db";
 import { launch } from "./freePage";
 import { external } from "./untrusted";
@@ -254,6 +254,7 @@ async function writePlayScript(p: ProjectRow, html: string, issues: string[] = [
   const script = await callJson<PlayScript>({
     purpose: "遊ぶ様子の動画の台本",
     projectId: p.id,
+    modelId: lightModelId(),
     system: `あなたは短い縦長の動画（Xのタイムラインで流れる、10〜15秒ほど）の台本を書く担当です。動くツールを実際に遊ぶ様子を録画して、見た人が1秒で何をするものか分かり、遊んでみたくなる動画にします。
 ツールのHTMLを読み、押すボタン・入れる値の順番（steps）を書きます。
 ${PLAY_STEP_RULES}
@@ -557,6 +558,7 @@ async function checkPlay(p: ProjectRow, script: PlayScript, shots: Buffer[]): Pr
   const out = await callClaude({
     purpose: "遊ぶ様子の動画の確かめ",
     projectId: p.id,
+    modelId: lightModelId(),
     system: playCheckSystem(),
     content: [
       { type: "text", text: `ツール名: ${p.title}\n上の一言: ${script.hook}\n台本: ${script.steps.map((s) => (s.do === "wait" ? `待つ${s.ms}ms${s.fast ? `（${s.fast}倍の早送り）` : ""}` : s.do === "drag" ? `動かす「${s.target}」` : `${s.do === "fill" ? "入力" : "押す"}「${s.target}」${s.value ? `に「${s.value}」` : ""}`)).join(" → ")}` },
