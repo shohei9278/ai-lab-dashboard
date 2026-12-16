@@ -140,4 +140,10 @@ test("ルーティンの入口: 直すときに、今の紹介ページ（lab-pa
   const old = (await (await call(approvalId, "GET", "?file=lab-page")).json()) as ToolPageTexts;
   assert.deepEqual(missingPageFields(old), ["faq", "design", "illustrationStyle", "illustrationPrompt"]);
   assert.equal(typeof parseToolPageTexts(old), "object");
+  // 欄そのものがない前の版でも読める（500 にしない。PR #462 の ai-review の指摘）
+  db().prepare("UPDATE projects SET lp = ? WHERE id = ?").run(JSON.stringify({ ...lp, faq: undefined, pains: undefined }), projectId);
+  const bare = await call(approvalId, "GET", "?file=lab-page");
+  assert.equal(bare.status, 200);
+  const got2 = (await bare.json()) as ToolPageTexts;
+  assert.equal("faq" in got2 || "pains" in got2, false);
 });

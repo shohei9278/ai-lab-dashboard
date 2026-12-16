@@ -175,9 +175,10 @@ export function toolPageOf(lp: Lp): ToolPageTexts {
   return {
     // シェアの文のない前の版は、保存のときと同じく見出しで補う（そのまま添え直しても欠けた欄で断られないように。PR #462 の ai-review の指摘）
     headline: lp.headline, subheadline: lp.subheadline, cta: lp.cta, shareText: (lp.tool?.shareText || lp.headline).trim().slice(0, TOOL_PAGE_LIMITS.shareText),
-    features: lp.features.map((f) => ({ title: f.title, body: f.body, ...(f.icon ? { icon: f.icon } : {}) })),
+    ...(lp.features?.length ? { features: lp.features.map((f) => ({ title: f.title, body: f.body, ...(f.icon ? { icon: f.icon } : {}) })) } : {}),
     // 空の一覧は書かない（[] のまま添え直すと件数で断られるので、欠けた欄として返し、書き足してもらう。PR #462 の ai-review の指摘）
-    ...(lp.pains.length ? { pains: lp.pains } : {}), ...(lp.steps?.length ? { steps: lp.steps } : {}), ...(lp.faq.length ? { faq: lp.faq } : {}),
+    // 前の版の保存には、欄そのものがないこともある（?file=lab-page は保存した JSON をそのまま渡す）
+    ...(lp.pains?.length ? { pains: lp.pains } : {}), ...(lp.steps?.length ? { steps: lp.steps } : {}), ...(lp.faq?.length ? { faq: lp.faq } : {}),
     ...(d ? { design: { theme: d.theme, layout: d.layout, font: d.font, pattern: d.pattern, corners: d.corners, painStyle: d.painStyle, featureStyle: d.featureStyle, order: d.order, ...(d.badge ? { badge: d.badge } : {}) } } : {}),
     ...(lp.illustrationStyle ? { illustrationStyle: lp.illustrationStyle } : {}), ...(lp.illustrationPrompt ? { illustrationPrompt: lp.illustrationPrompt } : {}),
     ...(lp.beforeAfter ? { beforeAfter: lp.beforeAfter } : {}),
