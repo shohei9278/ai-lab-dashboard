@@ -4712,17 +4712,23 @@ export const canRevive = (p: Pick<ProjectRow, "stage" | "public_kept" | "public_
 export function reviveProject(projectId: number, by: "human" | "system" | "ai" = "human", why?: string) {
   const p = getProject(projectId);
   if (!p || !canRevive(p)) throw new Error("ページを公開のまま残して撤退した案件ではありません");
-  db().prepare("UPDATE projects SET stage = 'live', resumed_at = datetime('now'), judged_visits = ?, updated_at = datetime('now') WHERE id = ? AND stage = 'killed'")
-    .run(projectTotals(projectId).visits, projectId);
-  markSpreadBase(projectId);
-  logEvent(projectId, by, "revive", why ?? "撤退から、集客に戻しました（撤退の理由と教訓は残し、戻したあとの数字で次の判定をします）");
+  // 集客中にする・次の判定の起点・経過を、ひとまとめに書く（途中で失敗したら、撤退のまま残す。PR #453 の ai-review の指摘）
+  db().transaction(() => {
+    db().prepare("UPDATE projects SET stage = 'live', resumed_at = datetime('now'), judged_visits = ?, updated_at = datetime('now') WHERE id = ? AND stage = 'killed'")
+      .run(projectTotals(projectId).visits, projectId);
+    markSpreadBase(projectId);
+    logEvent(projectId, by, "revive", why ?? "撤退から、集客に戻しました（撤退の理由と教訓は残し、戻したあとの数字で次の判定をします）");
+  })();
 }
 
 // 眠っている「広がる」の作品（お休み・ページを残した撤退）が前の日に伸びたら、自動で集客に戻す（dormant.ts。12/16 に運営者が決めた）
 // 伸びたものは逃さないよう、集客中の枠に空きがなくても戻す。見回りで、集客の数字を取り込んだあとに呼ぶ
 export function reviveSurging(today = jstToday()): number {
   let n = 0;
+  // 今日もう自動で戻した作品は、同じ伸びで二度戻さない（運営者がその日のうちにお休みに戻したら、それを取り消さない。PR #453 の ai-review の指摘）
+  const revivedToday = (id: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND actor = 'system' AND kind IN ('revive', 'resume') AND message LIKE '眠っていた作品が%' AND date(at, '+9 hours') = ?").get(id, today);
   for (const s of dormantSurges(today)) {
+    if (revivedToday(s.id)) continue;
     const why = `眠っていた作品が、前の日に訪問${s.yesterday}人（その前の7日の1日平均 ${s.avg}人）に伸びたので、自動で集客に戻しました（${s.stage === "hold" ? "お休み" : "撤退"}から。撤退の理由と教訓は残し、戻したあとの数字で次の判定をします）`;
     try {
       if (s.stage === "hold") resumeProject(s.id, "system", why);

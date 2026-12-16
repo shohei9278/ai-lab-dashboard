@@ -564,8 +564,9 @@ export function opinionsText(opinions: PlanOpinion[]): string {
 }
 
 // 宣伝の予定のうち、いちばん遅い1件（文字だけの例外を確かめた予定は除く）を、眠っている作品の宣伝に替える。替えたら、その作品と時刻を返す
-export function swapDormant(tasks: PlanOut["tasks"]): { id: number; time: string; platform: string } | null {
-  const promos = tasks.filter((t) => t.kind === "promo" && t.platform && t.text_only_reason === undefined).sort((a, b) => b.time.localeCompare(a.time));
+// verified: 文字だけの例外を確かめた予定か（保存するときと同じ判定。PR #453 の ai-review の指摘）
+export function swapDormant(tasks: PlanOut["tasks"], verified: (t: PlanOut["tasks"][number]) => boolean = () => false): { id: number; time: string; platform: string } | null {
+  const promos = tasks.filter((t) => t.kind === "promo" && t.platform && !verified(t)).sort((a, b) => b.time.localeCompare(a.time));
   const t = promos[0];
   if (!t) return null;
   const pick = dormantPick((id) => !tasks.some((x) => Number(x.project_id) === id) && postAllowed(t.platform!, "promo", id));
@@ -764,7 +765,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   }
   const tasks = out.tasks.filter((t) => kept.has(t));
   // 眠っている作品の枠（週2回。dormant.ts。12/16 に運営者が決めた）: その日の宣伝の予定のうち、いちばん遅い1件を、眠っている作品の宣伝に替える
-  const dormant = isDormantDay(now.day) ? swapDormant(tasks) : null;
+  const dormant = isDormantDay(now.day) ? swapDormant(tasks, (t) => verifiedTextOnly.has(t)) : null;
 
   const bottleneck = (Object.keys(BOTTLENECK_LABEL) as Bottleneck[]).includes(out.bottleneck) ? out.bottleneck : "other";
   const content: PlanContent = {

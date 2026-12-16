@@ -71,11 +71,13 @@ test("計画の入れ替え: 宣伝の予定のうち、いちばん遅い1件�
   const tasks = [
     { time: "12:00", kind: "promo" as const, platform: "threads", project_id: live, angle: "a", reason: "r" },
     { time: "21:00", kind: "promo" as const, platform: "threads", project_id: live, angle: "b", reason: "r", text_only_reason: "x" },
+    { time: "21:30", kind: "promo" as const, platform: "threads", project_id: live, angle: "e", reason: "r", text_only_reason: "確かめていない" },
     { time: "19:00", kind: "promo" as const, platform: "threads", project_id: live, angle: "c", reason: "r" },
     { time: "22:30", kind: "plain" as const, platform: "threads", angle: "d", reason: "r" },
   ];
-  const r = swapDormant(tasks);
-  assert.deepEqual(r, { id: sleep, time: "19:00", platform: "threads" });
+  // 例外を確かめた予定（21:00）だけを避ける。理由が書いてあっても確かめていない予定（21:30）は替えてよい（PR #453 の ai-review の指摘）
+  const r = swapDormant(tasks, (t) => t.angle === "b");
+  assert.deepEqual(r, { id: sleep, time: "21:30", platform: "threads" });
   assert.equal(tasks[2].project_id, sleep);
   assert.match(tasks[2].angle, /しばらく宣伝していなかった作品/);
   assert.equal(tasks[0].project_id, live);
@@ -101,4 +103,8 @@ test("眠っている作品が前の日に伸びたら、自動で集客に戻�
   assert.equal(getProject(killed)!.stage, "live");
   assert.equal(getProject(small)!.stage, "hold");
   assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'revive'").pluck().get(killed) as string, /眠っていた作品が、前の日に訪問20人/);
+  // 運営者がその日のうちにお休みに戻したら、同じ伸びで二度は戻さない（PR #453 の ai-review の指摘）
+  db().prepare("UPDATE projects SET stage = 'hold' WHERE id = ?").run(held);
+  assert.equal(reviveSurging(today), 0);
+  assert.equal(getProject(held)!.stage, "hold");
 });
