@@ -214,7 +214,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           {a.funCheck && (
             <div className="rounded-lg border border-line p-3 text-sm">
               <p className="font-bold">遊んで面白いかを確かめてください</p>
-              <p className="mt-1 text-xs text-ink-2">「広がる」の遊びは、初めての公開の前に、人が触って確かめます（AI のチェックは、壊れていないか・設計書どおりかまでで、面白いかは見ていません）。承認・却下・修正の指示のどれでも、感想は教訓として AI に渡します。</p>
+              <p className="mt-1 text-xs text-ink-2">「広がる」の遊びは、初めての公開の前に、人が触って確かめます（AI のチェックは、壊れていないか・設計書どおりかまでで、面白いかは見ていません）。承認・却下・修正の指示のどれでも、感想は教訓として AI に渡します。修正の指示のときは、直す側にも、直す理由として渡します。</p>
               {a.funCheck.moment && (
                 <>
                   <p className="mt-2 text-xs text-muted">設計書の「売りの瞬間」（ここが面白いかを見る）</p>
@@ -273,7 +273,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           rows={2}
           maxLength={500}
           aria-label="遊んでみた感想"
-          placeholder="遊んでみた感想（なくてもよい）。例: 送球のゲージが三塁手と同じで、捕手らしい緊張がない"
+          placeholder={revising ? "遊んでみた感想（なくてもよい。修正の指示と一緒に、直す理由として渡す）。例: 送球のゲージが三塁手と同じで、捕手らしい緊張がない" : "遊んでみた感想（なくてもよい）。例: 送球のゲージが三塁手と同じで、捕手らしい緊張がない"}
           className="w-full rounded-lg border border-line bg-surface p-2 text-sm"
         />
       )}

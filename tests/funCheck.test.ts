@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { FUN_CHECK_BLOCK, needsFunCheck, sellingMomentOf } from "../src/lib/funCheck";
-import { NEXT_WORK_HOLD, continueAfterReview, decide, getProject, jstToday } from "../src/lib/loop";
+import { NEXT_WORK_HOLD, continueAfterReview, decide, getProject, jstToday, withFunNote } from "../src/lib/loop";
 
 // 「広がる」の初めての公開は、人が遊んで面白いかを確かめる（12/16 に運営者が決めた）
 
@@ -99,4 +99,20 @@ test("承認の画面: 当たりの次の作品の初めての公開には、元
   assert.equal(views.find((v) => v.project.id === next)?.nextWorkOf, parent);
   assert.equal(views.find((v) => v.project.id === other)?.nextWorkOf, undefined);
   assert.ok(views.find((v) => v.project.id === next)?.funCheck);
+});
+
+test("修正の指示には、遊んでみた感想を直す理由として添える。作り直しが途中で失敗しても、感想は教訓に残る（12/16 に運営者が決めた・PR #450 の ai-review の指摘）", async () => {
+  assert.equal(withFunNote("送球のゲージを捕手らしく", "緊張がない"), "送球のゲージを捕手らしく\n（運営者が遊んでみた感想。直す理由として読む: 緊張がない）");
+  assert.equal(withFunNote("指示だけ", null), "指示だけ");
+  const s = getSettings();
+  saveSettings({ fullAuto: true });
+  try {
+    const id = add({ title: "直す遊び" });
+    await continueAfterReview(id, 1, true, null);
+    // テストでは AI のキーがないので、作り直しは途中で失敗することがある
+    await decide(publishCard(id)!.id, "revise", "送球のゲージを捕手らしく", { funNote: "緊張がない" }).catch(() => undefined);
+    assert.equal(db().prepare("SELECT interpretation FROM lessons WHERE project_id = ?").pluck().get(id), "運営者の感想: 緊張がない");
+  } finally {
+    saveSettings({ fullAuto: s.fullAuto });
+  }
 });
