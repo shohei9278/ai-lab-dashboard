@@ -169,4 +169,13 @@ test("当たりの兆し: 流入元の記録がそろう案件は、公開サイ
   const n = hotScan();
   assert.deepEqual(n.hot.map((x) => x.id), [noY]);
   assert.deepEqual(n.roaming, []);
+
+  // 昨日の訪問が0人で登録だけが跳ね、昨日の流入元の記録がなければ、metrics の登録で比べる（PR #460 のレビューの指摘）
+  reset();
+  const convOnly = live("昨日は登録だけ");
+  for (let b = 2; b <= 8; b++) { metric(convOnly, b, 2); channel(convOnly, b, "x", 2); }
+  metric(convOnly, 1, 0, 4);
+  const co = hotScan();
+  assert.deepEqual(co.hot.map((x) => x.id), [convOnly]);
+  assert.match(co.hot[0].why, /利用・登録4人（普段は1日0人）/);
 });

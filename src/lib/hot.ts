@@ -44,6 +44,7 @@ export function hotScan(now = Date.now()): { hot: HotProject[]; roaming: Roaming
             COALESCE(SUM(CASE WHEN channel = 'site' THEN visitors ELSE 0 END), 0) AS sv, COALESCE(SUM(conv), 0) AS tc
      FROM lp_channel_days WHERE project_id = ? AND day >= ? AND day <= ?`,
   );
+  const hasDay = db().prepare("SELECT 1 FROM lp_channel_days WHERE project_id = ? AND day = ? LIMIT 1");
   const hot: (HotProject & { ratio: number })[] = [];
   const roaming: RoamingProject[] = [];
   for (const p of rows) {
@@ -54,7 +55,8 @@ export function hotScan(now = Date.now()): { hot: HotProject[]; roaming: Roaming
     if (start > to) continue;
     const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
     if (days < BASE_MIN_DAYS) continue;
-    const byChannel = (missing.get(p.id, start, yesterday, p.id) as { n: number }).n === 0;
+    // 昨日の流入元の記録は、訪問が0人の日（登録だけの日）でも、行があるかを別に確かめる。なければ metrics で比べる（PR #460 のレビューの指摘）
+    const byChannel = !!hasDay.get(p.id, yesterday) && (missing.get(p.id, start, to, p.id) as { n: number }).n === 0;
     const check = (y: { v: number; c: number }, b: { v: number; c: number }) => {
       const baseV = b.v / days;
       const baseC = b.c / days;
