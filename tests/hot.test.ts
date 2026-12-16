@@ -111,3 +111,40 @@ test("当たりの兆し: 跳ねた案件がなければ、休むかどうかは
   assert.deepEqual(hotProjects(), []);
   assert.equal(hotIdeaHint(), "");
 });
+
+test("当たりの兆し: 流入元の記録がそろう案件は、公開サイトの中（ほかの作品からの回遊）を除いて数える。昨日の半分以上が公開サイトの中なら兆しにせず、材料に1行添える（提案箱 #237）", async () => {
+  reset();
+  const { hotScan } = await import("../src/lib/hot");
+  const channel = (id: number, back: number, ch: string, visitors: number, conv = 0) =>
+    db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, ?, '', ?, ?)").run(id, day(back), ch, visitors, conv);
+  const make = (title: string, y: [string, number][]) => {
+    const id = live(title);
+    for (let b = 2; b <= 8; b++) { metric(id, b, 2); channel(id, b, "x", 2); }
+    metric(id, 1, y.reduce((n, [, v]) => n + v, 0));
+    for (const [ch, v] of y) channel(id, 1, ch, v);
+    return id;
+  };
+  const roam = make("回遊で増えた", [["site", 30], ["x", 2]]);
+  const real = make("Xで増えた", [["x", 30]]);
+  const { hot, roaming } = hotScan();
+  assert.deepEqual(hot.map((h) => h.id), [real]);
+  assert.deepEqual(roaming, [{ id: roam, title: "回遊で増えた", site: 30, total: 32 }]);
+  assert.match(hotText(hot, roaming), new RegExp(`ほかの作品からの回遊で増えた（兆しには数えない）: #${roam} 公開サイトの中30人／全体32人`));
+  assert.match(hotText([], roaming), /なし\nほかの作品からの回遊で増えた/);
+
+  // 公開サイトの中が半分に満たなければ、それを除いた人数で見て、why に添える
+  reset();
+  const mixed = make("少し回遊", [["site", 5], ["x", 20]]);
+  const [h] = hotProjects();
+  assert.equal(h?.id, mixed);
+  assert.match(h.why, /訪問20人（普段は1日2人。うち公開サイトの中5人は除いた）/);
+
+  // 流入元の記録が欠ける日があれば、今までどおり metrics で数える
+  reset();
+  const gap = live("記録が欠ける");
+  for (let b = 2; b <= 8; b++) metric(gap, b, 2);
+  metric(gap, 1, 32);
+  channel(gap, 1, "site", 30);
+  channel(gap, 1, "x", 2);
+  assert.deepEqual(hotScan().hot.map((x) => x.id), [gap]);
+});
