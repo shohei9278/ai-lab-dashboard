@@ -572,7 +572,7 @@ test("試し（提案箱 #221）: 投稿分は数える日の中だけで数え�
     .run(a, `window-${a}`, utcText(night), JSON.stringify({ [DAY0]: [4, 1], [w.from]: [3, 1], "2099-01-01": [5, 5] }));
   const s = trialStats(t);
   // 全体は数える日の10人。投稿分は数える日の3人だけ（累計12人ではない）で、それ以外は7人（前は 10−12 で0に押しつぶされていた）
-  // 数える日の外（投稿の当日の4人と、数える日のあとの5人）は別に出す（中と外を足すと累計と同じ。PR #474 の ai-review の指摘）
+  // 数える日の外（投稿の当日の4人と、数える日のあとの5人）は別に出す（PR #474 の ai-review の指摘）
   assert.deepEqual([s.visits, s.postVisits, s.postConversions, s.otherVisits, s.sameVisits, s.sameConversions], [10, 3, 1, 7, 9, 6]);
   assert.deepEqual(s.posts.map((p) => [p.visits, p.conversions]), [[3, 1]]);
   assert.equal(trialSplitText(s, { visits: s.postVisits, conversions: s.postConversions }, "", { visits: s.sameVisits, conversions: s.sameConversions }),
@@ -599,6 +599,25 @@ test("試し（提案箱 #221）: 判定に回したときに、数える日の�
   assert.equal(due.length, 1);
   assert.deepEqual([row(t.id).final_post_visits, row(t.id).final_same_visits], [0, 6]);
   assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "投稿の夜に6人来た" }], due, "claude-opus-5-5"), 1);
+  assert.equal(row(t.id).verdict, "win");
+});
+
+test("試し（提案箱 #221）: 利用を見る試しで、別の経路で先に利用した人があとで投稿のリンクから来ても、今までの累計に利用があれば win を「はっきりしない」にしない（PR #474 の ai-review の指摘）", () => {
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
+  const a = live("先に利用");
+  addTrials(1, [{ project_id: a, question: "投稿で利用が出るか", change: "実画面を見せる投稿", metric: "conversions", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  const night = S + 13 * H;
+  deliver(1, a, night);
+  startTrials(night);
+  const [t] = openTrials();
+  const w = trialWindow(t)!;
+  visits(a, w.from, 8, 2);
+  // 日ごとの記録では、この投稿から来たあとの利用は0（先に利用していた）。前の決まりで見ていた累計の利用は1
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, posted_at, visits, conversions, author, angle, day_counts) VALUES (?, 'x', ?, 't', 'posted', ?, 1, 1, 'ai', '夜の投稿', ?)")
+    .run(a, `cum-${a}`, utcText(night), JSON.stringify({ [w.from]: [1, 0] }));
+  const due = settleDueTrials(Date.parse(`${w.to}T23:59:00+09:00`) + 2 * H);
+  assert.equal(due.length, 1);
+  assert.equal(applyTrialResults([{ id: t.id, verdict: "win", branch: 1, result: "利用が出た" }], due, "claude-opus-5-5"), 1);
   assert.equal(row(t.id).verdict, "win");
 });
 

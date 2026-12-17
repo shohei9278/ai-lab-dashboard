@@ -119,12 +119,13 @@ export function trialWindow(t: Pick<TrialRow, "started_at" | "judge_at" | "legac
 // 投稿分（postVisits・postConversions・posts）は、全体と同じ数える日（from〜to）の中だけで数える（提案箱 #221。前は投稿からの全期間の累計で、
 // 夜の投稿の当日の訪問が投稿分にだけ入り、「それ以外＝全体−投稿分」が実際より小さく出ていた）
 // 数える日の外（投稿の当日など数える日より前と、数える日のあと）の投稿の専用リンクからの分は、sameVisits・sameConversions に分けて出す
-// （数える日の中と外を足すと、今までの累計と同じになる。投稿分が0の win を unclear にする決まりを、今より厳しくしないため。PR #474 の ai-review の指摘）
+// （日ごとの人数なので、同じ人が別の日にまた来ると、中と外を足した数は今までの累計（人の重なりを除いた数）より多くなることがある）
+// 投稿分が0の win を unclear にする決まりは、今までの累計（cumulativeVisits・cumulativeConversions）でも見て、今より厳しくしない（PR #474 の ai-review の指摘）
 // 日ごとの記録（sns_posts.day_counts）がまだない投稿（取り込みの前）は、今までどおり全期間の累計を投稿分にする
-export type TrialStats = { visits: number; conversions: number; postVisits: number; postConversions: number; sameVisits: number; sameConversions: number; otherVisits: number; otherConversions: number; posts: { platform: string; angle: string; visits: number; conversions: number; cumulative?: boolean }[] };
+export type TrialStats = { visits: number; conversions: number; postVisits: number; postConversions: number; sameVisits: number; sameConversions: number; cumulativeVisits: number; cumulativeConversions: number; otherVisits: number; otherConversions: number; posts: { platform: string; angle: string; visits: number; conversions: number; cumulative?: boolean }[] };
 export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "started_at" | "judge_at" | "legacy_clock">): TrialStats {
   const w = trialWindow(t);
-  if (!w) return { visits: 0, conversions: 0, postVisits: 0, postConversions: 0, sameVisits: 0, sameConversions: 0, otherVisits: 0, otherConversions: 0, posts: [] };
+  if (!w) return { visits: 0, conversions: 0, postVisits: 0, postConversions: 0, sameVisits: 0, sameConversions: 0, cumulativeVisits: 0, cumulativeConversions: 0, otherVisits: 0, otherConversions: 0, posts: [] };
   const m = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics WHERE project_id = ? AND day >= ? AND day <= ? AND source != 'simulated'").get(t.project_id, w.from, w.to) as { v: number; c: number };
   const rows = db().prepare("SELECT platform, COALESCE(angle, substr(text, 1, 30)) AS angle, COALESCE(visits, 0) AS visits, COALESCE(conversions, 0) AS conversions, day_counts FROM sns_posts WHERE project_id = ? AND status = 'posted' AND posted_at >= ? AND posted_at < ? ORDER BY id")
     .all(t.project_id, t.created_at, t.judge_at) as { platform: string; angle: string; visits: number; conversions: number; day_counts: string | null }[];
@@ -141,7 +142,7 @@ export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "star
   });
   const postVisits = posts.reduce((a, p) => a + p.visits, 0);
   const postConversions = posts.reduce((a, p) => a + p.conversions, 0);
-  return { visits: m.v, conversions: m.c, postVisits, postConversions, sameVisits, sameConversions, otherVisits: Math.max(0, m.v - postVisits), otherConversions: Math.max(0, m.c - postConversions), posts };
+  return { visits: m.v, conversions: m.c, postVisits, postConversions, sameVisits, sameConversions, cumulativeVisits: rows.reduce((a, r) => a + r.visits, 0), cumulativeConversions: rows.reduce((a, r) => a + r.conversions, 0), otherVisits: Math.max(0, m.v - postVisits), otherConversions: Math.max(0, m.c - postConversions), posts };
 }
 // 投稿の日ごとの訪問・利用（sns_posts.day_counts）を読む。ない・読めないときは null
 const dayCountsOf = (raw: string | null): Record<string, [number, number]> | null => {
@@ -175,7 +176,7 @@ export const keptStats = (t: KeptCols): KeptStats | null =>
     : null;
 const readKept = (id: number) => db().prepare("SELECT final_visits, final_conversions, final_post_visits, final_post_conversions, final_same_visits, final_same_conversions FROM plan_trials WHERE id = ?").get(id) as KeptCols | undefined;
 // 見る数字のうち、投稿の専用リンクから来た分（判定の時点に残したもの）。残していなければ null
-// 数える日の外（投稿の当日など）の分も足す（中と外の合計は今までの累計と同じで、投稿分が0の win を unclear にする決まりを、今より厳しくしないため。提案箱 #221）
+// 数える日の外（投稿の当日など）の分も足す（投稿分が0の win を unclear にする決まりを、今より厳しくしないため。提案箱 #221。決めるときは今までの累計でも見る）
 export const postMetricCount = (t: Pick<TrialRow, "metric" | "final_post_visits" | "final_post_conversions" | "final_same_visits" | "final_same_conversions">): number | null => {
   const post = t.metric === "conversions" ? t.final_post_conversions : t.final_post_visits;
   return post === null ? null : post + ((t.metric === "conversions" ? t.final_same_conversions : t.final_same_visits) ?? 0);
@@ -318,7 +319,10 @@ export function applyTrialResults(raw: unknown, due: TrialRow[], model: string):
     const s = keptStats(kept) ?? trialStats(t);
     const post = postMetricCount(kept) ?? (kept.metric === "conversions" ? s.postConversions + s.sameConversions : s.postVisits + s.sameVisits);
     const promo = kept.promo_trial ?? promoDone(t);
-    if (verdict === "win" && promo === 1 && post === 0) {
+    // 今までの累計（前の決まりで見ていた数）に投稿分があれば、unclear にしない（前より厳しくしない。PR #474 の ai-review の指摘）
+    const now = trialStats(t);
+    const cumulative = kept.metric === "conversions" ? now.cumulativeConversions : now.cumulativeVisits;
+    if (verdict === "win" && promo === 1 && post === 0 && cumulative === 0) {
       verdict = "unclear";
       result = `${NO_POST_WIN}${result}`;
     }
