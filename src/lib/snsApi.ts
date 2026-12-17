@@ -1,7 +1,7 @@
 import { composePost } from "./postCompose";
 import crypto from "node:crypto";
-import { projectType } from "./aims";
-import { db, getSettings } from "./db";
+import { projectType, type ProjectType } from "./aims";
+import { db, getSettings, type ProjectRow } from "./db";
 import { logEvent } from "./loop";
 import { promoStoppedFor } from "./promoStop";
 import { seriesTookOver } from "./hitSeries";
@@ -244,11 +244,27 @@ export function firstChannelMedia(text: string | null | undefined): "video" | "i
 // 公開したときの最初の届け方のお願いに、画像・動画を付けて X に手で出すよう頼んだ印（この文が入ったお願いだけが、X の自動の宣伝を止める）
 export const X_HAND_NOTE = "X には、画像・動画を付けて手で投稿してください。済み・見送りにするまで、この案件の X の自動の宣伝は止めています";
 
+// 公開したときに、X へ遊ぶ様子・使う様子の動画を付けて自動で出せるか（遊ぶツール・役に立つツールで、Buffer があるとき。sns.ts の launchWithVideo）
+const LAUNCH_VIDEO_TYPES: ReadonlySet<ProjectType> = new Set(["play", "useful"]);
+export const launchVideoOn = (p: Pick<ProjectRow, "kind" | "aim">) => p.kind === "tool" && bufferConfigured() && LAUNCH_VIDEO_TYPES.has(projectType(p));
+
+// 最初の届け方が頼んだ画像・動画を、運営者の手を借りずに自動で付けられるか（12/17 に運営者が決めた）
+// 動画を頼んだ届け方で、動画付きで自動で出せる作品（launchVideoOn）は、運営者に回さない。
+// 12/4 に「画像・動画は運営者が手で付けて X に出す」と決めたときは、X に動画付きで自動で出す仕組みがなかった。12/6 から Buffer で動画付きで出せ、
+// 12/15 から遊ぶツールの X の宣伝は動画付きが当たり前になったのに、#102 は公開したときに運営者の手を待って、X に何も出なかった（元の #101 の宣伝もシリーズに引き継いで止まっていた）
+// 画像だけを頼む届け方・動画を自動で出せない作品（事前登録のページなど）は、今までどおり運営者に回す
+export const firstChannelAuto = (p: Pick<ProjectRow, "kind" | "aim">, firstChannel: string | null | undefined) => firstChannelMedia(firstChannel) === "video" && launchVideoOn(p);
+
 // 運営者に、画像・動画を付けて手で X に出すよう頼み、その返事を待っているか（提案箱のお願いが返事待ち）
 // その間は、X の自動の宣伝をしない（公開時・ふだんの自動投稿・毎日の計画のどれも。12/4 に運営者が決めた）。済み・見送りにしたら、自動の宣伝を始める
 // 前からある最初の届け方のお願い（X に手で出すとは頼んでいないもの）では止めない（PR #312 の ai-review の指摘）
+// 動画付きで自動で出せる作品は、手で出すよう頼んだお願いが残っていても待たない（firstChannelAuto。12/17 より前に入れたお願いのため）
 export function xWaitsForHand(projectId: number): boolean {
-  return !!db().prepare("SELECT 1 FROM plan_requests WHERE project_id = ? AND target = 'human' AND status = 'open' AND instr(COALESCE(how, ''), ?) > 0 LIMIT 1").get(projectId, X_HAND_NOTE);
+  // 返事待ちの手のお願いを全部見て、動画付きの自動の宣伝で代わりにならないお願いが1件でもあれば待つ（PR #473 の ai-review の指摘）
+  const rows = db().prepare("SELECT how FROM plan_requests WHERE project_id = ? AND target = 'human' AND status = 'open' AND instr(COALESCE(how, ''), ?) > 0").all(projectId, X_HAND_NOTE) as { how: string }[];
+  if (!rows.length) return false;
+  const p = db().prepare("SELECT kind, aim FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "kind" | "aim"> | undefined;
+  return rows.some((r) => !(p && firstChannelAuto(p, r.how.replace(X_HAND_NOTE, ""))));
 }
 
 export const X_PLAY_PROMO_PER_WEEK = 3;
