@@ -31,6 +31,19 @@ export const SERIES_OBSERVE_DAYS = 5;
 // （loop.ts の spreadMadeToday と同じ数え方。推しのまま止まっている間に、知らせが消えたり、シリーズが止められたりしないように。PR #440 の ai-review の指摘）
 const DECIDED = "oshi = 0";
 const MADE_AT = "COALESCE(oshi_decided_at, created_at)";
+// 公開する前に見送った（撤退・却下）シリーズは、作ったシリーズとして数えない（12/17 に運営者が決めた）
+// #104（#78 石割りガチャのシリーズ・卵割り）を運営者が遊んで、元より面白くない（いろいろな石が見られるよさがなくなった）と見送った。
+// 数えたままだと、その当たりからはシリーズも学んだ新作も二度と頼まれない（伸びなかったかを見る決まりは、公開してから働くため）。数えなければ、シリーズだけのアイデア出しがもう一度動く
+// ただし、公開前に見送ったシリーズが SERIES_RETRY_MAX 件たまったら、その当たりのシリーズはそこで終える（作っては見送る、を繰り返さないように）
+export const SERIES_RETRY_MAX = 2;
+const DROPPED_UNPUBLISHED = "(stage IN ('killed', 'rejected') AND published_at IS NULL)";
+// その当たりのシリーズで、公開前に見送った数
+function droppedSeries(parent: number): number {
+  return (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND ${DROPPED_UNPUBLISHED}`).all(parent) as { ai_reason: string | null }[])
+    .filter((p) => seriesParentOf(p.ai_reason) === parent).length;
+}
+// 公開前の見送りが上限に達して、その当たりのシリーズを終えたか（頼む・作る・ふつうの枠の、どこでも止める。PR #468 の ai-review の指摘）
+export const seriesRetriesUsed = (parent: number) => droppedSeries(parent) >= SERIES_RETRY_MAX;
 
 // kind: series = 題材を変えたシリーズを頼む（「広がる」の上限とは別に作れる）・learn = シリーズを区切り、学んだ新作を頼む（why: 区切った理由・lesson: 当たりの教訓）
 export type SeriesDue = { id: number; title: string; peak: number; peakDay: string; recent: number; kind: "series" | "learn"; why?: string; lesson?: string | null };
@@ -96,8 +109,8 @@ export function seriesDue(today: string): SeriesDue[] {
     "SELECT id, title FROM projects WHERE demo = 0 AND stage IN ('live', 'continued', 'killed', 'hold') AND (spread_hit = 1 OR growth_phase = 1 OR stage = 'continued') ORDER BY id",
   ).all() as { id: number; title: string }[];
   const out: SeriesDue[] = [];
-  const decided = db().prepare(`SELECT id, ai_reason, published_at, spread_hit FROM projects WHERE demo = 0 AND ${DECIDED}`).all() as
-    { id: number; ai_reason: string | null; published_at: string | null; spread_hit: number | null }[];
+  const decided = db().prepare(`SELECT id, ai_reason, published_at, spread_hit, ${DROPPED_UNPUBLISHED} AS dropped FROM projects WHERE demo = 0 AND ${DECIDED}`).all() as
+    { id: number; ai_reason: string | null; published_at: string | null; spread_hit: number | null; dropped: number }[];
   for (const h of hits) {
     // 元にした新作を作った当たりからは、シリーズも新作も頼まない（種類と日付で絞らずに見る。当たり1件につき1件。PR #444・#447 の ai-review の指摘）
     // 作ったシリーズが伸びなかったときに、元にした新作を頼むのは、区切りの決まりどおり（12/15 に運営者が決めた）
@@ -122,7 +135,10 @@ export function seriesDue(today: string): SeriesDue[] {
     const rootPeak = depth === 0 ? top.v : peakOf(root, today);
     // すでに作ったシリーズがあれば、種類に関係なく、ふつうはもう頼まない（当たり1件につき1件。PR #447 の ai-review の指摘）
     // 作ったシリーズが当たらずに、公開から SERIES_OBSERVE_DAYS 日たっても元の当たりの3割に届かなければ、区切って元にした新作を頼む（当たったシリーズは、そのシリーズを当たりとして見る）
-    const kids = decided.filter((k) => k.id !== h.id && seriesParentOf(k.ai_reason) === h.id);
+    const all = decided.filter((k) => k.id !== h.id && seriesParentOf(k.ai_reason) === h.id);
+    // 公開前に見送ったシリーズは数えない（SERIES_RETRY_MAX 件たまったら、シリーズはもう頼まない。学んだ新作の判断は、公開したシリーズで今までどおり行う）
+    const retriesUsed = all.filter((k) => k.dropped).length >= SERIES_RETRY_MAX;
+    const kids = all.filter((k) => !k.dropped);
     if (kids.length) {
       const observed = (k: { published_at: string | null }) => !!k.published_at && Date.parse(`${k.published_at.replace(" ", "T")}Z`) <= Date.now() - SERIES_OBSERVE_DAYS * 86_400_000;
       const flop = kids.find((k) => k.spread_hit !== 1 && observed(k) && peakOf(k.id, today) < rootPeak * SERIES_WEAK_RATE);
@@ -137,6 +153,7 @@ export function seriesDue(today: string): SeriesDue[] {
       kind = "learn";
       why = `シリーズのいちばん多い日（訪問${top.v}人）が、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
     }
+    if (kind === "series" && retriesUsed) continue;
     out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([...(flopId ? [flopId] : []), h.id, root]) } : {}) });
   }
   return out;
@@ -158,7 +175,10 @@ export const nextWorkParentOf = (reason: string | null | undefined): number | nu
 
 // その当たりのシリーズを、直近 days 日に作ったか（案を選んでから作るまでの間に、同じ当たりのシリーズができていたら、2件目を作らないため。PR #440 の ai-review の指摘）
 export function seriesMadeRecently(parent: number, days = 7): boolean {
-  return (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND ${MADE_AT} >= datetime('now', ?)`).all(parent, `-${days} days`) as { ai_reason: string | null }[])
+  // 公開前の見送りが上限に達したら、作ったものとみなす（上限に達する前に選んだ案を、達したあとに作らないように。PR #468 の ai-review の指摘）
+  if (seriesRetriesUsed(parent)) return true;
+  // 公開前に見送ったシリーズは数えない（作り直す新しいシリーズを、作る門で止めないように。seriesDue と同じ）
+  return (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND NOT ${DROPPED_UNPUBLISHED} AND ${MADE_AT} >= datetime('now', ?)`).all(parent, `-${days} days`) as { ai_reason: string | null }[])
     .some((p) => seriesParentOf(p.ai_reason) === parent);
 }
 
@@ -203,6 +223,7 @@ export function seriesRefusal(reason: string | null | undefined, today: string):
   if (parent === null) return null;
   const { root, depth } = seriesChain(parent);
   if (depth + 2 > SERIES_MAX_WORKS) return `元の当たり #${root} のシリーズは、元を入れて${SERIES_MAX_WORKS}作までのため`;
+  if (seriesRetriesUsed(parent)) return `#${parent} のシリーズは、公開前に${SERIES_RETRY_MAX}件見送ったので終えたため`;
   if (seriesDue(today).some((d) => d.id === parent && d.kind === "learn")) return `#${parent} のシリーズは打ち切り、学んだ新作を頼んでいるため`;
   return null;
 }
