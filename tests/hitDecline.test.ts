@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { toDbTime } from "../src/lib/publishSchedule";
-import { NEXT_WORK_HOLD_DAYS, SERIES_PEAK_MIN, learnedFromOf, nextWorkParentOf, seriesChain, startedFalling, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
+import { NEXT_WORK_HOLD_DAYS, SERIES_PEAK_MIN, SERIES_RETRY_MAX, learnedFromOf, nextWorkParentOf, seriesChain, startedFalling, seriesDue, seriesDueIdeaText, seriesDuePlanText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, seriesTookOver } from "../src/lib/hitSeries";
 import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
 import { NEXT_WORK_FELL, NEXT_WORK_HOLD, SERIES_ONLY_RULE, aimBlocks, askIdeas, continueAfterReview, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
@@ -207,6 +207,30 @@ test("作ったシリーズの判定: まだ作ると決めていない推しは
   db().prepare("UPDATE projects SET oshi = 0, oshi_decided_at = datetime('now') WHERE id = ?").run(oshi);
   assert.deepEqual(seriesDue(today), []);
   assert.equal(seriesMadeRecently(down), true);
+});
+
+test("公開前に見送ったシリーズは数えず、シリーズをもう一度頼む。見送りが2件たまったら、その当たりのシリーズは終える（#104。12/17 に運営者が決めた）", () => {
+  reset();
+  const today = jstToday();
+  const hit = add({ hit: true });
+  visit(hit, addDays(today, -5), 1000);
+  const first = add({ reason: `#${hit} のシリーズ。卵割り`, createdDaysAgo: 1, stage: "lp" });
+  db().prepare("UPDATE projects SET published_at = NULL WHERE id = ?").run(first);
+  assert.deepEqual(seriesDue(today), []);
+  assert.equal(seriesMadeRecently(hit), true);
+  // 運営者が公開前に見送った
+  db().prepare("UPDATE projects SET stage = 'killed' WHERE id = ?").run(first);
+  assert.deepEqual(seriesDue(today).map((d) => [d.id, d.kind]), [[hit, "series"]]);
+  assert.equal(seriesMadeRecently(hit), false);
+  // 公開してから撤退したシリーズは、今までどおり数える（伸びなかったかは、区切りの決まりで見る）
+  const published = add({ reason: `#${hit} のシリーズ。貝割り`, createdDaysAgo: 1, publishedDaysAgo: 0, stage: "killed" });
+  assert.deepEqual(seriesDue(today), []);
+  db().prepare("DELETE FROM projects WHERE id = ?").run(published);
+  // 公開前の見送りが SERIES_RETRY_MAX 件たまったら、もう頼まない
+  assert.equal(SERIES_RETRY_MAX, 2);
+  const second = add({ reason: `#${hit} のシリーズ。くるみ割り`, createdDaysAgo: 0, stage: "rejected" });
+  db().prepare("UPDATE projects SET published_at = NULL WHERE id = ?").run(second);
+  assert.deepEqual(seriesDue(today), []);
 });
 
 test("シリーズの区切り: 元を入れて3作目と、元の当たりの3割に届かなかったシリーズは、シリーズでなく学んだ新作を頼む（12/15 に運営者が決めた）", () => {
