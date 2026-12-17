@@ -1112,10 +1112,10 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
 // 「広がる」の当たりの線を「遊んだ人300人（回ってきた人は数えない）」にしたとき（PR #475）、前の線で当たりになっていたが、新しい線に大きく届かない2件の印を外す
 // （12/17 に運営者が決めた。#90 は遊んだ人27人で利用率で、#100 は21人のうち18人が公開サイトの中で回ってきた人で当たりになっていた。
 // 当たりのままだと、ねらい・ジャンルの成績と教訓で「うまくいった例」に数えられる）。判定前（空）に戻すので、次の判定の日に新しい線で判定し直す
-// 本番の案件だけに効くように、番号と題名の両方で選ぶ
-const OLD_HITS: [number, string][] = [[90, "本番一発テーブルクロス引き%"], [100, "暴走ろくろ陶芸%"]];
+// 本番の案件だけに効くように、番号と題名（本番の題名と完全一致）の両方で選ぶ
+const OLD_HITS: [number, string][] = [[90, "本番一発テーブルクロス引き ― 弁償額0円で引き抜けるか"], [100, "暴走ろくろ陶芸 ― 触りすぎたら、ただの皿"]];
 function clearOldHits(conn: Database.Database) {
-  const pick = conn.prepare("SELECT id FROM projects WHERE id = ? AND title LIKE ? AND (spread_hit = 1 OR growth_phase = 1)");
+  const pick = conn.prepare("SELECT id FROM projects WHERE id = ? AND title = ? AND (spread_hit = 1 OR growth_phase = 1)");
   const clear = conn.prepare("UPDATE projects SET spread_hit = NULL, growth_phase = 0, hit_cleared_at = datetime('now') WHERE id = ?");
   const log = conn.prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'system', 'hit-cleared', ?)");
   for (const [id, title] of OLD_HITS) {

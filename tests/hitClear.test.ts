@@ -11,7 +11,7 @@ const add = (id: number, title: string) =>
 test("当たりの線を変えたとき（PR #475）、前の線で当たりになった #90・#100 の印を、列を足すときに1回だけ外す（12/17 に運営者が決めた）", () => {
   db().prepare("DELETE FROM events").run();
   db().prepare("DELETE FROM projects").run();
-  add(90, "本番一発テーブルクロス引き ― 弁償額0円で引き抜け");
+  add(90, "本番一発テーブルクロス引き ― 弁償額0円で引き抜けるか");
   add(100, "暴走ろくろ陶芸 ― 触りすぎたら、ただの皿");
   add(101, "三塁手30人連続アウト");
   add(102, "捕手30人連続アウト");
@@ -33,12 +33,16 @@ test("当たりの線を変えたとき（PR #475）、前の線で当たりに�
   assert.equal(getProject(90)!.spread_hit, 1);
 });
 
-test("当たりの印を外すのは、番号と題名の両方が合う案件だけ（手元の DB の、同じ番号のほかの案件は変えない）", () => {
+test("当たりの印を外すのは、番号と題名の両方が合う案件だけ（題名は完全一致。手元の DB の、同じ番号のほかの案件は変えない）", () => {
   db().prepare("DELETE FROM events").run();
   db().prepare("DELETE FROM projects").run();
   add(90, "ほかの案件");
+  // 題名の冒頭だけが同じ案件も変えない（PR #476 の ai-review の指摘）
+  add(100, "暴走ろくろ陶芸 ― 別の案");
   db().exec("ALTER TABLE projects DROP COLUMN hit_cleared_at");
   addColumns(db());
-  assert.equal(getProject(90)!.spread_hit, 1);
-  assert.equal(getProject(90)!.hit_cleared_at, null);
+  for (const id of [90, 100]) {
+    assert.equal(getProject(id)!.spread_hit, 1);
+    assert.equal(getProject(id)!.hit_cleared_at, null);
+  }
 });
