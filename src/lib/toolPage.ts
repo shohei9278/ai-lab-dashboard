@@ -15,7 +15,11 @@ export type ToolPageTexts = {
   headline?: string; subheadline?: string; cta?: string; shareText?: string;
   pains?: string[]; features?: { title: string; body: string; icon?: IconName }[]; steps?: { title: string; body: string }[]; faq?: { q: string; a: string }[];
   design?: PageDesign; illustrationStyle?: IllustrationStyle; illustrationPrompt?: string; beforeAfter?: { before: string[]; after: string[] };
+  // 案件の説明（projects.solution）。紹介ページには出さず、入れるときに案件の説明を書き換える（12/17 に運営者が決めた。loop.ts の startDevUpload）
+  solution?: string;
 };
+// 案件の説明の長さの上限
+export const SOLUTION_MAX = 1200;
 
 // 上限は、公開側の normalizeLp（lp-site/src/lp/content.ts）が切る長さ・件数と同じ（黙って切られないように、超えたら断る）
 export const TOOL_PAGE_LIMITS = { headline: 120, subheadline: 240, cta: 60, shareText: 100 } as const;
@@ -28,7 +32,7 @@ export const TOOL_PAGE_LISTS = {
 export const TOOL_PAGE_LOOK = { badge: 15, illustrationPrompt: 600, beforeAfter: { max: 4, len: 80 } } as const;
 const TEXT_KEYS = ["headline", "subheadline", "cta", "shareText"] as const;
 const LOOK_KEYS = ["design", "illustrationStyle", "illustrationPrompt", "beforeAfter"] as const;
-const KEYS = new Set<string>([...TEXT_KEYS, ...Object.keys(TOOL_PAGE_LISTS), ...LOOK_KEYS]);
+const KEYS = new Set<string>([...TEXT_KEYS, ...Object.keys(TOOL_PAGE_LISTS), ...LOOK_KEYS, "solution"]);
 // ルーティンが必ず書く欄（使い方の手順・使う前後は、中身に合わないこともあるので任意。API の LP作成と同じ）
 export const PAGE_REQUIRED = ["headline", "subheadline", "cta", "shareText", "pains", "features", "faq", "design", "illustrationStyle", "illustrationPrompt"] as const satisfies readonly (keyof ToolPageTexts)[];
 export const missingPageFields = (t: ToolPageTexts | undefined) => PAGE_REQUIRED.filter((k) => t?.[k] === undefined);
@@ -91,6 +95,11 @@ export function parseToolPageTexts(v: unknown): ToolPageTexts | string {
   const look = parseLook(v);
   if (typeof look === "string") return look;
   Object.assign(out, look);
+  if (v.solution !== undefined) {
+    const t = str(v.solution);
+    if (!t || t.length > SOLUTION_MAX) return `${L}の solution は、空でない${SOLUTION_MAX}文字までの文字にしてください`;
+    out.solution = t;
+  }
   // 何も書いていない {} は受け付ける（呼ぶ側で、添えなかったときと同じに扱う。どの欄も任意なので。PR #421 の ai-review の指摘）
   return out;
 }
@@ -135,7 +144,8 @@ function parseLook(v: Record<string, unknown>): Pick<ToolPageTexts, (typeof LOOK
 
 // 作った側が全部の欄を書いたときの紹介ページ（API の LP作成を呼ばない）。イラストは前の版を引き継ぐ（描き直すかは withIllustration が決める）
 export function lpFromToolPage(texts: ToolPageTexts, before?: Lp): Lp & { shareText?: string } {
-  const { shareText, ...rest } = texts;
+  const { shareText, solution: _solution, ...rest } = texts;
+  void _solution;
   const lp = normalizeLp({ ...rest, steps: rest.steps ?? [] });
   if (lp.design) lp.design.illustration = before?.design?.illustration;
   return { ...lp, shareText };
@@ -144,7 +154,9 @@ export function lpFromToolPage(texts: ToolPageTexts, before?: Lp): Lp & { shareT
 // AI が書いた紹介ページに、作った側の文を重ねる（書いた欄だけ置き換える）
 // 特徴のアイコンは文に含めないので、AI が選んだものを同じ順番で引き継ぐ。並び順（design.order）にない欄は、normalizeLp が後ろに足す
 export function withToolPageTexts<T extends Lp & { shareText?: string }>(lp: T, texts: ToolPageTexts): T {
-  const { features, ...rest } = texts;
+  // 案件の説明（solution）は紹介ページには入れない
+  const { features, solution: _solution, ...rest } = texts;
+  void _solution;
   return {
     ...lp,
     ...rest,
@@ -158,7 +170,7 @@ export function withToolPageTexts<T extends Lp & { shareText?: string }>(lp: T, 
 // 書いた欄の名前（経過に出す）
 export const PAGE_FIELD_LABEL: Record<keyof ToolPageTexts, string> = {
   headline: "見出し", subheadline: "一言", cta: "ボタンの文", shareText: "シェアの文", pains: "困りごと", features: "できること", steps: "使い方の手順", faq: "よくある質問",
-  design: "見た目", illustrationStyle: "イラストの画風", illustrationPrompt: "イラストの指示", beforeAfter: "使う前後",
+  design: "見た目", illustrationStyle: "イラストの画風", illustrationPrompt: "イラストの指示", beforeAfter: "使う前後", solution: "案件の説明",
 };
 // 直すときに渡す、今の紹介ページのよくある質問（直すたびに前の版の質問が消えていた。チェックの AI も「データの扱いの FAQ が新版で消えた」と書いていた。12/16 に運営者が見直すと決めた）
 // 残すのは、ツールを直して正しくなくなったもの以外（言い換え・答えの更新はよい）
@@ -191,6 +203,7 @@ export const toolPageRules = (required: boolean) => `ツールの HTML の最後
 - ${required ? `必ず書く欄: ${PAGE_REQUIRED.join("・")}。任意の欄: steps・beforeAfter` : "どの欄も任意"}
 - 文の欄: headline（見出し。${TOOL_PAGE_LIMITS.headline}文字まで）・subheadline（一言。${TOOL_PAGE_LIMITS.subheadline}文字まで）・cta（ツールへ進むボタンの文。${TOOL_PAGE_LIMITS.cta}文字まで。すぐ使えると分かる文）・shareText（X でシェアするときの文。${TOOL_PAGE_LIMITS.shareText}文字まで。60文字くらいが読みやすい。ハッシュタグは1つまで）・pains（困りごと・使いたくなる気持ち ["…"]。${TOOL_PAGE_LISTS.pains.min}〜${TOOL_PAGE_LISTS.pains.max}件・1つ${TOOL_PAGE_LISTS.pains.len}文字まで）・features（できること [{"title":"","body":"","icon":""}]。${TOOL_PAGE_LISTS.features.max}件まで・title ${TOOL_PAGE_LISTS.features.title}文字・body ${TOOL_PAGE_LISTS.features.body}文字まで。icon は任意で ${ICONS.join(" / ")}）・steps（使い方の手順 [{"title":"","body":""}]。${TOOL_PAGE_LISTS.steps.min}〜${TOOL_PAGE_LISTS.steps.max}件・title ${TOOL_PAGE_LISTS.steps.title}文字・body ${TOOL_PAGE_LISTS.steps.body}文字まで）・faq（よくある質問 [{"q":"","a":""}]。${TOOL_PAGE_LISTS.faq.max}件まで・q ${TOOL_PAGE_LISTS.faq.q}文字・a ${TOOL_PAGE_LISTS.faq.a}文字まで。うまくいかないとき・結果は目安という注意書きがあるなら、ここで触れる）・beforeAfter（使う前と、使ったあとに目指す状態 {"before":["…"],"after":["…"]}。それぞれ1〜${TOOL_PAGE_LOOK.beforeAfter.max}件・1つ${TOOL_PAGE_LOOK.beforeAfter.len}文字まで。効果を断言しない）
 - 見た目の欄（部品で作る紹介ページ・一覧のカード・シェア画像の色に使う。いつも同じ組み合わせにせず、この題材らしいものを選ぶ）: design（{"theme","layout","font","pattern","corners","painStyle","featureStyle","order","badge"}。theme: ${Object.entries(THEMES).map(([k, t]) => `${k}=${t.label}`).join(" / ")}。${(Object.keys(DESIGN_OPTIONS) as (keyof typeof DESIGN_OPTIONS)[]).map((k) => `${k}: ${Object.entries(DESIGN_OPTIONS[k]).map(([v, l]) => `${v}=${l}`).join(" / ")}`).join("。")}。order: ${SECTIONS.join(" / ")} を読んでほしい順に並べたもの。badge: 見出しの上の短いラベル。任意・${TOOL_PAGE_LOOK.badge}文字まで）・illustrationStyle（紹介イラストの画風: ${Object.entries(ILLUSTRATION_STYLES).map(([k, l]) => `${k}=${l}`).join(" / ")}）・illustrationPrompt（紹介イラストを描く AI への指示。英語で1〜2文。この題材を象徴する主役の物を1つだけと、その置き方。画風は書かない。手・顔・人物・体の一部・スマホや PC の画面・文字・ロゴ・実在の商品は描かせない）
+- solution（任意。案件の説明: 何をする・どう遊ぶツールか。${SOLUTION_MAX}文字まで）: 紹介ページには出ない。ツールのチェック（「ツールの目的からずれていないか」）・宣伝の投稿・遊んでいる画面の確かめが、このツールが何をするものかとして読む。直して、遊び方・仕組みが依頼文の「今の案件の説明」と変わったら、今のツールに合わせて書き直して添える（古いままだと、チェックが「目的とずれている」と誤って止め、宣伝の投稿も古い遊び方で書かれる）。変わらなければ書かない
 - 上限を超える・ほかの欄がある・選べない値があると、ツールを入れるときに断られる
 - ツールの画面に出る言葉・ボタンの名前・結果の呼び方をそのまま使う。ツールにない機能や動き（例: 「そのまま投稿できる」が、実際は文をコピーするだけ）は書かない。誇大な約束・架空の実績・実在の人物や作品は書かない
 - 遊び（広がる）・毎日のお題（また来てもらう）の短いページでは、見出し・一言・シェアの文がいちばん読まれる

@@ -1445,6 +1445,8 @@ export function devRequestText(projectId: number, design: string, instruction: s
     lookGuide(p) ? `## 見た目と演出の目安\n${lookGuide(p)}\n入れたあと、公開の前に、遊んでいる画面（動画の台本で録画したコマ）を AI が見て、設計書の「売りの瞬間」の確かめと、画面の使い方を見る。足りなければ、1回だけ直しを頼む。動画の台本は、売りの瞬間が映るように書く。${playExamplesText(p)}` : "",
     `## 遊ぶ様子の動画の台本（任意。ねらいが「広がる」のツールは付ける）\nSNS に載せる縦長の動画（${PLAY_SECONDS_MAX}秒まで・スマホ幅360px・高さ510pxの枠で本物のツールを操作して録画する）の台本を、ツールの HTML の中に <script type="application/json" id="lab-play">{"hook":"動画の上の一言（${PLAY_HOOK_MAX}文字以内。20文字くらいまでが読みやすい。なくてもよい）","steps":[...]}</script> として入れる。入れると、本番の動画づくりで、AIが台本を書く代わりにこの手順で録画する（投稿文の案はAIが書く。この要素は公開するツールからは除く）。手順の書き方:\n${PLAY_STEP_RULES}\n手順の値は決まりの範囲の中で書く（範囲の外・形の違う手順があると、ツールを入れるときに断られる）。ai-lab のリポジトリで \`npx tsx scripts/play-check.mts <ツールのHTML>\` を実行すると、本番と同じ仕組みで録画して、どの手順ができたか・最初・途中・最後のコマを出すので、最後の結果まで映ることを確かめてから入れる`,
     routine ? `## 紹介ページの文と見た目（必ず添える）\n${toolPageRules(true)}` : `## 紹介ページの文と見た目（任意。添えるのがおすすめ）\n${toolPageRules(false)}`,
+    // 今の案件の説明（遊び方・仕組みが変わったら、lab-page の solution で書き直してもらう。12/17）
+    `## 今の案件の説明（solution）\n${p.solution}`,
     // ツールのまわりのページ（自由なページ）も、ツールを作った側が書く（12/16 に運営者が決めた。前は API の AI が2案を作り、3社が画面で見比べて選んでいた）
     routine && wantsToolPageHtml(p) ? `## ツールのまわりのページ（必ず添える）\nツールを入れるとき、本文の page に、ツールのまわりのページ全体の HTML を添える（{"html": "ツール", "page": "ページ"}。ルーティンの手順書 docs/routine-tool-build.md）。添えたページは、入れたあとにダッシュボードが本物のブラウザで撮り、AI が画面を見て確かめる。指摘が残れば「デザイン:」で直す依頼が来る\n${p.lp && (JSON.parse(p.lp) as Lp).page ? "今のページは ?file=page で読める。直すときは、世界観と見た目は今のページのまま、ツールの直しと指示に合わせて直す\n" : ""}シェア画像と検索結果には、上の lab-page の見出し（headline）と一言（subheadline）を使う。ページの見出しの h1 と meta の description も、それらと食い違わないようにする\n${TOOL_PAGE_HTML_RULES}` : "",
     // 直すときは、今の紹介ページのよくある質問を渡し、正しくなくなったもの以外は残してもらう（前の版の lab-page はルーティンから読めないため、直すたびに消えていた。12/16）
@@ -1498,11 +1500,17 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   const pageTag = takePageScript(sharedTag.html);
   if (pageTag.error) throw new Error(pageTag.error);
   let pageTexts: ToolPageTexts | undefined;
+  let solution: string | undefined;
   if (pageTag.json !== null) {
     let v: unknown;
     try { v = JSON.parse(pageTag.json); } catch { throw new Error("紹介ページの文（lab-page）が JSON として読めません"); }
     const r = parseToolPageTexts(v);
     if (typeof r === "string") throw new Error(r);
+    // 案件の説明（solution）は紹介ページの欄ではないので、分けて持つ（下で案件の説明を書き換える）
+    if (r.solution !== undefined) {
+      solution = r.solution;
+      delete r.solution;
+    }
     // 何も書いていない {} は、添えなかったときと同じ（全部の欄を AI に任せる）
     if (Object.keys(r).length) pageTexts = r;
   }
@@ -1546,7 +1554,13 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   const undoPlay = replacePlayScript(p.id, t, given);
   const undoAi = replaceAiSpec(p.id, t, aiSpec);
   const undoShared = replaceGateSpec("shared", p.id, t, sharedSpec);
-  logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}${pageTexts ? `。紹介ページの文（${pageFieldsText(pageTexts)}）も添えました` : ""}${pageHtml ? `。まわりのページ（${(pageHtml.length / 1000).toFixed(1)}千文字）も添えました` : ""}`);
+  // 案件の説明を、今のツールに合わせて書き換える（12/17 に運営者が決めた。#102 で、直す指示でツールの遊び方を変えたあとも案件の説明が最初の案のままで、
+  // ツールのチェックが「目的とずれている」と誤って止めた。案件の説明を書き換える仕組みがなかった）。取り込みが失敗したら元に戻す
+  const oldSolution = p.solution;
+  const changedSolution = solution !== undefined && solution !== p.solution;
+  if (changedSolution) db().prepare("UPDATE projects SET solution = ?, updated_at = datetime('now') WHERE id = ?").run(solution, p.id);
+  const undoSolution = () => { if (changedSolution) db().prepare("UPDATE projects SET solution = ? WHERE id = ? AND solution = ?").run(oldSolution, p.id, solution); };
+  logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}${pageTexts ? `。紹介ページの文（${pageFieldsText(pageTexts)}）も添えました` : ""}${pageHtml ? `。まわりのページ（${(pageHtml.length / 1000).toFixed(1)}千文字）も添えました` : ""}${changedSolution ? `。案件の説明も、今のツールに合わせて書き換えました（前: ${oldSolution.replace(/\s+/g, " ").slice(0, 80)}…）` : ""}`);
   const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null; improve?: { plan?: ImproveCheck }; plan_task_id?: number };
   const instruction = payload.instruction ?? undefined;
   // 朝の計画の直し（improveByRoutine）なら、チェックを通れば人の承認なしで差し替える
@@ -1558,6 +1572,7 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     undoPlay();
     undoAi();
     undoShared();
+    undoSolution();
     addApproval(p.id, "dev", a.proposal, `入れたツールの取り込みに失敗しました（${msg}）。同じHTMLを、もう一度ここから入れてください。`, payload);
     throw e;
   });

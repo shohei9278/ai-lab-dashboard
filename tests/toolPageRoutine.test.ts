@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
-import { devRequestText } from "../src/lib/loop";
+import { devRequestText, startDevUpload } from "../src/lib/loop";
 import { TOOL_PAGE_HTML_RULES } from "../src/lib/freePage";
 import { lpFromToolPage, missingPageFields, parseToolPageTexts, PAGE_REQUIRED, toolPageOf, type ToolPageTexts } from "../src/lib/toolPage";
 import { GET, POST } from "../src/app/api/tool-jobs/[id]/route";
@@ -147,4 +147,28 @@ test("ルーティンの入口: 直すときに、今の紹介ページ（lab-pa
   assert.equal(bare.status, 200);
   const got2 = (await bare.json()) as ToolPageTexts;
   assert.equal("faq" in got2 || "pains" in got2, false);
+});
+
+test("案件の説明（solution）: lab-page で書き直せる。紹介ページには入れず、入れるときに案件の説明を書き換え、取り込みに失敗したら元に戻す（#102。12/17 に運営者が決めた）", async () => {
+  process.env.LAB_TOOL_TOKEN = LAB;
+  saveSettings({ freePage: true });
+  assert.deepEqual(parseToolPageTexts({ solution: " 帯1本のゲージで二塁へ投げる " }), { solution: "帯1本のゲージで二塁へ投げる" });
+  assert.match(parseToolPageTexts({ solution: "" }) as string, /solution は、空でない1200文字まで/);
+  assert.match(parseToolPageTexts({ solution: "あ".repeat(1201) }) as string, /solution は、空でない1200文字まで/);
+  // 紹介ページには入れない
+  const texts = parseToolPageTexts({ ...full, solution: "新しい説明" }) as ToolPageTexts;
+  assert.equal("solution" in lpFromToolPage(texts), false);
+  const { projectId, approvalId } = devCase("spread");
+  db().prepare("UPDATE projects SET solution = '帯2本のゲージ' WHERE id = ?").run(projectId);
+  // 依頼文に今の案件の説明を出し、変わったら書き直すよう伝える
+  const text = devRequestText(projectId, "## 一言で\n雪玉", null, true);
+  assert.match(text, /## 今の案件の説明（solution）\n帯2本のゲージ/);
+  assert.match(text, /遊び方・仕組みが依頼文の「今の案件の説明」と変わったら、今のツールに合わせて書き直して添える/);
+  // 入れたら案件の説明を書き換え、経過に残す。取り込み（このあと AI を呼ぶので、テストでは失敗する）に失敗したら元に戻す
+  const job = startDevUpload(approvalId, TOOL + tag({ ...full, solution: "帯1本のゲージ" }), "Claude Code（ルーティン）", { requirePage: true });
+  const solutionOf = () => db().prepare("SELECT solution FROM projects WHERE id = ?").pluck().get(projectId);
+  assert.equal(solutionOf(), "帯1本のゲージ");
+  assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'dev-upload' ORDER BY id DESC").pluck().get(projectId) as string, /案件の説明も、今のツールに合わせて書き換えました（前: 帯2本のゲージ…）/);
+  await assert.rejects(job);
+  assert.equal(solutionOf(), "帯2本のゲージ");
 });
