@@ -34,7 +34,7 @@ import { waitsText } from "./waits";
 import { decisionsText } from "./meetings";
 import { projectType } from "./aims";
 import { dayContextText, tokyoWeather, type DayWeather } from "./dayContext";
-import { hotPauseReason, hotProjects, hotText, recordHot, type HotProject } from "./hot";
+import { hotPauseReason, hotScan, hotText, recordHot, type HotProject, type RoamingProject } from "./hot";
 import { scoreProvisional } from "./provisionalScore";
 import { PUBLISH_POST_GAP_MIN, fromDbTime, inPublishHours, jstLabel, shiftPostAroundPublishes } from "./publishSchedule";
 
@@ -416,7 +416,7 @@ export function spreadWaitText(live: ProjectRow[]): string {
   return `判定を待つ「広がる」の案件（判定の日時に、判定の起点からの遊んだ人${s.spreadHitPlays}人以上かシェア${s.spreadHitShares}件以上なら当たり。届かなければ集客お休み。試しが開いている間は、試しの判定日時まで待つ）:\n${lines.join("\n") || "（なし）"}`;
 }
 
-function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: HotProject[] = [], startedAt = Date.now()): string {
+function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: HotProject[] = [], startedAt = Date.now(), roaming: RoamingProject[] = []): string {
   const s = getSettings();
   const now = jstNow();
   const live = liveProjects();
@@ -457,7 +457,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     outsideText(undefined, "朝の計画"),
     researchText(undefined, "朝の計画") || "調べたこと: まだない",
     `公開中の案件:\n${projectLines.join("\n") || "（なし）"}`,
-    hotText(hot),
+    hotText(hot, roaming),
     `自動で投稿できる場所: ${platforms.map((p) => `${AUTO_PLATFORMS[p].label}（宣伝は${postAllowed(p, "promo") ? `1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円` : p === "x" && xPlayPromoOn() ? `運営者が止めている。ただし遊ぶツール（ねらいが 広がる・また来てもらう）の案件に限り、直近7日で${X_PLAY_PROMO_PER_WEEK}件まで入れてよい（いま あと${xPlayPromoLeft()}件・1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円）` : "運営者が止めている（予定に入れない）"}・普通の投稿は${postAllowed(p, "plain") ? `約${Math.round(AUTO_PLATFORMS[p].plainCostUsd * s.usdJpy)}円` : "運営者が止めている（予定に入れない）"}。直近24時間の投稿 ${safetyQuota(p).used}件・安全装置 ${s.postSafetyPerDay}件）`).join(" / ") || "なし（自動投稿がオフ、またはキーがない。投稿の予定は入れない）"}`,
     promoStopsText(),
     `投稿してよい時間: ${POST_START}〜${POST_END}時`,
@@ -594,10 +594,10 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
   // 判定日時は朝会を始めた時刻から決める（試しを入れるのはAIの呼び出しのあとなので、その時刻から決めると、判定の朝の朝会より数分後になるため。提案箱 #121）
   const due = settleDueTrials(startedAt);
   // 当たりの兆し（昨日、普段より跳ねた案件）。見つけたら、新しい案件づくりを休んでその案件に集中する
-  const hot = hotProjects();
+  const { hot, roaming } = hotScan();
   // 見つけた時点で記録する（朝会のAIが失敗しても、次のアイデア出しに派生の候補として渡るように。同じ日・同じ案件は1件だけ。PR #174 の ai-review の指摘）
   recordHot(hot, now.day);
-  const material = planMaterial(await weather(now.day).catch(() => []), due, hot, startedAt);
+  const material = planMaterial(await weather(now.day).catch(() => []), due, hot, startedAt, roaming);
   // 朝会が見た数字を、普通の投稿の予定に残す（投稿までに数字が変わっても、朝会のときの正しい数字を書いた投稿を止めないため。PR #197 の ai-review の指摘）
   const numbersAtPlan = `朝会が見た数字（${now.day} ${now.hm} の時点）:\n${plainNumbersText()}`;
   const standup = { key: `standup-${Date.now()}`, title: `${now.day.slice(5).replace("-", "/")}の朝会` };
