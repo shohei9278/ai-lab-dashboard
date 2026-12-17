@@ -6,8 +6,7 @@ import crypto from "node:crypto";
 import { callJson, isObj, isStr } from "./ai";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { designDiffers } from "./redesign";
-import { projectType, type ProjectType } from "./aims";
-import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
+import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, launchVideoOn, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
 import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
 import { promoStoppedFor, reserveObserve, settleObserve } from "./promoStop";
@@ -311,8 +310,8 @@ export async function postXOnPublish(p: ProjectRow, now: () => number = Date.now
 // - 作っている間に22時を過ぎた・宣伝を止めた・予算を超えたなどで送れなくなったら、送らない（次の自動投稿に任せる）
 export type LaunchVideoDeps = { make?: (projectId: number) => Promise<unknown>; post?: typeof postVideoPromo; text?: () => Promise<unknown> };
 // 役に立つツールも対象にする（提案箱 #198。12/9 の朝の計画で、次に優先するねらいを「役に立つ」にした。事前登録のLPは対象外のまま）
-const LAUNCH_VIDEO_TYPES: ReadonlySet<ProjectType> = new Set(["play", "useful"]);
-export const launchVideoOn = (p: Pick<ProjectRow, "kind" | "aim">) => p.kind === "tool" && bufferConfigured() && LAUNCH_VIDEO_TYPES.has(projectType(p));
+// 公開したときに X へ動画付きで出せるか（snsApi.ts に移した。X を運営者の手に回すかの判定でも使うため。12/17）
+export { launchVideoOn } from "./snsApi";
 const launching = new Set<number>();
 export async function launchWithVideo(p: ProjectRow, now: () => number = Date.now, deps: LaunchVideoDeps = {}): Promise<void> {
   if (launching.has(p.id)) return; // 同じ案件で2回は出さない

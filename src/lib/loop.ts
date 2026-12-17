@@ -22,7 +22,7 @@ import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
 import { NEED_KINDS, NEEDS_REMIND_DAYS, NEEDS_WAIT_SQL, needsOf, needsProjects, needsToWait, needsWaiting, notReady, type Need } from "./needs";
 import { fixInstruction, pageOnlyIssues } from "./fixText";
 import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
-import { X_HAND_NOTE, firstChannelMedia } from "./snsApi";
+import { X_HAND_NOTE, firstChannelAuto, firstChannelMedia } from "./snsApi";
 import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
 import { GuardError, callClaude, callJson, callJsonWithImages, canSendImages, callLong, claudeModelId, isObj, isStr, lightModelId } from "./ai";
@@ -4310,7 +4310,8 @@ export async function announcePublish(projectId: number) {
         addProposal({
           title: `「${p.title}」${FIRST_CHANNEL_TITLE}`,
           // X に手で出すよう頼む文は先頭に置く（お願いの文は600字で切られるので、切れて X の自動の宣伝を止める印が消えないように）
-          how: `${firstChannelMedia(p.first_channel) ? `${X_HAND_NOTE}\n` : ""}${p.first_channel}\nページ: ${publicUrl(projectId) ?? slugOf(projectId)}`,
+          // 動画付きで自動で X に出せる作品は、手で出すよう頼まない（firstChannelAuto。12/17 に運営者が決めた）
+          how: `${firstChannelMedia(p.first_channel) && !firstChannelAuto(p, p.first_channel) ? `${X_HAND_NOTE}\n` : ""}${p.first_channel}\nページ: ${publicUrl(projectId) ?? slugOf(projectId)}`,
           why: "自動投稿だけでは届く人数に限りがあり、判断の基準の訪問まで集まらないため（企画のときにAIが決めた最初の届け方）",
           target: "human", source: "plan", scene: "公開", projectId,
         });
@@ -4618,7 +4619,9 @@ export async function maybeAutoJudge(projectId: number) {
 
 // 初めて公開したときに、企画で決めた最初の届け方を運営者に頼むか（「広がる」は頼まない。1日1本出すので、毎日の手作業になるため）
 // ただし、届け方に画像・動画があるときは「広がる」でも頼む（画像・動画は運営者が用意して手で X に出す。それまで X の自動の宣伝はしない。snsApi.ts の xWaitsForHand。12/4 に運営者が決めた）
-export const asksFirstChannel = (p: Pick<ProjectRow, "first_channel" | "aim">) => !!p.first_channel && (p.aim !== "spread" || firstChannelMedia(p.first_channel) !== null);
+// 動画を頼んだ届け方で、動画付きで自動で X に出せる作品（snsApi.ts の firstChannelAuto）は、「広がる」なら頼まない（12/17 に運営者が決めた）
+export const asksFirstChannel = (p: Pick<ProjectRow, "first_channel" | "aim"> & Partial<Pick<ProjectRow, "kind">>) =>
+  !!p.first_channel && (p.aim !== "spread" || (firstChannelMedia(p.first_channel) !== null && !(p.kind && firstChannelAuto({ kind: p.kind, aim: p.aim }, p.first_channel))));
 
 // 企画で決めた最初の届け方（公開したときに、運営者がやることとして提案箱に入れたもの）を、やったかどうか
 // 提案箱の返事（やった・見送り）を、そのまま実施の記録として使う
