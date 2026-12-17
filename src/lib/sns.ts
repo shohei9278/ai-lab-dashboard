@@ -175,13 +175,29 @@ const PLATFORM_LABEL: Record<string, string> = { x: "X", threads: "Threads", blu
 // 訪問: そのリンクから来た人（ブラウザ単位）。成果: その人がそのあと登録・利用した数
 // アプリの中のブラウザ（提案箱 #108）: 見分けられた人（inapp が記録された訪問がある人）・そのうちアプリの中で開いた人（1回でもアプリの中なら数える）と、それぞれの成果
 // 成果の日: その投稿から来て登録・利用した人の、いちばん新しい登録・利用の日（日本時間。宣伝を止めた組を戻す判定に使う。提案箱 #228）
-export function attributePosts(projectId: number, views: { visitor_id: string; source?: string | null; inapp?: string | null }[], conv: { visitor_id?: string | null; day?: string | null }[]) {
+// 日ごとの訪問・利用（day_counts）: その日にそのリンクから来た人の数と、その投稿から来た人のうちその日に登録・利用した人の数（試しを数える日の中だけで数えるため。提案箱 #221）
+export function postDayCounts(mine: { visitor_id: string; day?: string | null }[], visitors: Set<string>, conv: { visitor_id?: string | null; day?: string | null }[]): Record<string, [number, number]> {
+  const v = new Map<string, Set<string>>();
+  // その人が、このリンクから初めて来た日（それより前の利用は、この投稿の成果に入れない。PR #474 の ai-review の指摘）
+  const first = new Map<string, string>();
+  for (const x of mine) {
+    if (!x.day) continue;
+    v.set(x.day, (v.get(x.day) ?? new Set()).add(x.visitor_id));
+    if (!first.has(x.visitor_id) || x.day < first.get(x.visitor_id)!) first.set(x.visitor_id, x.day);
+  }
+  const c = new Map<string, Set<string>>();
+  for (const x of conv) if (x.day && x.visitor_id && visitors.has(x.visitor_id) && first.has(x.visitor_id) && x.day >= first.get(x.visitor_id)!) c.set(x.day, (c.get(x.day) ?? new Set()).add(x.visitor_id));
+  const out: Record<string, [number, number]> = {};
+  for (const d of [...new Set([...v.keys(), ...c.keys()])].sort()) out[d] = [v.get(d)?.size ?? 0, c.get(d)?.size ?? 0];
+  return out;
+}
+export function attributePosts(projectId: number, views: { visitor_id: string; source?: string | null; inapp?: string | null; day?: string | null }[], conv: { visitor_id?: string | null; day?: string | null }[]) {
   const posts = db().prepare("SELECT id, code FROM sns_posts WHERE project_id = ?").all(projectId) as { id: number; code: string }[];
   if (!posts.length) return;
   const converted = new Set(conv.map((c) => c.visitor_id).filter(Boolean));
   const convDay = new Map<string, string>();
   for (const c of conv) if (c.visitor_id && c.day && c.day > (convDay.get(c.visitor_id) ?? "")) convDay.set(c.visitor_id, c.day);
-  const upd = db().prepare("UPDATE sns_posts SET visits = ?, conversions = ?, inapp_known = ?, known_conversions = ?, inapp_visits = ?, inapp_conversions = ?, last_conversion_day = ? WHERE id = ?");
+  const upd = db().prepare("UPDATE sns_posts SET visits = ?, conversions = ?, inapp_known = ?, known_conversions = ?, inapp_visits = ?, inapp_conversions = ?, last_conversion_day = ?, day_counts = ? WHERE id = ?");
   for (const p of posts) {
     const mine = views.filter((v) => v.source === p.code);
     const visitors = new Set(mine.map((v) => v.visitor_id));
@@ -189,7 +205,7 @@ export function attributePosts(projectId: number, views: { visitor_id: string; s
     const inApp = new Set(mine.filter((v) => v.inapp).map((v) => v.visitor_id));
     const convOf = (s: Set<string>) => [...s].filter((v) => converted.has(v)).length;
     const lastDay = [...visitors].reduce<string | null>((d, v) => { const x = convDay.get(v); return x && (!d || x > d) ? x : d; }, null);
-    upd.run(visitors.size, convOf(visitors), known.size, convOf(known), inApp.size, convOf(inApp), lastDay, p.id);
+    upd.run(visitors.size, convOf(visitors), known.size, convOf(known), inApp.size, convOf(inApp), lastDay, JSON.stringify(postDayCounts(mine, visitors, conv)), p.id);
   }
 }
 
