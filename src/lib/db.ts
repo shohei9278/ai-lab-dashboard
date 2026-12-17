@@ -1074,6 +1074,9 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_trials", "matched_branch", "INTEGER"], // 判定で当たった条件（1始まり。0 はどれにも当たらなかった。空は決めていない古い試し）
   ["plan_trials", "final_post_visits", "INTEGER"], // 判定に回したとき（閉じたとき）の、試しの間の投稿の専用リンクからの訪問・利用（全体の数字と分けて残す。提案箱 #161）
   ["plan_trials", "final_post_conversions", "INTEGER"],
+  // 判定に回したとき（閉じたとき）の、投稿の当日など数える日より前の、投稿の専用リンクからの訪問・利用（数える日の外。提案箱 #221。12/17）
+  ["plan_trials", "final_same_visits", "INTEGER"],
+  ["plan_trials", "final_same_conversions", "INTEGER"],
   ["plan_trials", "promo_trial", "INTEGER"], // 1: 宣伝の投稿を評価する試し・0: 直しだけ・空: 判定に回していない。投稿分が0の win を unclear にするのに使う（trials.ts。PR #320 の ai-review の指摘）
   ["research", "want_ideas", "TEXT"], // 欲しい仕組みの調べもののとき、調べる元にしたアイデアの候補の番号（JSON の配列。wants.ts）
   ["user_wants", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない声を先に渡す（userWants.ts の wantsForIdeas）
@@ -1098,6 +1101,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   // 列を足すとき、すでに表示回数が入っている投稿は、すべて手で入れたものとして 1 にする（前の作りでは、手で入れた数も自動で読んだ数も同じ所に入り、
   // 手で入れたあとに自動で反応を読んだ投稿は見分けられない。読み直しで手で入れた数を消さないよう、出所の分からない数は守る。PR #431 の ai-review の指摘）
   ["sns_posts", "impressions_by_hand", "INTEGER NOT NULL DEFAULT 0"],
+  // 投稿の専用リンクから来た人の、日ごとの訪問・利用（JSON の {"YYYY-MM-DD": [訪問, 利用]}。日本時間の日。試しを数える日の中だけで数えるため。提案箱 #221。取り込むたびに作り直す）
+  ["sns_posts", "day_counts", "TEXT"],
   ["sns_posts", "media", "TEXT"], // 投稿に付けたもの（video = 遊ぶ様子の動画 / image = 静止画 / none = 文字だけ / 空 = 記録なし）。効いた手の集計の添付の型の軸（提案箱 #175）。列を足すとき、前の投稿を記録から埋められる範囲で埋める（backfillPostMedia）
 ];
 
