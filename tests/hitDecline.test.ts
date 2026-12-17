@@ -231,6 +231,12 @@ test("公開前に見送ったシリーズは数えず、シリーズをもう�
   const second = add({ reason: `#${hit} のシリーズ。くるみ割り`, createdDaysAgo: 0, stage: "rejected" });
   db().prepare("UPDATE projects SET published_at = NULL WHERE id = ?").run(second);
   assert.deepEqual(seriesDue(today), []);
+  // 上限に達する前に選んだ案も、達したあとは作らない（作る門・ふつうの枠のどちらでも。PR #468 の ai-review の指摘）
+  assert.equal(seriesMadeRecently(hit), true);
+  assert.match(seriesRefusal(`#${hit} のシリーズ。栗割り`, today) ?? "", /公開前に2件見送ったので終えた/);
+  // 公開したシリーズが伸びなかったら、上限に達していても、学んだ新作は今までどおり頼む（PR #468 の ai-review の指摘）
+  add({ reason: `#${hit} のシリーズ。貝割り`, createdDaysAgo: 8, publishedDaysAgo: 7, stage: "killed" });
+  assert.deepEqual(seriesDue(today).map((d) => [d.id, d.kind]), [[hit, "learn"]]);
 });
 
 test("シリーズの区切り: 元を入れて3作目と、元の当たりの3割に届かなかったシリーズは、シリーズでなく学んだ新作を頼む（12/15 に運営者が決めた）", () => {
