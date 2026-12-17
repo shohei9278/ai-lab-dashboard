@@ -265,10 +265,17 @@ export function indexCounts(views: { visitor_id: string; source?: string | null 
   return { visits: visitors.size, uses: [...visitors].filter((v) => converted.has(v)).length };
 }
 
+// 数字を取り込む案件: 公開している案件と、ページを公開のまま残して撤退したツール
+// 撤退した案件は取り込まない（登録者のメールアドレスを消したあとも、それまでの数字を残すため）。
+// ただし、ページを残して撤退したツール（public_kept）は取り込む。ページは公開のままで、ツールの記録（訪問・利用）には登録者のメールがなく、
+// 眠っている作品の枠で宣伝したあとに伸びたら集客に戻す（dormant.ts の dormantSurges・loop.ts の reviveSurging）には、訪問が要る（提案箱 #247。前は撤退した日のまま増えず、戻せなかった）
+export function metricsProjects(): ProjectRow[] {
+  return db().prepare("SELECT * FROM projects WHERE public_slug IS NOT NULL AND demo = 0 AND (stage NOT IN ('killed', 'rejected') OR (stage = 'killed' AND public_kept = 1 AND kind = 'tool'))").all() as ProjectRow[];
+}
+
 export async function syncRealMetrics(): Promise<{ projects: number; visits: number; signups: number }> {
   if (!publishingConfigured()) return { projects: 0, visits: 0, signups: 0 };
-  // 撤退した案件は取り込まない（登録者のメールアドレスを消したあとも、それまでの数字を残すため）
-  const projects = db().prepare("SELECT * FROM projects WHERE public_slug IS NOT NULL AND demo = 0 AND stage NOT IN ('killed', 'rejected')").all() as ProjectRow[];
+  const projects = metricsProjects();
   let visits = 0;
   let signups = 0;
   for (const p of projects) {
@@ -302,6 +309,13 @@ export async function syncRealMetrics(): Promise<{ projects: number; visits: num
     const fromIndex = indexCounts(views, conv);
     conn.prepare("UPDATE projects SET index_visits = ?, index_uses = ? WHERE id = ?").run(fromIndex.visits, fromIndex.uses, p.id);
     const funnelEvents = await syncFunnel(p.id, slug, views);
+    // ページを残して撤退したツールは、数字を入れ直すだけにする（エラーの知らせ・前の版への自動の巻き戻しはしない。撤退した作品を直す・出し直すことはしないため）
+    if (p.stage === "killed") {
+      syncChannels(p, views, funnelEvents, conv);
+      visits += views.length;
+      signups += conv.length;
+      continue;
+    }
     checkToolErrors(p);
     // 新しく出した版でエラーが増えていたら、前の版に自動で戻す（rollback.ts）
     await autoRollback(db().prepare("SELECT * FROM projects WHERE id = ?").get(p.id) as ProjectRow, publishLp)

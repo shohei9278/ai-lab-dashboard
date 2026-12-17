@@ -6,6 +6,8 @@ import { addDays } from "./dayContext";
 // 撤退・お休みにした作品の多くは、ほとんど届かないまま投稿が止まり、遅れて広がる機会がなかった
 // 新しい作品の投稿を減らしすぎないよう、眠っている作品の枠は週2回（火曜・金曜）、その日の宣伝の予定のうち1件だけ
 
+// 眠っている作品の枠で替えた宣伝の予定の理由の頭（plan.ts の swapDormant が付け、runTask が見分ける。提案箱 #246）
+export const DORMANT_REASON = "眠っている作品の枠";
 // 眠っている作品の枠の曜日（日本時間。0 = 日曜）
 export const DORMANT_WEEKDAYS: readonly number[] = [2, 5];
 // 伸びたとみなす: 前の日の訪問がこの人数以上で、その前の7日の1日平均の DORMANT_SURGE_RATE 倍以上

@@ -11,7 +11,7 @@ import { promoObserveLeft, promoStops, promoStopsText } from "./promoStop";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
 import { unsupportedNumbers } from "./numberCheck";
 import { jstDay, postPromo, postVideoPromo, promoVideo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
-import { dormantPick, isDormantDay } from "./dormant";
+import { DORMANT_REASON, dormantPick, isDormantDay } from "./dormant";
 import { makePlayVideo } from "./playVideo";
 import { bufferConfigured } from "./bufferPost";
 import { autopilotLevel } from "./autopilot";
@@ -574,7 +574,7 @@ export function swapDormant(tasks: PlanOut["tasks"], verified: (t: PlanOut["task
   t.project_id = pick.id;
   t.type = "other";
   t.angle = `しばらく宣伝していなかった作品をもう一度届ける。前の投稿とは違う切り口にする${promoVideo(pick.id) ? "。遊ぶ様子の動画を付ける" : ""}`;
-  t.reason = "眠っている作品の枠（週2回。お休み・撤退にした「広がる」の作品にも、たまに宣伝を出して、遅れて広がる機会を残す。12/16 に運営者が決めた）";
+  t.reason = `${DORMANT_REASON}（週2回。お休み・撤退にした「広がる」の作品にも、たまに宣伝を出して、遅れて広がる機会を残す。12/16 に運営者が決めた）`;
   return { id: pick.id, time: t.time, platform: t.platform! };
 }
 
@@ -1086,7 +1086,8 @@ export type TaskResult = { status: TaskStatus; result: string; url?: string; ver
 export async function runTask(t: TaskRow): Promise<TaskResult> {
   const s = getSettings();
   // 計画を立てたあとで人が保留にした案件には、宣伝も改善もしない
-  if (t.project_id && (db().prepare("SELECT stage FROM projects WHERE id = ?").get(t.project_id) as { stage: string } | undefined)?.stage === "hold") {
+  // ただし、眠っている作品の枠で替えた宣伝は、お休みの作品に出すためのものなので見送らない（提案箱 #246。前は必ず見送り、替える前の宣伝も1件消えていた）
+  if (t.project_id && !t.reason?.startsWith(DORMANT_REASON) && (db().prepare("SELECT stage FROM projects WHERE id = ?").get(t.project_id) as { stage: string } | undefined)?.stage === "hold") {
     return { status: "skipped", result: "人が保留にした案件のため見送り" };
   }
   if (t.kind === "improve") {

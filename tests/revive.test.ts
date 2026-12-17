@@ -108,3 +108,31 @@ test("眠っている作品が前の日に伸びたら、自動で集客に戻�
   assert.equal(reviveSurging(today), 0);
   assert.equal(getProject(held)!.stage, "hold");
 });
+
+// 眠っている作品の枠の不具合の直し（提案箱 #246・#247。12/17）
+import { DORMANT_REASON } from "../src/lib/dormant";
+import { runTask, type TaskRow } from "../src/lib/plan";
+import { metricsProjects } from "../src/lib/publish";
+
+test("眠っている作品の枠で替えた宣伝は、お休みの作品でも「人が保留にした案件」として見送らない。ふつうの予定は今までどおり見送る（提案箱 #246）", async () => {
+  const hold = add({ stage: "hold", slug: "p-hold" });
+  const task = (reason: string) => ({ id: 0, plan_id: null, kind: "promo", platform: "threads", project_id: hold, angle: "a", reason }) as unknown as TaskRow;
+  const normal = await runTask(task("ふつうの宣伝"));
+  assert.deepEqual([normal.status, normal.result], ["skipped", "人が保留にした案件のため見送り"]);
+  // 眠っている作品の枠の予定は、保留を理由には見送らない（このあとの投稿の決まり・AI の呼び出しで、テストでは別の理由で止まってよい）
+  const dormant = await runTask(task(`${DORMANT_REASON}（週2回。お休み・撤退にした「広がる」の作品にも、たまに宣伝を出す）`)).catch((e: unknown) => ({ status: "error", result: e instanceof Error ? e.message : String(e) }));
+  assert.notEqual(dormant.result, "人が保留にした案件のため見送り");
+});
+
+test("数字を取り込む案件: ページを公開のまま残して撤退したツールは取り込み、ページを閉じた撤退・撤退した事前登録のページは取り込まない（提案箱 #247）", () => {
+  const live = add({ stage: "live", slug: "p-live" });
+  const kept = add({ stage: "killed", kept: 1, slug: "p-kept" });
+  const closed = add({ stage: "killed", kept: 0, slug: "p-closed" });
+  const lpKept = add({ stage: "killed", kept: 1, slug: "p-lp" });
+  db().prepare("UPDATE projects SET kind = 'lp' WHERE id = ?").run(lpKept);
+  const ids = metricsProjects().map((p) => p.id);
+  assert.ok(ids.includes(live));
+  assert.ok(ids.includes(kept));
+  assert.ok(!ids.includes(closed));
+  assert.ok(!ids.includes(lpKept));
+});
