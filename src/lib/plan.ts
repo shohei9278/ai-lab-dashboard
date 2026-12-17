@@ -1087,7 +1087,9 @@ export async function runTask(t: TaskRow): Promise<TaskResult> {
   const s = getSettings();
   // 計画を立てたあとで人が保留にした案件には、宣伝も改善もしない
   // ただし、眠っている作品の枠で替えた宣伝は、お休みの作品に出すためのものなので見送らない（提案箱 #246。前は必ず見送り、替える前の宣伝も1件消えていた）
-  if (t.project_id && !t.reason?.startsWith(DORMANT_REASON) && (db().prepare("SELECT stage FROM projects WHERE id = ?").get(t.project_id) as { stage: string } | undefined)?.stage === "hold") {
+  // 例外は宣伝の予定だけ（改善などの予定は、理由の文にかかわらず今までどおり見送る。PR #472 の ai-review の指摘）
+  const dormantPromo = t.kind === "promo" && !!t.reason?.startsWith(DORMANT_REASON);
+  if (t.project_id && !dormantPromo && (db().prepare("SELECT stage FROM projects WHERE id = ?").get(t.project_id) as { stage: string } | undefined)?.stage === "hold") {
     return { status: "skipped", result: "人が保留にした案件のため見送り" };
   }
   if (t.kind === "improve") {

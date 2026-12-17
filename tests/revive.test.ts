@@ -111,6 +111,7 @@ test("眠っている作品が前の日に伸びたら、自動で集客に戻�
 
 // 眠っている作品の枠の不具合の直し（提案箱 #246・#247。12/17）
 import { DORMANT_REASON } from "../src/lib/dormant";
+import { getSettings, saveSettings } from "../src/lib/db";
 import { runTask, type TaskRow } from "../src/lib/plan";
 import { metricsProjects } from "../src/lib/publish";
 
@@ -119,9 +120,19 @@ test("眠っている作品の枠で替えた宣伝は、お休みの作品で�
   const task = (reason: string) => ({ id: 0, plan_id: null, kind: "promo", platform: "threads", project_id: hold, angle: "a", reason }) as unknown as TaskRow;
   const normal = await runTask(task("ふつうの宣伝"));
   assert.deepEqual([normal.status, normal.result], ["skipped", "人が保留にした案件のため見送り"]);
-  // 眠っている作品の枠の予定は、保留を理由には見送らない（このあとの投稿の決まり・AI の呼び出しで、テストでは別の理由で止まってよい）
-  const dormant = await runTask(task(`${DORMANT_REASON}（週2回。お休み・撤退にした「広がる」の作品にも、たまに宣伝を出す）`)).catch((e: unknown) => ({ status: "error", result: e instanceof Error ? e.message : String(e) }));
-  assert.notEqual(dormant.result, "人が保留にした案件のため見送り");
+  // 眠っている作品の枠の宣伝は、保留を理由には見送らず、その先の投稿の決まりまで進む（ここでは自動投稿をオフにして、そこで止まるのを確かめる）
+  const before = getSettings().autoPost;
+  saveSettings({ autoPost: false });
+  try {
+    const dormant = await runTask(task(`${DORMANT_REASON}（週2回。お休み・撤退にした「広がる」の作品にも、たまに宣伝を出す）`));
+    assert.equal(dormant.status, "skipped");
+    assert.equal(dormant.result, "自動投稿がオフのため見送り");
+    // 宣伝でない予定は、理由の文が同じでも今までどおり見送る（PR #472 の ai-review の指摘）
+    const improve = await runTask({ ...task(`${DORMANT_REASON}（週2回）`), kind: "improve" } as TaskRow);
+    assert.deepEqual([improve.status, improve.result], ["skipped", "人が保留にした案件のため見送り"]);
+  } finally {
+    saveSettings({ autoPost: before });
+  }
 });
 
 test("数字を取り込む案件: ページを公開のまま残して撤退したツールは取り込み、ページを閉じた撤退・撤退した事前登録のページは取り込まない（提案箱 #247）", () => {
