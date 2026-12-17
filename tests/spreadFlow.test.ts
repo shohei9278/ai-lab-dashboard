@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { planPausedForHot } from "../src/lib/plan";
 import { designDiffers, redesignWaiting } from "../src/lib/redesign";
-import { aimBlocks, announcePublish, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, lastDevDesign, liveCounts, maybeAutoJudge, newProjectBlock, resumeProject, slotCounts, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom, waitingCounts } from "../src/lib/loop";
+import { aimBlocks, announcePublish, asksFirstChannel, pausedDaily, createGate, earlyJudgeDue, getProject, judgePrompt, lastDevDesign, liveCounts, markSpreadBase, maybeAutoJudge, newProjectBlock, resumeProject, slotCounts, spreadJudgeAtMs, spreadMadeToday, spreadResult, spreadRoom, waitingCounts } from "../src/lib/loop";
 
 const add = (opts: { stage?: string; aim?: string | null; publishedDaysAgo?: number; createdDaysAgo?: number } = {}) =>
   Number(db().prepare(`INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at, created_at)
@@ -122,6 +122,44 @@ test("広がる: シェアの線を 0 にすると、遊んだ人だけで見る
     const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
     db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, 'site', '', 50, 40)").run(many, today);
     assert.deepEqual(spreadResult(getProject(many)!), { plays: 280, shares: 0, hit: false });
+  } finally {
+    saveSettings({ spreadHitPlays: before.spreadHitPlays, spreadHitShares: before.spreadHitShares });
+  }
+});
+
+test("広がる: シェアの線が 0 なら、訪問と利用率では当たりにしない（利用率が目標の半分以上なら AI が判断するのは同じ。PR #475 の ai-review の指摘）", async () => {
+  const before = getSettings();
+  saveSettings({ fullAuto: true, spreadHitPlays: 300, spreadHitShares: 0 });
+  try {
+    // 訪問21人・遊んだ人11人（52%）: シェアの線があれば当たりだが、遊んだ人だけで見るので当たりにしない
+    const high = add({ publishedDaysAgo: 4 });
+    metrics(high, 21, 11, 0);
+    await maybeAutoJudge(high).catch(() => undefined);
+    assert.equal(getProject(high)!.spread_hit, 0);
+    assert.equal(getProject(high)!.stage, "live");
+    assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'spread-mid'").get(high) as { message: string }).message, /当たりの基準（遊んだ人300人以上）に届かなかった/);
+  } finally {
+    saveSettings({ fullAuto: before.fullAuto, spreadHitPlays: before.spreadHitPlays, spreadHitShares: before.spreadHitShares });
+  }
+});
+
+test("広がる: 回ってきて遊んだ人は、遊んだ人と同じ区間で引く（起点と同じ日の、起点より前の分は引かない。PR #475 の ai-review の指摘）", () => {
+  const before = getSettings();
+  saveSettings({ spreadHitPlays: 300, spreadHitShares: 0 });
+  try {
+    const id = add({ publishedDaysAgo: 4 });
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+    // 起点の前に、回ってきて40人が遊んだ
+    metrics(id, 50, 40, 0);
+    db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, 'site', '', 50, 40)").run(id, today);
+    db().prepare("UPDATE projects SET judged_at = datetime('now', '-1 minute') WHERE id = ?").run(id);
+    markSpreadBase(id);
+    // 起点のあと、外から320人が遊んだ（回ってきた人は増えていない）
+    db().prepare("UPDATE metrics SET visits = 450, signups = 360 WHERE project_id = ?").run(id);
+    assert.deepEqual(spreadResult(getProject(id)!), { plays: 320, shares: 0, hit: true });
+    // 起点のあとに回ってきた人は引く
+    db().prepare("UPDATE lp_channel_days SET conv = 70 WHERE project_id = ?").run(id);
+    assert.deepEqual(spreadResult(getProject(id)!), { plays: 290, shares: 0, hit: false });
   } finally {
     saveSettings({ spreadHitPlays: before.spreadHitPlays, spreadHitShares: before.spreadHitShares });
   }
