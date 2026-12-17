@@ -13,6 +13,17 @@ import { AIMS, AIM_KEYS, aimWeightsOf, isAim, type Aim } from "./aims";
 //   （伸びていない案件の判断を、あとから先に延ばせないように）。前に調整した訪問の人数（judge_visits）は使わない
 // - 基準の見直しは、週の定例会議でAIが提案箱に出し、運営者が設定の画面で変える（AIは設定を書き換えない）
 
+// 「広がる」の当たりの線の文（12/17 に運営者が決めた。シェアは作品の種類で付きやすさが違うので、シェアの線を 0 にすると、遊んだ人だけで見る）
+// ijo: 「以上」を付けて、か の後ろに「、」を入れる書き方（判断の材料の文）
+export const spreadHitLine = (s: Pick<Settings, "spreadHitPlays" | "spreadHitShares">, ijo = false): string =>
+  ijo ? `遊んだ人${s.spreadHitPlays}人以上${s.spreadHitShares > 0 ? `か、シェア${s.spreadHitShares}件以上` : ""}` : `遊んだ人${s.spreadHitPlays}人${s.spreadHitShares > 0 ? `かシェア${s.spreadHitShares}件` : ""}`;
+// 訪問と利用率でも当たりにするか。シェアの線を 0 にしたときは、遊んだ人だけで見るので、利用率では当たりにしない
+// （当たらなかったときに、利用率が目標の半分以上なら AI の判断に回すのは変えない）
+export const spreadRateHits = (s: Pick<Settings, "spreadHitShares">): boolean => s.spreadHitShares > 0;
+// 利用率で当たりにするときだけ付ける「か、訪問N人以上で利用率X%以上」
+export const spreadRateHitText = (s: Pick<Settings, "spreadHitShares" | "spreadMinVisits">, rateLabel: string, targetPct: number): string =>
+  spreadRateHits(s) ? `か、訪問${s.spreadMinVisits}人以上で${rateLabel}${targetPct}%以上` : "";
+
 export const AIM_JUDGE_KEYS = {
   spread: { days: "judgeDaysSpread" },
   useful: { days: "judgeDaysUseful" },
@@ -113,7 +124,7 @@ export function capacityBasis(s: JudgeSettings & Pick<Settings, "aimSpread" | "a
 export function aimJudgeLine(s: JudgeSettings & Pick<Settings, "spreadJudgeDays" | "spreadHitPlays" | "spreadHitShares" | "spreadMinVisits" | "targetUseRate">): string {
   return AIM_KEYS.map((a) => {
     const b = aimBasis(a, s);
-    if (a === "spread") return `${AIMS[a].label} 公開から${s.spreadJudgeDays}日で遊んだ人${s.spreadHitPlays}人かシェア${s.spreadHitShares}件か、訪問${s.spreadMinVisits}人以上で利用率${Math.round(s.targetUseRate * 100)}%以上（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問${b.visits}人か${b.days}日）`;
+    if (a === "spread") return `${AIMS[a].label} 公開から${s.spreadJudgeDays}日で${spreadHitLine(s)}${spreadRateHitText(s, "利用率", Math.round(s.targetUseRate * 100))}（当たらなくても利用率が目標の半分以上ならAIが判断。当たったあとは 訪問${b.visits}人か${b.days}日）`;
     return `${AIMS[a].label} 訪問${b.visits}人か${b.days}日（${a === "demand" ? "登録" : "利用"}が0か${a === "demand" ? "登録率" : "利用率"}が目標の半分未満なら${earlyJudgeDays(b.days)}日。${cutoffText(s)}）`;
   }).join(" / ");
 }
