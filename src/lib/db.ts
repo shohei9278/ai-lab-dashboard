@@ -1105,7 +1105,25 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   // 投稿の専用リンクから来た人の、日ごとの訪問・利用（JSON の {"YYYY-MM-DD": [訪問, 利用]}。日本時間の日。試しを数える日の中だけで数えるため。提案箱 #221。取り込むたびに作り直す）
   ["sns_posts", "day_counts", "TEXT"],
   ["sns_posts", "media", "TEXT"], // 投稿に付けたもの（video = 遊ぶ様子の動画 / image = 静止画 / none = 文字だけ / 空 = 記録なし）。効いた手の集計の添付の型の軸（提案箱 #175）。列を足すとき、前の投稿を記録から埋められる範囲で埋める（backfillPostMedia）
+  // 決まりの変更で、当たりの印（spread_hit・growth_phase）を外した日時（UTC）。列を足すとき、#90・#100 の印を外す（clearOldHits。projects のほかの列を足したあとに動かすため、いちばん最後に置く）
+  ["projects", "hit_cleared_at", "TEXT"],
 ];
+
+// 「広がる」の当たりの線を「遊んだ人300人（回ってきた人は数えない）」にしたとき（PR #475）、前の線で当たりになっていたが、新しい線に大きく届かない2件の印を外す
+// （12/17 に運営者が決めた。#90 は遊んだ人27人で利用率で、#100 は21人のうち18人が公開サイトの中で回ってきた人で当たりになっていた。
+// 当たりのままだと、ねらい・ジャンルの成績と教訓で「うまくいった例」に数えられる）。判定前（空）に戻すので、次の判定の日に新しい線で判定し直す
+// 本番の案件だけに効くように、番号と題名の両方で選ぶ
+const OLD_HITS: [number, string][] = [[90, "本番一発テーブルクロス引き%"], [100, "暴走ろくろ陶芸%"]];
+function clearOldHits(conn: Database.Database) {
+  const pick = conn.prepare("SELECT id FROM projects WHERE id = ? AND title LIKE ? AND (spread_hit = 1 OR growth_phase = 1)");
+  const clear = conn.prepare("UPDATE projects SET spread_hit = NULL, growth_phase = 0, hit_cleared_at = datetime('now') WHERE id = ?");
+  const log = conn.prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'system', 'hit-cleared', ?)");
+  for (const [id, title] of OLD_HITS) {
+    if (!pick.get(id, title)) continue;
+    clear.run(id);
+    log.run(id, "「広がる」の当たりの線を「遊んだ人300人（公開サイトの中で回ってきた人は数えない）」にしたので、前の線で付いた当たりの印を外しました（運営者が決めた）。次の判定の日に、新しい線で判定し直します");
+  }
+}
 
 export function addColumns(conn: Database.Database) {
   // 提案箱は、計画のない提案（定例会議）も入るので plan_id を空にできるようにした。空の表のときだけ作り直す
@@ -1129,6 +1147,7 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
         if (table === "viral_posts" && column === "shot_by") conn.exec("UPDATE viral_posts SET page_shot = NULL WHERE page_shot = 0");
         if (table === "sns_posts" && column === "media") backfillPostMedia(conn);
         if (table === "sns_posts" && column === "impressions_by_hand") conn.exec("UPDATE sns_posts SET impressions_by_hand = 1 WHERE impressions IS NOT NULL");
+        if (table === "projects" && column === "hit_cleared_at") clearOldHits(conn);
       })();
     }
   }
@@ -1547,6 +1566,7 @@ export type ProjectRow = {
   growth_phase: number;
   spread_base_plays: number; // 「広がる」の判定の起点の累計（遊んだ人・シェア）
   spread_base_shares: number;
+  hit_cleared_at: string | null; // 決まりの変更で当たりの印を外した日時（UTC）
   spread_base_roamed: number | null; // 起点のときの、回ってきて遊んだ人の累計
   spread_base_at: string | null; // 上の累計を覚えた日時（UTC）
   spread_hit: number | null; // 「広がる」の判定の結果（1 当たり / 0 当たらず）
