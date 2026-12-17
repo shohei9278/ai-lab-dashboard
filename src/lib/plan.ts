@@ -28,7 +28,7 @@ import { addResearch, researchText, runResearch } from "./research";
 import { maskHandles } from "./viewer";
 import { doneEffectsText } from "./effects";
 import { LESSON_USE_RULE, lessonsJson, recordLessonUses } from "./lessons";
-import { aimJudgeLine } from "./judgeBasis";
+import { aimJudgeLine, spreadHitLine } from "./judgeBasis";
 import { CHECK_METRICS, checkJson, checkRule, improveChecksText, metricsFor, saveCheck, type ImproveCheck } from "./improveCheck";
 import { waitsText } from "./waits";
 import { decisionsText } from "./meetings";
@@ -413,7 +413,7 @@ export function spreadWaitText(live: ProjectRow[]): string {
     const r = spreadResult(p);
     return `- #${p.id} ${p.title}: 判定 ${jstDateTime(utcText(times.get(p.id)!))}・今 遊んだ人${r.plays}人・シェア${r.shares}件`;
   });
-  return `判定を待つ「広がる」の案件（判定の日時に、判定の起点からの遊んだ人${s.spreadHitPlays}人以上かシェア${s.spreadHitShares}件以上なら当たり。届かなければ集客お休み。試しが開いている間は、試しの判定日時まで待つ）:\n${lines.join("\n") || "（なし）"}`;
+  return `判定を待つ「広がる」の案件（判定の日時に、判定の起点からの${spreadHitLine(s, true)}なら当たり。届かなければ集客お休み。試しが開いている間は、試しの判定日時まで待つ）:\n${lines.join("\n") || "（なし）"}`;
 }
 
 function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: HotProject[] = [], startedAt = Date.now(), roaming: RoamingProject[] = []): string {

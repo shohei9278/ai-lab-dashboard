@@ -45,7 +45,7 @@ import { trendsText } from "./trends";
 import { withIllustration } from "./illustration";
 import { buildPage, checkGivenPage, judgePages, PageRuleError, pageTexts, staticPageIssues, TOOL_PAGE_HTML_RULES, type PageCheck } from "./freePage";
 import { funnelText, spreadPlayNote } from "./funnel";
-import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineFor, cutoffText, earlyJudgeDays, judgeAim, judgeBasis, parseJudgeAdjust, unreachedVisits } from "./judgeBasis";
+import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineFor, cutoffText, earlyJudgeDays, judgeAim, judgeBasis, parseJudgeAdjust, spreadHitLine, unreachedVisits } from "./judgeBasis";
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
@@ -3075,7 +3075,7 @@ ${improveOk ? `- improve: 訪問者は来ているが、${c.noun}につながっ
     ? `\n今回は、公開（または前回の判断・集客の再開）から${earlyJudgeDays(judgeBasis(p, s).days)}日たっても${c.noun}が0か、公開からの${c.rate}が目標の半分未満なので、日数の目安（${judgeBasis(p, s).days}日）を待たずに早めに判断する。訪問が少ないなら「届いていない」だけかもしれないので、まず届け方の問題（rethink）か、届いているのに反応がない（kill・improve）かを見分けること。訪問が判断の基準（${judgeBasis(p, s).visits}人）に届いていない間の kill は、公開から${UNREACHED_AUTO_KILL_DAYS}日たって「届かなかった」（訪問がごく少ない）場合だけ自動で実行され、それ以外は人の判断に回る。${cutoffText(s)}になり、この判断は待たない（打ち切り）ので、それまでに届かせる手（rethink など）を選ぶか、見込みがなければ kill を選ぶこと。${FIRST_CHANNEL_NOTE}${rethinkOk ? "" : `\nこの案件はすでに集客の見直しを${p.rethink_count}回している（${MAX_RETHINK}回まで）。rethink は選べない。届け方を変えても届かないなら、kill を選ぶ（「届かなかった」として記録される）。`}`
     : "";
   const spreadNote = trigger === "spread"
-    ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上か、訪問${s.spreadMinVisits}人以上で${c.rate}${(targetRate(p.kind, s) * 100).toFixed(0)}%以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`
+    ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で、当たりの基準（${spreadHitLine(s, true)}か、訪問${s.spreadMinVisits}人以上で${c.rate}${(targetRate(p.kind, s) * 100).toFixed(0)}%以上）を超えたので判断する。広がっているので kill は選ばない。役に立つかではなく、もっと遊ばれ・シェアされるか（結果を見せたくなる工夫・次も遊びたくなる工夫）で考える。`
     : trigger === "spread-mid"
     ? `\n今回は、ねらいが「広がる」（遊び・ネタで、見た人が触ってシェアし、フォロワーが増える）の案件が、公開（または前回の判断）から${s.spreadJudgeDays}日で当たりの基準には届かなかったが、${c.rate}が目標の半分（${(targetRate(p.kind, s) * RATE_LOW_RATIO * 100).toFixed(0)}%）以上あるので、撤退と決めずに判断する。来た人がどれだけ遊んだか（${c.rate}）と、シェアされない理由を見て、遊ばれ・シェアされる見込みがあるかで考える。`
     : "";
@@ -4571,7 +4571,7 @@ export async function maybeAutoJudge(projectId: number) {
       return true;
     }
     db().prepare("UPDATE projects SET spread_hit = 0 WHERE id = ?").run(projectId);
-    const missed = `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件・${rateNote}で、当たりの基準（遊んだ人${s.spreadHitPlays}人以上か、シェア${s.spreadHitShares}件以上か、利用率${(target * 100).toFixed(0)}%以上）に届かなかった`;
+    const missed = `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件・${rateNote}で、当たりの基準（${spreadHitLine(s, true)}か、利用率${(target * 100).toFixed(0)}%以上）に届かなかった`;
     // 当たらなくても、利用率が目標の半分以上なら、撤退と決めずにふだんの判断（AI）に回す（12/5 に運営者が決めた）
     if (rate >= target * RATE_LOW_RATIO) {
       logEvent(projectId, "system", "spread-mid", `${missed}が、利用率が目標の半分以上あるので、撤退と決めずにAIが判断します${spreadPlayNote(p)}`);
@@ -4808,9 +4808,15 @@ export function spreadResult(p: ProjectRow): { plays: number; shares: number; hi
   const s = getSettings();
   const t = spreadTotals(p.id);
   const base = spreadBase(p);
-  const plays = Math.max(0, t.plays - base.plays);
+  // 公開サイトの中で、ほかの作品から回ってきて遊んだ人は除く（その作品自身が広がった数ではないため。#78 は #86 が跳ねた日に、回ってきた人で当たりになった。
+  // #460 で朝会の「当たりの兆し」から除いたのと同じ考え。12/17 に運営者が決めた）。流入元の記録がない日の分は、除けないのでそのまま
+  const since = spreadSince(p);
+  const sinceDay = since ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(`${since.replace(" ", "T")}Z`)) : "0000-00-00";
+  const roamed = db().prepare("SELECT COALESCE(SUM(conv), 0) FROM lp_channel_days WHERE project_id = ? AND channel = 'site' AND day >= ?").pluck().get(p.id, sinceDay) as number;
+  const plays = Math.max(0, t.plays - base.plays - roamed);
   const shares = Math.max(0, t.shares - base.shares);
-  return { plays, shares, hit: plays >= s.spreadHitPlays || shares >= s.spreadHitShares };
+  // シェアの線が 0 なら、シェアは見ない（作品の種類で付きやすさが違うため。12/17 に運営者が決めた）
+  return { plays, shares, hit: plays >= s.spreadHitPlays || (s.spreadHitShares > 0 && shares >= s.spreadHitShares) };
 }
 
 // 「広がる」で当たらなかった案件を、承認なしで集客お休みにする（ページは公開したまま遊べる。宣伝・判断・改善を止める。再開日は決めない）

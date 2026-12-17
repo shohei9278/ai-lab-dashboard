@@ -107,6 +107,26 @@ test("広がる: 遊んだ人かシェアのどちらかが基準以上なら当
   assert.equal(spreadResult(getProject(b)!).hit, true);
 });
 
+test("広がる: シェアの線を 0 にすると、遊んだ人だけで見る。公開サイトの中でほかの作品から回ってきて遊んだ人は数えない（12/17 に運営者が決めた）", () => {
+  const before = getSettings();
+  saveSettings({ spreadHitPlays: 300, spreadHitShares: 0 });
+  try {
+    // シェアが多くても、遊んだ人が300人に届かなければ当たりにしない
+    const shared = add();
+    metrics(shared, 200, 150, 20);
+    assert.deepEqual(spreadResult(getProject(shared)!), { plays: 150, shares: 20, hit: false });
+    const many = add();
+    metrics(many, 400, 320, 0);
+    assert.equal(spreadResult(getProject(many)!).hit, true);
+    // 遊んだ人320人のうち、公開サイトの中で回ってきて遊んだ人が40人なら、280人で当たりにしない
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+    db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, 'site', '', 50, 40)").run(many, today);
+    assert.deepEqual(spreadResult(getProject(many)!), { plays: 280, shares: 0, hit: false });
+  } finally {
+    saveSettings({ spreadHitPlays: before.spreadHitPlays, spreadHitShares: before.spreadHitShares });
+  }
+});
+
 test("広がる（PR #85 の ai-review の指摘）: 集客に戻したら、戻したあとの遊んだ人とシェアだけで次の判定をする", async () => {
   const id = add({ publishedDaysAgo: 4 });
   metrics(id, 80, 9, 2);
