@@ -572,16 +572,17 @@ test("試し（提案箱 #221）: 投稿分は数える日の中だけで数え�
     .run(a, `window-${a}`, utcText(night), JSON.stringify({ [DAY0]: [4, 1], [w.from]: [3, 1], "2099-01-01": [5, 5] }));
   const s = trialStats(t);
   // 全体は数える日の10人。投稿分は数える日の3人だけ（累計12人ではない）で、それ以外は7人（前は 10−12 で0に押しつぶされていた）
-  assert.deepEqual([s.visits, s.postVisits, s.postConversions, s.otherVisits, s.sameVisits, s.sameConversions], [10, 3, 1, 7, 4, 1]);
+  // 数える日の外（投稿の当日の4人と、数える日のあとの5人）は別に出す（中と外を足すと累計と同じ。PR #474 の ai-review の指摘）
+  assert.deepEqual([s.visits, s.postVisits, s.postConversions, s.otherVisits, s.sameVisits, s.sameConversions], [10, 3, 1, 7, 9, 6]);
   assert.deepEqual(s.posts.map((p) => [p.visits, p.conversions]), [[3, 1]]);
   assert.equal(trialSplitText(s, { visits: s.postVisits, conversions: s.postConversions }, "", { visits: s.sameVisits, conversions: s.sameConversions }),
-    "うち、この間の投稿の専用リンクから: 訪問3・利用1／それ以外: 訪問7・利用1／投稿の当日など（数える日の外）: 訪問4・利用1");
+    "うち、この間の投稿の専用リンクから: 訪問3・利用1／それ以外: 訪問7・利用1／投稿の当日など（数える日の外）: 訪問9・利用6");
   // 日ごとの記録がまだない投稿（取り込みの前）は、今までどおり累計で数える
   db().prepare("UPDATE sns_posts SET day_counts = NULL WHERE code = ?").run(`window-${a}`);
   assert.equal(trialStats(t).postVisits, 12);
 });
 
-test("試し（提案箱 #221）: 判定に回したときに、数える日の外の投稿分も残す。投稿分が数える日の外にしかなくても、win を「はっきりしない」にしない（今より厳しくしない）", () => {
+test("試し（提案箱 #221）: 判定に回したときに、数える日の外の投稿分も残す。投稿分が数える日の外（当日・あと）にしかなくても、win を「はっきりしない」にしない（今より厳しくしない）", () => {
   db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks");
   const a = live("当日だけ");
   addTrials(1, [{ project_id: a, question: "投稿で人が来るか", change: "実画面を見せる投稿", metric: "visits", judge_after_hours: 24, min_visits: 5, branches: BR }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
@@ -605,4 +606,7 @@ test("投稿の日ごとの訪問・利用: その日にリンクから来た人
   const mine = [{ visitor_id: "a", day: "2026-12-01" }, { visitor_id: "a", day: "2026-12-01" }, { visitor_id: "b", day: "2026-12-01" }, { visitor_id: "a", day: "2026-12-02" }];
   const conv = [{ visitor_id: "a", day: "2026-12-02" }, { visitor_id: "z", day: "2026-12-02" }, { visitor_id: "b", day: null }];
   assert.deepEqual(postDayCounts(mine, new Set(["a", "b"]), conv), { "2026-12-01": [2, 0], "2026-12-02": [1, 1] });
+  // このリンクから初めて来た日より前の利用は、この投稿の成果に入れない（PR #474 の ai-review の指摘）
+  const later = [{ visitor_id: "c", day: "2026-12-05" }];
+  assert.deepEqual(postDayCounts(later, new Set(["c"]), [{ visitor_id: "c", day: "2026-12-03" }, { visitor_id: "c", day: "2026-12-05" }]), { "2026-12-05": [1, 1] });
 });

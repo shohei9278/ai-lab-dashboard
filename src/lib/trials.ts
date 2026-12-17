@@ -25,7 +25,7 @@ export type TrialRow = {
   verdict: "win" | "lose" | "unclear" | null; result: string | null; decided_at: string | null; decided_by: string | null;
   final_visits: number | null; final_conversions: number | null;
   final_post_visits: number | null; final_post_conversions: number | null; // 判定に回したとき（閉じたとき）の、この間の投稿の専用リンクからの訪問・利用（提案箱 #161）
-  // 判定に回したとき（閉じたとき）の、数える日より前（投稿の当日など）の投稿の専用リンクからの訪問・利用（提案箱 #221。前からある試しは空）
+  // 判定に回したとき（閉じたとき）の、数える日の外（投稿の当日など）の投稿の専用リンクからの訪問・利用（提案箱 #221。前からある試しは空）
   final_same_visits?: number | null; final_same_conversions?: number | null;
   // 1: 宣伝の投稿を評価する試し（判定に回したときに、同じ朝会の同じ案件の宣伝の投稿が済んでいた）。0: 直しだけの試し。空: 判定に回していない・前からある試し
   // 判定に回したことの印も兼ねる（final_post_visits と一緒に入れる。PR #320 の ai-review の指摘）
@@ -118,7 +118,8 @@ export function trialWindow(t: Pick<TrialRow, "started_at" | "judge_at" | "legac
 // 全体の数字だけだと、投稿の効果と、ほかの流入（検索・別の紹介など）を分けられないため（提案箱 #161）
 // 投稿分（postVisits・postConversions・posts）は、全体と同じ数える日（from〜to）の中だけで数える（提案箱 #221。前は投稿からの全期間の累計で、
 // 夜の投稿の当日の訪問が投稿分にだけ入り、「それ以外＝全体−投稿分」が実際より小さく出ていた）
-// 数える日より前（投稿の当日など）の投稿の専用リンクからの分は、sameVisits・sameConversions に分けて出す。数える日のあとの分は、どちらにも入れない
+// 数える日の外（投稿の当日など数える日より前と、数える日のあと）の投稿の専用リンクからの分は、sameVisits・sameConversions に分けて出す
+// （数える日の中と外を足すと、今までの累計と同じになる。投稿分が0の win を unclear にする決まりを、今より厳しくしないため。PR #474 の ai-review の指摘）
 // 日ごとの記録（sns_posts.day_counts）がまだない投稿（取り込みの前）は、今までどおり全期間の累計を投稿分にする
 export type TrialStats = { visits: number; conversions: number; postVisits: number; postConversions: number; sameVisits: number; sameConversions: number; otherVisits: number; otherConversions: number; posts: { platform: string; angle: string; visits: number; conversions: number; cumulative?: boolean }[] };
 export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "started_at" | "judge_at" | "legacy_clock">): TrialStats {
@@ -134,7 +135,7 @@ export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "star
     if (!days) return { platform: r.platform, angle: r.angle, visits: r.visits, conversions: r.conversions, cumulative: true };
     let v = 0, c = 0;
     for (const [d, [dv, dc]] of Object.entries(days)) {
-      if (d >= w.from && d <= w.to) { v += dv; c += dc; } else if (d < w.from) { sameVisits += dv; sameConversions += dc; }
+      if (d >= w.from && d <= w.to) { v += dv; c += dc; } else { sameVisits += dv; sameConversions += dc; }
     }
     return { platform: r.platform, angle: r.angle, visits: v, conversions: c };
   });
@@ -153,7 +154,7 @@ const dayCountsOf = (raw: string | null): Record<string, [number, number]> | nul
   }
 };
 // 投稿分とそれ以外の内訳の文（判定に回した試し・終わった試しは、残した判定の時点の投稿分で書く）
-// same: 数える日より前（投稿の当日など）の投稿の専用リンクからの分。あれば別に書く（数える日の外なので、全体にもそれ以外にも入らない。提案箱 #221）
+// same: 数える日の外（投稿の当日など）の投稿の専用リンクからの分。あれば別に書く（数える日の外なので、全体にもそれ以外にも入らない。提案箱 #221）
 export function trialSplitText(total: { visits: number; conversions: number }, post: { visits: number; conversions: number }, at = "", same?: { visits: number; conversions: number }): string {
   const outside = same && (same.visits || same.conversions) ? `／投稿の当日など（数える日の外）: 訪問${same.visits}・利用${same.conversions}` : "";
   return `うち、この間の投稿の専用リンクから: 訪問${post.visits}・利用${post.conversions}${at}／それ以外: 訪問${Math.max(0, total.visits - post.visits)}・利用${Math.max(0, total.conversions - post.conversions)}${outside}`;
@@ -174,7 +175,7 @@ export const keptStats = (t: KeptCols): KeptStats | null =>
     : null;
 const readKept = (id: number) => db().prepare("SELECT final_visits, final_conversions, final_post_visits, final_post_conversions, final_same_visits, final_same_conversions FROM plan_trials WHERE id = ?").get(id) as KeptCols | undefined;
 // 見る数字のうち、投稿の専用リンクから来た分（判定の時点に残したもの）。残していなければ null
-// 数える日より前（投稿の当日など）の分も足す（投稿分が0の win を unclear にする決まりを、数える日の中だけにして今より厳しくしないため。提案箱 #221）
+// 数える日の外（投稿の当日など）の分も足す（中と外の合計は今までの累計と同じで、投稿分が0の win を unclear にする決まりを、今より厳しくしないため。提案箱 #221）
 export const postMetricCount = (t: Pick<TrialRow, "metric" | "final_post_visits" | "final_post_conversions" | "final_same_visits" | "final_same_conversions">): number | null => {
   const post = t.metric === "conversions" ? t.final_post_conversions : t.final_post_visits;
   return post === null ? null : post + ((t.metric === "conversions" ? t.final_same_conversions : t.final_same_visits) ?? 0);
@@ -345,7 +346,9 @@ export function trialsText(due: TrialRow[], now = Date.now()): string {
     // 投稿ごとの訪問・成果は、判定日時のあとも増える累計なので、判定に回した試しには渡さない。どの投稿をしたかだけを渡す（PR #275 の ai-review の指摘）
     // 時刻ではなく判定に回したかで見る（前からある試しは、判定日時の少し前から判定に回すため）
     const ended = dueIds.has(t.id);
-    const posts = s.posts.map((p) => `${p.platform}「${p.angle.slice(0, 30)}」${ended ? "" : `訪問${p.visits}・成果${p.conversions}（${p.cumulative ? "今までの累計" : "数える日の中"}）`}`).join(" / ");
+    const posts = s.posts.map((p) => `${p.platform}「${p.angle.slice(0, 30)}」${ended ? "" : `訪問${p.visits}・成果${p.conversions}（${p.cumulative ? "今までの累計" : "数える日の中"}）`}`).join(" / ")
+      // 判定前も、数える日の外の投稿分があれば添える（PR #474 の ai-review の指摘）
+      + (!ended && (s.sameVisits || s.sameConversions) ? `（ほかに、投稿の当日など数える日の外: 訪問${s.sameVisits}・成果${s.sameConversions}）` : "");
     // 判定に回した試しは、判定に回した時点の投稿分で、投稿から来た分とそれ以外を分けて渡す（投稿ごとの累計は出さないまま。提案箱 #161）
     // 全体の数字も、判定に回した時点（下限を確かめたとき）に残した値で渡す（持ち越したあとの訂正で、全体と投稿分の時点がずれないように。PR #320 の ai-review の指摘）
     const kept = ended ? keptStats(readKept(t.id) ?? t) : null;

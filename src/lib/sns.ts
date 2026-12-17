@@ -178,9 +178,15 @@ const PLATFORM_LABEL: Record<string, string> = { x: "X", threads: "Threads", blu
 // 日ごとの訪問・利用（day_counts）: その日にそのリンクから来た人の数と、その投稿から来た人のうちその日に登録・利用した人の数（試しを数える日の中だけで数えるため。提案箱 #221）
 export function postDayCounts(mine: { visitor_id: string; day?: string | null }[], visitors: Set<string>, conv: { visitor_id?: string | null; day?: string | null }[]): Record<string, [number, number]> {
   const v = new Map<string, Set<string>>();
-  for (const x of mine) if (x.day) v.set(x.day, (v.get(x.day) ?? new Set()).add(x.visitor_id));
+  // その人が、このリンクから初めて来た日（それより前の利用は、この投稿の成果に入れない。PR #474 の ai-review の指摘）
+  const first = new Map<string, string>();
+  for (const x of mine) {
+    if (!x.day) continue;
+    v.set(x.day, (v.get(x.day) ?? new Set()).add(x.visitor_id));
+    if (!first.has(x.visitor_id) || x.day < first.get(x.visitor_id)!) first.set(x.visitor_id, x.day);
+  }
   const c = new Map<string, Set<string>>();
-  for (const x of conv) if (x.day && x.visitor_id && visitors.has(x.visitor_id)) c.set(x.day, (c.get(x.day) ?? new Set()).add(x.visitor_id));
+  for (const x of conv) if (x.day && x.visitor_id && visitors.has(x.visitor_id) && first.has(x.visitor_id) && x.day >= first.get(x.visitor_id)!) c.set(x.day, (c.get(x.day) ?? new Set()).add(x.visitor_id));
   const out: Record<string, [number, number]> = {};
   for (const d of [...new Set([...v.keys(), ...c.keys()])].sort()) out[d] = [v.get(d)?.size ?? 0, c.get(d)?.size ?? 0];
   return out;

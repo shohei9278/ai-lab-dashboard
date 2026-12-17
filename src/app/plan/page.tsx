@@ -92,7 +92,7 @@ export default async function PlanPage() {
                   </div>
                   {/* 投稿から来た分とそれ以外の内訳（提案箱 #161）。判定に回した・終えた試しは、判定の時点の投稿分で出す */}
                   {st ? (
-                    <div className="num text-xs text-muted">{trialSplitText(st, { visits: st.postVisits, conversions: st.postConversions }, "（数える日の中）", { visits: st.sameVisits, conversions: st.sameConversions })}</div>
+                    <div className="num text-xs text-muted">{trialSplitText(st, { visits: st.postVisits, conversions: st.postConversions }, st.posts.some((p) => p.cumulative) ? "（日ごとの記録の前の投稿は、今までの累計を含む）" : "（数える日の中）", { visits: st.sameVisits, conversions: st.sameConversions })}</div>
                   ) : kept ? (
                     <div className="num text-xs text-muted">{trialSplitText(kept, { visits: kept.postVisits, conversions: kept.postConversions }, "（判定の時点）", { visits: kept.sameVisits, conversions: kept.sameConversions })}</div>
                   ) : null}
