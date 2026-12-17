@@ -1549,30 +1549,28 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     const pi = staticPageIssues(pageHtml, true);
     if (pi.length) throw new Error(`まわりのページ（page）が決まりに合わないため入れられません: ${pi.join(" / ")}`);
   }
+  // 案件の説明を書き直せるのは、直す指示のあるとき（直して遊び方・仕組みが変わったとき）だけ。最初に作るときは、案件の説明（アイデア）が目的なので変えない（PR #469 の ai-review の指摘）
+  const fixing = !!(JSON.parse(a.payload ?? "{}") as { instruction?: string | null }).instruction?.trim();
+  if (solution !== undefined && !fixing) throw new Error("案件の説明（lab-page の solution）は、直す指示で遊び方・仕組みが変わったときだけ書き直せます。最初に作るときは添えないでください");
+  const newSolution = solution !== undefined && solution !== p.solution ? solution : undefined;
   db().prepare("UPDATE approvals SET status = 'approved', comment = ?, decided_at = datetime('now') WHERE id = ?").run(`${by} で作ったツールを入れた`, approvalId);
   // 台本を入れ替える（台本なしで入れ直したら消す）。取り込みが失敗したら前の台本に戻す
   const undoPlay = replacePlayScript(p.id, t, given);
   const undoAi = replaceAiSpec(p.id, t, aiSpec);
   const undoShared = replaceGateSpec("shared", p.id, t, sharedSpec);
-  // 案件の説明を、今のツールに合わせて書き換える（12/17 に運営者が決めた。#102 で、直す指示でツールの遊び方を変えたあとも案件の説明が最初の案のままで、
-  // ツールのチェックが「目的とずれている」と誤って止めた。案件の説明を書き換える仕組みがなかった）。取り込みが失敗したら元に戻す
-  const oldSolution = p.solution;
-  const changedSolution = solution !== undefined && solution !== p.solution;
-  if (changedSolution) db().prepare("UPDATE projects SET solution = ?, updated_at = datetime('now') WHERE id = ?").run(solution, p.id);
-  const undoSolution = () => { if (changedSolution) db().prepare("UPDATE projects SET solution = ? WHERE id = ? AND solution = ?").run(oldSolution, p.id, solution); };
-  logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}${pageTexts ? `。紹介ページの文（${pageFieldsText(pageTexts)}）も添えました` : ""}${pageHtml ? `。まわりのページ（${(pageHtml.length / 1000).toFixed(1)}千文字）も添えました` : ""}${changedSolution ? `。案件の説明も、今のツールに合わせて書き換えました（前: ${oldSolution.replace(/\s+/g, " ").slice(0, 80)}…）` : ""}`);
+  logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}${pageTexts ? `。紹介ページの文（${pageFieldsText(pageTexts)}）も添えました` : ""}${pageHtml ? `。まわりのページ（${(pageHtml.length / 1000).toFixed(1)}千文字）も添えました` : ""}${newSolution ? "。案件の説明の書き直しも添えました（版ができたら書き換えます）" : ""}`);
   const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null; improve?: { plan?: ImproveCheck }; plan_task_id?: number };
   const instruction = payload.instruction ?? undefined;
+  // 案件の説明の書き直し（あれば。12/17 に運営者が決めた）は、版ができたときに書き換える（buildToolVersion。取り込みの途中で、ほかの処理に新しい説明を見せない）
   // 朝の計画の直し（improveByRoutine）なら、チェックを通れば人の承認なしで差し替える
   // 頼んだ朝の計画の予定の番号（plan_task_id）も渡し、公開できたらその予定を「済み」にする（提案箱 #184）
   const improve = payload.improve?.plan ? { plan: payload.improve.plan, taskId: Number.isInteger(payload.plan_task_id) ? payload.plan_task_id : undefined } : undefined;
   // 取り込みの途中（紹介ページづくり・チェックなど）で失敗したら、開発待ちに戻す（同じHTMLをもう一度入れられるように。作り直しにはしない）
-  return prepareLp(p.id, instruction, { toolHtml: t, page: pageTexts, pageHtml, keepCore: !!p.lp, auto: p.mode === "auto" && !p.public_slug, improve }).catch((e) => {
+  return prepareLp(p.id, instruction, { toolHtml: t, page: pageTexts, pageHtml, solution: newSolution, keepCore: !!p.lp, auto: p.mode === "auto" && !p.public_slug, improve }).catch((e) => {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
     undoPlay();
     undoAi();
     undoShared();
-    undoSolution();
     addApproval(p.id, "dev", a.proposal, `入れたツールの取り込みに失敗しました（${msg}）。同じHTMLを、もう一度ここから入れてください。`, payload);
     throw e;
   });
@@ -2484,13 +2482,13 @@ export async function switchLpCandidate(candidateId: number) {
 
 // LPを書き、チェックし、問題があれば1回だけ直す。新しい版として保存する
 // 動くツールの案件では、ツール本体も作る（改善のときは、指示がツールとページのどちらに向くかをAIの指示文に任せる）
-async function buildLpVersion(projectId: number, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string }) {
+async function buildLpVersion(projectId: number, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string }) {
   const kind = getProject(projectId)!.kind;
   const what = `${kind === "tool" ? (opts.keepTool ? "紹介ページ" : "ツール") : "LP"}を${opts.instruction || opts.keepCore ? "直して" : "作って"}います`;
   return whileBuilding(projectId, what, () => buildLpVersionNow(projectId, opts));
 }
 
-async function buildLpVersionNow(projectId: number, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string }) {
+async function buildLpVersionNow(projectId: number, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string }) {
   const p = getProject(projectId)!;
   const before = p.lp ? (JSON.parse(p.lp) as Lp) : undefined;
   if (p.kind === "tool") return buildToolVersion(p, before, opts);
@@ -2662,12 +2660,17 @@ export async function removePage(projectId: number) {
   if (now.public_slug && now.public_version === now.lp_version && now.stage !== "killed") await announcePublish(projectId);
 }
 
-async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string }) {
+async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string }) {
   const version = nextVersion(p.id);
   // ツールを今のまま使うとき（紹介ページの指摘だけを直す）は、ツールのチェックに紹介ページへの指示を渡さない（ツールで直していないと誤って指摘しないように）
   // 人が入れた画像（素材）: ツールを今のまま使うときは前の版の一覧、入れ直したツールは今の一覧（じっくり案件だけ）
   const images = opts.keepTool ? before?.tool?.images : p.deep ? toolImages(p.id) : undefined;
-  const tool = await buildTool(p, `p${p.id}-v${version}`, opts.keepTool ? undefined : opts.instruction, before?.tool?.html, opts.toolHtml, images);
+  // 作った側が案件の説明を書き直したら、ツールのチェックには、書き直す前の説明（目的）と一緒に、書き直した説明を見せる（PR #469 の ai-review の指摘）
+  // 目的は書き直す前の説明のまま見て、今回の修正指示で変えた所はずれとみなさず、指示の範囲を超えて目的が変わっていれば止める
+  const solutionNote = opts.solution ? `\n\n作った側が、この直しに合わせて案件の説明を次のように書き直した（この版を入れると、これが案件の説明になる。チェックの「ツールの目的」は書き直す前の説明）。今回の修正指示で変えた所は、目的とのずれとみなさない。修正指示の範囲を超えてツールの目的が変わっている・書き直した説明がツールと食い違っていれば指摘する:\n${opts.solution}` : "";
+  const tool = await buildTool(p, `p${p.id}-v${version}`, opts.keepTool ? undefined : opts.instruction ? `${opts.instruction}${solutionNote}` : undefined, before?.tool?.html, opts.toolHtml, images);
+  // 紹介ページ・まわりのページを作るときは、書き直した説明を使う（保存するのは版を保存するとき）
+  if (opts.solution) p = { ...p, solution: opts.solution };
   // 紹介ページの文は、ツールができてから書く（ツールの中の、うまくいかないときの文言をよくある質問に反映するため）
   // ツールを作った側が、文と見た目の全部の欄を添えたら、API の AI（LP作成）は呼ばない（12/16 に運営者が決めた。toolPage.ts）
   const given = opts.page && !missingPageFields(opts.page).length ? opts.page : undefined;
@@ -2722,7 +2725,10 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   const carried = opts.keepTool ? [] : carryGateSpecs(p, before?.tool?.html, tool.html);
   if (carried.length) logEvent(p.id, "system", "gate-carry", `前の版に添えていた${carried.map((k) => GATE_LABEL[k]).join("・")}の決まりを、第${version}版のコードにも添えました（公開の承認で確かめ直します）`);
   const conn = db();
-  conn.prepare("UPDATE projects SET lp = ?, lp_version = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(lp), version, p.id);
+  // 案件の説明の書き直しは、版と一緒に保存する（取り込みに失敗したら書き換えない）
+  const oldSolution = opts.solution ? (conn.prepare("SELECT solution FROM projects WHERE id = ?").pluck().get(p.id) as string) : null;
+  conn.prepare("UPDATE projects SET lp = ?, lp_version = ?, solution = COALESCE(?, solution), updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(lp), version, opts.solution ?? null, p.id);
+  if (opts.solution && oldSolution !== opts.solution) logEvent(p.id, "ai", "solution-update", `案件の説明を、第${version}版のツールに合わせて書き換えました（前: ${(oldSolution ?? "").replace(/\s+/g, " ").slice(0, 80)}…）`);
   conn.prepare("INSERT INTO lp_versions (project_id, version, lp, note, review, author_model, test, tool_model, tool_rewrites) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run(p.id, version, JSON.stringify(lp), opts.note, JSON.stringify(review), getSettings().loopModel, JSON.stringify(tool.test), tool.model, tool.rewrites);
   const shot = firstShotNote(tool.test);
@@ -2830,7 +2836,7 @@ export function routineFixTurn(p: Pick<ProjectRow, "id" | "kind" | "deep" | "lp"
 
 // keepTool: じっくり案件のツールを今のまま使い、紹介ページだけを作り直す（紹介ページの指摘だけを直すとき）
 // page: ツールを作った側が添えた紹介ページの文（startDevUpload が lab-page から取り出したもの。toolPage.ts）
-export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; improve?: { plan: ImproveCheck; taskId?: number } } = {}) {
+export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string; improve?: { plan: ImproveCheck; taskId?: number } } = {}) {
   const p = getProject(projectId)!;
   holdIfMissing(p);
   const current = opts.keepTool && p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
@@ -2848,7 +2854,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   const toolHtml = opts.toolHtml ?? current;
   const note = !instruction ? "最初の版" : opts.byHuman ? `あなたの指示: ${instruction}` : `指示: ${instruction}`;
   const made = current !== undefined ? "（ツールは今のまま、紹介ページだけ直した）" : toolHtml !== undefined ? "（ツールは Claude Code で作った）" : "";
-  const { lp, review, version } = await buildLpVersion(projectId, { instruction, note: `${note}${made}`, keepCore: opts.keepCore, toolHtml, keepTool: current !== undefined, page: opts.toolHtml !== undefined ? opts.page : undefined, pageHtml: opts.toolHtml !== undefined ? opts.pageHtml : undefined });
+  const { lp, review, version } = await buildLpVersion(projectId, { instruction, note: `${note}${made}`, keepCore: opts.keepCore, toolHtml, keepTool: current !== undefined, page: opts.toolHtml !== undefined ? opts.page : undefined, pageHtml: opts.toolHtml !== undefined ? opts.pageHtml : undefined, solution: opts.toolHtml !== undefined ? opts.solution : undefined });
   setStage(projectId, "lp");
   // ルーティンに頼んだ朝の計画の直しは、自動の改善と同じ決まりで、人の承認なしで差し替える（12/6 に運営者が決めた）
   // チェック（ブラウザでの自動テストを含む）を通り、その場で AI を呼ぶツールのコードが変わっていないときだけ。それ以外は、下のふだんの流れ（ルーティンに直してもらう・人の承認）

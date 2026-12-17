@@ -149,7 +149,7 @@ test("ルーティンの入口: 直すときに、今の紹介ページ（lab-pa
   assert.equal("faq" in got2 || "pains" in got2, false);
 });
 
-test("案件の説明（solution）: lab-page で書き直せる。紹介ページには入れず、入れるときに案件の説明を書き換え、取り込みに失敗したら元に戻す（#102。12/17 に運営者が決めた）", async () => {
+test("案件の説明（solution）: lab-page で書き直せる。紹介ページには入れず、直す指示のあるときだけ受け付け、版を保存するときに案件の説明を書き換える（#102。12/17 に運営者が決めた）", async () => {
   process.env.LAB_TOOL_TOKEN = LAB;
   saveSettings({ freePage: true });
   assert.deepEqual(parseToolPageTexts({ solution: " 帯1本のゲージで二塁へ投げる " }), { solution: "帯1本のゲージで二塁へ投げる" });
@@ -164,11 +164,15 @@ test("案件の説明（solution）: lab-page で書き直せる。紹介ペー�
   const text = devRequestText(projectId, "## 一言で\n雪玉", null, true);
   assert.match(text, /## 今の案件の説明（solution）\n帯2本のゲージ/);
   assert.match(text, /遊び方・仕組みが依頼文の「今の案件の説明」と変わったら、今のツールに合わせて書き直して添える/);
-  // 入れたら案件の説明を書き換え、経過に残す。取り込み（このあと AI を呼ぶので、テストでは失敗する）に失敗したら元に戻す
+  // 最初に作るとき（直す指示がない）は、案件の説明を変えさせない（PR #469 の ai-review の指摘）
+  assert.throws(() => startDevUpload(approvalId, TOOL + tag({ ...full, solution: "帯1本のゲージ" }), "Claude Code（ルーティン）", { requirePage: true }), /直す指示で遊び方・仕組みが変わったときだけ書き直せます/);
+  // 直す指示のあるときは受け付ける。案件の説明は、版を保存するときに書き換える（取り込みの途中では書き換えない。失敗したら書き換えない）
+  db().prepare("UPDATE approvals SET payload = ? WHERE id = ?").run(JSON.stringify({ design: "d", instruction: "帯を1本にする" }), approvalId);
   const job = startDevUpload(approvalId, TOOL + tag({ ...full, solution: "帯1本のゲージ" }), "Claude Code（ルーティン）", { requirePage: true });
   const solutionOf = () => db().prepare("SELECT solution FROM projects WHERE id = ?").pluck().get(projectId);
-  assert.equal(solutionOf(), "帯1本のゲージ");
-  assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'dev-upload' ORDER BY id DESC").pluck().get(projectId) as string, /案件の説明も、今のツールに合わせて書き換えました（前: 帯2本のゲージ…）/);
+  assert.equal(solutionOf(), "帯2本のゲージ");
+  assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'dev-upload' ORDER BY id DESC").pluck().get(projectId) as string, /案件の説明の書き直しも添えました（版ができたら書き換えます）/);
+  // このあと AI を呼ぶので、テストでは取り込みが失敗する。失敗したら書き換えない
   await assert.rejects(job);
   assert.equal(solutionOf(), "帯2本のゲージ");
 });
