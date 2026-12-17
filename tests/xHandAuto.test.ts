@@ -43,6 +43,11 @@ test("前に入れた「手で出す」お願いが残っていても、動画�
     assert.equal(xWaitsForHand(play), false);
     assert.equal(xWaitsForHand(image), true);
   });
+  // 画像のお願いのあとに動画のお願いが入っても、画像のお願いが残っていれば待つ（PR #473 の ai-review の指摘）
+  const both = add("spread");
+  ask(both, IMAGE);
+  ask(both, VIDEO);
+  withBuffer(() => assert.equal(xWaitsForHand(both), true));
   // お願いがない案件は待たない
   assert.equal(xWaitsForHand(add("spread")), false);
 });

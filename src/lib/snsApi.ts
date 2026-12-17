@@ -260,10 +260,11 @@ export const firstChannelAuto = (p: Pick<ProjectRow, "kind" | "aim">, firstChann
 // 前からある最初の届け方のお願い（X に手で出すとは頼んでいないもの）では止めない（PR #312 の ai-review の指摘）
 // 動画付きで自動で出せる作品は、手で出すよう頼んだお願いが残っていても待たない（firstChannelAuto。12/17 より前に入れたお願いのため）
 export function xWaitsForHand(projectId: number): boolean {
-  const r = db().prepare("SELECT how FROM plan_requests WHERE project_id = ? AND target = 'human' AND status = 'open' AND instr(COALESCE(how, ''), ?) > 0 ORDER BY id DESC LIMIT 1").get(projectId, X_HAND_NOTE) as { how: string } | undefined;
-  if (!r) return false;
+  // 返事待ちの手のお願いを全部見て、動画付きの自動の宣伝で代わりにならないお願いが1件でもあれば待つ（PR #473 の ai-review の指摘）
+  const rows = db().prepare("SELECT how FROM plan_requests WHERE project_id = ? AND target = 'human' AND status = 'open' AND instr(COALESCE(how, ''), ?) > 0").all(projectId, X_HAND_NOTE) as { how: string }[];
+  if (!rows.length) return false;
   const p = db().prepare("SELECT kind, aim FROM projects WHERE id = ?").get(projectId) as Pick<ProjectRow, "kind" | "aim"> | undefined;
-  return !(p && firstChannelAuto(p, r.how.replace(X_HAND_NOTE, "")));
+  return rows.some((r) => !(p && firstChannelAuto(p, r.how.replace(X_HAND_NOTE, ""))));
 }
 
 export const X_PLAY_PROMO_PER_WEEK = 3;
