@@ -30,7 +30,7 @@ export default async function FullPreview({ params, searchParams }: { params: Pr
     <div data-full-preview="" className="fixed inset-0 z-[100] flex flex-col bg-[color:var(--bg)]">
       <LockScroll />
       <header className="flex h-7 shrink-0 items-center gap-2 border-b border-line px-3 text-xs">
-        <Link href={back} className="shrink-0 font-bold text-accent">← 戻る</Link>
+        <Link href={back} data-full-back="" className="shrink-0 font-bold text-accent">← 戻る</Link>
         <span className="min-w-0 flex-1 truncate text-ink-2">{versionLabel(p, version)}・{p.title}</span>
       </header>
       <div className="relative min-h-0 flex-1">

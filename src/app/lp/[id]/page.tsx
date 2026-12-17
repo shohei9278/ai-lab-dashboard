@@ -40,7 +40,8 @@ export default async function LpPreview({ params, searchParams }: { params: Prom
           </span>
           <span className="flex flex-wrap gap-3">
             {/* 実機（公開ページ）と同じ大きさで開く（ここの枠は高さを決めて出すので、スマホで開くと公開ページと大きさが違う。12/17 に運営者が決めた） */}
-            {lp.tool && !cand && <Link href={`/lp/${p.id}/full${v ? `?v=${version}` : ""}`} className="text-accent underline">実機の大きさで開く</Link>}
+            {/* 版は、URL に v がなくても、いま出している版を必ず渡す（開くまでに新しい版ができても、見ていた版を開くように。PR #470 の ai-review の指摘） */}
+            {lp.tool && !cand && <Link href={`/lp/${p.id}/full?v=${version}`} className="text-accent underline">実機の大きさで開く</Link>}
             {lp.page && <Link href={query({ w: pc ? undefined : "pc" })} className="text-accent underline">{pc ? "スマホの幅で見る" : "PCの幅で見る"}</Link>}
             {!cand && hasUnpublishedVersion(p) && <Link href={`/lp/${p.id}/compare`} className="text-accent underline">公開中の版と見比べる</Link>}
             <Link href={`/projects/${p.id}`} className="text-accent underline">案件に戻る</Link>
