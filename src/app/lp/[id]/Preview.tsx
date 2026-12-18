@@ -6,9 +6,21 @@ import { splitToolPage } from "../../../../lp-site/src/lp/htmlDom";
 import { ToolPageView } from "../../../../lp-site/src/lp/ToolPageView";
 import { SHORT_SHARE_HEADING, ShortToolView } from "../../../../lp-site/src/lp/ShortToolView";
 import type { Lp } from "../../../../lp-site/src/lp/content";
+import { PreviewShareCheck } from "./PreviewShareCheck";
+
+// share: ツールの「Xでポスト」「共有」を押したときに、公開ページならどんな文が入るかを見せる（PreviewShareCheck。url は公開ページのリンク・live は公開中か）
+// 見比べの画面は2つのツールが並ぶので渡さない
+export function PreviewBody({ share, ...rest }: { lp: Lp; title: string; pc?: boolean; freePage?: boolean; share?: { url: string | null; live: boolean } }) {
+  return (
+    <>
+      <PreviewBodyInner {...rest} />
+      {rest.lp.tool && share && <PreviewShareCheck shareText={rest.lp.tool.shareText} url={share.url} live={share.live} results={rest.lp.tool.results} />}
+    </>
+  );
+}
 
 // LP・ツールの本体を、公開サイトと同じ部品で表示する（プレビューと見比べで共通）
-export function PreviewBody({ lp, title, pc = false, freePage = true }: { lp: Lp; title: string; pc?: boolean; freePage?: boolean }) {
+function PreviewBodyInner({ lp, title, pc = false, freePage = true }: { lp: Lp; title: string; pc?: boolean; freePage?: boolean }) {
   const button = <button type="button" aria-disabled title="プレビューでは押せません" className={`${lpButtonClass} cursor-default`} style={lpButtonStyle}>{lp.cta}</button>;
   // 遊び・毎日のお題のツール（short）は、公開サイトと同じく 上の細い帯 → 画面いっぱいのツール → 一行とシェア の形で出す
   // 公開サイトでは枠の高さを画面に合わせるが、プレビューは画面の中の箱なので、よくある画面の高さ（帯の分を引いたもの）に決める

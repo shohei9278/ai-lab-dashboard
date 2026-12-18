@@ -6,6 +6,8 @@ import { getProject } from "@/lib/loop";
 import { versionLabel, versionLp } from "@/lib/versions";
 import { ToolFrame } from "../../../../../lp-site/src/lp/ToolFrame";
 import { PreviewBody } from "../Preview";
+import { PreviewShareCheck } from "../PreviewShareCheck";
+import { publicUrl } from "@/lib/publish";
 import { LockScroll } from "./LockScroll";
 
 export const dynamic = "force-dynamic";
@@ -38,10 +40,11 @@ export default async function FullPreview({ params, searchParams }: { params: Pr
           // 公開ページと同じく、PC の幅ではツールの幅を max-w-3xl にして、左右に線を引く（ShortToolView の play）
           <div className="absolute inset-0 mx-auto max-w-3xl overflow-hidden border-line sm:border-x">
             <ToolFrame html={lp.tool.html} title={p.title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} fill />
+            <PreviewShareCheck shareText={lp.tool.shareText} url={publicUrl(p.id)} live={!!p.public_slug} results={lp.tool.results} />
           </div>
         ) : (
           <div className="absolute inset-0 overflow-y-auto">
-            <PreviewBody lp={lp} title={p.title} />
+            <PreviewBody lp={lp} title={p.title} share={{ url: publicUrl(p.id), live: !!p.public_slug }} />
           </div>
         )}
       </div>
