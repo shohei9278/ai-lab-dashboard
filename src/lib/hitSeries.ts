@@ -17,11 +17,11 @@ export const NEXT_WORK_HOLD_DAYS = 7;
 export const HIT_RECENT_DAYS = 14;
 // 知らせに添える、直近の1日あたりの訪問（今日を除く何日の平均か。表示だけ）
 export const SERIES_RECENT_DAYS = 3;
-// シリーズの区切り（12/15 に運営者が決めた。当たり続ける限りシリーズのシリーズが作られ続け、同じ遊びの題材替えばかりでは飽きられるため）
-// - シリーズは、元の当たりを入れて SERIES_MAX_WORKS 作まで
+// シリーズの区切り（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため）
 // - シリーズのいちばん多い日の訪問が、元の当たりのいちばん多い日の SERIES_WEAK_RATE に届かなければ、そこで打ち切る（伸びなくなった題材替えを続けない）
-// 区切ったら、シリーズの代わりに「なぜ当たったか（教訓）を使い、遊び方を変えた新作」を1件頼む（kind: "learn"。ふつうの枠で作る）
-export const SERIES_MAX_WORKS = 3;
+// - 前は「元の当たりを入れて3作まで」の上限もあったが、外した（12/18 に運営者が決めた。飽きられたかは、伸び（元の当たりの3割）で直接見える。
+//   3作目まで3割以上で当たり続けたなら、止める理由は薄い。3割の線は高く、#101 なら1日約430人を出し続けないと続かない）
+// 区切ったら、シリーズの代わりに「なぜ当たったか（教訓）を使い、遊び方を変えた新作」を1件頼む（kind: "learn"。ふつうの枠で作る。元の当たりの芯は引き継ぐ。hitCore）
 export const SERIES_WEAK_RATE = 0.3;
 // 当たりにならなかったシリーズも、公開から SERIES_OBSERVE_DAYS 日たって、いちばん多い日が元の当たりの SERIES_WEAK_RATE に届かなければ区切る（PR #444 の ai-review の指摘。
 // 前は、シリーズ自身が当たって落ちたときだけ3割を見ていて、当たらずに終わったシリーズのあと、学んだ新作の知らせが出なかった）。公開直後には区切らない
@@ -108,12 +108,29 @@ const hitLesson = (ids: number[]): string | null => {
 // 案を出す AI・採点する AI がそれぞれ芯を推測し、#102 のシリーズの採点では「走者より先に刺す競争」「捕って投げ僅差で刺す」「2段操作」と、見方がそろっていなかった）
 // 元の当たりの芯を使う（シリーズのシリーズも、元の当たりの芯を残す）。元の当たりに芯がなければ、その作品の芯
 export const HIT_CORE_MAX = 200;
-export type HitCore = { id: number; text: string; by: "ai" | "human" };
-export function hitCore(id: number): HitCore | null {
+// 学んだ新作（「#番号 から学んだ」）とそのシリーズは、学んだ元の当たりの芯を引き継ぐ（12/18 に運営者が決めた。シリーズを区切っても、芯は新しい作品につなぐ）
+// ただし、学んだ新作に運営者が芯を書いたら、そちらを使う
+// via: own = その作品（シリーズの元）の芯 / series = シリーズの元の芯 / learn = 学んだ元の当たりの芯
+export type HitCore = { id: number; text: string; by: "ai" | "human"; via: "own" | "series" | "learn" };
+const coreRow = (id: number) => db().prepare("SELECT hit_core, hit_core_by, ai_reason FROM projects WHERE id = ?").get(id) as { hit_core: string | null; hit_core_by: string | null; ai_reason: string | null } | undefined;
+// シリーズの元の芯は、運営者が書いた芯 → 学んだ元の当たりから引き継いだ芯 → AI が書いた芯 の順に使う
+// （前は、学んだ新作が当たると AI が芯を書いていたので、その芯より引き継いだ芯を先にする。PR #480 の ai-review の指摘）
+export function hitCore(id: number, seen = new Set<number>()): HitCore | null {
+  if (seen.has(id)) return null;
+  seen.add(id);
   const { root } = seriesChain(id);
-  for (const k of root === id ? [id] : [root, id]) {
-    const r = db().prepare("SELECT hit_core, hit_core_by FROM projects WHERE id = ?").get(k) as { hit_core: string | null; hit_core_by: string | null } | undefined;
-    if (r?.hit_core?.trim()) return { id: k, text: r.hit_core.trim(), by: r.hit_core_by === "human" ? "human" : "ai" };
+  const r = coreRow(root);
+  const rootCore = r?.hit_core?.trim() ? { id: root, text: r.hit_core.trim(), by: (r.hit_core_by === "human" ? "human" : "ai") as HitCore["by"], via: (root === id ? "own" : "series") as HitCore["via"] } : null;
+  if (rootCore?.by === "human") return rootCore;
+  const from = learnedFromOf(r?.ai_reason);
+  if (from !== null) {
+    const c = hitCore(from, seen);
+    if (c) return { ...c, via: "learn" };
+  }
+  if (rootCore) return rootCore;
+  if (root !== id) {
+    const o = coreRow(id);
+    if (o?.hit_core?.trim()) return { id, text: o.hit_core.trim(), by: o.hit_core_by === "human" ? "human" : "ai", via: "own" };
   }
   return null;
 }
@@ -130,10 +147,17 @@ export function setHitCore(id: number, text: string, by: "ai" | "human"): boolea
 // シリーズだけの回で使う芯の文。会議を始めるとき（loop.ts の makeSeriesNow）に1回だけ読んで SeriesDue に入れ、案出し・重なりの決まり・採点に同じ文を渡す
 // （会議の途中で運営者が芯を直しても、その回は始めたときの文のまま。次の回から効く。PR #477 の ai-review の指摘）
 export const dueCore = (d: SeriesDue): string => d.core ?? hitCoreLine(d.id);
+// 運営者がこの作品の芯を書けない理由（書けるなら null）。画面（HitCoreCard）と受け口（/api/loop の hit-core）で同じ決まりを使う（PR #480 の ai-review の指摘）
+// シリーズの作品は、作品の親子関係で見る（芯の出どころでは見ない）。シリーズの芯は元の当たりの画面で直す
+export function coreEditBlock(p: { id: number; ai_reason: string | null }, isHit: boolean): string | null {
+  if (seriesParentOf(p.ai_reason) !== null) return `シリーズの芯は、元の当たり #${seriesChain(p.id).root} の画面で直してください`;
+  if (!isHit && !hitCore(p.id)) return "芯を書けるのは、当たりの作品と、当たりから学んだ新作だけです";
+  return null;
+}
 // 案出し・採点に渡す芯の文（芯がなければ空）
 export const hitCoreLine = (id: number): string => {
   const c = hitCore(id);
-  return c ? `当たった芯（${c.by === "human" ? "運営者が決めた" : "AI が当たった理由から書いた"}。${c.id === id ? "" : `元の当たり #${c.id} の芯。`}シリーズ・学んだ新作で必ず残すもの）: ${c.text}` : "";
+  return c ? `当たった芯（${c.by === "human" ? "運営者が決めた" : "AI が当たった理由から書いた"}。${c.id === id ? "" : c.via === "learn" ? `学んだ元の当たり #${c.id} の芯。` : `元の当たり #${c.id} の芯。`}シリーズ・学んだ新作で必ず残すもの）: ${c.text}` : "";
 };
 
 // 次の作品（シリーズか、元にした新作）をまだ頼んでいない当たり（today: 日本時間の今日）
@@ -165,7 +189,7 @@ export function seriesDue(today: string): SeriesDue[] {
     let sum = 0;
     for (let i = 1; i <= SERIES_RECENT_DAYS; i++) sum += byDay.get(addDays(today, -i)) ?? 0;
     const recent = Math.round(sum / SERIES_RECENT_DAYS);
-    // シリーズの区切り: 元を入れて SERIES_MAX_WORKS 作目、または元の当たりより伸びなかったシリーズなら、元にした新作に切り替える
+    // シリーズの区切り: 元の当たりより伸びなかったシリーズなら、元にした新作に切り替える（作品数の上限は 12/18 に外した）
     let kind: SeriesDue["kind"] = "series";
     let why: string | undefined;
     // 打ち切ったシリーズ（当たらなかったもの。教訓の材料にも入れる。PR #444 の ai-review の指摘）
@@ -184,9 +208,6 @@ export function seriesDue(today: string): SeriesDue[] {
       kind = "learn";
       flopId = flop.id;
       why = `シリーズ #${flop.id} が、公開から${SERIES_OBSERVE_DAYS}日たっても、いちばん多い日の訪問${peakOf(flop.id, today)}人で、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
-    } else if (depth + 1 >= SERIES_MAX_WORKS) {
-      kind = "learn";
-      why = `元の当たり #${root} から数えて${depth + 1}作目で、シリーズは${SERIES_MAX_WORKS}作まで`;
     } else if (depth >= 1 && top.v < rootPeak * SERIES_WEAK_RATE) {
       kind = "learn";
       why = `シリーズのいちばん多い日（訪問${top.v}人）が、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
@@ -227,7 +248,7 @@ const dueLine = (d: SeriesDue) => `#${d.id}「${d.title}」（いちばん多い
 export function seriesDueIdeaText(due: readonly SeriesDue[]): string {
   const learn = due.filter((d) => d.kind === "learn");
   return learn.length
-    ? `\n\n当たりのシリーズを区切った（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため、シリーズは元を入れて${SERIES_MAX_WORKS}作まで・伸びなくなったら打ち切る）:\n${learn.map((d) => `- ${dueLine(d)}。区切った理由: ${d.why}${d.lesson ? `\n  なぜ当たったか（教訓）: ${d.lesson}` : ""}${d.core ? `\n  ${d.core}` : ""}`).join("\n")}\n「広がる」の案のうち1件は、この当たりがなぜ当たったか（教訓）を使い、遊び方（何を、どう操作して、どんな形の結果が出るか）を変えた新作にする（reason の最初に「#番号 から学んだ」と書き、何を学んで何を変えたかを続ける。同じ遊びで題材を替えただけのシリーズにはしない）。${learn.some((d) => d.core) ? "当たった芯が書いてある当たりは、芯は残し、題材と遊び方を変える。" : ""}この新作は、ふつうの枠で作る`
+    ? `\n\n当たりのシリーズを区切った（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため、伸びなくなったら（元の当たりの${Math.round(SERIES_WEAK_RATE * 100)}%に届かなくなったら）打ち切る）:\n${learn.map((d) => `- ${dueLine(d)}。区切った理由: ${d.why}${d.lesson ? `\n  なぜ当たったか（教訓）: ${d.lesson}` : ""}${d.core ? `\n  ${d.core}` : ""}`).join("\n")}\n「広がる」の案のうち1件は、この当たりがなぜ当たったか（教訓）を使い、遊び方（何を、どう操作して、どんな形の結果が出るか）を変えた新作にする（reason の最初に「#番号 から学んだ」と書き、何を学んで何を変えたかを続ける。同じ遊びで題材を替えただけのシリーズにはしない）。${learn.some((d) => d.core) ? "当たった芯が書いてある当たりは、芯は残し、題材と遊び方を変える。" : ""}この新作は、ふつうの枠で作る`
     : "";
 }
 
@@ -255,14 +276,13 @@ export function seriesDuePlanText(due: readonly SeriesDue[]): string {
 }
 
 // そのシリーズの案を作ってはいけない理由（なければ null）。特別枠かどうかに関係なく、ふつうの枠でも止める（PR #444 の ai-review の指摘）
-// - 元を入れて SERIES_MAX_WORKS 作を超える（区切った作品のシリーズ）
 // - その作品のシリーズを打ち切り、学んだ新作を頼んでいる
 export function seriesRefusal(reason: string | null | undefined, today: string): string | null {
   const parent = seriesParentOf(reason);
   if (parent === null) return null;
-  const { root, depth } = seriesChain(parent);
-  if (depth + 2 > SERIES_MAX_WORKS) return `元の当たり #${root} のシリーズは、元を入れて${SERIES_MAX_WORKS}作までのため`;
   if (seriesRetriesUsed(parent)) return `#${parent} のシリーズは、公開前に${SERIES_RETRY_MAX}件見送ったので終えたため`;
+  // 打ち切って学んだ新作を作ったら、そのシリーズはもう作らない（学んだ新作を作ると seriesDue の一覧から外れるので、別に見る。作品数の上限を外したので、ここで止める。PR #480 の ai-review の指摘）
+  if ((db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND ${DECIDED} AND id != ?`).pluck().all(parent) as (string | null)[]).some((r) => learnedFromOf(r) === parent)) return `#${parent} のシリーズは打ち切り、学んだ新作を作ったため`;
   if (seriesDue(today).some((d) => d.id === parent && d.kind === "learn")) return `#${parent} のシリーズは打ち切り、学んだ新作を頼んでいるため`;
   return null;
 }

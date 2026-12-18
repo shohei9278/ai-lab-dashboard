@@ -44,7 +44,7 @@ import { eventDetails } from "@/lib/eventDetails";
 import { SnsPosts } from "./SnsPosts";
 import { PlayVideos } from "./PlayVideos";
 import { HitCoreCard } from "./HitCoreCard";
-import { HIT_CORE_MAX, hitCore } from "@/lib/hitSeries";
+import { HIT_CORE_MAX, coreEditBlock, hitCore } from "@/lib/hitSeries";
 import { isHitProject } from "@/lib/loop";
 import { ListingKitCard } from "./ListingKitCard";
 import { listingKit } from "@/lib/listingKit";
@@ -210,7 +210,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       {owner && journey}
 
       {/* 当たった芯（運営者だけ。当たりの作品か、元の当たりの芯を使うシリーズ。シリーズ・学んだ新作の案出しと採点に渡す。12/18 に運営者が決めた） */}
-      {owner && !p.demo && (isHitProject(p) || hitCore(p.id)) && <HitCoreCard projectId={p.id} core={hitCore(p.id)} max={HIT_CORE_MAX} />}
+      {owner && !p.demo && (isHitProject(p) || hitCore(p.id)) && <HitCoreCard projectId={p.id} core={hitCore(p.id)} max={HIT_CORE_MAX} editBlock={coreEditBlock(p, isHitProject(p))} />}
 
       {/* 一番見たい数字を上に置く */}
       {t.rows.length > 0 && (
