@@ -1107,6 +1107,11 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["sns_posts", "media", "TEXT"], // 投稿に付けたもの（video = 遊ぶ様子の動画 / image = 静止画 / none = 文字だけ / 空 = 記録なし）。効いた手の集計の添付の型の軸（提案箱 #175）。列を足すとき、前の投稿を記録から埋められる範囲で埋める（backfillPostMedia）
   // 決まりの変更で、当たりの印（spread_hit・growth_phase）を外した日時（UTC）。列を足すとき、#90・#100 の印を外す（clearOldHits。projects のほかの列を足したあとに動かすため、いちばん最後に置く）
   ["projects", "hit_cleared_at", "TEXT"],
+  // 当たりの作品の芯（シリーズ・学んだ新作で残すもの。案を出す AI と採点する AI に同じ文を渡す。hitSeries.ts の hitCore。12/18 に運営者が決めた）
+  ["projects", "hit_core", "TEXT"],
+  ["projects", "hit_core_by", "TEXT"], // 芯を書いたのは誰か（ai / human）
+  // 芯を書いた日時（UTC）。列を足すとき、#101 の芯を運営者の言葉で入れる（seedHitCore。projects のほかの列を足したあとに動かすため、いちばん最後に置く）
+  ["projects", "hit_core_at", "TEXT"],
 ];
 
 // 「広がる」の当たりの線を「遊んだ人300人（回ってきた人は数えない）」にしたとき（PR #475）、前の線で当たりになっていたが、新しい線に大きく届かない2件の印を外す
@@ -1123,6 +1128,15 @@ function clearOldHits(conn: Database.Database) {
     clear.run(id);
     log.run(id, "「広がる」の当たりの線を「遊んだ人300人（公開サイトの中で回ってきた人は数えない）」にしたので、前の線で付いた当たりの印を外しました（運営者が決めた）。次の判定の日に、新しい線で判定し直します");
   }
+}
+
+// #101（三塁手30人連続アウト）の芯を、運営者の言葉で入れる（12/18 に運営者が決めた。#102 のシリーズの採点で、AI ごとに芯の見方が違い、
+// 「走者より先に刺す競争」を芯とみなして卓球の案を減点していた）。#102 とそのシリーズは、元の当たり #101 の芯を使う（hitCore）
+// 本番の案件だけに効くように、番号と題名（本番の題名と完全一致）の両方で選ぶ
+export const SEED_HIT_CORE = "実際の数字から、ふつうは感じられないプロの体験と目線を味わう";
+function seedHitCore(conn: Database.Database) {
+  const r = conn.prepare("UPDATE projects SET hit_core = ?, hit_core_by = 'human', hit_core_at = datetime('now') WHERE id = 101 AND title = '三塁手30人連続アウト' AND hit_core IS NULL").run(SEED_HIT_CORE);
+  if (r.changes) conn.prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (101, 'human', 'hit-core', ?)").run(`当たった芯を「${SEED_HIT_CORE}」にしました（運営者の言葉。シリーズ・学んだ新作の案出しと採点に渡します）`);
 }
 
 export function addColumns(conn: Database.Database) {
@@ -1148,6 +1162,7 @@ CREATE TABLE plan_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGE
         if (table === "sns_posts" && column === "media") backfillPostMedia(conn);
         if (table === "sns_posts" && column === "impressions_by_hand") conn.exec("UPDATE sns_posts SET impressions_by_hand = 1 WHERE impressions IS NOT NULL");
         if (table === "projects" && column === "hit_cleared_at") clearOldHits(conn);
+        if (table === "projects" && column === "hit_core_at") seedHitCore(conn);
       })();
     }
   }
@@ -1567,6 +1582,9 @@ export type ProjectRow = {
   spread_base_plays: number; // 「広がる」の判定の起点の累計（遊んだ人・シェア）
   spread_base_shares: number;
   hit_cleared_at: string | null; // 決まりの変更で当たりの印を外した日時（UTC）
+  hit_core: string | null; // 当たりの作品の芯（hitSeries.ts の hitCore）
+  hit_core_by: "ai" | "human" | null; // 芯を書いたのは誰か
+  hit_core_at: string | null; // 芯を書いた日時（UTC）
   spread_base_roamed: number | null; // 起点のときの、回ってきて遊んだ人の累計
   spread_base_at: string | null; // 上の累計を覚えた日時（UTC）
   spread_hit: number | null; // 「広がる」の判定の結果（1 当たり / 0 当たらず）

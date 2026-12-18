@@ -14,6 +14,8 @@ import { makePlayVideo } from "@/lib/playVideo";
 import { addToolAsset, removeToolAsset } from "@/lib/toolAssets";
 import { startToolRoutine } from "@/lib/toolRoutine";
 import { setGuestHidden } from "@/lib/guestHidden";
+import { HIT_CORE_MAX, setHitCore } from "@/lib/hitSeries";
+import { isHitProject } from "@/lib/loop";
 
 // 長くかかる操作（アイデア会議・毎日の自動実行・遊ぶ様子の動画）は、受け付けたらすぐ返し、裏で進める
 // 会議の前にXの検索も入るので、1回の通信で終わるまで待つと途中で切れ、画面に「通信に失敗しました」と出るため。進み具合はライブと経過で見る
@@ -117,6 +119,15 @@ export async function POST(req: Request) {
         // 運営者が確かめた整えた案で、案件を作る
         if (typeof body.brief !== "string" || !isAim(body.aim)) return NextResponse.json({ error: "企画とねらいを入れてください" }, { status: 400 });
         return NextResponse.json({ projectId: await createFromBrief(body.brief, body.aim, body.draft) });
+      }
+      case "hit-core": {
+        // 当たりの作品の芯を、運営者が書く・直す（hitSeries.ts の hitCore。12/18 に運営者が決めた。運営者だけ。来訪者の POST は入口で 403）
+        const p = requireProject(body);
+        if (!isHitProject(p)) throw new Error("芯を書けるのは、当たりの作品だけです");
+        if (typeof body.text !== "string" || !body.text.trim()) throw new Error("芯を書いてください");
+        if (body.text.trim().length > HIT_CORE_MAX) throw new Error(`芯は${HIT_CORE_MAX}文字までです`);
+        setHitCore(p.id, body.text, "human");
+        return NextResponse.json({ ok: true });
       }
       case "guest-hide":
         // 来訪者に見せない・見せる（guestHidden.ts。運営者だけ。来訪者の POST は入口で 403）
