@@ -245,6 +245,24 @@ test("ツールのチェックの AI に、枠が hidden を必ず効かせる�
   assert.ok(wrapToolHtml("<p>x</p>").includes("[hidden]{display:none!important}"));
 });
 
+test("ツールのチェックの AI に、ページがいつも用意している窓口（シェア・スマホの動き）を伝え、許されていない・用意されているか不明と書かせない（12/18 に運営者が決めた。#106・#102 で誤りの指摘になった）", () => {
+  const p = { id: 1, solution: "外野手の目線で本塁へ投げる", brief: null, needs: null, needs_done: null } as unknown as Parameters<typeof toolReviewSystem>[0];
+  const sys = toolReviewSystem(p);
+  for (const fn of ["labShare", "labResult", "labShareImage", "labShareTo", "labMotion", "labStore", "labAssets"]) assert.ok(sys.includes(`window.${fn}`) || sys.includes(`・${fn}`), fn);
+  assert.match(sys, /labShareTo\("x"\) はページが X の投稿画面を開き/);
+  assert.match(sys, /どのツールでもページがいつも用意している（labData は、データのある案件で用意している）ので、「ページに用意されているか不明」「許可されていない関数」とは書かない/);
+  // 窓口の説明は、使ってよい物の決まり（外部への通信 などの行）の中に入れる（ほかの箇条の補足に見えないように。PR #481 の ai-review の指摘）
+  const line = sys.split("\n").find((l) => l.startsWith("- 外部への通信")) ?? "";
+  assert.match(line, /labShareTo/);
+  assert.match(line, /とは書かない/);
+  // 中身が、実際の枠と同じであること（枠の作りが変わったら、ここも直す）
+  const wrapped = wrapToolHtml("<p>x</p>");
+  for (const fn of ["labShare", "labResult", "labShareImage", "labShareTo", "labMotion", "labStore"]) assert.ok(wrapped.includes(`window.${fn}=`) || wrapped.includes(`window.${fn} =`) || wrapped.includes(`window.${fn}={`), fn);
+  // データのある案件では、枠が window.labData を置く（PR #481 の ai-review の指摘）
+  assert.ok(wrapToolHtml("<p>x</p>", { data: [{ a: 1 }] }).includes("window.labData="));
+  assert.ok(!wrapped.includes("window.labData="));
+});
+
 test("アイデア出しに、ライブラリを勧める書き方で、向いている遊びと一緒に渡す（12/3 に運営者が決めた）", () => {
   const rule = IDEA_LIBS_RULE();
   assert.match(rule, /遠慮せずに使う前提で考え、solution に、どのライブラリを何にどう使うかを書く/);
