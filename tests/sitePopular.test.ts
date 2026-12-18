@@ -5,7 +5,7 @@ import { db } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { jstToday } from "../src/lib/loop";
 import { playStats } from "../src/lib/publish";
-import { byPopular, playsLabel } from "../lp-site/src/lp/playsLabel";
+import { byPopular, byRank, playsLabel, withPlays } from "../lp-site/src/lp/playsLabel";
 
 // 公開サイトの一覧の、遊んだ人数と人気順（12/18 に運営者が決めた）
 
@@ -43,4 +43,18 @@ test("一覧の遊んだ人数: 本当の数字の遊んだ人の合計と、日
   add(addDays(today, -7), 300);
   add(today, 999, "simulated");
   assert.deepEqual(playStats(id, today), { total: 330, d7: 30 });
+  // 取り込みの途中で日付をまたいで入った翌日の行は、直近7日に入れない（PR #483 の ai-review の指摘）
+  add(addDays(today, 1), 5);
+  assert.deepEqual(playStats(id, today), { total: 335, d7: 30 });
+});
+
+test("一覧の遊んだ人数: ブラウザには丸めた文と人気順の順位だけを渡し、実数は渡さない（PR #483 の ai-review の指摘）", () => {
+  const rows = [{ slug: "p106", project_id: 106 }, { slug: "p102", project_id: 102 }, { slug: "p101", project_id: 101 }, { slug: "p90", project_id: 90 }];
+  const stats = new Map([["p102", { plays: 482, plays7d: 470 }], ["p101", { plays: 2214, plays7d: 60 }], ["p90", { plays: 27, plays7d: 2 }]]);
+  const out = withPlays(rows, stats);
+  assert.deepEqual(out.map((r) => [r.slug, r.playsText, r.popularRank]), [["p106", null, 4], ["p102", "400人以上が遊んだ", 1], ["p101", "2,000人以上が遊んだ", 2], ["p90", null, 3]]);
+  assert.ok(out.every((r) => !("plays" in r) && !("plays7d" in r)));
+  assert.deepEqual(byRank(out).map((r) => r.slug), ["p102", "p101", "p90", "p106"]);
+  // 人数をまだ数えていなければ、何も付けない
+  assert.deepEqual(withPlays(rows, new Map()), rows);
 });

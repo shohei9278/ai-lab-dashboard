@@ -277,7 +277,7 @@ export function metricsProjects(): ProjectRow[] {
 // 公開サイトの一覧に出す遊んだ人数（12/18 に運営者が決めた。一覧のカードに100人以上だけ丸めて出し、「人気順」で並べる）
 // total: 本当の数字の遊んだ人（日ごとの人数）の合計。d7: そのうち直近7日（日本時間の今日を含む）
 export function playStats(projectId: number, today: string): { total: number; d7: number } {
-  const r = db().prepare("SELECT COALESCE(SUM(signups), 0) AS total, COALESCE(SUM(CASE WHEN day >= ? THEN signups ELSE 0 END), 0) AS d7 FROM metrics WHERE project_id = ? AND source = 'real'").get(addDays(today, -6), projectId) as { total: number; d7: number };
+  const r = db().prepare("SELECT COALESCE(SUM(signups), 0) AS total, COALESCE(SUM(CASE WHEN day >= ? AND day <= ? THEN signups ELSE 0 END), 0) AS d7 FROM metrics WHERE project_id = ? AND source = 'real'").get(addDays(today, -6), today, projectId) as { total: number; d7: number };
   return { total: r.total, d7: r.d7 };
 }
 // 公開サイトの Supabase に書き出す（lp_stats。supabase/2026-12-18-lp-stats.sql）
@@ -330,11 +330,12 @@ export async function syncRealMetrics(): Promise<{ projects: number; visits: num
         const ins = conn.prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, ?, ?, 0, 'real', ?)");
         for (const a of agg.values()) ins.run(p.id, a.day, a.visits, a.signups, a.shares, a.version);
       })();
-      attributePosts(p.id, views, conv);
+      // 数字を入れ直したらすぐ、書き出す分に入れる（このあとの処理で止まっても、この作品の分は書き出す。PR #483 の ai-review の指摘）
       if (isTool) {
         const s = playStats(p.id, today);
         stats.push({ slug, plays_total: s.total, plays_7d: s.d7 });
       }
+      attributePosts(p.id, views, conv);
       const fromIndex = indexCounts(views, conv);
       conn.prepare("UPDATE projects SET index_visits = ?, index_uses = ? WHERE id = ?").run(fromIndex.visits, fromIndex.uses, p.id);
       const funnelEvents = await syncFunnel(p.id, slug, views);

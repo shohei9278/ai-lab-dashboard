@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { ListedPage } from "@/lib/supabase";
 import { SITE_CATEGORIES, SITE_CATEGORY_KEYS, isSiteCategory } from "@/lp/categories";
 import { PageGrid } from "./PageGrid";
-import { byPopular } from "@/lp/playsLabel";
+import { byRank } from "@/lp/playsLabel";
 
 // すぐ使えるツールの一覧。各カードにカテゴリのタグ（診断・占い、計算・見積もり など）を付けて1つに並べ、
 // 上のボタンで1つのカテゴリだけに絞り込める（カテゴリが多く、件数が少ないうちは、見出しごとに分けると間延びするため）
@@ -22,7 +22,7 @@ export function ToolList({ tools }: { tools: ListedPage[] }) {
   ].filter((c) => c.pages.length > 0);
   const [selected, setSelected] = useState("all");
   const [popular, setPopular] = useState(false);
-  const canSort = tools.some((t) => typeof t.plays7d === "number");
+  const canSort = tools.some((t) => typeof t.popularRank === "number");
   // 絞り込みは URL（?c=calc など）にも残す（そのまま人に送れるように）。最初の表示はサーバーと同じ「すべて」にして、読み込んだあとに合わせる
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
@@ -41,7 +41,7 @@ export function ToolList({ tools }: { tools: ListedPage[] }) {
     else url.searchParams.delete("s");
     window.history.replaceState(null, "", url);
   };
-  const order = (pages: ListedPage[]) => (popular ? byPopular(pages) : pages);
+  const order = (pages: ListedPage[]) => (popular ? byRank(pages) : pages);
   const sorter = canSort ? (
     <div role="group" aria-label="並べ方" className="mt-3 flex gap-2 text-sm">
       {[{ pop: false, label: "新着順" }, { pop: true, label: "人気順" }].map((b) => (

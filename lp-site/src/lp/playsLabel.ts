@@ -16,3 +16,15 @@ export type PlaysSortable = { project_id?: number; plays?: number | null; plays7
 export function byPopular<T extends PlaysSortable>(pages: readonly T[]): T[] {
   return [...pages].sort((a, b) => (b.plays7d ?? 0) - (a.plays7d ?? 0) || (b.plays ?? 0) - (a.plays ?? 0) || (b.project_id ?? 0) - (a.project_id ?? 0));
 }
+
+// サーバーで、カードに出す文（playsText）と人気順の順位（popularRank。1から）だけを付ける。実数はブラウザに渡さない（PR #483 の ai-review の指摘）
+// 人数をまだ数えていない（stats が空）ときは、何も付けない（一覧は新着順だけで出す）
+export function withPlays<T extends { slug: string; project_id?: number }>(rows: readonly T[], stats: ReadonlyMap<string, { plays: number; plays7d: number }>): (T & { playsText?: string | null; popularRank?: number })[] {
+  if (!stats.size) return [...rows];
+  const ranked = byPopular(rows.map((r) => ({ ...r, plays: stats.get(r.slug)?.plays ?? 0, plays7d: stats.get(r.slug)?.plays7d ?? 0 })));
+  const rank = new Map(ranked.map((r, i) => [r.slug, i + 1]));
+  return rows.map((r) => ({ ...r, playsText: playsLabel(stats.get(r.slug)?.plays), popularRank: rank.get(r.slug) }));
+}
+// 人気順の順位で並べる（ブラウザ側。順位のないものは後ろ）
+export const byRank = <T extends { popularRank?: number }>(pages: readonly T[]): T[] =>
+  [...pages].sort((a, b) => (a.popularRank ?? Number.MAX_SAFE_INTEGER) - (b.popularRank ?? Number.MAX_SAFE_INTEGER));
