@@ -29,7 +29,7 @@ test("芯: 列を足すとき、#101 の芯を運営者の言葉で入れる（�
   add({ id: 90, title: "ほかの案件" });
   for (const c of ["hit_core_at", "hit_core_by", "hit_core"]) db().exec(`ALTER TABLE projects DROP COLUMN ${c}`);
   addColumns(db());
-  assert.deepEqual(hitCore(101), { id: 101, text: SEED_HIT_CORE, by: "human" });
+  assert.deepEqual(hitCore(101), { id: 101, text: SEED_HIT_CORE, by: "human", via: "own" });
   assert.equal(hitCore(90), null);
   assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = 101 AND kind = 'hit-core'").get());
 });
@@ -42,9 +42,9 @@ test("芯: シリーズ（シリーズのシリーズも）は、元の当たり
   assert.equal(hitCore(child), null);
   assert.equal(hitCoreLine(child), "");
   assert.equal(setHitCore(child, "AI が書いた子の芯", "ai"), true);
-  assert.deepEqual(hitCore(child), { id: child, text: "AI が書いた子の芯", by: "ai" });
+  assert.deepEqual(hitCore(child), { id: child, text: "AI が書いた子の芯", by: "ai", via: "own" });
   setHitCore(root, "実際の数字で、プロの目線を味わう", "human");
-  for (const id of [child, grand]) assert.deepEqual(hitCore(id), { id: root, text: "実際の数字で、プロの目線を味わう", by: "human" });
+  for (const id of [child, grand]) assert.deepEqual(hitCore(id), { id: root, text: "実際の数字で、プロの目線を味わう", by: "human", via: "series" });
   assert.match(hitCoreLine(grand), new RegExp(`運営者が決めた。元の当たり #${root} の芯。.*: 実際の数字で、プロの目線を味わう`));
   // AI は運営者の芯を上書きしない。運営者は AI の芯を直せる
   assert.equal(setHitCore(root, "AI の芯", "ai"), false);
@@ -116,4 +116,22 @@ test("芯: 学んだ新作の reason の書き方は、芯がなくても同じ�
   assert.equal(pickCore({ core: "  プロの目線を味わう  " }), "プロの目線を味わう");
   for (const core of [undefined, "", "   ", 3]) assert.equal(pickCore({ core }), null);
   assert.equal(pickCore({ core: "あ".repeat(300) })!.length, 200);
+});
+
+test("芯: 学んだ新作（「#番号 から学んだ」）とそのシリーズは、学んだ元の当たりの芯を引き継ぐ。学んだ新作に運営者が芯を書けば、そちらを使う（12/18 に運営者が決めた）", () => {
+  reset();
+  const root = add();
+  const series = add({ reason: `#${root} のシリーズ。捕手に変える` });
+  setHitCore(root, "実際の数字で、プロの目線を味わう", "human");
+  // シリーズ（series）から学んだ新作 → その新作のシリーズ
+  const learned = add({ reason: `#${series} から学んだ。野球の外で、F1 のピット作業に変える`, hit: false });
+  const learnedSeries = add({ reason: `#${learned} のシリーズ。消防のはしご車に変える`, hit: false });
+  for (const id of [learned, learnedSeries]) assert.deepEqual(hitCore(id), { id: root, text: "実際の数字で、プロの目線を味わう", by: "human", via: "learn" });
+  assert.match(hitCoreLine(learnedSeries), new RegExp(`学んだ元の当たり #${root} の芯。.*: 実際の数字で、プロの目線を味わう`));
+  // 当たったときに AI は書かない（引き継いだ芯がある）。運営者が学んだ新作の芯を書けば、その作品とそのシリーズで使う
+  assert.equal(setHitCore(learned, "F1 の0.1秒を、ピットクルーの目線で味わう", "human"), true);
+  assert.deepEqual(hitCore(learnedSeries), { id: learned, text: "F1 の0.1秒を、ピットクルーの目線で味わう", by: "human", via: "series" });
+  assert.deepEqual(hitCore(learned), { id: learned, text: "F1 の0.1秒を、ピットクルーの目線で味わう", by: "human", via: "own" });
+  // 元の芯は変わらない
+  assert.deepEqual(hitCore(series)?.text, "実際の数字で、プロの目線を味わう");
 });
