@@ -6,6 +6,7 @@ import { getProject, lpCandidates } from "@/lib/loop";
 import { hasUnpublishedVersion, versionLabel, versionList, versionLp } from "@/lib/versions";
 import { normalizeLp } from "../../../../lp-site/src/lp/content";
 import { PreviewBody } from "./Preview";
+import { publicUrl } from "@/lib/publish";
 
 export const dynamic = "force-dynamic";
 
@@ -57,7 +58,7 @@ export default async function LpPreview({ params, searchParams }: { params: Prom
           </nav>
         )}
       </div>
-      <PreviewBody lp={lp} title={p.title} pc={pc} freePage={!cand} />
+      <PreviewBody lp={lp} title={p.title} pc={pc} freePage={!cand} share={cand ? undefined : { url: publicUrl(p.id), live: !!p.public_slug }} />
     </div>
   );
 }
