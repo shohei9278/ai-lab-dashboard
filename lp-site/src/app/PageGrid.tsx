@@ -18,6 +18,8 @@ export function PageGrid({ pages, showTag = false }: { pages: ListedPage[]; show
                 <span className="mb-1.5 inline-block rounded-full bg-black/5 px-2 py-0.5 text-xs text-ink-2">{SITE_CATEGORIES[t.category].label}</span>
               )}
               <h3 className="font-bold">{t.title}</h3>
+              {/* 遊んだ人数（100人以上だけ丸めて出す。playsLabel.ts） */}
+              {t.playsText && <p className="mt-0.5 text-xs font-medium text-ink-2">{t.playsText}</p>}
               {/* 説明文は途中で切らず、全文を出す（どんなツールかを選ぶ前に読めるように） */}
               {t.sub && <p className="mt-1 text-sm text-ink-2">{t.sub}</p>}
             </div>

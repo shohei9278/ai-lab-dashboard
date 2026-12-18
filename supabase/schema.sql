@@ -829,3 +829,15 @@ grant execute on function purge_tool_ai_ip() to service_role;
 -- 遊びのツール（短いページのツール）では「面白かった・もう1回やりたい・つまらなかった」も選べるようにする
 alter table feedback drop constraint if exists feedback_choice_check;
 alter table feedback add constraint feedback_choice_check check (choice in ('useful', 'confusing', 'not_what_i_want', 'not_now', 'unclear', 'distrust', 'other', 'fun', 'again', 'boring'));
+
+-- ---- 追加（公開サイトの一覧の遊んだ人数・人気順。12/18）。すでに上を実行済みなら、ここから下だけを実行すればよい ----
+-- 公開サイトの一覧に出す、ツールごとの遊んだ人数（ダッシュボードが本当の数字を取り込むたびに書き出す。12/18 に運営者が決めた）
+-- plays_total: 今までの遊んだ人（日ごとの人数の合計）。100人以上のときだけ、一覧のカードに丸めて出す（「1,000人以上が遊んだ」）
+-- plays_7d: 直近7日（日本時間の今日を含む）の遊んだ人。一覧の「人気順」に使う
+create table if not exists lp_stats (
+  slug text primary key references lps(slug),
+  plays_total integer not null default 0,
+  plays_7d integer not null default 0,
+  updated_at timestamptz not null default now()
+);
+alter table lp_stats enable row level security;

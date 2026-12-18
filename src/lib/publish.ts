@@ -8,7 +8,8 @@ import { attributePosts } from "./sns";
 import { channelDays, channelStats, hostOf } from "./channels";
 import { checkToolErrors } from "./funnel";
 import { autoRollback } from "./rollback";
-import { logEvent } from "./loop";
+import { jstToday, logEvent } from "./loop";
+import { addDays } from "./dayContext";
 import { classifySiteCategory, isSiteCategory, type SiteCategory } from "./siteCategory";
 import { aiAllowed, approvedGateSpec, recordAllowed, sharedAllowed } from "./toolAi";
 import { usesToolRecord } from "../../lp-site/src/lp/toolRecord";
@@ -273,56 +274,89 @@ export function metricsProjects(): ProjectRow[] {
   return db().prepare("SELECT * FROM projects WHERE public_slug IS NOT NULL AND demo = 0 AND (stage NOT IN ('killed', 'rejected') OR (stage = 'killed' AND public_kept = 1 AND kind = 'tool'))").all() as ProjectRow[];
 }
 
+// 公開サイトの一覧に出す遊んだ人数（12/18 に運営者が決めた。一覧のカードに100人以上だけ丸めて出し、「人気順」で並べる）
+// total: 本当の数字の遊んだ人（日ごとの人数）の合計。d7: そのうち直近7日（日本時間の今日を含む）
+export function playStats(projectId: number, today: string): { total: number; d7: number } {
+  const r = db().prepare("SELECT COALESCE(SUM(signups), 0) AS total, COALESCE(SUM(CASE WHEN day >= ? AND day <= ? THEN signups ELSE 0 END), 0) AS d7 FROM metrics WHERE project_id = ? AND source = 'real'").get(addDays(today, -6), today, projectId) as { total: number; d7: number };
+  return { total: r.total, d7: r.d7 };
+}
+// 公開サイトの Supabase に書き出す（lp_stats。supabase/2026-12-18-lp-stats.sql）
+// 表をまだ作っていないときは、何もしない（一覧は人数なし・新着順だけで出る）。ほかの失敗は記録に残し、数字の取り込みは止めない
+export async function writeLpStats(rows: { slug: string; plays_total: number; plays_7d: number }[]): Promise<void> {
+  if (!rows.length) return;
+  try {
+    const now = new Date().toISOString();
+    const { error } = await sb().from("lp_stats").upsert(rows.map((r) => ({ ...r, updated_at: now })), { onConflict: "slug" });
+    if (!error) return;
+    const missing = error.code === "42P01" || error.code === "PGRST205" || /lp_stats/.test(error.message) && /does not exist|could not find/i.test(error.message);
+    if (!missing) logEvent(null, "system", "lp-stats-error", `公開サイトの一覧の遊んだ人数を書き出せませんでした: ${error.message.slice(0, 200)}`);
+  } catch (e) {
+    logEvent(null, "system", "lp-stats-error", `公開サイトの一覧の遊んだ人数を書き出せませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+  }
+}
+
 export async function syncRealMetrics(): Promise<{ projects: number; visits: number; signups: number }> {
   if (!publishingConfigured()) return { projects: 0, visits: 0, signups: 0 };
   const projects = metricsProjects();
   let visits = 0;
   let signups = 0;
-  for (const p of projects) {
-    const slug = p.public_slug!;
-    const views = await fetchAll("lp_views", slug);
-    await syncFeedback(p.id, slug);
-    const isTool = p.kind === "tool";
-    const events = isTool ? await fetchAll("tool_events", slug) : [];
-    const conv = isTool ? events.filter((e) => e.kind === "use") : await fetchAll("signups", slug);
-    const shares = events.filter((e) => e.kind === "share");
+  const today = jstToday();
+  const stats: { slug: string; plays_total: number; plays_7d: number }[] = [];
+  try {
+    for (const p of projects) {
+      const slug = p.public_slug!;
+      const views = await fetchAll("lp_views", slug);
+      await syncFeedback(p.id, slug);
+      const isTool = p.kind === "tool";
+      const events = isTool ? await fetchAll("tool_events", slug) : [];
+      const conv = isTool ? events.filter((e) => e.kind === "use") : await fetchAll("signups", slug);
+      const shares = events.filter((e) => e.kind === "share");
 
-    const agg = new Map<string, { day: string; version: number; visits: number; signups: number; shares: number }>();
-    const bump = (r: { version: number; day: string }, field: "visits" | "signups" | "shares") => {
-      const k = `${r.day}|${r.version}`;
-      const a = agg.get(k) ?? { day: r.day, version: r.version, visits: 0, signups: 0, shares: 0 };
-      a[field] += 1;
-      agg.set(k, a);
-    };
-    views.forEach((r) => bump(r, "visits"));
-    conv.forEach((r) => bump(r, "signups"));
-    shares.forEach((r) => bump(r, "shares"));
+      const agg = new Map<string, { day: string; version: number; visits: number; signups: number; shares: number }>();
+      const bump = (r: { version: number; day: string }, field: "visits" | "signups" | "shares") => {
+        const k = `${r.day}|${r.version}`;
+        const a = agg.get(k) ?? { day: r.day, version: r.version, visits: 0, signups: 0, shares: 0 };
+        a[field] += 1;
+        agg.set(k, a);
+      };
+      views.forEach((r) => bump(r, "visits"));
+      conv.forEach((r) => bump(r, "signups"));
+      shares.forEach((r) => bump(r, "shares"));
 
-    // 本物の数字は毎回まとめて入れ直す（広告費などの手入力の行はそのまま残す）
-    const conn = db();
-    conn.transaction(() => {
-      conn.prepare("DELETE FROM metrics WHERE project_id = ? AND source = 'real'").run(p.id);
-      const ins = conn.prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, ?, ?, 0, 'real', ?)");
-      for (const a of agg.values()) ins.run(p.id, a.day, a.visits, a.signups, a.shares, a.version);
-    })();
-    attributePosts(p.id, views, conv);
-    const fromIndex = indexCounts(views, conv);
-    conn.prepare("UPDATE projects SET index_visits = ?, index_uses = ? WHERE id = ?").run(fromIndex.visits, fromIndex.uses, p.id);
-    const funnelEvents = await syncFunnel(p.id, slug, views);
-    // ページを残して撤退したツールは、数字を入れ直すだけにする（エラーの知らせ・前の版への自動の巻き戻しはしない。撤退した作品を直す・出し直すことはしないため）
-    if (p.stage === "killed") {
+      // 本物の数字は毎回まとめて入れ直す（広告費などの手入力の行はそのまま残す）
+      const conn = db();
+      conn.transaction(() => {
+        conn.prepare("DELETE FROM metrics WHERE project_id = ? AND source = 'real'").run(p.id);
+        const ins = conn.prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, ?, ?, 0, 'real', ?)");
+        for (const a of agg.values()) ins.run(p.id, a.day, a.visits, a.signups, a.shares, a.version);
+      })();
+      // 数字を入れ直したらすぐ、書き出す分に入れる（このあとの処理で止まっても、この作品の分は書き出す。PR #483 の ai-review の指摘）
+      if (isTool) {
+        const s = playStats(p.id, today);
+        stats.push({ slug, plays_total: s.total, plays_7d: s.d7 });
+      }
+      attributePosts(p.id, views, conv);
+      const fromIndex = indexCounts(views, conv);
+      conn.prepare("UPDATE projects SET index_visits = ?, index_uses = ? WHERE id = ?").run(fromIndex.visits, fromIndex.uses, p.id);
+      const funnelEvents = await syncFunnel(p.id, slug, views);
+      // ページを残して撤退したツールは、数字を入れ直すだけにする（エラーの知らせ・前の版への自動の巻き戻しはしない。撤退した作品を直す・出し直すことはしないため）
+      if (p.stage === "killed") {
+        syncChannels(p, views, funnelEvents, conv);
+        visits += views.length;
+        signups += conv.length;
+        continue;
+      }
+      checkToolErrors(p);
+      // 新しく出した版でエラーが増えていたら、前の版に自動で戻す（rollback.ts）
+      await autoRollback(db().prepare("SELECT * FROM projects WHERE id = ?").get(p.id) as ProjectRow, publishLp)
+        .catch((e) => logEvent(p.id, "system", "rollback-error", `自動の巻き戻しの確かめに失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
       syncChannels(p, views, funnelEvents, conv);
       visits += views.length;
       signups += conv.length;
-      continue;
     }
-    checkToolErrors(p);
-    // 新しく出した版でエラーが増えていたら、前の版に自動で戻す（rollback.ts）
-    await autoRollback(db().prepare("SELECT * FROM projects WHERE id = ?").get(p.id) as ProjectRow, publishLp)
-      .catch((e) => logEvent(p.id, "system", "rollback-error", `自動の巻き戻しの確かめに失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
-    syncChannels(p, views, funnelEvents, conv);
-    visits += views.length;
-    signups += conv.length;
+  } finally {
+    // 途中で止まっても、取り込めた分は書き出す
+    await writeLpStats(stats);
   }
   return { projects: projects.length, visits, signups };
 }

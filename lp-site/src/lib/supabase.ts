@@ -10,6 +10,7 @@ export function supabase() {
 }
 
 import { normalizeLp, type Lp } from "@/lp/content";
+import { withPlays } from "@/lp/playsLabel";
 import { toolAiSpecOf, type ToolAiSpec } from "@/lp/toolAi";
 import { toolApiSpecOf } from "@/lp/toolApi";
 
@@ -25,7 +26,9 @@ export async function getLp(slug: string): Promise<LpRow | null> {
 }
 
 // category: 一覧のカテゴリ（ダッシュボードが公開の中身に入れたもの。categories.ts。ないものもある）
-export type ListedPage = { slug: string; title: string; version: number; sub: string | null; category?: string | null };
+// playsText: カードに出す遊んだ人数（100人以上だけ丸めた文。playsLabel.ts）・popularRank: 人気順の順位（1から）
+// 実数はブラウザに渡さない（少ない作品の人数を出さず、丸めて出すと決めたため。PR #483 の ai-review の指摘）。表がない・まだ数えていないときは付けない
+export type ListedPage = { slug: string; title: string; version: number; sub: string | null; category?: string | null; project_id?: number; playsText?: string | null; popularRank?: number };
 
 // 公開中のページの一覧（トップページ用）。動くツールと事前登録のページに分ける。ツール本体のHTMLは重いので読まない
 export async function listPages(): Promise<{ tools: ListedPage[]; lps: ListedPage[] }> {
@@ -36,7 +39,25 @@ export async function listPages(): Promise<{ tools: ListedPage[]; lps: ListedPag
   ]);
   if (tools.error) throw tools.error;
   if (lps.error) throw lps.error;
-  return { tools: (tools.data ?? []) as unknown as ListedPage[], lps: (lps.data ?? []) as unknown as ListedPage[] };
+  const toolRows = (tools.data ?? []) as unknown as ListedPage[];
+  return { tools: withPlays(toolRows, await playStatsBySlug(toolRows.map((t) => t.slug))), lps: (lps.data ?? []) as unknown as ListedPage[] };
+}
+
+// ツールごとの遊んだ人数（lp_stats）。一覧に出すツールの slug だけを、分けて読む（Supabase が一度に返す数の上限で切られないように。PR #483 の ai-review の指摘）
+// 表をまだ作っていない・読めないときは空にする（一覧は人数なし・新着順だけで出す。一覧そのものは止めない）
+const STATS_CHUNK = 200;
+async function playStatsBySlug(slugs: string[]): Promise<Map<string, { plays: number; plays7d: number }>> {
+  const out = new Map<string, { plays: number; plays7d: number }>();
+  try {
+    for (let i = 0; i < slugs.length; i += STATS_CHUNK) {
+      const { data, error } = await supabase().from("lp_stats").select("slug, plays_total, plays_7d").in("slug", slugs.slice(i, i + STATS_CHUNK));
+      if (error || !data) return new Map();
+      for (const r of data as { slug: string; plays_total: number; plays_7d: number }[]) out.set(r.slug, { plays: Number(r.plays_total) || 0, plays7d: Number(r.plays_7d) || 0 });
+    }
+    return out;
+  } catch {
+    return new Map();
+  }
 }
 
 // その場で AI を呼ぶツールの、人が承認した AI への指示（公開中の今の版のものだけ。なければ null）
