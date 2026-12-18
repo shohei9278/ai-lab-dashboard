@@ -153,11 +153,11 @@ test("朝会に渡す公開の予定は、2日に1件の枠を当てた見込み
   // 運営者が時刻を決めた予約は、そのまま今日に出る
   const human = add({ aim: "useful" });
   schedulePublish(human, jst(today, "19:00"), "human", null);
-  // 明日19時の AI の予約: 明日は a が出る見込みなので、その2日後（しあさって）に回る見込み
+  // 明日19時の AI の予約: 先に枠を待っている a を追い越さず、a（明日20時）のあとに並び、a が出たのでその2日後（しあさって）の同じ時刻に回る見込み（見回りと同じ決まり）
   const b = add();
   schedulePublish(b, jst(tomorrow, "19:00"), "human-ai", "r");
   const ex = expectedPublishes();
-  assert.deepEqual(ex.map((x) => [x.id, x.at]), [[human, jst(today, "19:00")], [a, jst(tomorrow, "20:00")], [b, jst(addDays(today, 3), "19:00")]]);
+  assert.deepEqual(ex.map((x) => [x.id, x.at]), [[human, jst(today, "19:00")], [a, jst(tomorrow, "20:00")], [b, jst(addDays(today, 3), "20:01")]]);
   assert.deepEqual(scheduledPublishesOn(today).map((x) => x.at), [jst(today, "19:00")]);
   assert.match(publishesMovedFrom(today)[0], new RegExp(`^#${a} 遊び（予約は.*20:00だが、「広がる」の初めての公開は2日に1件のため.*、.*20:00に回る見込み。今日は出ない）$`));
   const t1 = scheduledPublishesOn(tomorrow);
@@ -166,4 +166,18 @@ test("朝会に渡す公開の予定は、2日に1件の枠を当てた見込み
   assert.deepEqual(publishesMovedFrom(tomorrow).length, 1);
   // 予約は書き換えない（読むだけ）
   assert.equal(getProject(a)!.publish_at, toDbTime(jst(today, "20:00")));
+});
+
+test("朝会に渡す公開の予定: 回した先より前に、運営者が時刻を決めた「広がる」の初めての公開があれば、そちらが先に枠を使う（PR #479 の ai-review の指摘）", () => {
+  reset();
+  const today = jstToday();
+  add({ publishedAt: jst(addDays(today, -1), "19:00") });
+  const ai = add();
+  schedulePublish(ai, jst(today, "20:00"), "ai", "r");
+  const human = add();
+  schedulePublish(human, jst(addDays(today, 1), "19:00"), "human", null);
+  // AI の予約は明日20時に回るが、明日19時に運営者の予約が出るので、その2日後の20時に回る見込み
+  assert.deepEqual(expectedPublishes().map((x) => [x.id, x.at]), [[human, jst(addDays(today, 1), "19:00")], [ai, jst(addDays(today, 3), "20:00")]]);
+  assert.match(publishesMovedFrom(today)[0], /今日は出ない/);
+  assert.deepEqual(scheduledPublishesOn(addDays(today, 1)).map((x) => x.at), [jst(addDays(today, 1), "19:00")]);
 });
