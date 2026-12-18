@@ -4132,6 +4132,32 @@ export function slotAtDecide(p: Pick<ProjectRow, "id" | "aim" | "published_at" |
   const slot = spreadPublishSlot(p.id, t);
   return slot.ok ? { at: t, reason, why: null } : slotMove(slot, t, reason);
 }
+// 予約した公開が、実際に出る見込みの時刻（朝会の計画に渡す。plan.ts の scheduledPublishesOn。12/18 に運営者が決めた。
+// #103 は予約が「12/18 20:00」のままで、計画もその前提で組まれたが、20時の見回りで2日に1件の枠のため12/19に回るところだった）
+// 見回り（publishScheduledDue）と同じく、AI が時刻を決めた「広がる」の初めての公開にだけ枠を当てる（運営者が時刻を決めた予約は動かさない。数えはする）
+// 予約の時刻の順に、前の予約がその見込みの時刻に出たものとして数える
+export type ExpectedPublish = { id: number; title: string; at: number; booked: number; why: string | null };
+export function expectedPublishes(): ExpectedPublish[] {
+  const rows = db().prepare("SELECT id, title, aim, published_at, public_slug, publish_at, publish_at_by, publish_at_reason FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0 ORDER BY publish_at, id").all() as
+    (Pick<ProjectRow, "id" | "title" | "aim" | "published_at" | "public_slug" | "publish_at_by" | "publish_at_reason"> & { publish_at: string })[];
+  let extra: { id: number; day: string } | undefined;
+  const out: ExpectedPublish[] = [];
+  for (const r of rows) {
+    const booked = fromDbTime(r.publish_at);
+    const reason = r.publish_at_reason ?? "";
+    const aiTimed = r.publish_at_by === "ai" || r.publish_at_by === "human-ai" || [NEXT_WORK_HOLD, NEXT_WORK_FELL, PUBLISH_SLOT_WAIT].some((m) => reason.startsWith(m));
+    const spreadFirst = r.aim === "spread" && !r.published_at && !r.public_slug;
+    let at = booked;
+    let why: string | null = null;
+    if (aiTimed && spreadFirst) {
+      const slot = spreadPublishSlot(r.id, booked, extra);
+      if (!slot.ok) ({ at, why } = slotMove(slot, booked, r.publish_at_reason));
+    }
+    if (spreadFirst && (!extra || jstDayOf(at) > extra.day)) extra = { id: r.id, day: jstDayOf(at) };
+    out.push({ id: r.id, title: r.title, at, booked, why });
+  }
+  return out.sort((a, b) => a.at - b.at || a.id - b.id);
+}
 // 枠に入らなかった予約の、振り替え先の時刻と、保存する理由（時刻を決めたとき・見回り で同じ決まりにする。PR #478 の ai-review の指摘）
 // 出してよい日の、予約していた時刻と同じ時刻。先に枠を待っている予約があれば、そのあと（予約の時刻の順に出るので、1分あと）
 function slotMove(slot: { day: string; every: number; after: number | null; last: { id: number; day: string } | null }, t: number, reason: string | null): { at: number; reason: string; why: string } {

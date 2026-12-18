@@ -4,7 +4,7 @@ import { markSeen } from "./materials";
 import { limitTags } from "./hashtags";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
-import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
+import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, expectedPublishes, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { promoObserveLeft, promoStops, promoStopsText } from "./promoStop";
@@ -172,12 +172,18 @@ const POST_START = 8; // 投稿してよい時間（日本時間）
 const POST_END = 22;
 
 // その日（日本時間）の公開の予約（作成のまま、時刻を待っている案件）。公開した直後に各場所へ宣伝を1件ずつ出すので、計画の投稿と重ねない（12/5 に運営者が決めた）
+// 予約の時刻ではなく、2日に1件の枠を当てた、実際に出る見込みの時刻で数える（loop.ts の expectedPublishes。12/18 に運営者が決めた）
+const jstDayOfMs = (ms: number) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(ms));
 export function scheduledPublishesOn(day: string): { at: number; label: string }[] {
-  const rows = db().prepare("SELECT id, title, publish_at FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0").all() as { id: number; title: string; publish_at: string }[];
-  return rows
-    .map((r) => ({ at: fromDbTime(r.publish_at), label: `${jstLabel(fromDbTime(r.publish_at)).split(" ")[1]} #${r.id} ${r.title}` }))
-    .filter((x) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(x.at)) === day)
-    .sort((a, b) => a.at - b.at);
+  return expectedPublishes()
+    .filter((x) => jstDayOfMs(x.at) === day)
+    .map((x) => ({ at: x.at, label: `${jstLabel(x.at).split(" ")[1]} #${x.id} ${x.title}${x.why ? `（予約は${jstLabel(x.booked)}だが、${x.why}、ここに回る見込み）` : ""}` }));
+}
+// その日（日本時間）の予約だが、2日に1件の枠のため、ほかの日に回る見込みのもの（計画に、今日は出ないと伝える）
+export function publishesMovedFrom(day: string): string[] {
+  return expectedPublishes()
+    .filter((x) => x.why && jstDayOfMs(x.booked) === day && jstDayOfMs(x.at) !== day)
+    .map((x) => `#${x.id} ${x.title}（予約は${jstLabel(x.booked)}だが、${x.why}、${jstLabel(x.at)}に回る見込み。今日は出ない）`);
 }
 
 function jstNow(): { day: string; hm: string; hour: number } {
@@ -461,7 +467,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     `自動で投稿できる場所: ${platforms.map((p) => `${AUTO_PLATFORMS[p].label}（宣伝は${postAllowed(p, "promo") ? `1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円` : p === "x" && xPlayPromoOn() ? `運営者が止めている。ただし遊ぶツール（ねらいが 広がる・また来てもらう）の案件に限り、直近7日で${X_PLAY_PROMO_PER_WEEK}件まで入れてよい（いま あと${xPlayPromoLeft()}件・1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円）` : "運営者が止めている（予定に入れない）"}・普通の投稿は${postAllowed(p, "plain") ? `約${Math.round(AUTO_PLATFORMS[p].plainCostUsd * s.usdJpy)}円` : "運営者が止めている（予定に入れない）"}。直近24時間の投稿 ${safetyQuota(p).used}件・安全装置 ${s.postSafetyPerDay}件）`).join(" / ") || "なし（自動投稿がオフ、またはキーがない。投稿の予定は入れない）"}`,
     promoStopsText(),
     `投稿してよい時間: ${POST_START}〜${POST_END}時`,
-    `今日の公開の予約（公開した直後に、各場所へ宣伝を1件ずつ自動で出す。この前後${PUBLISH_POST_GAP_MIN}分には投稿の予定を入れない）: ${scheduledPublishesOn(now.day).map((x) => x.label).join("、") || "なし"}`,
+    `今日の公開の予約（公開した直後に、各場所へ宣伝を1件ずつ自動で出す。この前後${PUBLISH_POST_GAP_MIN}分には投稿の予定を入れない）: ${scheduledPublishesOn(now.day).map((x) => x.label).join("、") || "なし"}${publishesMovedFrom(now.day).length ? `\n今日の予約だが、ほかの日に回る見込みの公開（今日の計画に入れない）: ${publishesMovedFrom(now.day).join("、")}` : ""}`,
     `予算: 今月の残り 約${Math.max(0, Math.round(s.monthlyBudgetJpy - monthSpendUsd() * s.usdJpy))}円（月${s.monthlyBudgetJpy}円）・新しい案件1件 約${Math.round(b.perProject)}円・今日の予算のペースで作れる新しい案件 ${b.newToday}件`,
     `最近のAIの宣伝の投稿と、そこからの訪問・成果:\n${recentPosts.join("\n") || "（なし）"}`,
     `最近の普通の投稿（リンクがないので、訪問の数は分からない。反応は投稿の翌日と3日後に取り込む）:\n${plains.join("\n") || "（なし）"}`,

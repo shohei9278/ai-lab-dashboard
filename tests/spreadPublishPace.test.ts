@@ -2,9 +2,10 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
+import { publishesMovedFrom, scheduledPublishesOn } from "../src/lib/plan";
 import { addDays } from "../src/lib/dayContext";
 import { fromDbTime, toDbTime } from "../src/lib/publishSchedule";
-import { NEXT_WORK_FELL, NEXT_WORK_HOLD, PUBLISH_SLOT_WAIT, SPREAD_PUBLISH_EVERY_DAYS, getProject, slotAtDecide, jstToday, publishScheduledDue, schedulePublish, slotOriginalReason, slotTime, spreadPublishSlot } from "../src/lib/loop";
+import { NEXT_WORK_FELL, NEXT_WORK_HOLD, PUBLISH_SLOT_WAIT, SPREAD_PUBLISH_EVERY_DAYS, expectedPublishes, getProject, slotAtDecide, jstToday, publishScheduledDue, schedulePublish, slotOriginalReason, slotTime, spreadPublishSlot } from "../src/lib/loop";
 
 // 「広がる」の初めての公開は2日に1件（12/17 に運営者が決めた）
 
@@ -139,4 +140,30 @@ test("「広がる」の初めての公開: 元の作品が落ち始めて時刻
   assert.equal(await publishScheduledDue(jst(addDays(today, 1), "18:05")), 1);
   assert.equal(getProject(next)!.stage, "live");
   assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind IN ('lesson', 'lesson-error')").get(parent));
+});
+
+test("朝会に渡す公開の予定は、2日に1件の枠を当てた見込みの時刻で渡す（12/18 に運営者が決めた。#103 は予約の「今日20:00」のまま計画に入っていた）", () => {
+  reset();
+  const today = jstToday();
+  const tomorrow = addDays(today, 1);
+  add({ publishedAt: jst(addDays(today, -1), "19:00") });
+  // AI が時刻を決めた今日20時の予約: 前の夜に出しているので、明日20時に回る見込み
+  const a = add();
+  schedulePublish(a, jst(today, "20:00"), "ai", "夜の宣伝が効く");
+  // 運営者が時刻を決めた予約は、そのまま今日に出る
+  const human = add({ aim: "useful" });
+  schedulePublish(human, jst(today, "19:00"), "human", null);
+  // 明日19時の AI の予約: 明日は a が出る見込みなので、その2日後（しあさって）に回る見込み
+  const b = add();
+  schedulePublish(b, jst(tomorrow, "19:00"), "human-ai", "r");
+  const ex = expectedPublishes();
+  assert.deepEqual(ex.map((x) => [x.id, x.at]), [[human, jst(today, "19:00")], [a, jst(tomorrow, "20:00")], [b, jst(addDays(today, 3), "19:00")]]);
+  assert.deepEqual(scheduledPublishesOn(today).map((x) => x.at), [jst(today, "19:00")]);
+  assert.match(publishesMovedFrom(today)[0], new RegExp(`^#${a} 遊び（予約は.*20:00だが、「広がる」の初めての公開は2日に1件のため.*、.*20:00に回る見込み。今日は出ない）$`));
+  const t1 = scheduledPublishesOn(tomorrow);
+  assert.deepEqual(t1.map((x) => x.at), [jst(tomorrow, "20:00")]);
+  assert.match(t1[0].label, new RegExp(`^20:00 #${a} 遊び（予約は.*20:00だが、.*ここに回る見込み）$`));
+  assert.deepEqual(publishesMovedFrom(tomorrow).length, 1);
+  // 予約は書き換えない（読むだけ）
+  assert.equal(getProject(a)!.publish_at, toDbTime(jst(today, "20:00")));
 });
