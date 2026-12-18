@@ -2940,22 +2940,21 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
     // 初めて公開するときは、公開する時刻を AI に決めさせて予約する（設定。オフならすぐ。改善した版の差し替えはいつもすぐ。12/2 に運営者が決めた）
     if (!p.public_slug && getSettings().autoPublishTiming) {
       const when = await decidePublishTime(getProject(projectId)!);
-      // 決めた時点で、2日に1件の枠も当てる（すぐ公開と決まっても、枠がなければ出してよい日に予約する。slotAtDecide）
-      const slotted = slotAtDecide(getProject(projectId)!, Math.max(when.at, Date.now()), when.reason);
-      if (slotted.why) {
-        db().transaction(() => { markAuto(); schedulePublish(projectId, slotted.at, "ai", slotted.reason); })();
-        logAutoPublishScheduled(projectId, slotted.at, slotted.reason ?? "");
-        return;
-      }
       // AI が決めた時刻が少しでも先なら予約する（10分以内でも繰り上げない。8時に合わせた時刻を7時台に公開しないように。PR #285 の ai-review の指摘）
       // すぐ公開と決まっても、今が公開する時間（18〜22時）の外なら（AI の返事を待つ間に22時を過ぎたなど）、次の18時に予約する
       const nowMs = Date.now();
-      if (when.at > nowMs || !inAiPublishHours(nowMs)) {
+      const later = when.at > nowMs || !inAiPublishHours(nowMs);
+      if (later) {
         const at = when.at > nowMs ? when.at : nextAiPublishWindow(nowMs);
         if (at !== when.at) when.reason = `${when.reason}。決まったときには公開する時間（${AI_PUBLISH_HOURS.from}〜${AI_PUBLISH_HOURS.to}時）の外だったので、次の${AI_PUBLISH_HOURS.from}時にした`;
         when.at = at;
-        db().transaction(() => { markAuto(); schedulePublish(projectId, when.at, "ai", when.reason); })();
-        logAutoPublishScheduled(projectId, when.at, when.reason);
+      }
+      // 公開する時間に合わせた時刻に、2日に1件の枠も当てる（すぐ公開と決まっても、枠がなければ出してよい日に予約する。slotAtDecide。PR #478 の ai-review の指摘で、時間の補正のあとに当てる）
+      const slotted = slotAtDecide(getProject(projectId)!, later ? when.at : nowMs, when.reason);
+      if (later || slotted.why) {
+        const reason = slotted.reason ?? when.reason;
+        db().transaction(() => { markAuto(); schedulePublish(projectId, slotted.at, "ai", reason); })();
+        logAutoPublishScheduled(projectId, slotted.at, reason);
         return;
       }
       logEvent(projectId, "system", "publish-time", `公開の時刻: AI がすぐ公開すると決めました（${when.reason}）`);
@@ -4131,7 +4130,11 @@ const slotWhy = (slot: { every: number; after: number | null; last: { id: number
 export function slotAtDecide(p: Pick<ProjectRow, "id" | "aim" | "published_at" | "public_slug">, t: number, reason: string | null): { at: number; reason: string | null; why: string | null } {
   if (p.aim !== "spread" || p.published_at || p.public_slug) return { at: t, reason, why: null };
   const slot = spreadPublishSlot(p.id, t);
-  if (slot.ok) return { at: t, reason, why: null };
+  return slot.ok ? { at: t, reason, why: null } : slotMove(slot, t, reason);
+}
+// 枠に入らなかった予約の、振り替え先の時刻と、保存する理由（時刻を決めたとき・見回り で同じ決まりにする。PR #478 の ai-review の指摘）
+// 出してよい日の、予約していた時刻と同じ時刻。先に枠を待っている予約があれば、そのあと（予約の時刻の順に出るので、1分あと）
+function slotMove(slot: { day: string; every: number; after: number | null; last: { id: number; day: string } | null }, t: number, reason: string | null): { at: number; reason: string; why: string } {
   const why = slotWhy(slot);
   return {
     at: Math.max(slotTime(t, slot.day), slot.after !== null ? slot.after + 60_000 : 0),
@@ -4213,10 +4216,8 @@ export async function publishScheduledDue(now = Date.now()): Promise<number> {
     if (aiTimed && spreadFirst) {
       const slot = spreadPublishSlot(r.id, at(), spreadJustPublished);
       if (!slot.ok) {
-        // 先に枠を待っている予約があれば、そのあとに並べる（予約の時刻の順に出るので、1分あとにする）
-        const t = Math.max(slotTime(fromDbTime(r.publish_at), slot.day), slot.after !== null ? slot.after + 60_000 : 0);
-        const why = slotWhy(slot);
-        const reason = `${PUBLISH_SLOT_WAIT}${why}${SLOT_SEP}${slotOriginalReason(r.publish_at_reason)}`.slice(0, 500);
+        // 先に枠を待っている予約があれば、そのあとに並べる（slotMove）
+        const { at: t, reason, why } = slotMove(slot, fromDbTime(r.publish_at), r.publish_at_reason);
         if (db().prepare("UPDATE projects SET publish_at = ?, publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ?").run(toDbTime(t), reason, r.id, r.publish_at).changes) {
           logEvent(r.id, "system", "publish-time", `公開の時刻: ${why}、${jstLabel(t)}に回しました`);
         }
