@@ -22,14 +22,40 @@ test("見直した後の訪問を、新しい投稿・前の投稿・それ以�
   assert.deepEqual(s.oldPosts, { visits: 100, conversions: 3 });
   assert.deepEqual(s.newTotal, { visits: 7, conversions: 1 });
   assert.equal(s.newPosts.length, 2);
-  assert.deepEqual(s.newPosts[0], { platform: "threads", angle: "新しい切り口", visits: 0, conversions: 0 });
+  assert.deepEqual(s.newPosts[1], { platform: "threads", angle: "新しい切り口", visits: 0, conversions: 0 }); // 出した日時の新しい順
   assert.equal(s.oldUnknown, 1);
   assert.deepEqual(s.other, { visits: 13, conversions: 2 });
   const text = afterSplitText(s, "利用");
   assert.match(text, /見直した後に出した投稿から: 2件・訪問7・利用1/);
   assert.match(text, /threads「新しい切り口」: 訪問0・利用0/);
   assert.match(text, /見直す前に出した投稿から（流入が続いている分）: 訪問100・利用3（ほかに日ごとの記録がなく分けられない投稿 1件）/);
-  assert.match(text, /投稿のリンク以外（検索・直接など）: 訪問13・利用2/);
+  assert.match(text, /投稿のリンク以外（検索・直接など）: 訪問13・利用2（日ごとの記録がない、見直す前の投稿からの流入を含むことがある）/);
+});
+
+test("表示する10件は、作った順ではなく出した日時の新しい順で選び、合計は全件で数える（PR #485 の ai-review の指摘）", () => {
+  // 作った順（並び）と出した日時が逆: 最初に作った投稿がいちばん新しく出ている
+  const posts = Array.from({ length: 11 }, (_, k) => ({ platform: "x", angle: `p${k}`, posted_at: `2026-12-${String(30 - k).padStart(2, "0")} 01:00:00`, visits: 1, conversions: 0, day_counts: JSON.stringify({ [`2026-12-${String(30 - k).padStart(2, "0")}`]: [1, 0] }) }));
+  const s = splitAfterRethink(since, day, { visits: 11, conversions: 0 }, posts);
+  assert.deepEqual(s.newPosts.map((p) => p.angle), posts.map((p) => p.angle));
+  assert.equal(s.newTotal.visits, 11);
+  const text = afterSplitText(s, "利用");
+  assert.match(text, /x「p0」/);
+  assert.doesNotMatch(text, /x「p10」/);
+  assert.match(text, /ほか1件（古いほうを省略）/);
+  assert.ok(text.indexOf("「p0」") < text.indexOf("「p9」"));
+  assert.doesNotMatch(text, /含むことがある/); // 分けられない投稿がなければ書かない
+});
+
+test("日ごとの記録の値がおかしいときは読めない記録として扱う（新しい投稿は累計・前の投稿は分けられない件数）", () => {
+  for (const bad of [{ "2026-12-11": null }, { "2026-12-11": [3] }, { "2026-12-11": [3, "x"] }]) {
+    const s = splitAfterRethink(since, day, { visits: 50, conversions: 0 }, [
+      { platform: "x", angle: "新", posted_at: "2026-12-11 01:00:00", visits: 4, conversions: 1, day_counts: JSON.stringify(bad) },
+      { platform: "x", angle: "前", posted_at: "2026-12-01 01:00:00", visits: 40, conversions: 0, day_counts: JSON.stringify(bad) },
+    ]);
+    assert.deepEqual(s.newTotal, { visits: 4, conversions: 1 });
+    assert.equal(s.oldUnknown, 1);
+    assert.deepEqual(s.oldPosts, { visits: 0, conversions: 0 });
+  }
 });
 
 test("それ以外は負にならない（日ごとの人数の数え方の違いで、投稿の分が全体より多いとき）", () => {
