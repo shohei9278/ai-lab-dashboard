@@ -2,8 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SEED_HIT_CORE, addColumns, db } from "../src/lib/db";
-import { hitCore, hitCoreLine, seriesDueIdeaText, seriesOnlyIdeaText, setHitCore, type SeriesDue } from "../src/lib/hitSeries";
-import { SERIES_ONLY_RULE, getProject, seriesCoreScoreText } from "../src/lib/loop";
+import { dueCore, hitCore, hitCoreLine, seriesDueIdeaText, seriesOnlyIdeaText, setHitCore, type SeriesDue } from "../src/lib/hitSeries";
+import { SERIES_ONLY_RULE, getProject, pickCore, seriesCoreScoreText } from "../src/lib/loop";
 
 // 当たりの作品の芯（12/18 に運営者が決めた）
 // - 芯を作品に1つ置き、シリーズ・学んだ新作の案を出す AI と、採点する AI に同じ文を渡す（前は AI ごとに芯を推測し、見方がそろっていなかった）
@@ -90,4 +90,30 @@ test("芯: シリーズに渡す教訓は、育てる段階に入ったときの
   // 育てる段階に入った記録がなければ、前と同じくいちばん新しいもの
   db().prepare("DELETE FROM events WHERE project_id = ?").run(id);
   assert.match(seriesOnlyIdeaText(due(id)), /なぜ当たったか（教訓）: #\d+: 動画で広がった作品は2日でほぼ途絶える/);
+});
+
+test("芯: 会議を始めたときに読んだ芯を、その回の案出し・採点に使う（途中で直しても、その回は変わらない。PR #477 の ai-review の指摘）", () => {
+  reset();
+  const id = add();
+  setHitCore(id, "始めたときの芯", "human");
+  const d: SeriesDue = { ...due(id), core: hitCoreLine(id) };
+  setHitCore(id, "途中で直した芯", "human");
+  assert.match(seriesOnlyIdeaText(d), /: 始めたときの芯/);
+  assert.match(seriesCoreScoreText(id, dueCore(d)), /: 始めたときの芯/);
+  assert.doesNotMatch(seriesOnlyIdeaText(d) + seriesCoreScoreText(id, dueCore(d)), /途中で直した芯/);
+  // 芯があるときは、手軽さ・分かりやすさを芯と呼ばない
+  assert.doesNotMatch(seriesOnlyIdeaText(d), /当たった芯（手軽さ/);
+  // 読んでいなければ、今の芯
+  assert.match(seriesOnlyIdeaText(due(id)), /: 途中で直した芯/);
+});
+
+test("芯: 学んだ新作の reason の書き方は、芯がなくても同じに頼む。AI の答えに芯がなければ保存しない", () => {
+  reset();
+  const id = add();
+  const learn = seriesDueIdeaText([{ ...due(id, "learn"), why: "3作目", lesson: null, core: "" }]);
+  assert.match(learn, /reason の最初に「#番号 から学んだ」と書き/);
+  assert.doesNotMatch(learn, /芯は残し/);
+  assert.equal(pickCore({ core: "  プロの目線を味わう  " }), "プロの目線を味わう");
+  for (const core of [undefined, "", "   ", 3]) assert.equal(pickCore({ core }), null);
+  assert.equal(pickCore({ core: "あ".repeat(300) })!.length, 200);
 });

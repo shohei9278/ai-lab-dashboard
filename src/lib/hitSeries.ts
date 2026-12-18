@@ -127,6 +127,9 @@ export function setHitCore(id: number, text: string, by: "ai" | "human"): boolea
     .run(id, by, `当たった芯を「${t}」に${by === "human" ? "しました（運営者が書いた）" : "しました（AI が教訓と一緒に書いた。案件の画面で直せます）"}。シリーズ・学んだ新作の案出しと採点に渡します`);
   return true;
 }
+// シリーズだけの回で使う芯の文。会議を始めるとき（loop.ts の makeSeriesNow）に1回だけ読んで SeriesDue に入れ、案出し・重なりの決まり・採点に同じ文を渡す
+// （会議の途中で運営者が芯を直しても、その回は始めたときの文のまま。次の回から効く。PR #477 の ai-review の指摘）
+export const dueCore = (d: SeriesDue): string => d.core ?? hitCoreLine(d.id);
 // 案出し・採点に渡す芯の文（芯がなければ空）
 export const hitCoreLine = (id: number): string => {
   const c = hitCore(id);
@@ -224,7 +227,7 @@ const dueLine = (d: SeriesDue) => `#${d.id}「${d.title}」（いちばん多い
 export function seriesDueIdeaText(due: readonly SeriesDue[]): string {
   const learn = due.filter((d) => d.kind === "learn");
   return learn.length
-    ? `\n\n当たりのシリーズを区切った（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため、シリーズは元を入れて${SERIES_MAX_WORKS}作まで・伸びなくなったら打ち切る）:\n${learn.map((d) => `- ${dueLine(d)}。区切った理由: ${d.why}${d.lesson ? `\n  なぜ当たったか（教訓）: ${d.lesson}` : ""}${d.core ? `\n  ${d.core}` : ""}`).join("\n")}\n「広がる」の案のうち1件は、この当たりがなぜ当たったか（教訓）を使い、遊び方（何を、どう操作して、どんな形の結果が出るか）を変えた新作にする。当たった芯が書いてあれば、芯は残し、題材と遊び方を変える（reason の最初に「#番号 から学んだ」と書き、何を学んで何を変えたかを続ける。同じ遊びで題材を替えただけのシリーズにはしない）。この新作は、ふつうの枠で作る`
+    ? `\n\n当たりのシリーズを区切った（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため、シリーズは元を入れて${SERIES_MAX_WORKS}作まで・伸びなくなったら打ち切る）:\n${learn.map((d) => `- ${dueLine(d)}。区切った理由: ${d.why}${d.lesson ? `\n  なぜ当たったか（教訓）: ${d.lesson}` : ""}${d.core ? `\n  ${d.core}` : ""}`).join("\n")}\n「広がる」の案のうち1件は、この当たりがなぜ当たったか（教訓）を使い、遊び方（何を、どう操作して、どんな形の結果が出るか）を変えた新作にする（reason の最初に「#番号 から学んだ」と書き、何を学んで何を変えたかを続ける。同じ遊びで題材を替えただけのシリーズにはしない）。${learn.some((d) => d.core) ? "当たった芯が書いてある当たりは、芯は残し、題材と遊び方を変える。" : ""}この新作は、ふつうの枠で作る`
     : "";
 }
 
@@ -234,11 +237,11 @@ export function seriesOnlyIdeaText(d: SeriesDue): string {
   const p = db().prepare("SELECT target, problem, solution FROM projects WHERE id = ?").get(d.id) as { target: string; problem: string; solution: string } | undefined;
   const { root } = seriesChain(d.id);
   const lesson = hitLesson([d.id, root]);
-  const core = hitCoreLine(d.id);
+  const core = dueCore(d);
   return `\n\n今回は、当たりの作品のシリーズだけを出す回（12/15 に運営者が決めた。当たりが出たらすぐ、当たった芯を残して題材を変えたシリーズを作り始める。公開は、元の作品が落ち始めてから）:
 - ${dueLine(d)}${p ? `\n  対象: ${p.target}\n  刺さる気持ち: ${p.problem}\n  中身: ${p.solution}` : ""}${lesson ? `\n  なぜ当たったか（教訓）: ${lesson}` : ""}${core ? `\n  ${core}` : ""}
 すべての案を、この作品の当たった芯（${core ? "上に書いた芯。題材や操作の細部ではない" : "何を、どう操作して、どんな形の結果が出るかのうち、当たった理由になった所"}）を残したまま、題材を変えたシリーズにする。${core ? "シリーズなので、題材が元の作品に近くてもよい（同じ競技の別の場面など）。" : ""}当たった理由（教訓）が、新しい題材でも同じように効くものを選ぶ
-そのうえで、新しい題材ならではの遊びの違いを1つ必ず入れる（操作・勝ち方・結果の形のどれか。例: お餅を引く遊びの納豆版なら、引く前に混ぜる回数で糸の本数と粘りが決まる。12/16 に運営者が決めた。題材と見た目を替えただけでは、元の作品を遊んだ人には同じ遊びに見え、新しさがなかった）。仕組みを足しすぎて、当たった芯（手軽さ・分かりやすさ）を崩さない
+そのうえで、新しい題材ならではの遊びの違いを1つ必ず入れる（操作・勝ち方・結果の形のどれか。例: お餅を引く遊びの納豆版なら、引く前に混ぜる回数で糸の本数と粘りが決まる。12/16 に運営者が決めた。題材と見た目を替えただけでは、元の作品を遊んだ人には同じ遊びに見え、新しさがなかった）。仕組みを足しすぎて、${core ? "手軽さ・分かりやすさ" : "当たった芯（手軽さ・分かりやすさ）"}を崩さない
 reason の最初に「#${d.id} のシリーズ」と書き、何の題材に変えたか・何を残し、何を題材ならではに変えたかを続ける。元の作品・既にある案件・最近出た案と、題材が同じ言い換えは出さない。ねらいは spread`;
 }
 // 朝会に渡す
