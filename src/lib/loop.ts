@@ -14,7 +14,7 @@ import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type
 import { hitsScoreText, hitsText } from "./hits";
 import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
-import { NEXT_WORK_HOLD_DAYS, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
+import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, hitCore, hitCoreLine, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { addDays } from "./dayContext";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
@@ -462,7 +462,14 @@ export function reasonForScore(reason: unknown): string {
 }
 
 // シリーズだけのアイデア出し（makeSeriesNow）で、重なりの決まりに足す（PR #448 の ai-review の指摘。ほかの決まりと食い違って、遊び方まで変えないように）
-export const SERIES_ONLY_RULE = (id: number) => `今回は、当たりの作品 #${id} のシリーズだけを出す回なので、#${id} の当たった芯（何を、どう操作して、どんな形の結果が出るかのうち、当たった理由になった所）を残して題材を変えた案は、重なりにしない（題材ならではの遊びの違いを1つ入れる。芯を残したうえで題材ならではに操作・勝ち方・結果の形を変えるのは、芯の変更とみなさない）。#${id} 以外の案件・最近出た案との重なりは、上のとおり`;
+// シリーズの採点で、芯をどう見るか（12/18 に運営者が決めた。芯を書いた当たりは、その文を採点する AI みんなに渡し、見方をそろえる）
+export function seriesCoreScoreText(id: number): string {
+  const line = hitCoreLine(id);
+  return line
+    ? `${line}。芯はこの文のことで、#${id} の題材や操作の細部（何を投げるか・誰と競うか など）ではない。この芯が新しい題材でも味わえるかで見る。シリーズなので、題材が #${id} に近いこと（同じ競技の別の場面など）では減点しない。`
+    : `芯は、何を、どう操作して、どんな形の結果が出るかのうち、#${id} が当たった理由になった所（教訓に書いた所）のこと。`;
+}
+export const SERIES_ONLY_RULE = (id: number) => `今回は、当たりの作品 #${id} のシリーズだけを出す回なので、#${id} の当たった芯（${hitCore(id) ? "シリーズの指示に書いた芯" : "何を、どう操作して、どんな形の結果が出るかのうち、当たった理由になった所"}）を残して題材を変えた案は、重なりにしない（題材ならではの遊びの違いを1つ入れる。芯を残したうえで題材ならではに操作・勝ち方・結果の形を変えるのは、芯の変更とみなさない）。#${id} 以外の案件・最近出た案との重なりは、上のとおり`;
 export const OWN_OVERLAP_RULE = HIT_SERIES_RULE + "。当たり案件のシリーズでない重なりは（シリーズの案が、ほかの案件と重なる場合も）、重なった案件ごとに次のとおり: 段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じ案は出さない（上積みを思いついたら、それは今の案件に足すもの）。段階が「撤退・集客なし・見送り」の案件と同じ案は、前の案件にない上積みと、前の案件が伸びなかった理由（一覧の段階と、却下の理由があればそれ）に対して何をどう変えるかの具体的な手当て（例: 届かなかったなら、届け方の何を変えるか）の両方があるときだけ出してよく、reason の最初に、どの案件の作り直しか（#番号）を書き、続けて上積みと手当てを書く（方針だけで、何を変えるか分からないものは手当てとみなさない）";
 
 // 12/6 に運営者が決めた。新しい順に30件の題名だけを渡していたので、#60（袋づめ最終審判）が一覧から外れ、ほぼ同じ遊びの #91（袋やぶれたら0円）が作られたため
@@ -3175,7 +3182,9 @@ async function startGrowth(projectId: number, reason: string) {
   logEvent(projectId, "system", "grow", p.kind === "tool"
     ? "続けると判断。育てる段階に入りました（機能を足す・何度も使ってもらう・集客先を広げる実験を続けます）"
     : "続けると判断。需要は確認できました。育てる段階に入り、集客を広げながら登録を増やします（実際に作るかはあなたが決めます）");
-  await writeLesson(projectId, `続ける（育てる段階へ）。理由: ${reason}`);
+  // 「広がる」の当たりは、教訓と一緒に芯も書く（運営者が書いた芯は上書きしない。元の当たりの芯があるシリーズは、元の芯を使うので書かない）
+  const core = await writeLesson(projectId, `続ける（育てる段階へ）。理由: ${reason}`, p.aim === "spread" && !hitCore(projectId));
+  if (core) setHitCore(projectId, core, "ai");
 }
 
 // 人の承認なしで改善してよいか（判断からの改善・朝会からの改善で共通）。だめなら理由を返す
@@ -3684,7 +3693,8 @@ async function publishImproved(projectId: number, version: number, plan: Improve
 type Certainty = "low" | "mid" | "high";
 export const CERTAINTY_LABEL: Record<Certainty, string> = { low: "低（データ不足・保留）", mid: "中", high: "高" };
 
-async function writeLesson(projectId: number, outcome: string) {
+// withCore: 当たった作品の芯も書かせて返す（「広がる」の当たり。シリーズ・学んだ新作で残すもの。hitSeries.ts の hitCore。12/18 に運営者が決めた）
+async function writeLesson(projectId: number, outcome: string, withCore = false): Promise<string | null> {
   const p = getProject(projectId)!;
   const s = getSettings();
   const t = projectTotals(projectId);
@@ -3692,18 +3702,19 @@ async function writeLesson(projectId: number, outcome: string) {
   const enough = t.visits >= basisVisits;
   const reach = classifyEnd(p);
   const posts = (db().prepare("SELECT COUNT(*) AS n FROM sns_posts WHERE project_id = ? AND status = 'posted'").get(projectId) as { n: number }).n;
-  const out = await callJson<{ fact: string; interpretation: string; unknown: string; certainty: Certainty }>({
+  const out = await callJson<{ fact: string; interpretation: string; unknown: string; certainty: Certainty; core?: string }>({
     purpose: "教訓メモ",
     projectId,
     system: `終わった案件・当たった案件から、次のアイデア出しに活かせる教訓を書きます。少ない数字から強い結論を作らないことが最も大切です。次の3つに分けて書きます。
 - fact: 観測した事実だけ（数字・したこと）。解釈を混ぜない
 - interpretation: 事実から考えられる仮の解釈を1〜2文。次の案件にも当てはまりそうな形で書く。言い切らず「〜かもしれない」の確かさで書く
 - unknown: この結果からは、まだ判断できないこと（例: 届いた人が少なく、需要の有無は分からない）
-- certainty: 解釈の確かさ。low / mid / high
+- certainty: 解釈の確かさ。low / mid / high${withCore ? `
+- core: この作品が当たった芯を1文で（${HIT_CORE_MAX}文字まで）。題材を変えたシリーズや、遊び方を変えた新作でも残すべき、見た人が触りたくなった体験の中心を書く。題材の名前や、操作の細かい手順・ルールの一部ではなく、どんな体験か・何がそれを感じさせたかの形で書く。数字が少なくても、今ある事実から一番ありそうなものを書く` : ""}
 守ること:
 - 訪問が判断の基準（${basisVisits}人）に届いていなければ、certainty は必ず low。需要の有無・対象者の良し悪しについて結論を出さない
 - ほとんど人に届いていない（「届かなかった」）場合、学べるのは届け方のことだけ。「この対象には需要がない」「この題材は弱い」とは書かない
-形式: {"fact":"","interpretation":"","unknown":"","certainty":"low"}
+形式: {"fact":"","interpretation":"","unknown":"","certainty":"low"${withCore ? ',"core":""' : ""}}
 ${EXTRAS_RULE}`,
     user: `サービス: ${p.title}（対象: ${p.target}）\n結果: ${outcome}\n形: ${KIND_LABEL[p.kind]}\n訪問 ${t.visits}人（判断の基準 ${basisVisits}人${enough ? "に届いている" : "に届いていない"}） / ${CONV[p.kind].noun} ${t.signups}人 / ${CONV[p.kind].rate} ${(t.rate * 100).toFixed(1)}% / 改善 ${p.improve_count}回 / 集客の見直し ${p.rethink_count}回 / SNSへの投稿 ${posts}件\n終わり方の分類: ${END_REASON_LABEL[reach] ?? reach}\n最初の届け方: ${p.first_channel ?? "（なし）"}${p.growth_focus ? `\n最後の集客の方針: ${p.growth_focus}` : ""}`,
     validate: (v): v is { fact: string; interpretation: string; unknown: string; certainty: Certainty } => isObj(v) && isStr(v.fact) && isStr(v.interpretation),
@@ -3714,6 +3725,7 @@ ${EXTRAS_RULE}`,
   db().prepare("INSERT INTO lessons (project_id, text, fact, interpretation, unknown, certainty) VALUES (?, ?, ?, ?, ?, ?)")
     .run(projectId, out.interpretation.slice(0, 400), out.fact.slice(0, 400), out.interpretation.slice(0, 400), unknown || null, certainty);
   logEvent(projectId, "ai", "lesson", `教訓を記録（確かさ: ${CERTAINTY_LABEL[certainty]}）: ${out.interpretation}`);
+  return withCore && isStr(out.core) && out.core.trim() ? out.core.trim().slice(0, HIT_CORE_MAX) : null;
 }
 
 // アイデア出しに渡す形（確かさと、まだ分からないことも一緒に渡す）
@@ -5381,7 +5393,7 @@ ${candidates.some((c) => c.idea.fun_place) ? `${FUN_PLACE_SCORE_RULE}\n` : ""}- 
 - まず、既にある案件（一覧を最後に付けた）と、遊び方・使い方（何を、どう操作して、どんな形の結果が出るか）が同じかを見る（題名や題材が違っても、やることが同じなら同じとみなす。題材を変えただけの案も同じ。理由に、どの案件と同じかを #番号 で書く）。同じなら、同じだった案件ごとに、その案件の段階で分けて見る: 一覧で「当たり」と付いた案件と同じ遊びで、題材を変えたシリーズは、その当たり案件との重なりについては減点しない。ただし、各案の「説明」（案を書いた社が書いたもの）に、その当たり案件の #番号 が書いてあるときだけ。書いていなければ、採点する側が番号を補わず、シリーズとはみなさない。ほかの案件とも同じなら、その案件については、この先の決まりどおりに見る（シリーズでも、ほかの案件との重なりは許さない）。当たり案件のシリーズ以外で、段階が「アイデア・作成・集客中・判断待ち・継続」の案件と同じなら大きく減点する（新しく作らず、今の案件に足せばよいため）。${OWN_OVERLAP_SCORE}${materials.viral.length ? "\n- アイデア出しに渡した、Xで伸びた投稿（一覧を最後に付けた）と題材・遊び方が同じ案は、元の作品と比べて上積み（新しい遊び方・比べる楽しみ・もう1回やる理由など）があり、元を知っている人も新たにやりたくなるかで見る。元より機能が少ない・上積みがないなら大きく減点する。理由に、どの投稿と比べたかと、上積みが何かを書く（切り口だけを借りて、題材か遊び方を変えた案には、この見方を使わない）" : ""}
 - needs・足りない仕組みに書いた仕組みを、飾りでなく、ねらいに効く使い方をしているか（飾りで使っているだけなら減点する。仕組みを使うこと自体・今ない仕組みが要ること自体では減点しない）
 - spread 以外の案は、季節が過ぎても需要が残るか。季節もの（その時期だけ使われるもの）は、時期が過ぎたあとも使われる理由がなければ減点する（公開から判断まで1〜3週間かかり、育てる時間もいるため。spread は当たりの判定が公開から数日なので、この減点をしない）${opts.theme ? `。ただし、依頼されたテーマ自体が季節や行事（例: 冬・クリスマス）のときは、テーマに沿った季節ものにはこの減点をしない。代わりに、その季節のうちに公開から判断（1〜3週間）まで間に合い、育てる時間が残るかで見る` : ""}
-点数は甘くしないこと（平凡なものは5点前後）。${practice ? "" : hitsScoreText()}${opts.seriesOnly ? `\n今回の案はすべて、当たりの作品 #${opts.seriesOnly.id}「${opts.seriesOnly.title}」のシリーズ（当たった芯を残して題材を変え、題材ならではの遊びの違いを1つ入れたもの）。#${opts.seriesOnly.id} と芯が同じであることでは減点しない。新しい題材で、見た人が #${opts.seriesOnly.id} と同じくらい触りたくなるか・#${opts.seriesOnly.id} を遊んだ人が「今度はこう違う」ともう一度遊びたくなるかで比べる。題材と見た目・数字の言い換えだけで、題材ならではの遊びの違いがない案は減点する（12/16 に運営者が決めた）。#${opts.seriesOnly.id} やほかの案件と題材まで同じ言い換えは減点する。芯は、何を、どう操作して、どんな形の結果が出るかのうち、#${opts.seriesOnly.id} が当たった理由になった所（教訓に書いた所）のこと。芯を残したうえで題材ならではに操作・勝ち方・結果の形を1つ変えたのは、芯の変更とみなさない。#${opts.seriesOnly.id} と芯まで違う案は、シリーズではないので大きく減点する。仕組みを足しすぎて芯の手軽さを崩した案も減点する` : ""}
+点数は甘くしないこと（平凡なものは5点前後）。${practice ? "" : hitsScoreText()}${opts.seriesOnly ? `\n今回の案はすべて、当たりの作品 #${opts.seriesOnly.id}「${opts.seriesOnly.title}」のシリーズ（当たった芯を残して題材を変え、題材ならではの遊びの違いを1つ入れたもの）。#${opts.seriesOnly.id} と芯が同じであることでは減点しない。新しい題材で、見た人が #${opts.seriesOnly.id} と同じくらい触りたくなるか・#${opts.seriesOnly.id} を遊んだ人が「今度はこう違う」ともう一度遊びたくなるかで比べる。題材と見た目・数字の言い換えだけで、題材ならではの遊びの違いがない案は減点する（12/16 に運営者が決めた）。#${opts.seriesOnly.id} やほかの案件と題材まで同じ言い換えは減点する。${seriesCoreScoreText(opts.seriesOnly.id)}芯を残したうえで題材ならではに操作・勝ち方・結果の形を1つ変えたのは、芯の変更とみなさない。#${opts.seriesOnly.id} と芯まで違う案は、シリーズではないので大きく減点する。仕組みを足しすぎて芯の手軽さを崩した案も減点する` : ""}
 ${groups.length ? `同じ元の声から出た案の組（最後に並べたもの）は、組ごとに、どれか1つに絞る（one）か、作り分ける（both）かも答える。both は特定の2案を選ぶ答えではなく、組のすべての案を採用候補に残す答え（one なら組から1つだけが残る）。3件以上の組でも、組全体を見て決める。組の中に機能も届け先も重なる案があり、すべて作ると検証の訪問者や運営者の手間が分かれるだけなら one。組のどの案どうしも機能か届け先がはっきり違い、すべてを別々に確かめる意味があるなら both。点数はそれぞれの案の中身で付ける（絞るかどうかで点を変えない）\n` : ""}形式: {"scores":[{"label":"A","score":1から10の数値,"reason":"理由を1文で"}]${groups.length ? `,"same_source":[{"voice":声の番号,"choice":"one" または "both","reason":"理由を1文で"}]` : ""}}${practice ? "" : `\n${EXTRAS_RULE}`}`;
   const scoringUser = `${opts.theme ? `依頼されたテーマ: ${opts.theme}（テーマから外れたものは減点する。${SEASONAL_THEME_SCORE}）\n\n` : ""}${sheet}${sameSheet}\n\n既にある案件（重なりを見るための一覧）:\n${existingList}${viralScoreText(materials.viral)}${trendUseText("score")}`;
   authors.forEach((a) => setStep(act, title, modelLabel(a), `作者を伏せた${candidates.length}件を採点しています`));

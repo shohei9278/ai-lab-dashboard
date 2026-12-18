@@ -46,7 +46,7 @@ function droppedSeries(parent: number): number {
 export const seriesRetriesUsed = (parent: number) => droppedSeries(parent) >= SERIES_RETRY_MAX;
 
 // kind: series = 題材を変えたシリーズを頼む（「広がる」の上限とは別に作れる）・learn = シリーズを区切り、学んだ新作を頼む（why: 区切った理由・lesson: 当たりの教訓）
-export type SeriesDue = { id: number; title: string; peak: number; peakDay: string; recent: number; kind: "series" | "learn"; why?: string; lesson?: string | null };
+export type SeriesDue = { id: number; title: string; peak: number; peakDay: string; recent: number; kind: "series" | "learn"; why?: string; lesson?: string | null; core?: string };
 
 // シリーズの案の元の当たり（「#番号 のシリーズ」と書いた #番号。HIT_SERIES_RULE で、reason の最初に、どの案件のシリーズかを書く決まり）
 // 「#番号 のシリーズ」「#番号のシリーズ」とそのまま書いたものだけ（「#101 を参考にした別シリーズ」のような言及は、シリーズとみなさない。PR #440 の ai-review の指摘）
@@ -88,14 +88,49 @@ export function seriesChain(id: number): { root: number; depth: number } {
 // 今日までの、いちばん多い日の訪問
 const peakOf = (id: number, today: string): number =>
   (db().prepare("SELECT MAX(v) FROM (SELECT SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' AND day <= ? GROUP BY day)").pluck().get(id, today) as number | null) ?? 0;
-// 当たりの教訓（育てる段階に入るときに、なぜ当たったかを書かせている。loop.ts の continueHit）
-// 元の当たりと、その作品の両方の新しいものを、作品の番号を添えて渡す（片方だけにしない。PR #444 の ai-review の指摘）
+// 当たりの教訓（育てる段階に入るときに、なぜ当たったかを書かせている。loop.ts の continueHit・startGrowth）
+// 元の当たりと、その作品の両方を、作品の番号を添えて渡す（片方だけにしない。PR #444 の ai-review の指摘）
+// 渡すのは、育てる段階に入ったとき（grow の記録のあと）に書いた最初の教訓（なぜ当たったか）。いちばん新しい教訓にしない
+// （12/18 に運営者が決めた。#101 のいちばん新しい教訓は「動画で広がった作品は2日でほぼ途絶える」という落ち方の話で、公開前の直しの指示が教訓に入ることもある）。
+// 育てる段階に入った記録がない作品（打ち切ったシリーズなど）は、いちばん新しいものを渡す
 const hitLesson = (ids: number[]): string | null => {
   const lines = [...new Set(ids)].flatMap((id) => {
-    const t = db().prepare("SELECT interpretation FROM lessons WHERE project_id = ? AND interpretation IS NOT NULL ORDER BY id DESC LIMIT 1").pluck().get(id) as string | undefined;
+    const grew = db().prepare("SELECT MIN(at) FROM events WHERE project_id = ? AND kind = 'grow'").pluck().get(id) as string | null;
+    const t = (grew
+      ? db().prepare("SELECT interpretation FROM lessons WHERE project_id = ? AND interpretation IS NOT NULL AND at >= ? ORDER BY id LIMIT 1").pluck().get(id, grew)
+      : db().prepare("SELECT interpretation FROM lessons WHERE project_id = ? AND interpretation IS NOT NULL ORDER BY id DESC LIMIT 1").pluck().get(id)) as string | undefined;
     return t ? [`#${id}: ${t}`] : [];
   });
   return lines.length ? lines.join(" / ") : null;
+};
+
+// 当たりの作品の芯（12/18 に運営者が決めた。シリーズ・学んだ新作で残すもの。前は芯を書かずに「当たった芯を残す」とだけ渡していて、
+// 案を出す AI・採点する AI がそれぞれ芯を推測し、#102 のシリーズの採点では「走者より先に刺す競争」「捕って投げ僅差で刺す」「2段操作」と、見方がそろっていなかった）
+// 元の当たりの芯を使う（シリーズのシリーズも、元の当たりの芯を残す）。元の当たりに芯がなければ、その作品の芯
+export const HIT_CORE_MAX = 200;
+export type HitCore = { id: number; text: string; by: "ai" | "human" };
+export function hitCore(id: number): HitCore | null {
+  const { root } = seriesChain(id);
+  for (const k of root === id ? [id] : [root, id]) {
+    const r = db().prepare("SELECT hit_core, hit_core_by FROM projects WHERE id = ?").get(k) as { hit_core: string | null; hit_core_by: string | null } | undefined;
+    if (r?.hit_core?.trim()) return { id: k, text: r.hit_core.trim(), by: r.hit_core_by === "human" ? "human" : "ai" };
+  }
+  return null;
+}
+// 芯を書く（by: human = 運営者が案件の画面で書いた・ai = 当たったときに AI が書いた）。AI は、運営者が書いた芯を上書きしない
+export function setHitCore(id: number, text: string, by: "ai" | "human"): boolean {
+  const t = text.trim().slice(0, HIT_CORE_MAX);
+  if (!t) throw new Error("芯を書いてください");
+  const r = db().prepare(`UPDATE projects SET hit_core = ?, hit_core_by = ?, hit_core_at = datetime('now') WHERE id = ?${by === "ai" ? " AND (hit_core_by IS NULL OR hit_core_by != 'human')" : ""}`).run(t, by, id);
+  if (!r.changes) return false;
+  db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, ?, 'hit-core', ?)")
+    .run(id, by, `当たった芯を「${t}」に${by === "human" ? "しました（運営者が書いた）" : "しました（AI が教訓と一緒に書いた。案件の画面で直せます）"}。シリーズ・学んだ新作の案出しと採点に渡します`);
+  return true;
+}
+// 案出し・採点に渡す芯の文（芯がなければ空）
+export const hitCoreLine = (id: number): string => {
+  const c = hitCore(id);
+  return c ? `当たった芯（${c.by === "human" ? "運営者が決めた" : "AI が当たった理由から書いた"}。${c.id === id ? "" : `元の当たり #${c.id} の芯。`}シリーズ・学んだ新作で必ず残すもの）: ${c.text}` : "";
 };
 
 // 次の作品（シリーズか、元にした新作）をまだ頼んでいない当たり（today: 日本時間の今日）
@@ -154,7 +189,7 @@ export function seriesDue(today: string): SeriesDue[] {
       why = `シリーズのいちばん多い日（訪問${top.v}人）が、元の当たり #${root}（${rootPeak}人）の${Math.round(SERIES_WEAK_RATE * 100)}%に届かなかった`;
     }
     if (kind === "series" && retriesUsed) continue;
-    out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([...(flopId ? [flopId] : []), h.id, root]) } : {}) });
+    out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind, ...(kind === "learn" ? { why, lesson: hitLesson([...(flopId ? [flopId] : []), h.id, root]), core: hitCoreLine(h.id) } : {}) });
   }
   return out;
 }
@@ -189,7 +224,7 @@ const dueLine = (d: SeriesDue) => `#${d.id}「${d.title}」（いちばん多い
 export function seriesDueIdeaText(due: readonly SeriesDue[]): string {
   const learn = due.filter((d) => d.kind === "learn");
   return learn.length
-    ? `\n\n当たりのシリーズを区切った（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため、シリーズは元を入れて${SERIES_MAX_WORKS}作まで・伸びなくなったら打ち切る）:\n${learn.map((d) => `- ${dueLine(d)}。区切った理由: ${d.why}${d.lesson ? `\n  なぜ当たったか（教訓）: ${d.lesson}` : ""}`).join("\n")}\n「広がる」の案のうち1件は、この当たりがなぜ当たったか（教訓）を使い、遊び方（何を、どう操作して、どんな形の結果が出るか）を変えた新作にする（reason の最初に「#番号 から学んだ」と書き、何を学んで何を変えたかを続ける。同じ遊びで題材を替えただけのシリーズにはしない）。この新作は、ふつうの枠で作る`
+    ? `\n\n当たりのシリーズを区切った（12/15 に運営者が決めた。同じ遊びの題材替えばかりでは飽きられるため、シリーズは元を入れて${SERIES_MAX_WORKS}作まで・伸びなくなったら打ち切る）:\n${learn.map((d) => `- ${dueLine(d)}。区切った理由: ${d.why}${d.lesson ? `\n  なぜ当たったか（教訓）: ${d.lesson}` : ""}${d.core ? `\n  ${d.core}` : ""}`).join("\n")}\n「広がる」の案のうち1件は、この当たりがなぜ当たったか（教訓）を使い、遊び方（何を、どう操作して、どんな形の結果が出るか）を変えた新作にする。当たった芯が書いてあれば、芯は残し、題材と遊び方を変える（reason の最初に「#番号 から学んだ」と書き、何を学んで何を変えたかを続ける。同じ遊びで題材を替えただけのシリーズにはしない）。この新作は、ふつうの枠で作る`
     : "";
 }
 
@@ -199,9 +234,10 @@ export function seriesOnlyIdeaText(d: SeriesDue): string {
   const p = db().prepare("SELECT target, problem, solution FROM projects WHERE id = ?").get(d.id) as { target: string; problem: string; solution: string } | undefined;
   const { root } = seriesChain(d.id);
   const lesson = hitLesson([d.id, root]);
+  const core = hitCoreLine(d.id);
   return `\n\n今回は、当たりの作品のシリーズだけを出す回（12/15 に運営者が決めた。当たりが出たらすぐ、当たった芯を残して題材を変えたシリーズを作り始める。公開は、元の作品が落ち始めてから）:
-- ${dueLine(d)}${p ? `\n  対象: ${p.target}\n  刺さる気持ち: ${p.problem}\n  中身: ${p.solution}` : ""}${lesson ? `\n  なぜ当たったか（教訓）: ${lesson}` : ""}
-すべての案を、この作品の当たった芯（何を、どう操作して、どんな形の結果が出るかのうち、当たった理由になった所）を残したまま、題材を変えたシリーズにする。当たった理由（教訓）が、新しい題材でも同じように効くものを選ぶ
+- ${dueLine(d)}${p ? `\n  対象: ${p.target}\n  刺さる気持ち: ${p.problem}\n  中身: ${p.solution}` : ""}${lesson ? `\n  なぜ当たったか（教訓）: ${lesson}` : ""}${core ? `\n  ${core}` : ""}
+すべての案を、この作品の当たった芯（${core ? "上に書いた芯。題材や操作の細部ではない" : "何を、どう操作して、どんな形の結果が出るかのうち、当たった理由になった所"}）を残したまま、題材を変えたシリーズにする。${core ? "シリーズなので、題材が元の作品に近くてもよい（同じ競技の別の場面など）。" : ""}当たった理由（教訓）が、新しい題材でも同じように効くものを選ぶ
 そのうえで、新しい題材ならではの遊びの違いを1つ必ず入れる（操作・勝ち方・結果の形のどれか。例: お餅を引く遊びの納豆版なら、引く前に混ぜる回数で糸の本数と粘りが決まる。12/16 に運営者が決めた。題材と見た目を替えただけでは、元の作品を遊んだ人には同じ遊びに見え、新しさがなかった）。仕組みを足しすぎて、当たった芯（手軽さ・分かりやすさ）を崩さない
 reason の最初に「#${d.id} のシリーズ」と書き、何の題材に変えたか・何を残し、何を題材ならではに変えたかを続ける。元の作品・既にある案件・最近出た案と、題材が同じ言い換えは出さない。ねらいは spread`;
 }
