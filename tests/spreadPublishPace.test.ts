@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { fromDbTime, toDbTime } from "../src/lib/publishSchedule";
-import { PUBLISH_SLOT_WAIT, SPREAD_PUBLISH_EVERY_DAYS, getProject, jstToday, publishScheduledDue, schedulePublish, slotOriginalReason, slotTime, spreadPublishSlot } from "../src/lib/loop";
+import { NEXT_WORK_FELL, NEXT_WORK_HOLD, PUBLISH_SLOT_WAIT, SPREAD_PUBLISH_EVERY_DAYS, getProject, slotAtDecide, jstToday, publishScheduledDue, schedulePublish, slotOriginalReason, slotTime, spreadPublishSlot } from "../src/lib/loop";
 
 // 「広がる」の初めての公開は2日に1件（12/17 に運営者が決めた）
 
@@ -97,4 +97,46 @@ test("「広がる」の初めての公開: 時刻の回し方と、間隔の日
   assert.equal(slotTime(jst(today, "19:00"), addDays(today, 2)), jst(addDays(today, 2), "19:00"));
   assert.equal(slotTime(jst(today, "12:00"), addDays(today, 2)), jst(addDays(today, 2), "18:00"));
   assert.equal(fromDbTime(toDbTime(jst(today, "19:00"))), jst(today, "19:00"));
+});
+
+test("「広がる」の初めての公開: AI が時刻を決めた時点で枠を当て、予約の画面に本当の公開日を出す（12/18 に運営者が決めた。#103 は「12/18 20:00」と出たまま、20時に12/19へ回されるところだった）", async () => {
+  reset();
+  const today = jstToday();
+  const prev = add({ publishedAt: jst(addDays(today, -1), "19:00") });
+  // 枠に入らない日なら、出してよい日の同じ時刻にずらし、枠待ちの印と元の理由を残す
+  const b = add();
+  const moved = slotAtDecide(getProject(b)!, jst(today, "20:00"), "夜の宣伝が効く");
+  assert.equal(moved.at, jst(addDays(today, 1), "20:00"));
+  assert.match(moved.reason ?? "", new RegExp(`^${PUBLISH_SLOT_WAIT}「広がる」の初めての公開は2日に1件のため（前の公開: #${prev} の .*）｜元の予約: 夜の宣伝が効く$`));
+  assert.ok(moved.why);
+  // 枠に入る日・ほかのねらい・公開したことのある作品は、そのまま
+  assert.deepEqual(slotAtDecide(getProject(b)!, jst(addDays(today, 1), "20:00"), "r"), { at: jst(addDays(today, 1), "20:00"), reason: "r", why: null });
+  const useful = add({ aim: "useful" });
+  assert.deepEqual(slotAtDecide(getProject(useful)!, jst(today, "20:00"), "r"), { at: jst(today, "20:00"), reason: "r", why: null });
+  assert.deepEqual(slotAtDecide({ ...getProject(b)!, published_at: "2026-01-01 00:00:00" }, jst(today, "20:00"), "r").why, null);
+});
+
+test("「広がる」の初めての公開: 元の作品が落ち始めて時刻を決めたときも、その場で枠を当てる（見回りの時刻を待たない）", async () => {
+  reset();
+  const today = jstToday();
+  const noon = jst(today, "12:00");
+  add({ publishedAt: jst(addDays(today, -1), "19:00") });
+  const parent = add({ publishedAt: jst(addDays(today, -10), "19:00") });
+  const visit = (day: string, v: number) => db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, 0, 0, 0, 'real', 1)").run(parent, day, v);
+  visit(addDays(today, -3), 1000);
+  visit(addDays(today, -1), 300);
+  const next = add({ reason: `#${parent} のシリーズ。納豆` });
+  schedulePublish(next, noon + 7 * 86_400_000, "ai", `${NEXT_WORK_HOLD}元の作品 #${parent} がまだ落ち始めていないので`);
+  // 落ち始めたので AI が今夜の時刻を決める（テストでは AI のキーがないので今日の18時）が、前の夜に出しているので、その場で明日の18時にする
+  assert.equal(await publishScheduledDue(noon), 0);
+  const p = getProject(next)!;
+  assert.equal(p.publish_at, toDbTime(jst(addDays(today, 1), "18:00")));
+  assert.match(p.publish_at_reason ?? "", new RegExp(`^${PUBLISH_SLOT_WAIT}.*｜元の予約: ${NEXT_WORK_FELL}元の作品 #${parent} が落ち始めた`));
+  assert.match(lastEvent(next, "publish-time") ?? "", /元の作品 #\d+ が落ち始めたので、AI が.*18:00を選びましたが、「広がる」の初めての公開は2日に1件のため.*、.*18:00にしました/);
+  // 今夜の見回りでは出さず、明日の18時に出す（元の作品の落ち方の教訓も書こうとする）
+  assert.equal(await publishScheduledDue(jst(today, "18:05")), 0);
+  assert.equal(getProject(next)!.publish_at, p.publish_at);
+  assert.equal(await publishScheduledDue(jst(addDays(today, 1), "18:05")), 1);
+  assert.equal(getProject(next)!.stage, "live");
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind IN ('lesson', 'lesson-error')").get(parent));
 });
