@@ -25,7 +25,8 @@ export async function getLp(slug: string): Promise<LpRow | null> {
 }
 
 // category: 一覧のカテゴリ（ダッシュボードが公開の中身に入れたもの。categories.ts。ないものもある）
-export type ListedPage = { slug: string; title: string; version: number; sub: string | null; category?: string | null };
+// plays・plays7d: 遊んだ人数（累計・直近7日。lp_stats。ダッシュボードが書き出す。表がない・まだ数えていないものは出さない）
+export type ListedPage = { slug: string; title: string; version: number; sub: string | null; category?: string | null; project_id?: number; plays?: number; plays7d?: number };
 
 // 公開中のページの一覧（トップページ用）。動くツールと事前登録のページに分ける。ツール本体のHTMLは重いので読まない
 export async function listPages(): Promise<{ tools: ListedPage[]; lps: ListedPage[] }> {
@@ -36,7 +37,20 @@ export async function listPages(): Promise<{ tools: ListedPage[]; lps: ListedPag
   ]);
   if (tools.error) throw tools.error;
   if (lps.error) throw lps.error;
-  return { tools: (tools.data ?? []) as unknown as ListedPage[], lps: (lps.data ?? []) as unknown as ListedPage[] };
+  const stats = await playStatsBySlug();
+  const withStats = (rows: ListedPage[]) => rows.map((r) => (stats.has(r.slug) ? { ...r, ...stats.get(r.slug)! } : r));
+  return { tools: withStats((tools.data ?? []) as unknown as ListedPage[]), lps: (lps.data ?? []) as unknown as ListedPage[] };
+}
+
+// ツールごとの遊んだ人数（lp_stats）。表をまだ作っていない・読めないときは空にする（一覧は人数なし・新着順だけで出す。一覧そのものは止めない）
+async function playStatsBySlug(): Promise<Map<string, { plays: number; plays7d: number }>> {
+  try {
+    const { data, error } = await supabase().from("lp_stats").select("slug, plays_total, plays_7d");
+    if (error || !data) return new Map();
+    return new Map((data as { slug: string; plays_total: number; plays_7d: number }[]).map((r) => [r.slug, { plays: Number(r.plays_total) || 0, plays7d: Number(r.plays_7d) || 0 }]));
+  } catch {
+    return new Map();
+  }
 }
 
 // その場で AI を呼ぶツールの、人が承認した AI への指示（公開中の今の版のものだけ。なければ null）
