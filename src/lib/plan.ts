@@ -102,7 +102,11 @@ function planModelFor(): string {
 
 // 予想の答え合わせ: 終わった日の計画ごとの、訪問の予想と実測のずれ（AIごと）
 // bias がプラスなら実際の方が多い（慎重な予想）、マイナスなら実際の方が少ない（楽観的な予想）
-export function predictionStats(): { modelId: string; days: number; mae: number; bias: number; rows: { day: string; predicted: number; actual: number }[] }[] {
+// 予想が当たったか（/plan の「予想→実測」で緑にする条件と同じ。PlanView.tsx）
+export const predictionHit = (predicted: number, actual: number) => Math.abs(actual - predicted) <= Math.max(2, predicted * 0.2);
+// 日ごとのずれは、人数の差ではなく倍率で数える（max(a+1,p+1)/min(a+1,p+1)）。値はその中央値
+// 人数の差の平均だと、急に伸びた1日（12/14 の予想8→実測1524）がずれのほとんどを占め、予想の上手さでなく担当した日の規模で順位が決まる（提案箱 #253）
+export function predictionStats(): { modelId: string; days: number; ratio: number; hits: number; over: number; under: number; rows: { day: string; predicted: number; actual: number }[] }[] {
   const today = jstNow().day;
   const by = new Map<string, { day: string; predicted: number; actual: number }[]>();
   for (const p of db().prepare("SELECT * FROM daily_plans WHERE day < ? ORDER BY day").all(today) as PlanRow[]) {
@@ -110,10 +114,17 @@ export function predictionStats(): { modelId: string; days: number; mae: number;
     if (!c.prediction) continue;
     by.set(p.model_id, [...(by.get(p.model_id) ?? []), { day: p.day, predicted: c.prediction.visits, actual: dayActuals(p.day).visits }]);
   }
+  const median = (xs: number[]) => {
+    const s = [...xs].sort((a, b) => a - b);
+    const m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
   return [...by].map(([modelId, rows]) => ({
     modelId, days: rows.length, rows,
-    mae: rows.reduce((n, r) => n + Math.abs(r.actual - r.predicted), 0) / rows.length,
-    bias: rows.reduce((n, r) => n + (r.actual - r.predicted), 0) / rows.length,
+    ratio: median(rows.map((r) => Math.max(r.actual + 1, r.predicted + 1) / Math.min(r.actual + 1, r.predicted + 1))),
+    hits: rows.filter((r) => predictionHit(r.predicted, r.actual)).length,
+    over: rows.filter((r) => r.actual > r.predicted).length, // 実際が予想より多い日（慎重め）
+    under: rows.filter((r) => r.actual < r.predicted).length, // 実際が予想より少ない日（楽観的）
   }));
 }
 
