@@ -250,10 +250,17 @@ test("ツールのチェックの AI に、ページがいつも用意してい�
   const sys = toolReviewSystem(p);
   for (const fn of ["labShare", "labResult", "labShareImage", "labShareTo", "labMotion", "labStore", "labAssets"]) assert.ok(sys.includes(`window.${fn}`) || sys.includes(`・${fn}`), fn);
   assert.match(sys, /labShareTo\("x"\) はページが X の投稿画面を開き/);
-  assert.match(sys, /どのツールでもページがいつも用意している（labData は、データのある案件で用意している）。「ページに用意されているか不明」「許可されていない関数」とは書かない/);
+  assert.match(sys, /どのツールでもページがいつも用意している（labData は、データのある案件で用意している）ので、「ページに用意されているか不明」「許可されていない関数」とは書かない/);
+  // 窓口の説明は、使ってよい物の決まり（外部への通信 などの行）の中に入れる（ほかの箇条の補足に見えないように。PR #481 の ai-review の指摘）
+  const line = sys.split("\n").find((l) => l.startsWith("- 外部への通信")) ?? "";
+  assert.match(line, /labShareTo/);
+  assert.match(line, /とは書かない/);
   // 中身が、実際の枠と同じであること（枠の作りが変わったら、ここも直す）
   const wrapped = wrapToolHtml("<p>x</p>");
   for (const fn of ["labShare", "labResult", "labShareImage", "labShareTo", "labMotion", "labStore"]) assert.ok(wrapped.includes(`window.${fn}=`) || wrapped.includes(`window.${fn} =`) || wrapped.includes(`window.${fn}={`), fn);
+  // データのある案件では、枠が window.labData を置く（PR #481 の ai-review の指摘）
+  assert.ok(wrapToolHtml("<p>x</p>", { data: [{ a: 1 }] }).includes("window.labData="));
+  assert.ok(!wrapped.includes("window.labData="));
 });
 
 test("アイデア出しに、ライブラリを勧める書き方で、向いている遊びと一緒に渡す（12/3 に運営者が決めた）", () => {
