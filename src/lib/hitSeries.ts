@@ -113,17 +113,21 @@ export const HIT_CORE_MAX = 200;
 // via: own = その作品（シリーズの元）の芯 / series = シリーズの元の芯 / learn = 学んだ元の当たりの芯
 export type HitCore = { id: number; text: string; by: "ai" | "human"; via: "own" | "series" | "learn" };
 const coreRow = (id: number) => db().prepare("SELECT hit_core, hit_core_by, ai_reason FROM projects WHERE id = ?").get(id) as { hit_core: string | null; hit_core_by: string | null; ai_reason: string | null } | undefined;
+// シリーズの元の芯は、運営者が書いた芯 → 学んだ元の当たりから引き継いだ芯 → AI が書いた芯 の順に使う
+// （前は、学んだ新作が当たると AI が芯を書いていたので、その芯より引き継いだ芯を先にする。PR #480 の ai-review の指摘）
 export function hitCore(id: number, seen = new Set<number>()): HitCore | null {
   if (seen.has(id)) return null;
   seen.add(id);
   const { root } = seriesChain(id);
   const r = coreRow(root);
-  if (r?.hit_core?.trim()) return { id: root, text: r.hit_core.trim(), by: r.hit_core_by === "human" ? "human" : "ai", via: root === id ? "own" : "series" };
+  const rootCore = r?.hit_core?.trim() ? { id: root, text: r.hit_core.trim(), by: (r.hit_core_by === "human" ? "human" : "ai") as HitCore["by"], via: (root === id ? "own" : "series") as HitCore["via"] } : null;
+  if (rootCore?.by === "human") return rootCore;
   const from = learnedFromOf(r?.ai_reason);
   if (from !== null) {
     const c = hitCore(from, seen);
     if (c) return { ...c, via: "learn" };
   }
+  if (rootCore) return rootCore;
   if (root !== id) {
     const o = coreRow(id);
     if (o?.hit_core?.trim()) return { id, text: o.hit_core.trim(), by: o.hit_core_by === "human" ? "human" : "ai", via: "own" };
@@ -143,6 +147,13 @@ export function setHitCore(id: number, text: string, by: "ai" | "human"): boolea
 // シリーズだけの回で使う芯の文。会議を始めるとき（loop.ts の makeSeriesNow）に1回だけ読んで SeriesDue に入れ、案出し・重なりの決まり・採点に同じ文を渡す
 // （会議の途中で運営者が芯を直しても、その回は始めたときの文のまま。次の回から効く。PR #477 の ai-review の指摘）
 export const dueCore = (d: SeriesDue): string => d.core ?? hitCoreLine(d.id);
+// 運営者がこの作品の芯を書けない理由（書けるなら null）。画面（HitCoreCard）と受け口（/api/loop の hit-core）で同じ決まりを使う（PR #480 の ai-review の指摘）
+// シリーズの作品は、作品の親子関係で見る（芯の出どころでは見ない）。シリーズの芯は元の当たりの画面で直す
+export function coreEditBlock(p: { id: number; ai_reason: string | null }, isHit: boolean): string | null {
+  if (seriesParentOf(p.ai_reason) !== null) return `シリーズの芯は、元の当たり #${seriesChain(p.id).root} の画面で直してください`;
+  if (!isHit && !hitCore(p.id)) return "芯を書けるのは、当たりの作品と、当たりから学んだ新作だけです";
+  return null;
+}
 // 案出し・採点に渡す芯の文（芯がなければ空）
 export const hitCoreLine = (id: number): string => {
   const c = hitCore(id);
@@ -270,6 +281,8 @@ export function seriesRefusal(reason: string | null | undefined, today: string):
   const parent = seriesParentOf(reason);
   if (parent === null) return null;
   if (seriesRetriesUsed(parent)) return `#${parent} のシリーズは、公開前に${SERIES_RETRY_MAX}件見送ったので終えたため`;
+  // 打ち切って学んだ新作を作ったら、そのシリーズはもう作らない（学んだ新作を作ると seriesDue の一覧から外れるので、別に見る。作品数の上限を外したので、ここで止める。PR #480 の ai-review の指摘）
+  if ((db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND ${DECIDED} AND id != ?`).pluck().all(parent) as (string | null)[]).some((r) => learnedFromOf(r) === parent)) return `#${parent} のシリーズは打ち切り、学んだ新作を作ったため`;
   if (seriesDue(today).some((d) => d.id === parent && d.kind === "learn")) return `#${parent} のシリーズは打ち切り、学んだ新作を頼んでいるため`;
   return null;
 }

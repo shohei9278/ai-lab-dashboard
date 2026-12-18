@@ -6,14 +6,16 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 // 当たりの作品の芯（hitSeries.ts の hitCore。12/18 に運営者が決めた）。運営者だけ
 // シリーズ・学んだ新作の案を出す AI と、採点する AI に同じ文で渡す。元の当たりの芯があるシリーズは、元の芯を使う（ここでは読むだけ）
 // 学んだ新作は、学んだ元の当たりの芯を引き継ぐ。運営者がこの作品の芯を書けば、そちらを使う（12/18 に運営者が決めた）
-export function HitCoreCard({ projectId, core, max }: {
+export function HitCoreCard({ projectId, core, max, editBlock }: {
   projectId: number;
+  // 書けない理由（シリーズなら、元の当たりの画面で直す案内。hitSeries.ts の coreEditBlock）
+  editBlock: string | null;
   core: { id: number; text: string; by: "ai" | "human"; via: "own" | "series" | "learn" } | null;
   max: number;
 }) {
   const { run, busy, error } = useLoopAction();
   // シリーズは元の画面で直す。学んだ新作は、引き継いだ芯の代わりに、この作品の芯を書ける
-  const own = !core || core.via !== "series";
+  const own = !editBlock;
   const mine = !!core && core.id === projectId;
   const [text, setText] = useState(mine ? core.text : "");
   const [editing, setEditing] = useState(false);
@@ -32,7 +34,7 @@ export function HitCoreCard({ projectId, core, max }: {
       )}
       <p className="text-xs text-muted">
         シリーズや、当たりから学んだ新作の案を出す AI と、採点する AI に、この文をそのまま渡します（題材や操作の細部ではなく、残したい体験の中心を書きます）。
-        {core?.via === "series" ? `この作品のシリーズにも、元の当たり #${core.id} の芯を渡します。直すときは #${core.id} の画面で直してください。` : core?.via === "learn" && !mine ? `この作品だけの芯を書くと、引き継いだ芯の代わりに、この作品とそのシリーズで使います。` : ""}
+        {editBlock ? `${editBlock}。` : core?.via === "learn" && !mine ? `この作品だけの芯を書くと、引き継いだ芯の代わりに、この作品とそのシリーズで使います。` : ""}
       </p>
       {own && !editing && (
         <ActionButton disabled={!!busy} onClick={() => { setText(core?.text ?? ""); setEditing(true); }}>{mine ? "芯を直す" : core ? "この作品の芯を書く" : "芯を書く"}</ActionButton>

@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SEED_HIT_CORE, addColumns, db } from "../src/lib/db";
-import { dueCore, hitCore, hitCoreLine, seriesDueIdeaText, seriesOnlyIdeaText, setHitCore, type SeriesDue } from "../src/lib/hitSeries";
+import { coreEditBlock, dueCore, hitCore, hitCoreLine, seriesDueIdeaText, seriesOnlyIdeaText, setHitCore, type SeriesDue } from "../src/lib/hitSeries";
 import { SERIES_ONLY_RULE, getProject, pickCore, seriesCoreScoreText } from "../src/lib/loop";
 
 // 当たりの作品の芯（12/18 に運営者が決めた）
@@ -134,4 +134,33 @@ test("芯: 学んだ新作（「#番号 から学んだ」）とそのシリー�
   assert.deepEqual(hitCore(learned), { id: learned, text: "F1 の0.1秒を、ピットクルーの目線で味わう", by: "human", via: "own" });
   // 元の芯は変わらない
   assert.deepEqual(hitCore(series)?.text, "実際の数字で、プロの目線を味わう");
+});
+
+test("芯: 学んだ新作に前の決まりで AI が書いた芯があっても、学んだ元の当たりの芯を先に使う。運営者が書いた芯はいちばん先（PR #480 の ai-review の指摘）", () => {
+  reset();
+  const root = add();
+  setHitCore(root, "実際の数字で、プロの目線を味わう", "human");
+  const learned = add({ reason: `#${root} から学んだ。F1 に変える` });
+  const kid = add({ reason: `#${learned} のシリーズ。消防に変える`, hit: false });
+  db().prepare("UPDATE projects SET hit_core = 'AI が前に書いた芯', hit_core_by = 'ai' WHERE id = ?").run(learned);
+  for (const id of [learned, kid]) assert.equal(hitCore(id)?.text, "実際の数字で、プロの目線を味わう");
+  // 学んだ元に芯がなければ、AI が書いた芯を使う
+  db().prepare("UPDATE projects SET hit_core = NULL, hit_core_by = NULL WHERE id = ?").run(root);
+  assert.deepEqual(hitCore(learned), { id: learned, text: "AI が前に書いた芯", by: "ai", via: "own" });
+  assert.deepEqual(hitCore(kid), { id: learned, text: "AI が前に書いた芯", by: "ai", via: "series" });
+});
+
+test("芯: 書けるかは作品の親子関係で見る。シリーズの作品は、芯を引き継いでいても書けず、元の当たりの画面に案内する（PR #480 の ai-review の指摘）", () => {
+  reset();
+  const root = add();
+  setHitCore(root, "実際の数字で、プロの目線を味わう", "human");
+  const learned = add({ reason: `#${root} から学んだ。F1 に変える`, hit: false });
+  const kid = add({ reason: `#${learned} のシリーズ。消防に変える` });
+  const plain = add({ hit: false });
+  const row = (id: number) => getProject(id)!;
+  assert.equal(coreEditBlock(row(root), true), null);
+  assert.equal(coreEditBlock(row(learned), false), null);
+  assert.equal(hitCore(kid)?.via, "learn");
+  assert.equal(coreEditBlock(row(kid), true), `シリーズの芯は、元の当たり #${learned} の画面で直してください`);
+  assert.match(coreEditBlock(row(plain), false) ?? "", /当たりの作品と、当たりから学んだ新作だけ/);
 });

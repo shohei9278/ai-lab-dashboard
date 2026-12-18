@@ -14,7 +14,7 @@ import { makePlayVideo } from "@/lib/playVideo";
 import { addToolAsset, removeToolAsset } from "@/lib/toolAssets";
 import { startToolRoutine } from "@/lib/toolRoutine";
 import { setGuestHidden } from "@/lib/guestHidden";
-import { HIT_CORE_MAX, hitCore, setHitCore } from "@/lib/hitSeries";
+import { HIT_CORE_MAX, coreEditBlock, setHitCore } from "@/lib/hitSeries";
 import { isHitProject } from "@/lib/loop";
 
 // 長くかかる操作（アイデア会議・毎日の自動実行・遊ぶ様子の動画）は、受け付けたらすぐ返し、裏で進める
@@ -124,9 +124,8 @@ export async function POST(req: Request) {
         // 当たりの作品の芯を、運営者が書く・直す（hitSeries.ts の hitCore。12/18 に運営者が決めた。運営者だけ。来訪者の POST は入口で 403）
         const p = requireProject(body);
         // 当たりの作品か、学んだ元の当たりの芯を引き継いだ作品（学んだ新作）だけ。シリーズは元の当たりの画面で直す（12/18 に運営者が決めた）
-        const inherited = hitCore(p.id);
-        if (inherited?.via === "series") throw new Error(`シリーズの芯は、元の当たり #${inherited.id} の画面で直してください`);
-        if (!isHitProject(p) && !inherited) throw new Error("芯を書けるのは、当たりの作品と、当たりから学んだ新作だけです");
+        const blocked = coreEditBlock(p, isHitProject(p));
+        if (blocked) throw new Error(blocked);
         if (typeof body.text !== "string" || !body.text.trim()) throw new Error("芯を書いてください");
         if (body.text.trim().length > HIT_CORE_MAX) throw new Error(`芯は${HIT_CORE_MAX}文字までです`);
         setHitCore(p.id, body.text, "human");

@@ -279,6 +279,9 @@ test("シリーズの区切り: 元の当たりの3割に届かなかったシ�
   assert.equal(learnedFromOf(`#${weak} から学んだ。守備でなく打撃で`), weak);
   add({ reason: `#${weak} から学んだ。守備でなく打撃で`, createdDaysAgo: 1 });
   assert.equal(seriesDue(today).find((d) => d.id === weak), undefined);
+  // 学んだ新作を作ったあとも、打ち切ったシリーズの続き（weak のシリーズ）は作らない（PR #480 の ai-review の指摘）
+  assert.match(seriesRefusal(`#${weak} のシリーズ。線審`, today) ?? "", new RegExp(`#${weak} のシリーズは打ち切り、学んだ新作を作ったため`));
+  assert.equal(seriesRefusal(`#${s2} のシリーズ。線審`, today), null);
 });
 
 test("シリーズの区切り: 学んだ新作は、ふつうの枠で作る（「広がる」の上限を開けない）", () => {
