@@ -3,6 +3,7 @@ import { jstDateTime } from "./format";
 import { logEvent } from "./loop";
 import { modelInfo } from "./models";
 import { jstDay } from "./sns";
+import { dayCountsOf } from "./postSplit";
 
 // 試し: 朝会が決める「何を変えて、いつ・何の数字で判断するか」（運営者が決めた）
 // - 投稿から1日では訪問がほとんどないので、翌朝のAIが少ない数字で勝ち負けを決めがちだった。判定日時と、判断に要る訪問の下限を先に決める
@@ -144,16 +145,6 @@ export function trialStats(t: Pick<TrialRow, "project_id" | "created_at" | "star
   const postConversions = posts.reduce((a, p) => a + p.conversions, 0);
   return { visits: m.v, conversions: m.c, postVisits, postConversions, sameVisits, sameConversions, cumulativeVisits: rows.reduce((a, r) => a + r.visits, 0), cumulativeConversions: rows.reduce((a, r) => a + r.conversions, 0), otherVisits: Math.max(0, m.v - postVisits), otherConversions: Math.max(0, m.c - postConversions), posts };
 }
-// 投稿の日ごとの訪問・利用（sns_posts.day_counts）を読む。ない・読めないときは null
-const dayCountsOf = (raw: string | null): Record<string, [number, number]> | null => {
-  if (!raw) return null;
-  try {
-    const v = JSON.parse(raw) as unknown;
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, [number, number]>) : null;
-  } catch {
-    return null;
-  }
-};
 // 投稿分とそれ以外の内訳の文（判定に回した試し・終わった試しは、残した判定の時点の投稿分で書く）
 // same: 数える日の外（投稿の当日など）の投稿の専用リンクからの分。あれば別に書く（数える日の外なので、全体にもそれ以外にも入らない。提案箱 #221）
 export function trialSplitText(total: { visits: number; conversions: number }, post: { visits: number; conversions: number }, at = "", same?: { visits: number; conversions: number }): string {
