@@ -63,11 +63,11 @@ export function rankings(): Ranking[] {
       rows: rank(planModelStats().filter((m) => m.goalRate !== null).map((m) => ({ modelId: m.modelId, value: m.goalRate!, n: m.days, display: `${pc(m.goalRate!)}（${m.days}日・予定の消化 ${pc(m.taskRate)}）` })), "high"),
     },
     {
-      key: "predict", title: "予想の正確さ", question: "朝会で「今日の訪問は実際にいくつになるか」を予想し、実測とどれだけずれたかの平均（小さいほど上。目標の立て方に左右されない）", better: "low",
+      key: "predict", title: "予想の正確さ", question: "朝会で「今日の訪問は実際にいくつになるか」を予想し、実測と何倍ずれたかの中央値（小さいほど上。倍率なので、訪問の規模が変わっても比べられる。目標の立て方に左右されない）", better: "low",
       empty: "朝会を担当した日の翌日から、たまっていきます",
       rows: rank(predictionStats().map((m) => ({
-        modelId: m.modelId, value: m.mae, n: m.days,
-        display: `ずれ ${m.mae.toFixed(1)}人（${Math.abs(m.bias) < 0.5 ? "偏りなし" : m.bias > 0 ? `慎重め・実際が平均${m.bias.toFixed(1)}人多い` : `楽観的・実際が平均${(-m.bias).toFixed(1)}人少ない`}）`,
+        modelId: m.modelId, value: m.ratio, n: m.days,
+        display: `ずれ 中央値${m.ratio.toFixed(1)}倍・当たり ${m.hits}/${m.days}日・${m.over > m.under ? `慎重め（実際が多い日 ${m.over}/${m.days}）` : m.under > m.over ? `楽観的（実際が少ない日 ${m.under}/${m.days}）` : `偏りなし（多い日 ${m.over}・少ない日 ${m.under}）`}`,
       })), "low"),
     },
     {
