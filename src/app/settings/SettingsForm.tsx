@@ -209,7 +209,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <input type="checkbox" className="mt-1" checked={v.hitUpdate} onChange={(e) => set("hitUpdate", e.target.checked)} />
             <span>
               当たった作品に、大きめの更新を足す
-              <span className="block text-xs text-muted">当たった作品の訪問が落ち始めたときか、遊んだ人の声（外の声）が届いたときに、AIが足す遊び方（新しい種類・モード・場面など）を1つ決めて、ルーティンに作らせます（全体で1日1件まで・同じ作品は7日あける）。できたら「修正したツールに差し替える」の判断待ちに出るので、遊んで決めてください。承認して差し替わったら、お知らせの投稿を作り（X は下書き、無料の場所は自動投稿がオンなら出す）、前の版と答え合わせをします。上の「通常案件のツールも、ルーティンに作ってもらう」がオフのときは動きません。</span>
+              <span className="block text-xs text-muted">当たった作品の訪問が落ち始めたときか、遊んだ人の声（外の声）が届いたときに、AIが足す遊び方（新しい種類・モード・場面など）を1つ決めて、ルーティンに作らせます（全体で1日1件まで・同じ作品は7日あける）。できたら「修正したツールに差し替える」の判断待ちに出るので、遊んで決めてください。承認して差し替わったら、お知らせを出し（自動投稿がオンなら、Threads・Bluesky と、Buffer につながっている X にその場で出す。X に出せなかったときは下書きを作る）、前の版と答え合わせをします。上の「通常案件のツールも、ルーティンに作ってもらう」がオフのときは動きません。</span>
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm">
