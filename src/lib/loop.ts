@@ -4663,6 +4663,10 @@ export function earlyJudgeDue(p: ProjectRow, rows: Pick<MetricRow, "day" | "sign
   return !(asksFirstChannel(p) && firstChannelState(p.id)?.status === "open");
 }
 
+// 今日（日本時間）すでに判断したか（訪問で始まる判断を1日1回にするため。maybeAutoJudge）
+export const judgedToday = (p: Pick<ProjectRow, "judged_at">, now = Date.now()) =>
+  !!p.judged_at && jstDayOf(Date.parse(`${p.judged_at.replace(" ", "T")}Z`)) === jstDayOf(now);
+
 export async function maybeAutoJudge(projectId: number) {
   const p = getProject(projectId)!;
   const pending = db().prepare("SELECT COUNT(*) AS n FROM approvals WHERE project_id = ? AND status = 'pending'").get(projectId) as { n: number };
@@ -4761,8 +4765,10 @@ export async function maybeAutoJudge(projectId: number) {
   const all = projectTotals(projectId);
   // 判断に入る基準は、ねらいごと（公開の前に案件ごとに調整したものはそれ。judgeBasis.ts）
   const basis = judgeBasis(p, s);
+  // 訪問で始まる判断は、同じ案件では1日（日本時間）1回まで（12/19 に運営者が決めた。当たった作品は1日に数百人が来て、
+  // 1時間ごとに線を超え、#86 は1日9回「続ける」を出し直していた）。日数・広告費で始まる判断は、今までどおり
   const enoughVisits =
-    projectTotals(projectId, p.lp_version).visits >= basis.visits && all.visits - p.judged_visits >= basis.visits / 2;
+    projectTotals(projectId, p.lp_version).visits >= basis.visits && all.visits - p.judged_visits >= basis.visits / 2 && !judgedToday(p);
   // 上限と「上限＋改善用の追加分」の2つの線のどちらかを、前回の判断のあとで越えたら判断する
   const lines = [s.adBudgetPerProjectJpy, s.adBudgetPerProjectJpy + s.improveExtraBudgetJpy];
   const budgetHit = lines.some((line) => all.adSpendJpy >= line && p.judged_ad_jpy < line);
