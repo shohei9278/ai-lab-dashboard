@@ -3,7 +3,7 @@ import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
 import { finishHitUpdates } from "./hitUpdate";
 import { reviewUndecidedHolds } from "./holdReview";
-import { logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -264,6 +264,12 @@ async function tickNow() {
     await maybeAutoPost();
   } catch (e) {
     logEvent(null, "system", "sns-auto-error", `Xへの自動投稿でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+  }
+  // AI が書いた当たりの芯の確認を出し、決まらないままなら知らせ直す（シリーズ・更新の前に。12/19 に運営者が決めた）
+  try {
+    checkHitCores();
+  } catch (e) {
+    logEvent(null, "system", "hit-core-error", `当たった芯の確認の処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 当たり判定（上の syncAndJudge）のあとに、当たりのシリーズを作り始める（ふつうのアイデア出しとは別。枠や今日の計画では止めない。12/15 に運営者が決めた）
   // 数分かかるので、見回りのほかの処理が済んでから呼ぶ（公開のやり直しなどを待たせない。PR #448 の ai-review の指摘）。止めるかどうかは makeSeriesNow の中で決める

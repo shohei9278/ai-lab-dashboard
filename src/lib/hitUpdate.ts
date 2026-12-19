@@ -1,6 +1,6 @@
 import { isObj, isStr } from "./ai";
 import { db, getSettings, type ProjectRow } from "./db";
-import { hitCoreLine, hitLesson, seriesChain, startedFalling } from "./hitSeries";
+import { hitCoreLine, hitCoreWaiting, hitLesson, seriesChain, startedFalling } from "./hitSeries";
 import { checkRule, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
 import { fromDbTime, inPublishHours } from "./publishSchedule";
 import { getProject, logEvent } from "./loop";
@@ -51,6 +51,8 @@ export function hitUpdateDue(today: string, now = Date.now()): HitUpdateDue[] {
     const last = lastRequest(r.id);
     if (last && fromDbTime(last) > now - HIT_UPDATE_GAP_DAYS * 86_400_000) continue;
     if (pendingCheck(r.id, now)) continue;
+    // AI が書いた芯を運営者がまだ確かめていない当たりは、更新も考えない（hitSeries.ts の hitCoreWaiting）
+    if (hitCoreWaiting(r.id)) continue;
     // 声は、前の更新を頼んだあと（まだなければ公開のあと）に届いた、文のあるものだけ数える（選ぶだけの質問の答えは数えない）
     const since = last ?? r.published_at ?? "1970-01-01 00:00:00";
     const voices = db().prepare("SELECT COUNT(*) FROM external_voices WHERE project_id = ? AND TRIM(text) != '' AND datetime(at) > datetime(?)").pluck().get(r.id, since) as number;

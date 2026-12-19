@@ -141,9 +141,15 @@ export function setHitCore(id: number, text: string, by: "ai" | "human"): boolea
   const r = db().prepare(`UPDATE projects SET hit_core = ?, hit_core_by = ?, hit_core_at = datetime('now') WHERE id = ?${by === "ai" ? " AND (hit_core_by IS NULL OR hit_core_by != 'human')" : ""}`).run(t, by, id);
   if (!r.changes) return false;
   db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, ?, 'hit-core', ?)")
-    .run(id, by, `当たった芯を「${t}」に${by === "human" ? "しました（運営者が書いた）" : "しました（AI が教訓と一緒に書いた。案件の画面で直せます）"}。シリーズ・学んだ新作の案出しと採点に渡します`);
+    .run(id, by, `当たった芯を「${t}」に${by === "human" ? "しました（運営者が書いた）" : "しました（AI が教訓と一緒に書いた。運営者が確かめるまで、シリーズ・学んだ新作・大きめの更新の案は考えません）"}。シリーズ・学んだ新作の案出しと採点に渡します`);
+  // 運営者が案件の画面で芯を書いたら、その作品の芯の確認の判断待ちは済みにする（確かめたのと同じ）
+  if (by === "human") db().prepare("UPDATE approvals SET status = 'approved', comment = COALESCE(comment, '運営者が案件の画面で芯を書いた'), decided_at = datetime('now') WHERE project_id = ? AND kind = 'core' AND status = 'pending'").run(id);
   return true;
 }
+// AI が書いて、まだ運営者が確かめていない芯か（12/19 に運営者が決めた。AI が書いた芯がずれたまま、シリーズ・学んだ新作・大きめの更新の案出しが始まると、
+// 案出し・採点・作ったものが無駄になるため、運営者が確かめる（承認すると運営者が決めた芯になる）まで、その当たりの次の作品と更新は考えない）
+// 使う芯（元の当たりから引き継ぐ芯を含む）で見る。芯がない当たりは、待たない
+export const hitCoreWaiting = (id: number): boolean => hitCore(id)?.by === "ai";
 // シリーズだけの回で使う芯の文。会議を始めるとき（loop.ts の makeSeriesNow）に1回だけ読んで SeriesDue に入れ、案出し・重なりの決まり・採点に同じ文を渡す
 // （会議の途中で運営者が芯を直しても、その回は始めたときの文のまま。次の回から効く。PR #477 の ai-review の指摘）
 export const dueCore = (d: SeriesDue): string => d.core ?? hitCoreLine(d.id);
@@ -174,6 +180,8 @@ export function seriesDue(today: string): SeriesDue[] {
   const decided = db().prepare(`SELECT id, ai_reason, published_at, spread_hit, ${DROPPED_UNPUBLISHED} AS dropped FROM projects WHERE demo = 0 AND ${DECIDED}`).all() as
     { id: number; ai_reason: string | null; published_at: string | null; spread_hit: number | null; dropped: number }[];
   for (const h of hits) {
+    // AI が書いた芯を運営者がまだ確かめていない当たりは、次の作品を頼まない（hitCoreWaiting。確かめたら、次の見回りから頼む）
+    if (hitCoreWaiting(h.id)) continue;
     // 元にした新作を作った当たりからは、シリーズも新作も頼まない（種類と日付で絞らずに見る。当たり1件につき1件。PR #444・#447 の ai-review の指摘）
     // 作ったシリーズが伸びなかったときに、元にした新作を頼むのは、区切りの決まりどおり（12/15 に運営者が決めた）
     if (decided.some((k) => k.id !== h.id && learnedFromOf(k.ai_reason) === h.id)) continue;
