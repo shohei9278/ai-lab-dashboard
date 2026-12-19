@@ -16,6 +16,7 @@ import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
 import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { addDays } from "./dayContext";
+import { HIT_UPDATE_SCENE, hitUpdateDue, hitUpdateEligible, hitUpdateInstruction, hitUpdateSystemFor, hitUpdateUser, isHitUpdateAnswer, trimHitUpdate, type HitUpdateAnswer, type HitUpdateCard, type HitUpdateIdea } from "./hitUpdate";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
@@ -5169,6 +5170,50 @@ export async function makeSeriesNow(): Promise<number[]> {
   logSkippedIdeas(candidates, picks.map((c) => c.id));
   if (ids.length) logEvent(due.id, "system", "series-ideas", `シリーズ #${ids.join("・#")} を作り始めました（${candidates.length}件の候補から）`);
   return ids;
+}
+
+// 当たった作品の大きめの更新を、1件考えて開発待ちにする（12/19 に運営者が決めた。hitUpdate.ts）
+// 見回りで、シリーズのアイデア出し（makeSeriesNow）のあとに呼ぶ。全体で1日1件まで
+// 止めるのは、設定でオフ・緊急停止・毎日の自動実行がオフ・ルーティンに頼めない・今月の予算の残りが少ない・ほかのアイデア出しが動いているとき
+// 考えたら（作らないと決めても・失敗しても）経過に hit-update を残す（同じ作品は HIT_UPDATE_GAP_DAYS 日あける。5分ごとに頼み直さないように）
+// 作ったものは、公開中の作品の差し替えなので、いつもの「修正したツールに差し替える」の判断待ちで運営者が遊んで決める（自動では差し替えない）
+export async function makeHitUpdateNow(today = jstToday()): Promise<number | null> {
+  const s = getSettings();
+  if (!s.hitUpdate || s.killSwitch || !s.dailyEnabled || !routineImproveTurn() || ideaRunning()) return null;
+  const due = hitUpdateDue(today)[0];
+  if (!due || !budgetState().creativeOk) return null;
+  const p = getProject(due.id)!;
+  logEvent(p.id, "system", "hit-update", `当たった作品なので、大きめの更新を考えます（${due.why}）`);
+  const user = hitUpdateUser(p, due);
+  let out: HitUpdateAnswer;
+  try {
+    out = await callJson({ purpose: HIT_UPDATE_SCENE, projectId: p.id, system: hitUpdateSystemFor(user), user, validate: isHitUpdateAnswer });
+  } catch (e) {
+    logEvent(p.id, "system", "hit-update-error", `大きめの更新を考えられませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    return null;
+  }
+  if (isStr(out.skip)) {
+    logEvent(p.id, "ai", "hit-update-skip", `大きめの更新は、今は足さないことにしました: ${out.skip.slice(0, 200)}`);
+    return null;
+  }
+  const u = trimHitUpdate(out as HitUpdateIdea);
+  // 考えている間に変わったことを、頼む直前に見直す（判断待ちができた・「悪い」と印を付けた・公開を止めた・設定でオフにした など。PR #487 の ai-review の指摘）
+  // 1日1件・間隔の決まりは、この回の hit-update の記録で止まるので、ここでは見ない
+  const s2 = getSettings();
+  if (!s2.hitUpdate || s2.killSwitch || !s2.dailyEnabled || !routineImproveTurn() || !hitUpdateEligible(p.id)) {
+    logEvent(p.id, "system", "hit-update-skip", `大きめの更新「${u.title}」は、考えている間に頼めない状態になったので頼みませんでした`);
+    return null;
+  }
+  const instruction = hitUpdateInstruction(u);
+  const now = getProject(p.id)!;
+  const before = now.public_version ?? now.lp_version;
+  const card: HitUpdateCard = { title: u.title, why: u.why, announce: u.announce, trigger: due.trigger, plan: parseCheck(u.check, p, instruction, before) };
+  const design = lastDevDesign(p.id) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください。ツールの目的は、案件の名前と、依頼文の作るときの決まりから読み取ります）";
+  const id = addApproval(p.id, "dev", `「${p.title}」に大きめの更新「${u.title}」を足す`,
+    `当たった作品の大きめの更新を、クラウドの Claude Code（ルーティン）に頼みます（${due.why}）。足すもの: ${u.title}。${u.why}。入れたら、公開中の版と差し替えてよいかを、遊んで決めてください（承認すると、お知らせの投稿を作ります）。入れるまでは、今の版のまま集客を続けます。`.slice(0, 600),
+    { design, instruction, update: card });
+  logEvent(p.id, "ai", "dev-design", `大きめの更新「${u.title}」を、クラウドの Claude Code（ルーティン）に頼みました: ${u.instruction.slice(0, 200)}`);
+  return id;
 }
 
 export async function runDaily({ force = false } = {}): Promise<DailyResult> {

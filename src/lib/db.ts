@@ -1267,6 +1267,7 @@ export type Settings = {
   maxLive: number; // 集客中がこの件数以上なら、自動アイデア出しを休む（ねらいが「広がる」の案件は別に数える）
   spreadMaxLive: number; // ねらいが「広がる」の案件を、同時に集客中にしておける数
   spreadPerDay: number; // ねらいが「広がる」の案件を、毎日の自動アイデア出しで1日に作る数の上限（0 なら作らない）
+  hitUpdate: boolean; // 当たった作品に、大きめの更新（遊び方の追加）を AI が考えてルーティンに作らせる（差し替えは運営者が遊んで決める。hitUpdate.ts。12/19 に運営者が決めた）
   spreadOnPause: boolean; // 朝会が「新しい案件づくりを休む」と決めた日も、「広がる」の案件は枠が空いていれば作る（当たりの兆しがある日は作らない。12/2 に運営者が決めた）
   spreadJudgeDays: number; // 「広がる」の案件を、公開（または前回の判断・再開）から何日で判定するか
   spreadHitPlays: number; // 「広がる」の当たりの基準: 遊んだ人の数（これ以上か、シェアが基準以上なら当たり）
@@ -1421,6 +1422,7 @@ const DEFAULTS: Settings = {
   maxLive: 2,
   spreadMaxLive: 7,
   spreadPerDay: 1,
+  hitUpdate: true,
   spreadOnPause: true,
   spreadJudgeDays: 3,
   spreadHitPlays: 20,
@@ -1449,7 +1451,7 @@ const DEFAULTS: Settings = {
 };
 
 const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
-const BOOL_KEYS = new Set(["spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
+const BOOL_KEYS = new Set(["hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {
   const rows = db().prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];

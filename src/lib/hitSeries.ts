@@ -93,7 +93,7 @@ const peakOf = (id: number, today: string): number =>
 // 渡すのは、育てる段階に入ったとき（grow の記録のあと）に書いた最初の教訓（なぜ当たったか）。いちばん新しい教訓にしない
 // （12/18 に運営者が決めた。#101 のいちばん新しい教訓は「動画で広がった作品は2日でほぼ途絶える」という落ち方の話で、公開前の直しの指示が教訓に入ることもある）。
 // 育てる段階に入った記録がない作品（打ち切ったシリーズなど）は、いちばん新しいものを渡す
-const hitLesson = (ids: number[]): string | null => {
+export const hitLesson = (ids: number[]): string | null => {
   const lines = [...new Set(ids)].flatMap((id) => {
     const grew = db().prepare("SELECT MIN(at) FROM events WHERE project_id = ? AND kind = 'grow'").pluck().get(id) as string | null;
     const t = (grew
