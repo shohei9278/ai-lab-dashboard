@@ -13,7 +13,7 @@ import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
 
 export type ApprovalView = {
   id: number;
-  kind: "idea" | "publish" | "decision" | "data" | "dev";
+  kind: "idea" | "publish" | "decision" | "data" | "dev" | "core";
   proposal: string;
   reason: string;
   createdAt: string;
@@ -43,6 +43,8 @@ export type ApprovalView = {
   gateMissing?: { labels: string[]; ever: boolean };
   // 「広がる」の初めての公開: 人が遊んで面白いかを確かめる（funCheck.ts）。moment: 設計書の売りの瞬間（運営者にだけ入る）
   funCheck?: { moment: string | null };
+  // AI が書いた当たりの芯の確認（loop.ts の askHitCore）。text: 芯の文 / lesson: 当たった理由の教訓
+  core?: { text: string; lesson: string | null; max: number };
   // 当たりの次の作品の初めての公開なら、元の作品の番号（承認しても、元が落ち始めた夜まで待つ）
   nextWorkOf?: number;
   conv: { noun: string; rate: string }; // 成果の呼び方（事前登録LPは登録、動くツールは利用）
@@ -69,6 +71,7 @@ const KIND = {
   stop: { label: "下調べで止めた案", approve: "このまま作る", after: "承認すると、止めずに設計書を書きます。修正を指示すると、指示に沿って設計書を書きます（アイデアも合わせて直します）。却下すると見送ります。", busy: "処理しています…" },
   data: { label: "データの確認", approve: "このデータで作る", after: "承認すると、AIがこのデータを使ってツールを作ります（そのあと、公開の承認があります）。修正を指示すると、データを作り直します。", busy: "AIがツールを作っています…" },
   dev: { label: "開発（Claude Code）", approve: "", after: "依頼文を Claude Code に貼って作り、できたツールのHTMLを入れると、チェック・動作の確かめ・紹介ページづくりをして、公開の判断待ちに出します。修正を指示すると、AIが設計書を直します（指示でツールの中身が変わるときは、案件の解決策・名前なども合わせて直します）。", busy: "処理しています…" },
+  core: { label: "当たった芯の確認", approve: "この芯で進める", after: "承認すると、この芯でシリーズ・学んだ新作・大きめの更新の案を考えます。言い直すと、書いた文がそのまま芯になります。却下すると、芯なしで進めます。確かめるまで、この作品の次の作品と更新の案は考えません。", busy: "処理しています…" },
   publish: { label: "公開", approve: "公開して集客を始める", after: "承認すると公開されて「集客中」になります（広告の出稿は手動）。", busy: "処理しています…" },
   decision: {
     label: "AIの判断",
@@ -136,6 +139,12 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         </dl>
       )}
 
+      {a.kind === "core" && a.core && (
+        <dl className="grid gap-2 text-sm">
+          <Item label="AI が書いた芯">{a.core.text}</Item>
+          {a.core.lesson && <Item label="当たった理由（教訓）">{a.core.lesson}</Item>}
+        </dl>
+      )}
       {a.kind === "data" && a.data && <DataCheck d={a.data} approvalId={a.id} />}
       {a.kind === "dev" && a.dev && <DevBox d={a.dev} approvalId={a.id} projectId={a.project.id} />}
 
@@ -248,8 +257,9 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           value={comment}
           onChange={(e) => setComment(e.target.value)}
           rows={4}
-          maxLength={INSTRUCTION_MAX}
-          placeholder="例: ターゲットを個人ではなく小さな会社に変えて"
+          maxLength={a.core ? a.core.max : INSTRUCTION_MAX}
+          aria-label={a.core ? "芯の文" : undefined}
+          placeholder={a.core ? `芯の文（${a.core.max}文字まで。この文がそのまま芯になります）` : "例: ターゲットを個人ではなく小さな会社に変えて"}
           className="w-full rounded-lg border border-line bg-surface p-2 text-sm"
         />
       )}
@@ -321,8 +331,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           </>
         ) : revising ? (
           <>
-            <ActionButton variant="primary" disabled={!!busy || !comment.trim()} onClick={() => send("revise", "AIが指示を反映しています…")}>
-              指示を送ってAIに作り直させる
+            <ActionButton variant="primary" disabled={!!busy || !comment.trim()} onClick={() => send("revise", a.core ? "芯を書き換えています…" : "AIが指示を反映しています…")}>
+              {a.core ? "この文を芯にする" : "指示を送ってAIに作り直させる"}
             </ActionButton>
             <ActionButton disabled={!!busy} onClick={() => setRevising(false)}>やめる</ActionButton>
           </>
@@ -333,7 +343,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
                 ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
               </ActionButton>
             )}
-            <ActionButton disabled={!!busy} onClick={() => setRevising(true)}>修正を指示</ActionButton>
+            <ActionButton disabled={!!busy} onClick={() => { if (a.core && !comment) setComment(a.core.text); setRevising(true); }}>{a.core ? "芯を言い直す" : "修正を指示"}</ActionButton>
             <ActionButton variant="danger" disabled={!!busy} onClick={() => setRejecting(true)}>
               {a.kind === "decision" ? "採用せず集客を続ける" : "却下"}
             </ActionButton>

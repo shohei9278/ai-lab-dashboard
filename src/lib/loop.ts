@@ -14,7 +14,7 @@ import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type
 import { hitsScoreText, hitsText } from "./hits";
 import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
-import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
+import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, hitLesson, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { addDays } from "./dayContext";
 import { HIT_UPDATE_SCENE, hitUpdateDue, hitUpdateEligible, hitUpdateInstruction, hitUpdateSystemFor, hitUpdateUser, isHitUpdateAnswer, trimHitUpdate, type HitUpdateAnswer, type HitUpdateCard, type HitUpdateIdea } from "./hitUpdate";
 import { postStatsIdeaText } from "./postStats";
@@ -3193,7 +3193,36 @@ async function startGrowth(projectId: number, reason: string) {
     : "続けると判断。需要は確認できました。育てる段階に入り、集客を広げながら登録を増やします（実際に作るかはあなたが決めます）");
   // 「広がる」の当たりは、教訓と一緒に芯も書く（運営者が書いた芯は上書きしない。元の当たりの芯があるシリーズは、元の芯を使うので書かない）
   const core = await writeLesson(projectId, `続ける（育てる段階へ）。理由: ${reason}`, p.aim === "spread" && !hitCore(projectId));
-  if (core) setHitCore(projectId, core, "ai");
+  if (core && setHitCore(projectId, core, "ai")) askHitCore(projectId);
+}
+
+// AI が書いた当たりの芯を、運営者に確かめてもらう判断待ち（12/19 に運営者が決めた。hitSeries.ts の hitCoreWaiting）
+// 確かめるまで、その当たりのシリーズ・学んだ新作・大きめの更新の案は考えない。承認すると運営者が決めた芯になり、修正の指示はその文が芯になる。却下すると芯なしで進める
+// すでにその作品の確認の判断待ちがあれば、出さない
+export const HIT_CORE_REMIND_HOURS = 12;
+function askHitCore(projectId: number): number | null {
+  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'core' AND status = 'pending'").get(projectId)) return null;
+  const r = db().prepare("SELECT hit_core FROM projects WHERE id = ? AND hit_core_by = 'ai'").get(projectId) as { hit_core: string | null } | undefined;
+  if (!r?.hit_core?.trim()) return null;
+  const lesson = hitLesson([projectId]);
+  return addApproval(projectId, "core", `当たった芯を「${r.hit_core}」にする`,
+    `当たったので、AI が教訓と一緒に、シリーズ・学んだ新作・大きめの更新で必ず残す「芯」を書きました。確かめるまで、この作品の次の作品と更新の案は考えません（ずれた芯のまま案出しが始まらないように）。合っていれば承認、言い直すなら「芯を言い直す」に芯の文を書いてください（その文が芯になります。${HIT_CORE_MAX}文字まで）。却下すると、芯なしで進めます。`,
+    { core: r.hit_core, lesson });
+}
+
+// 見回りで呼ぶ: AI が書いたのに確認の判断待ちがない芯に判断待ちを出し、HIT_CORE_REMIND_HOURS 時間たっても決まらない判断待ちを、1回だけ知らせ直す
+// （判断待ちを出す前に書かれた芯・判断待ちを出せなかった芯も拾う。決めたあとに AI が書き直した芯も、また確かめる）
+export function checkHitCores(): void {
+  const rows = db().prepare(`SELECT p.id FROM projects p WHERE p.demo = 0 AND p.hit_core_by = 'ai' AND TRIM(COALESCE(p.hit_core, '')) != ''
+    AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.kind = 'core' AND (a.status = 'pending' OR a.created_at >= p.hit_core_at))`).all() as { id: number }[];
+  for (const r of rows) askHitCore(r.id);
+  const late = db().prepare(`SELECT id, project_id FROM approvals WHERE kind = 'core' AND status = 'pending' AND created_at <= datetime('now', '-${HIT_CORE_REMIND_HOURS} hours')`).all() as { id: number; project_id: number }[];
+  for (const a of late) {
+    const tag = `（芯の確認 #${a.id}）`;
+    if (db().prepare("SELECT 1 FROM events WHERE kind = 'hit-core-remind' AND message LIKE ?").get(`%${tag}`)) continue;
+    logEvent(a.project_id, "system", "hit-core-remind", `当たった芯の確認が${HIT_CORE_REMIND_HOURS}時間決まっていないので、知らせ直しました。確かめるまで、この作品の次の作品と更新の案は考えません${tag}`);
+    notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: 当たった芯の確認が${HIT_CORE_REMIND_HOURS}時間決まっていません。確かめるまで、シリーズ・学んだ新作・大きめの更新の案は考えません`);
+  }
 }
 
 // 人の承認なしで改善してよいか（判断からの改善・朝会からの改善で共通）。だめなら理由を返す
@@ -3791,6 +3820,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     }
   }
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");
+  if (a.kind === "core" && action === "revise" && comment!.trim().length > HIT_CORE_MAX) throw new Error(`芯は${HIT_CORE_MAX}文字までで書いてください`);
   // 公開の時刻は、承認リクエストの状態を変える前に確かめる（読めない・過ぎた時刻なら、何も変えずに断る）
   let publishAt: number | null = null;
   // 予約した人（human = 運営者が時刻を決めた / human-ai = 運営者が承認し、時刻は AI に任せた）と、AI が決めた理由
@@ -3843,14 +3873,40 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   // まだ返事待ちのときだけ書き込む（時刻を AI に任せて返事を待つ間に、同じ承認がほかの操作で決まっていたら、上書きせずに断る。PR #316 の ai-review の指摘）
   const writeStatus = () => db().prepare("UPDATE approvals SET status = ?, comment = ?, decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(status, comment ?? null, approvalId).changes;
   let wrote = 0;
+  // 当たった芯の確認は、カードに出した芯と今の芯が合うときだけ決める（確認を待つ間に AI が芯を書き直していたら、読んでいない芯を承認・却下しない。
+  // このカードは済みにして、今の芯の確認を出し直す）。決めた印と芯の書き換えは、1つの書き込みにする（途中で止まって、カードだけ消えて芯が AI のまま残らないように。PR #489 の ai-review の指摘）
+  if (a.kind === "core") {
+    const shown = (JSON.parse(a.payload ?? "{}") as { core?: string }).core ?? null;
+    const now = db().prepare("SELECT hit_core, hit_core_by FROM projects WHERE id = ?").get(a.project_id) as { hit_core: string | null; hit_core_by: string | null } | undefined;
+    if (action !== "revise" && now?.hit_core_by === "ai" && now.hit_core !== shown) {
+      db().prepare("UPDATE approvals SET status = 'expired', comment = '確認を待つ間に AI が芯を書き直したため、出し直した', decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(approvalId);
+      askHitCore(a.project_id);
+      throw new Error("確認を待つ間に、AI が芯を書き直しました。新しい芯の確認を出したので、画面を読み直してください");
+    }
+    db().transaction(() => {
+      wrote = writeStatus();
+      if (!wrote) return;
+      if (action === "revise") setHitCore(a.project_id, comment!, "human");
+      else if (now?.hit_core_by === "ai" && now.hit_core?.trim()) {
+        if (action === "approve") setHitCore(a.project_id, now.hit_core, "human");
+        else {
+          db().prepare("UPDATE projects SET hit_core = NULL, hit_core_by = NULL, hit_core_at = datetime('now') WHERE id = ? AND hit_core_by = 'ai'").run(a.project_id);
+          logEvent(a.project_id, "human", "hit-core", "AI が書いた芯を使わないことにしました。芯なしで、シリーズ・学んだ新作・大きめの更新の案を考えます（案件の画面で、あとから芯を書けます）");
+        }
+      }
+    })();
+  }
   // 公開を承認して予約するときは、承認の確定と予約を1つの書き込みにする（途中で止まって、予約も承認待ちもない案件が残らないように。PR #285 の ai-review の指摘）
-  if (publishAt !== null) db().transaction(() => { wrote = writeStatus(); if (wrote) schedulePublish(a.project_id, publishAt!, publishBy, publishReason); })();
+  else if (publishAt !== null) db().transaction(() => { wrote = writeStatus(); if (wrote) schedulePublish(a.project_id, publishAt!, publishBy, publishReason); })();
   else wrote = writeStatus();
   if (!wrote) throw new Error("この承認リクエストは、ほかの操作でもう処理されました。画面を読み直してください");
   const verb = { approve: "承認", reject: "却下", revise: "修正指示" }[action];
   logEvent(a.project_id, "human", "approval", `${verb}: ${a.proposal}${comment ? `（${comment}）` : ""}`);
 
   const pid = a.project_id;
+  // 当たった芯の確認（askHitCore）: 承認は今の芯を運営者が決めた芯に、修正の指示は書いた文を芯に、却下は AI が書いた芯を消して芯なしで進める（上で、決めた印と一緒に書いた）
+  // 判断待ちを出したあとに運営者が案件の画面で芯を書いていたら（運営者の芯）、承認・却下では変えない
+  if (a.kind === "core") return;
   if (a.kind === "dev") {
     // 作り直す（設計を直す）指示なら、設計書を書き直して、また開発待ちにする。却下なら、まだ一度も作っていない案件は見送り、公開中の案件は今の版のまま
     // 設計書の書き直しに失敗したら、元の開発待ちに戻す（消えると、HTMLを入れることも、もう一度指示することもできなくなる）
@@ -5956,7 +6012,7 @@ export function ideaAuthorStats() {
 
 // 期限で自動的に見送らない判断待ち: 開発待ち（じっくり案件のツールを Claude Code で作る・直す）は、人が作る手間がかかり、
 // 何日かかるか分からないので、期限を設けない（やめるときは人が却下する。開発待ちは件数の上限があるので溜まり続けない）
-export const NO_EXPIRE_KINDS: ApprovalRow["kind"][] = ["dev"];
+export const NO_EXPIRE_KINDS: ApprovalRow["kind"][] = ["dev", "core"];
 
 // 期限（staleDays）を過ぎた判断待ちを、期限切れにする
 // - 公開中の案件の「判断」: 保留して集客を続ける

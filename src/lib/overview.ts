@@ -13,6 +13,7 @@ export const WAIT_LABEL: Record<ApprovalKind, { title: string; action: string }>
   decision: { title: "続ける・改善・撤退", action: "次にどうするか決める" },
   data: { title: "じっくり案件のデータ", action: "データが正しいか確かめる" },
   dev: { title: "じっくり案件の開発", action: "Claude Code で作って、ツールを入れる" },
+  core: { title: "当たった芯の確認", action: "AI が書いた芯が合っているか確かめる" },
 };
 
 export type WaitItem = {

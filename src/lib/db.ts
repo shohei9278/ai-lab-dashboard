@@ -1641,4 +1641,4 @@ export type LessonRow = { id: number; at: string; project_id: number | null; tex
 
 // 案件の段階: アイデア → LP作成 → 集客中 → 判断待ち → 継続 / 撤退（却下はアイデア段階で止めたもの）
 export type Stage = "idea" | "lp" | "live" | "hold" | "deciding" | "continued" | "killed" | "rejected"; // hold = 公開は続けるが、宣伝・判断・改善を止めている
-export type ApprovalKind = "idea" | "publish" | "decision" | "data" | "dev"; // data = じっくり案件のデータの確認 / dev = じっくり案件のツールを Claude Code で作る（開発待ち）
+export type ApprovalKind = "idea" | "publish" | "decision" | "data" | "dev" | "core"; // data = じっくり案件のデータの確認 / dev = じっくり案件のツールを Claude Code で作る（開発待ち） / core = AI が書いた当たりの芯の確認（loop.ts の askHitCore）

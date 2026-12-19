@@ -1,4 +1,4 @@
-import { nextWorkParentOf } from "./hitSeries";
+import { HIT_CORE_MAX, nextWorkParentOf } from "./hitSeries";
 import { needsFunCheck, sellingMoment } from "./funCheck";
 import type { ApprovalView } from "@/components/ApprovalCard";
 import { db, getSettings, type ApprovalRow, type ProjectRow } from "./db";
@@ -71,6 +71,12 @@ function dataView(a: ApprovalRow, owner: boolean): ApprovalView["data"] {
 // 承認待ちを、カードに表示できる形にまとめる
 // owner: 運営者が見ているか（じっくり案件のデータの中身の例は、運営者にだけ出す）
 // which: human = 人の判断が要るものだけ（判断待ち）・auto = AIが自動で進めている作業だけ（AIの作業待ち。toolRoutine.ts の autoWork）・all = 両方（案件のページ）
+// 当たった芯の確認の判断待ちに出す、芯と当たった理由（loop.ts の askHitCore の payload）
+function coreView(payload: string): { text: string; lesson: string | null; max: number } | undefined {
+  const o = JSON.parse(payload) as { core?: unknown; lesson?: unknown };
+  return typeof o.core === "string" ? { text: o.core, lesson: typeof o.lesson === "string" ? o.lesson : null, max: HIT_CORE_MAX } : undefined;
+}
+
 export function pendingApprovals(projectId?: number, owner = false, which: "all" | "human" | "auto" = "all"): ApprovalView[] {
   const rows = db()
     .prepare(
@@ -100,6 +106,7 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       },
       data: r.kind === "data" ? dataView(r, owner) : undefined,
       dev: r.kind === "dev" ? devView(r.project_id, r.payload, owner, r) : undefined,
+      core: r.kind === "core" && r.payload ? coreView(r.payload) : undefined,
       // 設計書を書くルーティンが、書く前の下調べで止めた案（designRoutine.ts）
       stop: r.kind === "idea" && !!r.payload && (JSON.parse(r.payload) as { stop?: boolean }).stop === true ? true : undefined,
       // 案を選ぶルーティンの推し（selectRoutine.ts）
