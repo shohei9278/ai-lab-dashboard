@@ -1,8 +1,9 @@
 import { getSettings } from "./db";
 import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
+import { finishHitUpdates } from "./hitUpdate";
 import { reviewUndecidedHolds } from "./holdReview";
-import { logEvent, makeSeriesNow, publishScheduledDue, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -270,6 +271,17 @@ async function tickNow() {
     await makeSeriesNow();
   } catch (e) {
     logEvent(null, "system", "series-ideas-error", `当たりのシリーズのアイデア出しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 当たった作品の大きめの更新（12/19 に運営者が決めた。hitUpdate.ts）: 差し替わったものにお知らせと答え合わせを付け、次の更新を1件考える（止めるかどうかは中で決める）
+  try {
+    await finishHitUpdates();
+  } catch (e) {
+    logEvent(null, "system", "hit-update-error", `大きめの更新のお知らせ・答え合わせでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  try {
+    await makeHitUpdateNow();
+  } catch (e) {
+    logEvent(null, "system", "hit-update-error", `大きめの更新を考える処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   try {
     const s = getSettings();
