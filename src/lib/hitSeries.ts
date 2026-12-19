@@ -135,9 +135,13 @@ export function hitCore(id: number, seen = new Set<number>()): HitCore | null {
   return null;
 }
 // 芯を書く（by: human = 運営者が案件の画面で書いた・ai = 当たったときに AI が書いた）。AI は、運営者が書いた芯を上書きしない
+// 芯の書き換えと、確認の判断待ちを済みにするのは、1つの書き込みにする（片方だけ残らないように。PR #489 の ai-review の指摘）
 export function setHitCore(id: number, text: string, by: "ai" | "human"): boolean {
   const t = text.trim().slice(0, HIT_CORE_MAX);
   if (!t) throw new Error("芯を書いてください");
+  return db().transaction(() => writeHitCore(id, t, by))();
+}
+function writeHitCore(id: number, t: string, by: "ai" | "human"): boolean {
   const r = db().prepare(`UPDATE projects SET hit_core = ?, hit_core_by = ?, hit_core_at = datetime('now') WHERE id = ?${by === "ai" ? " AND (hit_core_by IS NULL OR hit_core_by != 'human')" : ""}`).run(t, by, id);
   if (!r.changes) return false;
   db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, ?, 'hit-core', ?)")

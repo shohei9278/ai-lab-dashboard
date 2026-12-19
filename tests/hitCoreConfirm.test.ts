@@ -95,3 +95,19 @@ test("芯の確認: 案件の画面で運営者が芯を書いたら、判断待
   checkHitCores();
   assert.equal(db().prepare("SELECT COUNT(*) FROM events WHERE project_id = ? AND kind = 'hit-core-remind'").pluck().get(b), 1);
 });
+
+test("芯の確認: 待つ間に AI が芯を書き直したら、古いカードでは決めず、今の芯の確認を出し直す（PR #489 の ai-review の指摘）", async () => {
+  reset();
+  const a = addHit();
+  setHitCore(a, "古い芯", "ai");
+  checkHitCores();
+  const old = cards(a)[0].id;
+  setHitCore(a, "新しい芯", "ai");
+  await assert.rejects(() => decide(old, "approve"), /AI が芯を書き直しました/);
+  assert.deepEqual(cards(a).map((c) => c.status), ["expired", "pending"]);
+  const fresh = cards(a)[1].id;
+  assert.equal((JSON.parse(db().prepare("SELECT payload FROM approvals WHERE id = ?").pluck().get(fresh) as string) as { core: string }).core, "新しい芯");
+  assert.equal(hitCore(a)?.by, "ai", "古いカードでは承認していない");
+  await decide(fresh, "approve");
+  assert.deepEqual(hitCore(a), { id: a, text: "新しい芯", by: "human", via: "own" });
+});
