@@ -16,7 +16,7 @@ import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
 import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { addDays } from "./dayContext";
-import { HIT_UPDATE_SCENE, hitUpdateDue, hitUpdateInstruction, hitUpdateSystemFor, hitUpdateUser, isHitUpdateAnswer, trimHitUpdate, type HitUpdateAnswer, type HitUpdateCard, type HitUpdateIdea } from "./hitUpdate";
+import { HIT_UPDATE_SCENE, hitUpdateDue, hitUpdateEligible, hitUpdateInstruction, hitUpdateSystemFor, hitUpdateUser, isHitUpdateAnswer, trimHitUpdate, type HitUpdateAnswer, type HitUpdateCard, type HitUpdateIdea } from "./hitUpdate";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
@@ -5197,10 +5197,16 @@ export async function makeHitUpdateNow(today = jstToday()): Promise<number | nul
     return null;
   }
   const u = trimHitUpdate(out as HitUpdateIdea);
-  // 考えている間に、ほかの直しなどの判断待ちができていたら頼まない（同じ作品に開発待ちが2つ並ばないように）
-  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(p.id)) return null;
+  // 考えている間に変わったことを、頼む直前に見直す（判断待ちができた・「悪い」と印を付けた・公開を止めた・設定でオフにした など。PR #487 の ai-review の指摘）
+  // 1日1件・間隔の決まりは、この回の hit-update の記録で止まるので、ここでは見ない
+  const s2 = getSettings();
+  if (!s2.hitUpdate || s2.killSwitch || !s2.dailyEnabled || !routineImproveTurn() || !hitUpdateEligible(p.id)) {
+    logEvent(p.id, "system", "hit-update-skip", `大きめの更新「${u.title}」は、考えている間に頼めない状態になったので頼みませんでした`);
+    return null;
+  }
   const instruction = hitUpdateInstruction(u);
-  const before = p.public_version ?? p.lp_version;
+  const now = getProject(p.id)!;
+  const before = now.public_version ?? now.lp_version;
   const card: HitUpdateCard = { title: u.title, why: u.why, announce: u.announce, trigger: due.trigger, plan: parseCheck(u.check, p, instruction, before) };
   const design = lastDevDesign(p.id) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください。ツールの目的は、案件の名前と、依頼文の作るときの決まりから読み取ります）";
   const id = addApproval(p.id, "dev", `「${p.title}」に大きめの更新「${u.title}」を足す`,

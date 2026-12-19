@@ -142,6 +142,27 @@ test("大きめの更新を頼む: AI が足さないと決めたら、開発待
   });
 });
 
+test("大きめの更新を頼む: AI が考えている間に「悪い」と印を付けたら、頼まない", async () => {
+  reset();
+  const id = addHit();
+  voice(id, "要望");
+  await withRoutine(async () => {
+    const restore = fakeAi({ skip: null, title: "練習モード", why: "w", instruction: "1. 足す", announce: "a" });
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+      db().prepare("UPDATE projects SET human_review = 'bad' WHERE id = ?").run(id);
+      return inner(...args);
+    }) as typeof fetch;
+    try {
+      assert.equal(await makeHitUpdateNow(), null);
+      assert.equal(db().prepare("SELECT COUNT(*) FROM approvals").pluck().get(), 0);
+      assert.match(db().prepare("SELECT message FROM events WHERE kind = 'hit-update-skip'").pluck().get() as string, /考えている間に頼めない状態になった/);
+    } finally {
+      restore();
+    }
+  });
+});
+
 const addUpdateDev = (id: number) => Number(db().prepare("INSERT INTO approvals (project_id, kind, status, proposal, reason, payload, decided_at) VALUES (?, 'dev', 'approved', 'p', 'r', ?, datetime('now'))").run(id, JSON.stringify({
   instruction: "大きめの更新「練習モード」を足す",
   update: { title: "練習モード", why: "w", announce: "球種を選んで練習できるモード", trigger: "voice", plan: { why: "w", part: "練習モード", metric: "revisit", minVisits: 30, days: 7, defaulted: [], before: 3, at: new Date().toISOString() } },
@@ -164,10 +185,35 @@ test("大きめの更新を出したあと: 運営者が承認して差し替わ
   assert.equal(drafts.length, 1);
   assert.match(drafts[0], /新しく「球種を選んで練習できるモード」を足した/);
   assert.match(notes[0], /大きめの更新「練習モード」を出しました/);
-  assert.equal((JSON.parse(db().prepare("SELECT improve_check FROM lp_versions WHERE project_id = ? AND version = 4").pluck().get(id) as string) as { metric: string }).metric, "revisit");
+  assert.match(notes[0], /X のお知らせの下書きを作りました/);
+  // 答え合わせは、差し替わったのを見つけた時刻から始める（承認の時刻ではない）
+  const check = JSON.parse(db().prepare("SELECT improve_check FROM lp_versions WHERE project_id = ? AND version = 4").pluck().get(id) as string) as { metric: string; at: string };
+  assert.equal(check.metric, "revisit");
+  assert.equal(check.at, new Date(Date.parse("2026-12-19T12:00:00+09:00")).toISOString());
   assert.equal(db().prepare("SELECT json_extract(payload, '$.update.done') FROM approvals WHERE id = ?").pluck().get(dev), "published");
+  assert.equal(db().prepare("SELECT json_extract(payload, '$.update.announced') FROM approvals WHERE id = ?").pluck().get(dev), 1);
   assert.equal(await finishHitUpdates(deps), 0, "2回目は出さない");
   assert.equal(drafts.length, 1);
+  // お知らせの途中で止まった（announced が false のまま）ものは、次の見回りでお知らせから出し直す
+  db().prepare("UPDATE approvals SET payload = json_set(payload, '$.update.announced', json('false')) WHERE id = ?").run(dev);
+  await finishHitUpdates(deps);
+  assert.equal(drafts.length, 2);
+  assert.equal(db().prepare("SELECT json_extract(payload, '$.update.announced') FROM approvals WHERE id = ?").pluck().get(dev), 1);
+});
+
+test("大きめの更新のお知らせ: 投稿を止めている作品は、お知らせを出さずに運営者へ知らせる。下書きに失敗したら、作ったとは知らせない", async () => {
+  reset();
+  const { announceHitUpdate } = await import("../src/lib/hitUpdate");
+  const id = addHit();
+  const drafts: string[] = [];
+  const notes: string[] = [];
+  db().prepare("UPDATE projects SET sns_paused = 1 WHERE id = ?").run(id);
+  await announceHitUpdate(id, { title: "練習モード", announce: "a" }, { draft: async (_: number, h: string) => { drafts.push(h); }, notify: (t: string) => { notes.push(t); } });
+  assert.equal(drafts.length, 0);
+  assert.match(notes[0], /投稿を止めているので、お知らせは出していません/);
+  db().prepare("UPDATE projects SET sns_paused = 0 WHERE id = ?").run(id);
+  await announceHitUpdate(id, { title: "練習モード", announce: "a" }, { draft: async () => { throw new Error("AI が使えない"); }, notify: (t: string) => { notes.push(t); } });
+  assert.match(notes[1], /X のお知らせの下書きは作れませんでした/);
 });
 
 test("大きめの更新を出したあと: 差し替えを却下したら、お知らせは出さず、もう見ない", async () => {

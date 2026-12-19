@@ -25,8 +25,8 @@ export const HIT_UPDATE_SCENE = "当たりの大きめの更新";
 
 export type HitUpdateTrigger = "voice" | "falling";
 export type HitUpdateDue = { id: number; title: string; trigger: HitUpdateTrigger; why: string };
-// 開発待ちの payload の update に残すもの（done: 差し替わった・見送られたあとに付ける）
-export type HitUpdateCard = { title: string; why: string; announce: string; trigger: HitUpdateTrigger; plan: ImproveCheck; done?: "published" | "rejected" };
+// 開発待ちの payload の update に残すもの（done: 差し替わった・見送られたあとに付ける。announced: 差し替わったときに false にし、お知らせと運営者への知らせを終えたら true にする）
+export type HitUpdateCard = { title: string; why: string; announce: string; trigger: HitUpdateTrigger; plan: ImproveCheck; done?: "published" | "rejected"; announced?: boolean };
 export type HitUpdateIdea = { title: string; why: string; instruction: string; announce: string; check?: unknown };
 
 const lastRequest = (id: number) => db().prepare("SELECT MAX(at) FROM events WHERE project_id = ? AND kind = 'hit-update'").pluck().get(id) as string | null;
@@ -35,13 +35,16 @@ const lastRequest = (id: number) => db().prepare("SELECT MAX(at) FROM events WHE
 // - 全体で1日1件まで（考えるのにも作るのにも費用がかかるため。試した印は経過の hit-update）
 // - 公開中のツールで、当たり（広がるの当たり・育てる段階）。運営者が「悪い」と印を付けた作品は除く
 // - その作品に判断待ちがある・前の直しの答え合わせを待っている・前の更新を頼んでから HIT_UPDATE_GAP_DAYS 日たっていない ときは考えない
+const ELIGIBLE = `p.demo = 0 AND p.kind = 'tool' AND p.stage = 'live' AND p.public_slug IS NOT NULL AND p.public_version IS NOT NULL
+  AND (p.spread_hit = 1 OR p.growth_phase = 1) AND COALESCE(p.human_review, '') != 'bad'
+  AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending')`;
+// 作品が今も大きめの更新を頼んでよい状態か（1日1件・間隔の決まりは見ない）。AI が考えている間に、判断待ちができた・「悪い」と印を付けた・公開を止めた などを、頼む直前に見直す（PR #487 の ai-review の指摘）
+export const hitUpdateEligible = (id: number, now = Date.now()): boolean =>
+  !!db().prepare(`SELECT 1 FROM projects p WHERE p.id = ? AND ${ELIGIBLE}`).get(id) && !pendingCheck(id, now);
+
 export function hitUpdateDue(today: string, now = Date.now()): HitUpdateDue[] {
   if (db().prepare("SELECT 1 FROM events WHERE kind = 'hit-update' AND date(at, '+9 hours') = ?").get(today)) return [];
-  const rows = db().prepare(
-    `SELECT id, title, published_at FROM projects p WHERE demo = 0 AND kind = 'tool' AND stage = 'live' AND public_slug IS NOT NULL AND public_version IS NOT NULL
-     AND (spread_hit = 1 OR growth_phase = 1) AND COALESCE(human_review, '') != 'bad'
-     AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending') ORDER BY id`,
-  ).all() as { id: number; title: string; published_at: string | null }[];
+  const rows = db().prepare(`SELECT id, title, published_at FROM projects p WHERE ${ELIGIBLE} ORDER BY id`).all() as { id: number; title: string; published_at: string | null }[];
   const out: HitUpdateDue[] = [];
   for (const r of rows) {
     const last = lastRequest(r.id);
@@ -125,22 +128,31 @@ type AnnounceDeps = {
 // 差し替わったときのお知らせ
 // - X: 下書きを1件作る（運営者が画像・動画を付けて手で出すことが多いので。自動投稿の決まりで、下書きがそのまま使われることもある）
 // - 無料の場所（Threads・Bluesky）: 自動投稿がオンで、投稿してよい時間（8〜22時）なら、その場で1件出す（公開したときの宣伝と同じ決まり。postOnPublish）
+// 投稿を止めている作品（運営者が「悪い」と印を付けた・SNS を止めた）は、お知らせは出さず、運営者への知らせだけ出す（PR #487 の ai-review の指摘）
 export async function announceHitUpdate(projectId: number, card: Pick<HitUpdateCard, "title" | "announce">, deps: AnnounceDeps = {}): Promise<void> {
   const p = getProject(projectId);
-  if (!p?.public_slug || p.human_review === "bad" || p.sns_paused) return;
+  if (!p) return;
+  const notify = deps.notify ?? notifyHuman;
+  const head = `#${projectId}「${p.title}」に大きめの更新「${card.title}」を出しました。`;
+  if (!p.public_slug || p.human_review === "bad" || p.sns_paused) {
+    notify(`${head}この作品は投稿を止めているので、お知らせは出していません`);
+    return;
+  }
   const hint = announceHint(card.announce);
   const draft = deps.draft ?? ((id: number, h: string) => draftPosts(id, 1, h, "x"));
   const post = deps.post ?? ((id: number, pl: AutoPlatform, h: string) => postPromo(id, pl, h));
   const now = deps.now ?? Date.now;
+  let drafted = false;
   try {
     await draft(projectId, hint);
+    drafted = true;
   } catch (e) {
     logEvent(projectId, "system", "sns-auto-error", `大きめの更新のお知らせ（X の下書き）でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
   }
   const s = getSettings();
   let posted = 0;
   if (s.autoPost && !s.killSwitch) {
-    if (!inPublishHours(now())) logEvent(projectId, "system", "sns-auto", "大きめの更新は、投稿してよい時間（8〜22時）の外に出たので、無料の場所へのお知らせは出していません（X の下書きは作りました）");
+    if (!inPublishHours(now())) logEvent(projectId, "system", "sns-auto", `大きめの更新は、投稿してよい時間（8〜22時）の外に出たので、無料の場所へのお知らせは出していません（${drafted ? "X の下書きは作りました" : "X の下書きも作れませんでした"}）`);
     else for (const platform of autoPlatforms()) {
       if (AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo", projectId)) continue;
       if (!inPublishHours(now())) break;
@@ -151,13 +163,24 @@ export async function announceHitUpdate(projectId: number, card: Pick<HitUpdateC
       }
     }
   }
-  (deps.notify ?? notifyHuman)(`#${projectId}「${p.title}」に大きめの更新「${card.title}」を出しました。X のお知らせの下書きを作りました${posted ? `（無料の場所に${posted}件出しました）` : ""}`);
+  notify(`${head}${drafted ? "X のお知らせの下書きを作りました" : "X のお知らせの下書きは作れませんでした（案件の画面から作れます）"}${posted ? `。無料の場所に${posted}件出しました` : ""}`);
 }
 
 // 運営者が承認して差し替わった大きめの更新に、答え合わせを付けて、お知らせを出す（5分ごとの見回りから呼ぶ）
 // 開発待ちのあとの、最初の公開の判断で決める（その間の公開の修正の指示・開発待ちの頼み直しは飛ばす。plan.ts の finishApprovedImproves と同じ読み方）
 // 見送られた（公開の判断・開発待ちの却下）ら、done に rejected を残して、もう見ない
+// 差し替わった印・答え合わせと一緒に「お知らせはまだ」（announced: false）を残し、お知らせと知らせを終えたら true にする。
+// 途中で止まったら、次の見回りが、まだのお知らせから出し直す（PR #487 の ai-review の指摘）
+// 答え合わせは、差し替わったのを見つけた時刻から始める（承認して予約したときに、承認から差し替えまでの間を答え合わせに入れない。見回りは5分ごと。PR #487 の ai-review の指摘）
 export async function finishHitUpdates(deps: AnnounceDeps = {}): Promise<number> {
+  const now = deps.now ?? Date.now;
+  const setAnnounced = (id: number) => db().prepare("UPDATE approvals SET payload = json_set(payload, '$.update.announced', json('true')) WHERE id = ?").run(id);
+  const unsent = db().prepare(`SELECT id, project_id, payload FROM approvals WHERE kind = 'dev' AND json_valid(payload) AND json_extract(payload, '$.update.done') = 'published'
+    AND json_extract(payload, '$.update.announced') = 0 ORDER BY id`).all() as { id: number; project_id: number; payload: string }[];
+  for (const a of unsent) {
+    await announceHitUpdate(a.project_id, (JSON.parse(a.payload) as { update: HitUpdateCard }).update, deps);
+    setAnnounced(a.id);
+  }
   const devs = db().prepare(`SELECT id, project_id, payload FROM approvals WHERE kind = 'dev' AND status = 'approved' AND json_valid(payload)
     AND json_extract(payload, '$.update.title') IS NOT NULL AND json_extract(payload, '$.update.done') IS NULL ORDER BY id`).all() as { id: number; project_id: number; payload: string }[];
   let n = 0;
@@ -179,11 +202,13 @@ export async function finishHitUpdates(deps: AnnounceDeps = {}): Promise<number>
     // 印と答え合わせは一緒に残す（印が残れば2回目は通らない）
     db().transaction(() => {
       mark("published");
-      if (card.plan.before !== version) saveCheck(a.project_id, version, { ...card.plan, at: new Date(fromDbTime(first.decided_at!)).toISOString() });
+      db().prepare("UPDATE approvals SET payload = json_set(payload, '$.update.announced', json('false')) WHERE id = ?").run(a.id);
+      if (card.plan.before !== version) saveCheck(a.project_id, version, { ...card.plan, at: new Date(now()).toISOString() });
     })();
     logEvent(a.project_id, "system", "hit-update-published", `大きめの更新「${card.title}」を第${version}版で出しました。お知らせを出し、前の版と答え合わせをします`);
     n++;
     await announceHitUpdate(a.project_id, card, deps);
+    setAnnounced(a.id);
   }
   return n;
 }
