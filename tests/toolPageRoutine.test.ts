@@ -195,4 +195,10 @@ test("ツールのチェックに渡す直す指示と案件の説明: JSON の�
   // 長い指示も切らない
   const long = "あ".repeat(2000);
   assert.equal((json(toolCheckContext({ past: [long] })).前の版までの直す指示 as string[])[0], long);
+  // 今回の修正指示があるときだけ、直すことを1つずつ、コードで直ったかをたどらせる（#106 で、直っていない項目を見落として判断待ちに出た）
+  assert.match(t, /「今回の修正指示」の直すこと（番号や文で分かれたもの）を1つずつ、コードのどこで直したかをたどって確かめる/);
+  assert.match(t, /issues に「修正指示N: 」/);
+  assert.match(t, /直した処理のあとに操作できなくなる/);
+  assert.match(t, /「紹介ページ:」「デザイン:」で始まる直すことは、ツールのコードでは直さないので確かめない/);
+  assert.doesNotMatch(onlyPast, /修正指示N/);
 });
