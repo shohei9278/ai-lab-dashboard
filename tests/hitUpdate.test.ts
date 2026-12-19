@@ -185,7 +185,7 @@ test("大きめの更新を出したあと: 運営者が承認して差し替わ
   assert.equal(drafts.length, 1);
   assert.match(drafts[0], /新しく「球種を選んで練習できるモード」を足した/);
   assert.match(notes[0], /大きめの更新「練習モード」を出しました/);
-  assert.match(notes[0], /X のお知らせの下書きを作りました/);
+  assert.match(notes[0], /X のお知らせは下書きを作りました/);
   // 答え合わせは、差し替わったのを見つけた時刻から始める（承認の時刻ではない）
   const check = JSON.parse(db().prepare("SELECT improve_check FROM lp_versions WHERE project_id = ? AND version = 4").pluck().get(id) as string) as { metric: string; at: string };
   assert.equal(check.metric, "revisit");
@@ -225,4 +225,46 @@ test("大きめの更新を出したあと: 差し替えを却下したら、お
   assert.equal(await finishHitUpdates({ draft: async (_: number, h: string) => { drafts.push(h); }, notify: () => {} }), 0);
   assert.equal(drafts.length, 0);
   assert.equal(db().prepare("SELECT json_extract(payload, '$.update.done') FROM approvals WHERE id = ?").pluck().get(dev), "rejected");
+});
+
+test("大きめの更新のお知らせ: Buffer につながっていれば X にもその場で出し、下書きは作らない。つながっていなければ X は下書き", async () => {
+  reset();
+  const { announceHitUpdate } = await import("../src/lib/hitUpdate");
+  const id = addHit();
+  const st = getSettings();
+  saveSettings({ autoPost: true, killSwitch: false });
+  try {
+    const noon = () => Date.parse("2026-12-19T12:00:00+09:00");
+    const run = async (bufferReady: boolean) => {
+      const posted: string[] = [];
+      const drafts: string[] = [];
+      const notes: string[] = [];
+      await announceHitUpdate(id, { title: "図鑑", announce: "石の図鑑" }, {
+        platforms: () => ["x", "threads"], bufferReady: () => bufferReady, now: noon,
+        post: async (_: number, pl: string) => { posted.push(pl); return { id: 1, url: "u" }; },
+        draft: async (_: number, h: string) => { drafts.push(h); }, notify: (t: string) => { notes.push(t); },
+      });
+      return { posted, drafts, notes };
+    };
+    const on = await run(true);
+    assert.deepEqual(on.posted, ["x", "threads"]);
+    assert.equal(on.drafts.length, 0);
+    assert.match(on.notes[0], /お知らせをX・Threadsに出しました/);
+    const off = await run(false);
+    assert.deepEqual(off.posted, ["threads"]);
+    assert.equal(off.drafts.length, 1);
+    assert.match(off.notes[0], /お知らせをThreadsに出しました。X のお知らせは下書きを作りました/);
+    // 投稿してよい時間の外は、その場では出さず、X の下書きだけ作る
+    const night: string[] = [];
+    const nightDrafts: string[] = [];
+    await announceHitUpdate(id, { title: "図鑑", announce: "石の図鑑" }, {
+      platforms: () => ["x", "threads"], bufferReady: () => true, now: () => Date.parse("2026-12-19T23:00:00+09:00"),
+      post: async (_: number, pl: string) => { night.push(pl); return { id: 1, url: "u" }; },
+      draft: async (_: number, h: string) => { nightDrafts.push(h); }, notify: () => {},
+    });
+    assert.deepEqual(night, []);
+    assert.equal(nightDrafts.length, 1);
+  } finally {
+    saveSettings({ autoPost: st.autoPost, killSwitch: st.killSwitch });
+  }
 });
