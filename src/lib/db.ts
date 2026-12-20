@@ -993,6 +993,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["sns_posts", "human_note", "TEXT"],
   ["plan_tasks", "human_review", "TEXT"],
   ["plan_tasks", "human_note", "TEXT"], // JSON: 採点したAIごとの点数 [{modelId, a, b, reason}]（a が先に作った案）
+  ["lp_versions", "solution_draft", "TEXT"], // 作った側が書き直した案件の説明で、チェックに指摘が残ったので、まだ保存していないもの。この版が公開されたら説明にする（loop.ts の applySolutionDraft。12/20）
   ["lp_versions", "improve_check", "TEXT"], // 改善の答え合わせ（JSON: 予想・変える所・見る数字・判断に要る訪問・期限・直す前の版。improveCheck.ts）
   ["lp_versions", "check_verdict", "TEXT"], // 答え合わせの結果（better / worse / flat / unclear）。空は待ち
   ["lp_versions", "check_result", "TEXT"], // 答え合わせの数字と、判断できなかった理由・同じ期間の届け方
