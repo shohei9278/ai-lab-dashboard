@@ -1,5 +1,5 @@
 import { db, type ProjectRow } from "./db";
-import { logEvent, projectTotals, shortToolPage } from "./loop";
+import { logEvent, projectTotals } from "./loop";
 import { notifyHuman } from "./liveNotify";
 import { CHANNEL_LABEL, channelSteps, maskChannels, type ChannelKey, type ChannelRow } from "./channels";
 import { jstDay } from "./sns";
@@ -15,7 +15,7 @@ export type Funnel = {
   visits: number;
   steps: FunnelStep[]; // 訪問 → … → 成果
   depth: { percent: number; visitors: number }[]; // どこまで読んだか
-  fullScreen: boolean; // 画面いっぱいに出す遊びのツール（短いページ）。ページが動かないので、読んだ深さは測っていない（提案箱 #266）
+  fullScreen: boolean; // この版が、画面いっぱいに出す遊びのツール（短いページ）か。ページが動かないので、読んだ深さは測っていない（提案箱 #266）
   sections: { section: string; visitors: number }[]; // 部品のLPで、各部分が半分見えた人
   errors: number; // 登録に失敗した人
   hasEvents: boolean; // ページの中の動きの記録が届いているか（表を作る前・訪問0のときは false）
@@ -94,10 +94,23 @@ const PLAY_START = "0";
 
 
 
-// 画面いっぱいに出す遊びのツール（shortToolPage）は、ツールの枠を画面に固定し、ページが動かない。読んだ深さはページのスクロールでしか送らないので、
+// 画面いっぱいに出す遊びのツール（短い形の印 short の版）は、ツールの枠を画面に固定し、ページが動かない。読んだ深さはページのスクロールでしか送らないので、
 // いつも0人になる。AIが計測の故障と読まないよう、読んだ深さの代わりにこの説明を出す（提案箱 #266）
 export const FULL_SCREEN_DEPTH_NOTE = "全画面の遊びなので読んだ深さは測っていない。『ツールを操作した』は画面に1回触れたら数えるので、ほぼ訪問と同じになる。遊んだかは遊びの深さで見る";
-export const isFullScreenTool = (p: Pick<ProjectRow, "kind" | "aim">) => p.kind === "tool" && shortToolPage(p.aim);
+// 版ごとに、その版の中身（lp_versions の lp）の短い形の印（short）で決める。案件のいまのねらいでは決めない
+// （ねらいを変えた案件の、スクロールできた過去版の実測値を隠さないため。PR #502 のレビューの指摘）
+// 中身の記録がない版（版の記録がない古い版）は、全画面かどうか分からないので、読んだ深さを隠さない
+export function isFullScreenVersion(p: Pick<ProjectRow, "id" | "kind">, version: number): boolean {
+  if (p.kind !== "tool") return false;
+  const raw = db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ? ORDER BY id DESC LIMIT 1").pluck().get(p.id, version) as string | undefined;
+  if (!raw) return false;
+  try {
+    const lp = JSON.parse(raw) as { short?: unknown; tool?: unknown };
+    return lp.short === true && !!lp.tool;
+  } catch {
+    return false;
+  }
+}
 
 const SECTION_LABEL: Record<string, string> = { pains: "困りごと", features: "できること", faq: "よくある質問", signup: "登録フォーム" };
 
@@ -133,7 +146,7 @@ export function funnel(p: ProjectRow, versionArg?: number): Funnel {
         { key: "signup", label: "事前登録した", visitors: t.signups, ofVisits: of(t.signups) },
       ];
   const sections = Object.keys(SECTION_LABEL).map((k) => ({ section: SECTION_LABEL[k], visitors: count("section_view", k) })).filter((x) => x.visitors > 0);
-  return { version, visits: t.visits, steps, depth, fullScreen: isFullScreenTool(p), sections, errors: count("sign_up_error"), hasEvents: rows.some((r) => r.name !== "revisit"), play: p.kind === "tool" ? playDepth(rows) : null, toolErrors: p.kind === "tool" ? toolErrors(rows) : [] };
+  return { version, visits: t.visits, steps, depth, fullScreen: isFullScreenVersion(p, version), sections, errors: count("sign_up_error"), hasEvents: rows.some((r) => r.name !== "revisit"), play: p.kind === "tool" ? playDepth(rows) : null, toolErrors: p.kind === "tool" ? toolErrors(rows) : [] };
 }
 
 export function playDepth(all: { name: string; detail: string; visitors: number }[]): PlayDepth {
