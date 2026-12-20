@@ -1,5 +1,5 @@
 import { db, type ProjectRow } from "./db";
-import { logEvent, projectTotals } from "./loop";
+import { logEvent, projectTotals, shortToolPage } from "./loop";
 import { notifyHuman } from "./liveNotify";
 import { CHANNEL_LABEL, channelSteps, maskChannels, type ChannelKey, type ChannelRow } from "./channels";
 import { jstDay } from "./sns";
@@ -15,6 +15,7 @@ export type Funnel = {
   visits: number;
   steps: FunnelStep[]; // 訪問 → … → 成果
   depth: { percent: number; visitors: number }[]; // どこまで読んだか
+  fullScreen: boolean; // 画面いっぱいに出す遊びのツール（短いページ）。ページが動かないので、読んだ深さは測っていない（提案箱 #266）
   sections: { section: string; visitors: number }[]; // 部品のLPで、各部分が半分見えた人
   errors: number; // 登録に失敗した人
   hasEvents: boolean; // ページの中の動きの記録が届いているか（表を作る前・訪問0のときは false）
@@ -93,6 +94,11 @@ const PLAY_START = "0";
 
 
 
+// 画面いっぱいに出す遊びのツール（shortToolPage）は、ツールの枠を画面に固定し、ページが動かない。読んだ深さはページのスクロールでしか送らないので、
+// いつも0人になる。AIが計測の故障と読まないよう、読んだ深さの代わりにこの説明を出す（提案箱 #266）
+export const FULL_SCREEN_DEPTH_NOTE = "全画面の遊びなので読んだ深さは測っていない。『ツールを操作した』は画面に1回触れたら数えるので、ほぼ訪問と同じになる。遊んだかは遊びの深さで見る";
+export const isFullScreenTool = (p: Pick<ProjectRow, "kind" | "aim">) => p.kind === "tool" && shortToolPage(p.aim);
+
 const SECTION_LABEL: Record<string, string> = { pains: "困りごと", features: "できること", faq: "よくある質問", signup: "登録フォーム" };
 
 // 作った版と、記録がある版のすべて（新しい順）
@@ -127,7 +133,7 @@ export function funnel(p: ProjectRow, versionArg?: number): Funnel {
         { key: "signup", label: "事前登録した", visitors: t.signups, ofVisits: of(t.signups) },
       ];
   const sections = Object.keys(SECTION_LABEL).map((k) => ({ section: SECTION_LABEL[k], visitors: count("section_view", k) })).filter((x) => x.visitors > 0);
-  return { version, visits: t.visits, steps, depth, sections, errors: count("sign_up_error"), hasEvents: rows.some((r) => r.name !== "revisit"), play: p.kind === "tool" ? playDepth(rows) : null, toolErrors: p.kind === "tool" ? toolErrors(rows) : [] };
+  return { version, visits: t.visits, steps, depth, fullScreen: isFullScreenTool(p), sections, errors: count("sign_up_error"), hasEvents: rows.some((r) => r.name !== "revisit"), play: p.kind === "tool" ? playDepth(rows) : null, toolErrors: p.kind === "tool" ? toolErrors(rows) : [] };
 }
 
 export function playDepth(all: { name: string; detail: string; visitors: number }[]): PlayDepth {
@@ -220,7 +226,7 @@ export function funnelText(p: ProjectRow): string {
   const play = playText(p, f.play);
   if (!f.hasEvents) return `${channels}${play}${errs}${prev}`.trim();
   return `ページの中での動き（第${f.version}版・訪問者に対する割合）: ${f.steps.map((s) => `${s.label} ${s.visitors}人（${pc(s.ofVisits)}）`).join(" → ")}
-読んだ深さ: ${f.depth.map((d) => `${d.percent}%まで ${d.visitors}人`).join(" / ")}${f.errors ? ` / 登録の失敗 ${f.errors}人` : ""}${channels ? `\n${channels}` : ""}${play}${errs}${prev}`;
+${f.fullScreen ? FULL_SCREEN_DEPTH_NOTE : `読んだ深さ: ${f.depth.map((d) => `${d.percent}%まで ${d.visitors}人`).join(" / ")}`}${f.errors ? ` / 登録の失敗 ${f.errors}人` : ""}${channels ? `\n${channels}` : ""}${play}${errs}${prev}`;
 }
 
 // 前の版との比べ: ページを直して新しい版になると、新しい版の少ない数字しか見えず、直しが効いたかを比べられなかった（運営者が、毎日の直しが過去に基づいているかを尋ね、足すと決めた）
