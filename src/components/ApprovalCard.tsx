@@ -47,6 +47,8 @@ export type ApprovalView = {
   core?: { text: string; lesson: string | null; max: number };
   // 当たりの次の作品の初めての公開なら、元の作品の番号（承認しても、元が落ち始めた夜まで待つ）
   nextWorkOf?: number;
+  // シリーズの作品の公開のとき、その元の当たり（見送るときに、シリーズを打ち切れる）
+  seriesOf?: number;
   conv: { noun: string; rate: string }; // 成果の呼び方（事前登録LPは登録、動くツールは利用）
   decision?: { confidence: number; nextAction: string };
   review?: { ok: boolean; issues: string[] };
@@ -95,6 +97,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   // 却下の理由（任意。12/12 に運営者が決めた。承認の記録と経過に残り、見送った案件はアイデア出しの「既にある案件」に理由を添えて渡す）
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
+  // シリーズの作品を見送るときに、元の当たりのシリーズ（題材替え）を打ち切る（12/20 に運営者が決めた）
+  const [endSeries, setEndSeries] = useState(false);
   // 遊んでみた感想（任意。「広がる」の初めての公開だけ。承認と一緒に送り、教訓として AI に渡す。12/16 に運営者が決めた）
   const [feel, setFeel] = useState("");
   // 公開の時刻（予約公開。初めて公開するときだけ。空ならすぐ公開。publishSchedule.ts。12/2 に運営者が決めた）
@@ -111,7 +115,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
     decision === "approve" && badTime ? undefined :
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
-    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : undefined, funNote: a.funCheck ? feel.trim() || undefined : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
+    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : undefined, funNote: a.funCheck ? feel.trim() || undefined : undefined, endSeries: decision === "reject" && a.seriesOf !== undefined && endSeries ? true : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
 
   return (
     <article className="card space-y-3 p-4">
@@ -274,6 +278,15 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           placeholder={a.kind === "decision" ? "採用しない理由（なくてもよい）" : "却下の理由（なくてもよい）。例: 選んだものを言い換えるだけで、驚きと、もう1回遊ぶ理由がない"}
           className="w-full rounded-lg border border-line bg-surface p-2 text-sm"
         />
+      )}
+      {rejecting && a.seriesOf !== undefined && (
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={endSeries} onChange={(e) => setEndSeries(e.target.checked)} className="mt-1" />
+          <span>
+            #{a.seriesOf} のシリーズはここで打ち切る
+            <span className="block text-xs text-muted">題材を変えたシリーズはもう作らず、なぜ当たったかを使い、遊び方を変えた新作を1件作ります。打ち切らないときは今までどおりで、同じ当たりのシリーズの見送りが2件に届いていなければ、また題材を変えたシリーズが作られます。</span>
+          </span>
+        </label>
       )}
 
       {/* 感想は、承認・却下・修正の指示のどれでも送る（却下の理由・修正の指示とは別。PR #450 の ai-review の指摘） */}

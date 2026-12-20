@@ -1,4 +1,4 @@
-import { HIT_CORE_MAX, nextWorkParentOf } from "./hitSeries";
+import { HIT_CORE_MAX, nextWorkParentOf, seriesParentOf } from "./hitSeries";
 import { needsFunCheck, sellingMoment } from "./funCheck";
 import type { ApprovalView } from "@/components/ApprovalCard";
 import { db, getSettings, type ApprovalRow, type ProjectRow } from "./db";
@@ -117,6 +117,8 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       funCheck: r.kind === "publish" && needsFunCheck({ aim: r.aim, public_version: r.public_version }) ? { moment: owner ? sellingMoment(r.project_id) : null } : undefined,
       // 当たりの次の作品の初めての公開: 承認しても、元の作品が落ち始めた夜まで待つ（loop.ts の decide）
       nextWorkOf: r.kind === "publish" && r.public_version === null ? nextWorkParentOf((r as { ai_reason?: string | null }).ai_reason) ?? undefined : undefined,
+      // シリーズの作品の公開: 見送るときに、元の当たりのシリーズを打ち切れる（12/20 に運営者が決めた。hitSeries.ts の endSeries）
+      seriesOf: r.kind === "publish" ? seriesParentOf((r as { ai_reason?: string | null }).ai_reason) ?? undefined : undefined,
       decision: d ? { confidence: d.confidence, nextAction: d.next_action } : undefined,
       review,
       totals: t ? { visits: t.visits, signups: t.signups, rate: t.rate, adSpendJpy: t.adSpendJpy, simulated: t.simulated } : undefined,
