@@ -1,7 +1,7 @@
 import { db, type ProjectRow } from "./db";
 import { channelRows, funnel, type Funnel } from "./funnel";
 import { jstDateTime } from "./format";
-import { getProject, logEvent } from "./loop";
+import { getProject, logEvent, projectTotals } from "./loop";
 
 // ページの改善の「答え合わせ」（11/26 に運営者が決めた）
 // 改善を決めるとき（案件の判断・朝会）に、予想・変える所・見る数字・いつ判断するかを先に決めて、新しい版に残す。
@@ -37,7 +37,8 @@ export const CHECK_BEFORE_MIN = 10;
 // 割合の差がこれより小さいときは「差がはっきりしない」とする（人数が少ないので、小さな差は偶然の可能性が高い）
 export const CHECK_DIFF = 0.05;
 
-export type ImproveCheck = { why: string; part: string; metric: CheckMetric; minVisits: number; days: number; defaulted: string[]; before: number; at: string };
+// swapped: AIが選んだ数字の記録が直す前の版に届いていなかったので、ほかの数字に替えたとき、その説明（提案箱 #256）
+export type ImproveCheck = { why: string; part: string; metric: CheckMetric; minVisits: number; days: number; defaulted: string[]; before: number; at: string; swapped?: string };
 export type CheckVerdict = "better" | "worse" | "flat" | "unclear";
 export const VERDICT_LABEL: Record<CheckVerdict, string> = { better: "良くなった", worse: "悪くなった", flat: "差がはっきりしない", unclear: "判断できなかった" };
 
@@ -64,8 +65,37 @@ const clampInt = (v: unknown, r: { min: number; max: number }): number | null =>
   return Number.isInteger(n) && n >= r.min && n <= r.max ? n : null;
 };
 
+// 見る数字の記録が、その版に届いているか（提案箱 #256。#86 の第9版は「結果を2回以上出した割合」を見ると決めたが、
+// その記録が第8版にも第9版にも届いておらず、答え合わせが「判断できなかった」で終わった）
+// ページの中の動きの記録で数える数字は、その記録が1件もなければ届いていないとする。訪問・操作・シェア・事前登録は、いつも数えている
+// 再訪は訪問の記録から数えるが、0人だと、来なかったのか数えられていないのかを見分けられないので、1人以上いるときだけ届いているとする
+const RECORDED: Partial<Record<CheckMetric, (r: { name: string; detail: string }) => boolean>> = {
+  tool_view: (r) => r.name === "section_view" && r.detail === "tool",
+  play60: (r) => r.name === "play_time",
+  results2: (r) => r.name === "results",
+  revisit: (r) => r.name === "revisit",
+  half: (r) => r.name === "scroll_depth",
+  cta: (r) => r.name === "cta_click",
+};
+export function metricRecorded(projectId: number, version: number, metric: CheckMetric): boolean {
+  const test = RECORDED[metric];
+  if (!test) return true;
+  const rows = db().prepare("SELECT name, detail FROM lp_funnel WHERE project_id = ? AND version = ? AND visitors > 0").all(projectId, version) as { name: string; detail: string }[];
+  return rows.some(test);
+}
+
+// 選んだ数字の記録が、直す前の版に届いていなければ、届いている数字に替える（ねらいに合わせた決まった値 → いつも数えている数字の順）
+// 直す前の版の訪問が少ない（CHECK_BEFORE_MIN 未満）ときは、記録が届かないのか、まだ来ていないだけかを見分けられないので替えない
+function recordedMetric(p: Pick<ProjectRow, "id" | "kind" | "aim">, before: number, metric: CheckMetric): { metric: CheckMetric; swapped?: string } {
+  if (projectTotals(p.id, before).visits < CHECK_BEFORE_MIN || metricRecorded(p.id, before, metric)) return { metric };
+  const always: CheckMetric = p.kind === "tool" ? "use" : "signup";
+  const next = [defaultMetric(p), always].find((m) => m !== metric && metricRecorded(p.id, before, m)) ?? always;
+  return { metric: next, swapped: `「${CHECK_METRICS[metric].label}」は、直す前の第${before}版にこの数字の記録が届いていないので、「${CHECK_METRICS[next].label}」に替えた` };
+}
+
 // AIが書いた check を整える。書かなかった・範囲の外の項目は、決まった値を入れて defaulted に残す
-export function parseCheck(raw: unknown, p: Pick<ProjectRow, "kind" | "aim">, instruction: string, before: number, at = new Date().toISOString()): ImproveCheck {
+// p に id があれば、選んだ数字の記録が直す前の版に届いているかも確かめる（届いていなければ替えて swapped に残す。提案箱 #256）
+export function parseCheck(raw: unknown, p: Pick<ProjectRow, "kind" | "aim"> & { id?: number }, instruction: string, before: number, at = new Date().toISOString()): ImproveCheck {
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const defaulted: string[] = [];
   const str = (k: string, fallback: string) => {
@@ -77,10 +107,11 @@ export function parseCheck(raw: unknown, p: Pick<ProjectRow, "kind" | "aim">, in
   const why = str("why", "（予想は書かれなかった）");
   // 変えた所は、実際に直す指示そのもの（別に書かせると、直した所と記録が食い違うことがあるため。PR #208 の ai-review の指摘）
   const part = instruction.trim().slice(0, 200) || "（書かれなかった）";
-  const metric = typeof o.metric === "string" && metricsFor(p.kind).includes(o.metric as CheckMetric) ? (o.metric as CheckMetric) : (defaulted.push("metric"), defaultMetric(p));
+  const chosen = typeof o.metric === "string" && metricsFor(p.kind).includes(o.metric as CheckMetric) ? (o.metric as CheckMetric) : (defaulted.push("metric"), defaultMetric(p));
+  const { metric, swapped } = typeof p.id === "number" ? recordedMetric({ id: p.id, kind: p.kind, aim: p.aim }, before, chosen) : { metric: chosen, swapped: undefined };
   const minVisits = clampInt(o.min_visits, CHECK_MIN_VISITS) ?? (defaulted.push("min_visits"), CHECK_MIN_VISITS.default);
   const days = clampInt(o.days, CHECK_DAYS) ?? (defaulted.push("days"), CHECK_DAYS.default);
-  return { why, part, metric, minVisits, days, defaulted, before, at };
+  return { why, part, metric, minVisits, days, defaulted, before, at, ...(swapped ? { swapped } : {}) };
 }
 
 // 朝会の予定に残す形（要る項目だけを取り出し、項目ごとに長さを切ってから JSON にする。JSON にしてから切ると壊れるため。PR #208 の ai-review の指摘）
@@ -99,7 +130,7 @@ export function checkJson(raw: unknown): string | null {
 export function saveCheck(projectId: number, version: number, check: ImproveCheck): void {
   db().prepare("UPDATE lp_versions SET improve_check = ?, check_verdict = NULL, check_result = NULL, check_decided_at = NULL WHERE project_id = ? AND version = ?")
     .run(JSON.stringify(check), projectId, version);
-  logEvent(projectId, "ai", "improve-check", `第${version}版の答え合わせを決めました: 予想「${check.why}」・変える所「${check.part}」・見る数字「${CHECK_METRICS[check.metric].label}」・訪問${check.minVisits}人か${check.days}日で判断${check.defaulted.length ? `（${check.defaulted.join("・")} はAIが決めなかったため、決まった値）` : ""}`);
+  logEvent(projectId, "ai", "improve-check", `第${version}版の答え合わせを決めました: 予想「${check.why}」・変える所「${check.part}」・見る数字「${CHECK_METRICS[check.metric].label}」・訪問${check.minVisits}人か${check.days}日で判断${check.defaulted.length ? `（${check.defaulted.join("・")} はAIが決めなかったため、決まった値）` : ""}${check.swapped ? `（${check.swapped}）` : ""}`);
 }
 
 type CheckRow = { project_id: number; version: number; improve_check: string; check_verdict: string | null; check_result: string | null; check_decided_at: string | null; created_at: string };
@@ -196,7 +227,7 @@ export function improveChecksText(projectId: number | null = null, limit = 5): s
     const state = r.check_verdict
       ? `結果: ${VERDICT_LABEL[r.check_verdict as CheckVerdict]}。${(r.check_result ?? "").replace(/\n/g, "。")}`
       : `答え合わせ待ち（新しい版の訪問${c.minVisits}人か、${jstDateTime(new Date(deadline(c)).toISOString())}まで。それまで、この案件のページは自動では直さない）`;
-    return [`- ${who}第${r.version}版: 予想「${c.why}」→ 変えた所「${c.part}」→ 見る数字「${CHECK_METRICS[c.metric].label}」→ ${state}`];
+    return [`- ${who}第${r.version}版: 予想「${c.why}」→ 変えた所「${c.part}」→ 見る数字「${CHECK_METRICS[c.metric].label}」${c.swapped ? `（${c.swapped}）` : ""}→ ${state}`];
   });
   if (!lines.length) return "";
   return `ページの直しの答え合わせ（直す前に決めた数字で、直す前の版と比べたもの。人数が少ないうちは偶然の差も大きい。同じ期間に届け方が変わっていれば、その分も数字に入っている）:\n${lines.join("\n")}`;
@@ -214,7 +245,7 @@ export function checkSummary(v: { improve_check: string | null; check_verdict: s
   const verdict = (v.check_verdict as CheckVerdict | null) ?? null;
   return {
     verdict,
-    plan: `予想「${c.why}」→ 変える所「${c.part}」→ 見る数字「${CHECK_METRICS[c.metric]?.label ?? c.metric}」`,
+    plan: `予想「${c.why}」→ 変える所「${c.part}」→ 見る数字「${CHECK_METRICS[c.metric]?.label ?? c.metric}」${c.swapped ? `（${c.swapped}）` : ""}`,
     // 判定と一緒に、同じ期間の届け方（2行目）も出す（判定を読むときに要るため。PR #208 の ai-review の指摘）
     result: verdict ? (v.check_result ?? "") : `答え合わせ待ち（新しい版の訪問${c.minVisits}人か、${jstDateTime(new Date(deadline(c)).toISOString())}まで）`,
   };

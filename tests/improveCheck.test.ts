@@ -170,3 +170,30 @@ test("答え合わせ: 待っている間は、ほかの止める理由（改善
   saveCheck(id, 2, parseCheck({ metric: "signup", min_visits: 30, days: 7 }, { kind: "lp", aim: null }, "x", 1));
   assert.equal(improveBlocked(get(id))?.wait, true);
 });
+
+test("答え合わせ: 選んだ数字の記録が直す前の版に届いていなければ、届いている数字に替えて理由を残す（提案箱 #256）", () => {
+  const funnelRow = (id: number, version: number, name: string, detail: string, n: number) =>
+    db().prepare("INSERT INTO lp_funnel (project_id, version, name, detail, visitors) VALUES (?, ?, ?, ?, ?)").run(id, version, name, detail, n);
+  // 結果の回数の記録がない版で results2 を選ぶと、遊んだ時間（ねらいの決まった値）に替える
+  const a = project("tool", "spread");
+  visits(a, 2, 40, 10);
+  funnelRow(a, 2, "play_time", "0", 8);
+  const ca = parseCheck({ why: "w", metric: "results2", min_visits: 30, days: 7 }, get(a), "x", 2);
+  assert.equal(ca.metric, "play60");
+  assert.match(ca.swapped ?? "", /「結果を2回以上出した割合（遊び始めた人に対して）」は、直す前の第2版にこの数字の記録が届いていないので、「1分以上遊んだ割合（遊び始めた人に対して）」に替えた/);
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp, note) VALUES (?, 3, '{}', '自動改善')").run(a);
+  saveCheck(a, 3, ca);
+  assert.match(improveChecksText(a), /見る数字「1分以上遊んだ割合（遊び始めた人に対して）」（「結果を2回以上出した割合/);
+  // ねらいの決まった値の記録もなければ、いつも数えている数字（ツールを操作した割合）
+  const b = project("tool", "return");
+  visits(b, 2, 40, 10);
+  assert.equal(parseCheck({ metric: "results2" }, get(b), "x", 2).metric, "use");
+  // 記録が届いていれば替えない
+  funnelRow(b, 2, "results", "2", 3);
+  const cb = parseCheck({ metric: "results2" }, get(b), "x", 2);
+  assert.deepEqual([cb.metric, cb.swapped], ["results2", undefined]);
+  // 直す前の版の訪問が少ないうちは、届かないのか来ていないだけか分からないので替えない
+  const c = project("tool", "spread");
+  visits(c, 2, 5, 1);
+  assert.equal(parseCheck({ metric: "results2" }, get(c), "x", 2).metric, "results2");
+});
