@@ -232,20 +232,26 @@ export const SPIKE_RATIO = 1.5;
 const CHANNEL_ORDER: ChannelKey[] = ["x", "threads", "bluesky", "index", "home", "search", "meta", "site", "direct"];
 const OTHER_HOSTS = 3;
 
-export function channelDayLine(day: string): string {
+// その日の流入元ごとの訪問者・利用（全案件の合計）。並びは決まった順で、ほかのサイトは訪問者の多い上位3件までサイト名を出し、残りは1行にまとめる
+// missing: 訪問のあった案件のうち、流入元の記録がない案件の数（ホームの「今日どこから来たか」と、毎日の計画の材料の channelDayLine で使う）
+export function channelDayRows(day: string): { rows: { label: string; visitors: number; conv: number }[]; missing: number } {
   const rows = db().prepare(
     "SELECT d.channel, d.host, SUM(d.visitors) AS v, SUM(d.conv) AS c FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day = ? GROUP BY d.channel, d.host",
   ).all(day) as { channel: ChannelKey; host: string; v: number; c: number }[];
+  const out = CHANNEL_ORDER.flatMap((k) => rows.filter((r) => r.channel === k).map((r) => ({ label: CHANNEL_LABEL[k], visitors: r.v, conv: r.c })));
+  const others = rows.filter((r) => r.channel === "other").sort((a, b) => b.v - a.v || a.host.localeCompare(b.host));
+  for (const r of others.slice(0, OTHER_HOSTS)) out.push({ label: `ほかのサイト（${r.host}）`, visitors: r.v, conv: r.c });
+  const rest = others.slice(OTHER_HOSTS);
+  if (rest.length) out.push({ label: `ほかのサイト（そのほか${rest.length}件）`, visitors: rest.reduce((n, r) => n + r.v, 0), conv: rest.reduce((n, r) => n + r.c, 0) });
+  return { rows: out, missing: missingChannelDays(day, day) };
+}
+
+export function channelDayLine(day: string): string {
+  const { rows, missing } = channelDayRows(day);
   // 訪問のあった案件のうち、流入元の記録がない案件があれば、全案件の内訳ではないと書く（一部だけ取り込まれた日を、全案件の内訳として読ませないため）
-  const missing = missingChannelDays(day, day);
   const note = missing ? `一部未集計（訪問のあった案件のうち${missing}件は流入元の記録がない。` : "";
   if (!rows.length) return missing ? `記録なし（訪問のあった案件${missing}件の流入元の記録がない）` : "記録なし";
-  const fmt = (label: string, v: number, c: number) => `${label} ${v}人（利用・登録${c}）`;
-  const parts = CHANNEL_ORDER.flatMap((k) => rows.filter((r) => r.channel === k).map((r) => fmt(CHANNEL_LABEL[k], r.v, r.c)));
-  const others = rows.filter((r) => r.channel === "other").sort((a, b) => b.v - a.v || a.host.localeCompare(b.host));
-  for (const r of others.slice(0, OTHER_HOSTS)) parts.push(fmt(`ほかのサイト（${r.host}）`, r.v, r.c));
-  const rest = others.slice(OTHER_HOSTS);
-  if (rest.length) parts.push(fmt(`ほかのサイト（そのほか${rest.length}件）`, rest.reduce((n, r) => n + r.v, 0), rest.reduce((n, r) => n + r.c, 0)));
+  const parts = rows.map((r) => `${r.label} ${r.visitors}人（利用・登録${r.conv}）`);
   return note ? `${note}以下は記録のある案件だけの合計で、全案件の内訳ではない）: ${parts.join(" / ")}` : parts.join(" / ");
 }
 
