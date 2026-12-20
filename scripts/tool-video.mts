@@ -11,7 +11,7 @@ type Scene = { url: string; brand: string; steps: Step[] };
 
 const SCENES: Record<string, Scene> = {
   p51: {
-    url: "https://hitoride.vercel.app/p51",
+    url: "https://hitoride.app/p51",
     brand: "手しごと値札電卓",
     steps: [
       { caption: "材料費だけで\n値段、決めてない？", hold: 2200 },
@@ -27,7 +27,7 @@ const SCENES: Record<string, Scene> = {
     ],
   },
   p52: {
-    url: "https://hitoride.vercel.app/p52",
+    url: "https://hitoride.app/p52",
     brand: "かぶらない席替えシャッフル",
     steps: [
       { caption: "席替えしても\nいつも同じ人の隣？", hold: 2200 },

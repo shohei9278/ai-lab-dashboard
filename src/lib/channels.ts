@@ -27,6 +27,9 @@ export const hostOf = (referrer?: string | null): string | null => {
 
 const has = (host: string, ...names: string[]) => names.some((n) => host === n || host.endsWith(`.${n}`));
 
+// 公開サイトのURL（12/20 に hitoride.vercel.app から hitoride.app に移した）。前のURLから来た記録も、設定の URL を変える前後も、公開サイトの中として数える
+export const SITE_HOSTS = ["hitoride.app", "hitoride.vercel.app"];
+
 export function channelOf(view: Pick<View, "source" | "referrer">, postPlatform: Map<string, string>, siteHost?: string | null): { key: ChannelKey; host?: string } {
   if (view.source === "index") return { key: "index" };
   if (view.source === "home") return { key: "home" };
@@ -36,7 +39,7 @@ export function channelOf(view: Pick<View, "source" | "referrer">, postPlatform:
   if (platform === "x" || platform === "threads" || platform === "bluesky") return { key: platform };
   const host = hostOf(view.referrer);
   if (!host) return { key: "direct" };
-  if (siteHost && host === siteHost) return { key: "site" };
+  if ((siteHost && host === siteHost) || SITE_HOSTS.includes(host)) return { key: "site" };
   if (has(host, "t.co", "x.com", "twitter.com")) return { key: "x" };
   if (has(host, "threads.net", "threads.com")) return { key: "threads" };
   if (has(host, "bsky.app")) return { key: "bluesky" };

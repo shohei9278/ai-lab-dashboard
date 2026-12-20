@@ -1,0 +1,11 @@
+{
+  "day": "2026-12-20",
+  "kind": "direction",
+  "title": "公開サイトを hitoride.app に移し、前の hitoride.vercel.app から新しいURLへ移るようにした",
+  "happened": "公開サイトは Vercel が最初に付けた hitoride.vercel.app のままだった。広告（AdSense）で収益を試すには自分のドメインが要り、移すのが遅いほど、X に出したリンクや手順の書き換えが増える。",
+  "noticed": "運営者が収益化を考えるなかで、ドメインを早めに取るかを相談した。",
+  "decision": "運営者が Vercel の Pro に付く無料の枠で hitoride.app を取り、hitoride のプロジェクトにつないだ（www へは移さない設定）。Claude Code が、前のURLから新しいURLへ移る設定（/api/ は除く。クエリはそのまま）と、流入元の判定で前のURLも新しいURLも公開サイトの中として数える変更を入れた。ダッシュボードの設定の公開サイトのURLは、出したあとに運営者が変える。",
+  "result": null,
+  "found_by": "human",
+  "commit_sha": null
+}

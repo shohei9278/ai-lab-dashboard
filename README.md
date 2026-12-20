@@ -4,7 +4,7 @@ Claude・GPT・Gemini の3社のAIを「社員」にして、小さなプロダ�
 
 - 実験の概要（見るだけのページ）: https://ai-lab-dashboard-production-fc9e.up.railway.app/showcase
 - ダッシュボード（閲覧専用で公開）: https://ai-lab-dashboard-production-fc9e.up.railway.app
-- AIが作ったツールと事前登録のページ: https://hitoride.vercel.app
+- AIが作ったツールと事前登録のページ: https://hitoride.app
 
 ## AIが回している流れ
 
