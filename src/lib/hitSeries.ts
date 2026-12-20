@@ -37,6 +37,21 @@ const MADE_AT = "COALESCE(oshi_decided_at, created_at)";
 // ただし、公開前に見送ったシリーズが SERIES_RETRY_MAX 件たまったら、その当たりのシリーズはそこで終える（作っては見送る、を繰り返さないように）
 export const SERIES_RETRY_MAX = 2;
 const DROPPED_UNPUBLISHED = "(stage IN ('killed', 'rejected') AND published_at IS NULL)";
+// 運営者がシリーズを打ち切った当たり（12/20 に運営者が決めた。#109 大学芋のあめは、お餅・納豆に続く3作目の「箸で伸ばす」遊びで、
+// 題材を変えても同じ遊びに見えた。前は、伸びが元の3割に届かないときしか打ち切れず、公開前に見送ると、同じ形のシリーズがまた作られていた）
+// 打ち切ると、その当たりからは題材替えのシリーズを作らず、代わりに、なぜ当たったかを使い遊び方を変えた新作を1件頼む（kind: "learn"）
+const seriesEndedWhy = (id: number): string | null => {
+  const r = db().prepare("SELECT series_ended FROM projects WHERE id = ?").get(id) as { series_ended: string | null } | undefined;
+  return r?.series_ended?.trim() ? r.series_ended.trim() : null;
+};
+// 打ち切る（公開の判断で、シリーズの作品を見送るときに運営者が選ぶ。loop.ts の decide）。by: 見送ったシリーズの作品
+export function endSeries(parent: number, why: string, by: number): void {
+  const reason = why.trim().slice(0, 200) || "運営者が、題材を変えても同じ遊びに見えると判断した";
+  db().prepare("UPDATE projects SET series_ended = ?, series_ended_at = datetime('now') WHERE id = ?").run(reason, parent);
+  db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'human', 'series-end', ?)")
+    .run(parent, `シリーズ #${by} を見送り、この作品の題材替えのシリーズを打ち切りました（${reason}）。代わりに、なぜ当たったかを使い、遊び方を変えた新作を1件作ります`);
+}
+
 // その当たりのシリーズで、公開前に見送った数
 function droppedSeries(parent: number): number {
   return (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND ${DROPPED_UNPUBLISHED}`).all(parent) as { ai_reason: string | null }[])
@@ -209,6 +224,12 @@ export function seriesDue(today: string): SeriesDue[] {
     const rootPeak = depth === 0 ? top.v : peakOf(root, today);
     // すでに作ったシリーズがあれば、種類に関係なく、ふつうはもう頼まない（当たり1件につき1件。PR #447 の ai-review の指摘）
     // 作ったシリーズが当たらずに、公開から SERIES_OBSERVE_DAYS 日たっても元の当たりの3割に届かなければ、区切って元にした新作を頼む（当たったシリーズは、そのシリーズを当たりとして見る）
+    // 運営者が打ち切った当たりは、シリーズを作らず、遊び方を変えた新作を頼む（作ったシリーズの伸びは見ない。12/20 に運営者が決めた）
+    const ended = seriesEndedWhy(h.id);
+    if (ended) {
+      out.push({ id: h.id, title: h.title, peak: top.v, peakDay: top.day, recent, kind: "learn", why: `運営者がシリーズを打ち切った（${ended}）`, lesson: hitLesson([h.id, root]), core: hitCoreLine(h.id) });
+      continue;
+    }
     const all = decided.filter((k) => k.id !== h.id && seriesParentOf(k.ai_reason) === h.id);
     // 公開前に見送ったシリーズは数えない（SERIES_RETRY_MAX 件たまったら、シリーズはもう頼まない。学んだ新作の判断は、公開したシリーズで今までどおり行う）
     const retriesUsed = all.filter((k) => k.dropped).length >= SERIES_RETRY_MAX;
@@ -248,6 +269,8 @@ export const nextWorkParentOf = (reason: string | null | undefined): number | nu
 export function seriesMadeRecently(parent: number, days = 7): boolean {
   // 公開前の見送りが上限に達したら、作ったものとみなす（上限に達する前に選んだ案を、達したあとに作らないように。PR #468 の ai-review の指摘）
   if (seriesRetriesUsed(parent)) return true;
+  // 運営者が打ち切ったシリーズは、作ったものとみなす（打ち切る前に選んだ案を、あとで作らないように）
+  if (seriesEndedWhy(parent)) return true;
   // 公開前に見送ったシリーズは数えない（作り直す新しいシリーズを、作る門で止めないように。seriesDue と同じ）
   return (db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND id != ? AND ${DECIDED} AND NOT ${DROPPED_UNPUBLISHED} AND ${MADE_AT} >= datetime('now', ?)`).all(parent, `-${days} days`) as { ai_reason: string | null }[])
     .some((p) => seriesParentOf(p.ai_reason) === parent);
@@ -293,6 +316,7 @@ export function seriesRefusal(reason: string | null | undefined, today: string):
   const parent = seriesParentOf(reason);
   if (parent === null) return null;
   if (seriesRetriesUsed(parent)) return `#${parent} のシリーズは、公開前に${SERIES_RETRY_MAX}件見送ったので終えたため`;
+  if (seriesEndedWhy(parent)) return `#${parent} のシリーズは、運営者が打ち切ったため`;
   // 打ち切って学んだ新作を作ったら、そのシリーズはもう作らない（学んだ新作を作ると seriesDue の一覧から外れるので、別に見る。作品数の上限を外したので、ここで止める。PR #480 の ai-review の指摘）
   if ((db().prepare(`SELECT ai_reason FROM projects WHERE demo = 0 AND ${DECIDED} AND id != ?`).pluck().all(parent) as (string | null)[]).some((r) => learnedFromOf(r) === parent)) return `#${parent} のシリーズは打ち切り、学んだ新作を作ったため`;
   if (seriesDue(today).some((d) => d.id === parent && d.kind === "learn")) return `#${parent} のシリーズは打ち切り、学んだ新作を頼んでいるため`;

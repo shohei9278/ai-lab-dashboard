@@ -1110,6 +1110,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "hit_cleared_at", "TEXT"],
   // 当たりの作品の芯（シリーズ・学んだ新作で残すもの。案を出す AI と採点する AI に同じ文を渡す。hitSeries.ts の hitCore。12/18 に運営者が決めた）
   ["projects", "hit_core", "TEXT"],
+  ["projects", "series_ended", "TEXT"], // 運営者がこの当たりのシリーズ（題材替え）を打ち切った理由。あれば、シリーズの代わりに遊び方を変えた新作を頼む（hitSeries.ts の endSeries。12/20）
+  ["projects", "series_ended_at", "TEXT"],
   ["projects", "hit_core_by", "TEXT"], // 芯を書いたのは誰か（ai / human）
   // 芯を書いた日時（UTC）。列を足すとき、#101 の芯を運営者の言葉で入れる（seedHitCore。projects のほかの列を足したあとに動かすため、いちばん最後に置く）
   ["projects", "hit_core_at", "TEXT"],
@@ -1592,6 +1594,7 @@ export type ProjectRow = {
   spread_base_shares: number;
   hit_cleared_at: string | null; // 決まりの変更で当たりの印を外した日時（UTC）
   hit_core: string | null; // 当たりの作品の芯（hitSeries.ts の hitCore）
+  series_ended: string | null; // 運営者がこの当たりのシリーズを打ち切った理由（hitSeries.ts の endSeries）
   hit_core_by: "ai" | "human" | null; // 芯を書いたのは誰か
   hit_core_at: string | null; // 芯を書いた日時（UTC）
   spread_base_roamed: number | null; // 起点のときの、回ってきて遊んだ人の累計

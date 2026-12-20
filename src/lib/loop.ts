@@ -14,7 +14,7 @@ import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type
 import { hitsScoreText, hitsText } from "./hits";
 import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
-import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, hitLesson, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
+import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, hitLesson, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue, endSeries } from "./hitSeries";
 import { addDays } from "./dayContext";
 import { afterSplitText, splitAfterRethink, type SplitPost } from "./postSplit";
 import { HIT_UPDATE_SCENE, hitUpdateDue, hitUpdateEligible, hitUpdateInstruction, hitUpdateSystemFor, hitUpdateUser, isHitUpdateAnswer, trimHitUpdate, type HitUpdateAnswer, type HitUpdateCard, type HitUpdateIdea } from "./hitUpdate";
@@ -3793,7 +3793,8 @@ export type ApprovalAction = "approve" | "reject" | "revise";
 export const withFunNote = (instruction: string | undefined, funNote: string | null): string | undefined =>
   funNote ? `${instruction ?? ""}\n（運営者が遊んでみた感想。直す理由として読む: ${funNote}）` : instruction;
 // funNote: 「広がる」の初めての公開で、人が遊んでみた感想（却下の理由・修正の指示とは別。教訓に残す。funCheck.ts）
-export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown; publishAsk?: typeof callJson; funNote?: string } = {}) {
+// opts.endSeries: シリーズの作品の公開を見送るときに、元の当たりのシリーズを打ち切る（hitSeries.ts の endSeries。12/20 に運営者が決めた）
+export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown; publishAsk?: typeof callJson; funNote?: string; endSeries?: boolean } = {}) {
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a) throw new Error("承認リクエストが見つかりません");
   if (a.status !== "pending") throw new Error("この承認リクエストは処理済みです");
@@ -3973,7 +3974,11 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
         console.error("遊んで確かめた感想を、教訓に残せませんでした", e);
       }
     }
-    if (action === "reject") rejectPublish(pid);
+    if (action === "reject") {
+      rejectPublish(pid);
+      const parent = opts.endSeries && before ? seriesParentOf(before.ai_reason) : null;
+      if (parent !== null) endSeries(parent, comment ?? "", pid);
+    }
     // 修正の指示には、遊んでみた感想も添えて、直す側に「なぜ直すか」を渡す（ブラッシュアップのため。12/16 に運営者が決めた）
     else if (action === "revise") await prepareLp(pid, withFunNote(comment, funNote));
     else {
