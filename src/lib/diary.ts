@@ -4,7 +4,7 @@ import { logEvent } from "./loop";
 import { modelInfo } from "./models";
 import { NIGHTLY_HOUR, maybeDailyDigest } from "./notify";
 import { AIMS, isAim } from "./aims";
-import { BOTTLENECK_LABEL, TASK_KIND_LABEL, dayTopText, pauseRuleFor, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
+import { BOTTLENECK_LABEL, TASK_KIND_LABEL, dayActuals, dayTopText, pauseRuleFor, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
 import { jstDay } from "./sns";
 
 // 日報: 毎晩（その日の投稿が終わる22時以降）、朝会の担当AIが1日の結果を書く。朝の計画と違い「実際にどうだったか」の記録
@@ -16,10 +16,26 @@ export type DiaryContent = {
   learned: string[];
   failed: string[];
   tomorrow: string;
-  numbers: { done: number; total: number; visits: number; conversions: number; predictedVisits: number | null; predictedConversions: number | null; bottleneck: string };
+  numbers: { done: number; total: number; visits: number; conversions: number; predictedVisits: number | null; predictedConversions: number | null; bottleneck: string; at?: string };
 };
 export type DiaryImage = { file: string; label: string };
 export type DiaryRow = { id: number; day: string; created_at: string; model_id: string; content: string; note_title: string; note_body: string; images: string };
+
+// 日本時間の「時:分」（日報を書いた時刻を、AIと画面に伝えるため）
+const jstHm = (d: Date) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+
+// 日報に出す訪問・利用の数字。日報は22時に書くので、そのとき保存した数字には、夜に公開した作品の22時以降の訪問が入らない（12/17 は保存が195人、確定は566人。提案箱 #259）
+// 今日より前の日は、その日の確定の合計（dayActuals。予想の答え合わせ /lab と同じ数え方）を出し、保存した数字と違えば書いた時点の数字（written）も返す。今日の日報は保存した数字のまま
+export function diaryNumbers(d: Pick<DiaryRow, "day" | "created_at" | "content">, today = jstDay()) {
+  const n = (JSON.parse(d.content) as DiaryContent).numbers;
+  if (d.day >= today) return { visits: n.visits, conversions: n.conversions, written: null };
+  const a = dayActuals(d.day);
+  const same = a.visits === n.visits && a.conversions === n.conversions;
+  // 書いた時刻を残す前の日報は、日報の行を作った時刻（UTC の datetime）で代える
+  const at = new Date(n.at ?? `${d.created_at.replace(" ", "T")}Z`);
+  const hour = Number.isNaN(at.getTime()) ? null : Number(jstHm(at).slice(0, 2));
+  return { visits: a.visits, conversions: a.conversions, written: same ? null : { visits: n.visits, conversions: n.conversions, hour } };
+}
 
 export function listDiaries(limit = 60): DiaryRow[] {
   return db().prepare("SELECT * FROM daily_reports ORDER BY day DESC LIMIT ?").all(limit) as DiaryRow[];
@@ -67,6 +83,8 @@ export function diaryPrompt(day: string, plan: PlanRow) {
     ...[...hidden].map(([key, n]) => `- まだ公開していない案件 ${n}件 ねらい: ${key}`),
   ];
   const bottleneck = BOTTLENECK_LABEL[g.content.bottleneck].split("（")[0];
+  // 夜に公開した作品の訪問は22時以降に集まるので、いまの数字が途中だと分かるように書いた時刻を添える（提案箱 #259）
+  const hm = jstHm(new Date()).replace(":", "時") + "分";
   const q = (sql: string) => db().prepare(sql).all(day) as Record<string, string>[];
   // 案件を作った出来事（kind = 'idea'）は、まだ公開していない案件の題名を含むので渡さない。作った案件は上の一覧（公開前は件数だけ）で渡す（PR #339 の ai-review の指摘）
   const events = q("SELECT message FROM events WHERE date(at, '+9 hours') = ? AND actor != 'human' AND kind NOT LIKE '%error%' AND kind NOT IN ('sns-draft', 'plan-task', 'backup', 'idea') ORDER BY id DESC LIMIT 40");
@@ -91,7 +109,7 @@ ${madeLines.join("\n") || "（なし）"}
 予定: ${g.done}/${g.total}件 済み（失敗${g.failed}・見送り${g.skipped}・承認待ち${g.held}）
 ${g.tasks.map((t) => `- ${t.at_time} ${TASK_KIND_LABEL[t.kind]}${t.platform ? `(${t.platform})` : ""}「${(t.angle ?? "").slice(0, 60)}」→ ${t.status}`).join("\n")}
 目標と実測: ${g.goals.map((x) => `${x.metric} ${x.actual}/${x.target}`).join("・") || "なし"}
-朝の予想: ${g.prediction ? `訪問${g.prediction.visits}人・登録/利用${g.prediction.conversions}人 → 実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人` : "なし"}${dayTopText(day)}
+朝の予想: ${g.prediction ? `訪問${g.prediction.visits}人・登録/利用${g.prediction.conversions}人 → 実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人（${hm}の時点。0時までの分は入っていない）` : "なし"}${dayTopText(day)}
 
 今日の出来事:
 ${events.map((e) => `- ${e.message.slice(0, 140)}`).join("\n") || "（なし）"}
@@ -127,7 +145,7 @@ export async function createDiary({ force = false } = {}): Promise<number> {
   const list = (x: unknown) => (Array.isArray(x) ? x.filter(isStr).slice(0, 4).map((t) => t.slice(0, 200)) : []);
   const content: DiaryContent = {
     headline: out.headline.slice(0, 60), did: list(out.did), learned: list(out.learned), failed: list(out.failed), tomorrow: String(out.tomorrow ?? "").slice(0, 300),
-    numbers: { done: g.done, total: g.total, visits: g.actual.visits, conversions: g.actual.conversions, predictedVisits: g.prediction?.visits ?? null, predictedConversions: g.prediction?.conversions ?? null, bottleneck },
+    numbers: { done: g.done, total: g.total, visits: g.actual.visits, conversions: g.actual.conversions, predictedVisits: g.prediction?.visits ?? null, predictedConversions: g.prediction?.conversions ?? null, bottleneck, at: new Date().toISOString() },
   };
   const label = modelInfo(plan.model_id).label;
   db().prepare(
