@@ -16,13 +16,14 @@ const reset = () => db().prepare("DELETE FROM projects").run();
 // 結論を付けたときの記録（「広がる」で外れたら撤退にする。12/5 に運営者が決めた）
 const concluded = (id: number) => (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'conclude' ORDER BY id DESC LIMIT 1").get(id) as { message: string } | undefined)?.message ?? "";
 
-test("広がる: 初めの値は 同時に7件・1日1本・3日で判定・当たりは遊んだ人20人かシェア3件・判定に要る訪問は20人", () => {
+test("広がる: 初めの値は 1日1本・3日で判定・当たりは遊んだ人20人かシェア3件・判定に要る訪問は20人（集客中の上限は12/20 になくした）", () => {
   const s = getSettings();
-  assert.deepEqual([s.spreadMaxLive, s.spreadPerDay, s.spreadJudgeDays, s.spreadHitPlays, s.spreadHitShares, s.maxLive, s.spreadMinVisits], [7, 1, 3, 20, 3, 2, 20]);
+  assert.ok(!("spreadMaxLive" in s));
+  assert.deepEqual([s.spreadPerDay, s.spreadJudgeDays, s.spreadHitPlays, s.spreadHitShares, s.maxLive, s.spreadMinVisits], [1, 3, 20, 3, 2, 20]);
   assert.equal(s.spreadOnPause, true); // 朝会が休む日も「広がる」は作る（12/2 に運営者が決めた）
 });
 
-test("広がる: 集客中の上限は、ほかのねらいと別に数える", () => {
+test("広がる: 集客中の数は、ほかのねらいと別に数える。「広がる」には集客中の上限がない", () => {
   reset();
   add({ aim: "useful" });
   add({ aim: null }); // 前からある案件（ねらいなし）は、ほかのねらいとして数える
@@ -33,10 +34,10 @@ test("広がる: 集客中の上限は、ほかのねらいと別に数える", 
   const b = aimBlocks();
   assert.ok(b.useful && b.return && b.demand && !b.spread);
   assert.equal(newProjectBlock(), null);
-  assert.equal(spreadRoom(), 6);
+  assert.equal(spreadRoom(), Number.POSITIVE_INFINITY);
 });
 
-test("広がる: 毎日の自動は1日1本まで（人が頼んだときは1日の上限で止めない）。同時の上限も見る", () => {
+test("広がる: 毎日の自動は1日1本まで（人が頼んだときは1日の上限で止めない）。集客中の上限はない（12/20 に運営者が決めた）", () => {
   reset();
   add({ aim: "spread", stage: "rejected" }); // 今日作って見送ったものも数える
   assert.equal(spreadMadeToday(), 1);
@@ -48,11 +49,10 @@ test("広がる: 毎日の自動は1日1本まで（人が頼んだときは1日
   add({ aim: "spread", createdDaysAgo: 2 });
   assert.equal(spreadMadeToday(), 0);
   assert.equal(spreadRoom({ daily: true }), 1);
-  // 同時の上限
-  saveSettings({ spreadMaxLive: 1 });
-  assert.match(aimBlocks().spread ?? "", /「広がる」の案件が集客中1件で、集客中の上限（1件）/);
-  assert.equal(spreadRoom(), 0);
-  saveSettings({ spreadMaxLive: 7 });
+  // 集客中がいくつあっても止めない
+  for (let i = 0; i < 10; i++) add({ aim: "spread", createdDaysAgo: 2 });
+  assert.equal(aimBlocks().spread, undefined);
+  assert.equal(spreadRoom(), Number.POSITIVE_INFINITY);
 });
 
 test("広がる: 3日たつまでは判定しない。当たらず、利用率も目標の半分未満なら、承認なしで撤退（結論を付ける。ブラウザだけで動くツールのページは公開のまま。12/5 に運営者が決めた）", async () => {
@@ -190,17 +190,16 @@ test("広がる: 初めて公開したときに、最初の届け方を運営者
   assert.equal(asksFirstChannel({ first_channel: null, aim: "useful" }), false);
 });
 
-test("広がる（PR #85 の ai-review の指摘）: 案件を作る直前に上限を確かめ直し、作るたびに残りを減らす", () => {
-  // 会議の前は「広がる」をあと2件作れた。会議の間に、お休みの1件を集客に戻して、残りは1件になった
-  saveSettings({ spreadMaxLive: slotCounts().spread + 2, spreadPerDay: 100 });
-  add({ aim: "spread", createdDaysAgo: 3 });
+test("広がる（PR #85 の ai-review の指摘）: 案件を作る直前に1日の上限を確かめ直し、作るたびに残りを減らす", () => {
+  // 今日あと1件作れる
+  saveSettings({ spreadPerDay: spreadMadeToday() + 1 });
   const gate = createGate({ daily: true });
   assert.equal(gate("spread"), null);
   assert.match(gate("spread") ?? "", /今回作ってよい「広がる」の件数に達しています/);
   // ほかのねらいは、集客中の上限で確かめる
   saveSettings({ maxLive: 0 });
   assert.match(createGate()("useful") ?? "", /「広がる」以外の案件が集客中/);
-  saveSettings({ spreadMaxLive: 7, spreadPerDay: 1, maxLive: 2 });
+  saveSettings({ spreadPerDay: 1, maxLive: 2 });
 });
 
 test("広がる（提案箱 #105）: 朝会の試しが開いている間は、日数が過ぎても試しの判定日時まで判定しない（延ばしたあとも）", async () => {
@@ -263,7 +262,7 @@ test("広がる（PR #225 の ai-review の指摘）: 公開が前回の判断�
   assert.deepEqual(spreadResult(getProject(id)!), { plays: 1, shares: 1, hit: false });
 });
 
-test("広がる（提案箱 #106）: 訪問が少ないうちは外れとせず、判定を1回だけ延ばす。延ばしても届かなければ、外れに数えずにお休み", async () => {
+test("広がる（提案箱 #106）: 訪問が少ないうちは外れとせず、判定を1回だけ延ばす。延ばしても届かなければ、外れに数えずに撤退（12/20 からお休みでなく撤退）", async () => {
   const id = add({ publishedDaysAgo: 4 });
   metrics(id, 12, 1, 0);
   const at = spreadJudgeAtMs(getProject(id)!)!;
@@ -276,20 +275,20 @@ test("広がる（提案箱 #106）: 訪問が少ないうちは外れとせず�
   assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'spread-extend'").get(id));
   // 延ばした日数がたつまでは、判定しない
   assert.equal(await maybeAutoJudge(id), false);
-  // 延ばした日数がたっても訪問が届かなければ、お休み（理由を書き分け、外れには数えない）
-  db().prepare("UPDATE projects SET published_at = datetime('now', '-7 days'), spread_extended = datetime('now', '-7 days') WHERE id = ?").run(id);
+  // 延ばした日数がたっても訪問が届かなければ、撤退（理由を書き分け、外れには数えない）
+  db().prepare("UPDATE projects SET published_at = datetime('now', '-6 days'), spread_extended = datetime('now', '-6 days') WHERE id = ?").run(id);
   assert.equal(await maybeAutoJudge(id), true);
   p = getProject(id)!;
-  assert.equal(p.stage, "hold");
+  assert.equal(p.stage, "killed");
   assert.equal(p.spread_hit, null);
-  assert.match(p.hold_reason ?? "", /訪問が少なく（20人未満）判断できなかった/);
+  assert.match(concluded(id), /訪問が少なく（20人未満）判断できなかった/);
 });
 
 test("広がる（提案箱 #106）: 延ばしたあと訪問が届いて当たらなければ、外れとして数える", async () => {
   const id = add({ publishedDaysAgo: 4 });
   metrics(id, 12, 1, 0);
   assert.equal(await maybeAutoJudge(id), false);
-  db().prepare("UPDATE projects SET published_at = datetime('now', '-7 days'), spread_extended = datetime('now', '-7 days') WHERE id = ?").run(id);
+  db().prepare("UPDATE projects SET published_at = datetime('now', '-6 days'), spread_extended = datetime('now', '-6 days') WHERE id = ?").run(id);
   metrics(id, 15, 2, 0);
   assert.equal(await maybeAutoJudge(id), true);
   const p = getProject(id)!;
@@ -307,7 +306,7 @@ test("広がる（提案箱 #106）: 下限が0なら延ばさない", async () 
   saveSettings({ spreadMinVisits: 20 });
 });
 
-test("広がる（PR #228 のレビューの指摘）: 前回の判定の結果が残っていても、訪問が少なくて延ばす・お休みにするときは、結果を空に戻す", async () => {
+test("広がる（PR #228 のレビューの指摘）: 前回の判定の結果が残っていても、訪問が少なくて延ばす・撤退にするときは、結果を空に戻す", async () => {
   for (const prev of [1, 0]) {
     const id = add({ publishedDaysAgo: 4 });
     // 前の起点で判定した結果と、前の起点で延ばした記録が残っている（そのあと公開し直して、起点が変わった）
@@ -317,23 +316,23 @@ test("広がる（PR #228 のレビューの指摘）: 前回の判定の結果�
     assert.equal(await maybeAutoJudge(id), false);
     assert.equal(getProject(id)!.stage, "live");
     assert.equal(getProject(id)!.spread_hit, null);
-    // 延ばしたあとに結果が入っていても（ほかの経路で書かれても）、延ばしたあとも訪問が届かずにお休みにするときは空にする
-    db().prepare("UPDATE projects SET spread_hit = ?, published_at = datetime('now', '-7 days'), spread_extended = datetime('now', '-7 days') WHERE id = ?").run(prev, id);
+    // 延ばしたあとに結果が入っていても（ほかの経路で書かれても）、延ばしたあとも訪問が届かずに撤退にするときは空にする
+    db().prepare("UPDATE projects SET spread_hit = ?, published_at = datetime('now', '-6 days'), spread_extended = datetime('now', '-6 days') WHERE id = ?").run(prev, id);
     assert.equal(await maybeAutoJudge(id), true);
     const p = getProject(id)!;
-    assert.equal(p.stage, "hold");
+    assert.equal(p.stage, "killed");
     assert.equal(p.spread_hit, null);
   }
 });
 
-test("広がる: 判定の日に遊んだ人もシェアも0なら、延ばさずにお休み（外れには数えない。12/2 に運営者が決めた）", async () => {
+test("広がる: 判定の日に遊んだ人もシェアも0なら、延ばさずに撤退（外れには数えない。12/2 に運営者が決めた。12/20 からお休みでなく撤退）", async () => {
   const id = add({ publishedDaysAgo: 4 });
   metrics(id, 12, 0, 0);
   assert.equal(await maybeAutoJudge(id), true);
   const p = getProject(id)!;
-  assert.equal(p.stage, "hold");
+  assert.equal(p.stage, "killed");
   assert.equal(p.spread_hit, null);
-  assert.match(p.hold_reason ?? "", /遊んだ人0人・シェア0件で、反応がなかった/);
+  assert.match(concluded(id), /遊んだ人0人・シェア0件で、反応がなかった/);
   assert.equal(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'spread-extend'").get(id), undefined);
 });
 
@@ -460,12 +459,12 @@ test("当たりの兆しで休む日: 宣伝も直しも予定にない兆しの
   clear();
 });
 
-// 作っている途中・公開待ちの案件と、空き待ちのお休みも、集客中の上限に数える（12/6 に運営者が決めた。作っている途中の案件が公開されると上限を超えていたため）
-test("広がる: 作っている途中・空き待ちのお休みも上限に数え、人の作業待ちで止まっている案件は数えない", () => {
+// 作っている途中・公開待ちの案件と、空き待ちのお休みも、集客中の数に数える（12/6 に運営者が決めた。作っている途中の案件が公開されると上限を超えていたため）
+// 「広がる」の集客中の上限は12/20 になくしたので、数えるだけで、作るのは止めない
+test("広がる: 作っている途中・空き待ちのお休みも数え、人の作業待ちで止まっている案件は数えない。数が多くても「広がる」は止めない", () => {
   // 前のテストの案件は消さずに、今の数を土台にして数える
   const base = slotCounts();
   const baseWait = waitingCounts().spread;
-  saveSettings({ spreadMaxLive: base.spread + baseWait + 3, spreadPerDay: 100 });
   const ids: number[] = [];
   ids.push(add({ stage: "live" }));
   const making = add({ stage: "lp" });
@@ -476,7 +475,6 @@ test("広がる: 作っている途中・空き待ちのお休みも上限に数
   db().prepare("UPDATE projects SET needs = '[\"storage\"]', needs_done = 0 WHERE id = ?").run(needs);
   assert.equal(slotCounts().making.spread, base.making.spread + 1);
   assert.equal(slotCounts().spread, base.spread + 2);
-  assert.equal(spreadRoom(), 1);
   assert.equal(aimBlocks().spread, undefined);
   // 空き待ちのお休みが1件あると、新しい「広がる」より先に戻すので、作れない
   const waiting = add({ stage: "hold" });
@@ -484,8 +482,8 @@ test("広がる: 作っている途中・空き待ちのお休みも上限に数
   db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', datetime('now', '-9 days'))").run(waiting);
   db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold-review-wait', 'm', datetime('now', '-1 days'))").run(waiting);
   assert.equal(waitingCounts().spread, baseWait + 1);
-  assert.equal(spreadRoom(), 0);
-  assert.match(aimBlocks().spread ?? "", /空きを待っているお休み\d+件で、集客中の上限（\d+件）に達しています（空き待ちのお休みを、新しい案件より先に集客へ戻す）/);
+  assert.equal(spreadRoom(), Number.POSITIVE_INFINITY);
+  assert.equal(aimBlocks().spread, undefined);
   // お休みにし直した（空き待ちの記録より新しいお休み）ものは、空き待ちに数えない
   db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'hold', 'm', datetime('now', '+1 seconds'))").run(waiting);
   assert.equal(waitingCounts().spread, baseWait);
@@ -494,7 +492,6 @@ test("広がる: 作っている途中・空き待ちのお休みも上限に数
   assert.equal(slotCounts().spread, base.spread + 2);
   db().prepare(`DELETE FROM events WHERE project_id IN (${ids.join(",")})`).run();
   db().prepare(`DELETE FROM projects WHERE id IN (${ids.join(",")})`).run();
-  saveSettings({ spreadMaxLive: 7, spreadPerDay: 1 });
 });
 
 test("広がる: 設計書から作り直した版を公開したら、判定をそこから数え直す（前の版の日数と数字で、すぐお休みにしない。#90・12/8）", async () => {
@@ -543,7 +540,7 @@ test("広がる: 設計書から作り直した版を公開したら、判定を
     await announcePublish(fix);
     assert.ok(spreadJudgeAtMs(getProject(fix)!)! < Date.now());
     assert.equal(await maybeAutoJudge(fix), true);
-    assert.equal(getProject(fix)!.stage, "hold");
+    assert.equal(getProject(fix)!.stage, "killed");
   } finally {
     globalThis.fetch = keep.fetch;
     saveSettings({ autoPost: keep.s.autoPost, playVideoOnPublish: keep.s.playVideoOnPublish });

@@ -1038,12 +1038,12 @@ test("集客中の案件が上限に達すると、新しい案件を作らな�
   assert.match(newProjectBlock("useful") ?? "", new RegExp(`「広がる」以外の案件が集客中\\d+件.*で、集客中の上限（${live()}件）に達しています`));
   assert.equal(newProjectBlock("spread"), null);
   assert.equal(newProjectBlock(), null);
-  // 「広がる」も上限なら、全体で止める
-  saveSettings({ spreadMaxLive: 1 });
-  db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('遊び', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread')").run();
-  assert.match(newProjectBlock() ?? "", /「広がる」の案件が集客中\d+件.*で、集客中の上限（1件）に達しています/);
+  // 「広がる」には集客中の上限がない（12/20 に運営者が決めた）。集客中が多くても止めない
+  for (let i = 0; i < 10; i++) db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('遊び', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread')").run();
+  assert.equal(newProjectBlock("spread"), null);
+  assert.equal(newProjectBlock(), null);
   db().prepare("DELETE FROM projects WHERE title = '遊び'").run();
-  saveSettings({ maxLive: 2, spreadMaxLive: 7 });
+  saveSettings({ maxLive: 2 });
 });
 
 test("朝会: 今のネックから、次のアイデア出しで優先するねらいを決めて残す。おかしな値や null なら優先しない（11/30 に運営者が決めた）", async () => {

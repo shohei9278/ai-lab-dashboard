@@ -1265,7 +1265,6 @@ export type Settings = {
   dailyKeep: number; // そのうち残す数
   maxPending: number; // 承認待ちがこの件数以上なら、自動アイデア出しを休む
   maxLive: number; // 集客中がこの件数以上なら、自動アイデア出しを休む（ねらいが「広がる」の案件は別に数える）
-  spreadMaxLive: number; // ねらいが「広がる」の案件を、同時に集客中にしておける数
   spreadPerDay: number; // ねらいが「広がる」の案件を、毎日の自動アイデア出しで1日に作る数の上限（0 なら作らない）
   hitUpdate: boolean; // 当たった作品に、大きめの更新（遊び方の追加）を AI が考えてルーティンに作らせる（差し替えは運営者が遊んで決める。hitUpdate.ts。12/19 に運営者が決めた）
   spreadOnPause: boolean; // 朝会が「新しい案件づくりを休む」と決めた日も、「広がる」の案件は枠が空いていれば作る（当たりの兆しがある日は作らない。12/2 に運営者が決めた）
@@ -1420,7 +1419,6 @@ const DEFAULTS: Settings = {
   dailyKeep: 2,
   maxPending: 3,
   maxLive: 2,
-  spreadMaxLive: 7,
   spreadPerDay: 1,
   hitUpdate: true,
   spreadOnPause: true,
