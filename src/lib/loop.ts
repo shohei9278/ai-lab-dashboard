@@ -65,7 +65,7 @@ import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
 import { designRoutineOn, dropDesignJobs, queueDesignJob, reviewToDesignRoutine, writeDesignNow } from "./designRoutine";
 import { holdSelectJob, queueSelectJob, selectRoutineOn } from "./selectRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
-import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
+import { closeLp, deleteSignups, publicUrl, publishLp, reopenLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
 import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, redactShown, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 import { TOOL_LIBS, TOOL_LIBS_MAX, TOOL_LIB_NAMES, toolLibNames } from "../../lp-site/src/lp/toolLibs";
@@ -4544,10 +4544,11 @@ function classifyEnd(p: ProjectRow): string {
 }
 
 // 撤退しても公開のまま残すか（12/5 に運営者が決めた。撤退＝結論と、公開の終了を切り分ける）
-// - 残す: ブラウザの中だけで動くツール。見に来た人はそのまま使え、こちらの手間もお金もかからない
-// - 閉じる: LP（事前登録の受付を続けると、届かない約束になる）と、その場で AI・外部の API・みんなで共有する保存・記録を使うツール
-//   （訪れた人の数だけお金がかかる・人の書き込みを見守る人がいなくなるため）。要るものと、今のツールのコードの両方で見る
-const SERVER_NEED_KINDS = new Set(["ai", "api", "store", "record"]);
+// - 残す: ツール。見に来た人はそのまま使える。その場で AI・みんなで共有する保存を使うツールも残す（12/20 に運営者が決めた。
+//   「広がる」の遊びはみんなの記録などで共有の保存を使うものが多く、閉じると眠っている作品の宣伝に入らず、伸びても戻せなかった（#90）。
+//   AI の費用は、公開サイトの AI も月の予算と止めるスイッチで止まる（toolAiSync.ts）
+// - 閉じる: LP（事前登録の受付を続けると、届かない約束になる）と、外部の API・URL で呼び出せる記録を使うツール。要るものと、今のツールのコードの両方で見る
+const SERVER_NEED_KINDS = new Set(["api", "record"]);
 export function keepsPublicAfterEnd(p: Pick<ProjectRow, "kind" | "needs" | "lp">): boolean {
   if (p.kind !== "tool") return false;
   if (p.needs) {
@@ -4559,7 +4560,7 @@ export function keepsPublicAfterEnd(p: Pick<ProjectRow, "kind" | "needs" | "lp">
   }
   const html = toolHtmlOf(p);
   if (!html) return false;
-  return !(usesToolAi(html) || usesToolApi(html) || usesToolShared(html) || usesToolRecord(html));
+  return !(usesToolApi(html) || usesToolRecord(html));
 }
 
 // 撤退した案件の後始末（理由を残し、LP なら登録してくれた人への連絡を残し、公開を閉じるか残す）
@@ -4574,11 +4575,43 @@ async function closePublic(projectId: number, opts: { force?: boolean } = {}) {
   }
   // 残すかは、撤退にしたとき（setStage）に決めてある
   if (!opts.force && p.public_kept === 1) {
-    logEvent(projectId, "system", "keep-public", "撤退しましたが、ブラウザの中だけで動くツールなので、公開のまま残しました（宣伝・判断・改善は止めます）");
+    logEvent(projectId, "system", "keep-public", "撤退しましたが、ツールなので、公開のまま残しました（宣伝・判断・改善は止めます。眠っている作品の宣伝に入り、伸びたら集客に戻ります）");
     return;
   }
   db().prepare("UPDATE projects SET public_kept = 0 WHERE id = ?").run(projectId);
   await closeLpLogged(p);
+}
+
+// 公開を残す決まりを広げる前（12/20）に、その場で AI・共有の保存を使うことを理由に閉じたツールを、公開に戻す（一度だけ。#90）
+// 対象は、日本時間の 12/20 0時からあとの撤退で閉じたツールだけ（それより前に閉じたもの・人が「出すべきでなかった」と止めたものは戻さない）
+// 今閉じているのがその撤退によるものかは、最後の撤退（conclude）が期間内で、そのあとに受付を終えた記録（close）があることで見る
+// 人が公開を止めた記録（stop）が最後の公開のあとにあれば、時刻にかかわらず戻さない（PR #493 の ai-review の指摘）
+export const REOPEN_CLOSED_SINCE = "2026-12-19 15:00:00";
+export function reopenCandidates(): ProjectRow[] {
+  const lastConclude = "(SELECT MAX(c.id) FROM events c WHERE c.project_id = p.id AND c.kind = 'conclude')";
+  const rows = db().prepare(`SELECT p.* FROM projects p WHERE p.stage = 'killed' AND p.kind = 'tool' AND p.demo = 0 AND p.public_kept = 0 AND p.public_slug IS NOT NULL
+      AND (SELECT e.at FROM events e WHERE e.id = ${lastConclude}) >= ?
+      AND EXISTS (SELECT 1 FROM events x WHERE x.project_id = p.id AND x.kind = 'close' AND x.id > ${lastConclude})
+      AND NOT EXISTS (SELECT 1 FROM events r WHERE r.project_id = p.id AND r.kind = 'reopen-public')
+      AND NOT EXISTS (SELECT 1 FROM events h WHERE h.project_id = p.id AND h.kind = 'stop' AND h.id > ${LAST_PUBLISH_ID})`).all(REOPEN_CLOSED_SINCE) as ProjectRow[];
+  return rows.filter((p) => keepsPublicAfterEnd(p));
+}
+export async function reopenKeptTools(): Promise<number> {
+  let n = 0;
+  for (const p of reopenCandidates()) {
+    try {
+      if (!(await reopenLp(p))) continue;
+      // 印と記録は一緒に残す（PR #493 の ai-review の指摘）
+      db().transaction(() => {
+        db().prepare("UPDATE projects SET public_kept = 1 WHERE id = ?").run(p.id);
+        logEvent(p.id, "system", "reopen-public", "撤退で閉じたページを、公開に戻しました（その場で AI・共有の保存を使うツールも、撤退後に公開を残すようにしたため。12/20 に運営者が決めた。眠っている作品の宣伝に入り、伸びたら集客に戻ります）");
+      })();
+      n++;
+    } catch (e) {
+      logEvent(p.id, "system", "publish-error", (e instanceof Error ? e.message : String(e)).slice(0, 300));
+    }
+  }
+  return n;
 }
 
 async function closeLpLogged(p: ProjectRow) {
@@ -4755,7 +4788,7 @@ export async function maybeAutoJudge(projectId: number) {
       return true;
     }
     // 外れ（利用率も目標の半分未満）: お休みにせず、結論を付けて撤退にする（12/5 に運営者が決めた。お休みのまま結論が出ず、教訓も残らなかったため）
-    // ブラウザの中だけで動くツールは、撤退しても公開のまま遊べる（closePublic の keepsPublicAfterEnd）
+    // ツールは、撤退しても公開のまま遊べる（外部の API・記録を使うものを除く。closePublic の keepsPublicAfterEnd）
     await concludeOrAsk(projectId, missed, spreadPlayNote(p));
     return true;
   }

@@ -22,15 +22,22 @@ saveSettings({ fullAuto: true });
 saveSettings({ maxLive: 1000 });
 const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
-test("ブラウザの中だけで動くツールだけ、撤退しても公開のまま残す", () => {
+test("ツールは、撤退しても公開のまま残す。外部の API・記録を使うツールと LP は閉じる（12/20 から、その場で AI・共有の保存を使うツールも残す）", () => {
   assert.equal(keepsPublicAfterEnd(row(add())), true);
   assert.equal(keepsPublicAfterEnd(row(add({ kind: "lp", lp: "{}" }))), false);
-  // その場で AI・外部の API・共有の保存・記録を使うツールは閉じる（要るもの・コードのどちらでも）
-  for (const html of ["labAi.ask()", "labApi.get()", "labShared.save()", "labRecord.add()"]) {
+  // 外部の API・記録を使うツールは閉じる（要るもの・コードのどちらでも）
+  for (const html of ["labApi.get()", "labRecord.add()"]) {
     assert.equal(keepsPublicAfterEnd(row(add({ lp: toolLp(`<script>${html}</script>`) }))), false, html);
   }
-  for (const kind of ["ai", "api", "store", "record"]) {
+  for (const kind of ["api", "record"]) {
     assert.equal(keepsPublicAfterEnd(row(add({ needs: JSON.stringify([{ kind, what: "x", why: "y" }]) }))), false, kind);
+  }
+  // その場で AI・みんなで共有する保存を使うツールは残す（#90 は共有の保存と AI を使っていて、撤退で閉じ、眠っている作品の宣伝に入らなかった）
+  for (const html of ["labAi.ask()", "labShared.save()"]) {
+    assert.equal(keepsPublicAfterEnd(row(add({ lp: toolLp(`<script>${html}</script>`) }))), true, html);
+  }
+  for (const kind of ["ai", "store"]) {
+    assert.equal(keepsPublicAfterEnd(row(add({ needs: JSON.stringify([{ kind, what: "x", why: "y" }]) }))), true, kind);
   }
   // 素材など、ブラウザの外の仕組みでない要るものなら残す
   assert.equal(keepsPublicAfterEnd(row(add({ needs: JSON.stringify([{ kind: "other", what: "x", why: "y" }]) }))), true);
