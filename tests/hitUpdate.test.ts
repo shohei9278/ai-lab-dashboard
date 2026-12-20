@@ -254,7 +254,7 @@ test("大きめの更新のお知らせ: Buffer につながっていれば X �
     assert.deepEqual(off.posted, ["threads"]);
     assert.equal(off.drafts.length, 1);
     assert.match(off.notes[0], /お知らせをThreadsに出しました。X のお知らせは下書きを作りました/);
-    // 投稿してよい時間の外は、その場では出さず、X の下書きだけ作る
+    // 夜中（23時）に出たときも、その場で出す（12/20 に運営者が8〜22時の決まりを外した。#102 の更新のお知らせが X の下書きのまま出なかった）
     const night: string[] = [];
     const nightDrafts: string[] = [];
     await announceHitUpdate(id, { title: "図鑑", announce: "石の図鑑" }, {
@@ -262,8 +262,8 @@ test("大きめの更新のお知らせ: Buffer につながっていれば X �
       post: async (_: number, pl: string) => { night.push(pl); return { id: 1, url: "u" }; },
       draft: async (_: number, h: string) => { nightDrafts.push(h); }, notify: () => {},
     });
-    assert.deepEqual(night, []);
-    assert.equal(nightDrafts.length, 1);
+    assert.deepEqual(night, ["x", "threads"]);
+    assert.equal(nightDrafts.length, 0);
   } finally {
     saveSettings({ autoPost: st.autoPost, killSwitch: st.killSwitch });
   }

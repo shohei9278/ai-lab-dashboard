@@ -98,7 +98,6 @@ const askHand = (id: number, status = "open", hand = true) =>
   db().prepare("INSERT INTO plan_requests (title, how, status, source, target, scene, project_id) VALUES (?, ?, ?, 'plan', 'human', '公開', ?)").run(`「案件${id}」を、対象の人がいる場所に届ける`, `${hand ? `${X_HAND_NOTE}\n` : ""}Xで画像を添えて投稿する`, status, id);
 const posted = (pid: number) => (db().prepare("SELECT status FROM sns_posts WHERE project_id = ? AND platform = 'x'").get(pid) as { status: string }).status;
 const tweets = (calls: Call[]) => calls.filter((c) => c.url.endsWith("/2/tweets"));
-const noon = Date.parse("2026-12-04T12:00:00+09:00");
 
 test("最初の届け方に画像・動画がある案件は、運営者に頼み、手で出すまで X の自動の宣伝をしない（12/4 に運営者が決めた）", () => {
   // 「広がる」でも、画像・動画があれば頼む。なければ今までどおり頼まない
@@ -128,7 +127,7 @@ test("公開したときの X の宣伝: 運営者の手を待つ案件は出さ
     const wait = addLive("画像は手で", "結果・完成見本を見せる切り口で、現像写真画像を添えて投稿する");
     askHand(wait);
     await withX(() => ({ data: { id: "tw0" } }), async (calls) => {
-      await postXOnPublish(getProject(wait)!, () => noon);
+      await postXOnPublish(getProject(wait)!);
       assert.equal(calls.length, 0);
       assert.equal(posted(wait), "draft");
       assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'sns-auto' AND message LIKE '%手で投稿するのを待ちます%'").get(wait));
@@ -137,13 +136,13 @@ test("公開したときの X の宣伝: 運営者の手を待つ案件は出さ
     // 前に公開した案件（お願いがない）は、画像を付けずに文とリンクだけで出す
     const old = addLive("前の案件", "完成見本の画像を添えて投稿する");
     await withX(() => ({ data: { id: "tw1" } }), async (calls) => {
-      await postXOnPublish(getProject(old)!, () => noon);
+      await postXOnPublish(getProject(old)!);
       assert.deepEqual(calls.map((c) => c.url), ["https://api.x.com/2/tweets"]);
       assert.equal(tweets(calls)[0].json?.media, undefined);
       assert.equal(posted(old), "posted");
       assert.ok(Math.abs((cost(old) ?? 0) - 0.2) < 1e-9);
       // もう出した案件には、2回目は出さない
-      await postXOnPublish(getProject(old)!, () => noon);
+      await postXOnPublish(getProject(old)!);
       assert.equal(tweets(calls).length, 1);
     });
 
@@ -151,7 +150,7 @@ test("公開したときの X の宣伝: 運営者の手を待つ案件は出さ
     saveSettings({ promoOff: "x" });
     const off = addLive("止めている", "知人に試してもらう", "useful");
     await withX(() => ({ data: { id: "tw2" } }), async (calls) => {
-      await postXOnPublish(getProject(off)!, () => noon);
+      await postXOnPublish(getProject(off)!);
       assert.equal(calls.length, 0);
     });
   } finally {
@@ -159,24 +158,24 @@ test("公開したときの X の宣伝: 運営者の手を待つ案件は出さ
   }
 });
 
-test("公開時の X の宣伝: 同じ案件を同時に2回は送らない。22時を過ぎたら送らない。予算を超えるなら送らない（PR #310 の ai-review の指摘）", async () => {
+test("公開時の X の宣伝: 同じ案件を同時に2回は送らない。22時を過ぎても送る（12/20 に運営者が8〜22時の決まりを外した）。予算を超えるなら送らない（PR #310 の ai-review の指摘）", async () => {
   saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
   try {
     const twice = addLive("同時に2つ", "知人に試してもらう", "useful");
     await withX(() => ({ data: { id: "t2" } }), async (calls) => {
-      await Promise.all([postXOnPublish(getProject(twice)!, () => noon), postXOnPublish(getProject(twice)!, () => noon)]);
+      await Promise.all([postXOnPublish(getProject(twice)!), postXOnPublish(getProject(twice)!)]);
       assert.equal(tweets(calls).length, 1);
     });
     const night = addLive("夜", "知人に試してもらう", "useful");
     await withX(() => ({ data: { id: "t3" } }), async (calls) => {
-      await postXOnPublish(getProject(night)!, () => Date.parse("2026-12-04T22:30:00+09:00"));
-      assert.equal(calls.length, 0);
+      await postXOnPublish(getProject(night)!);
+      assert.equal(tweets(calls).length, 1);
     });
     // 予算の残りが投稿1件分（$0.20）に足りなければ出さない
     saveSettings({ monthlyBudgetJpy: Math.floor((monthSpendUsd() + 0.1) * getSettings().usdJpy) });
     const poor = addLive("予算", "知人に試してもらう", "useful");
     await withX(() => ({ data: { id: "t4" } }), async (calls) => {
-      await postXOnPublish(getProject(poor)!, () => noon);
+      await postXOnPublish(getProject(poor)!);
       assert.equal(calls.length, 0);
     });
   } finally {

@@ -2,7 +2,7 @@ import { isObj, isStr } from "./ai";
 import { db, getSettings, type ProjectRow } from "./db";
 import { hitCoreLine, hitCoreWaiting, hitLesson, seriesChain, startedFalling } from "./hitSeries";
 import { checkRule, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
-import { fromDbTime, inPublishHours } from "./publishSchedule";
+import { fromDbTime } from "./publishSchedule";
 import { getProject, logEvent } from "./loop";
 import { outsideText } from "./outside";
 import { withExternalRule } from "./untrusted";
@@ -130,10 +130,11 @@ type AnnounceDeps = {
   bufferReady?: () => boolean;
 };
 
-// 差し替わったときのお知らせ。自動投稿がオンで、投稿してよい時間（8〜22時）なら、費用のかからない場所にその場で1件ずつ出す（公開したときの宣伝と同じ決まり。postOnPublish）
+// 差し替わったときのお知らせ。自動投稿がオンなら、費用のかからない場所にその場で1件ずつ出す（公開したときの宣伝と同じ決まり。postOnPublish）
+// 夜中に出たときも、その場で出す（12/20 に運営者が決めた。前は8〜22時の外なら X の下書きだけで、#102 の「変化球チャレンジ」のお知らせが出ないままだった）
 // - Threads・Bluesky と、Buffer につながっている X（文だけの投稿は Buffer で出せば費用がかからない。bufferPost.ts）
 //   （前は X を費用のかかる場所として下書きだけにしていて、#78 の図鑑のお知らせが X に出なかった。12/19 に運営者が直すと決めた）
-// - X に出せなかった（Buffer につながっていない・時間の外・自動投稿がオフ・失敗した）ときは、X の下書きを1件作る（運営者が手で出せるように）
+// - X に出せなかった（Buffer につながっていない・自動投稿がオフ・失敗した）ときは、X の下書きを1件作る（運営者が手で出せるように）
 // 投稿を止めている作品（運営者が「悪い」と印を付けた・SNS を止めた）は、お知らせは出さず、運営者への知らせだけ出す（PR #487 の ai-review の指摘）
 export async function announceHitUpdate(projectId: number, card: Pick<HitUpdateCard, "title" | "announce">, deps: AnnounceDeps = {}): Promise<void> {
   const p = getProject(projectId);
@@ -147,16 +148,13 @@ export async function announceHitUpdate(projectId: number, card: Pick<HitUpdateC
   const hint = announceHint(card.announce);
   const draft = deps.draft ?? ((id: number, h: string) => draftPosts(id, 1, h, "x"));
   const post = deps.post ?? ((id: number, pl: AutoPlatform, h: string) => postPromo(id, pl, h));
-  const now = deps.now ?? Date.now;
   const bufferReady = deps.bufferReady ?? bufferConfigured;
   const free = (pl: AutoPlatform) => AUTO_PLATFORMS[pl].costUsd === 0 || (pl === "x" && bufferReady());
   const s = getSettings();
   const posted: string[] = [];
   if (s.autoPost && !s.killSwitch) {
-    if (!inPublishHours(now())) logEvent(projectId, "system", "sns-auto", "大きめの更新は、投稿してよい時間（8〜22時）の外に出たので、お知らせはその場では出していません（X は下書きを作ります）");
-    else for (const platform of (deps.platforms ?? autoPlatforms)()) {
+    for (const platform of (deps.platforms ?? autoPlatforms)()) {
       if (!free(platform) || !postAllowed(platform, "promo", projectId)) continue;
-      if (!inPublishHours(now())) break;
       try {
         if (await post(projectId, platform, hint)) posted.push(platform);
       } catch (e) {

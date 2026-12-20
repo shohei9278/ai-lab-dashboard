@@ -4379,7 +4379,7 @@ export function cancelScheduledPublish(projectId: number) {
   logEvent(projectId, "human", "publish-scheduled", "公開の予約を取り消し、公開の承認待ちに戻しました");
 }
 
-// 全自動で初めて公開するときの時刻を、軽い AI に決めさせる（8〜22時・48時間以内。外れたら合わせる。失敗したら、次に投稿してよい時刻）
+// 全自動で初めて公開するときの時刻を、軽い AI に決めさせる（18〜22時・48時間以内。外れたら合わせる。失敗したら、次の18〜22時）
 // nowMs: テストで時刻を決めるとき。決めなければ、AI に渡す「今」は呼ぶ前の時刻、時刻を合わせるのは返事（か失敗）を受け取ったときの時刻（PR #285 の ai-review の指摘）
 // 計画にある、これからの投稿の時刻（まだ出していない宣伝・普通の投稿。from〜to のもの）
 export function plannedPostTimes(from: number, to: number): { at: number; label: string }[] {

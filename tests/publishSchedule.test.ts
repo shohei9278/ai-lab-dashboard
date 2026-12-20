@@ -2,24 +2,21 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings, splitAutoPublishReasons } from "../src/lib/db";
-import { PUBLISH_POST_GAP_MIN, avoidPlannedPosts, nearestFreePublishTime, shiftPostAroundPublishes, checkHumanPublishAt, aiPublishTimeOnDay, fitAiPublishAt, inAiPublishHours, inPublishHours, nextAiPublishWindow, nextPublishWindow, parseJstTime, tonight } from "../src/lib/publishSchedule";
+import { PUBLISH_POST_GAP_MIN, avoidPlannedPosts, nearestFreePublishTime, shiftPostAroundPublishes, checkHumanPublishAt, aiPublishTimeOnDay, fitAiPublishAt, inAiPublishHours, inPublishHours, nextAiPublishWindow, parseJstTime, tonight } from "../src/lib/publishSchedule";
 import { autoPublishStats, cancelScheduledPublish, decide, decidePublishTime, getProject, isStuck, jstToday, logAutoPublishScheduled, publishScheduledDue, publishScheduledNow, schedulePublish } from "../src/lib/loop";
 import { maskEventsForGuest } from "../src/lib/viewer";
 import { scheduledPublishesOn } from "../src/lib/plan";
 import { postOnPublish } from "../src/lib/sns";
 
-// 予約公開（12/2 に運営者が決めた）と、公開した直後の宣伝を8〜22時に限る（提案箱 #143）
+// 予約公開（12/2 に運営者が決めた）と、公開した直後の宣伝（12/20 からは時刻にかかわらずその場で出す）
 
 const jst = (s: string) => parseJstTime(s)!;
 
-test("予約公開の時刻: 投稿してよい時間（8〜22時）と、次に投稿してよい時刻", () => {
+test("予約公開の時刻: 計画の投稿の予定を置いてよい時間（8〜22時）と、時刻の読み取り", () => {
   assert.equal(inPublishHours(jst("2026-12-02 08:00")), true);
   assert.equal(inPublishHours(jst("2026-12-02 21:59")), true);
   assert.equal(inPublishHours(jst("2026-12-02 22:00")), false);
   assert.equal(inPublishHours(jst("2026-12-02 07:59")), false);
-  assert.equal(nextPublishWindow(jst("2026-12-02 12:30")), jst("2026-12-02 12:30"));
-  assert.equal(nextPublishWindow(jst("2026-12-01 23:58")), jst("2026-12-02 08:00")); // #85 は 23:58 に公開された
-  assert.equal(nextPublishWindow(jst("2026-12-02 03:00")), jst("2026-12-02 08:00"));
   assert.equal(parseJstTime("2026-02-30 10:00"), null);
   assert.equal(parseJstTime("あした"), null);
   assert.equal(parseJstTime("2026-12-03T19:00"), jst("2026-12-03 19:00"));
@@ -273,12 +270,11 @@ test("公開の承認: 時刻を AI に任せて、AI がすぐと決めたら�
   }
 });
 
-test("公開した直後の宣伝: 8〜22時の外なら、その場では投稿しない（提案箱 #143）", async () => {
+test("公開した直後の宣伝: 夜中に公開しても、時間を理由に翌朝へ回さない（12/20 に運営者が8〜22時の決まりを外した。前は提案箱 #143 で翌朝に回していた）", async () => {
   saveSettings({ autoPost: true, killSwitch: false });
   const id = addProject("夜中の公開");
-  await postOnPublish(id, jst("2026-12-01 23:58"));
-  const ev = db().prepare("SELECT message FROM events WHERE project_id = ? ORDER BY id DESC LIMIT 1").get(id) as { message: string } | undefined;
-  assert.match(ev?.message ?? "", /8〜22時/);
+  await postOnPublish(id);
+  assert.equal(db().prepare("SELECT COUNT(*) FROM events WHERE project_id = ? AND message LIKE '%8〜22時%'").pluck().get(id), 0);
 });
 
 test("予約した案件: 見回りの途中でも、緊急停止なら公開しない。AI が予約しただけの案件は、全自動で公開した数に入れない（PR #285 の ai-review の指摘）", async () => {

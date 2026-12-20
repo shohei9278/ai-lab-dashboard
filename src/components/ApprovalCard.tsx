@@ -316,8 +316,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
             />
           )}
           {scheduling && publishAt && !publishAtJst && <span className="w-full text-xs" style={{ color: "var(--critical)" }} role="alert">時刻が読めません。選び直してください</span>}
-          {scheduling && <span className="w-full text-xs text-muted">時刻まで「作成」のまま待ち、時刻になったら公開して、Threads・Bluesky に宣伝を1件ずつ出します（宣伝は8〜22時だけ）。14日以内で選べます。</span>}
-          {when === "ai" && <span className="w-full text-xs text-muted">承認すると、全自動の公開と同じように、AI が投稿の成績などを見て公開の時刻を決め（日本時間の8〜22時・今から48時間以内）、その時刻に予約します。今が良い時間なら、すぐ公開します。決めた時刻と理由は、案件の画面に出ます。</span>}
+          {scheduling && <span className="w-full text-xs text-muted">時刻まで「作成」のまま待ち、時刻になったら公開して、Threads・Bluesky に宣伝を1件ずつ出します。14日以内で選べます。</span>}
+          {when === "ai" && <span className="w-full text-xs text-muted">承認すると、全自動の公開と同じように、AI が投稿の成績などを見て公開の時刻を決め（日本時間の18〜22時・今から48時間以内）、その時刻に予約します。今が良い時間なら、すぐ公開します。決めた時刻と理由は、案件の画面に出ます。</span>}
         </div>
       )}
 
