@@ -2,7 +2,7 @@ import { callJson, isObj, isStr } from "./ai";
 import { db, getSettings } from "./db";
 import { logEvent } from "./loop";
 import { modelInfo } from "./models";
-import { NIGHTLY_HOUR, maybeDailyDigest } from "./notify";
+import { maybeDailyDigest } from "./notify";
 import { AIMS, isAim } from "./aims";
 import { BOTTLENECK_LABEL, TASK_KIND_LABEL, dayActuals, dayTopText, pauseRuleFor, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
 import { jstDay } from "./sns";
@@ -85,7 +85,9 @@ export function diaryPrompt(day: string, plan: PlanRow, now = new Date()) {
   const bottleneck = BOTTLENECK_LABEL[g.content.bottleneck].split("（")[0];
   // 夜に公開した作品の訪問は22時以降に集まるので、いまの数字が途中だと分かるように書いた時刻を添える（提案箱 #259）
   // 保存する numbers の実測（g.actual）と時刻（at）も、AIを呼ぶ前のこの時点のものにそろえる（PR #496 の ai-review の指摘）
-  const hm = jstHm(now).replace(":", "時") + "分";
+  // その日が終わってから書くとき（12/20 から、0時すぎに前の日の分を書く）は、確定の数字だと書く
+  const ended = jstDay(now) > day;
+  const asOf = ended ? "その日の確定の数字" : `${jstHm(now).replace(":", "時")}分の時点。0時までの分は入っていない`;
   const q = (sql: string) => db().prepare(sql).all(day) as Record<string, string>[];
   // 案件を作った出来事（kind = 'idea'）は、まだ公開していない案件の題名を含むので渡さない。作った案件は上の一覧（公開前は件数だけ）で渡す（PR #339 の ai-review の指摘）
   const events = q("SELECT message FROM events WHERE date(at, '+9 hours') = ? AND actor != 'human' AND kind NOT LIKE '%error%' AND kind NOT IN ('sns-draft', 'plan-task', 'backup', 'idea') ORDER BY id DESC LIMIT 40");
@@ -110,7 +112,7 @@ ${madeLines.join("\n") || "（なし）"}
 予定: ${g.done}/${g.total}件 済み（失敗${g.failed}・見送り${g.skipped}・承認待ち${g.held}）
 ${g.tasks.map((t) => `- ${t.at_time} ${TASK_KIND_LABEL[t.kind]}${t.platform ? `(${t.platform})` : ""}「${(t.angle ?? "").slice(0, 60)}」→ ${t.status}`).join("\n")}
 目標と実測: ${g.goals.map((x) => `${x.metric} ${x.actual}/${x.target}`).join("・") || "なし"}
-朝の予想: ${g.prediction ? `訪問${g.prediction.visits}人・登録/利用${g.prediction.conversions}人 → 実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人（${hm}の時点。0時までの分は入っていない）` : "なし"}${dayTopText(day)}
+朝の予想: ${g.prediction ? `訪問${g.prediction.visits}人・登録/利用${g.prediction.conversions}人 → 実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人（${asOf}）` : "なし"}${dayTopText(day)}
 
 今日の出来事:
 ${events.map((e) => `- ${e.message.slice(0, 140)}`).join("\n") || "（なし）"}
@@ -129,12 +131,12 @@ ${voices.map((v) => `- ${v.scene}: ${v.text}`).join("\n") || "（なし）"}`;
   return { g, bottleneck, system, user, at: now.toISOString() };
 }
 
-export async function createDiary({ force = false } = {}): Promise<number> {
-  const day = jstDay();
+// day: 書く日（日本時間）。毎晩の自動は、0時すぎに前の日の分を書く（maybeNightlyReport）。画面から頼んだときは今日の分（途中の数字）
+export async function createDiary({ force = false, day = jstDay() }: { force?: boolean; day?: string } = {}): Promise<number> {
   const existing = db().prepare("SELECT id FROM daily_reports WHERE day = ?").get(day) as { id: number } | undefined;
   if (existing && !force) return existing.id;
   const plan = planFor(day);
-  if (!plan) throw new Error("今日の計画がないため、日報を書けません");
+  if (!plan) throw new Error(`${day} の計画がないため、日報を書けません`);
   const { g, bottleneck, system, user, at } = diaryPrompt(day, plan);
   const out = await callJson<Omit<DiaryContent, "numbers">>({
     purpose: "日報",
@@ -153,31 +155,31 @@ export async function createDiary({ force = false } = {}): Promise<number> {
     `INSERT INTO daily_reports (day, model_id, content, note_title, note_body, images) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(day) DO UPDATE SET model_id = excluded.model_id, content = excluded.content, note_title = excluded.note_title, note_body = excluded.note_body, images = excluded.images, created_at = datetime('now')`,
   ).run(day, plan.model_id, JSON.stringify(content), "", "", "[]");
-  logEvent(null, "ai", "daily-report", `今日の日報を書きました（担当 ${label}）: ${content.headline}`);
+  logEvent(null, "ai", "daily-report", `${day} の日報を書きました（担当 ${label}）: ${content.headline}`);
   return (db().prepare("SELECT id FROM daily_reports WHERE day = ?").get(day) as { id: number }).id;
 }
 
-// 毎晩、投稿の時間が終わる22時以降に1回: 日報を書いて、そのまま1日のまとめとして Discord に送る
-export async function maybeNightlyReport() {
-  const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo", hour: "numeric", hourCycle: "h23" }).format(new Date()));
-  if (hour < NIGHTLY_HOUR) return;
-  await writeDiaryIfDue();
+// 毎日、日付が変わったあと（日本時間の0時すぎ）に1回: 前の日の日報を書いて、そのまま前の日のまとめとして Discord に送る
+// 前は22時に書いていて、夜に公開・投稿した作品の22時以降の訪問が入らなかった（12/17 は日報195人・確定566人。12/20 に運営者が決めた）
+// 見回りは数字の取り込み（syncAndJudge）のあとにこれを呼ぶので、前の日の数字は確定してから書く
+export async function maybeNightlyReport(now = Date.now()) {
+  const day = jstDay(new Date(now - 86_400_000));
+  await writeDiaryIfDue(day);
   try {
-    await maybeDailyDigest();
+    await maybeDailyDigest(day);
   } catch (e) {
     logEvent(null, "system", "notify-error", `1日のまとめを送れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
   }
 }
 
-async function writeDiaryIfDue() {
+async function writeDiaryIfDue(day: string) {
   const s = getSettings();
-  const day = jstDay();
   if (!s.dailyReport || s.killSwitch || !planFor(day) || db().prepare("SELECT 1 FROM daily_reports WHERE day = ?").get(day)) return;
   // 失敗した直後は、1時間あけてから試す
   if (db().prepare("SELECT 1 FROM events WHERE kind = 'diary-error' AND at >= datetime('now', '-1 hours')").get()) return;
   try {
-    await createDiary();
+    await createDiary({ day });
   } catch (e) {
-    logEvent(null, "system", "diary-error", `今日の日報を書けませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+    logEvent(null, "system", "diary-error", `${day} の日報を書けませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
   }
 }

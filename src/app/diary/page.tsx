@@ -43,7 +43,7 @@ function Diary({ d }: { d: DiaryRow }) {
   );
 }
 
-// 日報: 毎晩AIが書く、1日の結果の記録
+// 日報: 毎日0時すぎにAIが書く、前の日の結果の記録
 export default async function DiaryPage() {
   const owner = await isOwner();
   const s = getSettings();
@@ -51,13 +51,13 @@ export default async function DiaryPage() {
   return (
     <div className="space-y-6">
       <PageIntro title="日報とつぶやき" actions={owner ? <WriteDiary label="今日の日報を今すぐ書く（約10〜20円）" /> : undefined}>
-        毎晩、その日の朝会を担当したAIの社員が、朝の計画に対して実際にどうだったかを書きます。うまくいかなかったことも、そのまま残します。
-        {s.dailyReport ? "" : "（設定で、毎晩の日報は止めています）"}
+        毎日、日付が変わったあと（0時すぎ）に、その日の朝会を担当したAIの社員が、朝の計画に対して実際にどうだったかを、確定した数字で書きます。うまくいかなかったことも、そのまま残します。
+        {s.dailyReport ? "" : "（設定で、毎日の日報は止めています）"}
       </PageIntro>
       <DiaryTabs current="/diary" />
       {list.length ? (
         <ShowMore initial={7} className="space-y-3">{list.map((d) => <Diary key={d.id} d={d} />)}</ShowMore>
-      ) : <p className="card p-4 text-sm text-ink-2">まだ日報はありません。毎晩22時以降に、その日の分が書かれます。</p>}
+      ) : <p className="card p-4 text-sm text-ink-2">まだ日報はありません。毎日、日付が変わったあと（0時すぎ）に、前の日の分が書かれます。</p>}
     </div>
   );
 }

@@ -3,34 +3,37 @@ import { budgetState } from "./budget";
 import { waitingItems } from "./overview";
 import { DASHBOARD_URL } from "../../lp-site/src/lib/site";
 import { modelInfo } from "./models";
-import { BOTTLENECK_LABEL, GOAL_LABEL, planProgress, todayPlan } from "./plan";
+import { BOTTLENECK_LABEL, GOAL_LABEL, planFor, planProgress } from "./plan";
+import { jstDay } from "./sns";
 import type { DiaryContent } from "./diary";
 
 // 1日1回、「今日あったこと・失敗・あなたの確認待ち」をまとめてスマホに届ける
 // 送り先は NOTIFY_WEBHOOK_URL（.env.local）。Discord の Webhook URL がおすすめ（Slack の Incoming Webhook でも届く）
 
-// 今日の計画の達成度（計画がある日だけ）
-function planLine(): string[] {
-  const plan = todayPlan();
+// その日の計画の達成度（計画がある日だけ）
+function planLine(day: string): string[] {
+  const plan = planFor(day);
   if (!plan) return [];
   const g = planProgress(plan);
   return [`・今日の計画: ネック「${BOTTLENECK_LABEL[g.content.bottleneck].split("（")[0]}」予定 ${g.done}/${g.total}件 済み${g.failed ? `（失敗${g.failed}件）` : ""}・目標 ${g.goals.map((x) => `${GOAL_LABEL[x.metric]} ${x.actual}/${x.target}`).join("・") || "なし"}`];
 }
 
-// 投稿の時間が終わる時刻。これ以降に日報を書いて、まとめと一緒に送る（日本時間）
-export const NIGHTLY_HOUR = 22;
+// 前の日の日報を書いて、まとめと一緒に送る時刻（日本時間。日付が変わったあと。12/20 に運営者が22時から変えた）
+export const NIGHTLY_HOUR = 0;
+// 前の日の日報が書けないとき、まとめを待つのはこの時刻まで（日本時間。過ぎたら日報なしで送る）
+export const DIGEST_WAIT_UNTIL_HOUR = 2;
 
 const DIARY_URL = `${DASHBOARD_URL}/diary`;
 const jstNow = () => new Date(Date.now() + 9 * 3_600_000);
-const todayDiary = () => db().prepare("SELECT model_id, content FROM daily_reports WHERE day = ?").get(jstNow().toISOString().slice(0, 10)) as { model_id: string; content: string } | undefined;
+const diaryOf = (day: string) => db().prepare("SELECT model_id, content FROM daily_reports WHERE day = ?").get(day) as { model_id: string; content: string } | undefined;
 
-// 今日の日報の見出し・やったこと・明日のこと（残りはリンク先で読む）
-function diaryLines(): string[] {
-  const row = todayDiary();
+// その日の日報の見出し・やったこと・明日のこと（残りはリンク先で読む）
+function diaryLines(day: string): string[] {
+  const row = diaryOf(day);
   if (!row) return [];
   const c = JSON.parse(row.content) as DiaryContent;
   return [
-    `\n**今日の日報**（担当 ${modelInfo(row.model_id).label}）\n${c.headline}`,
+    `\n**${day.slice(5).replace("-", "/")} の日報**（担当 ${modelInfo(row.model_id).label}）\n${c.headline}`,
     ...c.did.map((x) => `- ${x}`),
     ...(c.tomorrow ? [`明日: ${c.tomorrow}`] : []),
     `続きはこちら: ${DIARY_URL}`,
@@ -57,32 +60,33 @@ export async function sendNotify(text: string): Promise<void> {
 
 const count = (sql: string, ...args: unknown[]) => (db().prepare(sql).get(...args) as { n: number }).n;
 
-// 直近24時間のまとめ
-export function buildDigest(): string {
+// その日（日本時間）のまとめ。毎日の自動は、0時すぎに前の日の分を送る（maybeDailyDigest）。画面から送るときは今日の分
+export function buildDigest(day = jstDay()): string {
   const s = getSettings();
-  const since = "datetime('now', '-24 hours')";
+  // その日（日本時間）の出来事だけを数える
+  const onDay = (col: string) => `date(${col}, '+9 hours') = '${day.replace(/[^0-9-]/g, "")}'`;
   const titles = (kind: string) =>
-    (db().prepare(`SELECT p.title FROM events e JOIN projects p ON p.id = e.project_id WHERE e.kind = ? AND e.at >= ${since}`).all(kind) as { title: string }[]).map((x) => x.title);
+    (db().prepare(`SELECT p.title FROM events e JOIN projects p ON p.id = e.project_id WHERE e.kind = ? AND ${onDay("e.at")}`).all(kind) as { title: string }[]).map((x) => x.title);
   const ideas = titles("idea");
   const published = titles("publish");
-  const decisions = db().prepare(`SELECT p.title, e.message FROM events e JOIN projects p ON p.id = e.project_id WHERE e.kind IN ('auto-decision', 'rethink', 'grow', 'auto-improve', 'judge') AND e.at >= ${since}`).all() as { title: string; message: string }[];
-  const posts = db().prepare(`SELECT platform, COUNT(*) AS n FROM sns_posts WHERE status = 'posted' AND posted_at >= ${since} GROUP BY platform`).all() as { platform: string; n: number }[];
-  const visits = db().prepare("SELECT COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(signups), 0) AS c FROM metrics WHERE day = date('now', 'localtime')").get() as { v: number; c: number };
-  const errors = db().prepare(`SELECT message FROM events WHERE kind LIKE '%error%' AND at >= ${since} ORDER BY id DESC`).all() as { message: string }[];
+  const decisions = db().prepare(`SELECT p.title, e.message FROM events e JOIN projects p ON p.id = e.project_id WHERE e.kind IN ('auto-decision', 'rethink', 'grow', 'auto-improve', 'judge') AND ${onDay("e.at")}`).all() as { title: string; message: string }[];
+  const posts = db().prepare(`SELECT platform, COUNT(*) AS n FROM sns_posts WHERE status = 'posted' AND ${onDay("posted_at")} GROUP BY platform`).all() as { platform: string; n: number }[];
+  const visits = db().prepare("SELECT COALESCE(SUM(m.visits), 0) AS v, COALESCE(SUM(m.signups), 0) AS c FROM metrics m JOIN projects p ON p.id = m.project_id WHERE p.demo = 0 AND m.source = 'real' AND m.day = ?").get(day) as { v: number; c: number };
+  const errors = db().prepare(`SELECT message FROM events WHERE kind LIKE '%error%' AND ${onDay("at")} ORDER BY id DESC`).all() as { message: string }[];
   const comments = count("SELECT COUNT(*) AS n FROM sns_comments WHERE status = 'new'");
   const waiting = waitingItems();
   const b = budgetState();
   const label: Record<string, string> = { x: "X", threads: "Threads", bluesky: "Bluesky" };
   const lines = [
-    `**AI Product Lab の1日のまとめ**（${new Date().toLocaleDateString("ja-JP", { timeZone: "Asia/Tokyo" })}）`,
+    `**AI Product Lab の1日のまとめ**（${day.replace(/-/g, "/")}）`,
     `・新しい案件: ${ideas.length ? ideas.join("、") : "なし"}`,
     `・公開: ${published.length ? published.join("、") : "なし"}`,
     `・判断: ${decisions.length ? decisions.map((d) => `${d.title}（${d.message.slice(0, 40)}）`).join(" / ") : "なし"}`,
-    ...planLine(),
+    ...planLine(day),
     `・SNSへの投稿: ${posts.length ? posts.map((p) => `${label[p.platform] ?? p.platform} ${p.n}件`).join("・") : "なし"}`,
-    `・今日の訪問 ${visits.v}人・登録/利用 ${visits.c}人`,
+    `・この日の訪問 ${visits.v}人・登録/利用 ${visits.c}人`,
     `・AIの費用: 今月 約${Math.round(b.spent).toLocaleString("ja-JP")}円 / 予算 ${s.monthlyBudgetJpy.toLocaleString("ja-JP")}円（月末の見込み 約${Math.round(b.projected).toLocaleString("ja-JP")}円）`,
-    ...diaryLines(),
+    ...diaryLines(day),
   ];
   if (errors.length) {
     // 同じ失敗はまとめる
@@ -100,16 +104,14 @@ export function buildDigest(): string {
   return lines.join("\n");
 }
 
-// 1日に1回だけ送る（毎晩の日報の処理から呼ぶ）
-export async function maybeDailyDigest() {
+// 1日に1回だけ送る（0時すぎに、前の日の日報の処理から呼ぶ。day: まとめる日）
+export async function maybeDailyDigest(day: string) {
   const s = getSettings();
   if (!notifyConfigured()) return;
-  const jst = jstNow();
-  const today = jst.toISOString().slice(0, 10);
-  if (s.lastDigest === today) return;
-  // 日報を書けなかったときは1時間後に書き直すので、それを待つ。23:30 を過ぎたら日報なしで送る
-  const beforeCutoff = jst.getUTCHours() * 60 + jst.getUTCMinutes() < 23 * 60 + 30;
-  if (s.dailyReport && !s.killSwitch && todayPlan() && !todayDiary() && beforeCutoff) return;
-  await sendNotify(buildDigest());
-  saveSettings({ lastDigest: today });
+  if (s.lastDigest && s.lastDigest >= day) return;
+  // 日報を書けなかったときは1時間後に書き直すので、それを待つ。DIGEST_WAIT_UNTIL_HOUR 時を過ぎたら日報なしで送る
+  const waiting = jstNow().getUTCHours() < DIGEST_WAIT_UNTIL_HOUR;
+  if (s.dailyReport && !s.killSwitch && planFor(day) && !diaryOf(day) && waiting) return;
+  await sendNotify(buildDigest(day));
+  saveSettings({ lastDigest: day });
 }
