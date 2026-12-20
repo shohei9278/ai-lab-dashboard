@@ -1,4 +1,5 @@
 import "./setup";
+import { atNight } from "./nightClock";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -104,12 +105,15 @@ test("動画をその場で作る: 確かめを通ったら、時刻にかかわ
     clear();
     const pid = addTool();
     let posted = 0;
-    const ok = startVideoForPromo(pid, "動画で見せる", null, null, {
-      make: async () => { addVideo(pid); return 1; },
-      post: async () => { posted++; return { id: 1, url: "https://x.com/i/web/status/1", text: "t" }; },
+    // 夜中（0時16分）に作り終えても、残さずに出す
+    await atNight(async () => {
+      const ok = startVideoForPromo(pid, "動画で見せる", null, null, {
+        make: async () => { addVideo(pid); return 1; },
+        post: async () => { posted++; return { id: 1, url: "https://x.com/i/web/status/1", text: "t" }; },
+      });
+      assert.equal(ok, true);
+      await settle();
     });
-    assert.equal(ok, true);
-    await settle();
     assert.equal(posted, 1);
     assert.equal(asks(pid), 0);
   } finally {

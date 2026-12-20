@@ -1,4 +1,5 @@
 import "./setup";
+import { atNight } from "./nightClock";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -73,7 +74,7 @@ test("公開の動画: 作れない・確かめで落ちた・Buffer で出せ�
     assert.deepEqual(c2, ["video", "text"]);
     const late = addLive();
     const c3: string[] = [];
-    await launchWithVideo(getProject(late)!, { make: async (id) => addVideo(id), post: async () => { c3.push("video"); return null; }, text: async () => { c3.push("text"); } });
+    await atNight(() => launchWithVideo(getProject(late)!, { make: async (id) => addVideo(id), post: async () => { c3.push("video"); return null; }, text: async () => { c3.push("text"); } }));
     assert.deepEqual(c3, ["video", "text"]);
     assert.ok(!events(late).some((m) => /投稿してよい時間/.test(m)));
     const twice = addLive();

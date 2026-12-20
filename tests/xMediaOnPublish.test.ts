@@ -1,4 +1,5 @@
 import "./setup";
+import { atNight } from "./nightClock";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
@@ -168,8 +169,9 @@ test("公開時の X の宣伝: 同じ案件を同時に2回は送らない。22
     });
     const night = addLive("夜", "知人に試してもらう", "useful");
     await withX(() => ({ data: { id: "t3" } }), async (calls) => {
-      await postXOnPublish(getProject(night)!);
+      await atNight(() => postXOnPublish(getProject(night)!));
       assert.equal(tweets(calls).length, 1);
+      assert.equal(posted(night), "posted");
     });
     // 予算の残りが投稿1件分（$0.20）に足りなければ出さない
     saveSettings({ monthlyBudgetJpy: Math.floor((monthSpendUsd() + 0.1) * getSettings().usdJpy) });

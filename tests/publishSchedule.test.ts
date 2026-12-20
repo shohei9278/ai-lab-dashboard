@@ -1,4 +1,5 @@
 import "./setup";
+import { atNight } from "./nightClock";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, saveSettings, splitAutoPublishReasons } from "../src/lib/db";
@@ -270,10 +271,29 @@ test("公開の承認: 時刻を AI に任せて、AI がすぐと決めたら�
   }
 });
 
-test("公開した直後の宣伝: 夜中に公開しても、時間を理由に翌朝へ回さない（12/20 に運営者が8〜22時の決まりを外した。前は提案箱 #143 で翌朝に回していた）", async () => {
-  saveSettings({ autoPost: true, killSwitch: false });
-  const id = addProject("夜中の公開");
-  await postOnPublish(id);
+test("公開した直後の宣伝: 夜中（0時16分）に公開しても、Threads にその場で出す（12/20 に運営者が8〜22時の決まりを外した。前は提案箱 #143 で翌朝に回していた）", async () => {
+  saveSettings({ autoPost: true, killSwitch: false, lpBaseUrl: "https://example.com", promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp_version, public_version, public_slug) VALUES ('夜中の公開', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread', 1, 1, ?)")
+    .run(`n${Date.now()}${Math.random()}`.replace(".", "")).lastInsertRowid);
+  db().prepare("INSERT INTO sns_posts (project_id, platform, code, text, status, author) VALUES (?, 'threads', ?, '夜中に公開した作品です', 'draft', 'ai')").run(id, `n${id}`);
+  // Threads の窓口を差し替える（下書きを作る・できたか見る・公開する・リンクを読む）
+  const urls: string[] = [];
+  const realFetch = globalThis.fetch;
+  process.env.THREADS_ACCESS_TOKEN = "test-dummy";
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    urls.push(url);
+    const body = url.includes("fields=status") ? { status: "FINISHED" } : url.includes("fields=permalink") ? { permalink: "https://www.threads.net/@t/post/1" } : { id: "1" };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    await atNight(() => postOnPublish(id));
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.THREADS_ACCESS_TOKEN;
+  }
+  assert.ok(urls.some((u) => u.includes("me/threads_publish")), urls.join("\n"));
+  assert.equal(db().prepare("SELECT status FROM sns_posts WHERE project_id = ? AND platform = 'threads'").pluck().get(id), "posted");
   assert.equal(db().prepare("SELECT COUNT(*) FROM events WHERE project_id = ? AND message LIKE '%8〜22時%'").pluck().get(id), 0);
 });
 
