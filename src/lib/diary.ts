@@ -42,7 +42,7 @@ export function listDiaries(limit = 60): DiaryRow[] {
 }
 
 // 日報のプロンプト（AIは呼ばない。テストで材料を確かめられるように分けている）
-export function diaryPrompt(day: string, plan: PlanRow) {
+export function diaryPrompt(day: string, plan: PlanRow, now = new Date()) {
   const g = planProgress(plan);
   const c = JSON.parse(plan.content) as PlanContent;
   // 朝会が新しい案件づくりを休むと決めたか。休む日も「広がる」は別の枠で作る決まり（loop.ts の pausedDaily）を渡さないと、
@@ -84,7 +84,8 @@ export function diaryPrompt(day: string, plan: PlanRow) {
   ];
   const bottleneck = BOTTLENECK_LABEL[g.content.bottleneck].split("（")[0];
   // 夜に公開した作品の訪問は22時以降に集まるので、いまの数字が途中だと分かるように書いた時刻を添える（提案箱 #259）
-  const hm = jstHm(new Date()).replace(":", "時") + "分";
+  // 保存する numbers の実測（g.actual）と時刻（at）も、AIを呼ぶ前のこの時点のものにそろえる（PR #496 の ai-review の指摘）
+  const hm = jstHm(now).replace(":", "時") + "分";
   const q = (sql: string) => db().prepare(sql).all(day) as Record<string, string>[];
   // 案件を作った出来事（kind = 'idea'）は、まだ公開していない案件の題名を含むので渡さない。作った案件は上の一覧（公開前は件数だけ）で渡す（PR #339 の ai-review の指摘）
   const events = q("SELECT message FROM events WHERE date(at, '+9 hours') = ? AND actor != 'human' AND kind NOT LIKE '%error%' AND kind NOT IN ('sns-draft', 'plan-task', 'backup', 'idea') ORDER BY id DESC LIMIT 40");
@@ -125,7 +126,7 @@ ${effects.map((e) => `- ${e.scene}: ${e.change}`).join("\n") || "（なし）"}
 
 社員のひとこと:
 ${voices.map((v) => `- ${v.scene}: ${v.text}`).join("\n") || "（なし）"}`;
-  return { g, bottleneck, system, user };
+  return { g, bottleneck, system, user, at: now.toISOString() };
 }
 
 export async function createDiary({ force = false } = {}): Promise<number> {
@@ -134,7 +135,7 @@ export async function createDiary({ force = false } = {}): Promise<number> {
   if (existing && !force) return existing.id;
   const plan = planFor(day);
   if (!plan) throw new Error("今日の計画がないため、日報を書けません");
-  const { g, bottleneck, system, user } = diaryPrompt(day, plan);
+  const { g, bottleneck, system, user, at } = diaryPrompt(day, plan);
   const out = await callJson<Omit<DiaryContent, "numbers">>({
     purpose: "日報",
     modelId: plan.model_id,
@@ -145,7 +146,7 @@ export async function createDiary({ force = false } = {}): Promise<number> {
   const list = (x: unknown) => (Array.isArray(x) ? x.filter(isStr).slice(0, 4).map((t) => t.slice(0, 200)) : []);
   const content: DiaryContent = {
     headline: out.headline.slice(0, 60), did: list(out.did), learned: list(out.learned), failed: list(out.failed), tomorrow: String(out.tomorrow ?? "").slice(0, 300),
-    numbers: { done: g.done, total: g.total, visits: g.actual.visits, conversions: g.actual.conversions, predictedVisits: g.prediction?.visits ?? null, predictedConversions: g.prediction?.conversions ?? null, bottleneck, at: new Date().toISOString() },
+    numbers: { done: g.done, total: g.total, visits: g.actual.visits, conversions: g.actual.conversions, predictedVisits: g.prediction?.visits ?? null, predictedConversions: g.prediction?.conversions ?? null, bottleneck, at },
   };
   const label = modelInfo(plan.model_id).label;
   db().prepare(

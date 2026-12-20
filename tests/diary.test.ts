@@ -149,3 +149,10 @@ test("日報: プロンプトの「朝の予想 → 実測」に、書いた時�
   const { user } = diaryPrompt(jstDay(), plan(false, { prediction: { visits: 10, conversions: 1 } }));
   assert.match(user, /朝の予想: 訪問10人・登録\/利用1人 → 実測 訪問\d+人・登録\/利用\d+人（\d{2}時\d{2}分の時点。0時までの分は入っていない）/);
 });
+
+test("日報: プロンプトの時刻と、保存する書いた時刻は、AIを呼ぶ前の同じ時点のもの（PR #496 の ai-review の指摘）", () => {
+  const now = new Date("2020-03-17T13:05:00.000Z");
+  const { user, at } = diaryPrompt(jstDay(), plan(false, { prediction: { visits: 10, conversions: 1 } }), now);
+  assert.equal(at, now.toISOString());
+  assert.match(user, /（22時05分の時点。0時までの分は入っていない）/);
+});
