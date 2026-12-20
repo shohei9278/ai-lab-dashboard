@@ -1501,6 +1501,14 @@ export function monthSpendBreakdownUsd() {
   return { eval: evalRow.s, loop: loopRow.s, site, total: evalRow.s + loopRow.s + site };
 }
 
+// 今日（日本時間）の AI 費用（ドル）。製品ループの呼び出しと基礎テスト（月の予算と同じ数え方）。
+// 公開サイトのツールがその場で呼んだ AI は、月の合計でしか取り込んでいないので入らない（toolAiSync.ts）
+export function todaySpendUsd(): number {
+  const evalRow = db().prepare(`SELECT COALESCE(SUM(actual_usd), 0) AS s FROM runs WHERE mock = 0 AND created_at >= ${JST_TODAY_START}`).get() as { s: number };
+  const loopRow = db().prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM ai_calls WHERE at >= ${JST_TODAY_START}`).get() as { s: number };
+  return evalRow.s + loopRow.s;
+}
+
 // 今月の広告費（円）
 export function monthAdSpendJpy(): number {
   const row = db()

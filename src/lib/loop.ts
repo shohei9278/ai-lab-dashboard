@@ -5050,10 +5050,13 @@ export const SPREAD_MAX_LIVE_DAYS = 7;
 // 集客に出た日は、公開・撤退やお休みから戻した日のうち遅いほう（判断・改善では新しくしない。判断のたびに起点が新しくなり、集客中のまま残らないように）
 const spreadLiveSince = (p: ProjectRow): string | null => [p.published_at ?? backfillPublishedAt(p), p.resumed_at].filter((x): x is string => !!x).sort().at(-1) ?? null;
 export function spreadOverdueDays(p: ProjectRow, now = Date.now()): number | null {
+  const days = spreadLiveDays(p, now);
+  return days !== null && days >= SPREAD_MAX_LIVE_DAYS ? days : null;
+}
+// 集客に出てからの日数（満の日数。出ていなければ null）。ホームの「当たりまでの進み具合」でも使う
+export function spreadLiveDays(p: ProjectRow, now = Date.now()): number | null {
   const since = spreadLiveSince(p);
-  if (!since) return null;
-  const days = Math.floor((now - fromDbTime(since)) / 86_400_000);
-  return days >= SPREAD_MAX_LIVE_DAYS ? days : null;
+  return since ? Math.floor((now - fromDbTime(since)) / 86_400_000) : null;
 }
 // 集客に出てから（spreadLiveSince の日（日本時間）から）の訪問・遊んだ人（公開サイトの中で回ってきた人を除く）・シェアと、当たりか
 // 当たりの決め方は、ふだんの判定と同じ（遊んだ人・シェアの線と、シェアの線が1以上なら訪問が下限以上で利用率が目標以上）
