@@ -759,7 +759,8 @@ export function spreadIdleDays(today = jstToday()): number {
 }
 
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
-// 「広がる」は、同時に集客中の上限と、毎日の自動アイデア出しのときだけ1日の上限を見る（人が頼んだときは1日の上限で止めない）。ほかのねらいは、集客中の上限
+// 「広がる」は、毎日の自動アイデア出しのときだけ1日の上限を見る（人が頼んだときは止めない）。ほかのねらいは、集客中の上限
+// 「広がる」の集客中の上限はなくした（12/20 に運営者が決めた。1日に作る数の上限と、集客に出てから7日での撤退で、集客中の数は収まるため）
 // 手でアイデアを出すときに、おまかせで絞るねらい（今日の朝会が決めたもの）。いま作れないねらい（集客中の上限など）なら null
 // アイデア出し（gatherAndScoreIdeas）が手で出すときに外すねらい（aimBlocks）と同じ判定を使う。フォームの表示に使う（PR #281 の ai-review の指摘）
 export function ideaPriorityNow(): { aim: Aim; why: string } | null {
@@ -772,25 +773,18 @@ export function aimBlocks({ daily = false } = {}): Partial<Record<Aim, string>> 
   // 集客中・作っている途中・空き待ちのお休みを合わせて、上限に数える（slotCounts・waitingCounts）
   const c = slotCounts();
   const w = waitingCounts();
-  const full = (kind: "normal" | "spread", max: number) => {
-    const live = c[kind] - c.making[kind];
-    const parts = [`集客中${live}件`, c.making[kind] ? `作っている途中・判断待ち${c.making[kind]}件` : "", w[kind] ? `空きを待っているお休み${w[kind]}件` : ""].filter(Boolean).join("・");
-    return c[kind] + w[kind] >= max ? `${kind === "spread" ? "「広がる」" : "「広がる」以外"}の案件が${parts}で、集客中の上限（${max}件）に達しています${w[kind] ? "（空き待ちのお休みを、新しい案件より先に集客へ戻す）" : ""}` : null;
-  };
+  const live = c.normal - c.making.normal;
+  const parts = [`集客中${live}件`, c.making.normal ? `作っている途中・判断待ち${c.making.normal}件` : "", w.normal ? `空きを待っているお休み${w.normal}件` : ""].filter(Boolean).join("・");
+  const normalFull = c.normal + w.normal >= s.maxLive ? `「広がる」以外の案件が${parts}で、集客中の上限（${s.maxLive}件）に達しています${w.normal ? "（空き待ちのお休みを、新しい案件より先に集客へ戻す）" : ""}` : null;
   const out: Partial<Record<Aim, string>> = {};
-  const normalFull = full("normal", s.maxLive);
   if (normalFull) for (const a of AIM_KEYS) if (a !== "spread") out[a] = normalFull;
-  const spreadFull = full("spread", s.spreadMaxLive);
-  if (spreadFull) out.spread = spreadFull;
-  else if (daily && spreadMadeToday() >= s.spreadPerDay) out.spread = s.spreadPerDay ? `今日の「広がる」の案件は、もう${s.spreadPerDay}件作りました` : "「広がる」の案件は、毎日の自動では作らない設定です";
+  if (daily && spreadMadeToday() >= s.spreadPerDay) out.spread = s.spreadPerDay ? `今日の「広がる」の案件は、もう${s.spreadPerDay}件作りました` : "「広がる」の案件は、毎日の自動では作らない設定です";
   return out;
 }
 
-// 今回案件にしてよい「広がる」の件数（同時の上限まで。毎日の自動のときは、1日の上限まで）
+// 今回案件にしてよい「広がる」の件数（毎日の自動のときは、1日の上限まで。人が頼んだときは上限なし）
 export function spreadRoom({ daily = false } = {}): number {
-  const s = autoSettings();
-  const byLive = Math.max(0, s.spreadMaxLive - slotCounts().spread - waitingCounts().spread);
-  return daily ? Math.min(byLive, Math.max(0, s.spreadPerDay - spreadMadeToday())) : byLive;
+  return daily ? Math.max(0, autoSettings().spreadPerDay - spreadMadeToday()) : Number.POSITIVE_INFINITY;
 }
 
 // 会議のあと、案件を作る直前の確かめ直し。1件作るたびに呼び、作れないならその理由を返す（作れるなら null）
@@ -4675,7 +4669,8 @@ export async function maybeAutoJudge(projectId: number) {
   // ねらいが「広がる」の案件（育てる段階に入る前）は、決めた日数たったら、遊んだ人・シェアの数と利用率で見る
   // 当たり（遊んだ人・シェアが基準以上か、訪問が下限以上で利用率が目標以上）なら今の判断の流れ（続ける・育てる）へ
   // 当たらず、利用率が目標の半分以上なら、ふだんの判断（AI）へ。目標の半分未満なら判断せず、承認なしで撤退にする（ブラウザの中だけで動くツールは公開したまま遊べる）
-  // 訪問が少なく判断できないときは、集客をお休みにする（お休みの見直しで、戻すか撤退かを決める。holdReview.ts）
+  // 訪問が少なく判断できないときは、お休みにせず撤退にする（外れとは数えない。12/20 に運営者が決めた。withdrawSpread）
+  // 集客に出てから SPREAD_MAX_LIVE_DAYS 日たっても当たりの線に届かなければ、判断で起点が新しくなっていても撤退にする（12/20 に運営者が決めた）
   if (p.aim === "spread" && !p.growth_phase) {
     // 朝会が始めた試しが開いている間は、試しの判定日時（延ばしたあとも）が過ぎるまで判定しない
     // （提案箱 #105。試しを始めた日に、投稿の効果が出る前の数字で集客お休みになり、試しの答えも宣伝も失われたため）
@@ -4687,13 +4682,24 @@ export async function maybeAutoJudge(projectId: number) {
       await continueHit(projectId, spreadResult(p), true);
       return true;
     }
+    // 集客に出てから（公開・撤退からの復活のうち遅いほう）SPREAD_MAX_LIVE_DAYS 日たって、当たりの線に届いていなければ撤退にする（12/20 に運営者が決めた。
+    // #90 は公開から14日・訪問70人で、判断のたびに判定の起点が新しくなり、集客中のままだった）。当たりの線を超えていれば、下のふだんの判定に回す
+    const overdue = trialOpen ? null : spreadOverdueDays(p);
+    if (overdue !== null && !spreadResult(p).hit) {
+      const visits = spreadVisits(p);
+      // 訪問が判定に要る数に届いていれば外れ、届いていなければ外れとは数えない（ねらい・ジャンルの成績をゆがめないように）
+      db().prepare("UPDATE projects SET spread_hit = ? WHERE id = ?").run(visits >= s.spreadMinVisits ? 0 : null, projectId);
+      const t = spreadTotals(projectId);
+      await withdrawSpread(projectId, `「広がる」の判定: 集客に出てから${overdue}日たち、これまで遊んだ人${t.plays - t.roamed}人（公開サイトの中で回ってきた人を除く）・シェア${t.shares}件で、当たりの線（${spreadHitLine(s, true)}）に届かなかった`, spreadPlayNote(p));
+      return true;
+    }
     const at = spreadJudgeAtMs(p);
-    // 判定の日より前でも、動画付きの投稿で伸びないと分かったら、早めにお休みにする（earlyRestReason）
-    // 判定の日を過ぎていれば、早めのお休みは見ず、ふだんの判定に回す（同じ見回りで重なったときも。PR #435 の ai-review の指摘）
+    // 判定の日より前でも、動画付きの投稿で伸びないと分かったら、早めに撤退にする（earlyRestReason。外れとは数えない）
+    // 判定の日を過ぎていれば、早めの撤退は見ず、ふだんの判定に回す（同じ見回りで重なったときも。PR #435 の ai-review の指摘）
     const early = trialOpen || at === null || Date.now() >= at ? null : earlyRestReason(p, s);
     if (early) {
       db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
-      restSpread(projectId, early, spreadPlayNote(p));
+      await withdrawSpread(projectId, early, spreadPlayNote(p));
       return true;
     }
     // 当たりの線（遊んだ人・シェア）を超えたら、判定の日を待たずに判定する（12/15 に運営者が決めた。#101 は公開した日に遊んだ人1,300人超・シェア30件超で、
@@ -4721,14 +4727,14 @@ export async function maybeAutoJudge(projectId: number) {
       return true;
     }
     // 判定の起点からの訪問が下限に届かないときは、外れと決めずに、判定を1回だけ spreadJudgeDays 延ばす（提案箱 #106）
-    // 延ばしても届かなければ集客お休みにするが、外れとしては数えない（spread_hit は空にする。ねらい・ジャンルの成績をゆがめないように）
+    // 延ばしても届かなければ撤退にするが、外れとしては数えない（spread_hit は空にする。ねらい・ジャンルの成績をゆがめないように）
     // 前回の起点での判定結果（当たり・外れ）が残っていても、今回は判定できていないので、延ばすときもお休みにするときも空に戻す（PR #228 のレビューの指摘）
     const days = s.spreadJudgeDays * (spreadExtended(p) ? 2 : 1);
     if (visits < s.spreadMinVisits) {
       db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
-      // 遊んだ人もシェアも0なら、延ばさずにお休みにする（反応のあるものだけ様子を見る。12/2 に運営者が決めた）
+      // 遊んだ人もシェアも0なら、延ばさずに撤退にする（反応のあるものだけ様子を見る。12/2 に運営者が決めた）
       if (!spreadExtended(p) && r.plays === 0 && r.shares === 0) {
-        restSpread(projectId, `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人0人・シェア0件で、反応がなかった（訪問が${s.spreadMinVisits}人未満なので外れとは数えない）`, spreadPlayNote(p));
+        await withdrawSpread(projectId, `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人0人・シェア0件で、反応がなかった（訪問が${s.spreadMinVisits}人未満なので外れとは数えない）`, spreadPlayNote(p));
         return true;
       }
       if (!spreadExtended(p)) {
@@ -4736,7 +4742,7 @@ export async function maybeAutoJudge(projectId: number) {
         logEvent(projectId, "system", "spread-extend", `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件。訪問が${s.spreadMinVisits}人に届かず判断できないので、外れとせず、判定を${s.spreadJudgeDays}日延ばしました${spreadPlayNote(p)}`);
         return false;
       }
-      restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人（遊んだ人${r.plays}人・シェア${r.shares}件）で、訪問が少なく（${s.spreadMinVisits}人未満）判断できなかった`, spreadPlayNote(p));
+      await withdrawSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人（遊んだ人${r.plays}人・シェア${r.shares}件）で、訪問が少なく（${s.spreadMinVisits}人未満）判断できなかった`, spreadPlayNote(p));
       return true;
     }
     db().prepare("UPDATE projects SET spread_hit = 0 WHERE id = ?").run(projectId);
@@ -4920,7 +4926,7 @@ function spreadVisits(p: ProjectRow): number {
 function spreadSince(p: ProjectRow): string | null {
   return [p.published_at ?? backfillPublishedAt(p), p.judged_at, p.resumed_at].filter((x): x is string => !!x).sort().at(-1) ?? null;
 }
-// 「広がる」で、判定の日より前でも、伸びないと分かった案件を早めに集客お休みにする（12/14 に運営者が決めた）
+// 「広がる」で、判定の日より前でも、伸びないと分かった案件を早めに撤退にする（12/14 に運営者が決めた。12/20 からお休みでなく撤退）
 // #101 は動画付きの X の投稿1件で訪問78人（その後270人超）だったが、ふだんの投稿は1件あたり0〜6人で、伸びない作品にも判定の日（5日）まで宣伝を続けていた
 // 判定の起点（公開・判断・再開）からあとに出した、動画付きの X の投稿（AI・手のどちらも）が、出してから EARLY_REST_POST_HOURS 時間たったものが
 // EARLY_REST_VIDEO_POSTS 件以上あり、どれも訪問が EARLY_REST_POST_VISITS 人未満で、起点からの訪問が判定に要る数（spreadMinVisits）未満なら、早めのお休み
@@ -4992,15 +4998,27 @@ export function spreadResult(p: ProjectRow): { plays: number; shares: number; hi
   return { plays, shares, hit: plays >= s.spreadHitPlays || (s.spreadHitShares > 0 && shares >= s.spreadHitShares) };
 }
 
-// 「広がる」で当たらなかった案件を、承認なしで集客お休みにする（ページは公開したまま遊べる。宣伝・判断・改善を止める。再開日は決めない）
-// note: 記録にだけ添える文（遊びの深さなど。お休みの理由（200文字まで）には入れない）
-// 再開日のないお休みを、お休みの見直し（holdReview.ts）が戻すか撤退かを決めるまでの日数
+// 再開日のないお休みを、お休みの見直し（holdReview.ts）が戻すか撤退かを決めるまでの日数（運営者が手でお休みにしたもの）
 // 14日から7日にした（12/5 に運営者が決めた）。holdReview.ts が loop.ts を読み込むので、循環しないようにこちらに置く
 export const UNDECIDED_HOLD_DAYS = 7;
 
-export function restSpread(projectId: number, why: string, note = "") {
-  db().prepare("UPDATE projects SET stage = 'hold', hold_reason = ?, hold_until = NULL, updated_at = datetime('now') WHERE id = ?").run(why.slice(0, 200), projectId);
-  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、お休みから${UNDECIDED_HOLD_DAYS}日を目安に、お休みの見直しが集客に戻すか撤退かを決めます。利用が0か利用率が目標の半分未満なら早めに撤退し、見直しの順番待ちで遅れることもあります）${note}`);
+// 「広がる」で届かなかった・当たらなかった案件を、撤退にする（12/20 に運営者が決めた。前は集客お休みにして、7日後のお休みの見直しで戻すか撤退かを決めていたが、
+// 撤退した作品も公開を残せば眠っている作品の宣伝に入り、伸びたら自動で集客に戻る（dormant.ts）ので、お休みを挟むと、戻されたり空きを待ったりして回りが遅くなるだけだった）
+// 撤退は、全自動の自動モードの案件だけ承認なしで行い、それ以外は撤退の判断を人に回す（concludeOrAsk）。外れに数えるかは、呼ぶ側が spread_hit で決める
+// note: 記録にだけ添える文（遊びの深さなど）
+export async function withdrawSpread(projectId: number, why: string, note = "") {
+  await concludeOrAsk(projectId, why, note);
+}
+
+// 「広がる」の作品が集客中にいてよい日数（集客に出てから。12/20 に運営者が決めた。ふつうの判定は公開から3日、延ばしても6日で終わるので、その少しあと）
+export const SPREAD_MAX_LIVE_DAYS = 7;
+// 集客に出てから SPREAD_MAX_LIVE_DAYS 日以上たっていれば、その日数。まだなら null
+// 集客に出た日は、公開・撤退やお休みから戻した日のうち遅いほう（判断・改善では新しくしない。判断のたびに起点が新しくなり、集客中のまま残らないように）
+export function spreadOverdueDays(p: ProjectRow, now = Date.now()): number | null {
+  const since = [p.published_at ?? backfillPublishedAt(p), p.resumed_at].filter((x): x is string => !!x).sort().at(-1);
+  if (!since) return null;
+  const days = Math.floor((now - fromDbTime(since)) / 86_400_000);
+  return days >= SPREAD_MAX_LIVE_DAYS ? days : null;
 }
 
 // 結論を付けて撤退にする（人の承認なし。数字の決まりで外れと決まったとき・お休みの見直しで撤退に決めたとき）

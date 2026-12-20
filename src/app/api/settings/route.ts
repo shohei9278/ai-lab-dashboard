@@ -103,7 +103,6 @@ export async function POST(req: Request) {
     ["dailyKeep", 1, 5],
     ["maxPending", 1, 50],
     ["maxLive", 1, 20],
-    ["spreadMaxLive", 1, 30],
     ["spreadPerDay", 0, 5],
     ["spreadJudgeDays", 1, 14],
     ["spreadHitPlays", 1, 100_000],

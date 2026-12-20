@@ -70,18 +70,18 @@ test("「広がる」を作っていない日数: 最後の公開待ちを公開
   assert.equal(spreadIdleDays(addDays(jstToday(), 2)), SPREAD_IDLE_FORCE_DAYS);
 });
 
-test("作る門: 続いた日は、「広がる」を1件だけ、枠を越えて通す", () => {
+test("作る門: 続いた日は、「広がる」を1件だけ、1日の上限を越えて通す", () => {
   reset();
   const s = getSettings();
-  saveSettings({ spreadMaxLive: 1 });
+  saveSettings({ spreadPerDay: 0 });
   try {
     add(10);
-    assert.match(createGate({ daily: true })("spread", "新しい遊び") ?? "", /集客中の上限/);
+    assert.match(createGate({ daily: true })("spread", "新しい遊び") ?? "", /毎日の自動では作らない設定/);
     const gate = createGate({ daily: true, force: true });
     assert.equal(gate("spread", "新しい遊び"), null);
-    assert.match(gate("spread", "もう1件") ?? "", /集客中の上限/);
+    assert.match(gate("spread", "もう1件") ?? "", /毎日の自動では作らない設定/);
   } finally {
-    saveSettings({ spreadMaxLive: s.spreadMaxLive });
+    saveSettings({ spreadPerDay: s.spreadPerDay });
   }
 });
 
