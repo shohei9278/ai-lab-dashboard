@@ -21,7 +21,8 @@ test("公開サイトの表の決まり: 受け口が受ける名前を、表の
     const names = [...list.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
     assert.deepEqual(names.sort(), [...NAMES].sort());
   }
-  assert.match(sql, /drop constraint if exists lp_events_name_check/);
+  // 外すのと付け直すのは1つの文（PR #495 の ai-review の指摘）
+  assert.match(sql, /alter table lp_events drop constraint if exists lp_events_name_check, add constraint lp_events_name_check/);
 });
 
 test("受け口: 表がないときだけ黙って捨て、表の決まりで断られたなどはエラーにする", () => {
@@ -30,6 +31,11 @@ test("受け口: 表がないときだけ黙って捨て、表の決まりで断
   // 表の決まり（check）で断られた: 前はエラーの文に lp_events が入るだけで 200 で捨てていた
   assert.equal(lpEventsMissing({ code: "23514", message: 'new row for relation "lp_events" violates check constraint "lp_events_name_check"' }), false);
   assert.equal(lpEventsMissing({ message: "network error" }), false);
+  // 表はあるのに列が足りない（PR #495 の ai-review の指摘）
+  assert.equal(lpEventsMissing({ code: "42703", message: "column lp_events.detail does not exist" }), false);
+  assert.equal(lpEventsMissing({ message: "column lp_events.detail does not exist" }), false);
+  // 番号のないときは、表そのものがないと言う文だけ
+  assert.equal(lpEventsMissing({ message: 'relation "public.lp_events" does not exist' }), true);
 });
 
 test("遊びの深さが届かない見張り: 公開中の版で操作が20人以上なのに遊んだ時間の記録がないツールを、1日1回だけ知らせる", () => {

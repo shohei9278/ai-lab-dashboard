@@ -845,5 +845,5 @@ alter table lp_stats enable row level security;
 -- ---- 追加（遊びの深さ・ツールのエラー。12/20）。すでに上を実行済みなら、ここから下だけを実行すればよい ----
 -- 遊んだ時間（play_time）・結果を出した回数（results）・結果の種類（result_kinds）・ツールのエラー（tool_error）を、ページの中での動きとして受け付ける
 -- （前は8つの名前だけで、受け口が受けたこの4つを表が断り、どの作品も「遊び始めた 0人」・ツールのエラー0件のままだった。提案箱 #265）
-alter table lp_events drop constraint if exists lp_events_name_check;
-alter table lp_events add constraint lp_events_name_check check (name in ('cta_click', 'form_start', 'section_view', 'scroll_depth', 'sign_up', 'sign_up_error', 'tool_use', 'share', 'play_time', 'results', 'result_kinds', 'tool_error'));
+-- 外すのと付け直すのを1つの文にする（途中で失敗しても、決まりのない表が残らないように。PR #495 の ai-review の指摘）
+alter table lp_events drop constraint if exists lp_events_name_check, add constraint lp_events_name_check check (name in ('cta_click', 'form_start', 'section_view', 'scroll_depth', 'sign_up', 'sign_up_error', 'tool_use', 'share', 'play_time', 'results', 'result_kinds', 'tool_error'));
