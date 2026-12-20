@@ -50,7 +50,8 @@ export async function listGuides(): Promise<{ slug: string; title: string }[]> {
   try {
     const { data, error } = await supabase().from("lps")
       .select("slug, title, short:content->short, steps:content->steps, features:content->features, faq:content->faq")
-      .eq("status", "published").not("content->tool", "is", null).order("project_id", { ascending: false });
+      // ツールがない行は、キーがないときも JSON の null のときも除く（->> は JSON の null を SQL の NULL にする。解説ページの hasGuide と合わせる。PR #505 の ai-review の指摘）
+      .eq("status", "published").not("content->>tool", "is", null).order("project_id", { ascending: false });
     if (error || !data) return [];
     const arr = (v: unknown) => (Array.isArray(v) ? v : []);
     return (data as { slug: string; title: string; short: unknown; steps: unknown; features: unknown; faq: unknown }[])

@@ -13,6 +13,8 @@ test("遊び方・解説のページ: 短いツールで、遊び方・特徴・
   assert.equal(hasGuide({ ...base, steps: [] }), false);
   assert.equal(hasGuide({ ...base, short: false }), false);
   assert.equal(hasGuide({ ...base, tool: undefined }), false);
+  // JSON の null のツール（一覧の読み込みでも、Supabase の側で同じく除く）
+  assert.equal(hasGuide({ ...base, tool: null as unknown as undefined }), false);
   assert.equal(guidePath("p86"), "/p86/guide");
   assert.equal(guideTitle("のびろ、お餅"), "のびろ、お餅の遊び方・解説");
 });

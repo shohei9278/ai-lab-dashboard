@@ -13,7 +13,7 @@ export default async function Privacy() {
   return (
     <main className="mx-auto max-w-2xl space-y-6 px-4 py-12 text-sm leading-relaxed">
       <h1 className="text-xl font-bold">プライバシーポリシー</h1>
-      <p>{SITE_NAME}（以下「当方」）は、このサイト（ツールのページと事前登録のページ）で取得する情報を、次のとおり取り扱います。</p>
+      <p>{SITE_NAME}（以下「当方」）は、このサイトで取得する情報を、次のとおり取り扱います。</p>
 
       <Section title="1. 取得する情報">
         <ul className="ml-5 list-disc">
