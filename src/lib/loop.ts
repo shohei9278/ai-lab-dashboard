@@ -2699,7 +2699,8 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   // #107 は説明が2つ前の操作のまま止まり、毎回、紹介ページが古い説明と食い違うと指摘され、公開の判断待ちに回り続けていた）
   const solution = opts.solution && tool.review.ok ? opts.solution : undefined;
   const solutionDraft = opts.solution && !solution && opts.solution !== p.solution ? opts.solution : null;
-  if (opts.solution && !solution) logEvent(p.id, "system", "solution-update", "作った側が書き直した案件の説明は、ツールのチェックで指摘が残ったので、まだ保存していません（前の説明のまま。運営者が公開を承認してこの版が公開されたら、書き直した説明にします）");
+  // 下書きを残したときだけ、公開したら書き換えると書く（書き直した説明が今の説明と同じなら、何も残さない。PR #497 の ai-review の指摘）
+  if (solutionDraft) logEvent(p.id, "system", "solution-update", "作った側が書き直した案件の説明は、ツールのチェックで指摘が残ったので、まだ保存していません（前の説明のまま。運営者が公開を承認してこの版が公開されたら、書き直した説明にします）");
   // 紹介ページ・まわりのページを作るときは、書き直した説明を使う（保存するのは版を保存するとき）
   if (solution) p = { ...p, solution };
   // 紹介ページの文は、ツールができてから書く（ツールの中の、うまくいかないときの文言をよくある質問に反映するため）
@@ -4459,6 +4460,17 @@ export function applySolutionDraft(projectId: number, version: number): boolean 
     logEvent(projectId, "system", "solution-update", `運営者が公開を承認した第${version}版に合わせて、作った側が書き直した案件の説明に書き換えました（前: ${(p.solution ?? "").replace(/\s+/g, " ").slice(0, 80)}…）`);
     return true;
   })();
+}
+
+// 公開できたあと、説明の書き換えの前に止まったときのために、見回りで、公開中の今の版に残った下書きを説明にする（PR #497 の ai-review の指摘）
+export function applyPendingSolutionDrafts(): number {
+  const ids = db().prepare(
+    `SELECT p.id, p.lp_version FROM projects p JOIN lp_versions v ON v.project_id = p.id AND v.version = p.lp_version
+     WHERE p.public_slug IS NOT NULL AND p.public_version = p.lp_version AND v.solution_draft IS NOT NULL`,
+  ).all() as { id: number; lp_version: number }[];
+  let n = 0;
+  for (const r of ids) if (applySolutionDraft(r.id, r.lp_version)) n++;
+  return n;
 }
 
 // 公開の承認・自動改善のあと: 公開用サイトにLPを載せる。設定がなければ手動公開の前提で記録だけ残す

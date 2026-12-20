@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { applySolutionDraft, getProject } from "../src/lib/loop";
+import { applyPendingSolutionDrafts, applySolutionDraft, getProject } from "../src/lib/loop";
 
 // 作った側が書き直した案件の説明は、チェックに指摘が残ると保存しなかった。#107 は説明が2つ前の操作のまま止まり、
 // 毎回、紹介ページが古い説明と食い違うと指摘され続けた。指摘が残った版の説明は下書きとして残し、その版が公開されたら説明にする（12/20 に運営者が決めた）
@@ -35,4 +35,17 @@ test("説明の下書き: 前の版に戻して公開したとき・下書きが
   version(same, 3, "足で踏んで、引いて離して投げる");
   assert.equal(applySolutionDraft(same, 3), false);
   assert.equal(draftOf(same, 3), null);
+});
+
+test("説明の下書き: 公開できたあと書き換える前に止まった版は、見回りで説明にする。まだ公開していない今の版の下書きは待つ（PR #497 の ai-review の指摘）", () => {
+  const published = add(5);
+  db().prepare("UPDATE projects SET public_slug = 'pd5', public_version = 5 WHERE id = ?").run(published);
+  version(published, 5, "公開できた版の説明");
+  const waiting = add(6);
+  db().prepare("UPDATE projects SET public_slug = 'pd6', public_version = 5 WHERE id = ?").run(waiting);
+  version(waiting, 6, "まだ公開していない版の説明");
+  assert.ok(applyPendingSolutionDrafts() >= 1);
+  assert.equal(getProject(published)!.solution, "公開できた版の説明");
+  assert.equal(getProject(waiting)!.solution, "足で踏んで、引いて離して投げる");
+  assert.equal(draftOf(waiting, 6), "まだ公開していない版の説明");
 });

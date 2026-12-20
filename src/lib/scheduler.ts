@@ -3,7 +3,7 @@ import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
 import { finishHitUpdates } from "./hitUpdate";
 import { reviewUndecidedHolds } from "./holdReview";
-import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -117,6 +117,12 @@ async function tickNow() {
   // 公開・受付終了に失敗したままの案件を、1時間に1回やり直す（提案箱 #84。失敗はそれぞれの案件に publish-error で残る）
   if (publishingConfigured()) {
     await retryFailedPublishing().catch((e) => logEvent(null, "system", "publish-retry-error", `公開・受付終了のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+    // 公開できたのに、案件の説明の下書きを書き換える前に止まった版があれば、説明にする（PR #497 の ai-review の指摘）
+    try {
+      applyPendingSolutionDrafts();
+    } catch (e) {
+      logEvent(null, "system", "solution-update-error", `案件の説明の下書きを書き換えられませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    }
     // 公開を残す決まりを広げる前に閉じたツールを、公開に戻す（一度だけ。12/20 に運営者が決めた）
     await reopenKeptTools().catch((e) => logEvent(null, "system", "publish-retry-error", `撤退で閉じたページを公開に戻せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   }
