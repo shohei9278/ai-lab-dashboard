@@ -30,7 +30,7 @@ export function shownStage(p: Pick<ProjectRow, "stage">, rows: Pick<ApprovalRow,
 }
 
 // 終わった案件の、公開ページがどうなっているか（継続は公開を続ける。撤退・見送りは、公開サイトの一覧から外して受付を終える。publish.ts）
-// 撤退しても、ブラウザの中だけで動くツールは公開のまま残す（public_kept。12/5 に運営者が決めた）
+// 撤退しても、ツールは公開のまま残す（public_kept。12/5 に運営者が決めた。12/20 から、その場で AI・共有の保存を使うツールも残す）
 export function resultNote(p: Pick<ProjectRow, "stage" | "public_slug"> & { public_kept?: number }): string | null {
   if (p.stage === "continued") return "公開中";
   if (p.stage === "killed") return p.public_kept && p.public_slug ? "公開のまま" : "公開終了";

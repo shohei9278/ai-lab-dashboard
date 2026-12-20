@@ -3,7 +3,7 @@ import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
 import { finishHitUpdates } from "./hitUpdate";
 import { reviewUndecidedHolds } from "./holdReview";
-import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -117,6 +117,8 @@ async function tickNow() {
   // 公開・受付終了に失敗したままの案件を、1時間に1回やり直す（提案箱 #84。失敗はそれぞれの案件に publish-error で残る）
   if (publishingConfigured()) {
     await retryFailedPublishing().catch((e) => logEvent(null, "system", "publish-retry-error", `公開・受付終了のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+    // 公開を残す決まりを広げる前に閉じたツールを、公開に戻す（一度だけ。12/20 に運営者が決めた）
+    await reopenKeptTools().catch((e) => logEvent(null, "system", "publish-retry-error", `撤退で閉じたページを公開に戻せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   }
   // 再開日のないお休みを、集客に戻すか撤退かに決める（決まりで決まるものはすぐ。それ以外は7日たったら AI が1日に10件まで。AIの費用は1件 数円。holdReview.ts。12/5 に運営者が決めた）
   await reviewUndecidedHolds().catch((e) => logEvent(null, "system", "hold-review-error", `お休みの見直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));

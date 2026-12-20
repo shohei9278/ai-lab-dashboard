@@ -212,6 +212,14 @@ export async function syncSiteCategories(): Promise<{ changed: number; failed: n
 }
 
 // 撤退などで受付を終える（ページは「受付終了」の表示になる）
+// 受付を終えたページを、公開に戻す（撤退で閉じたツールを、公開を残す決まりに合わせて戻すとき。loop.ts の reopenKeptTools）
+export async function reopenLp(p: ProjectRow) {
+  if (!publishingConfigured() || !p.public_slug) return false;
+  const { error } = await sb().from("lps").update({ status: "published", updated_at: new Date().toISOString() }).eq("slug", p.public_slug).eq("status", "closed");
+  if (error) throw new Error(`LPを公開に戻せませんでした: ${error.message}`);
+  return true;
+}
+
 export async function closeLp(p: ProjectRow) {
   if (!publishingConfigured() || !p.public_slug) return false;
   const { error } = await sb().from("lps").update({ status: "closed", updated_at: new Date().toISOString() }).eq("slug", p.public_slug);
