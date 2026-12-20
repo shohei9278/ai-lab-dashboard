@@ -968,7 +968,7 @@ export function startVideoForPromo(projectId: number, angle: string, angleType: 
     if (!now.autoPost || now.killSwitch || !postAllowed("x", "promo", projectId) || safetyQuota("x").used >= safetyQuota("x").cap || monthSpendUsd() * now.usdJpy >= now.monthlyBudgetJpy) {
       return ask("自動投稿の決まり（オン・宣伝の許し・安全装置・予算）に当たった");
     }
-    const v = await post(projectId);
+    const v = await post(projectId, { angle });
     if (!v) return ask("Buffer で出せなかった");
     // 出したあとの記録に失敗しても、出せなかったことにしない（出した投稿を、運営者にもう一度頼まないように。PR #359 の ai-review の指摘）
     try {
@@ -1127,7 +1127,7 @@ export async function runTask(t: TaskRow): Promise<TaskResult> {
         // 作っている間は「実行中」のままにする（前は「見送り」にしていて、#90 は投稿したのに、計画では見送り、試しは「届かなかった」で閉じていた。12/8 に運営者が見つけた）
         if (started) return { status: "running", result: "使える動画がないので、動画を作っています（約20円）。確かめを通ったら、Buffer で動画付きで出します" };
       } else {
-        const v = await postVideoPromo(t.project_id);
+        const v = await postVideoPromo(t.project_id, { angle: t.angle ?? undefined });
         if (v) {
           if (t.angle_type) db().prepare("UPDATE sns_posts SET angle_type = ? WHERE id = ?").run(t.angle_type, v.id);
           return { status: "done", result: v.text, url: v.url };
