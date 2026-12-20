@@ -3,8 +3,9 @@ import Link from "next/link";
 import { db, getSettings } from "@/lib/db";
 import { searchYen } from "@/lib/viralPosts";
 import { getModel, modelInfo } from "@/lib/models";
-import { CONV, SPREAD_MAX_LIVE_DAYS, autoPublishStats, jstToday, spreadLiveDays, spreadLiveResult } from "@/lib/loop";
+import { CONV, SPREAD_MAX_LIVE_DAYS, autoPublishStats, jstToday, spreadLiveDays, spreadLiveResult, targetRate } from "@/lib/loop";
 import { channelDayRows } from "@/lib/funnel";
+import { spreadHitLine, spreadRateHitText } from "@/lib/judgeBasis";
 import { WAIT_LABEL, overview, waitingItems } from "@/lib/overview";
 import { SignupTrend } from "@/components/SignupTrend";
 import { costEfficiency } from "@/lib/cost";
@@ -276,14 +277,14 @@ export default async function Home() {
           <section className="card p-4 lg:col-span-2">
             <Head
               title="集客中の作品の進み具合"
-              note={`「広がる」の作品は、集客に出てから${SPREAD_MAX_LIVE_DAYS}日で当たりの線（遊んだ人${s.spreadHitPlays}人）に届かなければ撤退になります。遊んだ人は集客に出てからの数で、公開サイトの中で回ってきた人を除きます。`}
+              note={`「広がる」の作品は、集客に出てから${SPREAD_MAX_LIVE_DAYS}日で当たりの線（${spreadHitLine(s, true)}${spreadRateHitText(s, "利用率", Math.round(targetRate("tool", s) * 100))}）に届かなければ撤退になります。棒は遊んだ人の目安で、集客に出てからの数（公開サイトの中で回ってきた人を除く）です。当たりの条件を満たした作品には印を付けます。`}
             />
             <LiveProgress live={o.live.filter(({ p }) => !p.demo).map(({ p, t }) => {
               if (p.aim === "spread" && !p.growth_phase) {
                 const r = spreadLiveResult(p, s);
-                return { id: p.id, title: p.title, kind: "spread" as const, plays: r.plays, days: spreadLiveDays(p) ?? 0 };
+                return { id: p.id, title: p.title, kind: "spread" as const, plays: r.plays, days: spreadLiveDays(p) ?? 0, hit: r.hit };
               }
-              return { id: p.id, title: p.title, kind: p.growth_phase ? ("grown" as const) : ("other" as const), plays: t.signups, days: 0 };
+              return { id: p.id, title: p.title, kind: p.growth_phase ? ("grown" as const) : ("other" as const), plays: t.signups, days: 0, hit: false };
             })} hitPlays={s.spreadHitPlays} />
           </section>
           <section className="card p-4">
@@ -322,7 +323,8 @@ function Head({ title, note }: { title: string; note?: string }) {
   );
 }
 
-type LiveRow = { id: number; title: string; kind: "spread" | "grown" | "other"; plays: number; days: number };
+// hit: 当たりの条件（遊んだ人・シェア・利用率。撤退の判定と同じ spreadLiveResult）を満たしているか
+type LiveRow = { id: number; title: string; kind: "spread" | "grown" | "other"; plays: number; days: number; hit: boolean };
 // 「広がる」の判定中の作品を、撤退の日に近い順に。当たって育てる段階の作品・ほかのねらいは、その下に名前と遊んだ人だけ
 function LiveProgress({ live, hitPlays }: { live: LiveRow[]; hitPlays: number }) {
   if (!live.length) return <p className="text-sm text-ink-2">いま集客中の作品はありません。</p>;
@@ -342,7 +344,8 @@ function LiveProgress({ live, hitPlays }: { live: LiveRow[]; hitPlays: number })
                 </div>
                 <Meter value={hitPlays ? r.plays / hitPlays : 0} />
                 <div className="num text-xs" style={{ color: left <= 1 ? "var(--warning)" : "var(--text-2)" }}>
-                  集客に出てから{r.days}日・{left > 0 ? `あと${left}日で判定` : "今日判定"}
+                  集客に出てから{r.days}日・{left > 0 ? `あと${left}日で判定` : left === 0 ? "今日判定" : `判定の期限を${-left}日過ぎています（次の見回りで判定）`}
+                  {r.hit && <span className="ml-2 inline-block whitespace-nowrap rounded px-1.5 font-medium" style={{ background: "var(--surface-2)", color: "var(--good)" }}>当たりの条件を満たした</span>}
                 </div>
               </li>
             );
