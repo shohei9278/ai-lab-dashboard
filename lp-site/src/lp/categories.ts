@@ -19,11 +19,20 @@ export type SiteCategory = keyof typeof SITE_CATEGORIES;
 export const SITE_CATEGORY_KEYS = Object.keys(SITE_CATEGORIES) as SiteCategory[];
 export const isSiteCategory = (v: unknown): v is SiteCategory => typeof v === "string" && Object.hasOwn(SITE_CATEGORIES, v);
 
-// 遊びのツールで結果が出たあとに出す「ほかの遊び」（ResultSheet）: 同じカテゴリのツールを先に、足りなければほかのツールで埋める
-// 自分は除く。並びは一覧の順（新しい順）のまま。カテゴリがないツールは、ほかのツールだけで埋める
-export function pickOthers<T extends { slug: string; category?: string | null }>(tools: T[], slug: string, n = 3): T[] {
+// 遊びのツールで結果が出たあとに出す「ほかの遊び」（ResultSheet）と、ページの下の「ほかのツール」（RelatedPages）: 同じカテゴリのツールを先に、足りなければほかのツールで埋める
+// 自分は除く。カテゴリがないツールは、ほかのツールだけで埋める
+// 人気順の順位（popularRank。直近7日の遊んだ人の多い順。playsLabel.ts）があれば、同じカテゴリの中・その外のそれぞれで順位の高い順にする（提案箱 #238）
+//   当たりが出た日に、その画面から回遊した人を、遊ばれている作品へ渡すため。順位がないもの・同じ順位は一覧の順（新しい順）のまま
+//   ただし、いちばん新しいツールが選んだ中にないときは、最後の1件をそれにする（新作が人気の作品に隠れて、見られなくならないように）
+// 順位がまだない（人数を数えていない）ときは、一覧の順（新しい順）のまま
+export function pickOthers<T extends { slug: string; category?: string | null; popularRank?: number }>(tools: T[], slug: string, n = 3): T[] {
   const own = tools.find((t) => t.slug === slug)?.category ?? null;
   const rest = tools.filter((t) => t.slug !== slug);
-  const same = own ? rest.filter((t) => t.category === own) : [];
-  return [...same, ...rest.filter((t) => !same.includes(t))].slice(0, n);
+  const ranked = rest.some((t) => typeof t.popularRank === "number");
+  const order = ranked ? [...rest].sort((a, b) => (a.popularRank ?? Number.MAX_SAFE_INTEGER) - (b.popularRank ?? Number.MAX_SAFE_INTEGER)) : rest;
+  const same = own ? order.filter((t) => t.category === own) : [];
+  const picked = [...same, ...order.filter((t) => !same.includes(t))].slice(0, n);
+  const newest = rest[0];
+  if (!ranked || n < 2 || !newest || picked.includes(newest)) return picked;
+  return [...picked.slice(0, n - 1), newest];
 }

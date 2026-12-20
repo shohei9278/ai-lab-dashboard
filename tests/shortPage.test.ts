@@ -96,6 +96,24 @@ test("遊びのツールの結果のあとの「ほかの遊び」: 同じカテ
   assert.deepEqual(pickOthers([t("me", "game")], "me"), []);
 });
 
+test("「ほかの遊び」の並べ方（提案箱 #238）: 人気順の順位があれば、同じカテゴリの中・その外のそれぞれで順位の高い順。いちばん新しいツールが入らなければ最後の1件にする", () => {
+  const t = (slug: string, category: string | null, popularRank?: number) => ({ slug, category, popularRank });
+  // 一覧は新しい順（n が最新）
+  const list = [t("n", "quiz", 6), t("me", "game", 1), t("b", "game", 5), t("c", null, 2), t("d", "game", 3), t("e", "calc", 4)];
+  // 同じカテゴリ（d・b）を順位の順に先に。最新の n が入らないので最後の1件にする
+  assert.deepEqual(pickOthers(list, "me").map((x) => x.slug), ["d", "b", "n"]);
+  // カテゴリがないツールは、ほかを順位の順に。最新の n を最後に
+  assert.deepEqual(pickOthers(list, "c").map((x) => x.slug), ["me", "d", "n"]);
+  // 最新がもう入っていれば、そのまま
+  assert.deepEqual(pickOthers(list, "me", 5).map((x) => x.slug), ["d", "b", "c", "e", "n"]);
+  // 1件だけなら、新作の枠は取らない
+  assert.deepEqual(pickOthers(list, "me", 1).map((x) => x.slug), ["d"]);
+  // 順位がないツールは後ろ（同じなら一覧の順）。新作の枠は、自分が最新のときは次に新しいもの
+  const some = [t("me", "game"), t("x", "game"), t("y", "game", 2), t("z", "game", 1), t("w", "game")];
+  assert.deepEqual(pickOthers(some, "me").map((x) => x.slug), ["z", "y", "x"]);
+  assert.deepEqual(pickOthers(some, "me", 2).map((x) => x.slug), ["z", "x"]);
+});
+
 test("遊びのツールを1画面に収める（#66 で運営者が見つけた）: 短いページで出すツールの作る決まりにだけ、画面の高さに収める決まりを足す", () => {
   const add = (aim: string | null) => Number(db().prepare(
     "INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('t', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', ?)",

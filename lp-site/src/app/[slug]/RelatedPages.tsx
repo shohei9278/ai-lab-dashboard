@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { listPages } from "@/lib/supabase";
+import { pickOthers } from "@/lp/categories";
 
 // ページの下の「ほかのツール」。1ページだけ見て帰らず、ほかのページにも進めるようにする
-// すぐ使えるツールを先に出す。s=related は「サイトの中から来た」の目印（ダッシュボードで分けて数える）
+// すぐ使えるツールを先に出す（並べ方は、遊びのツールの「ほかの遊び」と同じ pickOthers。提案箱 #238）。足りなければ事前登録のページで埋める。s=related は「サイトの中から来た」の目印（ダッシュボードで分けて数える）
 export async function RelatedPages({ slug, limit = 3 }: { slug: string; limit?: number }) {
   const { tools, lps } = await listPages().catch(() => ({ tools: [], lps: [] }));
-  const items = [...tools, ...lps].filter((p) => p.slug !== slug).slice(0, limit);
+  const items = [...pickOthers(tools, slug, limit), ...lps.filter((p) => p.slug !== slug)].slice(0, limit);
   return (
     <nav aria-label="ほかのページ" className="border-t border-line px-4 py-12">
       <div className="mx-auto max-w-4xl">
