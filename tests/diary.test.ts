@@ -1,7 +1,8 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
+import { db, getSettings, saveSettings } from "../src/lib/db";
+import { buildDigest, diaryFinal, maybeDailyDigest } from "../src/lib/notify";
 import { diaryNumbers, diaryPrompt, type DiaryContent } from "../src/lib/diary";
 import { pauseRuleFor, recordPauseProjects, recordPauseRule, type PlanRow } from "../src/lib/plan";
 import { jstDay } from "../src/lib/sns";
@@ -126,7 +127,7 @@ test("計画: recordPauseRule は日付ごとに残し、同じ日は同じか�
   noRule();
 });
 
-// 日報は22時に書いた時点の訪問・利用を保存する。夜に公開した作品の訪問は22時以降に集まるので、翌日以降は確定の数字を出し、書いた時点の数字を添える（提案箱 #259。12/17 は日報が195人、確定は566人）
+// 日報は書いた時点の訪問・利用を保存する（12/20 までは22時に書いていた）。夜に公開した作品の訪問は22時以降に集まるので、翌日以降は確定の数字を出し、書いた時点の数字を添える（提案箱 #259。12/17 は日報が195人、確定は566人）
 test("日報: 書いたあとに同じ日の訪問が増えたら、翌日以降は確定の数字を出し、書いた時点の数字も添える。今日は保存した数字のまま", () => {
   const day = "2020-03-17";
   const pid = project("夜の公開", "spread", true);
@@ -155,4 +156,60 @@ test("日報: プロンプトの時刻と、保存する書いた時刻は、AI�
   const { user, at } = diaryPrompt(jstDay(), plan(false, { prediction: { visits: 10, conversions: 1 } }), now);
   assert.equal(at, now.toISOString());
   assert.match(user, /（22時05分の時点。0時までの分は入っていない）/);
+});
+
+// 12/20 から、日報は0時すぎに前の日の分を書く（22時に書くと、夜に公開・投稿した作品の訪問が入らなかったため。12/20 に運営者が決めた）
+test("日報: その日が終わってから書くとき（0時すぎに前の日の分）は、確定の数字だと書く", () => {
+  const { user } = diaryPrompt("2020-03-17", plan(false, { prediction: { visits: 10, conversions: 1 } }), new Date("2020-03-17T15:10:00.000Z"));
+  assert.match(user, /（その日の確定の数字）/);
+  assert.doesNotMatch(user, /0時までの分は入っていない/);
+});
+
+test("まとめ: その日（日本時間）の出来事だけを数え、見出しにその日の日付を出す", () => {
+  const id = project("まとめの作品", "spread", true);
+  db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'publish', 'm', '2020-03-17 10:00:00')").run(id); // 日本時間 3/17 19時
+  db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'publish', 'm', '2020-03-17 16:00:00')").run(id); // 日本時間 3/18 1時
+  const d17 = buildDigest("2020-03-17");
+  assert.match(d17, /1日のまとめ\*\*（2020\/03\/17）/);
+  assert.match(d17, /・公開: まとめの作品\n/);
+  assert.match(buildDigest("2020-03-16"), /・公開: なし/);
+});
+
+test("まとめ: 0時すぎに前の日の分を1回だけ送る。送った日より前の日は送らない", async () => {
+  const keep = { url: process.env.NOTIFY_WEBHOOK_URL, fetch: globalThis.fetch, s: getSettings() };
+  const sent: string[] = [];
+  process.env.NOTIFY_WEBHOOK_URL = "https://discord.example/webhook";
+  globalThis.fetch = (async (_u: string | URL | Request, init?: RequestInit) => { sent.push(String(init?.body ?? "")); return new Response("ok", { status: 200 }); }) as typeof fetch;
+  saveSettings({ lastDigest: "2020-03-16", dailyReport: false });
+  try {
+    await maybeDailyDigest("2020-03-17");
+    assert.equal(sent.length > 0, true);
+    assert.match(sent.join(""), /2020\/03\/17/);
+    assert.equal(getSettings().lastDigest, "2020-03-17");
+    const n = sent.length;
+    await maybeDailyDigest("2020-03-17");
+    await maybeDailyDigest("2020-03-16");
+    assert.equal(sent.length, n);
+  } finally {
+    globalThis.fetch = keep.fetch;
+    if (keep.url === undefined) delete process.env.NOTIFY_WEBHOOK_URL; else process.env.NOTIFY_WEBHOOK_URL = keep.url;
+    saveSettings({ lastDigest: keep.s.lastDigest, dailyReport: keep.s.dailyReport });
+  }
+});
+
+test("日報: 朝の予想がない日も、実測の数字と確定・途中の注記を渡す（PR #499 の ai-review の指摘）", () => {
+  const { user } = diaryPrompt("2020-03-17", plan(false), new Date("2020-03-17T15:10:00.000Z"));
+  assert.match(user, /朝の予想: なし（実測 訪問\d+人・登録\/利用\d+人（その日の確定の数字））/);
+});
+
+test("日報: その日のうちに書いた途中の日報は確定とみなさない。書いた時刻のない前の日報は確定とみなす（PR #499 の ai-review の指摘）", () => {
+  const put = (day: string, at?: string) => db().prepare("INSERT INTO daily_reports (day, model_id, content, note_title, note_body, images) VALUES (?, 'm', ?, '', '', '[]') ON CONFLICT(day) DO UPDATE SET content = excluded.content")
+    .run(day, JSON.stringify({ headline: "h", did: [], learned: [], failed: [], tomorrow: "", numbers: { done: 0, total: 0, visits: 1, conversions: 1, predictedVisits: null, predictedConversions: null, bottleneck: "b", ...(at ? { at } : {}) } }));
+  put("2020-04-01", "2020-04-01T05:00:00.000Z"); // 日本時間 4/1 14時（その日のうち）
+  assert.equal(diaryFinal("2020-04-01"), false);
+  put("2020-04-01", "2020-04-01T15:05:00.000Z"); // 日本時間 4/2 0時5分
+  assert.equal(diaryFinal("2020-04-01"), true);
+  put("2020-04-02");
+  assert.equal(diaryFinal("2020-04-02"), true);
+  assert.equal(diaryFinal("2020-04-03"), false);
 });

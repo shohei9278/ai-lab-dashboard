@@ -397,7 +397,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <div className="text-sm font-medium">スマホへの1日のまとめ</div>
             <p className="text-xs text-muted">
               {notifyReady ? "✓ 送り先が入っています。" : "送り先が入っていないため、送られません（.env.local に NOTIFY_WEBHOOK_URL を入れて、サーバーを再起動してください。手順は docs/SETUP-NOTIFY.md）。"}
-              毎晩22時以降に日報を書いて、新しい案件・公開・判断・投稿・失敗・あなたの確認待ち・費用と一緒に送ります。
+              毎日、日付が変わったあと（0時すぎ）に前の日の日報を書いて、その日の新しい案件・公開・判断・投稿・失敗・あなたの確認待ち・費用と一緒に送ります。
             </p>
             <div className="flex flex-wrap items-end gap-3">
               <TestNotify disabled={!notifyReady} />
@@ -529,7 +529,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" className="mt-1" checked={v.dailyReport} onChange={(e) => set("dailyReport", e.target.checked)} />
               <span>
-                毎晩の日報（22時以降に、その日の結果を書く）
+                毎日の日報（0時すぎに、前の日の結果を書く）
                 <span className="block text-xs text-muted">1日 約10〜20円です。「日報とつぶやき」の画面で見られます。</span>
               </span>
             </label>
