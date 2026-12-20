@@ -3,6 +3,7 @@ import { getLp, supabase } from "@/lib/supabase";
 import { isBotUa } from "@/lp/botUa";
 import { depthValueOk } from "@/lp/playDepth";
 import { parseToolError } from "@/lp/toolErrors";
+import { lpEventsMissing } from "@/lp/lpEventsMissing";
 
 // ページの中での動き（GA に送るのと同じイベント）を記録する。公開中の、今の版だけを数える
 // play_time・results・result_kinds は、遊びの深さ（超えた区切りの秒・回・種類の数。lp/playDepth.ts）
@@ -23,7 +24,8 @@ export async function POST(req: Request) {
   const { error } = await supabase()
     .from("lp_events")
     .upsert({ slug, version: lp.version, visitor_id: visitorId, name, detail }, { onConflict: "slug,version,visitor_id,name,detail,day", ignoreDuplicates: true });
-  // 表をまだ作っていないときは、黙って捨てる（GA には送られている）
-  if (error) return NextResponse.json({ ok: false }, { status: /lp_events/.test(error.message) ? 200 : 500 });
+  // 表をまだ作っていないときだけ、黙って捨てる（GA には送られている）。表の決まりで断られたなどは 500 にする
+  // （前は、エラーの文に lp_events が入るだけで 200 で捨てていて、表の決まりが遊びの深さ・ツールのエラーを断っているのに気づけなかった。提案箱 #265）
+  if (error) return NextResponse.json({ ok: false }, { status: lpEventsMissing(error) ? 200 : 500 });
   return NextResponse.json({ ok: true });
 }
