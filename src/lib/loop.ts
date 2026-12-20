@@ -16,6 +16,7 @@ import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
 import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, hitLesson, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { addDays } from "./dayContext";
+import { afterSplitText, splitAfterRethink, type SplitPost } from "./postSplit";
 import { HIT_UPDATE_SCENE, hitUpdateDue, hitUpdateEligible, hitUpdateInstruction, hitUpdateSystemFor, hitUpdateUser, isHitUpdateAnswer, trimHitUpdate, type HitUpdateAnswer, type HitUpdateCard, type HitUpdateIdea } from "./hitUpdate";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
@@ -3048,6 +3049,7 @@ export function judgePrompt(p: ProjectRow, trigger: JudgeTrigger = "visits") {
     .map((x) => `${x.platform} ${x.n}件（訪問${x.v}・成果${x.cv}）`).join(" / ") || "まだなし";
   const thing = isTool ? "ツールか紹介ページ" : "LP";
   // 集客を見直したあとの効果が分かるように、見直す前と後の数字を分ける（訪問は日ごとの記録なので、見直した日の分は「後」に入れる）
+  // 「後」の訪問は、見直した後に出した投稿から・見直す前の投稿から・それ以外に分けて出す（見直す前の投稿からの流入を、見直しの効果と読み違えないため。提案箱 #260）
   const since = p.growth_focus_at;
   const split = (() => {
     if (!since) return "";
@@ -3056,9 +3058,10 @@ export function judgePrompt(p: ProjectRow, trigger: JudgeTrigger = "visits") {
     const before = sum(all.rows.filter((r) => r.day < day));
     const after = sum(all.rows.filter((r) => r.day >= day));
     const rate = (x: { v: number; c: number }) => (x.v ? `${((x.c / x.v) * 100).toFixed(1)}%` : "—");
-    const postsAfter = (db().prepare("SELECT COUNT(*) AS n, COALESCE(SUM(visits), 0) AS v, COALESCE(SUM(conversions), 0) AS cv FROM sns_posts WHERE project_id = ? AND status = 'posted' AND posted_at >= ?").get(p.id, since) as { n: number; v: number; cv: number });
+    const posts = db().prepare("SELECT platform, COALESCE(angle, substr(text, 1, 30)) AS angle, posted_at, COALESCE(visits, 0) AS visits, COALESCE(conversions, 0) AS conversions, day_counts FROM sns_posts WHERE project_id = ? AND status = 'posted' ORDER BY id").all(p.id) as SplitPost[];
+    const parts = splitAfterRethink(since, day, { visits: after.v, conversions: after.c }, posts);
     const days = Math.max(0, Math.floor(daysSinceUtc(since)));
-    return `\n最後に集客を見直してから ${days}日（${day}〜）:\n- 見直す前: 訪問 ${before.v}人 / ${c.noun} ${before.c}人 / ${c.rate} ${rate(before)}\n- 見直した後: 訪問 ${after.v}人 / ${c.noun} ${after.c}人 / ${c.rate} ${rate(after)}\n- 見直した後のSNSへの投稿: ${postsAfter.n}件（訪問${postsAfter.v}・成果${postsAfter.cv}）\n見直しの効果は「見直した後」の数字で判断する。見直した後の訪問がまだ少なければ、効果は判断できない（collect も考える）。`;
+    return `\n最後に集客を見直してから ${days}日（${day}〜）:\n- 見直す前: 訪問 ${before.v}人 / ${c.noun} ${before.c}人 / ${c.rate} ${rate(before)}\n- 見直した後（日付で切った全体）: 訪問 ${after.v}人 / ${c.noun} ${after.c}人 / ${c.rate} ${rate(after)}\n${afterSplitText(parts, c.noun)}\n見直しの効果は「見直した後に出した投稿から」の数字で判断する。「見直す前に出した投稿から」の訪問は、前の届け方の効果が続いているもので、見直しの効果ではない。見直した後に出した投稿からの訪問がまだ少なければ、見直しの効果は判断できない（collect も考える）。`;
   })();
   // 回数の上限で選べないもの（集客の見直し・様子を見る・自動の改善。12/5 に運営者が決めた）
   const capped = cappedChoices(p, s);
