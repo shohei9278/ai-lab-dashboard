@@ -6,7 +6,7 @@ import { createClient } from "@supabase/supabase-js";
 import { dataDir, db, getSettings, type ProjectRow } from "./db";
 import { attributePosts } from "./sns";
 import { channelDays, channelStats, hostOf } from "./channels";
-import { checkToolErrors } from "./funnel";
+import { checkToolErrors, notifyPlayDepthMissing } from "./funnel";
 import { autoRollback } from "./rollback";
 import { jstToday, logEvent } from "./loop";
 import { addDays } from "./dayContext";
@@ -365,6 +365,12 @@ export async function syncRealMetrics(): Promise<{ projects: number; visits: num
       syncChannels(p, views, funnelEvents, conv);
       visits += views.length;
       signups += conv.length;
+    }
+    // 遊びの深さの記録が届いていないツールがあれば、1日1回知らせる（提案箱 #265）
+    try {
+      notifyPlayDepthMissing(today);
+    } catch (e) {
+      logEvent(null, "system", "play-depth-missing-error", `遊びの深さの記録の見張りでエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
   } finally {
     // 途中で止まっても、取り込めた分は書き出す
