@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { buildDigest, maybeDailyDigest } from "../src/lib/notify";
+import { buildDigest, diaryFinal, maybeDailyDigest } from "../src/lib/notify";
 import { diaryNumbers, diaryPrompt, type DiaryContent } from "../src/lib/diary";
 import { pauseRuleFor, recordPauseProjects, recordPauseRule, type PlanRow } from "../src/lib/plan";
 import { jstDay } from "../src/lib/sns";
@@ -195,4 +195,21 @@ test("まとめ: 0時すぎに前の日の分を1回だけ送る。送った日�
     if (keep.url === undefined) delete process.env.NOTIFY_WEBHOOK_URL; else process.env.NOTIFY_WEBHOOK_URL = keep.url;
     saveSettings({ lastDigest: keep.s.lastDigest, dailyReport: keep.s.dailyReport });
   }
+});
+
+test("日報: 朝の予想がない日も、実測の数字と確定・途中の注記を渡す（PR #499 の ai-review の指摘）", () => {
+  const { user } = diaryPrompt("2020-03-17", plan(false), new Date("2020-03-17T15:10:00.000Z"));
+  assert.match(user, /朝の予想: なし（実測 訪問\d+人・登録\/利用\d+人（その日の確定の数字））/);
+});
+
+test("日報: その日のうちに書いた途中の日報は確定とみなさない。書いた時刻のない前の日報は確定とみなす（PR #499 の ai-review の指摘）", () => {
+  const put = (day: string, at?: string) => db().prepare("INSERT INTO daily_reports (day, model_id, content, note_title, note_body, images) VALUES (?, 'm', ?, '', '', '[]') ON CONFLICT(day) DO UPDATE SET content = excluded.content")
+    .run(day, JSON.stringify({ headline: "h", did: [], learned: [], failed: [], tomorrow: "", numbers: { done: 0, total: 0, visits: 1, conversions: 1, predictedVisits: null, predictedConversions: null, bottleneck: "b", ...(at ? { at } : {}) } }));
+  put("2020-04-01", "2020-04-01T05:00:00.000Z"); // 日本時間 4/1 14時（その日のうち）
+  assert.equal(diaryFinal("2020-04-01"), false);
+  put("2020-04-01", "2020-04-01T15:05:00.000Z"); // 日本時間 4/2 0時5分
+  assert.equal(diaryFinal("2020-04-01"), true);
+  put("2020-04-02");
+  assert.equal(diaryFinal("2020-04-02"), true);
+  assert.equal(diaryFinal("2020-04-03"), false);
 });

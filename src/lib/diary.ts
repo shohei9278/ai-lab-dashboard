@@ -2,7 +2,7 @@ import { callJson, isObj, isStr } from "./ai";
 import { db, getSettings } from "./db";
 import { logEvent } from "./loop";
 import { modelInfo } from "./models";
-import { maybeDailyDigest } from "./notify";
+import { DIGEST_WAIT_UNTIL_HOUR, diaryFinal, maybeDailyDigest } from "./notify";
 import { AIMS, isAim } from "./aims";
 import { BOTTLENECK_LABEL, TASK_KIND_LABEL, dayActuals, dayTopText, pauseRuleFor, planFor, planProgress, type PlanContent, type PlanRow } from "./plan";
 import { jstDay } from "./sns";
@@ -112,7 +112,7 @@ ${madeLines.join("\n") || "（なし）"}
 予定: ${g.done}/${g.total}件 済み（失敗${g.failed}・見送り${g.skipped}・承認待ち${g.held}）
 ${g.tasks.map((t) => `- ${t.at_time} ${TASK_KIND_LABEL[t.kind]}${t.platform ? `(${t.platform})` : ""}「${(t.angle ?? "").slice(0, 60)}」→ ${t.status}`).join("\n")}
 目標と実測: ${g.goals.map((x) => `${x.metric} ${x.actual}/${x.target}`).join("・") || "なし"}
-朝の予想: ${g.prediction ? `訪問${g.prediction.visits}人・登録/利用${g.prediction.conversions}人 → 実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人（${asOf}）` : "なし"}${dayTopText(day)}
+朝の予想: ${g.prediction ? `訪問${g.prediction.visits}人・登録/利用${g.prediction.conversions}人 → 実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人（${asOf}）` : `なし（実測 訪問${g.actual.visits}人・登録/利用${g.actual.conversions}人（${asOf}））`}${dayTopText(day)}
 
 今日の出来事:
 ${events.map((e) => `- ${e.message.slice(0, 140)}`).join("\n") || "（なし）"}
@@ -162,23 +162,30 @@ export async function createDiary({ force = false, day = jstDay() }: { force?: b
 // 毎日、日付が変わったあと（日本時間の0時すぎ）に1回: 前の日の日報を書いて、そのまま前の日のまとめとして Discord に送る
 // 前は22時に書いていて、夜に公開・投稿した作品の22時以降の訪問が入らなかった（12/17 は日報195人・確定566人。12/20 に運営者が決めた）
 // 見回りは数字の取り込み（syncAndJudge）のあとにこれを呼ぶので、前の日の数字は確定してから書く
+// 日報を待つ締め切り（2時）を過ぎていたら、日報を書く前にまとめを送る（日報の AI の返事を待って、まとめが遅れないように。PR #499 の ai-review の指摘）
 export async function maybeNightlyReport(now = Date.now()) {
   const day = jstDay(new Date(now - 86_400_000));
+  const sendDigest = async () => {
+    try {
+      await maybeDailyDigest(day);
+    } catch (e) {
+      logEvent(null, "system", "notify-error", `1日のまとめを送れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+    }
+  };
+  const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo", hour: "numeric", hourCycle: "h23" }).format(new Date(now)));
+  if (hour >= DIGEST_WAIT_UNTIL_HOUR) await sendDigest();
   await writeDiaryIfDue(day);
-  try {
-    await maybeDailyDigest(day);
-  } catch (e) {
-    logEvent(null, "system", "notify-error", `1日のまとめを送れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
-  }
+  await sendDigest();
 }
 
+// その日が終わってから書いた日報がなければ書く。画面から頼んでその日のうちに書いた途中の日報は、確定の数字で書き直す（PR #499 の ai-review の指摘）
 async function writeDiaryIfDue(day: string) {
   const s = getSettings();
-  if (!s.dailyReport || s.killSwitch || !planFor(day) || db().prepare("SELECT 1 FROM daily_reports WHERE day = ?").get(day)) return;
+  if (!s.dailyReport || s.killSwitch || !planFor(day) || diaryFinal(day)) return;
   // 失敗した直後は、1時間あけてから試す
   if (db().prepare("SELECT 1 FROM events WHERE kind = 'diary-error' AND at >= datetime('now', '-1 hours')").get()) return;
   try {
-    await createDiary({ day });
+    await createDiary({ day, force: true });
   } catch (e) {
     logEvent(null, "system", "diary-error", `${day} の日報を書けませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
   }

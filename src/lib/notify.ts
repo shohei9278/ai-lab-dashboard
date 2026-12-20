@@ -26,6 +26,14 @@ export const DIGEST_WAIT_UNTIL_HOUR = 2;
 const DIARY_URL = `${DASHBOARD_URL}/diary`;
 const jstNow = () => new Date(Date.now() + 9 * 3_600_000);
 const diaryOf = (day: string) => db().prepare("SELECT model_id, content FROM daily_reports WHERE day = ?").get(day) as { model_id: string; content: string } | undefined;
+// その日が終わってから書いた（確定の数字の）日報があるか。画面から頼んで、その日のうちに書いた途中の日報は数えない（PR #499 の ai-review の指摘）
+// 書いた時刻（numbers.at）を残す前の日報は、書き直さないよう、確定とみなす
+export function diaryFinal(day: string): boolean {
+  const row = diaryOf(day);
+  if (!row) return false;
+  const at = (JSON.parse(row.content) as DiaryContent).numbers?.at;
+  return !at || jstDay(new Date(at)) > day;
+}
 
 // その日の日報の見出し・やったこと・明日のこと（残りはリンク先で読む）
 function diaryLines(day: string): string[] {
@@ -111,7 +119,7 @@ export async function maybeDailyDigest(day: string) {
   if (s.lastDigest && s.lastDigest >= day) return;
   // 日報を書けなかったときは1時間後に書き直すので、それを待つ。DIGEST_WAIT_UNTIL_HOUR 時を過ぎたら日報なしで送る
   const waiting = jstNow().getUTCHours() < DIGEST_WAIT_UNTIL_HOUR;
-  if (s.dailyReport && !s.killSwitch && planFor(day) && !diaryOf(day) && waiting) return;
+  if (s.dailyReport && !s.killSwitch && planFor(day) && !diaryFinal(day) && waiting) return;
   await sendNotify(buildDigest(day));
   saveSettings({ lastDigest: day });
 }
