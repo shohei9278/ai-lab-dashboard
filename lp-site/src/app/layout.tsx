@@ -43,7 +43,7 @@ window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);
         <ExcludedNotice />
         {children}
         <footer className="border-t border-line px-4 py-6 text-center text-xs text-muted">
-          運営: {SITE_NAME}・<Link href="/privacy" className="underline">プライバシーポリシー</Link>
+          運営: {SITE_NAME}・<Link href="/about" className="underline">このサイトについて</Link>・<Link href="/about#contact" className="underline">お問い合わせ</Link>・<Link href="/privacy" className="underline">プライバシーポリシー</Link>
         </footer>
       </body>
     </html>

@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
-import { listPages } from "@/lib/supabase";
+import Link from "next/link";
+import { listGuides, listPages } from "@/lib/supabase";
+import { guidePath } from "@/lp/guide";
 import { PageGrid } from "./PageGrid";
 import { ToolList } from "./ToolList";
 import { SITE_NAME } from "@/lib/site";
@@ -14,7 +16,7 @@ export const metadata: Metadata = {
 };
 
 export default async function Home() {
-  const { tools, lps } = await listPages();
+  const [{ tools, lps }, guides] = await Promise.all([listPages(), listGuides()]);
   return (
     <main className="mx-auto max-w-4xl px-4 py-12">
       <h1 className="text-2xl font-bold">{SITE_NAME}</h1>
@@ -26,6 +28,17 @@ export default async function Home() {
         <p className="mt-1 text-sm text-ink-2">登録なしで使えます。</p>
         {tools.length ? <ToolList tools={tools} /> : <p className="mt-4 text-ink-2">今はご案内できるツールがありません。</p>}
       </section>
+      {guides.length > 0 && (
+        <section className="mt-12" aria-labelledby="guides">
+          <h2 id="guides" className="text-lg font-bold">遊び方・解説</h2>
+          <p className="mt-1 text-sm text-ink-2">遊ぶ前に、遊び方やコツを読みたい方はこちら。</p>
+          <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm">
+            {guides.map((g) => (
+              <li key={g.slug}><Link href={guidePath(g.slug)} className="underline">{g.title}</Link></li>
+            ))}
+          </ul>
+        </section>
+      )}
       {lps.length > 0 && (
         <section className="mt-12">
           <h2 className="text-lg font-bold">事前登録を受付中</h2>

@@ -13,7 +13,7 @@ export default async function Privacy() {
   return (
     <main className="mx-auto max-w-2xl space-y-6 px-4 py-12 text-sm leading-relaxed">
       <h1 className="text-xl font-bold">プライバシーポリシー</h1>
-      <p>{SITE_NAME}（以下「当方」）は、事前登録ページで取得する個人情報を、次のとおり取り扱います。</p>
+      <p>{SITE_NAME}（以下「当方」）は、このサイト（ツールのページと事前登録のページ）で取得する情報を、次のとおり取り扱います。</p>
 
       <Section title="1. 取得する情報">
         <ul className="ml-5 list-disc">
@@ -82,7 +82,7 @@ export default async function Privacy() {
       </Section>
 
       <p className="text-muted">制定日: {POLICY_UPDATED}</p>
-      <p className="text-muted">改定日: 2026年11月30日（寸法などを保存して URL から呼び出せるツールについて追記。11月29日に、AI が答えるツールと、みんなの結果を共有するツール、外部のサービスのデータを使うツールについて追記）</p>
+      <p className="text-muted">改定日: 2026年12月20日（このポリシーが、ツールのページを含むサイト全体に当てはまることを書き出しに明記。11月30日に、寸法などを保存して URL から呼び出せるツールについて追記。11月29日に、AI が答えるツールと、みんなの結果を共有するツール、外部のサービスのデータを使うツールについて追記）</p>
     </main>
   );
 }

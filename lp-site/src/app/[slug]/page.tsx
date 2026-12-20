@@ -21,6 +21,7 @@ import { ResultSheet } from "./ResultSheet";
 import { pickOthers } from "@/lp/categories";
 import { APPLE_ICON_SIZE, appShortName } from "@/lp/toolApp";
 import { AddToHome } from "./AddToHome";
+import { guidePath, hasGuide } from "@/lp/guide";
 
 export const dynamic = "force-dynamic";
 
@@ -124,6 +125,7 @@ export default async function LpPage({ params }: { params: Promise<{ slug: strin
                 home: (
                   <>
                     <AddToHome title={lp.title} />
+                    {hasGuide(lp.content) && <><Link href={guidePath(lp.slug)} className="underline">遊び方・解説</Link>{" ・ "}</>}
                     <Link href="/?s=related" className="underline">{SITE_NAME} のほかのツールを見る</Link>
                     {" ・ "}
                     <Link href="/privacy" className="underline">プライバシーポリシー</Link>

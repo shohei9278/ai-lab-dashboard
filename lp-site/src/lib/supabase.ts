@@ -13,6 +13,7 @@ import { normalizeLp, type Lp } from "@/lp/content";
 import { withPlays } from "@/lp/playsLabel";
 import { toolAiSpecOf, type ToolAiSpec } from "@/lp/toolAi";
 import { toolApiSpecOf } from "@/lp/toolApi";
+import { hasGuide } from "@/lp/guide";
 
 export type LpRow = { slug: string; project_id: number; version: number; title: string; content: Lp; status: "published" | "closed" };
 
@@ -41,6 +42,23 @@ export async function listPages(): Promise<{ tools: ListedPage[]; lps: ListedPag
   if (lps.error) throw lps.error;
   const toolRows = (tools.data ?? []) as unknown as ListedPage[];
   return { tools: withPlays(toolRows, await playStatsBySlug(toolRows.map((t) => t.slug))), lps: (lps.data ?? []) as unknown as ListedPage[] };
+}
+
+// 遊び方・解説のページがある、公開中のツール（サイトマップとトップの一覧用。lp/guide.ts の hasGuide と同じ決まりで選ぶ）
+// ツール本体の HTML は重いので読まず、決まりに要る部分だけを読む。読めないときは空にする（サイトマップ・一覧そのものは止めない）
+export async function listGuides(): Promise<{ slug: string; title: string }[]> {
+  try {
+    const { data, error } = await supabase().from("lps")
+      .select("slug, title, short:content->short, steps:content->steps, features:content->features, faq:content->faq")
+      .eq("status", "published").not("content->tool", "is", null).order("project_id", { ascending: false });
+    if (error || !data) return [];
+    const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+    return (data as { slug: string; title: string; short: unknown; steps: unknown; features: unknown; faq: unknown }[])
+      .filter((r) => hasGuide({ tool: { html: "", shareText: "" }, short: r.short === true, steps: arr(r.steps), features: arr(r.features), faq: arr(r.faq) }))
+      .map((r) => ({ slug: r.slug, title: r.title }));
+  } catch {
+    return [];
+  }
 }
 
 // ツールごとの遊んだ人数（lp_stats）。一覧に出すツールの slug だけを、分けて読む（Supabase が一度に返す数の上限で切られないように。PR #483 の ai-review の指摘）
