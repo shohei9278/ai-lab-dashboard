@@ -2695,8 +2695,12 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   // 目的は書き直す前の説明のまま見て、今回の修正指示で変えた所はずれとみなさず、指示の範囲を超えて目的が変わっている・説明がツールと食い違っていれば止める
   const tool = await buildTool(p, `p${p.id}-v${version}`, opts.keepTool ? undefined : opts.instruction, before?.tool?.html, opts.toolHtml, images, opts.keepTool ? undefined : opts.solution);
   // 書き直した説明を保存するのは、ツールのチェックに指摘が残らなかったときだけ（指摘があれば、目的のずれか説明の食い違いかを分けられないので、前の説明のまま）
+  // 指摘が残ったときは、版に下書きとして残し、運営者が公開を承認してこの版が公開されたら説明にする（12/20 に運営者が決めた。applySolutionDraft。
+  // #107 は説明が2つ前の操作のまま止まり、毎回、紹介ページが古い説明と食い違うと指摘され、公開の判断待ちに回り続けていた）
   const solution = opts.solution && tool.review.ok ? opts.solution : undefined;
-  if (opts.solution && !solution) logEvent(p.id, "system", "solution-update", "作った側が書き直した案件の説明は、ツールのチェックで指摘が残ったので保存しませんでした（前の説明のまま）");
+  const solutionDraft = opts.solution && !solution && opts.solution !== p.solution ? opts.solution : null;
+  // 下書きを残したときだけ、公開したら書き換えると書く（書き直した説明が今の説明と同じなら、何も残さない。PR #497 の ai-review の指摘）
+  if (solutionDraft) logEvent(p.id, "system", "solution-update", "作った側が書き直した案件の説明は、ツールのチェックで指摘が残ったので、まだ保存していません（前の説明のまま。運営者が公開を承認してこの版が公開されたら、書き直した説明にします）");
   // 紹介ページ・まわりのページを作るときは、書き直した説明を使う（保存するのは版を保存するとき）
   if (solution) p = { ...p, solution };
   // 紹介ページの文は、ツールができてから書く（ツールの中の、うまくいかないときの文言をよくある質問に反映するため）
@@ -2757,8 +2761,8 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   conn.transaction(() => {
     const oldSolution = solution ? (conn.prepare("SELECT solution FROM projects WHERE id = ?").pluck().get(p.id) as string) : null;
     conn.prepare("UPDATE projects SET lp = ?, lp_version = ?, solution = COALESCE(?, solution), updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(lp), version, solution ?? null, p.id);
-    conn.prepare("INSERT INTO lp_versions (project_id, version, lp, note, review, author_model, test, tool_model, tool_rewrites) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(p.id, version, JSON.stringify(lp), opts.note, JSON.stringify(review), getSettings().loopModel, JSON.stringify(tool.test), tool.model, tool.rewrites);
+    conn.prepare("INSERT INTO lp_versions (project_id, version, lp, note, review, author_model, test, tool_model, tool_rewrites, solution_draft) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(p.id, version, JSON.stringify(lp), opts.note, JSON.stringify(review), getSettings().loopModel, JSON.stringify(tool.test), tool.model, tool.rewrites, solutionDraft);
     if (solution && oldSolution !== solution) logEvent(p.id, "ai", "solution-update", `案件の説明を、第${version}版のツールに合わせて書き換えました（前: ${(oldSolution ?? "").replace(/\s+/g, " ").slice(0, 80)}…）`);
   })();
   const shot = firstShotNote(tool.test);
@@ -4441,6 +4445,34 @@ async function decidePublishTimeIn(p: ProjectRow, ask: typeof callJson, nowMs: n
   }
 }
 
+// 公開した版に、作った側が書き直した案件の説明の下書き（チェックに指摘が残ったので保存しなかったもの）があれば、説明にする（12/20 に運営者が決めた）
+// 公開したのが今の版のときだけ（前の版に戻したときに、古い下書きで書き換えない）。使った下書きは消す（同じ版を出し直しても、2回は書き換えない）
+export function applySolutionDraft(projectId: number, version: number): boolean {
+  const conn = db();
+  return conn.transaction(() => {
+    const p = conn.prepare("SELECT solution, lp_version FROM projects WHERE id = ?").get(projectId) as { solution: string; lp_version: number } | undefined;
+    if (!p || p.lp_version !== version) return false;
+    const draft = conn.prepare("SELECT solution_draft FROM lp_versions WHERE project_id = ? AND version = ?").pluck().get(projectId, version) as string | null | undefined;
+    if (!draft) return false;
+    conn.prepare("UPDATE lp_versions SET solution_draft = NULL WHERE project_id = ? AND version = ?").run(projectId, version);
+    if (draft === p.solution) return false;
+    conn.prepare("UPDATE projects SET solution = ?, updated_at = datetime('now') WHERE id = ?").run(draft, projectId);
+    logEvent(projectId, "system", "solution-update", `運営者が公開を承認した第${version}版に合わせて、作った側が書き直した案件の説明に書き換えました（前: ${(p.solution ?? "").replace(/\s+/g, " ").slice(0, 80)}…）`);
+    return true;
+  })();
+}
+
+// 公開できたあと、説明の書き換えの前に止まったときのために、見回りで、公開中の今の版に残った下書きを説明にする（PR #497 の ai-review の指摘）
+export function applyPendingSolutionDrafts(): number {
+  const ids = db().prepare(
+    `SELECT p.id, p.lp_version FROM projects p JOIN lp_versions v ON v.project_id = p.id AND v.version = p.lp_version
+     WHERE p.public_slug IS NOT NULL AND p.public_version = p.lp_version AND v.solution_draft IS NOT NULL`,
+  ).all() as { id: number; lp_version: number }[];
+  let n = 0;
+  for (const r of ids) if (applySolutionDraft(r.id, r.lp_version)) n++;
+  return n;
+}
+
 // 公開の承認・自動改善のあと: 公開用サイトにLPを載せる。設定がなければ手動公開の前提で記録だけ残す
 export async function announcePublish(projectId: number) {
   const p = getProject(projectId)!;
@@ -4449,6 +4481,7 @@ export async function announcePublish(projectId: number) {
     if (await publishLp(p)) {
       logEvent(projectId, "system", "publish", `第${p.lp_version}版の${p.kind === "tool" ? "ツール" : "LP"}を公開しました: ${publicUrl(projectId) ?? slugOf(projectId)}`);
       db().prepare("UPDATE projects SET published_at = COALESCE(published_at, datetime('now')) WHERE id = ?").run(projectId);
+      applySolutionDraft(projectId, p.lp_version);
       // 初めて公開したときは、企画で決めた最初の届け方を、運営者がやること（提案箱）に入れる
       // フォロワーがほぼいない自動投稿だけでは、判断に必要な訪問が集まらないため
       // ねらいが「広がる」の案件は、初めて公開したときに、投稿に使う遊ぶ様子の動画を裏で作っておく
