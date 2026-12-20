@@ -4,7 +4,7 @@ import { DiaryTabs } from "@/components/LabTabs";
 import { ShowMore } from "@/components/ShowMore";
 import { getSettings } from "@/lib/db";
 import { modelInfo } from "@/lib/models";
-import { listDiaries, type DiaryContent, type DiaryRow } from "@/lib/diary";
+import { diaryNumbers, listDiaries, type DiaryContent, type DiaryRow } from "@/lib/diary";
 import { WriteDiary } from "./DiaryActions";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +21,8 @@ function Diary({ d }: { d: DiaryRow }) {
   const c = JSON.parse(d.content) as DiaryContent;
   const m = modelInfo(d.model_id);
   const n = c.numbers;
+  const v = diaryNumbers(d);
+  const w = v.written;
   return (
     <article className="card space-y-3 p-4">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -28,7 +30,8 @@ function Diary({ d }: { d: DiaryRow }) {
         <span className="text-xs" style={{ color: `var(--series-${m.provider})` }}>担当 {m.label}</span>
         <span className="text-xs text-ink-2">ネック: {n.bottleneck}</span>
         <span className="num ml-auto text-xs text-ink-2">
-          予定 {n.done}/{n.total}件・訪問 {n.visits}人{n.predictedVisits !== null ? `（予想 ${n.predictedVisits}人）` : ""}・登録/利用 {n.conversions}人
+          予定 {n.done}/{n.total}件・訪問 {v.visits}人{n.predictedVisits !== null ? `（予想 ${n.predictedVisits}人）` : ""}・登録/利用 {v.conversions}人
+          {w && <span className="block text-muted">（日報を書いた{w.hour !== null ? `${w.hour}時台の` : ""}時点では 訪問{w.visits}人・登録/利用{w.conversions}人）</span>}
         </span>
       </div>
       <h2 className="font-bold">{c.headline}</h2>

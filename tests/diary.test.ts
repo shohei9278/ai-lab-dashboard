@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { diaryPrompt } from "../src/lib/diary";
+import { diaryNumbers, diaryPrompt, type DiaryContent } from "../src/lib/diary";
 import { pauseRuleFor, recordPauseProjects, recordPauseRule, type PlanRow } from "../src/lib/plan";
 import { jstDay } from "../src/lib/sns";
 
@@ -124,4 +124,35 @@ test("計画: recordPauseRule は日付ごとに残し、同じ日は同じか�
   recordPauseRule({ reason: "r14s", spread_on_pause: false, hot: false, passed: false }, "2000-01-14");
   assert.deepEqual(pauseRuleFor("2000-01-14"), { reason: "r14p", spread_on_pause: true, hot: false, passed: true });
   noRule();
+});
+
+// 日報は22時に書いた時点の訪問・利用を保存する。夜に公開した作品の訪問は22時以降に集まるので、翌日以降は確定の数字を出し、書いた時点の数字を添える（提案箱 #259。12/17 は日報が195人、確定は566人）
+test("日報: 書いたあとに同じ日の訪問が増えたら、翌日以降は確定の数字を出し、書いた時点の数字も添える。今日は保存した数字のまま", () => {
+  const day = "2020-03-17";
+  const pid = project("夜の公開", "spread", true);
+  db().prepare("INSERT INTO metrics (project_id, day, visits, signups, source) VALUES (?, ?, 195, 10, 'real')").run(pid, day);
+  const numbers: DiaryContent["numbers"] = { done: 1, total: 1, visits: 195, conversions: 10, predictedVisits: 180, predictedConversions: null, bottleneck: "届く", at: "2020-03-17T13:05:00.000Z" };
+  const row = { day, created_at: "2020-03-17 13:05:00", content: JSON.stringify({ headline: "", did: [], learned: [], failed: [], tomorrow: "", numbers }) };
+  // 書いた時点と同じなら、添えない
+  assert.deepEqual(diaryNumbers(row, "2020-03-18"), { visits: 195, conversions: 10, written: null });
+  // 22時以降に訪問が増えた（metrics は同じ日の行が増える・上書きされる）
+  db().prepare("UPDATE metrics SET visits = 566, signups = 522 WHERE project_id = ? AND day = ?").run(pid, day);
+  assert.deepEqual(diaryNumbers(row, "2020-03-18"), { visits: 566, conversions: 522, written: { visits: 195, conversions: 10, hour: 22 } });
+  // 今日の日報は今までどおり
+  assert.deepEqual(diaryNumbers(row, day), { visits: 195, conversions: 10, written: null });
+  // 書いた時刻を残す前の日報は、行を作った時刻で代える
+  const old = { ...row, content: JSON.stringify({ headline: "", did: [], learned: [], failed: [], tomorrow: "", numbers: { ...numbers, at: undefined } }) };
+  assert.equal(diaryNumbers(old, "2020-03-18").written?.hour, 22);
+});
+
+test("日報: プロンプトの「朝の予想 → 実測」に、書いた時刻と0時までの分は入っていないことを書く", () => {
+  const { user } = diaryPrompt(jstDay(), plan(false, { prediction: { visits: 10, conversions: 1 } }));
+  assert.match(user, /朝の予想: 訪問10人・登録\/利用1人 → 実測 訪問\d+人・登録\/利用\d+人（\d{2}時\d{2}分の時点。0時までの分は入っていない）/);
+});
+
+test("日報: プロンプトの時刻と、保存する書いた時刻は、AIを呼ぶ前の同じ時点のもの（PR #496 の ai-review の指摘）", () => {
+  const now = new Date("2020-03-17T13:05:00.000Z");
+  const { user, at } = diaryPrompt(jstDay(), plan(false, { prediction: { visits: 10, conversions: 1 } }), now);
+  assert.equal(at, now.toISOString());
+  assert.match(user, /（22時05分の時点。0時までの分は入っていない）/);
 });
