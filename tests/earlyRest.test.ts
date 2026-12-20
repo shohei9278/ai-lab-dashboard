@@ -19,15 +19,16 @@ const metrics = (id: number, visits: number, plays = 0, shares = 0) =>
   db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, date('now'), ?, ?, ?, 0, 'real', 1)").run(id, visits, plays, shares);
 const stage = (id: number) => getProject(id)!.stage;
 
-test("早めのお休み: 動画付きの X の投稿を2回出し、出してから1日たってもどれも訪問5人未満で、起点からの訪問も少なければ、判定の日より前でもお休みにする", async () => {
+test("早めの撤退: 動画付きの X の投稿を2回出し、出してから1日たってもどれも訪問5人未満で、起点からの訪問も少なければ、判定の日より前でも撤退にする（12/20 からお休みでなく撤退。全自動でなければ撤退の判断を人に回す）", async () => {
   const id = add(2);
   post(id, 40, 2);
   post(id, 30, EARLY_REST_POST_VISITS - 1);
   metrics(id, 6, 2);
   assert.match(earlyRestReason(getProject(id)!) ?? "", /動画付きの X の投稿を2回出したが、1件あたりの訪問がいちばん多くても4人（5人未満）で、判定の起点からの訪問も6人だった/);
   assert.equal(await maybeAutoJudge(id), true);
-  assert.equal(stage(id), "hold");
-  assert.match(getProject(id)!.hold_reason ?? "", /「広がる」の早めの判断/);
+  assert.equal(stage(id), "deciding");
+  assert.match(db().prepare("SELECT reason FROM approvals WHERE project_id = ? AND status = 'pending'").pluck().get(id) as string, /「広がる」の早めの判断/);
+  assert.equal(getProject(id)!.spread_hit, null); // 外れとは数えない
 });
 
 test("早めのお休み: 次のときは見送る（判定の日まで待つ）", async () => {

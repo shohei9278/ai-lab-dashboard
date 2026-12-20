@@ -126,29 +126,29 @@ test("シリーズの元: reason の最初の #番号", () => {
   assert.equal(seriesParentOf(null), null);
 });
 
-test("シリーズの枠: 「広がる」が上限でも、落ちてきた当たりのシリーズだけ、当たり1件につき1件作れる（空き待ちのお休みより先）", () => {
+test("シリーズの枠: 「広がる」が1日の上限でも、落ちてきた当たりのシリーズだけ、当たり1件につき1件作れる（「広がる」の集客中の上限は12/20 になくした）", () => {
   reset();
   const s = getSettings();
-  saveSettings({ spreadMaxLive: 1 });
+  saveSettings({ spreadPerDay: 1 });
   try {
     const today = jstToday();
     const down = add({ hit: true });
     visit(down, addDays(today, -5), 1000);
-    // 当たりは「広がる」の判定で当たったが、まだ育てる段階に入っていない（集客中に数える）ので、上限1件が埋まっている
-    assert.match(aimBlocks({ daily: true }).spread ?? "", /集客中の上限（1件）/);
+    // 今日もう1件、ふつうの「広がる」を作ったので、1日の上限が埋まっている
+    add({ createdDaysAgo: 0 });
+    assert.match(aimBlocks({ daily: true }).spread ?? "", /もう1件作りました/);
     // ふつうのアイデア出しは、シリーズのために「広がる」を開けない（シリーズは、シリーズだけのアイデア出しで作る。makeSeriesNow）
     const gate = createGate({ daily: true });
     // シリーズでない案は止める
-    assert.match(gate("spread", "新しい遊び") ?? "", /集客中の上限/);
+    assert.match(gate("spread", "新しい遊び") ?? "", /もう1件作りました/);
     // ほかの当たりのシリーズを名乗っても通さない
-    assert.match(gate("spread", "#9999 のシリーズ") ?? "", /集客中の上限/);
+    assert.match(gate("spread", "#9999 のシリーズ") ?? "", /もう1件作りました/);
     // 落ちてきた当たりのシリーズは1件だけ通す
     assert.equal(gate("spread", `#${down} のシリーズ。外野手のフライ`), null);
     assert.match(gate("spread", `#${down} のシリーズ。捕手`) ?? "", /シリーズは、今回もう1件作りました/);
-    // 運営者が手で出すアイデア出し（毎日の自動でない）では、シリーズを特別扱いしない（PR #440 の ai-review の指摘）
-    assert.match(createGate()("spread", `#${down} のシリーズ。外野手のフライ`) ?? "", /集客中の上限/);
-    // ふつうの枠に空きがあっても、同じ当たりの2件目のシリーズは作らない。シリーズでない案は空きを使う
-    saveSettings({ spreadMaxLive: 5 });
+    // 運営者が手で出すアイデア出し（毎日の自動でない）は、1日の上限でも止めない（「広がる」には集客中の上限もない）
+    assert.equal(createGate()("spread", `#${down} のシリーズ。外野手のフライ`), null);
+    // 1日の上限に空きがあっても、同じ当たりの2件目のシリーズは作らない。シリーズでない案は空きを使う
     const roomy = createGate();
     saveSettings({ spreadPerDay: 5 });
     const daily = createGate({ daily: true });
@@ -158,11 +158,11 @@ test("シリーズの枠: 「広がる」が上限でも、落ちてきた当た
     // シリーズは「広がる」の1日の上限に数えない（ふつうの新作を止めない。PR #440 の ai-review の指摘）
     saveSettings({ spreadPerDay: 1 });
     add({ reason: `#${down} のシリーズ。外野手`, createdDaysAgo: 0, publishedDaysAgo: 0 });
-    assert.equal(spreadMadeToday(), 0);
+    assert.equal(spreadMadeToday(), 1);
     // 案を選んでから作るまでの間に同じ当たりのシリーズができていたら、ふつうの枠に回さずに止める（PR #440 の ai-review の指摘）
     assert.match(createGate({ daily: true })("spread", `#${down} のシリーズ。捕手`) ?? "", /シリーズは、もう作りました/);
   } finally {
-    saveSettings({ spreadMaxLive: s.spreadMaxLive, spreadPerDay: s.spreadPerDay });
+    saveSettings({ spreadPerDay: s.spreadPerDay });
   }
 });
 
@@ -184,13 +184,8 @@ test("枠の数え方: 判断待ち（人の承認を待つ段階）も、作っ
   add({ stage: "deciding", aim: "useful" });
   const c = slotCounts();
   assert.deepEqual([c.spread, c.making.spread, c.normal, c.making.normal], [2, 1, 1, 1]);
-  const s = getSettings();
-  saveSettings({ spreadMaxLive: 2 });
-  try {
-    assert.match(aimBlocks().spread ?? "", /集客中1件・作っている途中・判断待ち1件で、集客中の上限（2件）/);
-  } finally {
-    saveSettings({ spreadMaxLive: s.spreadMaxLive });
-  }
+  // 「広がる」には集客中の上限がない（12/20 に運営者が決めた）
+  assert.equal(aimBlocks().spread, undefined);
 });
 
 test("作ったシリーズの判定: まだ作ると決めていない推しは数えず、決めた推しは決めた時刻で数える（PR #440 の ai-review の指摘）", () => {
@@ -284,10 +279,10 @@ test("シリーズの区切り: 元の当たりの3割に届かなかったシ�
   assert.equal(seriesRefusal(`#${s2} のシリーズ。線審`, today), null);
 });
 
-test("シリーズの区切り: 学んだ新作は、ふつうの枠で作る（「広がる」の上限を開けない）", () => {
+test("シリーズの区切り: 学んだ新作は、ふつうの枠で作る（「広がる」の1日の上限を開けない）", () => {
   reset();
   const s = getSettings();
-  saveSettings({ spreadMaxLive: 1 });
+  saveSettings({ spreadPerDay: 1 });
   try {
     const today = jstToday();
     const root = add({ hit: true, stage: "continued" });
@@ -297,10 +292,12 @@ test("シリーズの区切り: 学んだ新作は、ふつうの枠で作る（
     // 元の当たりの3割（300人）に届かなかったので、学んだ新作を頼む
     visit(s2, addDays(today, -5), 200);
     assert.equal(seriesDue(today).find((d) => d.id === s2)?.kind, "learn");
-    assert.match(aimBlocks({ daily: true }).spread ?? "", /集客中の上限/);
-    assert.match(createGate({ daily: true })("spread", `#${s2} から学んだ。打撃`) ?? "", /集客中の上限/);
+    // 今日もう1件、ふつうの「広がる」を作ったので、1日の上限が埋まっている
+    add({ createdDaysAgo: 0 });
+    assert.match(aimBlocks({ daily: true }).spread ?? "", /もう1件作りました/);
+    assert.match(createGate({ daily: true })("spread", `#${s2} から学んだ。打撃`) ?? "", /もう1件作りました/);
   } finally {
-    saveSettings({ spreadMaxLive: s.spreadMaxLive });
+    saveSettings({ spreadPerDay: s.spreadPerDay });
   }
 });
 
@@ -381,7 +378,7 @@ test("シリーズの区切り: 当たらなかったシリーズも、公開か
 test("シリーズの区切り: 作品数の上限はない（4作目のシリーズの案も作れる。12/18 に運営者が決めた）。シリーズには100人の下限を当てない（PR #444 の ai-review の指摘）", () => {
   reset();
   const s = getSettings();
-  saveSettings({ spreadMaxLive: 10, spreadPerDay: 10 });
+  saveSettings({ spreadPerDay: 10 });
   try {
     const today = jstToday();
     const root = add({ hit: true, stage: "continued" });
@@ -401,7 +398,7 @@ test("シリーズの区切り: 作品数の上限はない（4作目のシリ�
     assert.equal(d?.kind, "learn");
     assert.match(d?.why ?? "", /いちばん多い日（訪問80人）が、元の当たり #\d+（1000人）の30%に届かなかった/);
   } finally {
-    saveSettings({ spreadMaxLive: s.spreadMaxLive, spreadPerDay: s.spreadPerDay });
+    saveSettings({ spreadPerDay: s.spreadPerDay });
   }
 });
 

@@ -255,21 +255,21 @@ test("案を選ぶルーティン: 選んでいる間に設定をオフにした
 });
 
 test("案を選ぶルーティン: 枠がいっぱいで取り置いた会議の案は、枠が空いたら選び直す。新しい取り置きで置き換え、3日たったら捨てる", async () => {
-  // D だけ「広がる」（枠を閉じたまま）。ほかは「役に立つ」
-  const held = (title: string) => ({ ...ctx(), kept: [] as string[], count: 1, candidates: ctx().candidates.map((c) => ({ ...c, idea: { ...c.idea, title: `${c.idea.title}（${title}）`, ...(c.label === "D" ? { aim: "spread" } : {}) } as unknown as Idea, avg: c.label === "C" ? 8 : c.label === "D" ? 9 : 6 })) });
-  saveSettings({ maxLive: 0, spreadMaxLive: 0 }); // 枠がいっぱい
+  // どれも「役に立つ」（「広がる」には集客中の上限がないので、枠では止まらない。12/20 に運営者が決めた）
+  const held = (title: string) => ({ ...ctx(), kept: [] as string[], count: 1, candidates: ctx().candidates.map((c) => ({ ...c, idea: { ...c.idea, title: `${c.idea.title}（${title}）` } as unknown as Idea, avg: c.label === "C" ? 8 : c.label === "D" ? 9 : 6 })) });
+  saveSettings({ maxLive: 0 }); // 枠がいっぱい
   const a = holdSelectJob(held("1回目"), scoring);
   const b = holdSelectJob(held("2回目"), scoring);
   assert.equal(selectJob(a)!.status, "gone"); // 新しい取り置きで置き換え
   await autoSelectRoutine();
   assert.equal(selectJob(b)!.status, "held"); // まだ枠がない
-  saveSettings({ maxLive: 100, spreadMaxLive: 0 }); // 「広がる」以外の枠が空いた
+  saveSettings({ maxLive: 100 }); // 「広がる」以外の枠が空いた
   assert.equal(releaseHeld(), b);
   const j = selectJob(b)!;
   assert.equal(j.status, "waiting"); // ルーティンにつながっているので、選んでもらう
   const after = JSON.parse(j.ctx) as { kept: string[]; candidates: { label: string }[] };
-  assert.deepEqual(after.kept, ["C"]); // 作れるねらいの案から、点の高い順に候補（D は点が高いが「広がる」の枠が閉じている）
-  assert.ok(!after.candidates.some((c) => c.label === "D")); // ルーティンが選ぶ対象にも入れない
+  assert.deepEqual(after.kept, ["D"]); // 作れるねらいの案から、点の高い順に候補
+  assert.equal(after.candidates.length, 4);
   // 3日たった取り置きは捨てる
   const c = holdSelectJob(held("3回目"), scoring);
   db().prepare("UPDATE select_jobs SET created_at = datetime('now', '-4 days') WHERE id = ?").run(c);

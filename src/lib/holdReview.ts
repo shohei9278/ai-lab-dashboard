@@ -22,17 +22,23 @@ type Review = { decision: "resume" | "kill" | "wait"; reason: string };
 const isReview = (v: unknown): v is Review => isObj(v) && (v.decision === "resume" || v.decision === "kill" || v.decision === "wait") && isStr(v.reason) && !!v.reason.trim();
 
 // 集客中の空き（12/6 に運営者が決めた。お休みの見直しで1日に8件を戻し、集客中が19件に増えて、流入が分散していたため）
-// 戻すのは、その案件の種類（「広がる」かそれ以外か）の集客中の上限（設定の maxLive・spreadMaxLive）に空きがあるときだけ
+// 戻すのは、「広がる」以外の案件の集客中の上限（設定の maxLive）に空きがあるときだけ
 // 作っている途中・公開待ちの案件も数える（公開されたときに上限を超えないように。12/6 に運営者が決めた。loop.ts の slotCounts）
+// 「広がる」には上限がない（12/20 に運営者が決めた。1日に作る数の上限と、集客に出てから7日での撤退で、集客中の数は収まるため）
 export function liveRoom(p: Pick<ProjectRow, "aim">): { room: number; note: string } {
+  if (p.aim === "spread") return { room: Number.POSITIVE_INFINITY, note: "「広がる」の案件は、集客中の上限なし" };
   const s = getSettings();
   const c = slotCounts();
-  const kind = p.aim === "spread" ? "spread" : "normal";
-  const n = c[kind];
-  const making = c.making[kind];
-  const max = kind === "spread" ? s.spreadMaxLive : s.maxLive;
-  return { room: max - n, note: `集客中の${kind === "spread" ? "「広がる」" : "「広がる」以外"}の案件 ${n - making}件${making ? `・作っている途中・判断待ち ${making}件` : ""}・上限 ${max}件` };
+  const n = c.normal;
+  const making = c.making.normal;
+  return { room: s.maxLive - n, note: `集客中の「広がる」以外の案件 ${n - making}件${making ? `・作っている途中・判断待ち ${making}件` : ""}・上限 ${s.maxLive}件` };
 }
+
+// 「広がる」の自動のお休みをやめた日（12/20 に運営者が決めた）。日本時間の 12/20 0時（DB の時刻は UTC）より前からある「広がる」の再開日のないお休みは、
+// 見直しの日数を待たずに撤退にする（AI を呼ばない。撤退しても公開を残した作品は、眠っている作品の宣伝に入り、伸びたら自動で集客に戻る）。
+// 12/20 からあとに運営者が手でお休みにしたものは、ふだんの見直しのまま（PR #492 の ai-review の指摘）
+export const SPREAD_REST_ENDED_AT = "2026-12-19 15:00:00";
+const oldSpreadRest = (p: Pick<HeldRow, "aim" | "held_at">) => p.aim === "spread" && !!p.held_at && p.held_at < SPREAD_REST_ENDED_AT;
 // 空き待ちの期限（12/6 に運営者が決めた。お休み中は宣伝しないので数字が動かず、空きが出ないと空き待ちのまま残り続けるため）
 // 空き待ちになってから WAIT_MAX_DAYS 日たっても空きが出なければ、決まりで撤退にする（AI を呼ばない。撤退してもツールは公開のまま）
 export const WAIT_MAX_DAYS = 7;
@@ -129,8 +135,8 @@ function reviewPrompt(p: HeldRow, now: number): { system: string; user: string }
     system: `あなたは、集客をお休みにしたまま${UNDECIDED_HOLD_DAYS}日以上たった案件について、「集客に戻す」か「撤退する」かを決める担当です。お休みのままにする選択肢はありません。
 - resume: 集客に戻す。お休みにした理由がもう当てはまらず、戻せば結果が出る見込みが具体的にあるときだけ選ぶ（例: 季節や話題の時期が来た・来る、ほかの案件を優先するためのお休みで、数字はまだ判断できるほど集まっていない）
 - kill: 撤退する。結論を付けて終わりにし、教訓を残す。数字が少ないままでも、戻す具体的な理由がなければ kill を選ぶ（「届かなかった」として記録され、需要がないという結論にはしない）
-撤退しても、ブラウザの中だけで動くツールは公開のまま遊べる（宣伝・判断・改善だけを止める）。LP は受付を終える。
-いま集客中の案件が多いほど、戻す案件は絞る（集客の手は限られている）。${room.room > 0 ? `集客中の空きは${room.room}件（${room.note}）。` : `いまは集客中に空きがない（${room.note}）ので、resume は選べない。戻す具体的な理由がはっきりあるときだけ wait（空きができたら戻す）を選び、なければ kill を選ぶ。`}
+撤退しても、ツールは公開のまま遊べる（外部の API・記録を使うものを除く。宣伝・判断・改善だけを止める）。LP は受付を終える。
+いま集客中の案件が多いほど、戻す案件は絞る（集客の手は限られている）。${room.room === Number.POSITIVE_INFINITY ? `${room.note}。` : room.room > 0 ? `集客中の空きは${room.room}件（${room.note}）。` : `いまは集客中に空きがない（${room.note}）ので、resume は選べない。戻す具体的な理由がはっきりあるときだけ wait（空きができたら戻す）を選び、なければ kill を選ぶ。`}
 形式: {"decision":"${room.room > 0 ? "resume|kill" : "wait|kill"}","reason":"理由（数字やお休みの理由を引用して、1〜2文）"}`,
     user: `サービス: ${p.title}（対象: ${p.target}）
 形: ${KIND_LABEL[p.kind]} / ねらい: ${aim}
@@ -149,6 +155,12 @@ function reviewPrompt(p: HeldRow, now: number): { system: string; user: string }
 export async function applyHoldRule(p: HeldRow, now = Date.now()): Promise<"resume" | "kill" | "changed" | "waiting" | null> {
   if (!sameHold(p)) return "changed";
   const days = daysHeld(p, now);
+  if (oldSpreadRest(p)) {
+    const reason = "「広がる」の作品を集客お休みにする決まりをやめた（届かないときは撤退にし、公開を残した作品は眠っている作品の宣伝で拾う）";
+    logEvent(p.id, "system", "hold-review-rule", `お休みの見直し（${days}日）: ${reason}ので、撤退にします`);
+    await concludeOrAsk(p.id, `お休みの見直し（${days}日）: ${reason}`);
+    return "kill";
+  }
   const rule = ruleDecision(p, holdDue(p, now));
   // 撤退の決まりは、空き待ちのものにも効かせる（数字がはっきり悪くなったら終わりにする）
   if (rule?.decision !== "kill" && waitingRoom(p)) {

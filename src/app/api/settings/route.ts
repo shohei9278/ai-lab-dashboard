@@ -45,6 +45,7 @@ export async function POST(req: Request) {
   if (typeof body.fullAuto === "boolean") patch.fullAuto = body.fullAuto;
   if (typeof body.autoPublishTiming === "boolean") patch.autoPublishTiming = body.autoPublishTiming;
   if (typeof body.spreadOnPause === "boolean") patch.spreadOnPause = body.spreadOnPause;
+  if (typeof body.hitUpdate === "boolean") patch.hitUpdate = body.hitUpdate;
   if (typeof body.toolRoutineAuto === "boolean") patch.toolRoutineAuto = body.toolRoutineAuto;
   if (typeof body.toolRoutineFixHeld === "boolean") patch.toolRoutineFixHeld = body.toolRoutineFixHeld;
   if (typeof body.toolRoutineNormal === "boolean") patch.toolRoutineNormal = body.toolRoutineNormal;
@@ -102,7 +103,6 @@ export async function POST(req: Request) {
     ["dailyKeep", 1, 5],
     ["maxPending", 1, 50],
     ["maxLive", 1, 20],
-    ["spreadMaxLive", 1, 30],
     ["spreadPerDay", 0, 5],
     ["spreadJudgeDays", 1, 14],
     ["spreadHitPlays", 1, 100_000],

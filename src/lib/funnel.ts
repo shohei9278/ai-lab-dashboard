@@ -1,5 +1,6 @@
 import { db, type ProjectRow } from "./db";
 import { logEvent, projectTotals } from "./loop";
+import { notifyHuman } from "./liveNotify";
 import { CHANNEL_LABEL, channelSteps, maskChannels, type ChannelKey, type ChannelRow } from "./channels";
 import { jstDay } from "./sns";
 import { PLAY_TIME_MARKS, RESULT_MARKS, depthValueOk } from "../../lp-site/src/lp/playDepth";
@@ -49,6 +50,28 @@ export function checkToolErrors(p: ProjectRow): void {
   if (n <= (seen.v === v ? seen.n : 0)) return;
   db().prepare("UPDATE projects SET tool_errors_seen = ? WHERE id = ?").run(JSON.stringify({ v, n }), p.id);
   logEvent(p.id, "system", "tool-runtime-error", `公開中の第${v}版のツールで、来た人の画面でエラーが起きました（のべ${n}人: ${errs.slice(0, 3).map((e) => `${toolErrorLabel(e)} ${e.visitors}人`).join("・")}）`);
+}
+
+// 遊びの深さの記録が届いていないツール（提案箱 #265。公開サイトの表の決まりが遊びの深さを断っていて、どの作品も「遊び始めた 0人」だった）
+// 公開中の版で「ツールを操作した」が PLAY_DEPTH_MIN_USERS 人以上なのに、遊んだ時間（play_time）の記録が1件もないもの
+export const PLAY_DEPTH_MIN_USERS = 20;
+export function playDepthMissing(): { id: number; title: string; users: number }[] {
+  return db().prepare(
+    `SELECT p.id, p.title, (SELECT MAX(f.visitors) FROM lp_funnel f WHERE f.project_id = p.id AND f.version = COALESCE(p.public_version, p.lp_version) AND f.name = 'tool_use') AS users
+     FROM projects p WHERE p.kind = 'tool' AND p.demo = 0 AND p.public_slug IS NOT NULL
+       AND (p.stage NOT IN ('killed', 'rejected') OR (p.stage = 'killed' AND p.public_kept = 1))
+       AND NOT EXISTS (SELECT 1 FROM lp_funnel f WHERE f.project_id = p.id AND f.version = COALESCE(p.public_version, p.lp_version) AND f.name = 'play_time')`,
+  ).all().filter((r) => ((r as { users: number | null }).users ?? 0) >= PLAY_DEPTH_MIN_USERS) as { id: number; title: string; users: number }[];
+}
+// 取り込みのあとに呼ぶ。届いていないツールがあれば、1日に1回だけ経過に残して運営者に知らせる（AI は呼ばない）
+export function notifyPlayDepthMissing(today = jstDay()): boolean {
+  if (db().prepare("SELECT 1 FROM events WHERE kind = 'play-depth-missing' AND date(at, '+9 hours') = ?").get(today)) return false;
+  const missing = playDepthMissing();
+  if (!missing.length) return false;
+  const text = `遊びの深さの記録が届いていません: ${missing.slice(0, 5).map((m) => `#${m.id}「${m.title}」（操作 ${m.users}人・遊び始めた 0人）`).join("、")}${missing.length > 5 ? ` ほか${missing.length - 5}件` : ""}。公開サイトの Supabase の lp_events の表の決まり（supabase/schema.sql の「追加（遊びの深さ・ツールのエラー）」）を確かめてください`;
+  logEvent(null, "system", "play-depth-missing", text.slice(0, 500));
+  notifyHuman(text);
+  return true;
 }
 
 // 遊びの深さ: 来た人1人あたり、どれだけ遊んだか（来た人数に左右されない、面白さの目安）
@@ -232,20 +255,26 @@ export const SPIKE_RATIO = 1.5;
 const CHANNEL_ORDER: ChannelKey[] = ["x", "threads", "bluesky", "index", "home", "search", "meta", "site", "direct"];
 const OTHER_HOSTS = 3;
 
-export function channelDayLine(day: string): string {
+// その日の流入元ごとの訪問者・利用（全案件の合計）。並びは決まった順で、ほかのサイトは訪問者の多い上位3件までサイト名を出し、残りは1行にまとめる
+// missing: 訪問のあった案件のうち、流入元の記録がない案件の数（ホームの「今日どこから来たか」と、毎日の計画の材料の channelDayLine で使う）
+export function channelDayRows(day: string): { rows: { label: string; visitors: number; conv: number }[]; missing: number } {
   const rows = db().prepare(
     "SELECT d.channel, d.host, SUM(d.visitors) AS v, SUM(d.conv) AS c FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day = ? GROUP BY d.channel, d.host",
   ).all(day) as { channel: ChannelKey; host: string; v: number; c: number }[];
+  const out = CHANNEL_ORDER.flatMap((k) => rows.filter((r) => r.channel === k).map((r) => ({ label: CHANNEL_LABEL[k], visitors: r.v, conv: r.c })));
+  const others = rows.filter((r) => r.channel === "other").sort((a, b) => b.v - a.v || a.host.localeCompare(b.host));
+  for (const r of others.slice(0, OTHER_HOSTS)) out.push({ label: `ほかのサイト（${r.host}）`, visitors: r.v, conv: r.c });
+  const rest = others.slice(OTHER_HOSTS);
+  if (rest.length) out.push({ label: `ほかのサイト（そのほか${rest.length}件）`, visitors: rest.reduce((n, r) => n + r.v, 0), conv: rest.reduce((n, r) => n + r.c, 0) });
+  return { rows: out, missing: missingChannelDays(day, day) };
+}
+
+export function channelDayLine(day: string): string {
+  const { rows, missing } = channelDayRows(day);
   // 訪問のあった案件のうち、流入元の記録がない案件があれば、全案件の内訳ではないと書く（一部だけ取り込まれた日を、全案件の内訳として読ませないため）
-  const missing = missingChannelDays(day, day);
   const note = missing ? `一部未集計（訪問のあった案件のうち${missing}件は流入元の記録がない。` : "";
   if (!rows.length) return missing ? `記録なし（訪問のあった案件${missing}件の流入元の記録がない）` : "記録なし";
-  const fmt = (label: string, v: number, c: number) => `${label} ${v}人（利用・登録${c}）`;
-  const parts = CHANNEL_ORDER.flatMap((k) => rows.filter((r) => r.channel === k).map((r) => fmt(CHANNEL_LABEL[k], r.v, r.c)));
-  const others = rows.filter((r) => r.channel === "other").sort((a, b) => b.v - a.v || a.host.localeCompare(b.host));
-  for (const r of others.slice(0, OTHER_HOSTS)) parts.push(fmt(`ほかのサイト（${r.host}）`, r.v, r.c));
-  const rest = others.slice(OTHER_HOSTS);
-  if (rest.length) parts.push(fmt(`ほかのサイト（そのほか${rest.length}件）`, rest.reduce((n, r) => n + r.v, 0), rest.reduce((n, r) => n + r.c, 0)));
+  const parts = rows.map((r) => `${r.label} ${r.visitors}人（利用・登録${r.conv}）`);
   return note ? `${note}以下は記録のある案件だけの合計で、全案件の内訳ではない）: ${parts.join(" / ")}` : parts.join(" / ");
 }
 

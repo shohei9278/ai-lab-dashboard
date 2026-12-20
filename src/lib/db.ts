@@ -1048,7 +1048,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "tool_errors_seen", "TEXT"], // 本番のツールのエラーを、どの版で何人まで知らせたか（{"v":版,"n":人数} の JSON。増えたときだけ知らせる）
   ["projects", "spread_hit", "INTEGER"], // 「広がる」の判定の結果（1 当たり / 0 当たらず。判定前は空）
   ["projects", "collect_count", "INTEGER NOT NULL DEFAULT 0"], // 続けると決める前に、AIが「様子を見る（collect）」を選んだ回数（loop.ts の MAX_COLLECT）
-  ["projects", "public_kept", "INTEGER NOT NULL DEFAULT 0"], // 撤退したが、ブラウザの中だけで動くツールなので公開のまま残した（1）。loop.ts の keepsPublicAfterEnd
+  ["projects", "public_kept", "INTEGER NOT NULL DEFAULT 0"], // 撤退したが、ツールなので公開のまま残した（1。外部の API・記録を使うものは閉じる）。loop.ts の keepsPublicAfterEnd
   ["projects", "spread_extended", "TEXT"], // 「広がる」の判定を、訪問が少ないので延ばしたときの、判定の起点（UTC の日時）。起点が変われば（判断・再開）また1回延ばせる（提案箱 #106）
   ["projects", "needs", "TEXT"], // じっくり案件で、作るのに要るもの（保存の場所・外部のAPI・AIなど。needs.ts の Need の JSON）。なければ空
   ["projects", "needs_done", "INTEGER NOT NULL DEFAULT 0"], // 要るものを人が用意した（「済み」）か。0 のあいだは、作り始める前に止めておく
@@ -1265,8 +1265,8 @@ export type Settings = {
   dailyKeep: number; // そのうち残す数
   maxPending: number; // 承認待ちがこの件数以上なら、自動アイデア出しを休む
   maxLive: number; // 集客中がこの件数以上なら、自動アイデア出しを休む（ねらいが「広がる」の案件は別に数える）
-  spreadMaxLive: number; // ねらいが「広がる」の案件を、同時に集客中にしておける数
   spreadPerDay: number; // ねらいが「広がる」の案件を、毎日の自動アイデア出しで1日に作る数の上限（0 なら作らない）
+  hitUpdate: boolean; // 当たった作品に、大きめの更新（遊び方の追加）を AI が考えてルーティンに作らせる（差し替えは運営者が遊んで決める。hitUpdate.ts。12/19 に運営者が決めた）
   spreadOnPause: boolean; // 朝会が「新しい案件づくりを休む」と決めた日も、「広がる」の案件は枠が空いていれば作る（当たりの兆しがある日は作らない。12/2 に運営者が決めた）
   spreadJudgeDays: number; // 「広がる」の案件を、公開（または前回の判断・再開）から何日で判定するか
   spreadHitPlays: number; // 「広がる」の当たりの基準: 遊んだ人の数（これ以上か、シェアが基準以上なら当たり）
@@ -1312,7 +1312,7 @@ export type Settings = {
   playVideoOnPublish: boolean;
   fullAuto: boolean; // 自動モードの案件は、公開・撤退も人の承認なしで行う（人はあとから見て印を付ける）
   autoPublishPerWeek: number; // 人の承認なしで新しく公開してよい件数（直近7日）
-  autoPublishTiming: boolean; // 全自動で初めて公開するとき、公開する時刻（8〜22時・48時間以内）を AI に決めさせる。オフならすぐ公開（12/2 に運営者が決めた）
+  autoPublishTiming: boolean; // 全自動で初めて公開するとき、公開する時刻（18〜22時・48時間以内）を AI に決めさせる。オフならすぐ公開（12/2 に運営者が決めた）
   autoPost: boolean; // 集客中の案件を、AIが X に自動で投稿する（X のAPIキーが必要）
   autoPostPerDay: number; // 自動投稿の上限（直近24時間）
   judgeAfterDays: number; // 訪問が少なくても、公開（または前の判断）からこの日数がたったらAIに判断させる
@@ -1419,8 +1419,8 @@ const DEFAULTS: Settings = {
   dailyKeep: 2,
   maxPending: 3,
   maxLive: 2,
-  spreadMaxLive: 7,
   spreadPerDay: 1,
+  hitUpdate: true,
   spreadOnPause: true,
   spreadJudgeDays: 3,
   spreadHitPlays: 20,
@@ -1449,7 +1449,7 @@ const DEFAULTS: Settings = {
 };
 
 const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
-const BOOL_KEYS = new Set(["spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
+const BOOL_KEYS = new Set(["hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {
   const rows = db().prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
@@ -1499,6 +1499,14 @@ export function monthSpendBreakdownUsd() {
   // 取り込んだ額が今月の分でなければ数えない（月が替わってから取り込み直すまで、前の月の分を足さない。PR #241 の ai-review の指摘）
   const site = st.usdJpy > 0 && st.toolAiMonth === jstMonth() ? st.toolAiMonthJpy / st.usdJpy : 0;
   return { eval: evalRow.s, loop: loopRow.s, site, total: evalRow.s + loopRow.s + site };
+}
+
+// 今日（日本時間）の AI 費用（ドル）。製品ループの呼び出しと基礎テスト（月の予算と同じ数え方）。
+// 公開サイトのツールがその場で呼んだ AI は、月の合計でしか取り込んでいないので入らない（toolAiSync.ts）
+export function todaySpendUsd(): number {
+  const evalRow = db().prepare(`SELECT COALESCE(SUM(actual_usd), 0) AS s FROM runs WHERE mock = 0 AND created_at >= ${JST_TODAY_START}`).get() as { s: number };
+  const loopRow = db().prepare(`SELECT COALESCE(SUM(cost_usd), 0) AS s FROM ai_calls WHERE at >= ${JST_TODAY_START}`).get() as { s: number };
+  return evalRow.s + loopRow.s;
 }
 
 // 今月の広告費（円）
@@ -1639,4 +1647,4 @@ export type LessonRow = { id: number; at: string; project_id: number | null; tex
 
 // 案件の段階: アイデア → LP作成 → 集客中 → 判断待ち → 継続 / 撤退（却下はアイデア段階で止めたもの）
 export type Stage = "idea" | "lp" | "live" | "hold" | "deciding" | "continued" | "killed" | "rejected"; // hold = 公開は続けるが、宣伝・判断・改善を止めている
-export type ApprovalKind = "idea" | "publish" | "decision" | "data" | "dev"; // data = じっくり案件のデータの確認 / dev = じっくり案件のツールを Claude Code で作る（開発待ち）
+export type ApprovalKind = "idea" | "publish" | "decision" | "data" | "dev" | "core"; // data = じっくり案件のデータの確認 / dev = じっくり案件のツールを Claude Code で作る（開発待ち） / core = AI が書いた当たりの芯の確認（loop.ts の askHitCore）

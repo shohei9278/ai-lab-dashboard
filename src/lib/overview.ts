@@ -1,4 +1,4 @@
-import { JST_TODAY_START, db, getSettings, jstThisMonth, monthAdSpendJpy, monthSpendBreakdownUsd, type ApprovalKind, type EventRow, type ProjectRow, type Stage } from "./db";
+import { JST_TODAY_START, db, getSettings, jstThisMonth, monthAdSpendJpy, monthSpendBreakdownUsd, todaySpendUsd, type ApprovalKind, type EventRow, type ProjectRow, type Stage } from "./db";
 import { NO_EXPIRE_KINDS, PUBLISH_FAILING_SQL, STUCK_SQL, buildingNow, projectTotals } from "./loop";
 import { maskEvents } from "./views";
 import { NEEDS_WAIT_SQL } from "./needs";
@@ -13,6 +13,7 @@ export const WAIT_LABEL: Record<ApprovalKind, { title: string; action: string }>
   decision: { title: "続ける・改善・撤退", action: "次にどうするか決める" },
   data: { title: "じっくり案件のデータ", action: "データが正しいか確かめる" },
   dev: { title: "じっくり案件の開発", action: "Claude Code で作って、ツールを入れる" },
+  core: { title: "当たった芯の確認", action: "AI が書いた芯が合っているか確かめる" },
 };
 
 export type WaitItem = {
@@ -104,7 +105,7 @@ export function overview() {
   const trend = rows.map((r) => {
     cv += r.visits;
     cs += r.signups;
-    return { day: r.day.slice(5), visits: cv, signups: cs };
+    return { day: r.day.slice(5), visits: cv, signups: cs, dayVisits: r.visits, daySignups: r.signups };
   });
   const now = new Date();
   const yesterday = new Date(now.getTime() - 86_400_000);
@@ -161,7 +162,9 @@ export function overview() {
     aiCallsMonth: aiRow.n,
     aiCallsToday: aiRow.today ?? 0,
     aiJpy: spend.total * s.usdJpy,
+    aiTodayJpy: todaySpendUsd() * s.usdJpy,
     adJpy: monthAdSpendJpy(),
+    adTodayJpy: (db().prepare("SELECT COALESCE(SUM(ad_spend_jpy), 0) AS s FROM metrics WHERE day = ?").get(localDay(now)) as { s: number }).s,
     stageCount,
     live,
     improving,

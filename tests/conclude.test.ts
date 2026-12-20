@@ -7,7 +7,6 @@ import { HOLD_REVIEWS_PER_DAY, UNDECIDED_HOLD_DAYS, WAIT_MAX_DAYS, holdsToReview
 import { LESSON_RETRIES_PER_DAY, MAX_COLLECT, slotCounts, MAX_RETHINK, cappedChoices, lessonsToRetry, UNCLOSED_SQL, UNREACHED_AUTO_KILL_DAYS, concludeOrAsk, concludeProject, getProject, judgePrompt, keepsPublicAfterEnd, retryMissingLessons, reviewAutoPublished, unreachedLongEnough } from "../src/lib/loop";
 import { resultNote } from "../src/lib/projectStatus";
 import { heldProjectsText } from "../src/lib/plan";
-import { restSpread } from "../src/lib/loop";
 
 // 案件に結論を付ける（12/5 に運営者が決めた）
 // - 撤退（結論）と公開の終了を切り分ける。ブラウザの中だけで動くツールは、撤退しても公開のまま
@@ -20,18 +19,25 @@ const row = (id: number) => getProject(id)!;
 const kinds = (id: number) => (db().prepare("SELECT kind FROM events WHERE project_id = ? ORDER BY id").all(id) as { kind: string }[]).map((r) => r.kind);
 saveSettings({ fullAuto: true });
 // 集客中の空きの決まり（liveRoom）は、下の「空き」のテストで確かめる。ほかのテストでは空きがある状態にする
-saveSettings({ maxLive: 1000, spreadMaxLive: 1000 });
+saveSettings({ maxLive: 1000 });
 const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
-test("ブラウザの中だけで動くツールだけ、撤退しても公開のまま残す", () => {
+test("ツールは、撤退しても公開のまま残す。外部の API・記録を使うツールと LP は閉じる（12/20 から、その場で AI・共有の保存を使うツールも残す）", () => {
   assert.equal(keepsPublicAfterEnd(row(add())), true);
   assert.equal(keepsPublicAfterEnd(row(add({ kind: "lp", lp: "{}" }))), false);
-  // その場で AI・外部の API・共有の保存・記録を使うツールは閉じる（要るもの・コードのどちらでも）
-  for (const html of ["labAi.ask()", "labApi.get()", "labShared.save()", "labRecord.add()"]) {
+  // 外部の API・記録を使うツールは閉じる（要るもの・コードのどちらでも）
+  for (const html of ["labApi.get()", "labRecord.add()"]) {
     assert.equal(keepsPublicAfterEnd(row(add({ lp: toolLp(`<script>${html}</script>`) }))), false, html);
   }
-  for (const kind of ["ai", "api", "store", "record"]) {
+  for (const kind of ["api", "record"]) {
     assert.equal(keepsPublicAfterEnd(row(add({ needs: JSON.stringify([{ kind, what: "x", why: "y" }]) }))), false, kind);
+  }
+  // その場で AI・みんなで共有する保存を使うツールは残す（#90 は共有の保存と AI を使っていて、撤退で閉じ、眠っている作品の宣伝に入らなかった）
+  for (const html of ["labAi.ask()", "labShared.save()"]) {
+    assert.equal(keepsPublicAfterEnd(row(add({ lp: toolLp(`<script>${html}</script>`) }))), true, html);
+  }
+  for (const kind of ["ai", "store"]) {
+    assert.equal(keepsPublicAfterEnd(row(add({ needs: JSON.stringify([{ kind, what: "x", why: "y" }]) }))), true, kind);
   }
   // 素材など、ブラウザの外の仕組みでない要るものなら残す
   assert.equal(keepsPublicAfterEnd(row(add({ needs: JSON.stringify([{ kind: "other", what: "x", why: "y" }]) }))), true);
@@ -96,18 +102,15 @@ test("再開日のないお休みは、7日たったものだけを古い順に 
 });
 
 test("朝の計画の材料: 集客お休みの案件を「人が決めたもの」とは書かず、お休みの理由（60文字まで）と見直しの日数の目安を添える（提案箱 #203）", () => {
-  const rested = add({ stage: "live" });
+  const rested = add({ stage: "hold" });
   const long = add({ stage: "hold" });
-  restSpread(rested, "「広がる」の判定: 3日で訪問2人で、訪問が少なく判断できなかった");
+  db().prepare("UPDATE projects SET hold_reason = ? WHERE id = ?").run("「広がる」の判定: 3日で訪問2人で、訪問が少なく判断できなかった", rested);
   db().prepare("UPDATE projects SET hold_reason = ? WHERE id = ?").run("あ".repeat(80), long);
   const text = heldProjectsText();
   assert.ok(!text.includes("人が決めたもの"));
   assert.ok(text.startsWith(`集客お休みの案件（宣伝も改善も予定に入れない。再開日がなければ、お休みから${UNDECIDED_HOLD_DAYS}日を目安にお休みの見直しが戻すか撤退かを決める。利用が0か利用率が目標の半分未満なら早めに撤退し、見直しの順番待ちで遅れることもある）`));
   assert.ok(text.includes(`#${rested} `) && text.includes("再開日なし・理由: 「広がる」の判定: 3日で訪問2人で、訪問が少なく判断できなかった"));
   assert.ok(text.includes(`理由: ${"あ".repeat(60)}）`) && !text.includes("あ".repeat(61)));
-  // 決まりで休ませた記録には、手で戻すのではなく、見直しが決めると出る
-  const msg = (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'hold' ORDER BY id DESC LIMIT 1").get(rested) as { message: string }).message;
-  assert.ok(!msg.includes("手で戻して") && msg.includes(`お休みから${UNDECIDED_HOLD_DAYS}日を目安に、お休みの見直しが集客に戻すか撤退かを決めます。利用が0か利用率が目標の半分未満なら早めに撤退し`));
   db().prepare("UPDATE projects SET stage = 'killed' WHERE id IN (?, ?)").run(rested, long);
 });
 

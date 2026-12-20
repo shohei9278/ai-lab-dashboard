@@ -3,7 +3,9 @@ import Link from "next/link";
 import { db, getSettings } from "@/lib/db";
 import { searchYen } from "@/lib/viralPosts";
 import { getModel, modelInfo } from "@/lib/models";
-import { CONV, autoPublishStats } from "@/lib/loop";
+import { CONV, SPREAD_MAX_LIVE_DAYS, autoPublishStats, jstToday, spreadLiveDays, spreadLiveResult, targetRate } from "@/lib/loop";
+import { channelDayRows } from "@/lib/funnel";
+import { spreadHitLine, spreadRateHitText } from "@/lib/judgeBasis";
 import { WAIT_LABEL, overview, waitingItems } from "@/lib/overview";
 import { SignupTrend } from "@/components/SignupTrend";
 import { costEfficiency } from "@/lib/cost";
@@ -90,16 +92,15 @@ export default async function Home() {
           value={`${o.todaySignups}人`}
           sub={<>前日比 {diff >= 0 ? "+" : ""}{diff}人・累計 {o.totalSignups}人</>}
         >
-          {/* どの案件で登録・利用があったかを、その場で分かるようにする */}
+          {/* どの案件で登録・利用があったかを、その場で分かるようにする（全部出す。前は3件までで「ほか◯件」だった。12/20 に運営者が決めた） */}
           {o.todayByProject.length > 0 && (
             <ul className="mt-2 space-y-0.5 border-t border-line pt-2 text-xs">
-              {o.todayByProject.slice(0, 3).map((p) => (
+              {o.todayByProject.map((p) => (
                 <li key={p.id} className="flex items-baseline gap-2">
                   <Link href={`/projects/${p.id}`} className="min-w-0 flex-1 truncate text-accent hover:underline">{p.title}</Link>
                   <span className="num shrink-0 text-ink-2">{CONV[p.kind].noun} {p.signups}人</span>
                 </li>
               ))}
-              {o.todayByProject.length > 3 && <li className="text-muted">ほか{o.todayByProject.length - 3}件</li>}
             </ul>
           )}
         </Stat>}
@@ -219,8 +220,8 @@ export default async function Home() {
       <div className="grid gap-4 lg:grid-cols-3">
         <section className="card p-4 lg:col-span-2">
           <Head
-            title="登録・利用の推移（累計）"
-            note={`${o.trendSimulated ? "シミュレーションの架空の数字を含みます。" : ""}点に合わせると訪問数も見られます。`}
+            title="登録・利用の推移"
+            note={`${o.trendSimulated ? "シミュレーションの架空の数字を含みます。" : ""}日ごとと累計を切り替えられます。点や棒に合わせると訪問数も見られます。`}
           />
           {o.trend.length ? (
             <SignupTrend data={o.trend} />
@@ -231,8 +232,17 @@ export default async function Home() {
         <section className="card p-4">
           <Head title="今月のお金" note="売上ではなく、この実験にかかった費用です。" />
           <div className="space-y-3 text-sm">
+            {/* 今日の分を先に、すぐ見えるようにする（12/20 に運営者が決めた。前は AIの成績の「費用の内訳」にしかなかった） */}
+            <div className="flex items-baseline justify-between rounded-lg bg-surface-2 px-3 py-2">
+              <span>今日</span>
+              <span className="num">
+                <span className="text-lg font-bold">{Math.round(o.aiTodayJpy + o.adTodayJpy).toLocaleString("ja-JP")}円</span>
+                <span className="ml-2 text-xs text-ink-2">AI {Math.round(o.aiTodayJpy).toLocaleString("ja-JP")}円・広告 {o.adTodayJpy.toLocaleString("ja-JP")}円</span>
+              </span>
+            </div>
+            <p className="-mt-2 text-xs text-muted">今日のAIには、公開サイトのツールがその場で呼んだ分は入りません（今月の合計には入ります）。</p>
             <div>
-              <div className="flex justify-between"><span>AI費用</span><span className="num">{Math.round(o.aiJpy).toLocaleString("ja-JP")}円</span></div>
+              <div className="flex justify-between"><span>AI費用（今月）</span><span className="num">{Math.round(o.aiJpy).toLocaleString("ja-JP")}円</span></div>
               <Meter value={budgetRatio} warn />
               <div className="num text-xs text-muted">上限 {s.monthlyBudgetJpy.toLocaleString("ja-JP")}円 の {pct(budgetRatio)}・月末の見込み 約{Math.round(bud.projected).toLocaleString("ja-JP")}円</div>
               <div className="mt-1 text-xs" style={{ color: bud.creativeOk && bud.newToday > 0 ? "var(--text-2)" : "var(--warning)" }}>
@@ -242,7 +252,7 @@ export default async function Home() {
               </div>
             </div>
             <div>
-              <div className="flex justify-between"><span>広告費</span><span className="num">{o.adJpy.toLocaleString("ja-JP")}円</span></div>
+              <div className="flex justify-between"><span>広告費（今月）</span><span className="num">{o.adJpy.toLocaleString("ja-JP")}円</span></div>
               <div className="num text-xs text-muted">1案件の上限 {s.adBudgetPerProjectJpy.toLocaleString("ja-JP")}円{hasSimulated ? "・シミュレーションの架空の金額を含む" : ""}</div>
             </div>
             {(() => {
@@ -260,6 +270,29 @@ export default async function Home() {
           </div>
         </section>
       </div>
+
+      {/* 集客中の作品の、当たりまでの進み具合と、今日どこから人が来たか（運営者だけ。12/20 に運営者が決めた） */}
+      {owner && (
+        <div className="grid gap-4 lg:grid-cols-3">
+          <section className="card p-4 lg:col-span-2">
+            <Head
+              title="集客中の作品の進み具合"
+              note={`「広がる」の作品は、集客に出てから${SPREAD_MAX_LIVE_DAYS}日で当たりの線（${spreadHitLine(s, true)}${spreadRateHitText(s, "利用率", Math.round(targetRate("tool", s) * 100))}）に届かなければ撤退になります。棒は遊んだ人の目安で、集客に出てからの数（公開サイトの中で回ってきた人を除く）です。当たりの条件を満たした作品には印を付けます。`}
+            />
+            <LiveProgress live={o.live.filter(({ p }) => !p.demo).map(({ p, t }) => {
+              if (p.aim === "spread" && !p.growth_phase) {
+                const r = spreadLiveResult(p, s);
+                return { id: p.id, title: p.title, kind: "spread" as const, plays: r.plays, days: spreadLiveDays(p) ?? 0, hit: r.hit };
+              }
+              return { id: p.id, title: p.title, kind: p.growth_phase ? ("grown" as const) : ("other" as const), plays: t.signups, days: 0, hit: false };
+            })} hitPlays={s.spreadHitPlays} />
+          </section>
+          <section className="card p-4">
+            <Head title="今日どこから来たか" note="全部の作品の、今日の訪問を流入元ごとに分けています（日本時間。取り込みのたびに更新）。" />
+            <TodayChannels data={channelDayRows(jstToday())} />
+          </section>
+        </div>
+      )}
 
       {/* ほかの画面へ（ホームは毎日の確認と判断だけにする） */}
       <nav aria-label="ほかの画面" className="card flex flex-wrap gap-x-4 gap-y-2 p-4 text-sm">
@@ -286,6 +319,81 @@ function Head({ title, note }: { title: string; note?: string }) {
     <div className="mb-3">
       <h2 className="font-bold">{title}</h2>
       {note && <p className="text-xs text-muted">{note}</p>}
+    </div>
+  );
+}
+
+// hit: 当たりの条件（遊んだ人・シェア・利用率。撤退の判定と同じ spreadLiveResult）を満たしているか
+type LiveRow = { id: number; title: string; kind: "spread" | "grown" | "other"; plays: number; days: number; hit: boolean };
+// 「広がる」の判定中の作品を、撤退の日に近い順に。当たって育てる段階の作品・ほかのねらいは、その下に名前と遊んだ人だけ
+function LiveProgress({ live, hitPlays }: { live: LiveRow[]; hitPlays: number }) {
+  if (!live.length) return <p className="text-sm text-ink-2">いま集客中の作品はありません。</p>;
+  const spread = live.filter((r) => r.kind === "spread").sort((a, b) => b.days - a.days || b.plays - a.plays);
+  const rest = live.filter((r) => r.kind !== "spread").sort((a, b) => b.plays - a.plays);
+  return (
+    <div className="space-y-3 text-sm">
+      {spread.length > 0 && (
+        <ul className="space-y-2.5">
+          {spread.map((r) => {
+            const left = SPREAD_MAX_LIVE_DAYS - r.days;
+            return (
+              <li key={r.id}>
+                <div className="flex items-baseline gap-2">
+                  <Link href={`/projects/${r.id}`} className="min-w-0 flex-1 truncate text-accent hover:underline">{r.title}</Link>
+                  <span className="num shrink-0 text-xs text-ink-2">遊んだ人 <b className="text-ink">{r.plays}</b>／{hitPlays}人</span>
+                </div>
+                <Meter value={hitPlays ? r.plays / hitPlays : 0} />
+                <div className="num text-xs" style={{ color: left <= 1 ? "var(--warning)" : "var(--text-2)" }}>
+                  集客に出てから{r.days}日・{left > 0 ? `あと${left}日で判定` : left === 0 ? "今日判定" : `判定の期限を${-left}日過ぎています（次の見回りで判定）`}
+                  {r.hit && <span className="ml-2 inline-block whitespace-nowrap rounded px-1.5 font-medium" style={{ background: "var(--surface-2)", color: "var(--good)" }}>当たりの条件を満たした</span>}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {rest.length > 0 && (
+        <div className={spread.length ? "border-t border-line pt-2" : ""}>
+          <div className="mb-1 text-xs text-muted">当たって育てる段階・ほかのねらい</div>
+          <ul className="space-y-0.5 text-xs">
+            {rest.map((r) => (
+              <li key={r.id} className="flex items-baseline gap-2">
+                <Link href={`/projects/${r.id}`} className="min-w-0 flex-1 truncate text-accent hover:underline">{r.title}</Link>
+                <span className="shrink-0 text-ink-2">{r.kind === "grown" ? "当たり" : "判定中"}</span>
+                <span className="num shrink-0 text-ink-2">累計 {r.plays}人</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 今日の流入元ごとの訪問（多い順に棒で）。取り込みの記録がない案件があれば、そう書く
+function TodayChannels({ data }: { data: { rows: { label: string; visitors: number; conv: number }[]; missing: number } }) {
+  const rows = [...data.rows].filter((r) => r.visitors > 0).sort((a, b) => b.visitors - a.visitors);
+  const max = Math.max(1, ...rows.map((r) => r.visitors));
+  return (
+    <div className="space-y-2 text-sm">
+      {rows.length === 0 ? (
+        <p className="text-ink-2">今日の流入元の記録はまだありません。</p>
+      ) : (
+        <ul className="space-y-2">
+          {rows.map((r) => (
+            <li key={r.label}>
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <span className="min-w-0 truncate">{r.label}</span>
+                <span className="num shrink-0 text-ink-2"><b className="text-ink">{r.visitors}</b>人・利用 {r.conv}</span>
+              </div>
+              <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-surface-2">
+                <div className="h-full rounded-full" style={{ width: `${(r.visitors / max) * 100}%`, background: "var(--accent)" }} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data.missing > 0 && <p className="text-xs text-muted">訪問のあった作品のうち{data.missing}件は、流入元の記録がまだありません（上の合計に入っていません）。</p>}
     </div>
   );
 }

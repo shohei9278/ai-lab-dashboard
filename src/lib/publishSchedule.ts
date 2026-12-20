@@ -1,9 +1,9 @@
 // 予約公開（12/2 に運営者が決めた）: 案件を初めて公開するとき、決めた時刻まで「作成」のまま待ち、5分ごとの見回りが公開する
 // - 運営者が公開を承認するときに時刻を決める・全自動の公開では AI が時刻を決める（設定の autoPublishTiming。オフならすぐ公開）
-// - 公開した直後の宣伝の投稿は、投稿してよい時間（日本時間の8〜22時）だけ（提案箱 #143。#85 が 23:58 に公開され、夜中に投稿が出た）
+// - 公開した直後の宣伝・当たった作品の更新のお知らせは、時刻にかかわらずその場で出す（12/20 に運営者が決めた。前は8〜22時だけで、夜中に承認した #102 の更新のお知らせが出なかった）
 // ここは時刻の計算だけ（AIもDBも使わない）。予約・公開は loop.ts の schedulePublish・publishScheduledDue
 
-// 投稿してよい時間（日本時間の時）
+// 計画の投稿の予定を置いてよい時間（日本時間の時。公開の予約とずらしたとき、その日のこの時間を過ぎたら予定から外す。shiftPostAroundPublishes）
 export const PUBLISH_HOURS = { from: 8, to: 22 } as const;
 // AI が決める初めての公開の時刻の範囲（日本時間の時）。人がよく見る夜に出す（12/16 に運営者が決めた。前は投稿してよい時間と同じ8〜22時で、次の作品は朝8時台に出やすかった）
 // ふつうの作品の初めての公開・当たりの次の作品の公開（loop.ts の decidePublishTime・publishStep・publishScheduledDue）で使う。運営者が時刻を決めるときは使わない
@@ -30,8 +30,6 @@ const nextWindow = (ms: number, w: Hours): number => {
   return d.getUTCHours() < w.from ? start : start + 86_400_000;
 };
 export const inPublishHours = (ms: number) => inHours(ms, PUBLISH_HOURS);
-// 次に投稿してよい時刻（今が8〜22時なら今。夜なら次の朝8時）
-export const nextPublishWindow = (ms: number): number => nextWindow(ms, PUBLISH_HOURS);
 // AI が決める公開の時間か・次にその時間になる時刻（今が18〜22時なら今。それ以外は次の18時）
 export const inAiPublishHours = (ms: number) => inHours(ms, AI_PUBLISH_HOURS);
 export const nextAiPublishWindow = (ms: number): number => nextWindow(ms, AI_PUBLISH_HOURS);

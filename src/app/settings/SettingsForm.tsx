@@ -119,7 +119,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <input type="checkbox" className="mt-1" checked={v.autoPublishTiming} onChange={(e) => set("autoPublishTiming", e.target.checked)} />
             <span>
               全自動で初めて公開するときは、公開する時刻を AI に決めさせる
-              <span className="block text-xs text-muted">チェックを通ったあと、軽い AI が、時間帯ごとの投稿の成績と対象読者から、8〜22時の間で48時間以内の時刻を決めて予約します（1回1円未満）。決めた時刻と理由は経過に残り、案件の画面で「今すぐ公開」「予約を取り消す」ができます。オフにすると、今までどおりすぐ公開します。改善した版の差し替えは、いつもすぐです。</span>
+              <span className="block text-xs text-muted">チェックを通ったあと、軽い AI が、時間帯ごとの投稿の成績と対象読者から、18〜22時の間で48時間以内の時刻を決めて予約します（1回1円未満）。決めた時刻と理由は経過に残り、案件の画面で「今すぐ公開」「予約を取り消す」ができます。オフにすると、今までどおりすぐ公開します。改善した版の差し替えは、いつもすぐです。</span>
             </span>
           </label>
         )}
@@ -160,7 +160,6 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
           <Field label="そのうち進める数（3社の合計から）"><input type="number" min={1} max={5} {...num("dailyKeep")} className={input} /></Field>
           <Field label="承認待ちの上限" note="これ以上たまっていたら、その日は休みます。"><input type="number" min={1} {...num("maxPending")} className={input} /></Field>
           <Field label="集客中の上限（「広がる」以外）" note="これ以上あれば、その日は「広がる」以外のねらいを出しません。"><input type="number" min={1} {...num("maxLive")} className={input} /></Field>
-          <Field label="「広がる」を同時に集客中にできる数" note="遊び・ネタの案件は、ほかと別に数えます。これ以上あれば「広がる」を出しません。"><input type="number" min={1} max={30} {...num("spreadMaxLive")} className={input} /></Field>
           <Field label="「広がる」を1日に作る数" note="毎日の自動アイデア出しで作る上限です（手で頼んだ分は数えますが、止めません）。0 で自動では作りません。"><input type="number" min={0} max={5} {...num("spreadPerDay")} className={input} /></Field>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={v.spreadOnPause} onChange={(e) => set("spreadOnPause", e.target.checked)} />
@@ -170,9 +169,9 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             </span>
           </label>
           <Field label="「広がる」を判定するまでの日数" note="公開（または前回の判断・再開）からこの日数で、遊んだ人・シェアの数と利用率を見ます（シェアの線が1以上なら、訪問が下の数以上で利用率が目標以上でも当たり。当たらなくても利用率が目標の半分以上なら、撤退にせず AI が判断します）。"><input type="number" min={1} max={14} {...num("spreadJudgeDays")} className={input} /></Field>
-          <Field label="「広がる」の当たり: 遊んだ人" note="これ以上なら当たり（シェアの線が1以上なら、シェアが下の数以上でも当たり。今の判断の流れで、続ける・育てるかを決めます）。届かず、利用率も目標の半分未満なら、撤退にして教訓を残します（目標の半分以上なら AI が判断します）（全自動の案件は承認なしで、それ以外は撤退の判断をあなたに回します。ブラウザの中だけで動くツールは、ページを公開したまま遊べます）。"><input type="number" min={1} {...num("spreadHitPlays")} className={input} /></Field>
+          <Field label="「広がる」の当たり: 遊んだ人" note="これ以上なら当たり（シェアの線が1以上なら、シェアが下の数以上でも当たり。今の判断の流れで、続ける・育てるかを決めます）。届かず、利用率も目標の半分未満なら、撤退にして教訓を残します（目標の半分以上なら AI が判断します）（全自動の案件は承認なしで、それ以外は撤退の判断をあなたに回します。ツールは、ページを公開したまま遊べます（外部の API・記録を使うものを除く））。"><input type="number" min={1} {...num("spreadHitPlays")} className={input} /></Field>
           <Field label="「広がる」の当たり: シェア" note="0 にすると、シェアも、訪問と利用率も当たりの線に使わず、遊んだ人だけで見ます（シェアは作品の種類で付きやすさが違うため。利用率が目標の半分以上なら AI が判断するのは同じです）"><input type="number" min={0} {...num("spreadHitShares")} className={input} /></Field>
-          <Field label="「広がる」を判定するのに要る訪問" note="判定の日に、判定の起点からの訪問がこの数に届かず、当たってもいなければ、判定を上の日数だけ1回延ばします（遊んだ人もシェアも0なら、延ばさずにお休みにします）。延ばしても届かなければ「訪問が少なく判断できなかった」として集客をお休みにし、外れには数えません（再開日のないお休みは、7日たったら集客に戻すか撤退かを決めます）。0 で延ばしません。"><input type="number" min={0} {...num("spreadMinVisits")} className={input} /></Field>
+          <Field label="「広がる」を判定するのに要る訪問" note="判定の日に、判定の起点からの訪問がこの数に届かず、当たってもいなければ、判定を上の日数だけ1回延ばします（遊んだ人もシェアも0なら、延ばさずに撤退にします）。延ばしても届かなければ「訪問が少なく判断できなかった」として撤退にし、外れには数えません。撤退してもページを公開したまま残した作品は、火曜と金曜の眠っている作品の宣伝に入り、伸びたら自動で集客に戻ります。どの判定でも、集客に出てから7日たって当たりの線に届いていなければ撤退にします。0 で延ばしません。"><input type="number" min={0} {...num("spreadMinVisits")} className={input} /></Field>
           <Field label="承認待ちの期限（日）" note="過ぎたら自動で見送りにします（公開中の案件は、公開中の版のまま集客を続けます）。じっくり案件の開発待ち（Claude Code で作る・直す）は、期限で見送りません。"><input type="number" min={1} {...num("staleDays")} className={input} /></Field>
           <Field label="じっくり案件（直近7日）" note="ツールを全部じっくり案件として作らないとき（ルーティンにつながっていない・下の「通常案件のツールも、ルーティンに作ってもらう」がオフ）に、ふつうのツールの制限を外して作り込む案件を、7日で何件まで作るか。0 で止めます。全部じっくり案件として作るとき（ルーティンにつながっていて、その設定がオン）は、この上限は使わず（0 でも止まりません）、下の開発待ちの上限で止めます。"><input type="number" min={0} max={7} {...num("deepPerWeek")} className={input} /></Field>
           <Field label="人の作業待ちの上限" note="外部のAPI・素材など、人が許す仕組みや、人が用意するものが要るじっくり案件を、同時に何件まで止めておくか（保存の場所・その場でAI・URLで呼び出せる記録だけが要る案件は止めずに作り、公開の前に人が確かめます）。これ以上あれば、そういう案件を新しく作りません。0 で作りません。"><input type="number" min={0} max={20} {...num("needsWaitMax")} className={input} /></Field>
@@ -203,6 +202,13 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <span>
               通常案件のツールも、ルーティンに作ってもらう
               <span className="block text-xs text-muted">新しいツールは、全部じっくり案件として、AIが「作り込む所」を書いた設計書を書いて開発待ちにし、ルーティンが作ります（フォント・人が入れる画像・長いコードが使え、大きなデータが要る案は先に人がデータを確かめます）。ツールを直すときも、だれが作ったツールでも、朝の計画や判断で決まった自動の改善も、ルーティンに頼みます（12/15 から。AIにツールのコードを1回で書き直させると品質が下がるため）。オフにすると、AIが選んだ案だけをじっくり案件にし、朝の計画・判断からのツールの自動の改善はしません。オフでもAIにツールのコードは書かせず、開発待ちにします。頼む数は、下の数の範囲です。</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={v.hitUpdate} onChange={(e) => set("hitUpdate", e.target.checked)} />
+            <span>
+              当たった作品に、大きめの更新を足す
+              <span className="block text-xs text-muted">当たった作品の訪問が落ち始めたときか、遊んだ人の声（外の声）が届いたときに、AIが足す遊び方（新しい種類・モード・場面など）を1つ決めて、ルーティンに作らせます（全体で1日1件まで・同じ作品は7日あける）。できたら「修正したツールに差し替える」の判断待ちに出るので、遊んで決めてください。承認して差し替わったら、お知らせを出し（自動投稿がオンなら、Threads・Bluesky と、Buffer につながっている X にその場で出す。X に出せなかったときは下書きを作る）、前の版と答え合わせをします。上の「通常案件のツールも、ルーティンに作ってもらう」がオフのときは動きません。</span>
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm">

@@ -1,8 +1,9 @@
 import { getSettings } from "./db";
 import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
+import { finishHitUpdates } from "./hitUpdate";
 import { reviewUndecidedHolds } from "./holdReview";
-import { logEvent, makeSeriesNow, publishScheduledDue, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
+import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -116,6 +117,8 @@ async function tickNow() {
   // 公開・受付終了に失敗したままの案件を、1時間に1回やり直す（提案箱 #84。失敗はそれぞれの案件に publish-error で残る）
   if (publishingConfigured()) {
     await retryFailedPublishing().catch((e) => logEvent(null, "system", "publish-retry-error", `公開・受付終了のやり直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+    // 公開を残す決まりを広げる前に閉じたツールを、公開に戻す（一度だけ。12/20 に運営者が決めた）
+    await reopenKeptTools().catch((e) => logEvent(null, "system", "publish-retry-error", `撤退で閉じたページを公開に戻せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   }
   // 再開日のないお休みを、集客に戻すか撤退かに決める（決まりで決まるものはすぐ。それ以外は7日たったら AI が1日に10件まで。AIの費用は1件 数円。holdReview.ts。12/5 に運営者が決めた）
   await reviewUndecidedHolds().catch((e) => logEvent(null, "system", "hold-review-error", `お休みの見直しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
@@ -264,12 +267,29 @@ async function tickNow() {
   } catch (e) {
     logEvent(null, "system", "sns-auto-error", `Xへの自動投稿でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
   }
+  // AI が書いた当たりの芯の確認を出し、決まらないままなら知らせ直す（シリーズ・更新の前に。12/19 に運営者が決めた）
+  try {
+    checkHitCores();
+  } catch (e) {
+    logEvent(null, "system", "hit-core-error", `当たった芯の確認の処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
   // 当たり判定（上の syncAndJudge）のあとに、当たりのシリーズを作り始める（ふつうのアイデア出しとは別。枠や今日の計画では止めない。12/15 に運営者が決めた）
   // 数分かかるので、見回りのほかの処理が済んでから呼ぶ（公開のやり直しなどを待たせない。PR #448 の ai-review の指摘）。止めるかどうかは makeSeriesNow の中で決める
   try {
     await makeSeriesNow();
   } catch (e) {
     logEvent(null, "system", "series-ideas-error", `当たりのシリーズのアイデア出しでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 当たった作品の大きめの更新（12/19 に運営者が決めた。hitUpdate.ts）: 差し替わったものにお知らせと答え合わせを付け、次の更新を1件考える（止めるかどうかは中で決める）
+  try {
+    await finishHitUpdates();
+  } catch (e) {
+    logEvent(null, "system", "hit-update-error", `大きめの更新のお知らせ・答え合わせでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  try {
+    await makeHitUpdateNow();
+  } catch (e) {
+    logEvent(null, "system", "hit-update-error", `大きめの更新を考える処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   try {
     const s = getSettings();

@@ -14,9 +14,10 @@ import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type
 import { hitsScoreText, hitsText } from "./hits";
 import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
-import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
+import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, hitLesson, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue } from "./hitSeries";
 import { addDays } from "./dayContext";
 import { afterSplitText, splitAfterRethink, type SplitPost } from "./postSplit";
+import { HIT_UPDATE_SCENE, hitUpdateDue, hitUpdateEligible, hitUpdateInstruction, hitUpdateSystemFor, hitUpdateUser, isHitUpdateAnswer, trimHitUpdate, type HitUpdateAnswer, type HitUpdateCard, type HitUpdateIdea } from "./hitUpdate";
 import { postStatsIdeaText } from "./postStats";
 import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
@@ -65,7 +66,7 @@ import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
 import { designRoutineOn, dropDesignJobs, queueDesignJob, reviewToDesignRoutine, writeDesignNow } from "./designRoutine";
 import { holdSelectJob, queueSelectJob, selectRoutineOn } from "./selectRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
-import { closeLp, deleteSignups, publicUrl, publishLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
+import { closeLp, deleteSignups, publicUrl, publishLp, reopenLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
 import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, redactShown, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
 import { TOOL_LIBS, TOOL_LIBS_MAX, TOOL_LIB_NAMES, toolLibNames } from "../../lp-site/src/lp/toolLibs";
@@ -759,7 +760,8 @@ export function spreadIdleDays(today = jstToday()): number {
 }
 
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
-// 「広がる」は、同時に集客中の上限と、毎日の自動アイデア出しのときだけ1日の上限を見る（人が頼んだときは1日の上限で止めない）。ほかのねらいは、集客中の上限
+// 「広がる」は、毎日の自動アイデア出しのときだけ1日の上限を見る（人が頼んだときは止めない）。ほかのねらいは、集客中の上限
+// 「広がる」の集客中の上限はなくした（12/20 に運営者が決めた。1日に作る数の上限と、集客に出てから7日での撤退で、集客中の数は収まるため）
 // 手でアイデアを出すときに、おまかせで絞るねらい（今日の朝会が決めたもの）。いま作れないねらい（集客中の上限など）なら null
 // アイデア出し（gatherAndScoreIdeas）が手で出すときに外すねらい（aimBlocks）と同じ判定を使う。フォームの表示に使う（PR #281 の ai-review の指摘）
 export function ideaPriorityNow(): { aim: Aim; why: string } | null {
@@ -772,25 +774,18 @@ export function aimBlocks({ daily = false } = {}): Partial<Record<Aim, string>> 
   // 集客中・作っている途中・空き待ちのお休みを合わせて、上限に数える（slotCounts・waitingCounts）
   const c = slotCounts();
   const w = waitingCounts();
-  const full = (kind: "normal" | "spread", max: number) => {
-    const live = c[kind] - c.making[kind];
-    const parts = [`集客中${live}件`, c.making[kind] ? `作っている途中・判断待ち${c.making[kind]}件` : "", w[kind] ? `空きを待っているお休み${w[kind]}件` : ""].filter(Boolean).join("・");
-    return c[kind] + w[kind] >= max ? `${kind === "spread" ? "「広がる」" : "「広がる」以外"}の案件が${parts}で、集客中の上限（${max}件）に達しています${w[kind] ? "（空き待ちのお休みを、新しい案件より先に集客へ戻す）" : ""}` : null;
-  };
+  const live = c.normal - c.making.normal;
+  const parts = [`集客中${live}件`, c.making.normal ? `作っている途中・判断待ち${c.making.normal}件` : "", w.normal ? `空きを待っているお休み${w.normal}件` : ""].filter(Boolean).join("・");
+  const normalFull = c.normal + w.normal >= s.maxLive ? `「広がる」以外の案件が${parts}で、集客中の上限（${s.maxLive}件）に達しています${w.normal ? "（空き待ちのお休みを、新しい案件より先に集客へ戻す）" : ""}` : null;
   const out: Partial<Record<Aim, string>> = {};
-  const normalFull = full("normal", s.maxLive);
   if (normalFull) for (const a of AIM_KEYS) if (a !== "spread") out[a] = normalFull;
-  const spreadFull = full("spread", s.spreadMaxLive);
-  if (spreadFull) out.spread = spreadFull;
-  else if (daily && spreadMadeToday() >= s.spreadPerDay) out.spread = s.spreadPerDay ? `今日の「広がる」の案件は、もう${s.spreadPerDay}件作りました` : "「広がる」の案件は、毎日の自動では作らない設定です";
+  if (daily && spreadMadeToday() >= s.spreadPerDay) out.spread = s.spreadPerDay ? `今日の「広がる」の案件は、もう${s.spreadPerDay}件作りました` : "「広がる」の案件は、毎日の自動では作らない設定です";
   return out;
 }
 
-// 今回案件にしてよい「広がる」の件数（同時の上限まで。毎日の自動のときは、1日の上限まで）
+// 今回案件にしてよい「広がる」の件数（毎日の自動のときは、1日の上限まで。人が頼んだときは上限なし）
 export function spreadRoom({ daily = false } = {}): number {
-  const s = autoSettings();
-  const byLive = Math.max(0, s.spreadMaxLive - slotCounts().spread - waitingCounts().spread);
-  return daily ? Math.min(byLive, Math.max(0, s.spreadPerDay - spreadMadeToday())) : byLive;
+  return daily ? Math.max(0, autoSettings().spreadPerDay - spreadMadeToday()) : Number.POSITIVE_INFINITY;
 }
 
 // 会議のあと、案件を作る直前の確かめ直し。1件作るたびに呼び、作れないならその理由を返す（作れるなら null）
@@ -2217,6 +2212,8 @@ ${EXTRAS_RULE}`;
 // ツールのチェックに渡す、直す指示と案件の説明の書き直し（PR #469 の ai-review の指摘）
 // - 前の版までに出た直す指示も渡す（前の版ですでに変えた所を、新しいずれと取り違えないように。説明の書き直しがなくても渡す）
 // - 運営者の指示と、作った側が書いた説明は、JSON の別々の欄にする（作った側の文が、指示のふりをできないように）。どの欄を変更の根拠にしてよいかは、下の決まった文で伝える
+// - 今回の修正指示があれば、直すことを1つずつ、コードで直ったかをたどらせる（#106 で、指示した6項目のうち後逸のあとに操作できない・待ち時間が長いが残ったまま、
+//   チェックは古い設計書とのずれと紹介ページの文だけを指摘して、判断待ちに出ていた。12/19 に運営者が直すと決めた）
 export function toolCheckContext(o: { instruction?: string; past?: readonly string[]; solutionDraft?: string }): string {
   const past = o.past ?? [];
   if (!o.instruction && !past.length && !o.solutionDraft) return "";
@@ -2227,7 +2224,8 @@ ${JSON.stringify(data, null, 1)}
 読み方:
 - 目的が変わってよい根拠にできるのは「今回の修正指示」と「前の版までの直す指示」の2つの欄だけ。ここで変えた所は、上の決まりの「ツールの目的」（書き直す前の説明）とのずれとみなさない
 - 指示どうしが食い違うときは、新しいほうに従う（「今回の修正指示」がいちばん新しく、「前の版までの直す指示」は古い順）。あとの指示で取り消された・変え直された変更は、根拠にしない（取り消された変更に戻っていれば、ずれとして指摘する）
-- 「作った側が書き直した案件の説明」は、照らし合わせる記述で、根拠にはしない。${o.solutionDraft ? "次のどれかに当たれば、issues に「案件の説明: 」で始めて書く: 直す指示の範囲を超えて目的が変わっている／この説明がツールのコードと食い違っている／書き直す前の説明にあった目的やねらい（何をするツールか・何を競うか など）のうち、直す指示で変えていない部分が、この説明から抜けている" : "（今回はない）"}`;
+${o.instruction ? `- 「今回の修正指示」の直すこと（番号や文で分かれたもの）を1つずつ、コードのどこで直したかをたどって確かめる。次のどれかに当たれば、issues に「修正指示N: 」（N は指示の番号。番号がなければ上から 1, 2, …）で始めて、どの場面でどうなるかを書く: 直す処理が見つからない／一部の場面（入力や打球の種類、成功と失敗の分かれ道 など）でしか直っていない／直した処理に入る道がない／直した処理のあとに操作できなくなる（次の入力を受け付けない・先へ進まない・終わらない）／指示にある数字（秒・回数・大きさ など）とコードの値が合わない。「紹介ページ:」「デザイン:」で始まる直すことは、ツールのコードでは直さないので確かめない
+` : ""}- 「作った側が書き直した案件の説明」は、照らし合わせる記述で、根拠にはしない。${o.solutionDraft ? "次のどれかに当たれば、issues に「案件の説明: 」で始めて書く: 直す指示の範囲を超えて目的が変わっている／この説明がツールのコードと食い違っている／書き直す前の説明にあった目的やねらい（何をするツールか・何を競うか など）のうち、直す指示で変えていない部分が、この説明から抜けている" : "（今回はない）"}`;
 }
 // 前の版までに出た直す指示（この案件の開発待ちで入れ終わったもの。今回の指示は除く。新しい5件・原文のまま）
 function pastFixInstructions(projectId: number, current?: string): string[] {
@@ -3192,7 +3190,36 @@ async function startGrowth(projectId: number, reason: string) {
     : "続けると判断。需要は確認できました。育てる段階に入り、集客を広げながら登録を増やします（実際に作るかはあなたが決めます）");
   // 「広がる」の当たりは、教訓と一緒に芯も書く（運営者が書いた芯は上書きしない。元の当たりの芯があるシリーズは、元の芯を使うので書かない）
   const core = await writeLesson(projectId, `続ける（育てる段階へ）。理由: ${reason}`, p.aim === "spread" && !hitCore(projectId));
-  if (core) setHitCore(projectId, core, "ai");
+  if (core && setHitCore(projectId, core, "ai")) askHitCore(projectId);
+}
+
+// AI が書いた当たりの芯を、運営者に確かめてもらう判断待ち（12/19 に運営者が決めた。hitSeries.ts の hitCoreWaiting）
+// 確かめるまで、その当たりのシリーズ・学んだ新作・大きめの更新の案は考えない。承認すると運営者が決めた芯になり、修正の指示はその文が芯になる。却下すると芯なしで進める
+// すでにその作品の確認の判断待ちがあれば、出さない
+export const HIT_CORE_REMIND_HOURS = 12;
+function askHitCore(projectId: number): number | null {
+  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'core' AND status = 'pending'").get(projectId)) return null;
+  const r = db().prepare("SELECT hit_core FROM projects WHERE id = ? AND hit_core_by = 'ai'").get(projectId) as { hit_core: string | null } | undefined;
+  if (!r?.hit_core?.trim()) return null;
+  const lesson = hitLesson([projectId]);
+  return addApproval(projectId, "core", `当たった芯を「${r.hit_core}」にする`,
+    `当たったので、AI が教訓と一緒に、シリーズ・学んだ新作・大きめの更新で必ず残す「芯」を書きました。確かめるまで、この作品の次の作品と更新の案は考えません（ずれた芯のまま案出しが始まらないように）。合っていれば承認、言い直すなら「芯を言い直す」に芯の文を書いてください（その文が芯になります。${HIT_CORE_MAX}文字まで）。却下すると、芯なしで進めます。`,
+    { core: r.hit_core, lesson });
+}
+
+// 見回りで呼ぶ: AI が書いたのに確認の判断待ちがない芯に判断待ちを出し、HIT_CORE_REMIND_HOURS 時間たっても決まらない判断待ちを、1回だけ知らせ直す
+// （判断待ちを出す前に書かれた芯・判断待ちを出せなかった芯も拾う。決めたあとに AI が書き直した芯も、また確かめる）
+export function checkHitCores(): void {
+  const rows = db().prepare(`SELECT p.id FROM projects p WHERE p.demo = 0 AND p.hit_core_by = 'ai' AND TRIM(COALESCE(p.hit_core, '')) != ''
+    AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.kind = 'core' AND (a.status = 'pending' OR a.created_at >= p.hit_core_at))`).all() as { id: number }[];
+  for (const r of rows) askHitCore(r.id);
+  const late = db().prepare(`SELECT id, project_id FROM approvals WHERE kind = 'core' AND status = 'pending' AND created_at <= datetime('now', '-${HIT_CORE_REMIND_HOURS} hours')`).all() as { id: number; project_id: number }[];
+  for (const a of late) {
+    const tag = `（芯の確認 #${a.id}）`;
+    if (db().prepare("SELECT 1 FROM events WHERE kind = 'hit-core-remind' AND message LIKE ?").get(`%${tag}`)) continue;
+    logEvent(a.project_id, "system", "hit-core-remind", `当たった芯の確認が${HIT_CORE_REMIND_HOURS}時間決まっていないので、知らせ直しました。確かめるまで、この作品の次の作品と更新の案は考えません${tag}`);
+    notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: 当たった芯の確認が${HIT_CORE_REMIND_HOURS}時間決まっていません。確かめるまで、シリーズ・学んだ新作・大きめの更新の案は考えません`);
+  }
 }
 
 // 人の承認なしで改善してよいか（判断からの改善・朝会からの改善で共通）。だめなら理由を返す
@@ -3790,6 +3817,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     }
   }
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");
+  if (a.kind === "core" && action === "revise" && comment!.trim().length > HIT_CORE_MAX) throw new Error(`芯は${HIT_CORE_MAX}文字までで書いてください`);
   // 公開の時刻は、承認リクエストの状態を変える前に確かめる（読めない・過ぎた時刻なら、何も変えずに断る）
   let publishAt: number | null = null;
   // 予約した人（human = 運営者が時刻を決めた / human-ai = 運営者が承認し、時刻は AI に任せた）と、AI が決めた理由
@@ -3842,14 +3870,40 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   // まだ返事待ちのときだけ書き込む（時刻を AI に任せて返事を待つ間に、同じ承認がほかの操作で決まっていたら、上書きせずに断る。PR #316 の ai-review の指摘）
   const writeStatus = () => db().prepare("UPDATE approvals SET status = ?, comment = ?, decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(status, comment ?? null, approvalId).changes;
   let wrote = 0;
+  // 当たった芯の確認は、カードに出した芯と今の芯が合うときだけ決める（確認を待つ間に AI が芯を書き直していたら、読んでいない芯を承認・却下しない。
+  // このカードは済みにして、今の芯の確認を出し直す）。決めた印と芯の書き換えは、1つの書き込みにする（途中で止まって、カードだけ消えて芯が AI のまま残らないように。PR #489 の ai-review の指摘）
+  if (a.kind === "core") {
+    const shown = (JSON.parse(a.payload ?? "{}") as { core?: string }).core ?? null;
+    const now = db().prepare("SELECT hit_core, hit_core_by FROM projects WHERE id = ?").get(a.project_id) as { hit_core: string | null; hit_core_by: string | null } | undefined;
+    if (action !== "revise" && now?.hit_core_by === "ai" && now.hit_core !== shown) {
+      db().prepare("UPDATE approvals SET status = 'expired', comment = '確認を待つ間に AI が芯を書き直したため、出し直した', decided_at = datetime('now') WHERE id = ? AND status = 'pending'").run(approvalId);
+      askHitCore(a.project_id);
+      throw new Error("確認を待つ間に、AI が芯を書き直しました。新しい芯の確認を出したので、画面を読み直してください");
+    }
+    db().transaction(() => {
+      wrote = writeStatus();
+      if (!wrote) return;
+      if (action === "revise") setHitCore(a.project_id, comment!, "human");
+      else if (now?.hit_core_by === "ai" && now.hit_core?.trim()) {
+        if (action === "approve") setHitCore(a.project_id, now.hit_core, "human");
+        else {
+          db().prepare("UPDATE projects SET hit_core = NULL, hit_core_by = NULL, hit_core_at = datetime('now') WHERE id = ? AND hit_core_by = 'ai'").run(a.project_id);
+          logEvent(a.project_id, "human", "hit-core", "AI が書いた芯を使わないことにしました。芯なしで、シリーズ・学んだ新作・大きめの更新の案を考えます（案件の画面で、あとから芯を書けます）");
+        }
+      }
+    })();
+  }
   // 公開を承認して予約するときは、承認の確定と予約を1つの書き込みにする（途中で止まって、予約も承認待ちもない案件が残らないように。PR #285 の ai-review の指摘）
-  if (publishAt !== null) db().transaction(() => { wrote = writeStatus(); if (wrote) schedulePublish(a.project_id, publishAt!, publishBy, publishReason); })();
+  else if (publishAt !== null) db().transaction(() => { wrote = writeStatus(); if (wrote) schedulePublish(a.project_id, publishAt!, publishBy, publishReason); })();
   else wrote = writeStatus();
   if (!wrote) throw new Error("この承認リクエストは、ほかの操作でもう処理されました。画面を読み直してください");
   const verb = { approve: "承認", reject: "却下", revise: "修正指示" }[action];
   logEvent(a.project_id, "human", "approval", `${verb}: ${a.proposal}${comment ? `（${comment}）` : ""}`);
 
   const pid = a.project_id;
+  // 当たった芯の確認（askHitCore）: 承認は今の芯を運営者が決めた芯に、修正の指示は書いた文を芯に、却下は AI が書いた芯を消して芯なしで進める（上で、決めた印と一緒に書いた）
+  // 判断待ちを出したあとに運営者が案件の画面で芯を書いていたら（運営者の芯）、承認・却下では変えない
+  if (a.kind === "core") return;
   if (a.kind === "dev") {
     // 作り直す（設計を直す）指示なら、設計書を書き直して、また開発待ちにする。却下なら、まだ一度も作っていない案件は見送り、公開中の案件は今の版のまま
     // 設計書の書き直しに失敗したら、元の開発待ちに戻す（消えると、HTMLを入れることも、もう一度指示することもできなくなる）
@@ -4322,7 +4376,7 @@ export function cancelScheduledPublish(projectId: number) {
   logEvent(projectId, "human", "publish-scheduled", "公開の予約を取り消し、公開の承認待ちに戻しました");
 }
 
-// 全自動で初めて公開するときの時刻を、軽い AI に決めさせる（8〜22時・48時間以内。外れたら合わせる。失敗したら、次に投稿してよい時刻）
+// 全自動で初めて公開するときの時刻を、軽い AI に決めさせる（18〜22時・48時間以内。外れたら合わせる。失敗したら、次の18〜22時）
 // nowMs: テストで時刻を決めるとき。決めなければ、AI に渡す「今」は呼ぶ前の時刻、時刻を合わせるのは返事（か失敗）を受け取ったときの時刻（PR #285 の ai-review の指摘）
 // 計画にある、これからの投稿の時刻（まだ出していない宣伝・普通の投稿。from〜to のもの）
 export function plannedPostTimes(from: number, to: number): { at: number; label: string }[] {
@@ -4493,10 +4547,11 @@ function classifyEnd(p: ProjectRow): string {
 }
 
 // 撤退しても公開のまま残すか（12/5 に運営者が決めた。撤退＝結論と、公開の終了を切り分ける）
-// - 残す: ブラウザの中だけで動くツール。見に来た人はそのまま使え、こちらの手間もお金もかからない
-// - 閉じる: LP（事前登録の受付を続けると、届かない約束になる）と、その場で AI・外部の API・みんなで共有する保存・記録を使うツール
-//   （訪れた人の数だけお金がかかる・人の書き込みを見守る人がいなくなるため）。要るものと、今のツールのコードの両方で見る
-const SERVER_NEED_KINDS = new Set(["ai", "api", "store", "record"]);
+// - 残す: ツール。見に来た人はそのまま使える。その場で AI・みんなで共有する保存を使うツールも残す（12/20 に運営者が決めた。
+//   「広がる」の遊びはみんなの記録などで共有の保存を使うものが多く、閉じると眠っている作品の宣伝に入らず、伸びても戻せなかった（#90）。
+//   AI の費用は、公開サイトの AI も月の予算と止めるスイッチで止まる（toolAiSync.ts）
+// - 閉じる: LP（事前登録の受付を続けると、届かない約束になる）と、外部の API・URL で呼び出せる記録を使うツール。要るものと、今のツールのコードの両方で見る
+const SERVER_NEED_KINDS = new Set(["api", "record"]);
 export function keepsPublicAfterEnd(p: Pick<ProjectRow, "kind" | "needs" | "lp">): boolean {
   if (p.kind !== "tool") return false;
   if (p.needs) {
@@ -4508,7 +4563,7 @@ export function keepsPublicAfterEnd(p: Pick<ProjectRow, "kind" | "needs" | "lp">
   }
   const html = toolHtmlOf(p);
   if (!html) return false;
-  return !(usesToolAi(html) || usesToolApi(html) || usesToolShared(html) || usesToolRecord(html));
+  return !(usesToolApi(html) || usesToolRecord(html));
 }
 
 // 撤退した案件の後始末（理由を残し、LP なら登録してくれた人への連絡を残し、公開を閉じるか残す）
@@ -4523,11 +4578,43 @@ async function closePublic(projectId: number, opts: { force?: boolean } = {}) {
   }
   // 残すかは、撤退にしたとき（setStage）に決めてある
   if (!opts.force && p.public_kept === 1) {
-    logEvent(projectId, "system", "keep-public", "撤退しましたが、ブラウザの中だけで動くツールなので、公開のまま残しました（宣伝・判断・改善は止めます）");
+    logEvent(projectId, "system", "keep-public", "撤退しましたが、ツールなので、公開のまま残しました（宣伝・判断・改善は止めます。眠っている作品の宣伝に入り、伸びたら集客に戻ります）");
     return;
   }
   db().prepare("UPDATE projects SET public_kept = 0 WHERE id = ?").run(projectId);
   await closeLpLogged(p);
+}
+
+// 公開を残す決まりを広げる前（12/20）に、その場で AI・共有の保存を使うことを理由に閉じたツールを、公開に戻す（一度だけ。#90）
+// 対象は、日本時間の 12/20 0時からあとの撤退で閉じたツールだけ（それより前に閉じたもの・人が「出すべきでなかった」と止めたものは戻さない）
+// 今閉じているのがその撤退によるものかは、最後の撤退（conclude）が期間内で、そのあとに受付を終えた記録（close）があることで見る
+// 人が公開を止めた記録（stop）が最後の公開のあとにあれば、時刻にかかわらず戻さない（PR #493 の ai-review の指摘）
+export const REOPEN_CLOSED_SINCE = "2026-12-19 15:00:00";
+export function reopenCandidates(): ProjectRow[] {
+  const lastConclude = "(SELECT MAX(c.id) FROM events c WHERE c.project_id = p.id AND c.kind = 'conclude')";
+  const rows = db().prepare(`SELECT p.* FROM projects p WHERE p.stage = 'killed' AND p.kind = 'tool' AND p.demo = 0 AND p.public_kept = 0 AND p.public_slug IS NOT NULL
+      AND (SELECT e.at FROM events e WHERE e.id = ${lastConclude}) >= ?
+      AND EXISTS (SELECT 1 FROM events x WHERE x.project_id = p.id AND x.kind = 'close' AND x.id > ${lastConclude})
+      AND NOT EXISTS (SELECT 1 FROM events r WHERE r.project_id = p.id AND r.kind = 'reopen-public')
+      AND NOT EXISTS (SELECT 1 FROM events h WHERE h.project_id = p.id AND h.kind = 'stop' AND h.id > ${LAST_PUBLISH_ID})`).all(REOPEN_CLOSED_SINCE) as ProjectRow[];
+  return rows.filter((p) => keepsPublicAfterEnd(p));
+}
+export async function reopenKeptTools(): Promise<number> {
+  let n = 0;
+  for (const p of reopenCandidates()) {
+    try {
+      if (!(await reopenLp(p))) continue;
+      // 印と記録は一緒に残す（PR #493 の ai-review の指摘）
+      db().transaction(() => {
+        db().prepare("UPDATE projects SET public_kept = 1 WHERE id = ?").run(p.id);
+        logEvent(p.id, "system", "reopen-public", "撤退で閉じたページを、公開に戻しました（その場で AI・共有の保存を使うツールも、撤退後に公開を残すようにしたため。12/20 に運営者が決めた。眠っている作品の宣伝に入り、伸びたら集客に戻ります）");
+      })();
+      n++;
+    } catch (e) {
+      logEvent(p.id, "system", "publish-error", (e instanceof Error ? e.message : String(e)).slice(0, 300));
+    }
+  }
+  return n;
 }
 
 async function closeLpLogged(p: ProjectRow) {
@@ -4606,6 +4693,10 @@ export function earlyJudgeDue(p: ProjectRow, rows: Pick<MetricRow, "day" | "sign
   return !(asksFirstChannel(p) && firstChannelState(p.id)?.status === "open");
 }
 
+// 今日（日本時間）すでに判断したか（訪問で始まる判断を1日1回にするため。maybeAutoJudge）
+export const judgedToday = (p: Pick<ProjectRow, "judged_at">, now = Date.now()) =>
+  !!p.judged_at && jstDayOf(Date.parse(`${p.judged_at.replace(" ", "T")}Z`)) === jstDayOf(now);
+
 export async function maybeAutoJudge(projectId: number) {
   const p = getProject(projectId)!;
   const pending = db().prepare("SELECT COUNT(*) AS n FROM approvals WHERE project_id = ? AND status = 'pending'").get(projectId) as { n: number };
@@ -4614,7 +4705,8 @@ export async function maybeAutoJudge(projectId: number) {
   // ねらいが「広がる」の案件（育てる段階に入る前）は、決めた日数たったら、遊んだ人・シェアの数と利用率で見る
   // 当たり（遊んだ人・シェアが基準以上か、訪問が下限以上で利用率が目標以上）なら今の判断の流れ（続ける・育てる）へ
   // 当たらず、利用率が目標の半分以上なら、ふだんの判断（AI）へ。目標の半分未満なら判断せず、承認なしで撤退にする（ブラウザの中だけで動くツールは公開したまま遊べる）
-  // 訪問が少なく判断できないときは、集客をお休みにする（お休みの見直しで、戻すか撤退かを決める。holdReview.ts）
+  // 訪問が少なく判断できないときは、お休みにせず撤退にする（外れとは数えない。12/20 に運営者が決めた。withdrawSpread）
+  // 集客に出てから SPREAD_MAX_LIVE_DAYS 日たっても当たりの線に届かなければ、判断で起点が新しくなっていても撤退にする（12/20 に運営者が決めた）
   if (p.aim === "spread" && !p.growth_phase) {
     // 朝会が始めた試しが開いている間は、試しの判定日時（延ばしたあとも）が過ぎるまで判定しない
     // （提案箱 #105。試しを始めた日に、投稿の効果が出る前の数字で集客お休みになり、試しの答えも宣伝も失われたため）
@@ -4626,13 +4718,25 @@ export async function maybeAutoJudge(projectId: number) {
       await continueHit(projectId, spreadResult(p), true);
       return true;
     }
+    // 集客に出てから（公開・撤退からの復活のうち遅いほう）SPREAD_MAX_LIVE_DAYS 日たって、当たりの線に届いていなければ撤退にする（12/20 に運営者が決めた。
+    // #90 は公開から14日・訪問70人で、判断のたびに判定の起点が新しくなり、集客中のままだった）。当たりの線を超えていれば、下のふだんの判定に回す
+    // 当たりかどうかと、外れに数えるかは、どちらも集客に出てからの数字で見る（ふだんの判定と同じ当たりの決め方。利用率での当たりも含む。PR #492 の ai-review の指摘）
+    const overdue = trialOpen ? null : spreadOverdueDays(p);
+    const life = overdue === null ? null : spreadLiveResult(p, s);
+    if (overdue !== null && life && !life.hit) {
+      // 訪問が判定に要る数に届いていれば外れ、届いていなければ外れとは数えない（ねらい・ジャンルの成績をゆがめないように）
+      db().prepare("UPDATE projects SET spread_hit = ? WHERE id = ?").run(life.visits >= s.spreadMinVisits ? 0 : null, projectId);
+      const rateLine = spreadRateHits(s) ? `か、訪問${s.spreadMinVisits}人以上で利用率${(targetRate(p.kind, s) * 100).toFixed(0)}%以上` : "";
+      await withdrawSpread(projectId, `「広がる」の判定: 集客に出てから${overdue}日で、訪問${life.visits}人・遊んだ人${life.plays}人（公開サイトの中で回ってきた人を除く）・シェア${life.shares}件で、当たりの線（${spreadHitLine(s, true)}${rateLine}）に届かなかった`, spreadPlayNote(p));
+      return true;
+    }
     const at = spreadJudgeAtMs(p);
-    // 判定の日より前でも、動画付きの投稿で伸びないと分かったら、早めにお休みにする（earlyRestReason）
-    // 判定の日を過ぎていれば、早めのお休みは見ず、ふだんの判定に回す（同じ見回りで重なったときも。PR #435 の ai-review の指摘）
+    // 判定の日より前でも、動画付きの投稿で伸びないと分かったら、早めに撤退にする（earlyRestReason。外れとは数えない）
+    // 判定の日を過ぎていれば、早めの撤退は見ず、ふだんの判定に回す（同じ見回りで重なったときも。PR #435 の ai-review の指摘）
     const early = trialOpen || at === null || Date.now() >= at ? null : earlyRestReason(p, s);
     if (early) {
       db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
-      restSpread(projectId, early, spreadPlayNote(p));
+      await withdrawSpread(projectId, early, spreadPlayNote(p));
       return true;
     }
     // 当たりの線（遊んだ人・シェア）を超えたら、判定の日を待たずに判定する（12/15 に運営者が決めた。#101 は公開した日に遊んだ人1,300人超・シェア30件超で、
@@ -4660,14 +4764,14 @@ export async function maybeAutoJudge(projectId: number) {
       return true;
     }
     // 判定の起点からの訪問が下限に届かないときは、外れと決めずに、判定を1回だけ spreadJudgeDays 延ばす（提案箱 #106）
-    // 延ばしても届かなければ集客お休みにするが、外れとしては数えない（spread_hit は空にする。ねらい・ジャンルの成績をゆがめないように）
+    // 延ばしても届かなければ撤退にするが、外れとしては数えない（spread_hit は空にする。ねらい・ジャンルの成績をゆがめないように）
     // 前回の起点での判定結果（当たり・外れ）が残っていても、今回は判定できていないので、延ばすときもお休みにするときも空に戻す（PR #228 のレビューの指摘）
     const days = s.spreadJudgeDays * (spreadExtended(p) ? 2 : 1);
     if (visits < s.spreadMinVisits) {
       db().prepare("UPDATE projects SET spread_hit = NULL WHERE id = ?").run(projectId);
-      // 遊んだ人もシェアも0なら、延ばさずにお休みにする（反応のあるものだけ様子を見る。12/2 に運営者が決めた）
+      // 遊んだ人もシェアも0なら、延ばさずに撤退にする（反応のあるものだけ様子を見る。12/2 に運営者が決めた）
       if (!spreadExtended(p) && r.plays === 0 && r.shares === 0) {
-        restSpread(projectId, `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人0人・シェア0件で、反応がなかった（訪問が${s.spreadMinVisits}人未満なので外れとは数えない）`, spreadPlayNote(p));
+        await withdrawSpread(projectId, `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人0人・シェア0件で、反応がなかった（訪問が${s.spreadMinVisits}人未満なので外れとは数えない）`, spreadPlayNote(p));
         return true;
       }
       if (!spreadExtended(p)) {
@@ -4675,7 +4779,7 @@ export async function maybeAutoJudge(projectId: number) {
         logEvent(projectId, "system", "spread-extend", `「広がる」の判定: ${s.spreadJudgeDays}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件。訪問が${s.spreadMinVisits}人に届かず判断できないので、外れとせず、判定を${s.spreadJudgeDays}日延ばしました${spreadPlayNote(p)}`);
         return false;
       }
-      restSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人（遊んだ人${r.plays}人・シェア${r.shares}件）で、訪問が少なく（${s.spreadMinVisits}人未満）判断できなかった`, spreadPlayNote(p));
+      await withdrawSpread(projectId, `「広がる」の判定: ${days}日で訪問${visits}人（遊んだ人${r.plays}人・シェア${r.shares}件）で、訪問が少なく（${s.spreadMinVisits}人未満）判断できなかった`, spreadPlayNote(p));
       return true;
     }
     db().prepare("UPDATE projects SET spread_hit = 0 WHERE id = ?").run(projectId);
@@ -4687,7 +4791,7 @@ export async function maybeAutoJudge(projectId: number) {
       return true;
     }
     // 外れ（利用率も目標の半分未満）: お休みにせず、結論を付けて撤退にする（12/5 に運営者が決めた。お休みのまま結論が出ず、教訓も残らなかったため）
-    // ブラウザの中だけで動くツールは、撤退しても公開のまま遊べる（closePublic の keepsPublicAfterEnd）
+    // ツールは、撤退しても公開のまま遊べる（外部の API・記録を使うものを除く。closePublic の keepsPublicAfterEnd）
     await concludeOrAsk(projectId, missed, spreadPlayNote(p));
     return true;
   }
@@ -4704,8 +4808,10 @@ export async function maybeAutoJudge(projectId: number) {
   const all = projectTotals(projectId);
   // 判断に入る基準は、ねらいごと（公開の前に案件ごとに調整したものはそれ。judgeBasis.ts）
   const basis = judgeBasis(p, s);
+  // 訪問で始まる判断は、同じ案件では1日（日本時間）1回まで（12/19 に運営者が決めた。当たった作品は1日に数百人が来て、
+  // 1時間ごとに線を超え、#86 は1日9回「続ける」を出し直していた）。日数・広告費で始まる判断は、今までどおり
   const enoughVisits =
-    projectTotals(projectId, p.lp_version).visits >= basis.visits && all.visits - p.judged_visits >= basis.visits / 2;
+    projectTotals(projectId, p.lp_version).visits >= basis.visits && all.visits - p.judged_visits >= basis.visits / 2 && !judgedToday(p);
   // 上限と「上限＋改善用の追加分」の2つの線のどちらかを、前回の判断のあとで越えたら判断する
   const lines = [s.adBudgetPerProjectJpy, s.adBudgetPerProjectJpy + s.improveExtraBudgetJpy];
   const budgetHit = lines.some((line) => all.adSpendJpy >= line && p.judged_ad_jpy < line);
@@ -4857,7 +4963,7 @@ function spreadVisits(p: ProjectRow): number {
 function spreadSince(p: ProjectRow): string | null {
   return [p.published_at ?? backfillPublishedAt(p), p.judged_at, p.resumed_at].filter((x): x is string => !!x).sort().at(-1) ?? null;
 }
-// 「広がる」で、判定の日より前でも、伸びないと分かった案件を早めに集客お休みにする（12/14 に運営者が決めた）
+// 「広がる」で、判定の日より前でも、伸びないと分かった案件を早めに撤退にする（12/14 に運営者が決めた。12/20 からお休みでなく撤退）
 // #101 は動画付きの X の投稿1件で訪問78人（その後270人超）だったが、ふだんの投稿は1件あたり0〜6人で、伸びない作品にも判定の日（5日）まで宣伝を続けていた
 // 判定の起点（公開・判断・再開）からあとに出した、動画付きの X の投稿（AI・手のどちらも）が、出してから EARLY_REST_POST_HOURS 時間たったものが
 // EARLY_REST_VIDEO_POSTS 件以上あり、どれも訪問が EARLY_REST_POST_VISITS 人未満で、起点からの訪問が判定に要る数（spreadMinVisits）未満なら、早めのお休み
@@ -4929,15 +5035,44 @@ export function spreadResult(p: ProjectRow): { plays: number; shares: number; hi
   return { plays, shares, hit: plays >= s.spreadHitPlays || (s.spreadHitShares > 0 && shares >= s.spreadHitShares) };
 }
 
-// 「広がる」で当たらなかった案件を、承認なしで集客お休みにする（ページは公開したまま遊べる。宣伝・判断・改善を止める。再開日は決めない）
-// note: 記録にだけ添える文（遊びの深さなど。お休みの理由（200文字まで）には入れない）
-// 再開日のないお休みを、お休みの見直し（holdReview.ts）が戻すか撤退かを決めるまでの日数
+// 再開日のないお休みを、お休みの見直し（holdReview.ts）が戻すか撤退かを決めるまでの日数（運営者が手でお休みにしたもの）
 // 14日から7日にした（12/5 に運営者が決めた）。holdReview.ts が loop.ts を読み込むので、循環しないようにこちらに置く
 export const UNDECIDED_HOLD_DAYS = 7;
 
-export function restSpread(projectId: number, why: string, note = "") {
-  db().prepare("UPDATE projects SET stage = 'hold', hold_reason = ?, hold_until = NULL, updated_at = datetime('now') WHERE id = ?").run(why.slice(0, 200), projectId);
-  logEvent(projectId, "system", "hold", `${why}ため、集客をお休みにしました（ページは公開したまま遊べます。宣伝・判断・改善を止めます。再開日は決めていないので、お休みから${UNDECIDED_HOLD_DAYS}日を目安に、お休みの見直しが集客に戻すか撤退かを決めます。利用が0か利用率が目標の半分未満なら早めに撤退し、見直しの順番待ちで遅れることもあります）${note}`);
+// 「広がる」で届かなかった・当たらなかった案件を、撤退にする（12/20 に運営者が決めた。前は集客お休みにして、7日後のお休みの見直しで戻すか撤退かを決めていたが、
+// 撤退した作品も公開を残せば眠っている作品の宣伝に入り、伸びたら自動で集客に戻る（dormant.ts）ので、お休みを挟むと、戻されたり空きを待ったりして回りが遅くなるだけだった）
+// 撤退は、全自動の自動モードの案件だけ承認なしで行い、それ以外は撤退の判断を人に回す（concludeOrAsk）。外れに数えるかは、呼ぶ側が spread_hit で決める
+// note: 記録にだけ添える文（遊びの深さなど）
+export async function withdrawSpread(projectId: number, why: string, note = "") {
+  await concludeOrAsk(projectId, why, note);
+}
+
+// 「広がる」の作品が集客中にいてよい日数（集客に出てから。12/20 に運営者が決めた。ふつうの判定は公開から3日、延ばしても6日で終わるので、その少しあと）
+export const SPREAD_MAX_LIVE_DAYS = 7;
+// 集客に出てから SPREAD_MAX_LIVE_DAYS 日以上たっていれば、その日数。まだなら null
+// 集客に出た日は、公開・撤退やお休みから戻した日のうち遅いほう（判断・改善では新しくしない。判断のたびに起点が新しくなり、集客中のまま残らないように）
+const spreadLiveSince = (p: ProjectRow): string | null => [p.published_at ?? backfillPublishedAt(p), p.resumed_at].filter((x): x is string => !!x).sort().at(-1) ?? null;
+export function spreadOverdueDays(p: ProjectRow, now = Date.now()): number | null {
+  const days = spreadLiveDays(p, now);
+  return days !== null && days >= SPREAD_MAX_LIVE_DAYS ? days : null;
+}
+// 集客に出てからの日数（満の日数。出ていなければ null）。ホームの「当たりまでの進み具合」でも使う
+export function spreadLiveDays(p: ProjectRow, now = Date.now()): number | null {
+  const since = spreadLiveSince(p);
+  return since ? Math.floor((now - fromDbTime(since)) / 86_400_000) : null;
+}
+// 集客に出てから（spreadLiveSince の日（日本時間）から）の訪問・遊んだ人（公開サイトの中で回ってきた人を除く）・シェアと、当たりか
+// 当たりの決め方は、ふだんの判定と同じ（遊んだ人・シェアの線と、シェアの線が1以上なら訪問が下限以上で利用率が目標以上）
+export function spreadLiveResult(p: ProjectRow, s: Settings = getSettings()): { visits: number; plays: number; shares: number; hit: boolean } {
+  const since = spreadLiveSince(p);
+  const day = since ? new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(fromDbTime(since))) : "0000-00-00";
+  const rows = projectTotals(p.id).rows.filter((r) => r.day >= day);
+  const visits = rows.reduce((n, r) => n + r.visits, 0);
+  const roamed = Math.max(0, roamedPlays(p.id) - roamedPlays(p.id, day));
+  const plays = Math.max(0, rows.reduce((n, r) => n + r.signups, 0) - roamed);
+  const shares = rows.reduce((n, r) => n + (r.shares ?? 0), 0);
+  const rateHit = spreadRateHits(s) && visits >= s.spreadMinVisits && rateOf(visits, plays) >= targetRate(p.kind, s);
+  return { visits, plays, shares, hit: plays >= s.spreadHitPlays || (s.spreadHitShares > 0 && shares >= s.spreadHitShares) || rateHit };
 }
 
 // 結論を付けて撤退にする（人の承認なし。数字の決まりで外れと決まったとき・お休みの見直しで撤退に決めたとき）
@@ -5169,6 +5304,50 @@ export async function makeSeriesNow(): Promise<number[]> {
   logSkippedIdeas(candidates, picks.map((c) => c.id));
   if (ids.length) logEvent(due.id, "system", "series-ideas", `シリーズ #${ids.join("・#")} を作り始めました（${candidates.length}件の候補から）`);
   return ids;
+}
+
+// 当たった作品の大きめの更新を、1件考えて開発待ちにする（12/19 に運営者が決めた。hitUpdate.ts）
+// 見回りで、シリーズのアイデア出し（makeSeriesNow）のあとに呼ぶ。全体で1日1件まで
+// 止めるのは、設定でオフ・緊急停止・毎日の自動実行がオフ・ルーティンに頼めない・今月の予算の残りが少ない・ほかのアイデア出しが動いているとき
+// 考えたら（作らないと決めても・失敗しても）経過に hit-update を残す（同じ作品は HIT_UPDATE_GAP_DAYS 日あける。5分ごとに頼み直さないように）
+// 作ったものは、公開中の作品の差し替えなので、いつもの「修正したツールに差し替える」の判断待ちで運営者が遊んで決める（自動では差し替えない）
+export async function makeHitUpdateNow(today = jstToday()): Promise<number | null> {
+  const s = getSettings();
+  if (!s.hitUpdate || s.killSwitch || !s.dailyEnabled || !routineImproveTurn() || ideaRunning()) return null;
+  const due = hitUpdateDue(today)[0];
+  if (!due || !budgetState().creativeOk) return null;
+  const p = getProject(due.id)!;
+  logEvent(p.id, "system", "hit-update", `当たった作品なので、大きめの更新を考えます（${due.why}）`);
+  const user = hitUpdateUser(p, due);
+  let out: HitUpdateAnswer;
+  try {
+    out = await callJson({ purpose: HIT_UPDATE_SCENE, projectId: p.id, system: hitUpdateSystemFor(user), user, validate: isHitUpdateAnswer });
+  } catch (e) {
+    logEvent(p.id, "system", "hit-update-error", `大きめの更新を考えられませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+    return null;
+  }
+  if (isStr(out.skip)) {
+    logEvent(p.id, "ai", "hit-update-skip", `大きめの更新は、今は足さないことにしました: ${out.skip.slice(0, 200)}`);
+    return null;
+  }
+  const u = trimHitUpdate(out as HitUpdateIdea);
+  // 考えている間に変わったことを、頼む直前に見直す（判断待ちができた・「悪い」と印を付けた・公開を止めた・設定でオフにした など。PR #487 の ai-review の指摘）
+  // 1日1件・間隔の決まりは、この回の hit-update の記録で止まるので、ここでは見ない
+  const s2 = getSettings();
+  if (!s2.hitUpdate || s2.killSwitch || !s2.dailyEnabled || !routineImproveTurn() || !hitUpdateEligible(p.id)) {
+    logEvent(p.id, "system", "hit-update-skip", `大きめの更新「${u.title}」は、考えている間に頼めない状態になったので頼みませんでした`);
+    return null;
+  }
+  const instruction = hitUpdateInstruction(u);
+  const now = getProject(p.id)!;
+  const before = now.public_version ?? now.lp_version;
+  const card: HitUpdateCard = { title: u.title, why: u.why, announce: u.announce, trigger: due.trigger, plan: parseCheck(u.check, p, instruction, before) };
+  const design = lastDevDesign(p.id) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください。ツールの目的は、案件の名前と、依頼文の作るときの決まりから読み取ります）";
+  const id = addApproval(p.id, "dev", `「${p.title}」に大きめの更新「${u.title}」を足す`,
+    `当たった作品の大きめの更新を、クラウドの Claude Code（ルーティン）に頼みます（${due.why}）。足すもの: ${u.title}。${u.why}。入れたら、公開中の版と差し替えてよいかを、遊んで決めてください（承認すると、お知らせの投稿を作ります）。入れるまでは、今の版のまま集客を続けます。`.slice(0, 600),
+    { design, instruction, update: card });
+  logEvent(p.id, "ai", "dev-design", `大きめの更新「${u.title}」を、クラウドの Claude Code（ルーティン）に頼みました: ${u.instruction.slice(0, 200)}`);
+  return id;
 }
 
 export async function runDaily({ force = false } = {}): Promise<DailyResult> {
@@ -5911,7 +6090,7 @@ export function ideaAuthorStats() {
 
 // 期限で自動的に見送らない判断待ち: 開発待ち（じっくり案件のツールを Claude Code で作る・直す）は、人が作る手間がかかり、
 // 何日かかるか分からないので、期限を設けない（やめるときは人が却下する。開発待ちは件数の上限があるので溜まり続けない）
-export const NO_EXPIRE_KINDS: ApprovalRow["kind"][] = ["dev"];
+export const NO_EXPIRE_KINDS: ApprovalRow["kind"][] = ["dev", "core"];
 
 // 期限（staleDays）を過ぎた判断待ちを、期限切れにする
 // - 公開中の案件の「判断」: 保留して集客を続ける

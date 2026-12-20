@@ -14,7 +14,8 @@ test("修正の指示の上限: 画面の欄とサーバーの受け取りで、
   assert.match(route, /body\.comment\.slice\(0, INSTRUCTION_MAX\)/);
   assert.match(route, /body\.instruction\.trim\(\)\.slice\(0, INSTRUCTION_MAX\)/);
   assert.match(route, /body\.funNote\.slice\(0, FUN_NOTE_MAX\)/);
-  assert.match(read("src/components/ApprovalCard.tsx"), /maxLength=\{INSTRUCTION_MAX\}/);
+  // 当たった芯の確認では、言い直した文がそのまま芯になるので、芯の上限を使う（それ以外は修正の指示の上限）
+  assert.match(read("src/components/ApprovalCard.tsx"), /maxLength=\{a\.core \? a\.core\.max : INSTRUCTION_MAX\}/);
   assert.match(read("src/components/ApprovalCard.tsx"), /maxLength=\{FUN_NOTE_MAX\}/);
   assert.match(read("src/components/DecisionCard.tsx"), /maxLength=\{INSTRUCTION_MAX\}/);
   assert.match(read("src/app/projects/[id]/RevisionForm.tsx"), /maxLength=\{INSTRUCTION_MAX\}/);
