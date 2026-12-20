@@ -213,11 +213,15 @@ export async function syncSiteCategories(): Promise<{ changed: number; failed: n
 
 // 撤退などで受付を終える（ページは「受付終了」の表示になる）
 // 受付を終えたページを、公開に戻す（撤退で閉じたツールを、公開を残す決まりに合わせて戻すとき。loop.ts の reopenKeptTools）
+// 戻せた（または前の見回りで戻していて、もう公開中）ときだけ true。公開サイトにその行がない・ほかの状態なら false（PR #493 の ai-review の指摘）
 export async function reopenLp(p: ProjectRow) {
   if (!publishingConfigured() || !p.public_slug) return false;
-  const { error } = await sb().from("lps").update({ status: "published", updated_at: new Date().toISOString() }).eq("slug", p.public_slug).eq("status", "closed");
+  const { data, error } = await sb().from("lps").update({ status: "published", updated_at: new Date().toISOString() }).eq("slug", p.public_slug).eq("status", "closed").select("slug");
   if (error) throw new Error(`LPを公開に戻せませんでした: ${error.message}`);
-  return true;
+  if (data?.length) return true;
+  const now = await sb().from("lps").select("status").eq("slug", p.public_slug).maybeSingle();
+  if (now.error) throw new Error(`LPの状態を読めませんでした: ${now.error.message}`);
+  return (now.data as { status?: string } | null)?.status === "published";
 }
 
 export async function closeLp(p: ProjectRow) {
