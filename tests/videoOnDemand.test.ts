@@ -1,4 +1,5 @@
 import "./setup";
+import { atNight } from "./nightClock";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -27,9 +28,6 @@ const addVideo = (pid: number, file = true, caption = "割ると中から鉱物�
   if (file) { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, "mp4"); }
   return name;
 };
-// 日本時間の昼（投稿してよい時間）と夜中（時間の外）
-const NOON = Date.parse("2026-12-06T03:00:00Z");
-const MIDNIGHT = Date.parse("2026-12-06T17:00:00Z");
 const postable = () => saveSettings({ autoPost: true, killSwitch: false, promoOff: "", monthlyBudgetJpy: 100000, budgetAutopilot: false });
 
 test("使える動画: 確かめを通った動画を新しい順に見て、ファイルが残っていて投稿文の案がある最初の1本を選ぶ（PR #338 の ai-review の指摘）", () => {
@@ -100,25 +98,24 @@ test("動画をその場で作る: 作るのに失敗したら、運営者に頼
   clear();
 });
 
-test("動画をその場で作る: 確かめを通ったら、投稿してよい時間の中なら Buffer で出し、時間の外なら出さずに動画を残す（PR #338 の ai-review の指摘）", async () => {
+test("動画をその場で作る: 確かめを通ったら、時刻にかかわらず Buffer で出す（夜中にできても残さない。12/20 に運営者が8〜22時の決まりを外した）", async () => {
   const keep = getSettings();
   postable();
   try {
-    for (const [when, expectPost] of [[NOON, true], [MIDNIGHT, false]] as const) {
-      clear();
-      const pid = addTool();
-      let posted = 0;
+    clear();
+    const pid = addTool();
+    let posted = 0;
+    // 夜中（0時16分）に作り終えても、残さずに出す
+    await atNight(async () => {
       const ok = startVideoForPromo(pid, "動画で見せる", null, null, {
         make: async () => { addVideo(pid); return 1; },
-        now: () => when,
         post: async () => { posted++; return { id: 1, url: "https://x.com/i/web/status/1", text: "t" }; },
       });
       assert.equal(ok, true);
       await settle();
-      assert.equal(posted, expectPost ? 1 : 0, String(when));
-      assert.equal(asks(pid), 0);
-      if (!expectPost) assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'play-video-promo-ask' AND message LIKE '%時間の外%'").get(pid));
-    }
+    });
+    assert.equal(posted, 1);
+    assert.equal(asks(pid), 0);
   } finally {
     saveSettings({ autoPost: keep.autoPost, killSwitch: keep.killSwitch, promoOff: keep.promoOff, monthlyBudgetJpy: keep.monthlyBudgetJpy, budgetAutopilot: keep.budgetAutopilot });
     clear();
@@ -136,7 +133,6 @@ test("動画をその場で作る: 作っている間に自動投稿の決まり
       startVideoForPromo(pid, "動画で見せる", null, null, {
         // 作っている間に設定が変わる
         make: async () => { addVideo(pid); if (change) saveSettings(change); return 1; },
-        now: () => NOON,
         post: async () => { posted++; return null; },
       });
       await settle();
@@ -153,7 +149,7 @@ test("動画を作ってから出す予定: 作っている間は実行中のま
   const keep = getSettings();
   const day = "2099-01-01";
   try {
-    for (const [name, when, url] of [["出せた", NOON, "https://x.com/i/web/status/1"], ["時間の外", MIDNIGHT, ""], ["出せない", NOON, null]] as const) {
+    for (const [name, url] of [["出せた", "https://x.com/i/web/status/1"], ["出せない", null]] as const) {
       clear();
       postable();
       const pid = addTool();
@@ -167,7 +163,6 @@ test("動画を作ってから出す予定: 作っている間は実行中のま
       let made = () => {};
       startVideoForPromo(pid, "動画で見せる", null, null, {
         make: () => new Promise<number>((ok) => { made = () => { addVideo(pid); ok(1); }; }),
-        now: () => when,
         post: async () => (url === null ? null : { id: 1, url, text: "出した文" }),
         end: (r) => { ends.push(r); completeTask(task(), r); },
       });
@@ -181,7 +176,7 @@ test("動画を作ってから出す予定: 作っている間は実行中のま
         assert.ok(trial().started_at, "投稿した時刻から試しを数え始める");
       } else {
         assert.deepEqual([task().status, trial().status], ["skipped", "expired"], name);
-        assert.match(task().result ?? "", name === "時間の外" ? /時間の外なので出さなかった/ : /運営者に頼みました.*Buffer で出せなかった/);
+        assert.match(task().result ?? "", /運営者に頼みました.*Buffer で出せなかった/);
       }
     }
     // 予定の記録・切り口の型の記録に失敗しても、出した投稿を運営者に頼み直さない（PR #359 の ai-review の指摘）
@@ -189,13 +184,13 @@ test("動画を作ってから出す予定: 作っている間は実行中のま
     postable();
     const typed = addTool();
     const got: TaskResult[] = [];
-    startVideoForPromo(typed, "動画で見せる", "result", null, { make: async () => { addVideo(typed); return 1; }, now: () => NOON, post: async () => ({ id: {} as unknown as number, url: "u", text: "t" }), end: (r) => got.push(r) });
+    startVideoForPromo(typed, "動画で見せる", "result", null, { make: async () => { addVideo(typed); return 1; }, post: async () => ({ id: {} as unknown as number, url: "u", text: "t" }), end: (r) => got.push(r) });
     await settle();
     assert.deepEqual([asks(typed), got], [0, [{ status: "done", result: "t", url: "u" }]]);
     clear();
     postable();
     const pid = addTool();
-    startVideoForPromo(pid, "動画で見せる", null, null, { make: async () => { addVideo(pid); return 1; }, now: () => NOON, post: async () => ({ id: 1, url: "u", text: "t" }), end: () => { throw new Error("記録の失敗"); } });
+    startVideoForPromo(pid, "動画で見せる", null, null, { make: async () => { addVideo(pid); return 1; }, post: async () => ({ id: 1, url: "u", text: "t" }), end: () => { throw new Error("記録の失敗"); } });
     await settle();
     assert.equal(asks(pid), 0);
     assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'plan-task-error' AND message LIKE '%記録の失敗%'").get(pid));

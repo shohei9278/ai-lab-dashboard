@@ -11,7 +11,6 @@ import { CONV, KIND_LABEL, getProject, logEvent, type Lp } from "./loop";
 import { publicUrl } from "./publish";
 import { promoStoppedFor, reserveObserve, settleObserve } from "./promoStop";
 import { unsupportedNumbers } from "./numberCheck";
-import { inPublishHours } from "./publishSchedule";
 import { bufferConfigured, postX, type BufferDeps, type XPostResult } from "./bufferPost";
 import { signedVideoUrl } from "./videoUrl";
 import { playVideoPath } from "./playVideo";
@@ -263,52 +262,44 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
 
 // 公開した直後に、無料の場所（Threads・Bluesky）へ、1日の上限を待たずに1件投稿する。X（有料）にも1件出す（postXOnPublish。12/4 に運営者が決めた）
 // 自動投稿がオンのときだけ。失敗したら、ふだんの自動投稿の順番（まだ投稿していない案件が先）で、あとから投稿される
-// 投稿してよい時間（日本時間の8〜22時）の外に公開したときは、その場では投稿しない。翌朝のふだんの自動投稿が、まだ投稿していない案件を先に選ぶ
-// （#85 が 23:58 に公開され、夜中に宣伝が出ていた。提案箱 #143。12/2 に運営者が決めた）
-export async function postOnPublish(projectId: number, nowMs?: number): Promise<void> {
+// 夜中に公開したときも、その場で出す（12/20 に運営者が決めた。前は8〜22時の外なら翌朝に回していたが、AI が公開する時刻は18〜22時に決めたので、
+// 時間の外に公開するのは運営者が夜に承認したときだけで、翌朝まで宣伝もお知らせも出ないほうが困った。#102 の大きめの更新）
+export async function postOnPublish(projectId: number): Promise<void> {
   const s = getSettings();
   if (!s.autoPost || s.killSwitch) return;
-  const now = () => nowMs ?? Date.now();
-  if (!inPublishHours(now())) {
-    logEvent(projectId, "system", "sns-auto", "投稿してよい時間（8〜22時）の外に公開したので、宣伝は次の朝のふだんの自動投稿で出します");
-    return;
-  }
   const p = getProject(projectId);
   if (!p?.public_slug || !publicUrl(p.id) || p.human_review === "bad" || p.sns_paused) return;
   for (const platform of autoPlatforms()) {
     // 利用0が続いて止めている場所×案件の型には、観測の1件が残っているときだけ出す（提案箱 #228）
     if (AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo", p.id)) continue;
     if (db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = ? AND status = 'posted'").get(p.id, platform)) continue;
-    // 1件ずつ、出す直前にも時間を確かめる（前の投稿に時間がかかって22時を過ぎたら、残りは翌朝のふだんの自動投稿に任せる。PR #285 の ai-review の指摘）
-    // 下書きを書いたあと、実際に送る直前にも確かめる（postProject の beforeSend）
-    if (!inPublishHours(now())) break;
     try {
-      await postProject(p, platform, undefined, () => inPublishHours(now()));
+      await postProject(p, platform);
     } catch (e) {
       logEvent(p.id, "system", "sns-auto-error", `${AUTO_PLATFORMS[platform].label}への公開時の投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
     }
   }
-  await postXOnPublish(p, now);
+  await postXOnPublish(p);
 }
 
 // 公開したときの X の宣伝（有料。リンク付きは1件 $0.20。12/4 に運営者が決めた）
 // 企画で決めた最初の届け方に画像・動画とある案件は、自動では出さず、運営者が画像・動画を付けて手で投稿するのを待つ（提案箱の最初の届け方のお願い）
 // （#88 で、遊ぶ様子の録画が確かめに通らず、画像も付かないまま文とリンクだけで出た。録画は失敗しやすく、費用もかかるため。12/4 に運営者が決めた）
 // 遊ぶツールと役に立つツールは、文だけで出さずに、使う様子の動画を付けて出す（launchWithVideo。裏で作るので、公開の流れは待たせない）
-export async function postXOnPublish(p: ProjectRow, now: () => number = Date.now, deps: LaunchVideoDeps = {}): Promise<void> {
+export async function postXOnPublish(p: ProjectRow, deps: LaunchVideoDeps = {}): Promise<void> {
   if (xWaitsForHand(p.id)) {
     logEvent(p.id, "system", "sns-auto", "最初の届け方に画像・動画があるので、X の宣伝は、運営者が画像・動画を付けて手で投稿するのを待ちます（提案箱で「済み」か「見送り」にすると、X の自動の宣伝を始めます）");
     return;
   }
-  if (xSendBlocked(p.id, now)) return;
+  if (xSendBlocked(p.id)) return;
   if (launchVideoOn(p)) {
-    void launchWithVideo(p, now, deps).catch((e) => logEvent(p.id, "system", "sns-auto-error", `Xへの公開時の動画付きの投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`));
+    void launchWithVideo(p, deps).catch((e) => logEvent(p.id, "system", "sns-auto-error", `Xへの公開時の動画付きの投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`));
     return;
   }
   try {
-    // 下書きを書いている間に、宣伝の停止・予算・1日の上限・時刻・ほかの投稿が変わることがあるので、送る直前に確かめ直す
+    // 下書きを書いている間に、宣伝の停止・予算・1日の上限・ほかの投稿が変わることがあるので、送る直前に確かめ直す
     await postProject(p, "x", undefined, () => {
-      const why = xSendBlocked(p.id, now);
+      const why = xSendBlocked(p.id);
       if (why) logEvent(p.id, "system", "sns-auto", `公開時の X の宣伝は送りませんでした（${why}）`);
       return !why;
     });
@@ -323,13 +314,13 @@ export async function postXOnPublish(p: ProjectRow, now: () => number = Date.now
 // - 対象: 遊ぶツール（広がる・また来てもらう）と役に立つツールで、Buffer がつながっているとき（動画付きは Buffer でだけ出す）
 // - 使える動画がなければ作る（1本 約20円）。予算の自動運転が「節約」でも、公開の1本だけは作る（いちばん効く1回のため）
 // - 作れなかった・確かめで問題が残った・Buffer で出せなかったときは、これまでどおり文とリンクだけで出す（公開の宣伝を出さないままにしない）
-// - 作っている間に22時を過ぎた・宣伝を止めた・予算を超えたなどで送れなくなったら、送らない（次の自動投稿に任せる）
+// - 作っている間に宣伝を止めた・予算を超えたなどで送れなくなったら、送らない（次の自動投稿に任せる）
 export type LaunchVideoDeps = { make?: (projectId: number) => Promise<unknown>; post?: typeof postVideoPromo; text?: () => Promise<unknown> };
 // 役に立つツールも対象にする（提案箱 #198。12/9 の朝の計画で、次に優先するねらいを「役に立つ」にした。事前登録のLPは対象外のまま）
 // 公開したときに X へ動画付きで出せるか（snsApi.ts に移した。X を運営者の手に回すかの判定でも使うため。12/17）
 export { launchVideoOn } from "./snsApi";
 const launching = new Set<number>();
-export async function launchWithVideo(p: ProjectRow, now: () => number = Date.now, deps: LaunchVideoDeps = {}): Promise<void> {
+export async function launchWithVideo(p: ProjectRow, deps: LaunchVideoDeps = {}): Promise<void> {
   if (launching.has(p.id)) return; // 同じ案件で2回は出さない
   launching.add(p.id);
   try {
@@ -341,7 +332,7 @@ export async function launchWithVideo(p: ProjectRow, now: () => number = Date.no
         logEvent(p.id, "system", "play-video-error", `公開のときの遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
       }
     }
-    const why = xSendBlocked(p.id, now);
+    const why = xSendBlocked(p.id);
     if (why) {
       logEvent(p.id, "system", "sns-auto", `公開時の X の宣伝は送りませんでした（${why}）`);
       return;
@@ -349,7 +340,7 @@ export async function launchWithVideo(p: ProjectRow, now: () => number = Date.no
     if (promoVideo(p.id) && (await (deps.post ?? postVideoPromo)(p.id))) return;
     logEvent(p.id, "system", "sns-auto", "動画付きで出せなかったので、公開時の X の宣伝は、文とリンクだけで出します");
     await (deps.text ?? (() => postProject(p, "x", undefined, () => {
-      const late = xSendBlocked(p.id, now);
+      const late = xSendBlocked(p.id);
       if (late) logEvent(p.id, "system", "sns-auto", `公開時の X の宣伝は送りませんでした（${late}）`);
       return !late;
     })))();
@@ -359,7 +350,7 @@ export async function launchWithVideo(p: ProjectRow, now: () => number = Date.no
 }
 
 // 公開時の X の宣伝を、今送ってよいか（よければ null、だめなら理由）。今回の投稿の費用を足しても、月の予算を超えないこと（PR #310 の ai-review の指摘）
-function xSendBlocked(projectId: number, now: () => number): string | null {
+function xSendBlocked(projectId: number): string | null {
   const s = getSettings();
   if (s.killSwitch || !s.autoPost) return "自動投稿がオフ・緊急停止";
   if (!autoPlatforms().includes("x") || !postAllowed("x", "promo", projectId)) return "X の宣伝を止めている";
@@ -367,7 +358,6 @@ function xSendBlocked(projectId: number, now: () => number): string | null {
   if ((monthSpendUsd() + AUTO_PLATFORMS.x.costUsd) * s.usdJpy >= s.monthlyBudgetJpy) return "月の予算の上限";
   const q = safetyQuota("x");
   if (q.used >= q.cap) return "1日の投稿の安全装置";
-  if (!inPublishHours(now())) return "投稿してよい時間（8〜22時）の外";
   return null;
 }
 
@@ -506,8 +496,8 @@ export function postQuota(platform: string): { used: number; cap: number; planne
   return { used: recentAutoPosts(platform).n, cap: getSettings().autoPostPerDay, planned: false };
 }
 
-// beforeSend: 投稿を送る直前に確かめる条件（公開したときの宣伝は、下書きを書いている間に22時を過ぎたら送らない。PR #285 の ai-review の指摘）。
-// false なら送らずに null（下書きは残し、翌朝のふだんの自動投稿が使う）
+// beforeSend: 投稿を送る直前に確かめる条件（公開したときの X の宣伝は、下書きを書いている間に宣伝の停止・予算などが変わったら送らない）。
+// false なら送らずに null（下書きは残し、ふだんの自動投稿が使う）
 // 戻り値: 出した投稿の行の番号と URL（呼ぶ側が URL で行を探さないように。URL が分からなかったときは専用リンクになるため。提案箱 #172）
 async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string, beforeSend?: () => boolean): Promise<{ id: number; url: string } | null> {
   const def = AUTO_PLATFORMS[platform];
@@ -542,8 +532,7 @@ async function postProject(p: ProjectRow, platform: AutoPlatform, hint?: string,
   const record = (cost: number, error: string | null) =>
     db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, ?, 0, 0, ?, ?)").run(p.id, `${def.label}への自動投稿`, apiId, cost, error);
   if (beforeSend && !beforeSend()) {
-    // X の公開時の宣伝は、見送った理由を beforeSend が残す（時刻のほかに、宣伝の停止・予算なども見るため）
-    if (platform !== "x") logEvent(p.id, "system", "sns-auto", `投稿してよい時間（8〜22時）を過ぎたので、${def.label}への公開時の宣伝は送らず、翌朝のふだんの自動投稿に任せます`);
+    // 見送った理由は beforeSend が残す（公開時の X の宣伝が、宣伝の停止・予算などを見る）
     return null;
   }
   // X は費用がかかるので、同じ案件を同時に2回送らない（公開時の宣伝が下書きを書いている間に、ふだんの自動投稿が同じ案件を出すなど。PR #310 の ai-review の指摘）

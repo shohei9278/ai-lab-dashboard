@@ -1,4 +1,5 @@
 import "./setup";
+import { atNight } from "./nightClock";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
@@ -254,16 +255,16 @@ test("大きめの更新のお知らせ: Buffer につながっていれば X �
     assert.deepEqual(off.posted, ["threads"]);
     assert.equal(off.drafts.length, 1);
     assert.match(off.notes[0], /お知らせをThreadsに出しました。X のお知らせは下書きを作りました/);
-    // 投稿してよい時間の外は、その場では出さず、X の下書きだけ作る
+    // 夜中（0時16分）に出たときも、その場で出す（12/20 に運営者が8〜22時の決まりを外した。#102 の更新のお知らせが X の下書きのまま出なかった）
     const night: string[] = [];
     const nightDrafts: string[] = [];
-    await announceHitUpdate(id, { title: "図鑑", announce: "石の図鑑" }, {
-      platforms: () => ["x", "threads"], bufferReady: () => true, now: () => Date.parse("2026-12-19T23:00:00+09:00"),
+    await atNight(() => announceHitUpdate(id, { title: "図鑑", announce: "石の図鑑" }, {
+      platforms: () => ["x", "threads"], bufferReady: () => true,
       post: async (_: number, pl: string) => { night.push(pl); return { id: 1, url: "u" }; },
       draft: async (_: number, h: string) => { nightDrafts.push(h); }, notify: () => {},
-    });
-    assert.deepEqual(night, []);
-    assert.equal(nightDrafts.length, 1);
+    }));
+    assert.deepEqual(night, ["x", "threads"]);
+    assert.equal(nightDrafts.length, 0);
   } finally {
     saveSettings({ autoPost: st.autoPost, killSwitch: st.killSwitch });
   }

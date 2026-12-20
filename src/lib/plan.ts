@@ -36,7 +36,7 @@ import { projectType } from "./aims";
 import { dayContextText, tokyoWeather, type DayWeather } from "./dayContext";
 import { hotPauseReason, hotScan, hotText, recordHot, type HotProject, type RoamingProject } from "./hot";
 import { scoreProvisional } from "./provisionalScore";
-import { PUBLISH_POST_GAP_MIN, fromDbTime, inPublishHours, jstLabel, shiftPostAroundPublishes } from "./publishSchedule";
+import { PUBLISH_POST_GAP_MIN, fromDbTime, jstLabel, shiftPostAroundPublishes } from "./publishSchedule";
 
 // 毎日の計画: 毎朝AIが全案件を振り返り、今のネック（届かない・使われない など）を1つ決めて、今日やることを決める
 // - やること: 案件の宣伝の投稿 / 宣伝ではない普通の投稿 / ページを直す / 新しい案件づくりを休む / 次のアイデア出しに課題を伝える
@@ -925,19 +925,18 @@ function taskLessons(t: TaskRow, version: number | null) {
 
 // 動画の宣伝で、使える動画がないときに、その場で作る（12/6 に運営者が決めた。今までは運営者に「動画を作る」を頼んでいた）
 // 1日に VIDEO_ON_DEMAND_PER_DAY 本まで（1本 約20円）。予算の自動運転が「節約」のときと、緊急停止のときは作らない
-// 作り終えて確かめを通ったら、その時点でもう一度、自動投稿の決まり（オン・宣伝の許し・安全装置・予算・投稿してよい時間）を見てから、Buffer で出す
-// 作れなかった・確かめで問題が残った・出せなかったときは、運営者に頼む（askMediaPost）。時間の外なら、動画は残しておき、次に選ばれたときに出す
+// 作り終えて確かめを通ったら、その時点でもう一度、自動投稿の決まり（オン・宣伝の許し・安全装置・予算）を見てから、Buffer で出す
+// 作れなかった・確かめで問題が残った・出せなかったときは、運営者に頼む（askMediaPost）。夜中にできたときも、その場で出す（12/20 に運営者が決めた）
 export const VIDEO_ON_DEMAND_PER_DAY = 1;
 export function videoOnDemandToday(): number {
   return (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'play-video-promo' AND date(at, '+9 hours') = ?").get(jstDay()) as { n: number }).n;
 }
 // 作り始めたら true。作らない（上限・ツールでない・作っている途中・節約・緊急停止）ときは false（呼ぶ側が運営者に頼む）
 // 1日の上限は、作り始めた記録（play-video-promo）で数える。出せなかったときの記録は別の種類（play-video-promo-ask）にして数えない
-// end: 出したか・出さなかったかが決まったときに1回呼ぶ（頼んだ予定の結果を付ける。runTask）。ほかは、テストで差し替える（動画を作る・今の時刻・Buffer で出す）
-export type VideoForPromoDeps = { make?: (id: number) => Promise<number>; now?: () => number; post?: typeof postVideoPromo; end?: (r: TaskResult) => void };
+// end: 出したか・出さなかったかが決まったときに1回呼ぶ（頼んだ予定の結果を付ける。runTask）。ほかは、テストで差し替える（動画を作る・Buffer で出す）
+export type VideoForPromoDeps = { make?: (id: number) => Promise<number>; post?: typeof postVideoPromo; end?: (r: TaskResult) => void };
 export function startVideoForPromo(projectId: number, angle: string, angleType: string | null, planId: number | null, deps: VideoForPromoDeps = {}): boolean {
   const make = deps.make ?? makePlayVideo;
-  const nowMs = deps.now ?? Date.now;
   const post = deps.post ?? postVideoPromo;
   const s = getSettings();
   const p = db().prepare("SELECT kind FROM projects WHERE id = ?").get(projectId) as { kind: string } | undefined;
@@ -966,11 +965,6 @@ export function startVideoForPromo(projectId: number, angle: string, angleType: 
   void run.then(async () => {
     if (!promoVideo(projectId)) return ask("確かめで問題が残った");
     const now = getSettings();
-    if (!inPublishHours(nowMs())) {
-      logEvent(projectId, "system", "play-video-promo-ask", "動画はできましたが、投稿してよい時間の外なので、出さずに残します（次に動画の宣伝が選ばれたときに使います）");
-      end({ status: "skipped", result: "動画はできたが、投稿してよい時間の外なので出さなかった（次に動画の宣伝が選ばれたときに使う）" });
-      return;
-    }
     if (!now.autoPost || now.killSwitch || !postAllowed("x", "promo", projectId) || safetyQuota("x").used >= safetyQuota("x").cap || monthSpendUsd() * now.usdJpy >= now.monthlyBudgetJpy) {
       return ask("自動投稿の決まり（オン・宣伝の許し・安全装置・予算）に当たった");
     }
