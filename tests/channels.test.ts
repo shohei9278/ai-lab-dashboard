@@ -16,6 +16,16 @@ test("流入元: 投稿の専用リンクを来た元のページより優先し
   assert.deepEqual(channelOf({ source: "related", referrer: "https://hitoride.vercel.app/p1" }, posts, "hitoride.vercel.app"), { key: "site" });
 });
 
+test("流入元: 公開サイトを hitoride.app に移したあとも、前のURLと新しいURLの両方を公開サイトの中として数える", () => {
+  // 設定の URL を変える前（新しいURLから来た）・変えたあと（前のURLから来た記録）
+  assert.deepEqual(channelOf({ source: null, referrer: "https://hitoride.app/p1" }, posts, "hitoride.vercel.app"), { key: "site" });
+  assert.deepEqual(channelOf({ source: null, referrer: "https://hitoride.vercel.app/p1" }, posts, "hitoride.app"), { key: "site" });
+  // 設定の URL がないときも同じ
+  assert.deepEqual(channelOf({ source: null, referrer: "https://hitoride.app/" }, posts), { key: "site" });
+  // よく似た名前のほかのサイトは、公開サイトにしない
+  assert.deepEqual(channelOf({ source: null, referrer: "https://hitoride.app.example.com/" }, posts, "hitoride.app"), { key: "other", host: "hitoride.app.example.com" });
+});
+
 test("流入元: 版ごとに最初の流入元で1人と数え、進んだ段を数える", () => {
   const views = [
     { version: 2, visitor_id: "a", source: "abcd1234" },
