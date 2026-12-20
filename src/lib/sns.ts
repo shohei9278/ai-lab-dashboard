@@ -465,22 +465,25 @@ export async function postVideoPromo(projectId: number, opts: Omit<BufferDeps, "
   const videoUrl = signedVideoUrl(v.file);
   if (!videoUrl) return null;
   const caption = v.caption.trim();
+  // AI に渡すのは直近8件。投稿文の案を出したことがあるかは、その作品の X の投稿の全部で見る（8件より前に出していても、もう出したとみなす。PR #503 の ai-review の指摘）
   const past = db().prepare("SELECT text FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted' ORDER BY id DESC LIMIT 8").pluck().all(p.id) as string[];
-  let text = caption;
-  let postAngle = "遊ぶ様子の動画";
-  if (angle?.trim() || past.some((t) => t.trim() === caption)) {
+  const captionPosted = (db().prepare("SELECT text FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted'").pluck().all(p.id) as string[]).some((t) => t.trim() === caption);
+  // 出す文の候補。書き直した文を先に、投稿文の案を後に置き、確かめを通った最初の1件を出す（書き直した文が長すぎる・材料にない数字が入ったときは、案に戻す。PR #503 の ai-review の指摘）
+  const original = { text: caption, angle: "遊ぶ様子の動画" };
+  const candidates: { text: string; angle: string }[] = [original];
+  if (angle?.trim() || captionPosted) {
     try {
       const r = await (write ?? writeVideoPostText)(p, v, angle, past);
-      if (r) ({ text, angle: postAngle } = r);
+      if (r) candidates.unshift(r);
     } catch (e) {
       logEvent(p.id, "system", "sns-auto", `動画付きの投稿の文を書き直せなかったので、動画を作ったときの投稿文の案を使います: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
     }
   }
   const def = AUTO_PLATFORMS.x;
   // 投稿文の確かめ（材料にない数字）は、行を作る前に済ませる（途中で失敗して、行が下書きのまま残らないように。PR #337 の ai-review の指摘）
-  let bad: string[];
+  let facts: string;
   try {
-    bad = unsupportedNumbers(text, postFacts(p, JSON.parse(p.lp) as Lp).facts);
+    facts = postFacts(p, JSON.parse(p.lp) as Lp).facts;
   } catch {
     return null;
   }
@@ -488,20 +491,25 @@ export async function postVideoPromo(projectId: number, opts: Omit<BufferDeps, "
     logEvent(p.id, "system", "sns-auto-skip", `動画付きの宣伝を自動で出せませんでした（運営者に頼みます）: ${why}`.slice(0, 300));
     return null;
   };
-  if (bad.length) return skip(`材料にない数字（${bad.join("・")}）が入っている`);
+  const numberOk = candidates.filter((c) => unsupportedNumbers(c.text, facts).length === 0);
+  if (!numberOk.length) return skip(`材料にない数字（${unsupportedNumbers(caption, facts).join("・")}）が入っている`);
   // 行を作ってから専用リンクを決め、長さを確かめ、送る前に「出した」にするまでを、1つのまとまりで行う（途中で失敗したら行は残らない）
   // 「出した」にしておくのは、送っている間に、ふだんの自動投稿がこの行を下書きとして拾って文だけで出さないため（出せなければ消す）
-  const made = db().transaction((): { id: number; link: string } | null => {
-    const rowId = addPost(p.id, text, "ai", postAngle, "x", "video");
-    const link = postLink(p.id, getPost(rowId).code);
-    if (!link || !def.fits(text, link)) {
+  const made = db().transaction((): { id: number; link: string; text: string } | null => {
+    for (const c of numberOk) {
+      const rowId = addPost(p.id, c.text, "ai", c.angle, "x", "video");
+      const link = postLink(p.id, getPost(rowId).code);
+      if (link && def.fits(c.text, link)) {
+        db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now') WHERE id = ?").run(rowId);
+        return { id: rowId, link, text: c.text };
+      }
       db().prepare("DELETE FROM sns_posts WHERE id = ?").run(rowId);
-      return null;
+      if (c !== original) logEvent(p.id, "system", "sns-auto", "書き直した動画付きの投稿の文が長すぎたので、動画を作ったときの投稿文の案に戻します");
     }
-    db().prepare("UPDATE sns_posts SET status = 'posted', posted_at = datetime('now') WHERE id = ?").run(rowId);
-    return { id: rowId, link };
+    return null;
   })();
   if (!made) return skip("投稿文の案が長すぎる");
+  const { text } = made;
   const { id, link } = made;
   // 予約した観測の1件の識別子（予約したときだけ。予約していない呼び出しは、確定も取り消しもしない。PR #425 のレビューの指摘）
   let holdToken: string | null = null;

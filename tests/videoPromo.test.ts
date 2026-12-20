@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { db, saveSettings } from "../src/lib/db";
 import { playVideoPath } from "../src/lib/playVideo";
-import { postVideoPromo } from "../src/lib/sns";
+import { addPost, postVideoPromo } from "../src/lib/sns";
 import { VIDEO_URL_TTL_SEC, signedVideoUrl, videoSigOk } from "../src/lib/videoUrl";
 
 // 動画付きの宣伝を、Buffer で X に自動で出す（12/6 に運営者が決めた）
@@ -171,5 +171,15 @@ test("動画付きの宣伝の文: 切り口があるとき・投稿文の案を
     assert.ok(await postVideoPromo(pid, { fetch: fakeBuffer().f, sleep: async () => {}, write: async () => { throw new Error("AI の失敗"); }, angle: "あるある" }));
     const last = sent().slice(-2);
     for (const r of last) assert.deepEqual([r.text.startsWith("石を割ると"), r.angle], [true, "遊ぶ様子の動画"]);
+    // 書き直した文が長すぎるときも、投稿文の案に戻して出す（PR #503 の ai-review の指摘）
+    assert.ok(await postVideoPromo(pid, { fetch: fakeBuffer().f, sleep: async () => {}, write: async () => ({ text: "長".repeat(300), angle: "長すぎ" }), angle: "あるある" }));
+    assert.deepEqual([sent().at(-1)!.text.startsWith("石を割ると"), sent().at(-1)!.angle], [true, "遊ぶ様子の動画"]);
+    assert.equal((db().prepare("SELECT COUNT(*) FROM sns_posts WHERE project_id = ? AND angle = '長すぎ'").pluck().get(pid) as number), 0);
+    // 投稿文の案を出したのが直近8件より前でも、もう出したとみなして書き直す（PR #503 の ai-review の指摘）
+    for (let i = 0; i < 9; i++) db().prepare("UPDATE sns_posts SET status = 'posted' WHERE id = ?").run(addPost(pid, `ほかの文${i}`, "ai", "ほか", "x"));
+    const before = calls.length;
+    assert.ok(await postVideoPromo(pid, { fetch: fakeBuffer().f, sleep: async () => {}, write }));
+    assert.equal(calls.length, before + 1);
+    assert.equal(calls.at(-1)!.past.length, 8);
   });
 });
