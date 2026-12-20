@@ -3,7 +3,7 @@ import { composePost } from "./postCompose";
 import { dropMakerTags, limitTags, tagHints, tagRule } from "./hashtags";
 import { badPostsText, type PostMedia } from "./postStats";
 import crypto from "node:crypto";
-import { callJson, isObj, isStr } from "./ai";
+import { callJson, isObj, isStr, lightModelId } from "./ai";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { designDiffers } from "./redesign";
 import { AUTO_PLATFORMS, autoPlatforms, firstChannelMedia, launchVideoOn, postAllowed, withoutDeniedMedia, xWaitsForHand, xWeightedLength, type AutoPlatform, type Posted } from "./snsApi";
@@ -386,9 +386,9 @@ export async function postPromo(projectId: number, platform: AutoPlatform, hint:
 // 動画のファイルが消えていたら、Buffer が取りに来ても動画がないので使わない（PR #337 の ai-review の指摘）
 // 新しい順に見て、使える最初の1本を返す（いちばん新しい動画のファイルが消えていても、1つ前が使えればそれを使う。PR #338 の ai-review の指摘）
 // 公開中の版と設計書が違う版の動画は使わない（作り直す前の動画で宣伝しない。平面の #90 の動画が、3D に作り直したあとも使われるところだった。12/8）
-export function promoVideo(projectId: number): { file: string; caption: string } | null {
+export function promoVideo(projectId: number): { file: string; caption: string; hook?: string; script?: string } | null {
   const live = getProject(projectId)?.public_version ?? null;
-  const rows = db().prepare("SELECT file, caption, version FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").all(projectId) as { file: string; caption: string; version: number }[];
+  const rows = db().prepare("SELECT file, caption, hook, script, version FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").all(projectId) as { file: string; caption: string; hook: string; script: string; version: number }[];
   for (const v of rows) {
     if (!v.caption?.trim() || (live !== null && designDiffers(projectId, v.version, live))) continue;
     const file = playVideoPath(v.file);
@@ -397,11 +397,66 @@ export function promoVideo(projectId: number): { file: string; caption: string }
   return null;
 }
 
+// 動画付きの投稿の文を、そのたびに書き直す（12/20 に運営者が決めた。前は動画を作ったときの投稿文の案を毎回そのまま使っていて、
+// #86 は同じ文で5回出し、訪問は6〜761人とばらついた。文を変えないと、どの文が効くのかを比べられなかった）
+// 材料: 朝の計画が決めた切り口（angle）・動画の中身（上の一言・手順）・投稿文の案・その作品でこれまでに出した文（同じ書き出し・言い回しを避ける）
+// 軽い AI で1件だけ書く。書けない・材料にない数字が入ったときは null（呼ぶ側が投稿文の案に戻す）
+export type VideoTextWriter = (p: ProjectRow, video: { caption: string; hook?: string; script?: string }, angle: string | undefined, past: string[]) => Promise<{ text: string; angle: string } | null>;
+export const writeVideoPostText: VideoTextWriter = async (p, video, angle, past) => {
+  if (!p.lp) return null;
+  const lp = JSON.parse(p.lp) as Lp;
+  const { facts } = postFacts(p, lp);
+  let steps = "";
+  try {
+    const s = video.script ? (JSON.parse(video.script) as { steps?: { say?: string; caption?: string }[] }) : null;
+    steps = (s?.steps ?? []).map((x) => x.say ?? x.caption ?? "").filter(Boolean).slice(0, 6).join(" / ");
+  } catch {
+    steps = "";
+  }
+  const out = await callJson<{ angle: string; text: string }>({
+    purpose: "動画付きの投稿の文",
+    projectId: p.id,
+    modelId: lightModelId(),
+    system: `あなたは X で、個人が作った小さな${p.kind === "tool" ? "Webゲーム・Webツール" : "サービス"}を、遊ぶ様子の動画を付けて紹介する投稿を書く担当です。
+投稿には動画と、リンクが自動で付くので、本文にURLは書かない。
+守ること:
+- ${AUTO_PLATFORMS.x.bodyHint}
+- 今回の切り口があれば、その切り口で書く
+- これまでに出した文と、書き出し・言い回し・構成を変える（同じ文の言い換えにしない）。比べられるように、違う型を試す（例: 数字で始める / 問いかけ / あるある / 結果を見せる / 挑戦状）
+- 動画に映っていること・ページに書かれていることだけを書く。架空の利用者数・実績・感想、効果の断言、誇大表現は書かない
+- ${tagRule(AUTO_PLATFORMS.x.tagMax)}。絵文字は控えめに
+形式: {"angle":"切り口を短く","text":"本文"}`,
+    user: `${KIND_LABEL[p.kind]}: ${p.title}
+対象: ${p.target}
+中身: ${p.solution}
+ページの見出し: ${lp.headline}
+動画の上の一言: ${video.hook ?? "（なし）"}
+動画の手順: ${steps || "（なし）"}
+動画を作ったときの投稿文の案: ${video.caption}
+今回の切り口: ${angle?.trim() || "（なし。これまでと違う型を選ぶ）"}
+
+これまでに出した文（新しい順）:
+${past.map((t) => `- ${t.replace(/\s+/g, " ").slice(0, 120)}`).join("\n") || "（なし）"}`,
+    validate: (v): v is { angle: string; text: string } => isObj(v) && isStr(v.text) && !!v.text.trim(),
+  });
+  const text = limitTags(dropMakerTags(out.text.trim()), AUTO_PLATFORMS.x.tagMax).slice(0, 500).trim();
+  if (!text) return null;
+  const bad = unsupportedNumbers(text, facts);
+  if (bad.length) {
+    logEvent(p.id, "system", "sns-number-skip", `動画付きの投稿の文に材料にない数字（${bad.join("・")}）が入ったので、動画を作ったときの投稿文の案に戻します`);
+    return null;
+  }
+  return { text, angle: typeof out.angle === "string" && out.angle.trim() ? out.angle.trim().slice(0, 40) : "遊ぶ様子の動画" };
+};
+
 // 動画付きの宣伝を、Buffer で X に自動で出す（12/6 に運営者が決めた。今までは運営者に手で頼んでいた）
 // 使うのは、確かめを通った（ok）いちばん新しい遊ぶ様子の動画と、その動画に合わせて書いた投稿文の案（caption）。本文の後ろに専用リンクを付ける
 // 出せないとき（動画がない・Buffer のキーがない・長すぎる・材料にない数字・Buffer が断った・送る前に失敗した）は null（呼ぶ側が運営者に頼む）
 // Buffer に送ったあとに出たかが分からないときは、出したものとして扱う（X の API では出し直さない。bufferPost.ts）
-export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "videoUrl"> = {}): Promise<{ id: number; url: string; text: string } | null> {
+// angle: 朝の計画が決めた切り口。切り口があるとき・投稿文の案をもう出したことがあるときは、文を書き直す（writeVideoPostText。12/20 に運営者が決めた）
+// 初めて出すときで切り口もなければ、動画を作ったときの投稿文の案をそのまま使う（AI を呼ばない）
+export async function postVideoPromo(projectId: number, opts: Omit<BufferDeps, "videoUrl"> & { angle?: string; write?: VideoTextWriter } = {}): Promise<{ id: number; url: string; text: string } | null> {
+  const { angle, write, ...deps } = opts;
   const p = getProject(projectId);
   if (!p?.public_slug || !publicUrl(p.id) || p.human_review === "bad" || p.sns_paused || !p.lp) return null;
   if (!bufferConfigured()) return null;
@@ -409,7 +464,18 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   if (!v) return null;
   const videoUrl = signedVideoUrl(v.file);
   if (!videoUrl) return null;
-  const text = v.caption.trim();
+  const caption = v.caption.trim();
+  const past = db().prepare("SELECT text FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted' ORDER BY id DESC LIMIT 8").pluck().all(p.id) as string[];
+  let text = caption;
+  let postAngle = "遊ぶ様子の動画";
+  if (angle?.trim() || past.some((t) => t.trim() === caption)) {
+    try {
+      const r = await (write ?? writeVideoPostText)(p, v, angle, past);
+      if (r) ({ text, angle: postAngle } = r);
+    } catch (e) {
+      logEvent(p.id, "system", "sns-auto", `動画付きの投稿の文を書き直せなかったので、動画を作ったときの投稿文の案を使います: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+    }
+  }
   const def = AUTO_PLATFORMS.x;
   // 投稿文の確かめ（材料にない数字）は、行を作る前に済ませる（途中で失敗して、行が下書きのまま残らないように。PR #337 の ai-review の指摘）
   let bad: string[];
@@ -426,7 +492,7 @@ export async function postVideoPromo(projectId: number, deps: Omit<BufferDeps, "
   // 行を作ってから専用リンクを決め、長さを確かめ、送る前に「出した」にするまでを、1つのまとまりで行う（途中で失敗したら行は残らない）
   // 「出した」にしておくのは、送っている間に、ふだんの自動投稿がこの行を下書きとして拾って文だけで出さないため（出せなければ消す）
   const made = db().transaction((): { id: number; link: string } | null => {
-    const rowId = addPost(p.id, text, "ai", "遊ぶ様子の動画", "x", "video");
+    const rowId = addPost(p.id, text, "ai", postAngle, "x", "video");
     const link = postLink(p.id, getPost(rowId).code);
     if (!link || !def.fits(text, link)) {
       db().prepare("DELETE FROM sns_posts WHERE id = ?").run(rowId);

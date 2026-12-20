@@ -141,3 +141,35 @@ test("動画付きの宣伝: 出した時刻は、送れた時刻にする（送
     assert.ok(at > "2026-01-01", at);
   });
 });
+
+// 12/20 から、動画付きの投稿の文をそのたびに書き直す（#86 は同じ文で5回出していて、どの文が効くのかを比べられなかった）
+test("動画付きの宣伝の文: 切り口があるとき・投稿文の案をもう出したときは書き直し、初めてで切り口もなければ投稿文の案のまま。書けなければ案に戻す", async () => {
+  saveSettings({ lpBaseUrl: "https://example.com" });
+  await withKey(async () => {
+    const pid = addProject("石割りガチャ（書き直し）");
+    addVideo(pid, 1);
+    const calls: { angle: string | undefined; past: string[] }[] = [];
+    const write = async (_p: unknown, _v: unknown, angle: string | undefined, past: string[]) => {
+      calls.push({ angle, past });
+      return { text: `書き直した文${calls.length}`, angle: "数字で始める" };
+    };
+    const sent = () => db().prepare("SELECT text, angle FROM sns_posts WHERE project_id = ? AND status = 'posted' ORDER BY id").all(pid) as { text: string; angle: string }[];
+    // 初めてで切り口もない: 投稿文の案のまま（AI を呼ばない）
+    assert.ok(await postVideoPromo(pid, { fetch: fakeBuffer().f, sleep: async () => {}, write }));
+    assert.equal(calls.length, 0);
+    assert.match(sent()[0].text, /^石を割ると、中から鉱物が出てきます/);
+    // 投稿文の案をもう出した: 書き直す（前に出した文を渡す）
+    assert.ok(await postVideoPromo(pid, { fetch: fakeBuffer().f, sleep: async () => {}, write }));
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].past[0], /^石を割ると/);
+    assert.deepEqual(sent()[1], { text: "書き直した文1", angle: "数字で始める" });
+    // 切り口がある: 切り口を渡して書き直す
+    assert.ok(await postVideoPromo(pid, { fetch: fakeBuffer().f, sleep: async () => {}, write, angle: "問いかけで始める" }));
+    assert.equal(calls[1].angle, "問いかけで始める");
+    // 書けない（null・失敗）ときは、投稿文の案に戻す
+    assert.ok(await postVideoPromo(pid, { fetch: fakeBuffer().f, sleep: async () => {}, write: async () => null, angle: "あるある" }));
+    assert.ok(await postVideoPromo(pid, { fetch: fakeBuffer().f, sleep: async () => {}, write: async () => { throw new Error("AI の失敗"); }, angle: "あるある" }));
+    const last = sent().slice(-2);
+    for (const r of last) assert.deepEqual([r.text.startsWith("石を割ると"), r.angle], [true, "遊ぶ様子の動画"]);
+  });
+});
