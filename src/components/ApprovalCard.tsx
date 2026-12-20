@@ -284,7 +284,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           <input type="checkbox" checked={endSeries} onChange={(e) => setEndSeries(e.target.checked)} className="mt-1" />
           <span>
             #{a.seriesOf} のシリーズはここで打ち切る
-            <span className="block text-xs text-muted">題材を変えたシリーズはもう作らず、なぜ当たったかを使い、遊び方を変えた新作を1件作ります。打ち切らないと、見送ったあと、同じ当たりからまた題材を変えたシリーズが作られます。</span>
+            <span className="block text-xs text-muted">題材を変えたシリーズはもう作らず、なぜ当たったかを使い、遊び方を変えた新作を1件作ります。打ち切らないときは今までどおりで、同じ当たりのシリーズの見送りが2件に届いていなければ、また題材を変えたシリーズが作られます。</span>
           </span>
         </label>
       )}

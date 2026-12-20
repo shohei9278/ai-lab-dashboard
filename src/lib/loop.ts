@@ -3975,9 +3975,12 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
       }
     }
     if (action === "reject") {
-      rejectPublish(pid);
+      // 見送りと、元の当たりのシリーズの打ち切りは、一緒に保存する（片方だけ残って、打ち切ったのに題材替えがまた頼まれないように。PR #501 の ai-review の指摘）
       const parent = opts.endSeries && before ? seriesParentOf(before.ai_reason) : null;
-      if (parent !== null) endSeries(parent, comment ?? "", pid);
+      db().transaction(() => {
+        rejectPublish(pid);
+        if (parent !== null) endSeries(parent, comment ?? "", pid);
+      })();
     }
     // 修正の指示には、遊んでみた感想も添えて、直す側に「なぜ直すか」を渡す（ブラッシュアップのため。12/16 に運営者が決めた）
     else if (action === "revise") await prepareLp(pid, withFunNote(comment, funNote));

@@ -46,7 +46,8 @@ const seriesEndedWhy = (id: number): string | null => {
 };
 // 打ち切る（公開の判断で、シリーズの作品を見送るときに運営者が選ぶ。loop.ts の decide）。by: 見送ったシリーズの作品
 export function endSeries(parent: number, why: string, by: number): void {
-  const reason = why.trim().slice(0, 200) || "運営者が、題材を変えても同じ遊びに見えると判断した";
+  // 理由が空欄なら、確かめられる事実だけを残す（運営者が言っていない理由を書かない。PR #501 の ai-review の指摘）
+  const reason = why.trim().slice(0, 200) || "運営者が打ち切りを選んだ（理由の記載なし）";
   db().prepare("UPDATE projects SET series_ended = ?, series_ended_at = datetime('now') WHERE id = ?").run(reason, parent);
   db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'human', 'series-end', ?)")
     .run(parent, `シリーズ #${by} を見送り、この作品の題材替えのシリーズを打ち切りました（${reason}）。代わりに、なぜ当たったかを使い、遊び方を変えた新作を1件作ります`);
