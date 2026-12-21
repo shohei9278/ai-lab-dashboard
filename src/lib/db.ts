@@ -1106,6 +1106,9 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   // 投稿の専用リンクから来た人の、日ごとの訪問・利用（JSON の {"YYYY-MM-DD": [訪問, 利用]}。日本時間の日。試しを数える日の中だけで数えるため。提案箱 #221。取り込むたびに作り直す）
   ["sns_posts", "day_counts", "TEXT"],
   ["sns_posts", "media", "TEXT"], // 投稿に付けたもの（video = 遊ぶ様子の動画 / image = 静止画 / none = 文字だけ / 空 = 記録なし）。効いた手の集計の添付の型の軸（提案箱 #175）。列を足すとき、前の投稿を記録から埋められる範囲で埋める（backfillPostMedia）
+  // 紹介ページだけの指摘を自動で直している途中の印（JSON の {"version": 直す前の版, "instruction": 直す指示}。loop.ts の autoPageFix）。
+  // 直しの途中でサーバーが止まったとき、「やり直す」（resumeStuck）が、ツールは今のまま紹介ページだけを、同じ指示で1回限りの直しとしてやり直すため（PR #508 のレビューの指摘）
+  ["projects", "page_fix", "TEXT"],
   // 決まりの変更で、当たりの印（spread_hit・growth_phase）を外した日時（UTC）。列を足すとき、#90・#100 の印を外す（clearOldHits。projects のほかの列を足したあとに動かすため、いちばん最後に置く）
   ["projects", "hit_cleared_at", "TEXT"],
   // 当たりの作品の芯（シリーズ・学んだ新作で残すもの。案を出す AI と採点する AI に同じ文を渡す。hitSeries.ts の hitCore。12/18 に運営者が決めた）
@@ -1595,6 +1598,7 @@ export type ProjectRow = {
   hit_cleared_at: string | null; // 決まりの変更で当たりの印を外した日時（UTC）
   hit_core: string | null; // 当たりの作品の芯（hitSeries.ts の hitCore）
   series_ended: string | null; // 運営者がこの当たりのシリーズを打ち切った理由（hitSeries.ts の endSeries）
+  page_fix: string | null; // 紹介ページだけの指摘を自動で直している途中の印（loop.ts の autoPageFix）
   hit_core_by: "ai" | "human" | null; // 芯を書いたのは誰か
   hit_core_at: string | null; // 芯を書いた日時（UTC）
   spread_base_roamed: number | null; // 起点のときの、回ってきて遊んだ人の累計

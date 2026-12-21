@@ -1,8 +1,8 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
-import { autoPageFix, pageFixTurn } from "../src/lib/loop";
+import { db, getSettings, saveSettings } from "../src/lib/db";
+import { autoPageFix, getProject, pageFixOf, pageFixTurn, resumePlan } from "../src/lib/loop";
 
 const TOOL = "<button id=b>押す</button><script>document.getElementById('b').onclick=()=>{}</script>";
 const lp = JSON.stringify({ headline: "鑑定", tool: { html: TOOL, shareText: "s" } });
@@ -42,4 +42,41 @@ test("ツールの指摘が混ざる・版が変わっていたときは、直�
   assert.equal(await autoPageFix(id, 2, { ok: false, issues: ["紹介ページ: ずれ", "結果が出ない"] }), false);
   assert.equal(await autoPageFix(id, 1, { ok: false, issues: ["紹介ページ: ずれ"] }), false);
   assert.equal(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind LIKE 'auto-page-fix%'").get(id), undefined);
+});
+
+test("今月の予算が自動の作り直しを休む線を越えていたら、AI を呼ばずに今の版のまま人の承認に回す（PR #508 のレビューの指摘）", async () => {
+  const id = project();
+  const before = getSettings().monthlyBudgetJpy;
+  saveSettings({ monthlyBudgetJpy: 0 });
+  try {
+    assert.equal(await autoPageFix(id, 2, { ok: false, issues: ["紹介ページ: 呼び方がずれている"] }), false);
+  } finally {
+    saveSettings({ monthlyBudgetJpy: before });
+  }
+  const kinds = (db().prepare("SELECT kind FROM events WHERE project_id = ? ORDER BY id").all(id) as { kind: string }[]).map((e) => e.kind);
+  assert.deepEqual(kinds, ["auto-page-fix-skip"]);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE project_id = ?").get(id) as { n: number }).n, 0);
+});
+
+test("紹介ページの自動の直しが終われば、途中の印は残らない（失敗しても）", async () => {
+  const id = project();
+  assert.equal(await autoPageFix(id, 2, { ok: false, issues: ["紹介ページ: 呼び方がずれている"] }), false);
+  assert.equal(getProject(id)!.page_fix, null);
+});
+
+test("紹介ページの自動の直しの途中で止まったら、「やり直す」は同じ指示で、ツールは今のまま1回限りの直しとしてやり直す（PR #508 のレビューの指摘）", () => {
+  const id = project();
+  const instruction = "AIのチェックで見つかった次の問題だけを直すこと。\n- 紹介ページ: 呼び方がずれている";
+  db().prepare("UPDATE projects SET page_fix = ? WHERE id = ?").run(JSON.stringify({ version: 2, instruction }), id);
+  const plan = resumePlan(getProject(id)!);
+  assert.equal(plan.kind, "revise");
+  assert.equal(plan.keepTool, true);
+  assert.equal(plan.pageFixed, true);
+  assert.equal(plan.instruction, instruction);
+  assert.match(plan.stopped, /紹介ページの自動の直し/);
+  // 直しが保存した版（第3版）でチェックの途中に止まっても使う。直す前より古い版や、壊れた印は使わない
+  assert.ok(pageFixOf({ lp_version: 3, page_fix: JSON.stringify({ version: 2, instruction }) }));
+  assert.equal(pageFixOf({ lp_version: 1, page_fix: JSON.stringify({ version: 2, instruction }) }), null);
+  assert.equal(pageFixOf({ lp_version: 2, page_fix: "{" }), null);
+  assert.equal(pageFixOf({ lp_version: 2, page_fix: null }), null);
 });
