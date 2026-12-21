@@ -7,5 +7,12 @@ export function hasGuide(lp: Pick<Lp, "short" | "tool" | "steps" | "features" | 
   return !!lp.tool && !!lp.short && ((lp.steps?.length ?? 0) > 0 || lp.features.length > 0 || lp.faq.length > 0);
 }
 
+// 小さなカードに出す短い名前（「本番一発テーブルクロス引き ― 弁償額0円で引き抜けるか」の「―」より前）。前後に空白のある「―」「—」で分ける
+// 分けた前が短すぎる・なにもないときは、名前をそのまま使う
+export function shortTitle(title: string): string {
+  const head = title.split(/\s+[―—]\s+/)[0]?.trim() ?? "";
+  return head.length >= 2 ? head : title;
+}
+
 export const guidePath = (slug: string) => `/${slug}/guide`;
 export const guideTitle = (title: string) => `${title}の遊び方・解説`;
