@@ -43,7 +43,7 @@ export async function searchWants(since: string): Promise<{ read: number; added:
   const s = getSettings();
   if (s.wantsPerQuery <= 0) return { read: 0, added: 0 };
   let read = 0;
-  // 実際にかかった、読み取り先（twitterapi.io・X の公式）ごとの費用（xPost.ts の searchEach）
+  // 実際にかかった、読み取り先（TwitterAPIs・X の公式）ごとの費用（xPost.ts の searchEach）
   let costs: { via: SearchVia; usd: number }[] = [];
   try {
     const all: { id: string; text: string; created_at?: string; likes: number; reposts: number; bookmarks: number; replies: number }[] = [];

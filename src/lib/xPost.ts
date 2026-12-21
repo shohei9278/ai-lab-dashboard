@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { db } from "./db";
-import { TWITTERAPI_PER_TWEET_USD, pauseTwitterApi, searchTopPosts, twitterApiUsable, type ReactionDeps } from "./xReactions";
+import { TWITTERAPI_MODEL_ID, TWITTERAPI_PER_TWEET_USD, pauseTwitterApi, searchTopPosts, twitterApiUsable, type ReactionDeps } from "./xReactions";
 
 // X（旧Twitter）に、運営のアカウントとして投稿する（API の従量課金。2026年時点で、リンク付きの投稿は1件 $0.20）
 // キーは .env.local（サーバーでは環境変数）に入れる。X の Developer Console で、アプリに Read and write の権限を付けてから発行する
@@ -214,18 +214,18 @@ export function lagWindow(cursor: string | undefined, lagDays: number, now = Dat
 // 1回の検索で読む件数（X の API は1回10〜100件）
 export const clampPerQuery = (n: number) => Math.max(10, Math.min(100, Math.round(n)));
 
-// 検索に使う読み取り先（12/7 に運営者が決めた）。外の読み取りサービス twitterapi.io の鍵があればそれを使い（X の公式の約30分の1の値段）、なければ X の公式
+// 検索に使う読み取り先（12/7 に運営者が決めた）。外の読み取りサービス（12/21 から TwitterAPIs。前の twitterapi.io は 12/19 に終わった）の鍵があればそれを使い（X の公式の約100分の1の値段）、なければ X の公式
 // via: 費用の記録（ai_calls の model_id）に使う名前
-export type SearchVia = "twitterapi-io" | "x-api";
-// twitterapi.io を使えないと分かって止めている間は、X の公式で読む（反応の読み取りと止める印を共有する。PR #348 の ai-review の指摘）
-export const searchVia = (): SearchVia | null => (twitterApiUsable() ? "twitterapi-io" : xConfigured() ? "x-api" : null);
+export type SearchVia = typeof TWITTERAPI_MODEL_ID | "x-api";
+// 外の読み取りサービスを使えないと分かって止めている間は、X の公式で読む（反応の読み取りと止める印を共有する。PR #348 の ai-review の指摘）
+export const searchVia = (): SearchVia | null => (twitterApiUsable() ? TWITTERAPI_MODEL_ID : xConfigured() ? "x-api" : null);
 export const searchConfigured = () => searchVia() !== null;
-// 1件読むごとの費用の目安（画面の見積もりに使う。twitterapi.io は呼び出しごとの最低料金もあるので、実際は少し上下する）
-export const searchReadCostUsd = () => (searchVia() === "twitterapi-io" ? TWITTERAPI_PER_TWEET_USD : X_READ_COST_USD);
+// 1件読むごとの費用の目安（画面の見積もりに使う。外の読み取りサービスは1回いくらなので、返った件数で少し上下する）
+export const searchReadCostUsd = () => (searchVia() === TWITTERAPI_MODEL_ID ? TWITTERAPI_PER_TWEET_USD : X_READ_COST_USD);
 
 // 複数の検索を、それぞれ1回（perQuery 件まで）ずつ、since のあとの投稿から話題の順に読む
 // 読んだ分だけ費用がかかるので、途中で失敗しても数えられるよう onRead で件数を知らせる。読み取り先ごとの費用（costs）も返す
-// twitterapi.io が支払い・鍵の問題で使えなくなったら、X の公式の鍵があれば、そこから先は X の公式で読む（前回の日時は進むので、読み落とさないように）。note にその旨
+// 外の読み取りサービスが支払い・鍵の問題やサービスの終了で使えなくなったら（混んでいる・断られたときも、その回は）、X の公式の鍵があれば、そこから先は X の公式で読む（前回の日時は進むので、読み落とさないように）。note にその旨
 // 途中で失敗したら残りの検索はやめ（回数の上限などで続けて失敗するため）、それまでに読めた投稿と、失敗の理由を返す
 export async function searchEach(queries: string[], perQuery: number, since: string, onRead: (n: number) => void, until?: string, deps: ReactionDeps = {}): Promise<{ posts: XSearchPost[]; error?: string; costs: { via: SearchVia; usd: number }[]; note?: string }> {
   const seen = new Map<string, XSearchPost>();
@@ -240,10 +240,10 @@ export async function searchEach(queries: string[], perQuery: number, since: str
   };
   for (const [i, q] of queries.entries()) {
     try {
-      if (via === "twitterapi-io") {
+      if (via === TWITTERAPI_MODEL_ID) {
         const r = await searchTopPosts(q, since, until, clampPerQuery(perQuery), deps);
         // 支払い・鍵の問題でも、読めた分と費用は先に取り込む（PR #348 の ai-review の指摘）
-        add("twitterapi-io", r.costUsd);
+        add(TWITTERAPI_MODEL_ID, r.costUsd);
         take(r.posts);
         if (r.unavailable) {
           // しばらく使わない（このあとの英語・「欲しい」の声の検索や、反応の読み取りも）
@@ -251,8 +251,13 @@ export async function searchEach(queries: string[], perQuery: number, since: str
           if (!xConfigured()) throw new Error(r.unavailable);
           via = "x-api";
           note = `${r.unavailable.slice(0, 120)}。${i + 1}種類目から X の公式で読みました`;
+        } else if (r.error) {
+          // 混んでいる・その検索だけ断られた（403）などの失敗: X の公式の鍵があれば、この検索から先は X の公式で読む（残りの検索も読み落とさない。PR #509 の ai-review の指摘）
+          // 止める印（pauseTwitterApi）は付けない（しばらくすれば直るので、反応の読み取りは次の回に試す）
+          if (!xConfigured()) throw new Error(r.error);
+          via = "x-api";
+          note = `${r.error.slice(0, 120)}。${i + 1}種類目から X の公式で読みました`;
         } else {
-          if (r.error) throw new Error(r.error);
           continue;
         }
       }
@@ -266,7 +271,7 @@ export async function searchEach(queries: string[], perQuery: number, since: str
   return { posts: [...seen.values()], costs: costs(), note };
 }
 
-// 検索の費用を、読み取り先ごとに残す（費用の画面で、X の公式と twitterapi.io を分けて見られるように）
+// 検索の費用を、読み取り先ごとに残す（費用の画面で、X の公式と外の読み取りサービスを分けて見られるように）
 export function recordSearchCosts(purpose: string, costs: { via: SearchVia; usd: number }[]) {
   const by = new Map<SearchVia, number>();
   for (const c of costs) by.set(c.via, (by.get(c.via) ?? 0) + c.usd);
