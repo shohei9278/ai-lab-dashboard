@@ -27,4 +27,8 @@ test("小さなカードの短い名前: 前後に空白のある「―」「—
   // 空白のない「―」は分けない（名前の中の記号）・前が短すぎるときはそのまま
   assert.equal(shortTitle("A―B"), "A―B");
   assert.equal(shortTitle("あ ― いうえお"), "あ ― いうえお");
+  // 区切りがないときは、前後の空白も含めてそのまま。絵文字1つは1文字と数える（PR #506 の ai-review の指摘）
+  assert.equal(shortTitle(" 三塁手30人連続アウト "), " 三塁手30人連続アウト ");
+  assert.equal(shortTitle("🎮 ― ゲーム"), "🎮 ― ゲーム");
+  assert.equal(shortTitle("🎮🎲 ― ゲーム"), "🎮🎲");
 });

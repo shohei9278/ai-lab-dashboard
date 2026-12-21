@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ListedPage } from "@/lib/supabase";
 import { SITE_CATEGORIES, SITE_CATEGORY_KEYS, isSiteCategory } from "@/lp/categories";
 import { PageGrid } from "./PageGrid";
@@ -21,6 +21,16 @@ type Choice = { key: string; label: string; pages: ListedPage[] };
 export function ToolList({ tools, guides = [] }: { tools: ListedPage[]; guides?: string[] }) {
   const guideSet = useMemo(() => new Set(guides), [guides]);
   const [limit, setLimit] = useState(PAGE);
+  // 「もっと見る」を押したら、新しく出た最初のカードの名前へ移る（キーボードで続きをたどれるように。ボタンが消えるときも同じ。PR #506 の ai-review の指摘）
+  const listRef = useRef<HTMLDivElement>(null);
+  const [focusAt, setFocusAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusAt === null) return;
+    listRef.current?.querySelectorAll<HTMLElement>("[data-card-title]")[focusAt]?.focus();
+    // 移したら目印を消す（外の DOM に合わせる処理なので、ここで state を変える）
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setFocusAt(null);
+  }, [focusAt]);
   const choices: Choice[] = [
     ...SITE_CATEGORY_KEYS.map((k) => ({ key: k, label: SITE_CATEGORIES[k].label, pages: tools.filter((t) => t.category === k) })),
     { key: OTHER, label: "そのほか", pages: tools.filter((t) => !isSiteCategory(t.category)) },
@@ -73,16 +83,16 @@ export function ToolList({ tools, guides = [] }: { tools: ListedPage[]; guides?:
   };
 
   const grid = (pages: ListedPage[]) => (
-    <>
+    <div ref={listRef}>
       <PageGrid pages={pages} showTag guides={guideSet} limit={limit} />
       {pages.length > limit && (
         <p className="mt-6 text-center">
-          <button type="button" onClick={() => setLimit((n) => n + PAGE)} className="rounded-full border border-black/15 px-5 py-2 text-sm font-bold text-ink-2 hover:border-black/40">
+          <button type="button" onClick={() => { setFocusAt(limit); setLimit(limit + PAGE); }} className="rounded-full border border-black/15 px-5 py-2 text-sm font-bold text-ink-2 hover:border-black/40">
             もっと見る（あと{pages.length - limit}件）
           </button>
         </p>
       )}
-    </>
+    </div>
   );
   if (choices.length <= 1) return <>{sorter}{grid(order(tools))}</>;
   const shown = selected === "all" ? tools : choices.find((c) => c.key === selected)?.pages ?? tools;
