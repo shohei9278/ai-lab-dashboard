@@ -202,6 +202,49 @@ export function xPlayTextOnlyLine(days = 14): string {
   return `${head}: ${Math.round((none / known) * 100)}%（文字だけ ${none}件・動画 ${video}件${image ? `・静止画 ${image}件` : ""}${unknown ? `。ほかに添付の記録なし ${unknown}件` : ""}）`;
 }
 
+// ---- X×遊ぶツール×遊ぶ様子の動画の投稿だけで数えた、切り口の型ごとの成績（提案箱 #277） ----
+// 全体の切り口の表は、場所・添付を混ぜている（X の動画と文字だけで訪問の桁が違う）。同じ条件の投稿だけで比べ、1本の当たりに引っぱられないよう中央値も出す
+// 人が手で出した投稿も入れる（mediaStats と同じ範囲）。切り口の型が付いていない投稿は「未分類」にまとめる
+
+export const ANGLE_MIN_POSTS = 3; // これより少ない型は「まだ分からない」
+
+export type XVideoAngleRow = { label: string; n: number; visits: number; uses: number; median: number; max: number };
+
+const median = (xs: number[]) => {
+  const a = [...xs].sort((x, y) => x - y);
+  const m = Math.floor(a.length / 2);
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+};
+
+export function xVideoAngleStats(): XVideoAngleRow[] {
+  const rows = db().prepare(
+    `SELECT p.kind, p.aim, s.angle_type AS angleType, COALESCE(s.visits, 0) AS visits, COALESCE(s.conversions, 0) AS conv
+     FROM sns_posts s JOIN projects p ON p.id = s.project_id
+     WHERE s.status = 'posted' AND p.demo = 0 AND s.platform = 'x' AND s.media = 'video'`,
+  ).all() as { kind: string; aim: string | null; angleType: string | null; visits: number; conv: number }[];
+  const m = new Map<string, { visits: number[]; uses: number }>();
+  for (const r of rows) {
+    if (projectType(r) !== "play") continue;
+    const label = r.angleType && isAngleType(r.angleType) ? ANGLE_TYPES[r.angleType] : "未分類";
+    const g = m.get(label) ?? { visits: [], uses: 0 };
+    g.visits.push(r.visits);
+    g.uses += r.conv;
+    m.set(label, g);
+  }
+  return [...m].map(([label, g]) => ({ label, n: g.visits.length, visits: g.visits.reduce((a, v) => a + v, 0), uses: g.uses, median: median(g.visits), max: Math.max(...g.visits) }))
+    .sort((a, b) => b.n - a.n || b.median - a.median);
+}
+
+const fmtXVideoAngle = (r: XVideoAngleRow) =>
+  `- ${r.label}: ${r.n}件・訪問 計${r.visits}人・利用 計${r.uses}・1件あたりの訪問 中央値${Number.isInteger(r.median) ? r.median : r.median.toFixed(1)}人・最大${r.max}人${r.n < ANGLE_MIN_POSTS ? `（${ANGLE_MIN_POSTS}件未満なので、まだ分からない）` : ""}`;
+
+export function xVideoAngleText(): string {
+  const rows = xVideoAngleStats();
+  if (!rows.length) return "";
+  return `切り口の型（X×遊ぶツール×遊ぶ様子の動画の投稿だけ。これまでの全部。人が手で出した投稿も含む）:
+${rows.map(fmtXVideoAngle).join("\n")}`;
+}
+
 // アイデア出しに渡す文（12/3 に運営者が決めた。案の channel（最初の届け方）を、どこで何が効いたかを知ったうえで書いてもらうため）
 export function postStatsIdeaText(): string {
   const t = postStatsText();
@@ -224,8 +267,8 @@ ${pt ? `${pt}\n` : ""}${md ? `${md}\n${xPlayTextOnlyLine()}\n` : ""}場所と種
 ${s.byPlace.map(fmt).join("\n")}
 時間帯（日本時間）:
 ${s.byTime.map(fmt).join("\n")}
-切り口の型:
-${s.byType.map(fmt).join("\n")}`;
+切り口の型（全部の場所・添付を混ぜたもの）:
+${s.byType.map(fmt).join("\n")}${(() => { const t = xVideoAngleText(); return t ? `\n${t}` : ""; })()}`;
 }
 
 // 型がまだ付いていない投稿（計画を使う前の投稿・決まった間隔の自動投稿）に、AIが型を付ける。安いモデルで、1回に60件まで

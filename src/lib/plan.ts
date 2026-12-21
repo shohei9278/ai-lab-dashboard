@@ -18,7 +18,7 @@ import { autopilotLevel } from "./autopilot";
 import { viralHints } from "./viralPosts";
 import { budgetState } from "./budget";
 import { jstDateTime } from "./format";
-import { ANGLE_TYPES, BOT_VISIT_NOTE, badPostsText, classifyUntyped, isAngleType, pairedPlayText, postStatsText } from "./postStats";
+import { ANGLE_MIN_POSTS, ANGLE_TYPES, BOT_VISIT_NOTE, badPostsText, classifyUntyped, isAngleType, pairedPlayText, postStatsText } from "./postStats";
 import { countByCurrent, hasKey, isOwnerIdea, modelInfo } from "./models";
 import { seriesDue, seriesDuePlanText } from "./hitSeries";
 import { AIMS, AIM_KEYS, isAim, type Aim } from "./aims";
@@ -663,6 +663,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
 - 効かなかった手を同じように繰り返さない。回数を増やすより、切り口・場所・時刻を変えることを先に試す
 - 切り口どうしを比べるときは、場所と時間帯をそろえる（例: 同じ場所・同じ時間帯で、完成見本の切り口と共感の切り口を別の日に出す）。場所も時間帯も切り口も同時に変えると、どれが効いたか分からなくなる
 - 「効いた手の集計」で訪問・反応が多い組み合わせ（場所・時間帯・切り口の型）を多めに使う。ただし件数が少ないうちは決めつけず、まだ試していない組み合わせも毎日少し混ぜる（1日の投稿の3割くらい）
+- 切り口を選ぶときは、「効いた手の集計」の X×遊ぶツール×遊ぶ様子の動画の切り口の表の中央値で比べる（全部の場所・添付を混ぜた切り口の表や平均では比べない）。件数が${ANGLE_MIN_POSTS}件未満の型は「まだ分からない」として扱う
 - 宣伝先の配分（どの場所に、どの型の案件の宣伝を出すか）は、訪問の平均ではなく、「宣伝の投稿の成績（場所×案件の型）」の直近14日の利用数（事前登録LPなら登録数）と利用率で決める。直近14日で登録・利用が2件以上出た場所×型は、週の件数を決めずに増やしてよい（1成果あたりの費用と、増やしたあとの1投稿あたりの成果を見て決める。運営者が止めている場所は、材料に許しが書いてある分だけ）。件数が少ないので偶然の可能性も高く、決めつけない。材料に「自動の宣伝を止めている場所×案件の型」があれば、その組には観測の1件（直近7日で1件まで）より多く入れない（超えた予定は外れる）
 - 返信・フォロー・いいねなど、他人への働きかけの予定は入れない
 形式: {"bottleneck":"reach","evidence":"根拠の数字","certainty":"low|mid|high","review":"振り返り","focus":"今日の方針を1文で","goals":[{"metric":"visits","target":数,"why":"理由"}],"prediction":{"visits":数,"conversions":数,"why":"理由"},"post_mix":"場所ごとの投稿の数と理由","pause_new":false,"pause_reason":"休む理由（休まないなら空）","idea_note":"","idea_aim":{"aim":"spread","why":"理由"} または null,"requests":[{"title":"短い題","how":"具体的な手順","why":"根拠"}],"voice":"ひとこと","voice_effects":[],"research":{"question":"","why":"","how":"","project_id":null} または null,"replies":[{"id":提案の番号,"reply":"返事"}],"trials":[],"trial_results":[],"tasks":[{"time":"HH:MM","kind":"promo|plain|improve","platform":"x|threads|bluesky","project_id":番号,"type":"切り口の型","angle":"切り口・話題・直す内容","reason":"理由","text_only_reason":{"kind":"video_failed|video_cap","note":"遊ぶツールの X の宣伝を動画なしで出す理由（そのときだけ）"},"check":{"why":"予想","metric":"見る数字","min_visits":30,"days":7}（improve のときだけ）,"lessons":[{"id":教訓の番号,"change":"その教訓を見て、この予定をどう変えたか"}]（教訓を見て変えたときだけ）}]}`,
