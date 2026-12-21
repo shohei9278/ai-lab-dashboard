@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { toolErrorLabel, type Funnel, type PlayDepth } from "@/lib/funnel";
+import { FULL_SCREEN_DEPTH_NOTE, toolErrorLabel, type Funnel, type PlayDepth } from "@/lib/funnel";
 import { ScrollHint } from "@/components/ui";
 import { channelSteps, type ChannelRow } from "@/lib/channels";
 
@@ -86,11 +86,15 @@ export function FunnelCard({ f, isTool, projectId, all, liveVersion, channels }:
           <div className="grid gap-4 text-sm sm:grid-cols-2">
             <div>
               <div className="mb-1 text-xs text-muted">どこまで読んだか</div>
-              <ul className="space-y-1">
-                {f.depth.map((d) => (
-                  <li key={d.percent} className="num flex justify-between"><span>{d.percent === 100 ? "最後まで" : `${d.percent}%まで`}</span><span>{d.visitors}人（{pc(f.visits ? d.visitors / f.visits : null)}）</span></li>
-                ))}
-              </ul>
+              {f.fullScreen ? (
+                <p className="text-xs text-ink-2">{FULL_SCREEN_DEPTH_NOTE}。</p>
+              ) : (
+                <ul className="space-y-1">
+                  {f.depth.map((d) => (
+                    <li key={d.percent} className="num flex justify-between"><span>{d.percent === 100 ? "最後まで" : `${d.percent}%まで`}</span><span>{d.visitors}人（{pc(f.visits ? d.visitors / f.visits : null)}）</span></li>
+                  ))}
+                </ul>
+              )}
             </div>
             {f.sections.length > 0 && !isTool && (
               <div>
