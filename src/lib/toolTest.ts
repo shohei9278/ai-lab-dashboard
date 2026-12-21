@@ -24,6 +24,8 @@ import { libsForHtml, toolLibNames } from "../../lp-site/src/lp/toolLibs";
 // - 3D（WebGL）のツールは、1秒に描ける画面の数を測る。サーバーには GPU がなく、CPU で代わりに描く（SwiftShader）ので、
 //   重い場面は、テストの画面も宣伝の動画の録画も、1秒に数コマになる（12/8 に本番で測った。物800個・影あり・粒2万で約3コマ、物150個・影ありで約20〜25コマ）。
 //   遅すぎるものは、直しの指摘として返す（運営者が決めた。実際のスマホは GPU で描くので速いが、いちばん効く届け方の動画がカクカクになる）
+// - 3D（WebGL）のツールは、WebGL を使えない端末・ブラウザのつもりでも開き、ボタンを押していって、エラーで止まらないかを見る
+//   （#102 の第11版が、WebGL を使えない来た人の画面で、three の描画の準備（WebGLRenderer）の失敗のまま止まっていた。12/21 に本番のエラーの集計で見つけ、運営者が足すと決めた）
 // ブラウザが無い環境（サーバーなど）では、テストを飛ばして理由を返す
 
 export type ToolTest = {
@@ -39,6 +41,7 @@ export type ToolTest = {
   offscreen?: string[]; // 短いページのツールで、決まった高さの画面の下に出ていた押す所の名前
   keys?: { keys: string[]; reached: boolean; handled: boolean; scrolled: string[]; ok: boolean }; // キーでも遊べるツールで、押したキー・枠に届いたか・ツールが受け取ったか（preventDefault）・外のページが動いたキー
   fps?: { value: number | null; ok: boolean; error?: string }; // 3D（WebGL）のツールで、テストのブラウザが1秒に描けた画面の数（開いてすぐと、押したあとの遅い方。どちらも測れなければ null）。ok は両方を測れて TOOL_MIN_FPS 以上か。error は測れなかった理由
+  noWebgl?: { errors: string[]; ok: boolean }; // 3D（WebGL）のツールを、WebGL を使えないつもりで開いて押していったときに出たエラー（この確かめを足す前のテストの結果には無い）
   screenshot?: string; // dataDir("screenshots") の中のファイル名（押したあとのページ全体）
   firstShot?: string; // 開いてすぐ、何も押す前の1画面（dataDir("screenshots") の中のファイル名）。一覧のカードとシェア画像に使う
   firstShotError?: string; // 何も押す前の1画面を撮れなかったときの理由（撮れないとカードはイラストのままになるので、記録に残す。テストの合否には入れない）
@@ -185,9 +188,10 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     // 振って遊ぶツールは、開き直して、センサーを使うまで進めてから振る動きを流す（上の順に押す流れでは、一覧などが開いてセンサーまで届かないことがある）
     const motion = /labMotion|labmotion/.test(html) ? await motionCheck(ctx, html, opts) : undefined;
     const keys = opts.short && toolKeys(html).length ? await keysCheck(browser, html, opts) : undefined;
+    const noWebgl = fps ? await noWebglCheck(ctx, html, opts) : undefined;
     return {
-      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && (keys?.ok ?? true) && off.length === 0 && (fps?.ok ?? true),
-      errors: uniq, clicked, changed, overflow, leaked, used, ...(motion ? { motion } : {}), ...(keys ? { keys } : {}), ...(fps ? { fps } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
+      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && (keys?.ok ?? true) && off.length === 0 && (fps?.ok ?? true) && (noWebgl?.ok ?? true),
+      errors: uniq, clicked, changed, overflow, leaked, used, ...(motion ? { motion } : {}), ...(keys ? { keys } : {}), ...(fps ? { fps } : {}), ...(noWebgl ? { noWebgl } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
     };
   } catch (e) {
     return { ok: false, errors: [`テストの途中で失敗: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`], clicked: 0, changed: false, overflow: false, ...shot, at };
@@ -329,6 +333,37 @@ async function diffRatio(ctx: BrowserContext, a: Buffer, b: Buffer): Promise<num
   }
 }
 
+// WebGL を使えない端末・ブラウザのつもりにする仕掛け（ツールより前に置く）: canvas に WebGL を頼むと、使えない端末と同じく null が返る
+// three の WebGLRenderer は、このとき例外（Error creating WebGL context）を投げる。本番の #102 で来た人の画面に出たものと同じ
+const NO_WEBGL = `<script>(function(){var g=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t){if(/^(?:webgl2?|experimental-webgl)$/i.test(String(t)))return null;return g.apply(this,arguments)}})()</script>`;
+
+// WebGL を使えないつもりで開き直し、見えているボタンなどを並び順に押していく（8回まで）。止まらずに、遊べないことを伝えられるかを見る
+// three は、描けないときに console.error も出すので、コンソールの文は数えない（備えて try で囲んだツールでも出るため）。止まったエラーだけを数える
+export async function noWebglCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages }): Promise<NonNullable<ToolTest["noWebgl"]>> {
+  const page = await ctx.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`エラー: ${e.message}`));
+  try {
+    await page.setContent(wrapToolHtml(NO_WEBGL + html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
+    await page.waitForTimeout(500);
+    const targets = page.locator(PRESSABLE);
+    const n = Math.min(await targets.count(), 8);
+    for (let i = 0; i < n; i++) {
+      const t = targets.nth(i);
+      if (!(await t.isVisible().catch(() => false))) continue;
+      await t.click({ timeout: 1000 }).catch(() => {});
+      await page.waitForTimeout(150);
+    }
+    await page.waitForTimeout(300);
+  } catch (e) {
+    errors.push(`テストの途中で失敗: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}`);
+  } finally {
+    await page.close().catch(() => {});
+  }
+  const uniq = [...new Set(errors)].slice(0, 3).map((e) => e.slice(0, 300));
+  return { errors: uniq, ok: uniq.length === 0 };
+}
+
 // ツールのコードが使っている、遊ぶためのキー（矢印・スペース・文字のキー）。Enter・Escape だけのもの（ボタンの代わり・閉じる）は数えない。多くても6つ
 export function toolKeys(html: string): string[] {
   if (!/keydown/.test(html)) return [];
@@ -436,6 +471,7 @@ export function testIssues(t: ToolTest): string[] {
     ...(t.offscreen?.length ? [`高さ${PLAY_MIN_HEIGHT}pxの画面で、押す所（${t.offscreen.map((x) => `「${x}」`).join("・")}）が画面の下に出ていて、スクロールしないと押せない。遊びの場面は画面いっぱいのまま、ボタンを場面の上に重ねるなどして、遊ぶのに要るものを1画面に入れる`] : []),
     ...(t.fps?.error !== undefined ? [`3D の描く速さを測れなかった（${t.fps.error}）。操作の途中で、ページを移る・読み込み直すことをしない`] : []),
     ...(t.fps && t.fps.value !== null && t.fps.value < TOOL_MIN_FPS ? [`3D の描画が重く、GPU のないテストのブラウザで1秒に${t.fps.value}コマしか描けない（${TOOL_MIN_FPS}コマ未満）。宣伝の動画も同じブラウザで撮るので、カクカクになる。見せたい物と遊びは残したまま、物の数・影（shadowMap）・粒（Points）の数・細かい形（球などの分割数）を減らし、setPixelRatio は Math.min(devicePixelRatio, 2) までにして軽くする`] : []),
+    ...(t.noWebgl && !t.noWebgl.ok ? [`WebGL を使えない端末・ブラウザ（古いスマホ・アプリの中のブラウザなど）で開くと、止まって遊べない（${t.noWebgl.errors.join(" / ")}）。new THREE.WebGLRenderer は try で囲み（WebGL を自分で使うなら getContext の答えが null かを確かめ）、失敗したら「この端末・ブラウザでは3Dの画面を表示できません」と画面に出す。そのときは3Dを使うボタンを隠すか、押しても描こうとしないようにして、どのボタンを押しても止まらないようにする`] : []),
     ...(t.clicked > 0 && t.used === false ? ["操作しても「使った」と数えられない（画面全体のクリック・入力の知らせを止めない（stopPropagation などを window や document に付けない）。押す所は button 要素にする）"] : []),
   ];
 }
