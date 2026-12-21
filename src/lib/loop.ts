@@ -1034,6 +1034,14 @@ export async function resumeStuck(projectId: number) {
     return;
   }
   if (plan.kind === "revise" && plan.instruction) {
+    // 紹介ページの自動の直しのやり直しも、初回（autoPageFix）と同じ開始条件（緊急停止・予算の線）を、AI を呼ぶ前に見る。満たさなければ今の版のまま何もしない（PR #508 のレビューの指摘）
+    if (plan.pageFixed) {
+      const blocked = pageFixBlocked();
+      if (blocked) {
+        logEvent(projectId, "system", "auto-page-fix-skip", `${blocked}、紹介ページの自動の直しはやり直さず、第${p.lp_version}版のままにします`);
+        throw new Error(`${blocked}、紹介ページの自動の直しはやり直せません（今の版はそのままです）`);
+      }
+    }
     logEvent(projectId, "human", "resume", `途中で止まった修正を、同じ指示でやり直します: ${plan.instruction.slice(0, 120)}`);
     return prepareLp(projectId, plan.instruction, { keepCore: true, byHuman: !plan.pageFixed, auto, keepTool: plan.keepTool, pageFixed: plan.pageFixed });
   }
@@ -2880,22 +2888,23 @@ export function routineFixTurn(p: Pick<ProjectRow, "id" | "kind" | "deep" | "lp"
 export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string; improve?: { plan: ImproveCheck; taskId?: number }; pageFixed?: boolean } = {}) {
   const p = getProject(projectId)!;
   holdIfMissing(p);
-  // 紹介ページの自動の直し（pageFixed）は、始める前に対象の版と指示を残し、終わったら（成否に関わらず）消す。途中でサーバーが止まったら残り、「やり直す」が引き継ぐ（resumePlan）
+  // 紹介ページの自動の直し（pageFixed）は、始める前に、直す前の版・この直しが保存する版・指示を残し、最後まで終わったときだけ消す
+  // 途中でサーバーが止まった・版を保存したあとに失敗した・「やり直す」が失敗したときは残り、「やり直す」が引き継ぐ（resumePlan）
+  // 直す前に失敗して版が変わらなかったときは、autoPageFix が消して、今の版を人の承認に回す（PR #508 のレビューの指摘）
   // ほかの作り直しが始まったら、前に残った印は使わない
-  db().prepare("UPDATE projects SET page_fix = ? WHERE id = ?").run(opts.pageFixed && instruction ? JSON.stringify({ version: p.lp_version, instruction }) : null, projectId);
-  try {
-    return await buildAndPublish(p, projectId, instruction, opts);
-  } finally {
-    if (opts.pageFixed) db().prepare("UPDATE projects SET page_fix = NULL WHERE id = ?").run(projectId);
-  }
+  db().prepare("UPDATE projects SET page_fix = ? WHERE id = ?").run(opts.pageFixed && instruction ? JSON.stringify({ version: p.lp_version, saved: nextVersion(projectId), instruction }) : null, projectId);
+  const r = await buildAndPublish(p, projectId, instruction, opts);
+  if (opts.pageFixed) db().prepare("UPDATE projects SET page_fix = NULL WHERE id = ?").run(projectId);
+  return r;
 }
 
-// 紹介ページの自動の直しの途中の印（prepareLp が残す）。直す前の版か、直しが保存した版（チェックの途中で止まった）のときに使う
+// 紹介ページの自動の直しの途中の印（prepareLp が残す）。今の版が、直す前の版か、その直しが保存する版（チェックの途中で止まった）のときだけ使う
+// それ以外の版（その後に別の版ができた）には、古い指摘の直しを当てない（PR #508 のレビューの指摘）
 export function pageFixOf(p: Pick<ProjectRow, "lp_version" | "page_fix">): { version: number; instruction: string } | null {
   if (!p.page_fix) return null;
   try {
-    const f = JSON.parse(p.page_fix) as { version?: number; instruction?: string };
-    return typeof f.instruction === "string" && f.instruction && typeof f.version === "number" && p.lp_version >= f.version ? { version: f.version, instruction: f.instruction } : null;
+    const f = JSON.parse(p.page_fix) as { version?: number; saved?: number; instruction?: string };
+    return typeof f.instruction === "string" && f.instruction && typeof f.version === "number" && (p.lp_version === f.version || p.lp_version === f.saved) ? { version: f.version, instruction: f.instruction } : null;
   } catch {
     return null;
   }
@@ -3029,14 +3038,22 @@ export function pageFixTurn(p: Pick<ProjectRow, "kind" | "lp">, review: Pick<Rev
   return !!(JSON.parse(p.lp ?? "{}") as Lp).tool?.html;
 }
 
+// 紹介ページの自動の直しを始めてよいか（初回の autoPageFix と、止まったあとの「やり直す」で同じ条件を使う）。だめなら理由、よければ null
+export function pageFixBlocked(): string | null {
+  if (getSettings().killSwitch) return "緊急停止中のため";
+  if (!budgetState().creativeOk) return "今月の予算の残りが少ないため";
+  return null;
+}
+
 // 紹介ページだけの指摘を、AI に1回直させる（ツールは今のまま）。直しに進んだら true（直した版は prepareLp が公開の流れに進める）
 // 直す前に失敗して版が変わっていなければ false を返し、呼ぶ側が今の版を人の承認に回す
 export async function autoPageFix(projectId: number, version: number, review: Review, auto?: boolean): Promise<boolean> {
   const p = getProject(projectId);
   if (!p || p.lp_version !== version || !pageFixTurn(p, review)) return false;
-  // 自動の作り直しと同じ予算の線（新しい案件・自動の作り直しを休む段階）を越えていたら、AI を呼ばずに今の版を人の承認に回す（PR #508 のレビューの指摘）
-  if (!budgetState().creativeOk) {
-    logEvent(projectId, "system", "auto-page-fix-skip", `今月の予算の残りが少ないため、紹介ページの自動の直しはせず、第${version}版のまま公開の判断待ちに出します`);
+  // 緊急停止中や、自動の作り直しと同じ予算の線（新しい案件・自動の作り直しを休む段階）を越えていたら、AI を呼ばずに今の版を人の承認に回す（PR #508 のレビューの指摘）
+  const blocked = pageFixBlocked();
+  if (blocked) {
+    logEvent(projectId, "system", "auto-page-fix-skip", `${blocked}、紹介ページの自動の直しはせず、第${version}版のまま公開の判断待ちに出します`);
     return false;
   }
   logEvent(projectId, "system", "auto-page-fix", `チェックで残った指摘が紹介ページのものだけなので、人の承認に回す前に、ツールは今のまま、紹介ページだけを AI に1回直させます: ${review.issues.join(" / ").slice(0, 200)}`);
@@ -3045,7 +3062,9 @@ export async function autoPageFix(projectId: number, version: number, review: Re
     return true;
   } catch (e) {
     // 直した版を保存したあとの失敗は、その版の問題なので、前の版を承認に回さない
+    // 直した版を保存したあとの失敗は、途中の印を残し、「やり直す」に引き継ぐ
     if (getProject(projectId)?.lp_version !== version) throw e;
+    db().prepare("UPDATE projects SET page_fix = NULL WHERE id = ?").run(projectId);
     logEvent(projectId, "system", "auto-page-fix-error", `紹介ページの自動の直しに失敗したため、第${version}版のまま公開の判断待ちに出します: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
     return false;
   }
