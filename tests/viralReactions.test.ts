@@ -2,13 +2,13 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { TWITTERAPI_MIN_CALL_USD, TWITTERAPI_PER_TWEET_USD, fetchReactions, shareKeyOf } from "../src/lib/xReactions";
+import { TWITTERAPI_PER_CALL_USD, fetchReactions, shareKeyOf } from "../src/lib/xReactions";
 import { VIRAL_REACTIONS_PER_DAY, VIRAL_REACTION_MIN_LIKES, backfillViralReactions, parseReaction, reactionLines, reactionTargets, reactionText, readReaction, type ViralAnalysis } from "../src/lib/viralPosts";
 
 // 伸びた投稿への反応を、外の読み取りサービス（twitterapi.io）で読んでまとめる（12/7 に運営者が決めた）
 
 const noSleep = async () => {};
-const tw = (id: string, text: string, likes = 0, media?: "video" | "photo") => ({ id, text, likeCount: likes, ...(media ? { extendedEntities: { media: [{ type: media }] } } : {}) });
+const tw = (id: string, text: string, likes = 0, media?: "video" | "photo") => ({ id, text, favorite_count: likes, ...(media ? { extendedEntities: { media: [{ type: media }] } } : {}) });
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
 
 // 窓口ごとに答えを決めた fetch（呼ばれた URL を残す）
@@ -57,10 +57,10 @@ test("反応を読む: 検索の書き方に入るホスト名・名前は決ま
 test("反応を読む: 画像・動画の情報が変な形でも止めず、画像・動画なしとして扱う（PR #347 の ai-review の指摘）", async () => {
   const { f } = fakeFetch({
     "/twitter/tweet/replies": () => json({ tweets: [
-      { id: "m1", text: "ふつう", likeCount: 1, extendedEntities: { media: [{ type: "video" }] } },
-      { id: "m2", text: "配列でない", likeCount: 1, extendedEntities: { media: "x" } },
-      { id: "m3", text: "null が混ざる", likeCount: 1, extendedEntities: { media: [null, { type: "photo" }] } },
-      { id: "m4", text: "入れ物が null", likeCount: 1, extendedEntities: null },
+      { id: "m1", text: "ふつう", favorite_count: 1, extendedEntities: { media: [{ type: "video" }] } },
+      { id: "m2", text: "配列でない", favorite_count: 1, extendedEntities: { media: "x" } },
+      { id: "m3", text: "null が混ざる", favorite_count: 1, extendedEntities: { media: [null, { type: "photo" }] } },
+      { id: "m4", text: "入れ物が null", favorite_count: 1, extendedEntities: null },
     ], has_next_page: false }),
   });
   const got = await fetchReactions("100", null, null, { fetch: f, sleep: noSleep });
@@ -76,7 +76,7 @@ test("シェアを探す文字列: ホスト名とパスまで（同じサイト
   assert.equal(shareKeyOf(null), null);
 });
 
-test("反応を読む: 費用は読めたページごとに（最低料金も）。形の崩れたページで止めても、読めた分と費用は残す（PR #347 の ai-review の指摘）", async () => {
+test("反応を読む: 費用は読めたページごとに1回分。形の崩れたページで止めても、読めた分と費用は残す（PR #347 の ai-review の指摘）", async () => {
   const twenty = Array.from({ length: 20 }, (_, i) => tw(`a${i}`, `返信${i}`));
   const { f } = fakeFetch({
     "/twitter/tweet/replies": (u) => (u.searchParams.get("cursor") ? json({ tweets: "x" }) : json({ tweets: twenty, has_next_page: true, next_cursor: "c" })),
@@ -84,8 +84,8 @@ test("反応を読む: 費用は読めたページごとに（最低料金も）
   const got = await fetchReactions("100", "https://example.com", null, { fetch: f, sleep: noSleep });
   assert.equal(got.tweets.length, 20);
   assert.equal(got.errors.length, 1);
-  // 返信: 20件のページ + 崩れたページ（最低料金）、引用: 空のページ（最低料金）、シェア: 空のページ（最低料金）
-  const want = 20 * TWITTERAPI_PER_TWEET_USD + 3 * TWITTERAPI_MIN_CALL_USD;
+  // 返信: 20件のページ + 崩れたページ、引用: 空のページ、シェア: 空のページ（TwitterAPIs は件数によらず1回いくら）
+  const want = 4 * TWITTERAPI_PER_CALL_USD;
   assert.ok(Math.abs(got.costUsd - want) < 1e-9, `${got.costUsd} != ${want}`);
 });
 
@@ -147,7 +147,7 @@ test("反応を読んでまとめる: まとめに書き足し（ほかの項目
   const { f } = fakeFetch({ "/twitter/tweet/replies": () => json({ tweets: many, has_next_page: false }) });
   let asked = "";
   const call = (async (o: { user: string }) => { asked = o.user; return { moments: [{ what: "復活演出", count: 3, examples: ["きた"] }], share_form: "画像" }; }) as never;
-  const before = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE model_id = 'twitterapi-io'").get() as { n: number }).n;
+  const before = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE model_id = 'twitterapis'").get() as { n: number }).n;
   await readReaction(r, { fetch: f, sleep: noSleep, call });
   const a = analysisOf(id);
   assert.equal(a.fun, "look");
@@ -155,7 +155,7 @@ test("反応を読んでまとめる: まとめに書き足し（ほかの項目
   assert.ok(a.reaction && !("none" in a.reaction));
   if (a.reaction && !("none" in a.reaction)) assert.deepEqual([a.reaction.n, a.reaction.media, a.reaction.moments[0].what], [8, { video: 1, image: 0 }, "復活演出"]);
   assert.match(asked, /石を割るゲーム/);
-  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE model_id = 'twitterapi-io'").get() as { n: number }).n, before + 1);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE model_id = 'twitterapis'").get() as { n: number }).n, before + 1);
   // 反応がほとんどない
   const id2 = add(12, 9000);
   const r2 = db().prepare("SELECT * FROM viral_posts WHERE id = ?").get(id2) as Parameters<typeof readReaction>[0];
@@ -169,13 +169,13 @@ test("見回り: 鍵がなければ何もせず、1日の上限まで。読め�
   db().prepare("DELETE FROM viral_posts").run();
   db().prepare("DELETE FROM events WHERE kind = 'viral-reaction'").run();
   const id = add(21, 9000);
-  const keep = process.env.TWITTERAPI_IO_KEY;
+  const keep = process.env.TWITTERAPIS_KEY;
   const keepAi = process.env.ANTHROPIC_API_KEY;
-  delete process.env.TWITTERAPI_IO_KEY;
+  delete process.env.TWITTERAPIS_KEY;
   try {
     process.env.ANTHROPIC_API_KEY = "test-anthropic";
     assert.equal(await backfillViralReactions({ fetch: fakeFetch({}).f, sleep: noSleep }), 0);
-    process.env.TWITTERAPI_IO_KEY = "test-key";
+    process.env.TWITTERAPIS_KEY = "test-key";
     // まとめる Sonnet の鍵がなければ、有料の読み取りを始めない（PR #347 の ai-review の指摘）
     delete process.env.ANTHROPIC_API_KEY;
     const untouched = fakeFetch({});
@@ -193,8 +193,8 @@ test("見回り: 鍵がなければ何もせず、1日の上限まで。読め�
     add(22, 9000);
     assert.equal(await backfillViralReactions({ fetch: f, sleep: noSleep, call: (async () => ({})) as never }), 0);
   } finally {
-    if (keep === undefined) delete process.env.TWITTERAPI_IO_KEY;
-    else process.env.TWITTERAPI_IO_KEY = keep;
+    if (keep === undefined) delete process.env.TWITTERAPIS_KEY;
+    else process.env.TWITTERAPIS_KEY = keep;
     if (keepAi === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = keepAi;
   }

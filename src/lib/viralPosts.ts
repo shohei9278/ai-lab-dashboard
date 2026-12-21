@@ -12,7 +12,7 @@ import { FUN_SCALE_VERSION, funScaleText, parseFunPlace, parsePolish, parseTrait
 import { HAS_PLAY_SQL } from "./lookScores";
 import { noticeSimilar, parseSimilar, similarRule, type Similar } from "./similarWorks";
 import { playText, readPlayLook, type PlayLook, type PlayLookDeps } from "./reactionMedia";
-import { TWITTERAPI_PAUSE_MS, TwitterApiUnavailable, fetchReactions, pauseTwitterApi, twitterApiUsable, type ReactionDeps, type ReactionTweet } from "./xReactions";
+import { TWITTERAPI_MODEL_ID, TWITTERAPI_PAUSE_MS, TwitterApiUnavailable, fetchReactions, pauseTwitterApi, twitterApiUsable, type ReactionDeps, type ReactionTweet } from "./xReactions";
 
 // 話題の個人開発の投稿
 // あなたが貼ったURLと、アイデアを出す日の X の検索で拾った「伸びた投稿」を、AIが読んで「なぜ伸びたか」をまとめる。
@@ -394,7 +394,7 @@ export function pickViral(found: Found[], known: Set<string>, max: number): Foun
 export async function searchViral(since: string, until?: string): Promise<{ read: number; added: number; error?: string }> {
   const s = getSettings();
   let read = 0;
-  // 実際にかかった、読み取り先（twitterapi.io・X の公式）ごとの費用（xPost.ts の searchEach）
+  // 実際にかかった、読み取り先（TwitterAPIs・X の公式）ごとの費用（xPost.ts の searchEach）
   const costs: { via: SearchVia; usd: number }[] = [];
   try {
     const known = new Set((db().prepare("SELECT tweet_id FROM viral_posts").all() as { tweet_id: string }[]).map((x) => x.tweet_id));
@@ -803,7 +803,7 @@ export function parseReaction(v: Record<string, unknown>, n: number, media: { vi
 export class ReactionReadError extends Error {}
 
 const recordReactionCost = (got: { costUsd: number; errors: string[] }) => {
-  if (got.costUsd > 0 || got.errors.length) db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, '話題の投稿の反応の読み取り', 'twitterapi-io', 0, 0, ?, ?)").run(got.costUsd, got.errors.length ? got.errors.join(" / ").slice(0, 300) : null);
+  if (got.costUsd > 0 || got.errors.length) db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (NULL, '話題の投稿の反応の読み取り', ?, 0, 0, ?, ?)").run(TWITTERAPI_MODEL_ID, got.costUsd, got.errors.length ? got.errors.join(" / ").slice(0, 300) : null);
 };
 
 // 1件の反応を読んでまとめ、まとめに書き足す（今のまとめの他の項目は触らない）
@@ -903,7 +903,7 @@ const playsToday = () => (db().prepare("SELECT COUNT(*) AS n FROM events WHERE k
 
 const pauseForPayment = (e: TwitterApiUnavailable) => {
   pauseTwitterApi();
-  logEvent(null, "system", "viral-error", `${e.message.slice(0, 200)}。twitterapi.io を${TWITTERAPI_PAUSE_MS / 3_600_000}時間使いません（話題の投稿の検索は X の公式で読みます）`);
+  logEvent(null, "system", "viral-error", `${e.message.slice(0, 200)}。外の読み取りサービス（TwitterAPIs）を${TWITTERAPI_PAUSE_MS / 3_600_000}時間使いません（話題の投稿の検索は X の公式で読みます）`);
 };
 async function backfillPlay(r: ViralPost, deps: ReactionDeps & PlayLookDeps): Promise<number> {
   g.__aiLabViralReactions = true;

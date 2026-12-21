@@ -21,7 +21,7 @@ const num = (n: number | null) => (n === null ? "—" : n >= 10_000 ? `${(n / 10
 export default async function ViralPage() {
   const s = getSettings();
   const ready = searchConfigured();
-  // 読み取り先（twitterapi.io の鍵があればそれ、なければ X の公式。12/7 に運営者が決めた）
+  // 読み取り先（外の読み取りサービス TwitterAPIs の鍵があればそれ、なければ X の公式。12/7 に運営者が決めた。12/21 に twitterapi.io から乗り換えた）
   const via = searchVia();
   const owner = await isOwner();
   // 来た人には、他人の投稿の本文と「欲しい」の声の元の投稿を伏せる（AIのまとめと数字は出す）
@@ -62,10 +62,10 @@ export default async function ViralPage() {
             日本語は、作った人の投稿（「個人開発」「リリースしました」など）・使った人のシェア（診断・メーカーなど）・便利なものの紹介（「神ツール」など）・遊び（「ゲーム作りました」「#unity1week」など）・毎日遊ぶもの（「日替わり」など）・収益化の話・個人が作ったものを置く場所（github.io・vercel.app など）へのリンク・占いや心理テスト・クイズ・AIで作ったもの・メーカーの {VIRAL_QUERIES.length}種類を読みます。
             アイデアの参考に、海外で伸びた英語の投稿（作って公開したツール・ブラウザゲーム・結果を見せ合う遊び）も {VIRAL_QUERIES_EN.length}種類読みます。
             いいね{VIRAL_MIN_LIKES}以上のものから、反応の大きい順に、日本語は最大{VIRAL_PICKS.ja}件・英語は最大{VIRAL_PICKS.en}件を取り込みます（日本語の投稿が埋もれないよう、分けて選びます）。
-            続けて「〇〇できるアプリ欲しい」などの声と、「〇〇の管理が面倒」のような困りごと（{WANT_QUERIES.length}種類）を読み、いいね5以上のものからAIがプロダクトの需要だけを残します。{via === "twitterapi-io" ? "読み取りは、外の読み取りサービス twitterapi.io（X の公式ではない）で、1,000件あたり約 $0.15 です。" : "X の API は、読んだ投稿1件ごとに $0.005 かかります。"}
+            続けて「〇〇できるアプリ欲しい」などの声と、「〇〇の管理が面倒」のような困りごと（{WANT_QUERIES.length}種類）を読み、いいね5以上のものからAIがプロダクトの需要だけを残します。{via === "twitterapis" ? "読み取りは、外の読み取りサービス TwitterAPIs（X の公式ではない）で、1回（約20件）$0.0008 です。" : "X の API は、読んだ投稿1件ごとに $0.005 かかります。"}
             {s.lastViralSearch ? ` 前回: ${jstDateTime(s.lastViralSearch)}` : " まだ検索していません。"}
           </p>
-          {!ready && <p className="text-xs" style={{ color: "var(--critical)" }}>X の APIキーも twitterapi.io の鍵も設定されていないため、検索できません。</p>}
+          {!ready && <p className="text-xs" style={{ color: "var(--critical)" }}>X の APIキーも TwitterAPIs の鍵も設定されていないため、検索できません。</p>}
           <SearchControls enabled={s.viralSearch} everyDays={s.viralEveryDays} hour={VIRAL_SEARCH_HOUR} perQuery={s.viralPerQuery} lagDays={s.viralLagDays} wantsPerQuery={s.wantsPerQuery} viralQueries={VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length} wantQueries={WANT_QUERIES.length} ready={ready} readUsd={searchReadCostUsd()} />
         </section>
       </div>

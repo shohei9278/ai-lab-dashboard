@@ -117,15 +117,15 @@ test("画面を撮り直してまとめ直しても、反応のまとめと遊�
 
 test("見回り: 反応を読み終えていれば、前にまとめた投稿の遊んでいる画面をいいねの多い順に1件ずつ読む。失敗は次の日に回し、予算の上限では印を付けない", async () => {
   reset();
-  const keep = [process.env.TWITTERAPI_IO_KEY, process.env.ANTHROPIC_API_KEY];
-  Object.assign(process.env, { TWITTERAPI_IO_KEY: "k", ANTHROPIC_API_KEY: "k" });
+  const keep = [process.env.TWITTERAPIS_KEY, process.env.ANTHROPIC_API_KEY];
+  Object.assign(process.env, { TWITTERAPIS_KEY: "k", ANTHROPIC_API_KEY: "k" });
   saveSettings({ killSwitch: false });
   const low = add({ reaction: RX }, { likes: 6000 }), top = add({ reaction: RX }, { likes: 90000 });
   add({ reaction: RX, play: PLAY });
   add({ reaction: { ...RX, media: { video: 0, image: 0 } } });
   add({ reaction: { at: "", n: 1, none: true, checked: true } });
   assert.deepEqual(playTargets(9).map((r) => r.id), [top, low]);
-  const page = { tweets: [{ id: "1", text: "見て", likeCount: 3, extendedEntities: { media: [img("https://pbs.twimg.com/media/a.jpg")] } }], has_next_page: false };
+  const page = { tweets: [{ id: "1", text: "見て", favorite_count: 3, extendedEntities: { media: [img("https://pbs.twimg.com/media/a.jpg")] } }], has_next_page: false };
   const fetchOk = (async () => new Response(JSON.stringify(page), { headers: { "content-type": "application/json" } })) as typeof fetch;
   const go = (look: () => Promise<string>, load = async () => ({ shots: SHOTS, failed: 0 })) => backfillViralReactions({ fetch: fetchOk, sleep: async () => {}, load, look: look as never });
   try {
@@ -147,7 +147,7 @@ test("見回り: 反応を読み終えていれば、前にまとめた投稿の
     assert.deepEqual([analysisOf(third).play && "none" in analysisOf(third).play!, analysisOf(third).playTries, playTargets(9)], [true, undefined, []]);
     // 読み直すと画像・動画がなくなっていた投稿は、「写っていない」と残して、読み続けない（PR #363 の ai-review の指摘）
     const gone = add({ reaction: RX }, { likes: 7500 });
-    const fetchGone = (async () => new Response(JSON.stringify({ tweets: [{ id: "1", text: "見て", likeCount: 3 }], has_next_page: false }), { headers: { "content-type": "application/json" } })) as typeof fetch;
+    const fetchGone = (async () => new Response(JSON.stringify({ tweets: [{ id: "1", text: "見て", favorite_count: 3 }], has_next_page: false }), { headers: { "content-type": "application/json" } })) as typeof fetch;
     assert.equal(await backfillViralReactions({ fetch: fetchGone, sleep: async () => {}, load: async () => ({ shots: SHOTS, failed: 0 }), look: (async () => JSON.stringify(ANSWER)) as never }), 0);
     assert.deepEqual([analysisOf(gone).play && "none" in analysisOf(gone).play!, playTargets(9)], [true, []]);
     // 反応の文が少なくても、画像・動画があれば遊んでいる画面を読む（PR #361 の ai-review の指摘）
@@ -163,7 +163,7 @@ test("見回り: 反応を読み終えていれば、前にまとめた投稿の
     assert.equal(await go(async () => { looked++; return JSON.stringify(ANSWER); }), 0);
     assert.equal(looked, 0);
   } finally {
-    ["TWITTERAPI_IO_KEY", "ANTHROPIC_API_KEY"].forEach((k, i) => { if (keep[i] === undefined) delete process.env[k]; else process.env[k] = keep[i]; });
+    ["TWITTERAPIS_KEY", "ANTHROPIC_API_KEY"].forEach((k, i) => { if (keep[i] === undefined) delete process.env[k]; else process.env[k] = keep[i]; });
   }
 });
 
