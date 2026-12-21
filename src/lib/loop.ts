@@ -2870,7 +2870,8 @@ export function routineFixTurn(p: Pick<ProjectRow, "id" | "kind" | "deep" | "lp"
 
 // keepTool: じっくり案件のツールを今のまま使い、紹介ページだけを作り直す（紹介ページの指摘だけを直すとき）
 // page: ツールを作った側が添えた紹介ページの文（startDevUpload が lab-page から取り出したもの。toolPage.ts）
-export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string; improve?: { plan: ImproveCheck; taskId?: number } } = {}) {
+// pageFixed: 紹介ページだけの指摘を自動で直した版（autoPageFix）。まだ指摘が残っても、もう一度は直さずに人の承認に回す
+export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string; improve?: { plan: ImproveCheck; taskId?: number }; pageFixed?: boolean } = {}) {
   const p = getProject(projectId)!;
   holdIfMissing(p);
   const current = opts.keepTool && p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
@@ -2916,12 +2917,13 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   // 残った指摘が紹介ページの文だけのとき（ツールそのものはチェックを通った）も見直す。紹介ページの文はツールのルーティンでは直らず、
   // 見直しを飛ばすと、ツールを遊んで確かめないまま公開の判断に進むため（#100 で、紹介ページの言葉のずれだけで見直しが飛んだ。12/14 に運営者が決めた）
   if (reviewableCheck(review) && opts.toolHtml !== undefined && reviewToDesignRoutine(projectId, version, !!opts.auto, instruction ?? null, look)) return;
-  return publishStep(projectId, version, { auto: opts.auto, review, look, instruction, lp, p });
+  // 紹介ページだけを直した版（自動でも、運営者が押した直しでも）は、まだ指摘が残っても、もう一度は自動で直さない
+  return publishStep(projectId, version, { auto: opts.auto, review, look, instruction, lp, p, pageFixed: opts.pageFixed || current !== undefined });
 }
 
 // 公開の判断に進む（全自動なら公開か予約・チェックで止まったらルーティンに直してもらう・それ以外は公開の判断待ち）。prepareLp の最後と、見直しのあと（continueAfterReview）から呼ぶ
 // p: 版を作る前の案件（公開中の版を差し替えるかを見る）
-async function publishStep(projectId: number, version: number, o: { auto?: boolean; review: Review; look: string[]; instruction?: string; lp: Lp; p: ProjectRow }) {
+async function publishStep(projectId: number, version: number, o: { auto?: boolean; review: Review; look: string[]; instruction?: string; lp: Lp; p: ProjectRow; pageFixed?: boolean }) {
   const { review, look, instruction, lp, p } = o;
   const opts = { auto: o.auto };
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）
@@ -2969,6 +2971,9 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
   }
   // チェックで問題が残ったツールは、まずクラウドの Claude Code（ルーティン）に直してもらう（1回だけ。運営者が決めた）
   if (!review.ok && heldToRoutine(projectId, review.issues, look)) return;
+  // 残った指摘が紹介ページのものだけなら、人の承認に回す前に、ツールは今のまま紹介ページだけを AI に1回直させる（提案箱 #276）
+  // 直した版は、もう一度チェックして、ここから今までどおりの流れ（通れば公開・残れば人の承認）に進む
+  if (!o.pageFixed && await autoPageFix(projectId, version, review, opts.auto)) return;
   if (opts.auto && getSettings().fullAuto) logEvent(projectId, "system", "auto-blocked", `${blocked}、公開は人の承認に回します`);
   // すでに公開中なら、承認されるまでは前の版が公開されたまま
   const replacing = !!p.public_slug && p.public_version !== null;
@@ -2983,6 +2988,30 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
       : `見出し「${lp.headline}」で、${p.target}に向けて事前登録を募ります。`,
     { review },
   );
+}
+
+// 紹介ページだけの指摘を、人の承認に回す前に自動で直すか: ツールの案件で、残った指摘がどれも紹介ページのもの（ツールのコードへの指摘が0件）で、今の版にツールがあるとき
+// 運営者が判断待ちの画面で押す「チェックの指摘に沿って直させる（紹介ページだけ）」（autoFixPublish）と同じ直し方をする
+export function pageFixTurn(p: Pick<ProjectRow, "kind" | "lp">, review: Pick<Review, "ok" | "issues">): boolean {
+  if (p.kind !== "tool" || review.ok || !pageOnlyIssues(review.issues) || getSettings().killSwitch) return false;
+  return !!(JSON.parse(p.lp ?? "{}") as Lp).tool?.html;
+}
+
+// 紹介ページだけの指摘を、AI に1回直させる（ツールは今のまま）。直しに進んだら true（直した版は prepareLp が公開の流れに進める）
+// 直す前に失敗して版が変わっていなければ false を返し、呼ぶ側が今の版を人の承認に回す
+export async function autoPageFix(projectId: number, version: number, review: Review, auto?: boolean): Promise<boolean> {
+  const p = getProject(projectId);
+  if (!p || p.lp_version !== version || !pageFixTurn(p, review)) return false;
+  logEvent(projectId, "system", "auto-page-fix", `チェックで残った指摘が紹介ページのものだけなので、人の承認に回す前に、ツールは今のまま、紹介ページだけを AI に1回直させます: ${review.issues.join(" / ").slice(0, 200)}`);
+  try {
+    await prepareLp(projectId, fixInstruction(review.issues, true), { keepCore: true, keepTool: true, auto, pageFixed: true });
+    return true;
+  } catch (e) {
+    // 直した版を保存したあとの失敗は、その版の問題なので、前の版を承認に回さない
+    if (getProject(projectId)?.lp_version !== version) throw e;
+    logEvent(projectId, "system", "auto-page-fix-error", `紹介ページの自動の直しに失敗したため、第${version}版のまま公開の判断待ちに出します: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+    return false;
+  }
 }
 
 // 作ったツールの見直しを頼んでよいチェックの結果か: 通った、または残った指摘が紹介ページの文だけ（ツールそのものの指摘がない）
