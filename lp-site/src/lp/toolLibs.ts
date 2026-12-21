@@ -52,7 +52,7 @@ export const TOOL_LIBS = {
     // 前は「3D が遊びの中心のときだけ（2D の遊びの一部だけを立体にする案には使わない）」だった。#90（テーブルクロス引き）は、割れ方と質感が売りなのに、
     // AI が「動きはほぼ横一方向」を理由に平面を選んだ。動きの向きではなく、何が売りかで決めさせる（12/8 に運営者が決めた）
     idea: `立体・光・影で見せる遊び（回して眺める・奥へ進む・本物らしい物を触る・壊す など）。${USE_3D}`,
-    use: `3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない（要るなら cannon と一緒に使う）。重い（約70万文字）。${USE_3D}`,
+    use: `3D の描画（立体・光・影・カメラ）。window.THREE（Scene・PerspectiveCamera・WebGLRenderer・Mesh・各種 Geometry と Material・光など）。自分の canvas に WebGLRenderer で描き、スマホの幅と画面の向きの変化に合わせて大きさを直す。ES モジュールの import や、examples の追加の部品（OrbitControls・GLTFLoader など）は使えない。外のモデルや画像は読み込めないので、形はコードで作る。物理は入っていない（要るなら cannon と一緒に使う）。WebGL を使えない端末・ブラウザもあり、そのとき new THREE.WebGLRenderer は例外を投げるので、try で囲み、失敗したら「この端末・ブラウザでは3Dの画面を表示できません」と画面に出して、どのボタンを押しても止まらないようにする（#102 で、来た人の画面で止まっていた）。重い（約70万文字）。${USE_3D}`,
     sha256: "648a309420df7db82bcaecddbc3e4382e51ae4edf95354d723c36447b777e4ef",
     globalRef: /\bwindow\s*\.\s*THREE\b/,
     // matter と同じく、分割代入（const { Scene } = THREE;）や別名（var T = THREE;）も見つける（PR #296 のレビューで見つけた）

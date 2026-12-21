@@ -263,6 +263,38 @@ test("公開前の自動テスト: 3D のツールだけ、本物のブラウザ
   assert.equal((await testTool(`<button type="button" onclick="this.textContent='押した'">押す</button>`, "test-3d-none")).fps, undefined);
 });
 
+test("公開前の自動テスト: 3D のツールは、WebGL を使えない端末のつもりでも開き、止まるなら直させる（#102 が来た人の画面で止まっていた。12/21 に運営者が決めた）", async (t) => {
+  // 備えのないツール（上の立方体）: three が例外を投げて止まる
+  const bad = await testTool(scene3d, "test-3d-nowebgl-bad");
+  if (bad.skipped) return t.skip(bad.skipped);
+  assert.ok(bad.noWebgl, "3D のツールなのに確かめていない");
+  assert.equal(bad.noWebgl.ok, false);
+  assert.match(bad.noWebgl.errors.join(), /WebGL/);
+  assert.equal(bad.errors.length, 0, "ふつうに開いたときは止まらない");
+  assert.equal(bad.ok, false);
+  assert.ok(testIssues(bad).some((x) => /WebGL を使えない端末/.test(x) && /try で囲み/.test(x)));
+  // try で囲み、描けないと伝えるツール。押すボタンも描こうとしない
+  const guarded = `<p id="msg"></p><canvas id="c"></canvas><button type="button" id="b">回す</button><script>
+var T = window.THREE, r = null;
+try { r = new T.WebGLRenderer({ canvas: document.getElementById("c") }); } catch (e) { document.getElementById("msg").textContent = "この端末・ブラウザでは3Dの画面を表示できません"; }
+document.getElementById("b").onclick = function () { this.textContent = "回した"; if (r) r.render(new T.Scene(), new T.PerspectiveCamera()); };
+</script><script type="application/json" id="lab-libs">["three"]</script>`;
+  const good = await testTool(guarded, "test-3d-nowebgl-good");
+  assert.deepEqual(good.noWebgl, { errors: [], ok: true });
+  assert.ok(!testIssues(good).some((x) => /WebGL を使えない/.test(x)));
+  // 隠れたボタンが先に8個並んでいても、そのあとの見えている「はじめる」まで押す（PR #511 の ai-review の指摘）
+  const draw = `try { if (!window.__r) window.__r = new THREE.WebGLRenderer(); } catch (e) {}`;
+  const hiddenFirst = `<div style="display:none">${"<button type=\"button\">隠れた</button>".repeat(8)}</div><p id="m">まだ</p><button type="button" onclick="m.textContent='始めた';new THREE.WebGLRenderer()">はじめる</button><script>${draw}</script><script type="application/json" id="lab-libs">["three"]</script>`;
+  assert.equal((await testTool(hiddenFirst, "test-3d-nowebgl-hidden")).noWebgl?.ok, false);
+  // 押すとボタンが入れ替わり、次に先頭に出たボタンで止まるツール（PR #511 の ai-review の指摘）
+  const swap = `<div id="box"><button type="button" id="go">はじめる</button></div><p id="m">まだ</p><script>${draw}
+document.getElementById("go").onclick = function () { m.textContent = "始めた"; document.getElementById("box").innerHTML = '<button type="button" id="play">プレイ</button><button type="button">あとで</button>'; document.getElementById("play").onclick = function () { new THREE.WebGLRenderer(); }; };
+</script><script type="application/json" id="lab-libs">["three"]</script>`;
+  assert.equal((await testTool(swap, "test-3d-nowebgl-swap")).noWebgl?.ok, false);
+  // 3D でないツールは確かめない
+  assert.equal((await testTool(`<button type="button" onclick="this.textContent='押した'">押す</button>`, "test-nowebgl-none")).noWebgl, undefined);
+});
+
 test("公開前の自動テスト: 画面に中身の入っていない値（undefined・NaN など）がそのまま出ていたら止め、直し方を添える（12/10 に運営者が決めた）", async (t) => {
   assert.deepEqual(leakedValues("合計 NaN 円", "名前: undefined", "Invalid Date / [object Object]"), ["NaN", "undefined", "Invalid Date", "[object Object]"]);
   assert.deepEqual(leakedValues("undefinedness・Banana・NaNa・ナン"), [], "英字の単語の一部や、カタカナは数えない");
