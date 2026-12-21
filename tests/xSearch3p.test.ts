@@ -220,3 +220,40 @@ test("TwitterAPIs: 返信・引用は id で頼み、画像・動画は media �
   assert.equal(calls.filter((u) => u.pathname === "/twitter/tweet/quotes").length, 1);
   assert.ok(calls.every((u) => u.pathname === "/twitter/tweet/advanced_search" || u.searchParams.get("id") === "100"));
 });
+
+// 混んでいる（503 を待ってやり直しても）・その検索だけ断られた（403）ときも、残りの検索は X の公式で読む。止める印は付けない（PR #509 の ai-review の指摘）
+test("検索: TwitterAPIs が混んでいる・断ったら、その回は X の公式で読み続ける（止める印は付けない）", async () => {
+  unpause();
+  await withEnv({ TWITTERAPIS_KEY: "k3", ...X_ENV }, async () => {
+    for (const status of [503, 403]) {
+      let n3p = 0;
+      const real = globalThis.fetch;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = new URL(String(input instanceof Request ? input.url : input));
+        if (u.hostname === "api.twitterapis.com") return ++n3p === 1 ? json({ tweets: [raw("1", 40)], next_cursor: "" }) : json({ error: "x" }, status);
+        return json({ data: [{ id: `9${u.searchParams.get("query")}`, text: "x", public_metrics: { like_count: 30, retweet_count: 0, reply_count: 0, quote_count: 0 } }] });
+      }) as typeof fetch;
+      try {
+        const r = await searchEach(["q1", "q2", "q3"], 10, "2026-12-01T00:00:00Z", () => {}, undefined, { sleep: noSleep });
+        assert.equal(r.error, undefined, `${status}`);
+        assert.equal(r.posts.length, 3, `${status}: q1 は TwitterAPIs、q2・q3 は X の公式`);
+        assert.match(r.note ?? "", /2種類目から X の公式/);
+        assert.equal(twitterApiPaused(), false);
+      } finally {
+        globalThis.fetch = real;
+      }
+    }
+  });
+});
+
+// 概要だけの並び（media）と詳しい並び（extended_entities.media）が両方あるときも、ファイルを取り出せる方を使う（PR #509 の ai-review の指摘）
+test("画像・動画: 先の並びから取り出せなければ、次の並びから読む", async () => {
+  const video = { type: "video", video_info: { variants: [{ content_type: "video/mp4", bitrate: 832000, url: "https://video.twimg.com/a.mp4" }] } };
+  const { f } = fakeFetch((u) => (u.pathname === "/twitter/tweet/replies"
+    ? json({ tweets: [{ id: "r1", text: "見て", favorite_count: 1, media: [{ type: "video" }], extended_entities: { media: [video] } }], next_cursor: "" })
+    : json({ tweets: [], next_cursor: "" })));
+  const got = await fetchReactions("100", null, null, { fetch: f, sleep: noSleep });
+  const r = got.tweets.find((t) => t.id === "r1");
+  assert.equal(r?.media, "video");
+  assert.deepEqual(r?.files, [{ type: "video", url: "https://video.twimg.com/a.mp4" }]);
+});

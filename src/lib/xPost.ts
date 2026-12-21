@@ -225,7 +225,7 @@ export const searchReadCostUsd = () => (searchVia() === TWITTERAPI_MODEL_ID ? TW
 
 // 複数の検索を、それぞれ1回（perQuery 件まで）ずつ、since のあとの投稿から話題の順に読む
 // 読んだ分だけ費用がかかるので、途中で失敗しても数えられるよう onRead で件数を知らせる。読み取り先ごとの費用（costs）も返す
-// 外の読み取りサービスが支払い・鍵の問題やサービスの終了で使えなくなったら、X の公式の鍵があれば、そこから先は X の公式で読む（前回の日時は進むので、読み落とさないように）。note にその旨
+// 外の読み取りサービスが支払い・鍵の問題やサービスの終了で使えなくなったら（混んでいる・断られたときも、その回は）、X の公式の鍵があれば、そこから先は X の公式で読む（前回の日時は進むので、読み落とさないように）。note にその旨
 // 途中で失敗したら残りの検索はやめ（回数の上限などで続けて失敗するため）、それまでに読めた投稿と、失敗の理由を返す
 export async function searchEach(queries: string[], perQuery: number, since: string, onRead: (n: number) => void, until?: string, deps: ReactionDeps = {}): Promise<{ posts: XSearchPost[]; error?: string; costs: { via: SearchVia; usd: number }[]; note?: string }> {
   const seen = new Map<string, XSearchPost>();
@@ -251,8 +251,13 @@ export async function searchEach(queries: string[], perQuery: number, since: str
           if (!xConfigured()) throw new Error(r.unavailable);
           via = "x-api";
           note = `${r.unavailable.slice(0, 120)}。${i + 1}種類目から X の公式で読みました`;
+        } else if (r.error) {
+          // 混んでいる・その検索だけ断られた（403）などの失敗: X の公式の鍵があれば、この検索から先は X の公式で読む（残りの検索も読み落とさない。PR #509 の ai-review の指摘）
+          // 止める印（pauseTwitterApi）は付けない（しばらくすれば直るので、反応の読み取りは次の回に試す）
+          if (!xConfigured()) throw new Error(r.error);
+          via = "x-api";
+          note = `${r.error.slice(0, 120)}。${i + 1}種類目から X の公式で読みました`;
         } else {
-          if (r.error) throw new Error(r.error);
           continue;
         }
       }

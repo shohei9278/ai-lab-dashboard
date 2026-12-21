@@ -29,6 +29,8 @@ export const twitterApiConfigured = () => !!process.env.TWITTERAPIS_KEY;
 // 待っても直らないので、読んだ結果としては扱わない（12/7 に、お試し分を使い切って 402 になった投稿を「反応なし」と記録してしまった）
 // 403 は TwitterAPIs では「X の側が断った（鍵のかかった人の投稿など）」なので、その投稿だけの失敗として扱う
 export class TwitterApiUnavailable extends Error {}
+// 混んでいて読めなかった（429・502・503・504 を待ってやり直しても）。しばらくすれば直るので止めないが、検索はその回だけ X の公式で読む
+export class TwitterApiBusy extends Error {}
 
 // 使えないと分かったら、しばらく（TWITTERAPI_PAUSE_MS）反応の読み取りと検索の両方で使わない（サーバーの中だけで覚える。PR #348 の ai-review の指摘）
 export const TWITTERAPI_PAUSE_MS = 6 * 3_600_000;
@@ -43,8 +45,19 @@ type RawTweet = { id?: unknown; text?: unknown; favorite_count?: unknown; media?
 type Page = { tweets?: unknown; has_more?: unknown; next_cursor?: unknown };
 export type ReactionDeps = { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void> };
 
-const g = globalThis as unknown as { __twitterApiLast?: number };
+const g = globalThis as unknown as { __twitterApiLast?: number; __twitterApiSlot?: Promise<void> };
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// 送る順番を1つずつ取る（検索と反応の読み取りが重なっても、送り始めの間を TWITTERAPI_GAP_MS あける。PR #509 の ai-review の指摘）
+async function slot(sleep: (ms: number) => Promise<void>): Promise<void> {
+  const mine = (g.__twitterApiSlot ?? Promise.resolve()).then(async () => {
+    const wait = (g.__twitterApiLast ?? 0) + TWITTERAPI_GAP_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    g.__twitterApiLast = Date.now();
+  });
+  g.__twitterApiSlot = mine.catch(() => {});
+  await mine;
+}
 
 // 1回呼ぶ。前の呼び出しから TWITTERAPI_GAP_MS あける。混んでいたら待ってやり直す。だめなら投げる
 async function call(path: string, params: Record<string, string>, deps: ReactionDeps): Promise<Page> {
@@ -54,9 +67,7 @@ async function call(path: string, params: Record<string, string>, deps: Reaction
   // 空の値（最初のページの cursor など）は送らない
   for (const [k, v] of Object.entries(params)) if (v) u.searchParams.set(k, v);
   for (let attempt = 0; attempt < 3; attempt++) {
-    const wait = (g.__twitterApiLast ?? 0) + TWITTERAPI_GAP_MS - Date.now();
-    if (wait > 0) await sleep(wait);
-    g.__twitterApiLast = Date.now();
+    await slot(sleep);
     const res = await f(u, { headers: { Authorization: `Bearer ${process.env.TWITTERAPIS_KEY ?? ""}` }, signal: AbortSignal.timeout(30_000) });
     if (res.ok) return ((await res.json().catch(() => ({}))) ?? {}) as Page;
     if (res.status === 401 || res.status === 402) throw new TwitterApiUnavailable(`TwitterAPIs を使えません（${res.status}。入金の残りか鍵を確かめてください）`);
@@ -65,18 +76,18 @@ async function call(path: string, params: Record<string, string>, deps: Reaction
     const after = Number(res.headers.get("retry-after"));
     await sleep(Number.isFinite(after) && after > 0 ? Math.min(after, 30) * 1000 : 10_000);
   }
-  throw new Error("反応の読み取りが混み合っていて、読めませんでした");
+  throw new TwitterApiBusy("読み取りが混み合っていて、読めませんでした");
 }
 
 // 画像・動画の情報が変な形（配列でない・null が混ざる など）なら、画像・動画なしとして扱う（読み取りを止めない。PR #347 の ai-review の指摘）
 // 画像・動画の並び。TwitterAPIs の説明書には形が書いていないので、media（並び）と、X の形（extended_entities.media・extendedEntities.media）のどれでも読む
-function mediaList(t: { media?: unknown; extendedEntities?: unknown; extended_entities?: unknown }): unknown[] {
+// 概要だけの並びと詳しい並びが両方あることもあるので、どれか1つに決めず、全部の候補を返す（PR #509 の ai-review の指摘）
+function mediaLists(t: { media?: unknown; extendedEntities?: unknown; extended_entities?: unknown }): unknown[][] {
   const inner = (v: unknown) => (typeof v === "object" && v !== null ? (v as { media?: unknown }).media : null);
-  for (const raw of [t.media, inner(t.extended_entities), inner(t.extendedEntities)]) if (Array.isArray(raw) && raw.length) return raw;
-  return [];
+  return [t.media, inner(t.extended_entities), inner(t.extendedEntities)].filter((raw): raw is unknown[] => Array.isArray(raw) && raw.length > 0);
 }
 const mediaOf = (t: RawTweet): ReactionTweet["media"] => {
-  const raw = mediaList(t);
+  const raw = mediaLists(t).flat();
   const m = raw.filter((x): x is { type?: unknown } => typeof x === "object" && x !== null);
   return m.some((x) => x.type === "video" || x.type === "animated_gif") ? "video" : m.length ? "image" : null;
 };
@@ -91,8 +102,16 @@ const onHost = (u: unknown, host: string): URL | null => {
     return null;
   }
 };
+// 候補の並びを順に見て、取り出せるファイルがある最初の並びを使う（同じ画像を2回数えない）
 export function filesOf(t: { media?: unknown; extendedEntities?: unknown; extended_entities?: unknown }): MediaFile[] {
-  return mediaList(t).flatMap((m): MediaFile[] => {
+  for (const list of mediaLists(t)) {
+    const files = filesIn(list);
+    if (files.length) return files;
+  }
+  return [];
+}
+function filesIn(list: unknown[]): MediaFile[] {
+  return list.flatMap((m): MediaFile[] => {
     if (typeof m !== "object" || m === null) return [];
     const x = m as { type?: unknown; media_url_https?: unknown; video_info?: { variants?: unknown } | null };
     if (x.type === "video" || x.type === "animated_gif") {
