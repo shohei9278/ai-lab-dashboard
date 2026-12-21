@@ -29,7 +29,7 @@ export default function AboutPage() {
             <li key={k}><strong>{SITE_CATEGORIES[k].label}</strong>：{SITE_CATEGORIES[k].hint}</li>
           ))}
         </ul>
-        <p>一覧は <Link href="/" className="underline">トップページ</Link> にあります。遊ぶ前に遊び方を読みたいものは、トップページの「遊び方・解説」から読めます。</p>
+        <p>一覧は <Link href="/" className="underline">トップページ</Link> にあります。遊ぶ前に遊び方を読みたいものは、一覧のカードの「遊び方」から読めます。</p>
       </section>
 
       <section className="space-y-2">

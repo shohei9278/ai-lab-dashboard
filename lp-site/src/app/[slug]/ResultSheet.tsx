@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 import { SHORT_SHARE_HEADING } from "@/lp/ShortToolView";
 import { ShareButtons } from "./ToolSection";
+import { shortTitle } from "@/lp/guide";
 
 export type OtherTool = { slug: string; title: string; version: number };
 
@@ -96,7 +97,9 @@ export function ResultSheet({ slug, version, shareText, results, others, menu }:
                     <Link href={`/${t.slug}?s=related`} className="block overflow-hidden rounded-lg border border-[color:var(--border)]">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={`/${t.slug}/opengraph-image?v=${t.version}`} alt="" loading="lazy" className="aspect-[1200/630] w-full object-cover" />
-                      <span className="line-clamp-2 p-1.5 text-xs font-bold">{t.title}</span>
+                      {/* 余白は切る文字の外に置く（切る文字に余白を付けると、余白の分だけ3行目がのぞく。運営者がスクリーンショットで見つけた）
+                          名前は「―」より前の短い名前にする（小さなカードでは、後ろの説明まで入らない） */}
+                      <span className="block p-1.5"><span title={t.title} className="line-clamp-3 text-xs font-bold leading-snug">{shortTitle(t.title)}</span></span>
                     </Link>
                   </li>
                 ))}

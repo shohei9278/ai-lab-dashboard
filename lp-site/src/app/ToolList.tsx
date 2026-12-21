@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ListedPage } from "@/lib/supabase";
 import { SITE_CATEGORIES, SITE_CATEGORY_KEYS, isSiteCategory } from "@/lp/categories";
 import { PageGrid } from "./PageGrid";
@@ -12,10 +12,25 @@ import { byRank } from "@/lp/playsLabel";
 // ボタンは、ツールが1件以上あるカテゴリだけ出す。カテゴリが1種類しかないときは、ボタンを出さない
 // 並べ方は「新着順」（最初）と「人気順」（直近7日の遊んだ人の多い順。playsLabel.ts）を切り替えられる（12/18 に運営者が決めた）。URL にも残す（?s=popular）
 // 遊んだ人数をまだ数えていない（lp_stats がない）ときは、切り替えを出さない
+// 最初は PAGE 件だけ見せ、「もっと見る」で PAGE 件ずつ足す（縦に長くなりすぎないように。12/20 に運営者が決めた）。絞り込み・並べ方を変えたら最初に戻す
+// guides: 遊び方・解説のページがあるツールの slug（カードに「遊び方」のボタンを出す）
+const PAGE = 12;
 const OTHER = "other";
 type Choice = { key: string; label: string; pages: ListedPage[] };
 
-export function ToolList({ tools }: { tools: ListedPage[] }) {
+export function ToolList({ tools, guides = [] }: { tools: ListedPage[]; guides?: string[] }) {
+  const guideSet = useMemo(() => new Set(guides), [guides]);
+  const [limit, setLimit] = useState(PAGE);
+  // 「もっと見る」を押したら、新しく出た最初のカードの名前へ移る（キーボードで続きをたどれるように。ボタンが消えるときも同じ。PR #506 の ai-review の指摘）
+  const listRef = useRef<HTMLDivElement>(null);
+  const [focusAt, setFocusAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusAt === null) return;
+    listRef.current?.querySelectorAll<HTMLElement>("[data-card-title]")[focusAt]?.focus();
+    // 移したら目印を消す（外の DOM に合わせる処理なので、ここで state を変える）
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setFocusAt(null);
+  }, [focusAt]);
   const choices: Choice[] = [
     ...SITE_CATEGORY_KEYS.map((k) => ({ key: k, label: SITE_CATEGORIES[k].label, pages: tools.filter((t) => t.category === k) })),
     { key: OTHER, label: "そのほか", pages: tools.filter((t) => !isSiteCategory(t.category)) },
@@ -36,6 +51,7 @@ export function ToolList({ tools }: { tools: ListedPage[] }) {
   }, []);
   const sortBy = (pop: boolean) => {
     setPopular(pop);
+    setLimit(PAGE);
     const url = new URL(window.location.href);
     if (pop) url.searchParams.set("s", "popular");
     else url.searchParams.delete("s");
@@ -59,13 +75,26 @@ export function ToolList({ tools }: { tools: ListedPage[] }) {
   ) : null;
   const choose = (key: string) => {
     setSelected(key);
+    setLimit(PAGE);
     const url = new URL(window.location.href);
     if (key === "all") url.searchParams.delete("c");
     else url.searchParams.set("c", key);
     window.history.replaceState(null, "", url);
   };
 
-  if (choices.length <= 1) return <>{sorter}<PageGrid pages={order(tools)} showTag /></>;
+  const grid = (pages: ListedPage[]) => (
+    <div ref={listRef}>
+      <PageGrid pages={pages} showTag guides={guideSet} limit={limit} />
+      {pages.length > limit && (
+        <p className="mt-6 text-center">
+          <button type="button" onClick={() => { setFocusAt(limit); setLimit(limit + PAGE); }} className="rounded-full border border-black/15 px-5 py-2 text-sm font-bold text-ink-2 hover:border-black/40">
+            もっと見る（あと{pages.length - limit}件）
+          </button>
+        </p>
+      )}
+    </div>
+  );
+  if (choices.length <= 1) return <>{sorter}{grid(order(tools))}</>;
   const shown = selected === "all" ? tools : choices.find((c) => c.key === selected)?.pages ?? tools;
   return (
     <>
@@ -83,7 +112,7 @@ export function ToolList({ tools }: { tools: ListedPage[] }) {
         ))}
       </div>
       {sorter}
-      <PageGrid pages={order(shown)} showTag />
+      {grid(order(shown))}
     </>
   );
 }
