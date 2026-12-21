@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { M_PLUS_Rounded_1c, Noto_Sans_JP, Noto_Serif_JP } from "next/font/google";
 import Script from "next/script";
-import { GA_MEASUREMENT_ID, SITE_NAME, SITE_URL } from "@/lib/site";
+import { ADSENSE_CLIENT, GA_MEASUREMENT_ID, SITE_NAME, SITE_URL } from "@/lib/site";
 import { ExcludedNotice } from "./ExcludedNotice";
 import { IN_APP_SCRIPT } from "@/lp/inApp";
 import { InAppMark } from "./InAppMark";
@@ -20,6 +20,8 @@ export const metadata: Metadata = {
   metadataBase: new URL(base),
   title: SITE_NAME,
   description: `${SITE_NAME} の、登録なしで使える小さなWebツールと、作るかどうかを確かめているサービスのページです。`,
+  // AdSense のサイトの持ち主の確認（広告は読み込まない。lib/site.ts）
+  other: { "google-adsense-account": ADSENSE_CLIENT },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

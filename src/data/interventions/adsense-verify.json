@@ -1,0 +1,11 @@
+{
+  "day": "2026-12-21",
+  "kind": "direction",
+  "title": "広告（AdSense）の審査に向けて、公開サイトにサイトの持ち主の確認の印と ads.txt を入れた",
+  "happened": "収益を試すために、公開サイト（hitoride.app）で AdSense の審査を受けることにした。審査には、サイトの持ち主の確認が要る。",
+  "noticed": "運営者が収益化の進め方を相談し、ドメインを取り、Search Console に登録したうえで、AdSense に登録してサイト運営者 ID を伝えた。",
+  "decision": "運営者が AdSense に登録した。Claude Code が、全ページに確認の印（meta タグ）と、サイトの一番上に ads.txt を入れた。広告を読み込むスクリプトは、審査に通って、プライバシーポリシーに広告のことを書き足すまで入れない。",
+  "result": null,
+  "found_by": "human",
+  "commit_sha": null
+}
