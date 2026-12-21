@@ -88,8 +88,10 @@ export type Lp = {
   short?: boolean;
 };
 
-// ツール本体の大きさの上限（文字数）
-export const TOOL_HTML_MAX = 80_000;
+// ツール本体の大きさの上限（文字数）。Claude Code で作って入れるツールと、保存・公開のときの上限
+// 12/21 に 80,000 から 120,000 に上げた（運営者が決めた。#86 の第12版が 79,977文字になり、字下げと説明のコメントを削って収めていた。
+// 上限は AI が1回で書き切れずに途中で切れるのを防ぐためのものだったが、Claude Code は途中で切れないので当てはまらない。AIが1回で書くときの上限は、下の TOOL_DEEP_CODE_MAX のまま）
+export const TOOL_HTML_MAX = 120_000;
 // 結果の名前の数と長さの上限（シェア画像に大きく出すので短く）
 export const TOOL_RESULTS_MAX = 40;
 export const TOOL_RESULT_LEN = 30;
@@ -117,12 +119,12 @@ export function toolImagesOf(v: unknown, allowData = false): ToolImages | undefi
 }
 // 結果の一覧を取り出す処理（hasResultsTag・toolResultsOf）は、HTMLのパーサーを使うので htmlDom.ts にある（画面のコードに入れない）
 
-// AIが1回で書くじっくり案件のツールのコードの上限（データは別に置くので、コードだけで数える）。チェック（staticToolIssues）で止める
-// 保存・公開の上限は、データがあってもなくても TOOL_HTML_MAX（Claude Code で作るツールは 80,000文字まで、と決めているため。
-// 保存の所だけ 60,000文字のままで、Claude Code が作った約64,000文字のじっくり案件のツールが黙って捨てられた。#74）
-// AIが書くときも TOOL_HTML_MAX にそろえた（11/27 に運営者が決めた。#64 で、AIが直した版が 61,139文字になり、6万文字のチェックで公開が止まった。
-// 6万文字は、AIが1回で書き切れずに途中で切れるのを防ぐための値だったが、いまは書くときの出力の上限（48,000トークン）で8万文字まで書き切れる）
-export const TOOL_DEEP_CODE_MAX = TOOL_HTML_MAX;
+// AIが1回で書くツールのコードの上限（データは別に置くので、コードだけで数える）。チェック（staticToolIssues）で止める
+// 保存・公開の上限は、データがあってもなくても TOOL_HTML_MAX（保存の所だけ 60,000文字のままで、Claude Code が作った約64,000文字のじっくり案件のツールが黙って捨てられた。#74）
+// 11/27 に、AIが書くときも 80,000文字にそろえた（運営者が決めた。#64 で、AIが直した版が 61,139文字になり、6万文字のチェックで公開が止まった。
+// 6万文字は、AIが1回で書き切れずに途中で切れるのを防ぐための値だったが、書くときの出力の上限（48,000トークン）で8万文字まで書き切れる）
+// 12/21 に Claude Code で作るツールの上限（TOOL_HTML_MAX）だけ 120,000文字に上げた。AIが1回で書くときは、出力の上限があるので 80,000文字のまま
+export const TOOL_DEEP_CODE_MAX = 80_000;
 // じっくり案件のデータの上限（JSON にしたときの文字数）と件数
 export const TOOL_DATA_MAX = 600_000;
 export const TOOL_DATA_ROWS_MAX = 2_500;

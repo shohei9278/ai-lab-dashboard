@@ -57,9 +57,12 @@ test("じっくり案件のコードの決まり: Google Fonts の読み込み�
   const like64 = `<script>${"x".repeat(61_139 - 17)}</script>`;
   assert.equal(like64.length, 61_139);
   assert.ok(!staticToolIssues(like64, true).some((x) => x.includes("長すぎる")));
-  // じっくり案件でないツールも、同じ8万文字まで（そろえる前は、じっくり案件だけが6万文字で、6万文字を超えるものはじっくり案件だけで止まっていた）
-  assert.ok(staticToolIssues(long, false).some((x) => x.includes("長すぎる")));
-  assert.ok(!staticToolIssues(like64, false).some((x) => x.includes("長すぎる")));
+  // AIが1回で書いたツールは、じっくり案件でなくても同じ8万文字まで（そろえる前は、じっくり案件だけが6万文字で、6万文字を超えるものはじっくり案件だけで止まっていた）
+  assert.ok(staticToolIssues(long, false, { byAi: true }).some((x) => x.includes("長すぎる")));
+  assert.ok(!staticToolIssues(like64, false, { byAi: true }).some((x) => x.includes("長すぎる")));
+  // Claude Code で作ったツールは、12万文字まで（12/21 に運営者が決めた。#86 の第12版が 79,977文字で、コメントを削って収めていた）
+  assert.ok(!staticToolIssues(long, false).some((x) => x.includes("長すぎる")));
+  assert.ok(staticToolIssues(`<script>${"x".repeat(TOOL_HTML_MAX)}</script>`, false).some((x) => x.includes("長すぎる")));
 });
 
 test("じっくり案件のデータ: 項目がそろった行だけを残し、同じ行を除き、例は等間隔に取る", () => {

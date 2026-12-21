@@ -1545,7 +1545,7 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   if (sharedSpec && !sharedAllowed(p)) throw new Error("この案件では、みんなで共有する保存が許されていないため、共有の保存の決まり（lab-shared）は入れられません");
   if (sharedSpec === null && usesToolShared(t) && sharedAllowed(p)) throw new Error("window.labShared を使うときは、共有の保存の決まり（lab-shared）を添えてください");
   // Google Fonts の読み込みは、どのツールでも staticToolIssues の最初で外してから見る（じっくり案件でも使える）
-  // 第2引数（deep）で変わるのは長さの上限だけ。Claude Code で作ったものは、上で TOOL_HTML_MAX（80,000文字）まで見たので、既定のままでよい
+  // 第2引数（deep）で変わるのは長さの上限だけ。Claude Code で作ったものは、上で TOOL_HTML_MAX（120,000文字）まで見たので、既定のままでよい
   // 外部の API は、案件で承認した名前だけ使える（決まりは承認のときに決まっているので、ツールには添えない。toolApiApproval.ts）
   const issues = staticToolIssues(t, false, { ai: !!aiSpec, shared: !!sharedSpec, api: apiAllowedSpecs(p)?.map((s) => s.name), record: recordAllowed(p) });
   if (issues.length) throw new Error(`決まりに合わないため入れられません: ${issues.join(" / ")}`);
@@ -1931,7 +1931,8 @@ export function stripBlockComments(s: string): string {
 // その案件で、人が「済み」にして許した仕組み（staticToolIssues の opts）。作ったツールのチェックで使う
 export const toolGates = (p: Pick<ProjectRow, "id" | "needs" | "needs_done">) =>
   ({ ai: aiAllowed(p), shared: sharedAllowed(p), api: apiAllowedSpecs(p)?.map((s) => s.name), record: recordAllowed(p) });
-export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[]; record?: boolean } = {}): string[] {
+// opts.byAi: AIが1回で書いたツールか（長さの上限を TOOL_DEEP_CODE_MAX にする。Claude Code で作ったものは TOOL_HTML_MAX。12/21 に分けた）
+export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[]; record?: boolean; byAi?: boolean } = {}): string[] {
   const src = html.replace(/<link[^>]*\bhref\s*=\s*["']https:\/\/fonts\.googleapis\.com\/[^"']*["'][^>]*>/gi, "").replace(/@import\s+url\(\s*["']?https:\/\/fonts\.googleapis\.com\/[^)]*\)\s*;?/gi, "");
   const rules: [RegExp, string][] = [
     [/\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|navigator\.sendBeacon/, "外部と通信している（通信は遮断されるので動かない）"],
@@ -1967,7 +1968,7 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
     return !libs.names.includes(n) && (lib.globalRef.test(code) || (lib.bare.test(code) && !lib.local?.test(code)));
   });
   if (!libs.error && missingLibs.length) issues.push(`ライブラリ（${missingLibs.join("・")}）を使っているのに、lab-libs に書いていない（書かないと読み込まれない）`);
-  const max = deep ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
+  const max = deep || opts.byAi ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
   if (html.length > max) issues.push(`長すぎる（${html.length}文字。${max}文字以内${deep ? "。データは window.labData のまま使い、コードに書き写さない" : ""}）`);
   if (!/<script[\s>]/i.test(html)) issues.push("スクリプトがなく、ツールとして動かない");
   if (hasResultsTag(html) && !toolResultsOf(html)) issues.push(`結果の一覧（lab-results）が決まりに合わない（<script type="application/json" id="lab-results"> の中に結果の名前の配列（JSON）を書き、1〜${TOOL_RESULTS_MAX}個・どれも空でなく前後に空白を付けず${TOOL_RESULT_LEN}文字以内にする。labResult の番号はこの並び順で数える）`);
@@ -2338,10 +2339,10 @@ async function buildTool(p: ProjectRow, shotName: string, instruction?: string, 
   };
   const check = async (h: string): Promise<{ review: Review; test: ToolTest }> => {
     const [ai, test] = await Promise.all([reviewTool(p, h, instruction, solutionDraft), testTool(h, shotName, { ...frame, short: shortToolPage(p.aim) })]);
-    // Claude Code で作ったツールは、長さの上限をふつうのツールと同じ（80,000文字）にする（AIが1回で書くときだけ、じっくり案件はコードを短めにさせる）
+    // Claude Code で作ったツールは、長さの上限を TOOL_HTML_MAX（120,000文字）にする。AIが1回で書いたものは、出力の上限で切れないよう TOOL_DEEP_CODE_MAX（80,000文字）まで（12/21 に分けた）
     // 人が「済み」にして許した仕組み（その場で AI・共有の保存・外部の API・URLで呼び出せる記録）は、この案件では使ってよい。
     // 渡さないと、許した案件のツールも「許されていない」と止まり、直しても通らない（案件84 で見つかった）
-    const statics = staticToolIssues(h, !!deep && given === undefined, toolGates(p));
+    const statics = staticToolIssues(h, !!deep && given === undefined, { ...toolGates(p), byAi: given === undefined });
     const tests = testIssues(test);
     const issues = [...statics, ...ai.issues, ...tests];
     // 1回ごとに残す（ツールのチェックの止めた割合を AIの成績に出す。toolCheckStats.ts）
