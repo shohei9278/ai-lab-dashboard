@@ -346,11 +346,14 @@ export async function noWebglCheck(ctx: BrowserContext, html: string, opts: { da
   try {
     await page.setContent(wrapToolHtml(NO_WEBGL + html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
-    const targets = page.locator(PRESSABLE);
-    const n = Math.min(await targets.count(), 8);
-    for (let i = 0; i < n; i++) {
-      const t = targets.nth(i);
-      if (!(await t.isVisible().catch(() => false))) continue;
+    // 押すたびに一覧を取り直し、いま見えていて、まだ押していないものの先頭を押す（押すとボタンが入れ替わるツールで、次のボタンを飛ばさないように。
+    // 隠れたボタンは数えない（隠れたメニューのボタンが先に並んでいても、そのあとの「はじめる」まで届くように）。PR #511 の ai-review の指摘）
+    // 押したものには印を付けて覚える
+    for (let step = 0; step < 8; step++) {
+      const i = await page.evaluate(`Array.prototype.findIndex.call(document.querySelectorAll(${JSON.stringify(PRESSABLE)}), function (el) { return !el.hasAttribute("data-lab-pressed") && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden"; })`) as number;
+      if (i < 0) break;
+      const t = page.locator(PRESSABLE).nth(i);
+      await t.evaluate((el) => el.setAttribute("data-lab-pressed", ""));
       await t.click({ timeout: 1000 }).catch(() => {});
       await page.waitForTimeout(150);
     }

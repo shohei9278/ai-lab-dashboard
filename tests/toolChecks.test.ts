@@ -282,6 +282,15 @@ document.getElementById("b").onclick = function () { this.textContent = "回し�
   const good = await testTool(guarded, "test-3d-nowebgl-good");
   assert.deepEqual(good.noWebgl, { errors: [], ok: true });
   assert.ok(!testIssues(good).some((x) => /WebGL を使えない/.test(x)));
+  // 隠れたボタンが先に8個並んでいても、そのあとの見えている「はじめる」まで押す（PR #511 の ai-review の指摘）
+  const draw = `try { if (!window.__r) window.__r = new THREE.WebGLRenderer(); } catch (e) {}`;
+  const hiddenFirst = `<div style="display:none">${"<button type=\"button\">隠れた</button>".repeat(8)}</div><p id="m">まだ</p><button type="button" onclick="m.textContent='始めた';new THREE.WebGLRenderer()">はじめる</button><script>${draw}</script><script type="application/json" id="lab-libs">["three"]</script>`;
+  assert.equal((await testTool(hiddenFirst, "test-3d-nowebgl-hidden")).noWebgl?.ok, false);
+  // 押すとボタンが入れ替わり、次に先頭に出たボタンで止まるツール（PR #511 の ai-review の指摘）
+  const swap = `<div id="box"><button type="button" id="go">はじめる</button></div><p id="m">まだ</p><script>${draw}
+document.getElementById("go").onclick = function () { m.textContent = "始めた"; document.getElementById("box").innerHTML = '<button type="button" id="play">プレイ</button><button type="button">あとで</button>'; document.getElementById("play").onclick = function () { new THREE.WebGLRenderer(); }; };
+</script><script type="application/json" id="lab-libs">["three"]</script>`;
+  assert.equal((await testTool(swap, "test-3d-nowebgl-swap")).noWebgl?.ok, false);
   // 3D でないツールは確かめない
   assert.equal((await testTool(`<button type="button" onclick="this.textContent='押した'">押す</button>`, "test-nowebgl-none")).noWebgl, undefined);
 });
