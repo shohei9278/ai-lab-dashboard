@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { autoPageFix, getProject, pageFixOf, pageFixTurn, resumePlan, resumeStuck } from "../src/lib/loop";
+import { autoPageFix, continueAfterReview, getProject, pageFixOf, pageFixTurn, resumePlan, resumeStuck } from "../src/lib/loop";
 
 const TOOL = "<button id=b>押す</button><script>document.getElementById('b').onclick=()=>{}</script>";
 const lp = JSON.stringify({ headline: "鑑定", tool: { html: TOOL, shareText: "s" } });
@@ -58,10 +58,48 @@ test("今月の予算が自動の作り直しを休む線を越えていたら�
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE project_id = ?").get(id) as { n: number }).n, 0);
 });
 
-test("紹介ページの自動の直しが終われば、途中の印は残らない（失敗しても）", async () => {
+// 版を作る前に失敗したときの印は、autoPageFix では消さず、公開の承認待ちを作るのと同じ書き込みで消す（PR #508 のレビューの指摘）
+const checkedVersion = (id: number) => {
+  db().prepare("UPDATE lp_versions SET review = ? WHERE project_id = ? AND version = 2").run(JSON.stringify({ ok: false, issues: ["紹介ページ: 呼び方がずれている"] }), id);
+};
+
+test("紹介ページの自動の直しが版を作る前に失敗しても、印は承認待ちを作るまで残り、承認待ちと一緒に消える", async () => {
   const id = project();
   assert.equal(await autoPageFix(id, 2, { ok: false, issues: ["紹介ページ: 呼び方がずれている"] }), false);
-  assert.equal(getProject(id)!.page_fix, null);
+  // autoPageFix が返った時点（承認待ちを作る前）では、印が残っている
+  assert.equal(pageFixOf(getProject(id)!)?.version, 2);
+
+  const id2 = project();
+  checkedVersion(id2);
+  await continueAfterReview(id2, 2, false, null);
+  assert.ok(db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'publish' AND status = 'pending'").get(id2));
+  assert.equal(getProject(id2)!.page_fix, null);
+});
+
+test("公開の承認待ちの保存に失敗したら、紹介ページの自動の直しの印は残る（「やり直す」が引き継ぐ。PR #508 のレビューの指摘）", async () => {
+  const id = project();
+  checkedVersion(id);
+  db().exec(`CREATE TEMP TRIGGER fail_approval_${id} BEFORE INSERT ON approvals WHEN NEW.project_id = ${id} BEGIN SELECT RAISE(ABORT, '承認待ちの保存に失敗'); END`);
+  try {
+    await assert.rejects(continueAfterReview(id, 2, false, null), /承認待ちの保存に失敗/);
+  } finally {
+    db().exec(`DROP TRIGGER fail_approval_${id}`);
+  }
+  assert.equal(db().prepare("SELECT 1 FROM approvals WHERE project_id = ?").get(id), undefined);
+  const p = getProject(id)!;
+  assert.equal(pageFixOf(p)?.version, 2);
+  assert.equal(resumePlan(p).pageFixed, true);
+});
+
+test("承認待ちを作るときは、その版向けの印だけを消す（ほかの版向けの印は残す）", async () => {
+  const id = project();
+  // ツールの指摘が混ざるので、紹介ページの自動の直しはせず、そのまま第2版の承認待ちを作る
+  db().prepare("UPDATE lp_versions SET review = ? WHERE project_id = ? AND version = 2").run(JSON.stringify({ ok: false, issues: ["紹介ページ: ずれ", "結果が出ない"] }), id);
+  const other = JSON.stringify({ version: 1, saved: 2, instruction: "AIのチェックで見つかった次の問題だけを直すこと。\n- 紹介ページ: ずれ" });
+  db().prepare("UPDATE projects SET page_fix = ? WHERE id = ?").run(other, id);
+  await continueAfterReview(id, 2, false, null);
+  assert.ok(db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'publish'").get(id));
+  assert.equal(getProject(id)!.page_fix, other);
 });
 
 test("紹介ページの自動の直しの途中で止まったら、「やり直す」は同じ指示で、ツールは今のまま1回限りの直しとしてやり直す（PR #508 のレビューの指摘）", () => {

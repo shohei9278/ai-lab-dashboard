@@ -2890,7 +2890,7 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   holdIfMissing(p);
   // 紹介ページの自動の直し（pageFixed）は、始める前に、直す前の版・この直しが保存する版・指示を残し、最後まで終わったときだけ消す
   // 途中でサーバーが止まった・版を保存したあとに失敗した・「やり直す」が失敗したときは残り、「やり直す」が引き継ぐ（resumePlan）
-  // 直す前に失敗して版が変わらなかったときは、autoPageFix が消して、今の版を人の承認に回す（PR #508 のレビューの指摘）
+  // 直す前に失敗して版が変わらなかったときは、publishStep が今の版の承認待ちを作るのと同じ書き込みで消す（PR #508 のレビューの指摘）
   // ほかの作り直しが始まったら、前に残った印は使わない
   db().prepare("UPDATE projects SET page_fix = ? WHERE id = ?").run(opts.pageFixed && instruction ? JSON.stringify({ version: p.lp_version, saved: nextVersion(projectId), instruction }) : null, projectId);
   const r = await buildAndPublish(p, projectId, instruction, opts);
@@ -3018,17 +3018,35 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
   if (opts.auto && getSettings().fullAuto) logEvent(projectId, "system", "auto-blocked", `${blocked}、公開は人の承認に回します`);
   // すでに公開中なら、承認されるまでは前の版が公開されたまま
   const replacing = !!p.public_slug && p.public_version !== null;
-  addApproval(
-    projectId, "publish",
-    replacing ? (p.kind === "tool" ? "修正したツールに差し替える" : "修正したLPに差し替える")
-    : p.kind === "tool" ? "このツールを公開する" : "このLPを公開して集客を始める",
-    replacing
-      ? `${instruction ? `指示「${instruction}」で直しました。` : ""}承認すると公開中の第${p.public_version}版と差し替えます。却下すると第${p.public_version}版のまま集客を続けます。${p.kind === "tool" ? "差し替える前に、プレビューでツールを触って確かめてください。" : ""}`
-    : p.kind === "tool"
-      ? `${p.target}に向けたツールを公開します。公開する前に、プレビューで実際にツールを触って、動くか確かめてください。${needsFunCheck(p) ? "「広がる」の遊びなので、遊んで面白いかも確かめてください。面白かった所・物足りない所を一言残すと、教訓として AI に渡します。" : ""}`
-      : `見出し「${lp.headline}」で、${p.target}に向けて事前登録を募ります。`,
-    { review },
-  );
+  // 紹介ページの自動の直しが版を作る前に失敗して、この版を人の承認に回すときは、この版向けの途中の印を、承認待ちの保存と同じ書き込みで消す
+  // （先に消すと、承認待ちを作る前に止まった・保存に失敗したとき、承認待ちも印も残らず「やり直す」が引き継げない。PR #508 のレビューの指摘）
+  db().transaction(() => {
+    clearPageFix(projectId, version);
+    addApproval(
+      projectId, "publish",
+      replacing ? (p.kind === "tool" ? "修正したツールに差し替える" : "修正したLPに差し替える")
+      : p.kind === "tool" ? "このツールを公開する" : "このLPを公開して集客を始める",
+      replacing
+        ? `${instruction ? `指示「${instruction}」で直しました。` : ""}承認すると公開中の第${p.public_version}版と差し替えます。却下すると第${p.public_version}版のまま集客を続けます。${p.kind === "tool" ? "差し替える前に、プレビューでツールを触って確かめてください。" : ""}`
+      : p.kind === "tool"
+        ? `${p.target}に向けたツールを公開します。公開する前に、プレビューで実際にツールを触って、動くか確かめてください。${needsFunCheck(p) ? "「広がる」の遊びなので、遊んで面白いかも確かめてください。面白かった所・物足りない所を一言残すと、教訓として AI に渡します。" : ""}`
+        : `見出し「${lp.headline}」で、${p.target}に向けて事前登録を募ります。`,
+      { review },
+    );
+  })();
+}
+
+// 紹介ページの自動の直しの途中の印のうち、直す前の版が version のものだけを消す（publishStep が承認待ちを作るときに、同じトランザクションの中で呼ぶ）
+function clearPageFix(projectId: number, version: number) {
+  const mark = getProject(projectId)?.page_fix;
+  if (!mark) return;
+  let v: unknown;
+  try {
+    v = (JSON.parse(mark) as { version?: unknown }).version;
+  } catch {
+    return;
+  }
+  if (v === version) db().prepare("UPDATE projects SET page_fix = NULL WHERE id = ? AND page_fix = ?").run(projectId, mark);
 }
 
 // 紹介ページだけの指摘を、人の承認に回す前に自動で直すか: ツールの案件で、残った指摘がどれも紹介ページのもの（ツールのコードへの指摘が0件）で、今の版にツールがあるとき
@@ -3064,7 +3082,7 @@ export async function autoPageFix(projectId: number, version: number, review: Re
     // 直した版を保存したあとの失敗は、その版の問題なので、前の版を承認に回さない
     // 直した版を保存したあとの失敗は、途中の印を残し、「やり直す」に引き継ぐ
     if (getProject(projectId)?.lp_version !== version) throw e;
-    db().prepare("UPDATE projects SET page_fix = NULL WHERE id = ?").run(projectId);
+    // 版を作る前の失敗では、印はここでは消さない。呼ぶ側（publishStep）が、この版の承認待ちを作るのと同じ書き込みで消す（PR #508 のレビューの指摘）
     logEvent(projectId, "system", "auto-page-fix-error", `紹介ページの自動の直しに失敗したため、第${version}版のまま公開の判断待ちに出します: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
     return false;
   }
