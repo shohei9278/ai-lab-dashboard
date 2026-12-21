@@ -45,7 +45,7 @@ test("じっくり案件: 入れるHTMLは決まりに合わなければすぐ�
   await prepareLp(id);
   const a = pendingDev(id)!;
   assert.throws(() => startDevUpload(a.id, "<div></div><script>fetch('https://example.com')</script>"), /外部と通信している/);
-  assert.throws(() => startDevUpload(a.id, "<script>1</script>" + "x".repeat(120_001)), /長すぎます/);
+  assert.throws(() => startDevUpload(a.id, "<script>1</script>" + "x".repeat(120_001 - 18)), /長すぎます/);
   assert.throws(() => startDevUpload(a.id, "  "), /空です/);
   assert.ok(pendingDev(id));
   // 合うものは受け付ける（このあとの紹介ページづくりはAIを呼ぶので、テストでは失敗で終わる）
@@ -119,9 +119,10 @@ test("じっくり案件: Claude Code に伝える長さの上限・受け付け
   // AIが1回で書く上限は8万文字（11/27 に運営者が決めた。#64 で 61,139文字の版が止まった）。Claude Code・保存の上限は12万文字（12/21 に運営者が決めた）
   assert.equal(TOOL_DEEP_CODE_MAX, 80_000);
   assert.equal(TOOL_HTML_MAX, 120_000);
-  // 前の上限（6万文字）より長く、8万文字より短いツール
-  const html = `<button id=b>押す</button><script>document.getElementById('b').onclick=()=>{};/*${"x".repeat(70_000)}*/</script>`;
-  assert.ok(html.length > 60_000 && html.length < TOOL_HTML_MAX);
+  // 前の上限（8万文字）より長く、ちょうど12万文字のツール（境目の内側。外側の120,001文字は上のテストで断る。PR #512 の ai-review の指摘）
+  const head = `<button id=b>押す</button><script>document.getElementById('b').onclick=()=>{};/*`, tail = "*/</script>";
+  const html = `${head}${"x".repeat(TOOL_HTML_MAX - head.length - tail.length)}${tail}`;
+  assert.equal(html.length, TOOL_HTML_MAX);
   const base = { headline: "h", subheadline: "s", pains: ["a", "b", "c"], features: [{ title: "t", body: "b", icon: "clock" }, { title: "t", body: "b", icon: "clock" }, { title: "t", body: "b", icon: "clock" }], cta: "c", faq: [] };
   assert.ok(normalizeLp({ ...base, tool: { html, shareText: "x", data: [{ name: "和菓子" }] } }).tool, "保存できる");
   const job = startDevUpload(a.id, html); // 受け付ける（このあとはAIを呼ぶので、テストでは失敗で終わる）
