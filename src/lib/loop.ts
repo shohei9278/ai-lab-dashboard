@@ -977,7 +977,7 @@ export function isStuck(p: Pick<ProjectRow, "id" | "stage"> & { publish_at?: str
 // - rebuild: どれでもない。今の版をもとに作り直す
 // じっくり案件のツールは、AIが書かずに開発待ち（Claude Code）になる（設計書がまだなければ、AIが設計書を書く）
 export type ResumeKind = "first" | "upload" | "revise" | "rebuild";
-export type ResumePlan = { kind: ResumeKind; stopped: string; then: string; ai: boolean; instruction?: string; keepTool?: boolean; last?: ApprovalRow };
+export type ResumePlan = { kind: ResumeKind; stopped: string; then: string; ai: boolean; instruction?: string; keepTool?: boolean; pageFixed?: boolean; last?: ApprovalRow };
 export function resumePlan(p: ProjectRow): ResumePlan {
   const thing = p.kind === "tool" ? "ツール" : "LP";
   const deepTool = p.kind === "tool" && !!p.deep;
@@ -987,6 +987,12 @@ export function resumePlan(p: ProjectRow): ResumePlan {
     return deepTool
       ? { kind: "first", stopped: `${thing}の最初の作成が途中で止まりました。`, then: devText("作る"), ai: devAi }
       : { kind: "first", stopped: `${thing}の最初の作成が途中で止まりました。`, then: `押すと、AIが${thing}を作り直します（費用がかかります）。`, ai: true };
+  }
+  // 紹介ページだけの自動の直し（autoPageFix）の途中で止まったときは、同じ指示で、ツールは今のまま紹介ページだけを、1回限りの直しとしてやり直す
+  const fix = pageFixOf(p);
+  if (fix) {
+    const body = fix.instruction.replace(/^AIのチェックで見つかった次の問題だけを直すこと。[^\n]*\n?/, "").replace(/\s+/g, " ").trim();
+    return { kind: "revise", keepTool: true, pageFixed: true, instruction: fix.instruction, stopped: `紹介ページの自動の直しの途中で止まりました。今の版はそのままです（止まった指示: 「${body.slice(0, 80)}${body.length > 80 ? "…" : ""}」）。`, then: "押すと、同じ指示で、AIが紹介ページだけを直し直します（ツールは今のまま。費用がかかります）。", ai: true };
   }
   const last = db().prepare("SELECT * FROM approvals WHERE project_id = ? ORDER BY id DESC LIMIT 1").get(p.id) as ApprovalRow | undefined;
   if (last?.kind === "dev" && last.status === "approved") {
@@ -1028,8 +1034,16 @@ export async function resumeStuck(projectId: number) {
     return;
   }
   if (plan.kind === "revise" && plan.instruction) {
+    // 紹介ページの自動の直しのやり直しも、初回（autoPageFix）と同じ開始条件（緊急停止・予算の線）を、AI を呼ぶ前に見る。満たさなければ今の版のまま何もしない（PR #508 のレビューの指摘）
+    if (plan.pageFixed) {
+      const blocked = pageFixBlocked();
+      if (blocked) {
+        logEvent(projectId, "system", "auto-page-fix-skip", `${blocked}、紹介ページの自動の直しはやり直さず、第${p.lp_version}版のままにします`);
+        throw new Error(`${blocked}、紹介ページの自動の直しはやり直せません（今の版はそのままです）`);
+      }
+    }
     logEvent(projectId, "human", "resume", `途中で止まった修正を、同じ指示でやり直します: ${plan.instruction.slice(0, 120)}`);
-    return prepareLp(projectId, plan.instruction, { keepCore: true, byHuman: true, auto, keepTool: plan.keepTool });
+    return prepareLp(projectId, plan.instruction, { keepCore: true, byHuman: !plan.pageFixed, auto, keepTool: plan.keepTool, pageFixed: plan.pageFixed });
   }
   logEvent(projectId, "human", "resume", "途中で止まった案件を、作り直します");
   return prepareLp(projectId, undefined, { keepCore: true, auto });
@@ -2870,9 +2884,34 @@ export function routineFixTurn(p: Pick<ProjectRow, "id" | "kind" | "deep" | "lp"
 
 // keepTool: じっくり案件のツールを今のまま使い、紹介ページだけを作り直す（紹介ページの指摘だけを直すとき）
 // page: ツールを作った側が添えた紹介ページの文（startDevUpload が lab-page から取り出したもの。toolPage.ts）
-export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string; improve?: { plan: ImproveCheck; taskId?: number } } = {}) {
+// pageFixed: 紹介ページだけの指摘を自動で直した版（autoPageFix）。まだ指摘が残っても、もう一度は直さずに人の承認に回す
+export async function prepareLp(projectId: number, instruction?: string, opts: { keepCore?: boolean; byHuman?: boolean; auto?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string; improve?: { plan: ImproveCheck; taskId?: number }; pageFixed?: boolean } = {}) {
   const p = getProject(projectId)!;
   holdIfMissing(p);
+  // 紹介ページの自動の直し（pageFixed）は、始める前に、直す前の版・この直しが保存する版・指示を残し、最後まで終わったときだけ消す
+  // 途中でサーバーが止まった・版を保存したあとに失敗した・「やり直す」が失敗したときは残り、「やり直す」が引き継ぐ（resumePlan）
+  // 直す前に失敗して版が変わらなかったときは、publishStep が今の版の承認待ちを作るのと同じ書き込みで消す（PR #508 のレビューの指摘）
+  // ほかの作り直しが始まったら、前に残った印は使わない
+  db().prepare("UPDATE projects SET page_fix = ? WHERE id = ?").run(opts.pageFixed && instruction ? JSON.stringify({ version: p.lp_version, saved: nextVersion(projectId), instruction }) : null, projectId);
+  const r = await buildAndPublish(p, projectId, instruction, opts);
+  if (opts.pageFixed) db().prepare("UPDATE projects SET page_fix = NULL WHERE id = ?").run(projectId);
+  return r;
+}
+
+// 紹介ページの自動の直しの途中の印（prepareLp が残す）。今の版が、直す前の版か、その直しが保存する版（チェックの途中で止まった）のときだけ使う
+// それ以外の版（その後に別の版ができた）には、古い指摘の直しを当てない（PR #508 のレビューの指摘）
+export function pageFixOf(p: Pick<ProjectRow, "lp_version" | "page_fix">): { version: number; instruction: string } | null {
+  if (!p.page_fix) return null;
+  try {
+    const f = JSON.parse(p.page_fix) as { version?: number; saved?: number; instruction?: string };
+    return typeof f.instruction === "string" && f.instruction && typeof f.version === "number" && (p.lp_version === f.version || p.lp_version === f.saved) ? { version: f.version, instruction: f.instruction } : null;
+  } catch {
+    return null;
+  }
+}
+
+type PrepareOpts = NonNullable<Parameters<typeof prepareLp>[2]>;
+async function buildAndPublish(p: ProjectRow, projectId: number, instruction: string | undefined, opts: PrepareOpts) {
   const current = opts.keepTool && p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
   // 運営者が「指示した所だけ変える」を外して指示したら、設計書から書き直す。前は、外しても前の設計書をそのまま渡していて、
   // #90 を 3D で作り直す指示が、前の設計書の「やらないこと: 3D表示」とぶつかるところだった（12/8 に運営者が作り直すと決めた）
@@ -2916,12 +2955,15 @@ export async function prepareLp(projectId: number, instruction?: string, opts: {
   // 残った指摘が紹介ページの文だけのとき（ツールそのものはチェックを通った）も見直す。紹介ページの文はツールのルーティンでは直らず、
   // 見直しを飛ばすと、ツールを遊んで確かめないまま公開の判断に進むため（#100 で、紹介ページの言葉のずれだけで見直しが飛んだ。12/14 に運営者が決めた）
   if (reviewableCheck(review) && opts.toolHtml !== undefined && reviewToDesignRoutine(projectId, version, !!opts.auto, instruction ?? null, look)) return;
-  return publishStep(projectId, version, { auto: opts.auto, review, look, instruction, lp, p });
+  // 紹介ページだけを直した版（自動でも、運営者が押した直しでも）は、まだ指摘が残っても、もう一度は自動で直さない
+  return publishStep(projectId, version, { auto: opts.auto, review, look, instruction, lp, p, pageFixed: opts.pageFixed, keptTool: current !== undefined });
 }
 
 // 公開の判断に進む（全自動なら公開か予約・チェックで止まったらルーティンに直してもらう・それ以外は公開の判断待ち）。prepareLp の最後と、見直しのあと（continueAfterReview）から呼ぶ
 // p: 版を作る前の案件（公開中の版を差し替えるかを見る）
-async function publishStep(projectId: number, version: number, o: { auto?: boolean; review: Review; look: string[]; instruction?: string; lp: Lp; p: ProjectRow }) {
+// pageFixed: 紹介ページだけの指摘を自動で直した版。指摘が残っても、ルーティンにも自動の直しにも回さず、公開の判断待ちに進む
+// keptTool: ツールを今のまま紹介ページだけを直した版（運営者が押した直しを含む）。紹介ページの自動の直しはしない
+async function publishStep(projectId: number, version: number, o: { auto?: boolean; review: Review; look: string[]; instruction?: string; lp: Lp; p: ProjectRow; pageFixed?: boolean; keptTool?: boolean }) {
   const { review, look, instruction, lp, p } = o;
   const opts = { auto: o.auto };
   // 全自動: チェックを通ったものだけ、人の承認なしで公開する（あとから人が見て印を付ける）
@@ -2968,21 +3010,82 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
     return;
   }
   // チェックで問題が残ったツールは、まずクラウドの Claude Code（ルーティン）に直してもらう（1回だけ。運営者が決めた）
-  if (!review.ok && heldToRoutine(projectId, review.issues, look)) return;
+  // 紹介ページだけを自動で直した版は、指摘が残っても、ルーティンに返さずに人の承認に回す（直す前の版で、ルーティンを先にする順は変えない。PR #508 のレビューの指摘）
+  if (!review.ok && !o.pageFixed && heldToRoutine(projectId, review.issues, look)) return;
+  // 残った指摘が紹介ページのものだけなら、人の承認に回す前に、ツールは今のまま紹介ページだけを AI に1回直させる（提案箱 #276）
+  // 直した版は、もう一度チェックして、ここから今までどおりの流れ（通れば公開・残れば人の承認）に進む
+  if (!o.pageFixed && !o.keptTool && await autoPageFix(projectId, version, review, opts.auto)) return;
   if (opts.auto && getSettings().fullAuto) logEvent(projectId, "system", "auto-blocked", `${blocked}、公開は人の承認に回します`);
   // すでに公開中なら、承認されるまでは前の版が公開されたまま
   const replacing = !!p.public_slug && p.public_version !== null;
-  addApproval(
-    projectId, "publish",
-    replacing ? (p.kind === "tool" ? "修正したツールに差し替える" : "修正したLPに差し替える")
-    : p.kind === "tool" ? "このツールを公開する" : "このLPを公開して集客を始める",
-    replacing
-      ? `${instruction ? `指示「${instruction}」で直しました。` : ""}承認すると公開中の第${p.public_version}版と差し替えます。却下すると第${p.public_version}版のまま集客を続けます。${p.kind === "tool" ? "差し替える前に、プレビューでツールを触って確かめてください。" : ""}`
-    : p.kind === "tool"
-      ? `${p.target}に向けたツールを公開します。公開する前に、プレビューで実際にツールを触って、動くか確かめてください。${needsFunCheck(p) ? "「広がる」の遊びなので、遊んで面白いかも確かめてください。面白かった所・物足りない所を一言残すと、教訓として AI に渡します。" : ""}`
-      : `見出し「${lp.headline}」で、${p.target}に向けて事前登録を募ります。`,
-    { review },
-  );
+  // 紹介ページの自動の直しが版を作る前に失敗して、この版を人の承認に回すときは、この版向けの途中の印を、承認待ちの保存と同じ書き込みで消す
+  // （先に消すと、承認待ちを作る前に止まった・保存に失敗したとき、承認待ちも印も残らず「やり直す」が引き継げない。PR #508 のレビューの指摘）
+  db().transaction(() => {
+    clearPageFix(projectId, version);
+    addApproval(
+      projectId, "publish",
+      replacing ? (p.kind === "tool" ? "修正したツールに差し替える" : "修正したLPに差し替える")
+      : p.kind === "tool" ? "このツールを公開する" : "このLPを公開して集客を始める",
+      replacing
+        ? `${instruction ? `指示「${instruction}」で直しました。` : ""}承認すると公開中の第${p.public_version}版と差し替えます。却下すると第${p.public_version}版のまま集客を続けます。${p.kind === "tool" ? "差し替える前に、プレビューでツールを触って確かめてください。" : ""}`
+      : p.kind === "tool"
+        ? `${p.target}に向けたツールを公開します。公開する前に、プレビューで実際にツールを触って、動くか確かめてください。${needsFunCheck(p) ? "「広がる」の遊びなので、遊んで面白いかも確かめてください。面白かった所・物足りない所を一言残すと、教訓として AI に渡します。" : ""}`
+        : `見出し「${lp.headline}」で、${p.target}に向けて事前登録を募ります。`,
+      { review },
+    );
+  })();
+}
+
+// 紹介ページの自動の直しの途中の印のうち、直す前の版が version のものだけを消す（publishStep が承認待ちを作るときに、同じトランザクションの中で呼ぶ）
+function clearPageFix(projectId: number, version: number) {
+  const mark = getProject(projectId)?.page_fix;
+  if (!mark) return;
+  let v: unknown;
+  try {
+    v = (JSON.parse(mark) as { version?: unknown }).version;
+  } catch {
+    return;
+  }
+  if (v === version) db().prepare("UPDATE projects SET page_fix = NULL WHERE id = ? AND page_fix = ?").run(projectId, mark);
+}
+
+// 紹介ページだけの指摘を、人の承認に回す前に自動で直すか: ツールの案件で、残った指摘がどれも紹介ページのもの（ツールのコードへの指摘が0件）で、今の版にツールがあるとき
+// 運営者が判断待ちの画面で押す「チェックの指摘に沿って直させる（紹介ページだけ）」（autoFixPublish）と同じ直し方をする
+export function pageFixTurn(p: Pick<ProjectRow, "kind" | "lp">, review: Pick<Review, "ok" | "issues">): boolean {
+  if (p.kind !== "tool" || review.ok || !pageOnlyIssues(review.issues) || getSettings().killSwitch) return false;
+  return !!(JSON.parse(p.lp ?? "{}") as Lp).tool?.html;
+}
+
+// 紹介ページの自動の直しを始めてよいか（初回の autoPageFix と、止まったあとの「やり直す」で同じ条件を使う）。だめなら理由、よければ null
+export function pageFixBlocked(): string | null {
+  if (getSettings().killSwitch) return "緊急停止中のため";
+  if (!budgetState().creativeOk) return "今月の予算の残りが少ないため";
+  return null;
+}
+
+// 紹介ページだけの指摘を、AI に1回直させる（ツールは今のまま）。直しに進んだら true（直した版は prepareLp が公開の流れに進める）
+// 直す前に失敗して版が変わっていなければ false を返し、呼ぶ側が今の版を人の承認に回す
+export async function autoPageFix(projectId: number, version: number, review: Review, auto?: boolean): Promise<boolean> {
+  const p = getProject(projectId);
+  if (!p || p.lp_version !== version || !pageFixTurn(p, review)) return false;
+  // 緊急停止中や、自動の作り直しと同じ予算の線（新しい案件・自動の作り直しを休む段階）を越えていたら、AI を呼ばずに今の版を人の承認に回す（PR #508 のレビューの指摘）
+  const blocked = pageFixBlocked();
+  if (blocked) {
+    logEvent(projectId, "system", "auto-page-fix-skip", `${blocked}、紹介ページの自動の直しはせず、第${version}版のまま公開の判断待ちに出します`);
+    return false;
+  }
+  logEvent(projectId, "system", "auto-page-fix", `チェックで残った指摘が紹介ページのものだけなので、人の承認に回す前に、ツールは今のまま、紹介ページだけを AI に1回直させます: ${review.issues.join(" / ").slice(0, 200)}`);
+  try {
+    await prepareLp(projectId, fixInstruction(review.issues, true), { keepCore: true, keepTool: true, auto, pageFixed: true });
+    return true;
+  } catch (e) {
+    // 直した版を保存したあとの失敗は、その版の問題なので、前の版を承認に回さない
+    // 直した版を保存したあとの失敗は、途中の印を残し、「やり直す」に引き継ぐ
+    if (getProject(projectId)?.lp_version !== version) throw e;
+    // 版を作る前の失敗では、印はここでは消さない。呼ぶ側（publishStep）が、この版の承認待ちを作るのと同じ書き込みで消す（PR #508 のレビューの指摘）
+    logEvent(projectId, "system", "auto-page-fix-error", `紹介ページの自動の直しに失敗したため、第${version}版のまま公開の判断待ちに出します: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+    return false;
+  }
 }
 
 // 作ったツールの見直しを頼んでよいチェックの結果か: 通った、または残った指摘が紹介ページの文だけ（ツールそのものの指摘がない）
