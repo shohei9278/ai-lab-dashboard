@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { GuardError, aiPaused, callJsonWithImages, canSendImages, isObj, isStr, type ClaudeContent } from "./ai";
@@ -48,7 +48,10 @@ export const GAME_REF_RECHECK_PER_RUN = 2;
 // 動画のコマで入れ直す見本: 動画のコマを取る前に入った X の投稿のうち、棚に入っているものと、表紙では「見本にならない」となったもの
 const RECHECKABLE = "source IN ('viral', 'manual') AND url LIKE 'https://x.com/i/status/%' AND video_frames IS NULL AND (status = 'ok' OR (status = 'error' AND error LIKE '見本にならない%'))";
 
-const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean };
+const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean; __aiLabGameRefRecheckFails?: Map<number, number> };
+// 入れ直しに失敗した回数（サーバーを起動し直すと0に戻る。失敗が続くときに、毎回の見回りで動画を取り続けないように）
+const recheckFails = (g.__aiLabGameRefRecheckFails ??= new Map());
+export const GAME_REF_RECHECK_TRIES = 3;
 const DIR = () => dataDir("game-refs");
 
 export function listGameRefs(): GameRef[] {
@@ -161,7 +164,7 @@ export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
   if (g.__aiLabGameRefQueue) return;
   g.__aiLabGameRefQueue = true;
   try {
-    let rechecked = 0;
+    const rechecked: number[] = [];
     for (;;) {
       // 緊急停止・予算の上限の間は始めない（待ちのまま残し、解けたあとの見回りで続ける）
       if (aiPaused()) break;
@@ -178,16 +181,19 @@ export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
         continue;
       }
       // 待ちがなくなったら、前に入った X の見本を、1回に GAME_REF_RECHECK_PER_RUN 件まで動画のコマで入れ直す
-      if (rechecked >= GAME_REF_RECHECK_PER_RUN) break;
-      const o = db().prepare(`SELECT * FROM game_refs WHERE ${RECHECKABLE} ORDER BY id LIMIT 1`).get() as GameRef | undefined;
+      // 画像を見られる AI のキーがないときは、動画を取りに行かない（タグを付けられないので）
+      if (rechecked.length >= GAME_REF_RECHECK_PER_RUN || (!deps.tag && !canSendImages(VIRAL_ANALYZE_MODEL))) break;
+      const o = db().prepare(`SELECT * FROM game_refs WHERE ${RECHECKABLE} AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT 1`).get(JSON.stringify(rechecked)) as GameRef | undefined;
       if (!o) break;
-      rechecked++;
+      rechecked.push(o.id);
       try {
         await recheckGameRef(o, deps);
       } catch (e) {
         if (e instanceof GuardError && aiPaused()) break;
-        // 入れ直せなかったものは、今の見本のまま残し、もう見ない（同じ見本で何度も失敗しないように）
-        db().prepare("UPDATE game_refs SET video_frames = 0 WHERE id = ? AND video_frames IS NULL").run(o.id);
+        // タグ付けの失敗など: 今の見本のまま残し、次の回でもう一度試す。GAME_REF_RECHECK_TRIES 回失敗したら、もう見ない（PR #518 の ai-review の指摘）
+        const fails = (recheckFails.get(o.id) ?? 0) + 1;
+        recheckFails.set(o.id, fails);
+        if (fails >= GAME_REF_RECHECK_TRIES) db().prepare(`UPDATE game_refs SET video_frames = 0 WHERE id = ? AND ${RECHECKABLE}`).run(o.id);
       }
     }
   } finally {
@@ -239,7 +245,7 @@ export async function recheckGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
   const still = () => db().prepare(`SELECT * FROM game_refs WHERE id = ? AND ${RECHECKABLE}`).get(r.id) as GameRef | undefined;
   const got = id ? await tweetShots(id, get) : null;
   if (!got?.video) {
-    db().prepare("UPDATE game_refs SET video_frames = 0 WHERE id = ? AND video_frames IS NULL").run(r.id);
+    db().prepare(`UPDATE game_refs SET video_frames = 0 WHERE id = ? AND ${RECHECKABLE}`).run(r.id);
     return;
   }
   const images = got.images.slice(0, GAME_REF_SHOTS_MAX).map((x) => ({ type: x.type === "image/png" ? ("image/png" as const) : ("image/jpeg" as const), body: x.body }));
@@ -247,33 +253,39 @@ export async function recheckGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
   // タグを付けているあいだに消された・入れ直しの対象でなくなったら、書かない（ここから下は await がないので、途中で消されることはない）
   const now = still();
   if (!now) return;
-  const files = images.map((x, i) => saveShot(r.id, i, x.type, x.body));
-  for (const f of gameRefShots(now)) {
-    if (files.includes(f)) continue;
+  // 新しいコマは、今の画像と重ならない番号で書き、行を書き換えてから前の画像を消す（途中で失敗しても、前の見本が壊れないように。PR #518 の ai-review の指摘）
+  const old = gameRefShots(now);
+  const free = Array.from({ length: 10 }, (_, i) => i).filter((i) => !old.some((f) => f.startsWith(`g-${r.id}-${i}.`)));
+  const files: string[] = [];
+  try {
+    images.forEach((x, k) => files.push(saveShot(r.id, free[k], x.type, x.body)));
+    if (t.useless) {
+      db().prepare("UPDATE game_refs SET status = 'error', error = ?, shots = ?, video_frames = 1, title = COALESCE(title, ?), tags = NULL, note = NULL, scores = NULL WHERE id = ?")
+        .run("見本にならない（ゲームの画面が映っていない）", JSON.stringify(files), t.title || got.title, r.id);
+    } else {
+      db().prepare("UPDATE game_refs SET status = 'ok', error = NULL, shots = ?, video_frames = 1, title = COALESCE(title, ?), tags = ?, note = ?, scores = ? WHERE id = ?")
+        .run(JSON.stringify(files), t.title || got.title, JSON.stringify(t.tags), t.note, JSON.stringify(t.scores), r.id);
+    }
+  } catch (e) {
+    for (const f of files) fs.rmSync(path.join(DIR(), f), { force: true });
+    throw e;
+  }
+  for (const f of old) {
     const p = gameRefShotPath(f);
     if (p) fs.rmSync(p, { force: true });
   }
-  if (t.useless) {
-    db().prepare("UPDATE game_refs SET status = 'error', error = ?, shots = ?, video_frames = 1, title = COALESCE(title, ?), tags = NULL, note = NULL, scores = NULL WHERE id = ?")
-      .run("見本にならない（ゲームの画面が映っていない）", JSON.stringify(files), t.title || got.title, r.id);
-    return;
-  }
-  db().prepare("UPDATE game_refs SET status = 'ok', error = NULL, shots = ?, video_frames = 1, title = COALESCE(title, ?), tags = ?, note = ?, scores = ? WHERE id = ?")
-    .run(JSON.stringify(files), t.title || got.title, JSON.stringify(t.tags), t.note, JSON.stringify(t.scores), r.id);
+  if (t.useless) return;
   logEvent(null, "system", "game-ref", `ゲームの見本を、動画のコマで入れ直しました: ${now.title || t.title || r.url}`);
 }
 
-// X の動画のうち、取ってくる mp4（GAME_REF_VIDEO_BITRATE_MAX 以下でいちばん画質の高いもの。なければいちばん軽いもの）。video.twimg.com のものだけ
+// X の動画のうち、取ってくる mp4: ビットレートの分かる GAME_REF_VIDEO_BITRATE_MAX 以下のもので、いちばん画質の高いもの。video.twimg.com のものだけ
+// 当てはまるものがなければ取らない（写真と表紙を使う。上限より重い動画・ビットレートの分からない元の URL は取らない。PR #518 の ai-review の指摘）
 export function pickTweetVideo(v: unknown): string | null {
-  if (!isObj(v)) return null;
-  const okUrl = (u: unknown): u is string => typeof u === "string" && /^https:\/\/video\.twimg\.com\//.test(u);
-  const mp4 = (Array.isArray(v.variants) ? v.variants : [])
-    .flatMap((x) => (isObj(x) && x.content_type === "video/mp4" && okUrl(x.url) ? [{ url: x.url, rate: typeof x.bitrate === "number" ? x.bitrate : 0 }] : []))
+  if (!isObj(v) || !Array.isArray(v.variants)) return null;
+  const mp4 = v.variants
+    .flatMap((x) => (isObj(x) && x.content_type === "video/mp4" && typeof x.url === "string" && /^https:\/\/video\.twimg\.com\//.test(x.url) && typeof x.bitrate === "number" && x.bitrate >= 0 && x.bitrate <= GAME_REF_VIDEO_BITRATE_MAX ? [{ url: x.url, rate: x.bitrate }] : []))
     .sort((a, b) => a.rate - b.rate);
-  const pick = mp4.filter((x) => x.rate <= GAME_REF_VIDEO_BITRATE_MAX).at(-1) ?? mp4[0];
-  if (pick) return pick.url;
-  // 画質の一覧がないときは、元の URL（再生リストの m3u8 は取らない）
-  return okUrl(v.url) && !/\.m3u8(?:[?#]|$)/.test(v.url) ? v.url : null;
+  return mp4.at(-1)?.url ?? null;
 }
 
 // 動画を、上限の大きさまで読む（超えたら読むのをやめる）
@@ -301,8 +313,7 @@ async function readVideo(x: Response): Promise<Buffer | null> {
 
 // 動画の 20%・45%・70%・95% の所のコマを、幅540の JPEG で取り出す（vf: 縮める前にかける切り抜きなど）
 async function framesOf(video: string, vf = ""): Promise<Shots["images"]> {
-  const probe = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video], { encoding: "utf8", timeout: 20_000 });
-  const sec = Number(probe.stdout);
+  const sec = await durationOf(video);
   if (!(sec > 0)) return [];
   const images: Shots["images"] = [];
   const tmp = path.join(DIR(), `tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
@@ -318,14 +329,27 @@ async function framesOf(video: string, vf = ""): Promise<Shots["images"]> {
   return images;
 }
 
-// X の動画を取ってきて、コマを取り出す（取ってきた動画は、取り出したら消す）。取れなければ空
+// 動画の長さ（秒）。ffprobe は別のプロセスで動かして待つ（サーバーのほかの処理を止めないように。PR #518 の ai-review の指摘）。分からなければ 0
+function durationOf(video: string, timeoutMs = 20_000): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video]);
+    let out = "";
+    child.stdout.on("data", (d: Buffer) => { out += d.toString(); });
+    const timer = setTimeout(() => { child.kill("SIGKILL"); resolve(0); }, timeoutMs);
+    child.on("error", () => { clearTimeout(timer); resolve(0); });
+    child.on("close", () => { clearTimeout(timer); const n = Number(out.trim()); resolve(n > 0 ? n : 0); });
+  });
+}
+
+// X の動画を取ってきて、コマを取り出す（取ってきた動画は、取り出したら消す）。4コマそろわなければ空（写真と表紙を使う。PR #518 の ai-review の指摘）
 async function tweetVideoFrames(url: string, get: (url: string) => Promise<Response>): Promise<Shots["images"]> {
   const body = await get(url).then(readVideo).catch(() => null);
   if (!body) return [];
   const file = path.join(DIR(), `tmp-v-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
   try {
     fs.writeFileSync(file, body);
-    return await framesOf(file);
+    const frames = await framesOf(file);
+    return frames.length === GAME_REF_SHOTS_MAX ? frames : [];
   } finally {
     fs.rmSync(file, { force: true });
   }

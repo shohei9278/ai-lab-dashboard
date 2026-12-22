@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { dataDir, db } from "../src/lib/db";
-import { GAME_REF_RECHECK_PER_RUN, addGameRefImages, captureGameRef, deleteGameRef, gameRefShotPath, gameRefShotServable, gameRefShots, listGameRefs, normalizeGameRefUrl, parseGameRefTagging, pickTweetVideo, processGameRefQueue, queueGameRefUrls, recheckGameRef, sweepGameRefs, tweetIdOf, type GameRef, type GameRefTagging } from "../src/lib/gameRefs";
+import { GAME_REF_RECHECK_PER_RUN, GAME_REF_RECHECK_TRIES, addGameRefImages, captureGameRef, deleteGameRef, gameRefShotPath, gameRefShotServable, gameRefShots, listGameRefs, normalizeGameRefUrl, parseGameRefTagging, pickTweetVideo, processGameRefQueue, queueGameRefUrls, recheckGameRef, sweepGameRefs, tweetIdOf, type GameRef, type GameRefTagging } from "../src/lib/gameRefs";
 
 // ゲームの見本の棚（docs/design-game-refs.md）
 
@@ -182,13 +182,13 @@ test("ゲームの見本: X の動画は、720p ほどの mp4 を選ぶ（video.
   const v = (variants: unknown[], url = "https://video.twimg.com/a/vi.mp4") => ({ url, variants });
   const mp4 = (bitrate: number, url = `https://video.twimg.com/a/${bitrate}.mp4`) => ({ bitrate, content_type: "video/mp4", url });
   assert.equal(pickTweetVideo(v([{ bitrate: 0, content_type: "application/x-mpegURL", url: "https://video.twimg.com/a/pl/x" }, mp4(256000), mp4(2176000), mp4(10368000)])), "https://video.twimg.com/a/2176000.mp4");
-  // 上限より軽いものがなければ、いちばん軽いもの
-  assert.equal(pickTweetVideo(v([mp4(10368000), mp4(5000000)])), "https://video.twimg.com/a/5000000.mp4");
+  // 上限より重いものしかない・ビットレートが分からない・画質の一覧がないときは、取らない（写真と表紙を使う。PR #518 の ai-review の指摘）
+  assert.equal(pickTweetVideo(v([mp4(10368000), mp4(5000000)])), null);
+  assert.equal(pickTweetVideo(v([{ content_type: "video/mp4", url: "https://video.twimg.com/a/x.mp4" }])), null);
+  assert.equal(pickTweetVideo(v([])), null);
+  assert.equal(pickTweetVideo({ url: "https://video.twimg.com/a/vi.mp4" }), null);
   // ほかの所の URL は取らない
-  assert.equal(pickTweetVideo(v([mp4(800000, "https://evil.example/a.mp4")], "https://evil.example/vi.mp4")), null);
-  // 画質の一覧がなければ元の URL（再生リストは取らない）
-  assert.equal(pickTweetVideo(v([])), "https://video.twimg.com/a/vi.mp4");
-  assert.equal(pickTweetVideo(v([], "https://video.twimg.com/a/list.m3u8")), null);
+  assert.equal(pickTweetVideo(v([mp4(800000, "https://evil.example/a.mp4")])), null);
   assert.equal(pickTweetVideo({ thumbnail_url: "https://pbs.twimg.com/v/b.png" }), null);
   assert.equal(pickTweetVideo(null), null);
 });
@@ -256,7 +256,9 @@ test("ゲームの見本: 前に入った X の見本は、動画の投稿なら
   assert.equal(row(v).video_frames, 1);
   assert.equal(row(v).note, "新しいメモ");
   assert.equal(row(v).title, "前の題");
-  assert.deepEqual(gameRefShots(row(v)), [0, 1, 2, 3].map((i) => `g-${v}-${i}.jpg`));
+  // 新しいコマは前の画像と重ならない番号で書き、書き換えたあとで前の表紙を消す
+  assert.deepEqual(gameRefShots(row(v)), [1, 2, 3, 4].map((i) => `g-${v}-${i}.jpg`));
+  assert.ok(gameRefShots(row(v)).every((f) => gameRefShotServable(f)));
   assert.equal(fs.existsSync(path.join(dataDir("game-refs"), `g-${v}-0.png`)), false, "前の表紙は消す");
   // 表紙では「見本にならない」だった投稿も、コマで見れば棚に入る
   await recheckGameRef(row(useless), { get: videoTweet(mp4), tag: async () => tagging });
@@ -273,7 +275,8 @@ test("ゲームの見本: 前に入った X の見本は、動画の投稿なら
   const gone = old("5000000005", "ok", 1);
   await recheckGameRef(row(gone), { get: videoTweet(mp4), tag: async () => { deleteGameRef(gone); return tagging; } });
   assert.equal(row(gone).status, "deleted");
-  assert.equal(fs.existsSync(path.join(dataDir("game-refs"), `g-${gone}-0.jpg`)), false);
+  assert.equal(fs.existsSync(path.join(dataDir("game-refs"), `g-${gone}-1.jpg`)), false);
+  assert.equal(row(gone).video_frames, null);
   // 読めなかった投稿は入れ直さない。1回の取り込みで入れ直すのは決まった数まで
   for (const n of ["5000000006", "5000000007", "5000000008"]) old(n, "ok", 1);
   g.__aiLabGameRefQueue = false;
@@ -281,5 +284,30 @@ test("ゲームの見本: 前に入った X の見本は、動画の投稿なら
   g.__aiLabGameRefQueue = true;
   assert.equal(row(unreadable).video_frames, null);
   assert.equal((db().prepare("SELECT COUNT(*) FROM game_refs WHERE video_frames = 0 AND url LIKE '%/500000000_' AND url NOT LIKE '%3'").pluck().get() as number), GAME_REF_RECHECK_PER_RUN);
+  assert.deepEqual(tmpLeft(), []);
+
+  // タグ付けに失敗したら、今の見本のまま残し、次の回でもう一度試す（同じ回では試し直さない）。決まった回数失敗したら、もう見ない（PR #518 の ai-review の指摘）
+  db().prepare("UPDATE game_refs SET video_frames = 0 WHERE video_frames IS NULL").run();
+  const flaky = old("5000000009", "ok", 1);
+  let tries = 0;
+  const failing = { get: videoTweet(mp4), tag: async () => { tries++; throw new Error("一時的な失敗"); } };
+  for (let i = 1; i <= GAME_REF_RECHECK_TRIES; i++) {
+    g.__aiLabGameRefQueue = false;
+    await processGameRefQueue(failing);
+    assert.equal(tries, i, "同じ回では1回だけ");
+    assert.equal(row(flaky).video_frames, i < GAME_REF_RECHECK_TRIES ? null : 0);
+    assert.equal(row(flaky).status, "ok");
+    assert.equal(row(flaky).note, "前のメモ");
+    assert.deepEqual(gameRefShots(row(flaky)), [`g-${flaky}-0.png`]);
+  }
+  // 失敗の途中で消された見本には、印を書かない
+  const goneFlaky = old("5000000010", "ok", 1);
+  for (let i = 0; i < GAME_REF_RECHECK_TRIES; i++) {
+    g.__aiLabGameRefQueue = false;
+    await processGameRefQueue({ get: videoTweet(mp4), tag: async () => { if (i === GAME_REF_RECHECK_TRIES - 1) deleteGameRef(goneFlaky); throw new Error("一時的な失敗"); } });
+  }
+  g.__aiLabGameRefQueue = true;
+  assert.equal(row(goneFlaky).status, "deleted");
+  assert.equal(row(goneFlaky).video_frames, null);
   assert.deepEqual(tmpLeft(), []);
 });
