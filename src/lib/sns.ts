@@ -14,6 +14,7 @@ import { unsupportedNumbers } from "./numberCheck";
 import { bufferConfigured, postX, type BufferDeps, type XPostResult } from "./bufferPost";
 import { signedVideoUrl } from "./videoUrl";
 import { playVideoPath } from "./playVideo";
+import { promoNews } from "./promoNews";
 import fs from "node:fs";
 
 // SNSへの投稿。画面からXの投稿画面を開いて、あなたが投稿することもできる。
@@ -255,7 +256,8 @@ async function autoPostTo(platform: AutoPlatform, perDay: number): Promise<strin
   ).all(platform) as (ProjectRow & { last_post: string | null })[];
   // X は、運営者が画像・動画を付けて手で投稿するのを待っている案件を飛ばす（xWaitsForHand）
   // 利用0が続いて自動の宣伝を止めている場所×案件の型の案件も、観測の1件を使ったあとは飛ばす（提案箱 #228）
-  const p = candidates.find((c) => (!c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000) && !(platform === "x" && xWaitsForHand(c.id)) && !promoStoppedFor(platform, c.id));
+  // 新しい話のない案件は選ばない（宣伝は、新作を公開した日と、大きめの更新・人が急に増えたときだけ。promoNews.ts）
+  const p = candidates.find((c) => (!c.last_post || Date.now() - Date.parse(c.last_post.replace(" ", "T") + "Z") > 20 * 3_600_000) && !(platform === "x" && xWaitsForHand(c.id)) && !promoStoppedFor(platform, c.id) && promoNews(c.id));
   if (!p || !publicUrl(p.id)) return null;
   return (await postProject(p, platform))?.url ?? null;
 }

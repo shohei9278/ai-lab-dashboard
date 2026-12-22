@@ -56,7 +56,8 @@ test("画像・動画: 自動投稿がオフでも、月の予算の上限に達
   const keep = getSettings();
   saveSettings({ autoPost: false, monthlyBudgetJpy: 1 });
   db().prepare("INSERT INTO ai_calls (purpose, model_id, input_tokens, output_tokens, cost_usd) VALUES ('試し', 'claude-opus-5-5', 0, 0, 10)").run();
-  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, public_slug) VALUES ('雪玉', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'p-snow')").run().lastInsertRowid);
+  // 公開したばかり（新作の日）にしておく（宣伝は、新作の日と新しい話があるときだけ。promoNews.ts）
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, public_slug, published_at) VALUES ('雪玉', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'p-snow', datetime('now', '-1 hours'))").run().lastInsertRowid);
   try {
     const r = await runTask({ id: 0, plan_id: null, kind: "promo", platform: "x", project_id: id, angle: "雪玉を握る瞬間を実画面動画で見せる" } as unknown as TaskRow);
     assert.equal(r.status, "skipped");

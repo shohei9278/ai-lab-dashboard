@@ -9,8 +9,9 @@ import { postStatsText, xPlayTextOnlyLine } from "../src/lib/postStats";
 
 // 遊ぶツールの X の宣伝は、動画付きを既定にする。文字だけで出すときは理由が要る（提案箱 #227）
 
+// 公開したばかり（新作の日）にしておく（宣伝は、新作の日と新しい話があるときだけ。promoNews.ts）
 const project = (title: string, aim: string | null, kind = "tool") =>
-  Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, public_slug) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', ?, ?, ?)")
+  Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, public_slug, published_at) VALUES (?, 't', 'p', 's', 'h', 'r', 'live', 'claude', ?, ?, ?, datetime('now', '-1 hours'))")
     .run(title, kind, aim, `xv-${Math.random().toString(36).slice(2, 10)}`).lastInsertRowid);
 let code = 0;
 // 投稿の時刻は2日前にする（直近14日の割合には入り、X の安全装置が数える直近24時間には入らない）。
