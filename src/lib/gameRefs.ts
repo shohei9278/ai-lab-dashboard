@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { launchBrowser } from "./browser";
 import { GuardError, aiPaused, callJsonWithImages, canSendImages, isObj, isStr, type ClaudeContent } from "./ai";
 import { dataDir, db } from "./db";
 import { FUN_PLACES, parseFunPlace, type FunPlace } from "./funTraits";
 import { logEvent } from "./loop";
 import { LOOK_SCORES } from "./lookScores";
+import { imageKindOf, microlinkShot } from "./microlinkShot";
 import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
 import { VIRAL_ANALYZE_MODEL, readImage } from "./viralPosts";
 
@@ -18,11 +18,13 @@ import { VIRAL_ANALYZE_MODEL, readImage } from "./viralPosts";
 // - viral: 集めている伸びた投稿のうち、見た目の作り込みが「高」のもの（自動。1回の見回りで GAME_REF_VIRAL_PER_SWEEP 件まで）
 // - own: 自分たちの当たり（当たりの印か「続ける」の、公開中の版の遊ぶ様子の動画のコマ）
 // 画像は AI に見せるだけで、公開サイトには載せない。来た人には、他人の作品の画像を出さない（proxy.ts）
+// ゲームのページは、本番の中のブラウザでは開かず、外の画面撮影サービス（microlinkShot.ts）で撮る（社内のネットワークに届かないように。PR #515 の ai-review の指摘）
+// 消した見本は、行を消さずに status = 'deleted' の印にして、画像と中身だけを消す（自動の取り込みが、同じ投稿・同じ版を入れ直さないように。PR #515 の ai-review の指摘）
 
 export type GameRefSource = "manual" | "viral" | "own";
 export type GameRef = {
   id: number; at: string; source: GameRefSource; url: string | null; viral_post_id: number | null; project_id: number | null; version: number | null;
-  title: string | null; status: "queued" | "ok" | "error"; error: string | null; shots: string | null; tags: string | null; note: string | null; scores: string | null; used: number;
+  title: string | null; status: "queued" | "ok" | "error" | "deleted"; error: string | null; shots: string | null; tags: string | null; note: string | null; scores: string | null; used: number;
 };
 export type GameRefTags = { fun: FunPlace | null; subject: string; camera: string; light: string; color: string; text: string; effect: string };
 export type GameRefScores = Partial<Record<keyof typeof LOOK_SCORES, number>>;
@@ -40,8 +42,10 @@ const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean };
 const DIR = () => dataDir("game-refs");
 
 export function listGameRefs(): GameRef[] {
-  return db().prepare("SELECT * FROM game_refs ORDER BY id DESC").all() as GameRef[];
+  return db().prepare("SELECT * FROM game_refs WHERE status != 'deleted' ORDER BY id DESC").all() as GameRef[];
 }
+// 外の撮影サービスの1日の上限に届いた（見本は待ちのまま残し、次の日に撮る）
+export class GameRefLater extends Error {}
 export const gameRefShots = (r: Pick<GameRef, "shots">): string[] => {
   try {
     const v = r.shots ? (JSON.parse(r.shots) as unknown) : [];
@@ -54,6 +58,12 @@ export function gameRefShotPath(file: string): string | null {
   if (!/^g-\d+-\d\.(jpg|png)$/.test(file)) return null;
   const p = path.join(DIR(), file);
   return fs.existsSync(p) ? p : null;
+}
+// 画面に出してよい画像か（消していない見本に結び付いている画像だけ。PR #515 の ai-review の指摘）
+export function gameRefShotServable(file: string): string | null {
+  const p = gameRefShotPath(file);
+  if (!p) return null;
+  return db().prepare("SELECT 1 FROM game_refs r, json_each(r.shots) j WHERE r.status != 'deleted' AND j.value = ? LIMIT 1").get(file) ? p : null;
 }
 
 // X の投稿の URL なら、投稿の番号（x.com・twitter.com・mobile.twitter.com の /<名前>/status/<番号>）
@@ -73,16 +83,19 @@ export function queueGameRefUrls(urls: string[]): number {
   for (const raw of urls) {
     const url = raw.trim();
     if (!/^https:\/\/[^\s]+$/.test(url) || url.length > 500) continue;
-    n += db().prepare("INSERT OR IGNORE INTO game_refs (source, url) VALUES ('manual', ?)").run(normalizeGameRefUrl(url)).changes;
+    // 運営者が前に消した URL を送り直したときは、待ちに戻して取り込み直す（自動で入った見本を消した印は、そのまま残す）
+    n += db().prepare("INSERT INTO game_refs (source, url) VALUES ('manual', ?) ON CONFLICT(url) DO UPDATE SET status = 'queued', error = NULL WHERE game_refs.status = 'deleted' AND game_refs.source = 'manual'").run(normalizeGameRefUrl(url)).changes;
   }
   if (n) void processGameRefQueue();
   return n;
 }
 
 // 運営者が送った画像（JPEG・PNG。GAME_REF_SHOTS_MAX 枚まで）を受け付ける。タグ付けは後ろで行う
+// 形式は、送った側が付けた種類ではなく、中身の先頭で見る（JPEG・PNG でない中身は、1枚でもあれば断る。PR #515 の ai-review の指摘）
 export function addGameRefImages(images: { type: string; body: Buffer }[], title?: string): number {
-  const ok = images.filter((x) => /^image\/(jpeg|png)$/.test(x.type) && x.body.length > 0 && x.body.length <= GAME_REF_IMAGE_BYTES_MAX).slice(0, GAME_REF_SHOTS_MAX);
-  if (!ok.length) throw new Error(`JPEG か PNG の画像（1枚 ${GAME_REF_IMAGE_BYTES_MAX / 1_000_000}MB まで）を送ってください`);
+  const checked = images.slice(0, GAME_REF_SHOTS_MAX).map((x) => ({ type: imageKindOf(x.body), body: x.body }));
+  if (!checked.length || checked.some((x) => !x.type || x.body.length > GAME_REF_IMAGE_BYTES_MAX)) throw new Error(`JPEG か PNG の画像（1枚 ${GAME_REF_IMAGE_BYTES_MAX / 1_000_000}MB まで）を送ってください`);
+  const ok = checked as { type: string; body: Buffer }[];
   const id = Number(db().prepare("INSERT INTO game_refs (source, title) VALUES ('manual', ?)").run(title?.trim().slice(0, 120) || null).lastInsertRowid);
   const files = ok.map((x, i) => saveShot(id, i, x.type, x.body));
   db().prepare("UPDATE game_refs SET shots = ? WHERE id = ?").run(JSON.stringify(files), id);
@@ -93,11 +106,11 @@ export function addGameRefImages(images: { type: string; body: Buffer }[], title
 export function deleteGameRef(id: number) {
   const r = db().prepare("SELECT * FROM game_refs WHERE id = ?").get(id) as GameRef | undefined;
   if (!r) return;
+  db().prepare("UPDATE game_refs SET status = 'deleted', error = NULL, title = NULL, shots = NULL, tags = NULL, note = NULL, scores = NULL WHERE id = ?").run(id);
   for (const f of gameRefShots(r)) {
     const p = gameRefShotPath(f);
     if (p) fs.rmSync(p, { force: true });
   }
-  db().prepare("DELETE FROM game_refs WHERE id = ?").run(id);
 }
 
 function saveShot(id: number, i: number, type: string, body: Buffer): string {
@@ -114,6 +127,7 @@ export function sweepGameRefs(): number {
   if (!waiting) {
     const posts = db().prepare(`SELECT id, tweet_id FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_extract(analysis, '$.polish') = 'high'
         AND at >= datetime('now', ?) AND id NOT IN (SELECT viral_post_id FROM game_refs WHERE viral_post_id IS NOT NULL)
+        AND ('https://x.com/i/status/' || tweet_id) NOT IN (SELECT url FROM game_refs WHERE url IS NOT NULL)
       ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(`-${GAME_REF_VIRAL_DAYS} days`, GAME_REF_VIRAL_PER_SWEEP) as { id: number; tweet_id: string }[];
     for (const p of posts) n += db().prepare("INSERT OR IGNORE INTO game_refs (source, url, viral_post_id) VALUES ('viral', ?, ?)").run(`https://x.com/i/status/${p.tweet_id}`, p.id).changes;
   }
@@ -142,6 +156,8 @@ export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
         await captureGameRef(r, deps);
       } catch (e) {
         if (e instanceof GuardError && aiPaused()) break;
+        // 外の撮影サービスの1日の上限: 待ちのまま残し、次の日の見回りで続ける
+        if (e instanceof GameRefLater) break;
         db().prepare("UPDATE game_refs SET status = 'error', error = ? WHERE id = ?").run((e instanceof Error ? e.message : String(e)).slice(0, 300), r.id);
       }
     }
@@ -152,6 +168,8 @@ export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
 
 // テストで、外へ読みに行く所と AI を差し替える
 export type CaptureDeps = { get: (url: string) => Promise<Response>; tag: typeof tagGameRef; page: typeof pageShots };
+// 取り込みの途中で消されていないか（消されていたら、画像を書かずにやめる。PR #515 の ai-review の指摘）
+const stillQueued = (id: number) => !!db().prepare("SELECT 1 FROM game_refs WHERE id = ? AND status = 'queued'").get(id);
 const fxGet = (u: string) => fetch(u, { headers: { "User-Agent": "ai-product-lab (game refs)" }, redirect: "error", signal: AbortSignal.timeout(20_000) });
 
 export async function captureGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}) {
@@ -161,6 +179,7 @@ export async function captureGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
   if (!files.length) {
     const got = r.source === "own" ? await ownShots(r) : r.url && tweetIdOf(r.url) ? await tweetShots(tweetIdOf(r.url)!, get) : r.url ? await page(r.url) : { title: null, images: [] };
     if (!got.images.length) throw new Error(r.source === "own" ? "遊ぶ様子の動画からコマを取り出せませんでした" : "画像を取れませんでした（読めない投稿・ページ）");
+    if (!stillQueued(r.id)) return;
     files = got.images.slice(0, GAME_REF_SHOTS_MAX).map((x, i) => saveShot(r.id, i, x.type, x.body));
     title = title ?? got.title;
     db().prepare("UPDATE game_refs SET shots = ?, title = ? WHERE id = ?").run(JSON.stringify(files), title, r.id);
@@ -170,6 +189,7 @@ export async function captureGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
     return p ? [{ type: f.endsWith(".png") ? ("image/png" as const) : ("image/jpeg" as const), body: fs.readFileSync(p) }] : [];
   });
   const t = await tag({ ...r, title }, images);
+  if (!stillQueued(r.id)) return;
   if (t.useless) {
     db().prepare("UPDATE game_refs SET status = 'error', error = ?, title = COALESCE(title, ?) WHERE id = ?").run("見本にならない（ゲームの画面が映っていない）", t.title || null, r.id);
     return;
@@ -191,29 +211,18 @@ async function tweetShots(id: string, get: (url: string) => Promise<Response>): 
   const images: Shots["images"] = [];
   for (const u of urls.slice(0, GAME_REF_SHOTS_MAX)) {
     const img = await get(u).then((x) => readImage(x)).catch(() => null);
-    if (img) images.push(img);
+    const kind = img ? imageKindOf(img.body) : null;
+    if (img && kind) images.push({ type: kind, body: img.body });
   }
   return { title: (t.text ?? "").replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || null, images };
 }
 
-// ゲームのページ: スマホの幅で開き、最初の画面と、真ん中を押したあとの画面を撮る
+// ゲームのページ: 外の画面撮影サービスで、スマホの幅の最初の画面を撮る（本番の中のブラウザでは開かない。社内・手元のアドレスは送らない）
 async function pageShots(url: string): Promise<Shots> {
-  const browser = await launchBrowser();
-  if (!browser) throw new Error("確認用のブラウザを開けませんでした（理由はサーバーのログ）");
-  try {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: "ja-JP" });
-    const p = await ctx.newPage();
-    await p.goto(url, { waitUntil: "networkidle", timeout: 30_000 }).catch(() => p.waitForTimeout(3000));
-    await p.waitForTimeout(2500);
-    const title = (await p.title()).slice(0, 120) || null;
-    const images = [{ type: "image/jpeg", body: await p.screenshot({ type: "jpeg", quality: 80 }) }];
-    await p.mouse.click(195, 470).catch(() => undefined);
-    await p.waitForTimeout(1500);
-    images.push({ type: "image/jpeg", body: await p.screenshot({ type: "jpeg", quality: 80 }) });
-    return { title, images };
-  } finally {
-    await browser.close().catch(() => {});
-  }
+  const r = await microlinkShot(url);
+  if (r.kind === "limit") throw new GameRefLater("外の画面撮影サービスの今日の上限に届いたので、明日撮ります");
+  if (r.kind === "fail") throw new Error(`ページを撮れませんでした（${r.why}）`);
+  return { title: null, images: [{ type: r.type, body: r.image }] };
 }
 
 // 自分たちの当たり: 公開中の版の遊ぶ様子の動画から、20%・45%・70%・95% の所のコマを、上下の帯を除いて取り出す
@@ -246,8 +255,10 @@ export function parseGameRefTagging(v: unknown): GameRefTagging | null {
   if (!isStr(v.note) || !v.note.trim()) return null;
   const s = (x: unknown, n = 80) => (isStr(x) ? x.replace(/\s+/g, " ").trim().slice(0, n) : "");
   const scores: GameRefScores = {};
+  // 点は 0〜3 の整数（数か、"0"〜"3" の文字）だけを残す。null・空・真偽は、付けていないものとして扱う（PR #515 の ai-review の指摘）
   if (isObj(v.scores)) for (const k of Object.keys(LOOK_SCORES) as (keyof typeof LOOK_SCORES)[]) {
-    const x = Number((v.scores as Record<string, unknown>)[k]);
+    const raw = (v.scores as Record<string, unknown>)[k];
+    const x = typeof raw === "number" ? raw : typeof raw === "string" && /^[0-3]$/.test(raw) ? Number(raw) : NaN;
     if (Number.isInteger(x) && x >= 0 && x <= 3) scores[k] = x;
   }
   return {

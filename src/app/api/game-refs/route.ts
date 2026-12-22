@@ -17,7 +17,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
     }
   }
-  const body = (await req.json().catch(() => ({}))) as { urls?: unknown; deleteId?: unknown };
+  const raw = (await req.json().catch(() => null)) as unknown;
+  // 中身がオブジェクトでない（null・配列・数など）ときは、入力の間違いとして断る（PR #515 の ai-review の指摘）
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return NextResponse.json({ error: "送り方が違います" }, { status: 400 });
+  const body = raw as { urls?: unknown; deleteId?: unknown };
   if (typeof body.deleteId === "number") {
     deleteGameRef(body.deleteId);
     return NextResponse.json({ ok: true });

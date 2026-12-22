@@ -14,7 +14,8 @@ const parse = <T,>(s: string | null): T | null => { try { return s ? (JSON.parse
 // ゲームの見本の棚（gameRefs.ts）
 export default async function GameRefsPage() {
   const owner = await isOwner();
-  const refs = listGameRefs();
+  // 来た人には、取り込めた見本の AI のタグとメモだけを出す（題名・失敗の理由・取り込み中の見本は、運営者にだけ。PR #515 の ai-review の指摘）
+  const refs = listGameRefs().filter((r) => owner || r.status === "ok");
   const ok = refs.filter((r) => r.status === "ok");
   const waiting = refs.filter((r) => r.status === "queued").length;
   const count = (s: GameRefSource) => ok.filter((r) => r.source === s).length;
@@ -60,8 +61,8 @@ export default async function GameRefsPage() {
                     {r.status === "queued" && <span className="text-[10px] text-muted">取り込み中</span>}
                     {r.used > 0 && <span className="num text-[10px] text-muted">見せた回数 {r.used}</span>}
                   </div>
-                  <div className="font-medium"><span className="num mr-1 text-xs font-normal text-muted">#{r.id}</span>{r.title ?? (r.project_id ? `#${r.project_id}` : "（名前なし）")}</div>
-                  {r.status === "error" && <p className="text-xs" style={{ color: "var(--critical)" }}>取り込めませんでした: {r.error}</p>}
+                  <div className="font-medium"><span className="num mr-1 text-xs font-normal text-muted">#{r.id}</span>{owner || r.source === "own" ? r.title ?? (r.project_id ? `#${r.project_id}` : "（名前なし）") : "見本"}</div>
+                  {owner && r.status === "error" && <p className="text-xs" style={{ color: "var(--critical)" }}>取り込めませんでした: {r.error}</p>}
                   {t && (
                     <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs">
                       {([["題材", t.subject], ["構図", t.camera], ["光と質感", t.light], ["色", t.color], ["文字", t.text], ["演出", t.effect]] as const).filter(([, v]) => v).map(([k, v]) => (
