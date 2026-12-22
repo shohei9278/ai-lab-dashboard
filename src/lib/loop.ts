@@ -4253,19 +4253,18 @@ export const NEXT_WORK_HOLD = "【次の作品の公開待ち】";
 export const NEXT_WORK_FELL = "【次の作品・元が落ち始めた】";
 // 「広がる」の初めての公開の枠を待っている予約（publishScheduledDue の spreadPublishSlot。12/17 に運営者が決めた）
 export const PUBLISH_SLOT_WAIT = "【公開の枠待ち】";
-// 「広がる」の初めての公開の間隔（日）。前の初めての公開の日から、この日数たった日から出せる（2 = 前の夜に出したら、次の夜は出さない）
-export const SPREAD_PUBLISH_EVERY_DAYS = 2;
-// 枠を待っている予約がこの数以上たまったら、詰まりを片付けるあいだだけ、間隔を1日にする
-export const SPREAD_PUBLISH_JAM = 2;
+// 「広がる」の初めての公開の間隔（日）。前の初めての公開の日から、この日数たった日から出せる（1 = 同じ夜に2本は出さない。次の夜は出せる）
+// 12/17 に2日に1件にしたが、1日1件にした（大当たりはどれも作品の初投稿で出ていて、出す本数を増やす。ほかの作り手も1日1本ほど）
+// 前は、枠待ちが2件たまったら詰まりを片付けるあいだだけ1日1件にしていた。いつも1日1件になったので、その決まりはなくした
+export const SPREAD_PUBLISH_EVERY_DAYS = 1;
 const jstDayOf = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
 
-// 「広がる」の初めての公開を、2日に1件にする（12/17 に運営者が決めた）
+// 「広がる」の初めての公開を、1日に1件にする（12/17 に2日に1件にし、その後1日1件にした）
 // 同じ夜に何本も出すと、宣伝の枠（自動の宣伝は1日3件まで）と見に来る人を取り合い、どの作品が伸びたかも見分けにくい。
 // 当たりのシリーズは「元の作品が落ち始めたらその夜」に出すので、元の作品が同じ日に落ちると、同じ夜に続けて出ていた
 // - 数えるのは「広がる」の初めての公開だけ（差し替え・ほかのねらいは数えない）。運営者が時刻を決めた予約と「今すぐ公開」は、運営者の判断なので止めない（数えはする）
-// - 枠を待つ予約が SPREAD_PUBLISH_JAM 件以上たまったら、詰まりを片付けるあいだだけ1日1件にする（7日目の決まりで出す次の作品が、何日も待たないように）
 // projectId の予約を、at の時刻に出してよいか。だめなら、出してよい日（日本時間）と、先に枠を待っている予約のいちばん遅い時刻（あれば）を返す
-// 先に枠を待っている予約があるときは、まだ待っていない予約は追い越さない（混んだときの1日1件は、先に待っている予約から使う。PR #471 の ai-review の指摘）
+// 先に枠を待っている予約があるときは、まだ待っていない予約は追い越さない（1日1件の枠は、先に待っている予約から使う。PR #471 の ai-review の指摘）
 // extra: 同じ見回りの中で、さっき初めて公開した「広がる」（公開用サイトに載せるのに失敗すると published_at が入らないので、見回りが覚えて渡す）
 export function spreadPublishSlot(projectId: number, at: number, extra?: { id: number; day: string }): { ok: true } | { ok: false; day: string; last: { id: number; day: string } | null; every: number; after: number | null } {
   const found = db().prepare("SELECT id, date(published_at, '+9 hours') AS day FROM projects WHERE demo = 0 AND aim = 'spread' AND published_at IS NOT NULL AND id != ? ORDER BY published_at DESC, id DESC LIMIT 1").get(projectId) as { id: number; day: string } | undefined;
@@ -4278,7 +4277,7 @@ type SlotResult = { ok: true } | { ok: false; day: string; last: { id: number; d
 // 枠の決まりそのもの（DB を読まない。見回りの spreadPublishSlot と、見込みの計算の expectedPublishes で同じ決まりを使う。PR #479 の ai-review の指摘）
 // last: 前の「広がる」の初めての公開 / others: ほかに枠を待っている予約の時刻（早い順） / waitingSelf: この予約がもう枠を待っているか
 function slotRule(o: { last: { id: number; day: string } | null; others: number[]; waitingSelf: boolean; at: number }): SlotResult {
-  const every = o.others.length + 1 >= SPREAD_PUBLISH_JAM ? 1 : SPREAD_PUBLISH_EVERY_DAYS;
+  const every = SPREAD_PUBLISH_EVERY_DAYS;
   const today = jstDayOf(o.at);
   const day = o.last ? addDays(o.last.day, every) : today;
   // まだ待っていない予約は、先に枠を待っている予約がある間は出さない（そのあとに並ぶ）
@@ -4301,7 +4300,7 @@ export function slotTime(publishAt: number, day: string): number {
 }
 // 枠を待つ理由の文（見回り・時刻を決めたとき で同じ）
 const slotWhy = (slot: { every: number; after: number | null; last: { id: number; day: string } | null }) =>
-  `「広がる」の初めての公開は${slot.every === 1 ? "（枠待ちがたまっているので）1日" : `${SPREAD_PUBLISH_EVERY_DAYS}日`}に1件のため${slot.after !== null ? "、先に枠を待っている予約のあとに並べた" : ""}${slot.last ? `（前の公開: #${slot.last.id} の ${slot.last.day.slice(5)}）` : ""}`;
+  `「広がる」の初めての公開は${slot.every}日に1件のため${slot.after !== null ? "、先に枠を待っている予約のあとに並べた" : ""}${slot.last ? `（前の公開: #${slot.last.id} の ${slot.last.day.slice(5)}）` : ""}`;
 // AI が「広がる」の初めての公開の時刻を決めたとき、その時点で2日に1件の枠を当てる（12/18 に運営者が決めた。前は公開の時刻になってから見回りが枠を見ていたので、
 // #103 は予約の画面に「12/18 20:00」と出たまま、20時になってから12/19に回されるところだった）。出せない日なら、出してよい日の同じ時刻にずらし、枠待ちの印を付ける
 // 枠に入るなら、時刻も理由もそのまま（why は空）

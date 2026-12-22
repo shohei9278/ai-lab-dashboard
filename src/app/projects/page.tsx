@@ -17,25 +17,51 @@ import { FILTER_MAX, matchProject, parseFilter } from "@/lib/projectFilter";
 
 export const dynamic = "force-dynamic";
 
-const COLUMNS: { stages: Stage[]; title: string; who: string; id?: string }[] = [
-  { stages: ["idea"], title: "① アイデア", who: "3社のAIが出して採点し、上位を進める" },
-  { stages: ["lp"], title: "② 作成", who: "AIがLPやツールを作ってチェック。通れば自動で公開" },
-  { stages: ["live"], id: "marketing", title: "③ 集客中", who: "AIがSNSに投稿して人を呼ぶ。届いていなければ集客を見直し、「続ける」になった案件は育てる" },
-  { stages: ["deciding"], title: "④ 判断", who: "AIが続ける・改善・集客の見直し・撤退を決める" },
-  { stages: ["continued", "killed", "rejected"], title: "⑤ 結果", who: "終わった案件。AIが教訓を残す" },
+type Column = { title: string; who: string; id?: string; match: (p: ProjectRow, shown: Stage) => boolean };
+const inStages = (stages: Stage[]) => (_p: ProjectRow, shown: Stage) => stages.includes(shown);
+// ゲーム（ねらいが「広がる」）は、LP やほかのねらいと状態の意味が違うので、タブを分けて、ゲームの流れの名前で並べる
+// 公開したら3日で当たりかを見て、当たりは大きめの更新・続編で育て、当たらなければ撤退する（ページは残す）。宣伝は新作の日と新しい話があるときだけ
+// お休み（hold）の案件は、どの列にも入れず、下の「お休み」の欄にだけ出す（当たりでお休みの案件が、2か所に出ないように。PR #514 の ai-review の指摘）
+const isGame = (p: Pick<ProjectRow, "aim">) => p.aim === "spread";
+const isHit = (p: ProjectRow) => p.spread_hit === 1 || p.stage === "continued";
+const GAME_COLUMNS: Column[] = [
+  { title: "① アイデア", who: "3社のAIが出して採点し、上位を進める", match: inStages(["idea"]) },
+  { title: "② 作成", who: "Claude Code が作ってチェック。公開の承認を通ったら、1日1件まで公開する", match: inStages(["lp"]) },
+  { id: "marketing", title: "③ 公開中", who: "公開してから3日で、当たりかを見る（宣伝は新作の日と、新しい話があるときだけ）", match: (p, shown) => ["live", "deciding"].includes(shown) && !isHit(p) },
+  { title: "④ 当たり", who: "当たった作品。大きめの更新や続編で育てる", match: (p, shown) => isHit(p) && !["killed", "rejected", "hold"].includes(shown) },
+  { title: "⑤ 撤退・却下", who: "当たらなかった・見送った作品。撤退してもページは残す。AIが教訓を残す", match: inStages(["killed", "rejected"]) },
 ];
+const OTHER_COLUMNS: Column[] = [
+  { title: "① アイデア", who: "3社のAIが出して採点し、上位を進める", match: inStages(["idea"]) },
+  { title: "② 作成", who: "AIがLPやツールを作ってチェック。通れば自動で公開", match: inStages(["lp"]) },
+  { title: "③ 集客中", who: "AIがSNSに投稿して人を呼ぶ。届いていなければ集客を見直し、「続ける」になった案件は育てる", match: inStages(["live"]) },
+  { title: "④ 判断", who: "AIが続ける・改善・集客の見直し・撤退を決める", match: inStages(["deciding"]) },
+  { title: "⑤ 結果", who: "終わった案件。AIが教訓を残す", match: inStages(["continued", "killed", "rejected"]) },
+];
+type Tab = "game" | "other";
+const TABS: { key: Tab; label: string }[] = [{ key: "game", label: "ゲーム（広がる）" }, { key: "other", label: "LP・そのほか" }];
 
 // 案件の一覧: アイデアから結果まで、どの段階にいるかを並べる
-export default async function ProjectsPage({ searchParams }: { searchParams: Promise<{ q?: string | string[] }> }) {
+export default async function ProjectsPage({ searchParams }: { searchParams: Promise<{ q?: string | string[]; tab?: string | string[] }> }) {
   const owner = await isOwner();
   const s = getSettings();
+  const sp = await searchParams;
   // 番号・名前での絞り込み（?q=。projectFilter.ts）
-  const rawQ = (await searchParams).q;
+  const rawQ = sp.q;
   const q = (Array.isArray(rawQ) ? rawQ[0] : rawQ ?? "").trim().slice(0, FILTER_MAX);
   const filter = parseFilter(q);
   // 来訪者に見せない案件は、来訪者の一覧から外す（guestHidden.ts）
   const all = (db().prepare("SELECT * FROM projects ORDER BY updated_at DESC").all() as ProjectRow[]).filter((p) => owner || p.guest_hidden !== 1);
-  const projects = all.filter((p) => matchProject(p, filter));
+  const matched = all.filter((p) => matchProject(p, filter));
+  // タブ（?tab=。書かなければゲーム）。絞り込みで、開いているタブに当てはまる案件がなく、もう一方のタブにだけあるときは、どちら向きでもそちらを開く（PR #514 の ai-review の指摘）
+  const rawTab = Array.isArray(sp.tab) ? sp.tab[0] : sp.tab;
+  const counts = { game: matched.filter(isGame).length, other: matched.filter((p) => !isGame(p)).length };
+  const wanted: Tab = rawTab === "other" ? "other" : "game";
+  const away: Tab = wanted === "game" ? "other" : "game";
+  const tab: Tab = filter && counts[wanted] === 0 && counts[away] > 0 ? away : wanted;
+  const projects = matched.filter((p) => (tab === "game") === isGame(p));
+  const columns = tab === "game" ? GAME_COLUMNS : OTHER_COLUMNS;
+  const tabHref = (t: Tab) => `/projects?${new URLSearchParams({ ...(t === "other" ? { tab: t } : {}), ...(q ? { q } : {}) }).toString()}`;
   // 承認待ち（人の判断待ちか、AIの作業中かを分けて出す。開発待ちがある案件は「作成」に並べる。projectStatus.ts）
   const pending = pendingByProject();
   const lastDaily = db().prepare("SELECT message FROM events WHERE kind = 'daily' ORDER BY id DESC LIMIT 1").get() as { message: string } | undefined;
@@ -57,6 +83,17 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
             {filter && <span className="basis-full text-sm text-ink-2 sm:basis-auto"><span className="num">{projects.length}</span>件<Link href="/projects" className="ml-2 text-accent underline">絞り込みをやめる</Link></span>}
           </form>
         )}
+        {all.length > 0 && (
+          // ゲームと LP・そのほかで、状態の意味が違うので分けて並べる。読むだけの操作なので、来訪者も使える
+          <nav aria-label="案件の種類" className="flex gap-1 border-b border-line">
+            {TABS.map((t) => (
+              <Link key={t.key} href={tabHref(t.key)} data-demo-ok aria-current={tab === t.key ? "page" : undefined}
+                className={`-mb-px rounded-t-lg border px-3 py-2 text-sm ${tab === t.key ? "border-line border-b-transparent bg-surface font-bold" : "border-transparent text-ink-2 hover:text-ink"}`}>
+                {t.label} <span className="num font-normal text-muted">{counts[t.key]}</span>
+              </Link>
+            ))}
+          </nav>
+        )}
         {filter && all.length > 0 && projects.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">「{q}」に当てはまる案件はありません。番号は「66」や「#66 69」、名前は題名の一部で探せます。</div>
         ) : projects.length === 0 ? (
@@ -65,8 +102,8 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
           </div>
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {COLUMNS.map((col) => {
-              const items = projects.filter((p) => col.stages.includes(shownStage(p, pending.get(p.id) ?? [])));
+            {columns.map((col) => {
+              const items = projects.filter((p) => col.match(p, shownStage(p, pending.get(p.id) ?? [])));
               return (
                 <div key={col.title} id={col.id} className="scroll-mt-4 space-y-2 rounded-xl bg-surface-2 p-2">
                   <div className="px-1">
@@ -82,7 +119,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
         {/* 集客お休み（hold）の案件は、集客中の列に混ぜず、ある時だけ別の欄に出す */}
         {projects.some((p) => p.stage === "hold") && (
           <div className="mt-3 rounded-xl bg-surface-2 p-2">
-            <div className="px-1 text-sm font-bold">集客なし <span className="num font-normal text-muted">{projects.filter((p) => p.stage === "hold").length}</span></div>
+            <div className="px-1 text-sm font-bold">{tab === "game" ? "お休み" : "集客なし"} <span className="num font-normal text-muted">{projects.filter((p) => p.stage === "hold").length}</span></div>
             <div className="px-1 text-xs text-muted">公開と記録は続けたまま、宣伝・判断・改善を止めている案件。再開日に自動で集客へ戻る。再開日がなければ、7日たったら集客に戻すか撤退かを決める（利用が0か、利用率が目標の半分未満とはっきりしたら、日数を待たずに撤退）。戻すと決まっても集客中に空きがなければ空きを待ち（新しい案件より先に、利用率の高い順に戻す）、7日待っても空かなければ撤退</div>
             <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
               {projects.filter((p) => p.stage === "hold").sort((a, b) => (a.hold_until ?? "").localeCompare(b.hold_until ?? "")).map((p) => (

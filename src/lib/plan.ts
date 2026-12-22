@@ -12,6 +12,7 @@ import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPla
 import { unsupportedNumbers } from "./numberCheck";
 import { jstDay, postPromo, postVideoPromo, promoVideo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
 import { DORMANT_REASON, dormantPick, isDormantDay } from "./dormant";
+import { NO_NEWS, promoNews } from "./promoNews";
 import { makePlayVideo } from "./playVideo";
 import { bufferConfigured } from "./bufferPost";
 import { autopilotLevel } from "./autopilot";
@@ -447,7 +448,8 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     const pub = p.published_at ? Math.floor((Date.now() - Date.parse(p.published_at.replace(" ", "T") + "Z")) / 86_400_000) : null;
     const gate = improveBlocked(p);
     const blocked = promoTopBlocked(p.kind, t.visits, t.signups, s);
-    return `- #${p.id} ${p.title}（${KIND_LABEL[p.kind]}${projectType(p) === "play" ? "・遊ぶツール" : ""}・対象: ${p.target}${pub !== null ? `・公開${pub}日目` : ""}・ページの自動改善: ${gate ? `できない（${gate.reason}）` : "できる"}）直近7日: 訪問${p.v7} ${CONV[p.kind].noun}${p.c7} / 累計: 訪問${t.visits} ${CONV[p.kind].noun}${t.signups}（${CONV[p.kind].rate}${(rateOf(t.visits, t.signups) * 100).toFixed(0)}%・目標${(targetRate(p.kind, s) * 100).toFixed(0)}%）${blocked ? `・${PROMO_TOP_BLOCKED}（${blocked}）` : ""}
+    const news = promoNews(p.id);
+    return `- #${p.id} ${p.title}（宣伝: ${news ? `してよい（${news.why}）` : "しない（新しい話がない）"}・${KIND_LABEL[p.kind]}${projectType(p) === "play" ? "・遊ぶツール" : ""}・対象: ${p.target}${pub !== null ? `・公開${pub}日目` : ""}・ページの自動改善: ${gate ? `できない（${gate.reason}）` : "できる"}）直近7日: 訪問${p.v7} ${CONV[p.kind].noun}${p.c7} / 累計: 訪問${t.visits} ${CONV[p.kind].noun}${t.signups}（${CONV[p.kind].rate}${(rateOf(t.visits, t.signups) * 100).toFixed(0)}%・目標${(targetRate(p.kind, s) * 100).toFixed(0)}%）${blocked ? `・${PROMO_TOP_BLOCKED}（${blocked}）` : ""}
   投稿: ${posts.map((x) => `${AUTO_PLATFORMS[x.platform as AutoPlatform]?.label ?? x.platform} ${x.n}件（そこからの訪問${x.v ?? 0}）`).join("・") || "まだなし"}${p.growth_focus ? `\n  集客の方針: ${p.growth_focus}` : ""}${funnelText(p) ? `\n  ${funnelText(p).replace(/\n/g, "\n  ")}` : ""}`;
   });
   const recentPosts = (db().prepare(
@@ -474,6 +476,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     outsideText(undefined, "朝の計画"),
     researchText(undefined, "朝の計画") || "調べたこと: まだない",
     `公開中の案件:\n${projectLines.join("\n") || "（なし）"}`,
+    "宣伝の決まり: 宣伝の投稿は、上の「宣伝: してよい」の案件だけに入れる（新作を公開した日・大きめの更新を出した・人が急に増えた）。新しい話のない案件のくり返しの宣伝は予定に入れない（入れても見送る）",
     hotText(hot, roaming),
     `自動で投稿できる場所: ${platforms.map((p) => `${AUTO_PLATFORMS[p].label}（宣伝は${postAllowed(p, "promo") ? `1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円` : p === "x" && xPlayPromoOn() ? `運営者が止めている。ただし遊ぶツール（ねらいが 広がる・また来てもらう）の案件に限り、直近7日で${X_PLAY_PROMO_PER_WEEK}件まで入れてよい（いま あと${xPlayPromoLeft()}件・1件 約${Math.round(AUTO_PLATFORMS[p].costUsd * s.usdJpy)}円）` : "運営者が止めている（予定に入れない）"}・普通の投稿は${postAllowed(p, "plain") ? `約${Math.round(AUTO_PLATFORMS[p].plainCostUsd * s.usdJpy)}円` : "運営者が止めている（予定に入れない）"}。直近24時間の投稿 ${safetyQuota(p).used}件・安全装置 ${s.postSafetyPerDay}件）`).join(" / ") || "なし（自動投稿がオフ、またはキーがない。投稿の予定は入れない）"}`,
     promoStopsText(),
@@ -717,6 +720,8 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
     const h = Number(t.time.slice(0, 2));
     if (h < POST_START || h >= POST_END || !t.platform || !platforms.has(t.platform)) return false;
     if (t.kind === "promo" && !live.has(Number(t.project_id))) return false;
+    // 新しい話のない案件の宣伝は、予定に入れない（promoNews.ts）
+    if (t.kind === "promo" && !promoNews(Number(t.project_id))) return false;
     if (!postAllowed(t.platform, t.kind, t.kind === "promo" ? Number(t.project_id) : null)) return false;
     // 利用0が続いて自動の宣伝を止めている場所×案件の型は、観測の1件まで（同じ計画に何件も入れないように。提案箱 #228）
     if (t.kind === "promo") {
@@ -1103,6 +1108,9 @@ export async function runTask(t: TaskRow): Promise<TaskResult> {
   if (t.project_id && !dormantPromo && (db().prepare("SELECT stage FROM projects WHERE id = ?").get(t.project_id) as { stage: string } | undefined)?.stage === "hold") {
     return { status: "skipped", result: "人が保留にした案件のため見送り" };
   }
+  // 朝に予定に入れたあとで、新しい話が古くなった（公開から24時間を過ぎた など）宣伝は、出す時刻に見送る（promoNews.ts）
+  // 眠っている作品の枠の宣伝は、お休みの作品に出すためのものなので止めない（dormant.ts）
+  if (t.kind === "promo" && t.project_id && !dormantPromo && !promoNews(t.project_id)) return { status: "skipped", result: NO_NEWS };
   if (t.kind === "improve") {
     if (!t.project_id) return { status: "skipped", result: "案件が決まっていない" };
     // 公開した・承認待ちにした・条件に合わず直さなかった、を分けて残す（翌朝のAIが「直した結果」と読み違えないように）
