@@ -16,11 +16,11 @@ export const SURGE_RATIO = 2;
 const jstDayOf = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
 const utcMs = (s: string) => Date.parse(`${s.replace(" ", "T")}Z`);
 
-// 1日ごとの訪問（直近の5日）から、人が急に増えたか（今日か昨日が、その前の3日の平均の2倍以上で、30人以上）
+// 1日ごとの訪問から、人が急に増えたか（今日か昨日が、その日の前の3日の平均の2倍以上で、30人以上）
+// 平均は、比べる日ごとに、その日の前の3日で取る（今日を昨日の前の3日と比べると、増え続けている案件を急に増えたと見てしまう。PR #514 の ai-review の指摘）
 export function surgeOf(visits: (day: string) => number, today: string): { day: string; v: number; base: number } | null {
-  const yesterday = addDays(today, -1);
-  const base = [1, 2, 3].reduce((a, i) => a + visits(addDays(yesterday, -i)), 0) / 3;
-  for (const day of [today, yesterday]) {
+  for (const day of [today, addDays(today, -1)]) {
+    const base = [1, 2, 3].reduce((a, i) => a + visits(addDays(day, -i)), 0) / 3;
     const v = visits(day);
     if (v >= SURGE_MIN_VISITS && v >= SURGE_RATIO * base) return { day, v, base };
   }

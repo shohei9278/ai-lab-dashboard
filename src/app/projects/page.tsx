@@ -21,13 +21,14 @@ type Column = { title: string; who: string; id?: string; match: (p: ProjectRow, 
 const inStages = (stages: Stage[]) => (_p: ProjectRow, shown: Stage) => stages.includes(shown);
 // ゲーム（ねらいが「広がる」）は、LP やほかのねらいと状態の意味が違うので、タブを分けて、ゲームの流れの名前で並べる
 // 公開したら3日で当たりかを見て、当たりは大きめの更新・続編で育て、当たらなければ撤退する（ページは残す）。宣伝は新作の日と新しい話があるときだけ
+// お休み（hold）の案件は、どの列にも入れず、下の「お休み」の欄にだけ出す（当たりでお休みの案件が、2か所に出ないように。PR #514 の ai-review の指摘）
 const isGame = (p: Pick<ProjectRow, "aim">) => p.aim === "spread";
 const isHit = (p: ProjectRow) => p.spread_hit === 1 || p.stage === "continued";
 const GAME_COLUMNS: Column[] = [
   { title: "① アイデア", who: "3社のAIが出して採点し、上位を進める", match: inStages(["idea"]) },
   { title: "② 作成", who: "Claude Code が作ってチェック。公開の承認を通ったら、1日1件まで公開する", match: inStages(["lp"]) },
   { id: "marketing", title: "③ 公開中", who: "公開してから3日で、当たりかを見る（宣伝は新作の日と、新しい話があるときだけ）", match: (p, shown) => ["live", "deciding"].includes(shown) && !isHit(p) },
-  { title: "④ 当たり", who: "当たった作品。大きめの更新や続編で育てる", match: (p, shown) => isHit(p) && !["killed", "rejected"].includes(shown) },
+  { title: "④ 当たり", who: "当たった作品。大きめの更新や続編で育てる", match: (p, shown) => isHit(p) && !["killed", "rejected", "hold"].includes(shown) },
   { title: "⑤ 撤退・却下", who: "当たらなかった・見送った作品。撤退してもページは残す。AIが教訓を残す", match: inStages(["killed", "rejected"]) },
 ];
 const OTHER_COLUMNS: Column[] = [
@@ -52,10 +53,12 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
   // 来訪者に見せない案件は、来訪者の一覧から外す（guestHidden.ts）
   const all = (db().prepare("SELECT * FROM projects ORDER BY updated_at DESC").all() as ProjectRow[]).filter((p) => owner || p.guest_hidden !== 1);
   const matched = all.filter((p) => matchProject(p, filter));
-  // タブ（?tab=。書かなければゲーム）。絞り込みで、開いているタブに当てはまる案件がなく、もう一方のタブにだけあるときは、そちらを開く
+  // タブ（?tab=。書かなければゲーム）。絞り込みで、開いているタブに当てはまる案件がなく、もう一方のタブにだけあるときは、どちら向きでもそちらを開く（PR #514 の ai-review の指摘）
   const rawTab = Array.isArray(sp.tab) ? sp.tab[0] : sp.tab;
   const counts = { game: matched.filter(isGame).length, other: matched.filter((p) => !isGame(p)).length };
-  const tab: Tab = rawTab === "other" || (rawTab !== "game" && filter && counts.game === 0 && counts.other > 0) ? "other" : "game";
+  const wanted: Tab = rawTab === "other" ? "other" : "game";
+  const away: Tab = wanted === "game" ? "other" : "game";
+  const tab: Tab = filter && counts[wanted] === 0 && counts[away] > 0 ? away : wanted;
   const projects = matched.filter((p) => (tab === "game") === isGame(p));
   const columns = tab === "game" ? GAME_COLUMNS : OTHER_COLUMNS;
   const tabHref = (t: Tab) => `/projects?${new URLSearchParams({ ...(t === "other" ? { tab: t } : {}), ...(q ? { q } : {}) }).toString()}`;

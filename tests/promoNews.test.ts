@@ -41,6 +41,9 @@ test("宣伝の新しい話: 今日か昨日の訪問が、その前の3日の�
   assert.equal(surgeOf(v({ ...before(20), [y]: 39 }), today), null, "2倍に届かない");
   assert.equal(surgeOf(v({ ...before(5), [y]: 20 }), today), null, "30人に届かない");
   assert.equal(surgeOf(v({ ...before(10), [today]: 35 }), today)?.day, today);
+  // 今日は、今日の前の3日の平均と比べる（0・20・20・29・40 と増え続けているだけなら、急に増えたとしない。PR #514 の ai-review の指摘）
+  const rising = { [addDays(today, -4)]: 0, [addDays(today, -3)]: 20, [addDays(today, -2)]: 20, [y]: 29, [today]: 40 };
+  assert.equal(surgeOf(v(rising), today), null);
   reset();
   const id = add(24 * 10);
   for (const [d, n] of Object.entries({ ...before(15), [y]: 120 })) db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, 0, 0, 0, 'real', 1)").run(id, d, n);
