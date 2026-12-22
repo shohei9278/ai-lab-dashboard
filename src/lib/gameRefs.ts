@@ -128,7 +128,14 @@ export function deleteGameRef(id: number) {
 
 function saveShot(id: number, i: number, type: string, body: Buffer): string {
   const file = `g-${id}-${i}.${type.includes("png") ? "png" : "jpg"}`;
-  fs.writeFileSync(path.join(DIR(), file), body);
+  const p = path.join(DIR(), file);
+  try {
+    fs.writeFileSync(p, body);
+  } catch (e) {
+    // 書きかけのファイルを残さない（PR #518 の ai-review の指摘）
+    fs.rmSync(p, { force: true });
+    throw e;
+  }
   return file;
 }
 
@@ -235,7 +242,8 @@ export async function captureGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
 }
 
 // video: X の投稿のとき、動画のコマを入れたか（X の投稿でないときは空）
-type Shots = { title: string | null; images: { type: string; body: Buffer }[]; video?: boolean };
+// read: X の投稿のとき、投稿を読めたか（読めないときは、動画があるかも分からない）
+type Shots = { title: string | null; images: { type: string; body: Buffer }[]; video?: boolean; read?: boolean };
 
 // 前に入った X の見本を、動画の投稿なら動画のコマで入れ直す（タグも付け直す）。動画のない投稿は、今の見本のまま印だけ付ける
 // 入れ直すあいだも、棚には今の見本を出したままにする（待ちに戻すと、棚から一度消えるため）
@@ -243,7 +251,10 @@ export async function recheckGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
   const { get, tag } = { get: fxGet, tag: tagGameRef, ...deps };
   const id = r.url ? tweetIdOf(r.url) : null;
   const still = () => db().prepare(`SELECT * FROM game_refs WHERE id = ? AND ${RECHECKABLE}`).get(r.id) as GameRef | undefined;
-  const got = id ? await tweetShots(id, get) : null;
+  // 入れ直しでは使わないので、写真と表紙は取らない（PR #518 の ai-review の指摘）
+  const got = id ? await tweetShots(id, get, { photos: false }) : null;
+  // 投稿を読めなかった（一時的な失敗かもしれない）: 失敗として、次の回でもう一度試す（PR #518 の ai-review の指摘）
+  if (got && !got.read) throw new Error("投稿を読めませんでした");
   if (!got?.video) {
     db().prepare(`UPDATE game_refs SET video_frames = 0 WHERE id = ? AND ${RECHECKABLE}`).run(r.id);
     return;
@@ -319,8 +330,9 @@ async function framesOf(video: string, vf = ""): Promise<Shots["images"]> {
   const tmp = path.join(DIR(), `tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
   try {
     for (const at of [0.2, 0.45, 0.7, 0.95]) {
-      await ffmpeg(["-y", "-loglevel", "error", "-ss", (sec * at).toFixed(2), "-i", video, "-frames:v", "1", "-vf", `${vf}scale=540:-2`, "-q:v", "3", tmp], 30_000).catch(() => undefined);
-      if (fs.existsSync(tmp)) images.push({ type: "image/jpeg", body: fs.readFileSync(tmp) });
+      // ffmpeg が最後まで終わったコマだけを使う（失敗したときの書きかけのファイルは使わない。PR #518 の ai-review の指摘）
+      const ok = await ffmpeg(["-y", "-loglevel", "error", "-ss", (sec * at).toFixed(2), "-i", video, "-frames:v", "1", "-vf", `${vf}scale=540:-2`, "-q:v", "3", tmp], 30_000).then(() => true, () => false);
+      if (ok && fs.existsSync(tmp)) images.push({ type: "image/jpeg", body: fs.readFileSync(tmp) });
       fs.rmSync(tmp, { force: true });
     }
   } finally {
@@ -357,15 +369,17 @@ async function tweetVideoFrames(url: string, get: (url: string) => Promise<Respo
 
 // X の投稿: 動画があれば、最初の動画のコマ（4枚）。なければ添付の画像と、動画の表紙（読み取りは fxtwitter。転送は受けない）
 // 動画のコマで4枚になるので、動画と写真の両方がある投稿でも、動画のコマを入れる（ゲームの投稿は、ほとんどが動画1本）
-async function tweetShots(id: string, get: (url: string) => Promise<Response>): Promise<Shots> {
-  const res = await get(`https://api.fxtwitter.com/status/${id}`);
-  const t = ((await res.json().catch(() => ({}))) as { tweet?: { text?: string; media?: { photos?: { url: string }[]; videos?: unknown[] } } }).tweet;
-  if (!res.ok || !t) return { title: null, images: [], video: false };
+// photos: false なら、動画のコマを取れなかったときに、写真と表紙を取りに行かない（入れ直しのとき）
+async function tweetShots(id: string, get: (url: string) => Promise<Response>, o: { photos?: boolean } = {}): Promise<Shots> {
+  const res = await get(`https://api.fxtwitter.com/status/${id}`).catch(() => null);
+  const t = res ? ((await res.json().catch(() => ({}))) as { tweet?: { text?: string; media?: { photos?: { url: string }[]; videos?: unknown[] } } }).tweet : undefined;
+  if (!res?.ok || !t) return { title: null, images: [], video: false, read: false };
   const title = (t.text ?? "").replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || null;
   const videos = Array.isArray(t.media?.videos) ? t.media.videos : [];
   const first = videos.map(pickTweetVideo).find((u): u is string => !!u);
   const frames = first ? await tweetVideoFrames(first, get) : [];
-  if (frames.length) return { title, images: frames.slice(0, GAME_REF_SHOTS_MAX), video: true };
+  if (frames.length) return { title, images: frames.slice(0, GAME_REF_SHOTS_MAX), video: true, read: true };
+  if (o.photos === false) return { title, images: [], video: false, read: true };
   const urls = [...(t.media?.photos ?? []).map((p) => p.url), ...videos.map((v) => (isObj(v) ? v.thumbnail_url : null))]
     .filter((u): u is string => typeof u === "string" && /^https:\/\/pbs\.twimg\.com\//.test(u));
   const images: Shots["images"] = [];
@@ -374,7 +388,7 @@ async function tweetShots(id: string, get: (url: string) => Promise<Response>): 
     const kind = img ? imageKindOf(img.body) : null;
     if (img && kind) images.push({ type: kind, body: img.body });
   }
-  return { title, images, video: false };
+  return { title, images, video: false, read: true };
 }
 
 // ゲームのページ: 外の画面撮影サービスで、スマホの幅の最初の画面を撮る（本番の中のブラウザでは開かない。社内・手元のアドレスは送らない）

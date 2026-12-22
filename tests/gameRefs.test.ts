@@ -266,8 +266,10 @@ test("ゲームの見本: 前に入った X の見本は、動画の投稿なら
   assert.equal(row(useless).error, null);
   // 動画のない投稿は、AIを呼ばずに印だけ付け、今の見本のまま
   let called = 0;
-  await recheckGameRef(row(photo), { get: photoTweet, tag: async () => { called++; return tagging; } });
+  const fetched: string[] = [];
+  await recheckGameRef(row(photo), { get: (u) => { fetched.push(u); return photoTweet(u); }, tag: async () => { called++; return tagging; } });
   assert.equal(called, 0);
+  assert.ok(!fetched.some((u) => u.startsWith("https://pbs.twimg.com/")), "入れ直しでは、写真と表紙を取りに行かない");
   assert.equal(row(photo).video_frames, 0);
   assert.equal(row(photo).note, "前のメモ");
   assert.equal(gameRefShots(row(photo)).length, 2);
@@ -300,6 +302,13 @@ test("ゲームの見本: 前に入った X の見本は、動画の投稿なら
     assert.equal(row(flaky).note, "前のメモ");
     assert.deepEqual(gameRefShots(row(flaky)), [`g-${flaky}-0.png`]);
   }
+  // 投稿を読めなかったとき（fxtwitter の一時的な失敗など）も、印を付けずに次の回で試す（PR #518 の ai-review の指摘）
+  const down = old("5000000011", "ok", 1);
+  await assert.rejects(recheckGameRef(row(down), { get: async () => new Response("busy", { status: 503 }), tag: async () => tagging }), /投稿を読めません/);
+  await assert.rejects(recheckGameRef(row(down), { get: async () => { throw new Error("network"); }, tag: async () => tagging }), /投稿を読めません/);
+  assert.equal(row(down).video_frames, null);
+  assert.equal(row(down).note, "前のメモ");
+  db().prepare("UPDATE game_refs SET video_frames = 0 WHERE id = ?").run(down);
   // 失敗の途中で消された見本には、印を書かない
   const goneFlaky = old("5000000010", "ok", 1);
   for (let i = 0; i < GAME_REF_RECHECK_TRIES; i++) {
