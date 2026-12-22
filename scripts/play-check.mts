@@ -24,8 +24,11 @@ if (typeof given === "string") throw new Error(`台本が使えません: ${give
 
 const out = path.resolve("data/play-check");
 fs.mkdirSync(out, { recursive: true });
-console.log(`手順 ${given.steps.length}つ・見積もり ${playSeconds(given.steps).toFixed(1)}秒で録画します…`);
-const r = await renderPlay({ hook: given.hook ?? "（一言はAIが書きます）", caption: "", steps: given.steps }, play.html.trim(), { fonts: true, images }, title, path.join(out, "play.mp4"));
+// 本番と同じく、時計を止めて1コマずつ録り、乱数は台本の seed（書かなければ1）からそろえる。同じ台本・同じ seed なら、本番の動画も同じ動きになる
+const seed = given.seed ?? 1;
+console.log(`手順 ${given.steps.length}つ・見積もり ${playSeconds(given.steps).toFixed(1)}秒・乱数の種 ${seed} で録画します…`);
+const r = await renderPlay({ hook: given.hook ?? "（一言はAIが書きます）", caption: "", steps: given.steps }, play.html.trim(), { fonts: true, images, seed }, title, path.join(out, "play.mp4"));
+if (r.fallback) console.log(`1コマずつ録れなかったため、ふつうの録り方で録りました: ${r.fallback}`);
 r.shots.forEach((b, i) => fs.writeFileSync(path.join(out, `shot-${i + 1}.jpg`), b));
 console.log(`できた手順: ${r.done}つ`);
 for (const f of r.failed) console.log(`できなかった: ${f}`);

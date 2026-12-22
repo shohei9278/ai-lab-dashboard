@@ -12,6 +12,7 @@ import { external } from "./untrusted";
 import { getProject, logEvent, withActivity } from "./loop";
 import { versionLp } from "./versions";
 import { recordToMp4 } from "./videoRender";
+import { SteppedTimeout, isPlaySeed, recordStepped, seededRandomScript, type RecClock } from "./steppedRecord";
 import { dropMakerTags, limitTags, tagHints, tagRule } from "./hashtags";
 import { wrapToolHtml } from "../../lp-site/src/lp/toolHtml";
 import { TOOL_HTML_MAX, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
@@ -25,7 +26,8 @@ import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 // 要素の幅・高さに対する割合（dx・dy。-1〜1、右・下が正）だけ動かして離す
 // wait の fast: 早送りで待つ（2〜FAST_MAX 倍）。ツールの中では ms の時間が進み、動画では ms÷fast の長さで済む（焼ける・育つなど、待つ場面が長いゲーム用）
 export type PlayStep = { do: "click" | "fill" | "wait" | "drag"; target?: string; value?: string; ms?: number; fast?: number; dx?: number; dy?: number; from?: [number, number] };
-export type PlayScript = { hook: string; steps: PlayStep[]; caption: string };
+// seed: ツールの乱数（Math.random）の種。同じ台本・同じ種なら、録るたびに同じ動きになる（steppedRecord.ts。書かなければ、録る側が決める）
+export type PlayScript = { hook: string; steps: PlayStep[]; caption: string; seed?: number };
 export type PlayCheck = { ok: boolean; issues: string[]; skipped?: string };
 export type PlayVideoRow = { id: number; at: string; project_id: number; version: number; file: string; hook: string; caption: string; script: string; check_json: string | null; ok: number };
 
@@ -96,7 +98,7 @@ export function parsePlayScript(v: unknown): PlayScript | null {
   if (!isStr(v.hook) || !v.hook.trim() || !isStr(v.caption)) return null;
   const caption = limitTags(dropMakerTags(v.caption.trim()), PLAY_TAG_MAX).slice(0, 200).trim();
   if (!caption) return null;
-  return { hook: v.hook.trim().slice(0, PLAY_HOOK_MAX), steps, caption };
+  return { hook: v.hook.trim().slice(0, PLAY_HOOK_MAX), steps, caption, ...(isPlaySeed(v.seed) ? { seed: v.seed } : {}) };
 }
 
 // コマの確かめの答えを読む。読めない・形が違う答えは「確かめられなかった」として問題に残す（問題なしにはしない）
@@ -181,13 +183,15 @@ export const PLAY_STEP_RULES = `- click: target に、押すボタンなどに�
 
 // Claude Code がツールと一緒に書いた台本（ツールの HTML の <script type="application/json" id="lab-play">）
 // 手順（steps）と、あれば動画の上の一言（hook）だけを持つ。投稿文の案はAIが書く（話題のハッシュタグの手がかりを使うため）
-export type GivenPlay = { steps: PlayStep[]; hook?: string };
+// seed: ツールの乱数の種（書いたら、その種で録る。play-check.mts で見たのと同じ動きになる）
+export type GivenPlay = { steps: PlayStep[]; hook?: string; seed?: number };
 // 読めて、すべての手順がそのまま使えるときだけ台本にする。そうでなければ、何がだめかの文を返す（入れるときに断る）
 export function parseGivenPlay(v: unknown): GivenPlay | string {
   if (!isObj(v) || !Array.isArray(v.steps)) return "steps（手順の配列）がありません";
   // 一言も、書いた値をそのまま使えるときだけ受け付ける（文字でない・前後に空白がある・長すぎるときは断る。PR #107 の ai-review の指摘）
   if (v.hook !== undefined && (typeof v.hook !== "string" || !v.hook.trim() || v.hook !== v.hook.trim() || v.hook.length > PLAY_HOOK_MAX)) return `hook（動画の上の一言）は、前後に空白のない${PLAY_HOOK_MAX}文字以内の文字にしてください`;
   const hook = typeof v.hook === "string" ? v.hook : undefined;
+  if (v.seed !== undefined && !isPlaySeed(v.seed)) return "seed（乱数の種）は、0〜2147483647 の整数にしてください";
   const parsed = parsePlayScript({ hook: hook ?? "x", caption: "x", steps: v.steps });
   if (!parsed) return "押す・なぞる手順が1つもないか、手順の形が違います";
   if (v.steps.length > PLAY_STEPS_MAX) return `手順は${PLAY_STEPS_MAX}個までです（${v.steps.length}個あります）`;
@@ -197,7 +201,7 @@ export function parseGivenPlay(v: unknown): GivenPlay | string {
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const changed = (v.steps as unknown[]).some((raw, i) => !isObj(raw) || Object.keys(raw).some((k) => !same(raw[k], (parsed.steps[i] as Record<string, unknown>)[k])));
   if (changed) return "手順の値が決まりの範囲の外です（待つ時間・倍速・動かす割合などを確かめてください）";
-  return { steps: parsed.steps, ...(hook ? { hook } : {}) };
+  return { steps: parsed.steps, ...(hook ? { hook } : {}), ...(isPlaySeed(v.seed) ? { seed: v.seed } : {}) };
 }
 
 const htmlHash = (html: string) => crypto.createHash("sha256").update(html).digest("hex");
@@ -265,7 +269,9 @@ ${PLAY_STEP_RULES}
     user: `ツール名: ${p.title}\n対象: ${p.target}\n何ができるか: ${p.solution}${tagHints()}\n\nツールのHTML:\n${external(playHtmlFor(html, !!given))}${fixed}${before}${issues.length ? `\n\n前の台本で録画したら、次の問題があった。直した台本を書く:\n${issues.map((x) => `- ${x}`).join("\n")}` : ""}${hint ? `\n\n運営者からの指示（台本に反映する${given ? "。手順は変えられないので、一言と投稿文に反映する" : ""}）: ${hint}` : ""}`,
     validate: (v): v is PlayScript => parsePlayScript(v) !== null,
   }).then((v) => parsePlayScript(v)!);
-  return given ? { ...script, steps: given.steps, hook: keepHook ? given.hook! : script.hook } : script;
+  // 作った人が書いた種は、そのまま使う（AI が書いた種は使わない。AI は録った動画を見ていないため）
+  const written: PlayScript = { hook: script.hook, steps: script.steps, caption: script.caption };
+  return given ? { ...written, steps: given.steps, hook: keepHook ? given.hook! : script.hook, ...(given.seed !== undefined ? { seed: given.seed } : {}) } : written;
 }
 
 // 上の帯の高さ（一言は2行まで入る）。ツールの枠の高さは (1920 - TOP - BOTTOM) / SCALE = 510px（#66 の動画で、一番下の一言が欠けたので 500px から少し高くした）
@@ -285,7 +291,8 @@ export const bandTitle = (title: string) => title.split(/\s*[―—]\s*/)[0].tri
 // 押せる所（ボタン・リンクなど。ツールが「使った」と数える所と同じ考え方）。文字で探して見つけた所は、この中か、指の形のカーソルの所だけを押す
 // 押せる役の印（role）は、メニューの項目・切り替え・木の形の一覧の項目も含める（PR #106 の ai-review の指摘）
 const CLICKABLE = "button,a,summary,label,canvas,input,select,[onclick]," + ["button", "tab", "option", "slider", "link", "checkbox", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "switch", "treeitem", "gridcell", "combobox", "spinbutton"].map((r) => `[role=${r}]`).join(",");
-async function find(frame: Frame, step: PlayStep, wait = FIND_WAIT_MS) {
+// tick: 待つ間に時間を進める（1コマずつ録るときは、止めた時計を進めながら待つ。進めないと、ツールのタイマーで出てくるボタンがいつまでも出ない）
+async function find(frame: Frame, step: PlayStep, wait = FIND_WAIT_MS, tick?: (ms: number) => Promise<void>) {
   const t = step.target!;
   // clickable: 文字で探したときは、押しても何も起きない文字（手順の表示など）を押したことにしない
   // #66 で、台本の「焼く」が、ボタン「焼きへ（1個）」ではなく、上の手順の表示「包む → 焼く → 返す」の文字に当たり、押せたことになって先へ進めなかった
@@ -296,6 +303,7 @@ async function find(frame: Frame, step: PlayStep, wait = FIND_WAIT_MS) {
   // 同じ文字の候補が複数あるとき（PC用とスマホ用など）は、見えている最初のものを使う
   // 前の操作の演出（閉じる・切り替わるなど）のあとに出るボタンもあるので、少しのあいだ出てくるのを待つ（#66 の「焼きへ」）
   const until = Date.now() + wait;
+  let waited = 0;
   for (;;) {
     for (const { make, clickable } of tries) {
       try {
@@ -315,8 +323,10 @@ async function find(frame: Frame, step: PlayStep, wait = FIND_WAIT_MS) {
         }
       } catch {}
     }
-    if (Date.now() >= until) return null;
-    await frame.waitForTimeout(150);
+    if (tick ? waited >= wait : Date.now() >= until) return null;
+    if (tick) await tick(150);
+    else await frame.waitForTimeout(150);
+    waited += 150;
   }
 }
 
@@ -341,17 +351,49 @@ async function bringIntoView(l: Locator) {
 
 // 台本どおりに遊ぶ様子を録画する。押す前に、指の印をその場所へ動かす（何を押したか分かるように）
 // 返す shots は、最初・途中・最後の画面（AIの確かめに使う。録画には入らない）
-export async function renderPlay(script: PlayScript, toolHtml: string, opts: { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages }, title: string, out: string): Promise<{ done: number; failed: string[]; shots: Buffer[] }> {
+// 1コマずつ録るときの、録り終えるまでの時間の上限。サーバーが遅くてこれを超えたら、ふつうの録り方で録り直す
+export const STEPPED_BUDGET_MS = 6 * 60_000;
+// seed: ツールの乱数の種（書かなければ 1。同じ種なら、録るたびに同じ動きになる）
+// realtime: 1コマずつではなく、ふつうの録り方で録る（時間の流れのまま画面を受け取る。前の録り方）
+// stepBudgetMs: 1コマずつ録るときの時間の上限（テストで短くする。書かなければ STEPPED_BUDGET_MS）
+export type RenderOpts = { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; seed?: number; realtime?: boolean; stepBudgetMs?: number };
+// stepped: 1コマずつ録れたか。fallback: 1コマずつ録れず、ふつうの録り方にしたときの理由
+export type PlayRender = { done: number; failed: string[]; shots: Buffer[]; stepped?: boolean; fallback?: string };
+// 1コマずつ録れなかったとき（時間を超えた・途中で失敗した）は、ふつうの録り方で録り直す（動画づくりを止めない）
+// 時刻で待つ書き方のツール（while (Date.now() - t < 30) など）は、止めた時計の上では先へ進まず、ページが止まる（テストで分かった）
+export async function renderPlay(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string): Promise<PlayRender> {
+  if (opts.realtime) return { ...(await renderOnce(script, toolHtml, opts, title, out, false)), stepped: false };
+  try {
+    return { ...(await renderOnce(script, toolHtml, opts, title, out, true)), stepped: true };
+  } catch (e) {
+    const why = e instanceof SteppedTimeout ? e.message : `1コマずつ録る途中で失敗しました: ${(e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 200)}`;
+    return { ...(await renderOnce(script, toolHtml, opts, title, out, false)), stepped: false, fallback: why };
+  }
+}
+
+async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string, stepped: boolean): Promise<{ done: number; failed: string[]; shots: Buffer[] }> {
   const browser = await launch();
   if (typeof browser === "string") throw new Error(browser);
+  // 1コマずつ録るときの見張り: ページが止まって（時刻で待つツールなど）時計を進める呼び出しが返らないときも、時間の上限（と少しの余裕）でブラウザを閉じて終える
+  // 期限は、ページを開く所から動画に変換し終えるまでの全体にかける（PR #513 の ai-review の指摘）
+  const budget = opts.stepBudgetMs ?? STEPPED_BUDGET_MS;
+  const deadline = Date.now() + budget;
+  let timedOut = false;
+  const watchdog = stepped ? setTimeout(() => { timedOut = true; void browser.close().catch(() => undefined); }, budget + Math.min(30_000, budget)) : undefined;
   try {
     // スマホと同じく、指で触る画面として開く（hover のない画面）。前はパソコンとして開いていて、スマホでは出ないキーボードの説明が映り、#86 の動画が確かめに落ちていた（12/8 に分かった）
     const ctx = await browser.newContext({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1, locale: "ja-JP", hasTouch: true });
     const page = await ctx.newPage();
-    // 早送りで待つ台本のときだけ、ページの時計（時刻・タイマー・アニメーションの合図）を、こちらで進められるものに替える
-    // 替えても時間はふつうに流れ、早送りの間だけ、こちらで先へ進める（ツールの枠の中にも効く）
+    // 1コマずつ録るときと、早送りで待つ台本のときは、ページの時計（時刻・タイマー・アニメーションの合図）を、こちらで進められるものに替える（ツールの枠の中にも効く）
+    // ふつうの録り方では、替えても時間はふつうに流れ、早送りの間だけ、こちらで先へ進める。1コマずつ録るときは、録り始めに止める（steppedRecord.ts）
     const fastForward = script.steps.some((s) => s.fast);
-    if (fastForward) await page.clock.install();
+    if (stepped) {
+      // 1コマずつ録るときは、ツールを開く前に止める（開いたあとの時間は、下で決まった長さだけ進める。毎回同じ動きにするため）
+      // 時刻は「録る日の12時ちょうど」から始める。同じ日に録れば、時刻で変わるツールも同じ動きになる（日付で変わる出題などは、録る日のものになる。PR #513 の ai-review の指摘）
+      const t = Date.parse(`${new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)}T12:00:00+09:00`);
+      await page.clock.install({ time: t });
+      await page.clock.pauseAt(t + 1000);
+    } else if (fastForward) await page.clock.install();
     const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
     await page.setContent(`<!doctype html><meta charset="utf-8"><style>
 *{margin:0;box-sizing:border-box}html,body{width:1080px;height:1920px;overflow:hidden;background:#fff;font-family:"Hiragino Sans","Noto Sans CJK JP",sans-serif}
@@ -361,6 +403,7 @@ export async function renderPlay(script: PlayScript, toolHtml: string, opts: { d
 iframe{position:absolute;top:${TOP}px;left:0;width:${PHONE_W}px;height:${(1920 - TOP - BOTTOM) / SCALE}px;border:0;background:#fff;transform:scale(${SCALE});transform-origin:0 0}
 #ff{position:absolute;top:${TOP + 28}px;right:28px;padding:10px 26px;border-radius:999px;background:rgba(17,17,17,.78);color:#fff;font-size:44px;font-weight:800;display:none;z-index:6}
 #finger{position:absolute;width:96px;height:96px;margin:-48px 0 0 -48px;border-radius:50%;background:rgba(255,80,80,.45);border:6px solid rgba(255,255,255,.9);box-shadow:0 4px 18px rgba(0,0,0,.35);opacity:0;transition:left .3s ease,top .3s ease,opacity .2s,transform .12s;z-index:5;pointer-events:none}
+${stepped ? "#finger{transition:none!important}" : ""}
 </style><div id="top">${esc(script.hook || title)}</div><iframe id="f"></iframe><div id="bottom"><span>${esc(bandTitle(title))}｜登録なしで遊べる</span></div><div id="ff">▶▶ 早送り</div><div id="finger"></div><script>
 // その場で AI・みんなで共有する保存の頼みには、すぐ「使えない」と答える（録画では呼ばない・書かない。待たせて録画を止めないため。toolAi.ts・toolShared.ts）
 // 枠は、ping を受け取るまで頼みを預かるので、聞かれたら（ready-ask）ping を返す（toolHtml.ts の GATES）
@@ -368,24 +411,30 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
 </script>`);
     const frameEl = page.locator("#f");
     // lab-libs で書いたライブラリも、公開サイトと同じく枠の中に埋め込む（toolLibs.ts）
-    const doc = wrapToolHtml(toolHtml, { ...opts, libs: await libsForHtml(toolHtml) });
+    // ツールの乱数を、決まった種から作るものに替える（同じ台本・同じ種なら、録るたびに同じ動きになる。steppedRecord.ts）
+    const { seed = 1, realtime: _realtime, stepBudgetMs: _budget, ...frameOpts } = opts;
+    void _realtime;
+    void _budget;
+    const doc = wrapToolHtml(seededRandomScript(seed) + toolHtml, { ...frameOpts, libs: await libsForHtml(toolHtml) });
     await frameEl.evaluate((el, html) => { (el as HTMLIFrameElement).srcdoc = html; }, doc);
     await page.waitForTimeout(400);
     const frame = page.frames().find((f) => f.parentFrame());
     if (!frame) throw new Error("ツールの枠を開けませんでした");
     await frame.waitForLoadState("load").catch(() => undefined);
     await page.waitForTimeout(500);
+    // 止めた時計は、ふつうの録り方で開いたあとに待つのと同じ長さだけ進める（ツールの最初の描き・タイマーを動かす）
+    if (stepped) await page.clock.runFor(900);
     const shots: Buffer[] = [];
     const failed: string[] = [];
     let done = 0;
     // 押したあと・なぞったあとは、マウスをツールの枠の外（下の帯の隅）へ逃がす。スマホの指は画面から離れるので、マウスが残ったままの hover（星の吹き出しなど）は、
     // 遊ぶ人の画面では出ない。録画にだけ残ると、結果の文字に重なって確かめに落ちていた（#93 の公開のときの動画。12/9 に分かった）
     const moveAway = () => { const v = page.viewportSize() ?? { width: 1080, height: 1920 }; return page.mouse.move(v.width - 4, v.height - 4); };
-    const tap = async (box: { x: number; y: number; width: number; height: number }) => {
+    const tap = async (box: { x: number; y: number; width: number; height: number }, clock: RecClock) => {
       await page.evaluate(({ x, y }) => { const f = document.getElementById("finger")!; f.style.opacity = "1"; f.style.left = `${x}px`; f.style.top = `${y}px`; }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-      await page.waitForTimeout(FINGER_MS);
+      await clock.wait(FINGER_MS);
       await page.evaluate(() => { document.getElementById("finger")!.style.transform = "scale(.8)"; });
-      await page.waitForTimeout(120);
+      await clock.wait(120);
       await page.evaluate(() => { document.getElementById("finger")!.style.transform = "scale(1)"; });
     };
     // ドラッグ: 指の印を押さえる所へ動かし、押さえたまま動かす先まで滑らせて離す（指の印も一緒に動く）
@@ -393,7 +442,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     // ツールの枠の、画面に映っている所（押さえる・動かす先は、この中に収める。外は上下の帯で、ツールに届かない）
     const view = await frameEl.boundingBox();
     if (!view) throw new Error("ツールの枠の位置が分かりませんでした");
-    const drag = async (box: { x: number; y: number; width: number; height: number }, step: PlayStep) => {
+    const drag = async (box: { x: number; y: number; width: number; height: number }, step: PlayStep, clock: RecClock) => {
       const [fx, fy] = step.from ?? [0.5, 0.5];
       // 枠の右端・下端は枠の内側に入らないので、押さえる位置は端から1画素だけ内側に収める（from が 0・1 でも、その要素を押さえる。PR #95 の ai-review の指摘）
       const inside = (v: number, size: number) => Math.min(Math.max(v, 1), Math.max(1, size - 1));
@@ -406,7 +455,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       const ex = within(sx + box.width * (step.dx ?? 0), view.x, view.width), ey = within(sy + box.height * (step.dy ?? 0), view.y, view.height);
       const finger = (x: number, y: number) => page.evaluate(({ x, y }) => { const f = document.getElementById("finger")!; f.style.left = `${x}px`; f.style.top = `${y}px`; }, { x, y });
       await page.evaluate(({ x, y }) => { const f = document.getElementById("finger")!; f.style.opacity = "1"; f.style.left = `${x}px`; f.style.top = `${y}px`; }, { x: sx, y: sy });
-      await page.waitForTimeout(FINGER_MS);
+      await clock.wait(FINGER_MS);
       await page.evaluate(() => { const f = document.getElementById("finger")!; f.style.transform = "scale(.8)"; f.style.transition = "opacity .2s, transform .12s"; });
       await page.mouse.move(sx, sy);
       await page.mouse.down();
@@ -417,7 +466,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
         const x = sx + (ex - sx) * t, y = sy + (ey - sy) * t;
         await page.mouse.move(x, y);
         await finger(x, y);
-        await page.waitForTimeout(DRAG_MS / n);
+        await clock.wait(DRAG_MS / n);
       }
       await page.mouse.up();
       await moveAway();
@@ -429,11 +478,12 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     const firstEl = first ? await find(frame, first, 0) : null;
     if (firstEl) await bringIntoView(firstEl).catch(() => undefined);
     await page.waitForTimeout(200);
+    if (stepped) await page.clock.runFor(200);
     shots.push(await page.screenshot({ type: "jpeg", quality: 70 }));
-    // 早送りで待つ: 時間はふつうに流しつつ、0.1秒ごとに残りを先へ進めて、ツールの中で ms の時間を進める（動画では ms÷fast の長さ）
+    // 早送りで待つ（ふつうの録り方）: 時間はふつうに流しつつ、0.1秒ごとに残りを先へ進めて、ツールの中で ms の時間を進める（動画では ms÷fast の長さ）
     // 先へ進める間に重い描き直しがあると、動画の方が少し長くなるが、ツールの中の時間は ms ちょうどにする（結果の出る時刻を台本どおりにするため）
+    // 1コマずつ録るときは、1コマごとに fast コマ分の時間を進める（steppedRecord.ts）
     const fastWait = async (ms: number, fast: number) => {
-      await page.evaluate((x) => { const b = document.getElementById("ff")!; b.textContent = `▶▶ 早送り ×${x}`; b.style.display = "block"; }, fast);
       // 1回に待つ実時間は、0.1秒か「残り÷倍速」の短い方（短い早送りでも、実時間が ms÷fast を超えないように。PR #104 の ai-review の指摘）
       let passed = 0;
       while (passed < ms) {
@@ -444,7 +494,6 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
         if (jump > 0) await page.clock.runFor(jump);
         passed += jump;
       }
-      await page.evaluate(() => { document.getElementById("ff")!.style.display = "none"; });
     };
     // 途中のコマは、真ん中の手順のあとに、うまくいったかにかかわらず必ず撮る（コマは最初・途中・最後の3枚にそろえる）
     const mid = Math.floor((script.steps.length - 1) / 2);
@@ -455,19 +504,29 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       shots.push(await page.screenshot({ type: "jpeg", quality: 70 }));
       await page.evaluate(() => { const f = document.getElementById("finger")!; f.style.opacity = f.dataset.o ?? ""; f.style.transition = ""; });
     };
-    const midShot = async (hold: (fn: () => Promise<void>) => Promise<void>) => hold(checkShot);
-    await recordToMp4(page, async (rawHold) => {
+    // 録画の中の手順。時間は clock で進める（ふつうの録り方と、1コマずつ録る形で同じ手順にする）
+    const body = async (clock: RecClock) => {
       // 録画に入った時間（撮らない間は除く）。15秒に収まらない手順は、やる前に打ち切る（台本の見積もりより操作が遅れても、上限を守る）
-      const start = Date.now();
-      let held = 0;
-      const hold = async (fn: () => Promise<void>) => {
-        const t = Date.now();
-        await rawHold(fn);
-        held += Date.now() - t;
+      const recorded = () => clock.seconds();
+      const tick = stepped ? (ms: number) => clock.wait(ms) : undefined;
+      // 押す・入れるまでの待ち（1.5秒まで）。1コマずつ録るときは、止めた時計を進めながら、短い間隔で押せるかを試す
+      // ツールのタイマーで押せるようになるボタン（覆いが消える・無効が外れる）は、時計を進めないと押せるようにならない（PR #513 の ai-review の指摘）
+      const act = async (fn: (timeout: number) => Promise<unknown>) => {
+        if (!stepped) { await fn(1500); return; }
+        for (let waited = 0; ; waited += 100) {
+          try { await fn(300); return; } catch (e) {
+            if (waited >= 1500) throw e;
+            await clock.wait(100);
+          }
+        }
       };
-      const recorded = () => (Date.now() - start - held) / 1000;
-      await page.waitForTimeout(700);
-      const runWait = (w: PlayStep) => (w.fast && fastForward ? fastWait(w.ms ?? 800, w.fast) : page.waitForTimeout(w.ms ?? 800));
+      await clock.wait(700);
+      const runWait = async (w: PlayStep) => {
+        if (!w.fast) return clock.wait(w.ms ?? 800);
+        await page.evaluate((x) => { const b = document.getElementById("ff")!; b.textContent = `▶▶ 早送り ×${x}`; b.style.display = "block"; }, w.fast);
+        await clock.wait(w.ms ?? 800, w.fast);
+        await page.evaluate(() => { document.getElementById("ff")!.style.display = "none"; });
+      };
       for (const [i, step] of script.steps.entries()) {
         if (recorded() + stepSeconds(step) + 2.2 > PLAY_SECONDS_MAX) {
           // 残りが待つ手順だけなら、失敗にしない。入る分だけ待って終え、結果が映ったかは、動画の最後のコマで確かめる（#83 では、結果が出ているのに最後の1.5秒の待ちが切れただけで落ちる。12/8 に分かった）
@@ -486,7 +545,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
             await runWait(step);
             continue;
           }
-          const l = await find(frame, step);
+          const l = await find(frame, step, FIND_WAIT_MS, tick);
           if (!l) {
             // 添えるのは押す手順だけ（なぞる所が見つからないときにボタンを候補と取り違えないように。PR #106 の ai-review の指摘）
             const names = step.do === "click" ? await visibleButtons(frame) : [];
@@ -498,32 +557,44 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
             const box = await l.boundingBox();
             if (step.do === "drag") {
               if (!box) throw new Error("押さえる所の位置が分からない");
-              await drag(box, step);
+              await drag(box, step, clock);
               done++;
-              await page.waitForTimeout(STEP_PAUSE_MS);
+              await clock.wait(STEP_PAUSE_MS);
               continue;
             }
-            if (box) await tap(box);
+            if (box) await tap(box, clock);
             // 入れられない・押せない所（止められている・ほかの要素に覆われているなど）は、短い時間で諦めて次へ進む
             if (step.do === "fill") {
-              await l.fill("", { timeout: 1500 });
-              await l.pressSequentially(step.value ?? "", { delay: 70, timeout: 1500 + 100 * (step.value ?? "").length });
-            } else await l.click({ timeout: 1500 });
+              await act((timeout) => l.fill("", { timeout }));
+              // 1コマずつ録るときは、1文字ずつ入れて時計を進める（まとめて入れると、動画では一瞬で全部入って見える）
+              if (stepped) for (const ch of step.value ?? "") { await l.pressSequentially(ch, { timeout: 1500 }); await clock.wait(70); }
+              else await l.pressSequentially(step.value ?? "", { delay: 70, timeout: 1500 + 100 * (step.value ?? "").length });
+            } else await act((timeout) => l.click({ timeout }));
             await moveAway();
             done++;
-            await page.waitForTimeout(STEP_PAUSE_MS);
+            await clock.wait(STEP_PAUSE_MS);
           } catch (e) {
             failed.push(`${i + 1}番目の「${step.target}」を操作できなかった（${(e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 80)}）`);
           }
         } finally {
-          if (i === mid) await midShot(hold);
+          if (i === mid) await clock.hold(checkShot);
         }
       }
       // 途中で打ち切って真ん中まで届かなかったときも、途中のコマを撮る（コマは最初・途中・最後の3枚にそろえる）
-      if (shots.length < 2) await midShot(hold);
+      if (shots.length < 2) await clock.hold(checkShot);
       await page.evaluate(() => { document.getElementById("finger")!.style.opacity = "0"; });
       // 結果を読めるよう、最後に止める（残りの時間まで。動画は最後に15秒で切るので、結果を見せる場面が切れないよう短くする）
-      await page.waitForTimeout(Math.max(300, Math.min(2200, (PLAY_SECONDS_MAX - recorded()) * 1000)));
+      await clock.wait(Math.max(300, Math.min(2200, (PLAY_SECONDS_MAX - recorded()) * 1000)));
+    };
+    if (stepped) await recordStepped(page, body, out, () => browser.close(), { maxSeconds: PLAY_SECONDS_MAX, deadline });
+    else await recordToMp4(page, async (rawHold) => {
+      const start = Date.now();
+      let held = 0;
+      await body({
+        wait: (ms, fast) => (fast && fastForward ? fastWait(ms, fast) : page.waitForTimeout(ms)),
+        hold: async (fn) => { const t = Date.now(); await rawHold(fn); held += Date.now() - t; },
+        seconds: () => (Date.now() - start - held) / 1000,
+      });
     }, out, () => browser.close(), { maxSeconds: PLAY_SECONDS_MAX });
     // 最後のコマは、15秒で切ったあとの動画の終わりから取る。録画の画面から撮ると、切れて動画に映っていない結果を見て、合格にすることがある（PR #355 の ai-review の指摘）
     const lastShot = out.replace(/\.mp4$/, "") + "-last.jpg";
@@ -534,7 +605,11 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       fs.rmSync(lastShot, { force: true });
     }
     return { done, failed, shots };
+  } catch (e) {
+    if (timedOut) throw new SteppedTimeout(`1コマずつ録る時間の上限（${Math.round(budget / 1000)}秒）を超えました（ページが止まった可能性があります）`);
+    throw e;
   } finally {
+    clearTimeout(watchdog);
     await browser.close().catch(() => undefined);
   }
 }
@@ -626,14 +701,14 @@ export async function makeOnce(projectId: number, step: (status: string) => void
     let base: PlayScript | undefined;
     let notes0: string[] = [];
     if (old) {
-      const oldScript: PlayScript = { hook: old.script.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: old.script.steps, caption: "" };
+      const oldScript: PlayScript = { hook: old.script.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: old.script.steps, caption: "", ...(old.script.seed !== undefined ? { seed: old.script.seed } : {}) };
       // 指示があるときは、今の版で落ちた台本でも、書き直しの元として渡す（PR #355 の ai-review の指摘）
       if (hint?.trim()) base = oldScript;
       else if (!old.failed) {
         step("前の版の台本が、今の版でも動くか試しています");
         const trial = `play-${p.id}-${Date.now()}${String(Math.floor(Math.random() * 1e6)).padStart(6, "0")}.mp4`;
         made.push(trial);
-        const r = await render(oldScript, tool.html, opts, p.title, playVideoPath(trial)!);
+        const r = await render(oldScript, tool.html, { ...opts, seed: oldScript.seed ?? 1 }, p.title, playVideoPath(trial)!);
         removePlayFiles(trial);
         if (r.done > 0 && !r.failed.length) {
           inherited = true;
@@ -650,12 +725,18 @@ export async function makeOnce(projectId: number, step: (status: string) => void
     let script = await write(p, tool.html, inherited ? [] : [...notes0, ...prevIssues], { ...(given ? { given } : inherited ? { given: old!.script } : {}), ...(base ? { prev: base } : {}), hint });
     let file = "";
     let check: PlayCheck = { ok: false, issues: [] };
+    // 録った乱数の種（動画と一緒に残す。同じ台本・同じ種で、同じ動きを録り直せる）
+    let seed = 1;
     for (let round = 0; round < 2; round++) {
       // 同じ案件・同じ時刻でも重ならないよう、時刻のうしろに乱数を足す
       file = `play-${p.id}-${Date.now()}${String(Math.floor(Math.random() * 1e6)).padStart(6, "0")}.mp4`;
       made.push(file);
       step(round === 0 ? "遊ぶ様子を録画しています" : "撮り直しています");
-      const r = await render(script, tool.html, opts, p.title, playVideoPath(file)!);
+      // AI が書いた台本は、撮り直しでは種を変える（同じ種では、同じ動きにしかならないため）
+      // 作った人の台本（今の版・前の版）は、種を書いていなくても1のまま（手元の play-check.mts と同じ動きにする。PR #513 の ai-review の指摘）
+      seed = script.seed ?? (given || inherited ? 1 : round + 1);
+      const r = await render(script, tool.html, { ...opts, seed }, p.title, playVideoPath(file)!);
+      if (r.fallback) logEvent(p.id, "system", "play-video", `1コマずつ録れなかったため、ふつうの録り方で録りました（${r.fallback}）`);
       // 最後の画面（遊んだ結果）を、動画と並べて残す（X の宣伝に付ける画像）
       const last = r.shots.at(-1);
       if (r.done > 0 && last) fs.writeFileSync(playShotPath(file)!, last);
@@ -676,7 +757,7 @@ export async function makeOnce(projectId: number, step: (status: string) => void
       script = await write(p, tool.html, check.issues, given ? { given, prev: script, hint } : { prev: script, hint });
     }
     const id = Number(db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, check_json, ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(p.id, p.lp_version, file, script.hook, script.caption, JSON.stringify(script), JSON.stringify(check), check.ok ? 1 : 0).lastInsertRowid);
+      .run(p.id, p.lp_version, file, script.hook, script.caption, JSON.stringify({ ...script, seed }), JSON.stringify(check), check.ok ? 1 : 0).lastInsertRowid);
     saved = true;
     // 公開中の版の動画ができたら、公開サイトのバナーに使う遊んだ結果の画面も入れる（AI は呼ばない。失敗しても動画づくりは止めない）
     // 公開中かどうか・どの版かは、入れるときに読み直して見る（録画の間に公開されることがあるため）
@@ -701,7 +782,7 @@ export function playFrames(p: ProjectRow, lp: Lp): Promise<Buffer[] | null> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "look-"));
     try {
       const mp4 = path.join(dir, "play.mp4");
-      const r = await renderPlay({ hook: given.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: given.steps, caption: "" }, tool.html, { data: tool.data, fonts: tool.fonts, illustration: lp.design?.illustration?.url, images: tool.images }, p.title, mp4);
+      const r = await renderPlay({ hook: given.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: given.steps, caption: "" }, tool.html, { data: tool.data, fonts: tool.fonts, illustration: lp.design?.illustration?.url, images: tool.images, seed: given.seed ?? 1 }, p.title, mp4);
       if (!r.done) return null;
       await ffmpeg(["-i", mp4, "-vf", `fps=1,crop=1080:${1920 - TOP - BOTTOM}:0:${TOP},scale=${PHONE_W}:-2`, "-q:v", "3", path.join(dir, "f%02d.jpg")]);
       return fs.readdirSync(dir).filter((f) => f.endsWith(".jpg")).sort().slice(0, PLAY_SECONDS_MAX + 1).map((f) => fs.readFileSync(path.join(dir, f)));

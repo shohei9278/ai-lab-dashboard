@@ -495,3 +495,53 @@ test("遊ぶ様子の動画: 押したあとはマウスを枠の外へ逃がし
   assert.equal(px.length, 3, String(got.stderr));
   assert.ok(px[2] > 150 && px[0] < 100, `箱が青のまま（マウスが離れている）: rgb(${[...px].join(",")})`);
 });
+
+test("遊ぶ様子の動画を1コマずつ録る（#102 の3D の動画がカクついていた）: 動く画面は毎コマ変わり、同じ種なら同じ動き、間に合わなければふつうの録り方にする（ブラウザと ffmpeg があるときだけ）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  if (spawnSync("ffmpeg", ["-version"]).status !== 0) return t.skip("ffmpeg がありません");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "play-step-"));
+  // 重い描き（1コマごとに決まった量の計算をする。止めた時計では時刻で待てないので、回数で重くする）で、ツールの中の時刻を毎コマ大きく出すツール。乱数で決めた数も出す
+  const html = `<div id="t" style="font-size:40px">0</div><div id="r" style="font-size:40px"></div><button>はじめる</button><script>
+document.getElementById("r").textContent = String(Math.floor(Math.random() * 1e6));
+(function f(){ var x = 0; for (var i = 0; i < 3e6; i++) x += Math.sqrt(i); document.getElementById("t").textContent = Math.round(performance.now()) + (x > 0 ? "" : "!"); requestAnimationFrame(f); })();
+</script>`;
+  try {
+    const script = { hook: "x", caption: "c", steps: [{ do: "click" as const, target: "はじめる" }, { do: "wait" as const, ms: 1500 }] };
+    const a = await renderPlay(script, html, { seed: 5 }, "時刻", path.join(dir, "a.mp4"));
+    assert.equal(a.stepped, true);
+    assert.equal(a.done, 1, a.failed.join(" / "));
+    // 1秒30コマで、動いている画面は毎コマ変わる（ほぼ同じコマを除いても、ほとんど残る）
+    const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v", "-count_frames", "-show_entries", "stream=nb_read_frames,r_frame_rate,width,height", "-of", "csv=p=0", path.join(dir, "a.mp4")], { encoding: "utf8" });
+    const [w, h, rate, frames] = probe.stdout.trim().split(",");
+    assert.equal(`${w},${h},${rate}`, "1080,1920,30/1");
+    const unique = spawnSync("ffmpeg", ["-i", path.join(dir, "a.mp4"), "-vf", "mpdecimate=hi=64*2:lo=64:frac=0.05", "-f", "null", "-"], { encoding: "utf8" });
+    const kept = Number(/frame=\s*(\d+)/.exec(unique.stderr.split("frame=").length > 1 ? unique.stderr.slice(unique.stderr.lastIndexOf("frame=")) : "")?.[1] ?? NaN);
+    assert.ok(kept >= Number(frames) * 0.8, `動いている画面なのに、変わったコマが ${kept}/${frames} しかない`);
+    // 同じ種なら、乱数で決まる画面も同じ。違う種なら違う
+    const b = await renderPlay(script, html, { seed: 5 }, "時刻", path.join(dir, "b.mp4"));
+    const c = await renderPlay(script, html, { seed: 6 }, "時刻", path.join(dir, "c.mp4"));
+    assert.ok(a.shots[0].equals(b.shots[0]), "同じ種なのに、最初の画面が違う");
+    assert.ok(!a.shots[0].equals(c.shots[0]), "違う種なのに、最初の画面が同じ");
+    // ツールのタイマーで押せるようになるボタンも、止めた時計を進めながら待って押せる（PR #513 の ai-review の指摘）
+    const later = `<button id="g" disabled>はじめる</button><div id="o"></div><script>setTimeout(function(){document.getElementById("g").disabled=false},600);document.getElementById("g").onclick=function(){document.getElementById("o").textContent="押せた"}</script>`;
+    const lr = await renderPlay({ hook: "x", caption: "c", steps: [{ do: "click", target: "#g" }, { do: "wait", ms: 300 }] }, later, { seed: 1 }, "あとで", path.join(dir, "l.mp4"));
+    assert.equal(lr.stepped, true);
+    assert.equal(lr.done, 1, lr.failed.join(" / "));
+    // 決めた時間のうちに録り終えなければ、ふつうの録り方で録り直す（動画は作る）
+    const slow = await renderPlay(script, html, { seed: 5, stepBudgetMs: 1 }, "時刻", path.join(dir, "d.mp4"));
+    assert.equal(slow.stepped, false);
+    assert.match(slow.fallback ?? "", /1コマずつ録る時間の上限/);
+    assert.ok(fs.statSync(path.join(dir, "d.mp4")).size > 10_000);
+    // 時刻で待つ書き方のツールは、止めた時計の上ではページが止まる。見張りで終えて、ふつうの録り方で録り直す
+    const busy = `<div id="t">0</div><button onclick="var s=Date.now();while(Date.now()-s<50){}document.getElementById('t').textContent='押した'">はじめる</button>`;
+    // 押すまでは録れる長さにして、押したあとに止まるところを見張りで終える
+    const hang = await renderPlay(script, busy, { seed: 5, stepBudgetMs: 4000 }, "待つ", path.join(dir, "e.mp4"));
+    assert.equal(hang.stepped, false);
+    assert.match(hang.fallback ?? "", /ページが止まった/);
+    assert.equal(hang.done, 1, hang.failed.join(" / "));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
