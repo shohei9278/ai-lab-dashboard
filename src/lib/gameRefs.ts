@@ -131,13 +131,17 @@ export function sweepGameRefs(): number {
       ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(GAME_REF_VIRAL_PER_SWEEP) as { id: number; tweet_id: string }[];
     for (const p of posts) n += db().prepare("INSERT OR IGNORE INTO game_refs (source, url, viral_post_id) VALUES ('viral', ?, ?)").run(`https://x.com/i/status/${p.tweet_id}`, p.id).changes;
   }
-  // 自分たちの当たり: 当たりの印か「続ける」の、公開中の版（動画があるもの）。同じ作品の同じ版は1回だけ
+  // 自分たちの当たり: 当たりの印か「続ける」の作品。同じ作品の同じ版は1回だけ
+  // 公開中の版の遊ぶ様子の動画があればそれを、なければ前の版のいちばん新しい動画を使う（直したあとの版の動画がまだない当たりが、5件中4件だった。
+  // どれも当たったときの見た目なので、見本にはなる）。あとで公開中の版の動画ができたら、その版も入る
   const hits = db().prepare(`SELECT id, title, public_version AS v FROM projects WHERE demo = 0 AND aim = 'spread' AND public_version IS NOT NULL
       AND (spread_hit = 1 OR stage = 'continued') AND stage NOT IN ('killed', 'rejected')
       AND NOT EXISTS (SELECT 1 FROM game_refs r WHERE r.project_id = projects.id AND r.version = projects.public_version)`).all() as { id: number; title: string; v: number }[];
   for (const h of hits) {
-    if (!latestPlayMedia(h.id, h.v)) continue;
-    n += db().prepare("INSERT OR IGNORE INTO game_refs (source, project_id, version, title) VALUES ('own', ?, ?, ?)").run(h.id, h.v, h.title.slice(0, 120)).changes;
+    const versions = db().prepare("SELECT DISTINCT version FROM play_videos WHERE project_id = ? AND ok = 1 AND version <= ? ORDER BY version DESC").pluck().all(h.id, h.v) as number[];
+    const v = versions.find((x) => latestPlayMedia(h.id, x));
+    if (v === undefined) continue;
+    n += db().prepare("INSERT OR IGNORE INTO game_refs (source, project_id, version, title) VALUES ('own', ?, ?, ?)").run(h.id, v, h.title.slice(0, 120)).changes;
   }
   if (n || db().prepare("SELECT 1 FROM game_refs WHERE status = 'queued' LIMIT 1").get()) void processGameRefQueue();
   return n;

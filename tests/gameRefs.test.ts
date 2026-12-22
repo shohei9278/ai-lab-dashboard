@@ -58,6 +58,18 @@ test("ゲームの見本: 見回りで、話題の投稿のうちゲームの公
   assert.equal(sweepGameRefs(), 0);
   db().prepare("UPDATE game_refs SET status = 'ok'").run();
   assert.equal(sweepGameRefs(), 1);
+  // 公開中の版の動画がなくても、前の版の動画があれば、その版で入れる
+  const oldFile = `play-${hitNoVideo}-9.mp4`;
+  fs.writeFileSync(path.join(dataDir("videos"), oldFile), "x");
+  db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 1, ?, 'h', 'c', '{}', 1)").run(hitNoVideo, oldFile);
+  db().prepare("UPDATE game_refs SET status = 'ok'").run();
+  sweepGameRefs();
+  assert.deepEqual(listGameRefs().filter((r) => r.project_id === hitNoVideo).map((r) => [r.source, r.version]), [["own", 1]]);
+  // 同じ前の版を2回入れない
+  db().prepare("UPDATE game_refs SET status = 'ok'").run();
+  sweepGameRefs();
+  assert.equal(listGameRefs().filter((r) => r.project_id === hitNoVideo).length, 1);
+  fs.rmSync(path.join(dataDir("videos"), oldFile), { force: true });
   fs.rmSync(path.join(dataDir("videos"), file), { force: true });
 });
 
