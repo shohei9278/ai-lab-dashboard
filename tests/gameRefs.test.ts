@@ -30,13 +30,17 @@ test("ゲームの見本: X の投稿の URL は形をそろえて、同じ投�
   assert.deepEqual(listGameRefs().map((r) => [r.source, r.url, r.status]).sort(), [["manual", "https://x.com/i/status/2134263092511183245", "queued"], ["manual", "https://zangeki-tofu.kumao.app", "queued"]]);
 });
 
-test("ゲームの見本: 見回りで、作り込み「高」の伸びた投稿と、自分たちの当たり（動画があるもの）を入れる", () => {
+test("ゲームの見本: 見回りで、話題の投稿のうちゲームの公開の投稿（作り込みの段階は問わない）と、自分たちの当たり（動画があるもの）を入れる", () => {
   reset();
-  const post = (tweet: string, polish: string, likes: number) => db().prepare("INSERT INTO viral_posts (tweet_id, url, status, likes, analysis) VALUES (?, ?, 'ok', ?, ?)").run(tweet, `https://x.com/i/status/${tweet}`, likes, JSON.stringify({ genre: "g", polish }));
-  post("1001", "high", 100);
-  post("1002", "low", 9999);
-  post("1003", "high", 50);
-  post("1004", "high", 10);
+  const post = (tweet: string, kind: { type: string; aim: string; polish?: string }, likes: number) => db().prepare("INSERT INTO viral_posts (tweet_id, url, status, likes, analysis) VALUES (?, ?, 'ok', ?, ?)").run(tweet, `https://x.com/i/status/${tweet}`, likes, JSON.stringify({ genre: "g", ...kind }));
+  const game = { type: "launch", aim: "spread" };
+  post("1001", game, 100);
+  post("1002", { type: "launch", aim: "useful", polish: "high" }, 9999);
+  post("1003", { ...game, polish: "low" }, 50);
+  // 取り込んでから60日より前の投稿も入れる（前は直近60日だけだった。PR #516 の ai-review の指摘）
+  db().prepare("UPDATE viral_posts SET at = datetime('now', '-90 days') WHERE tweet_id = '1003'").run();
+  post("1004", game, 10);
+  post("1005", { type: "share", aim: "spread", polish: "high" }, 8888);
   const project = (title: string, hit: number, stage = "live") => Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, spread_hit, public_version) VALUES (?, 't', 'p', 's', 'h', 'r', ?, 'claude', 'tool', 'spread', ?, 2)").run(title, stage, hit).lastInsertRowid);
   const hit = project("捕手", 1);
   const hitNoVideo = project("三塁手", 1);
@@ -44,7 +48,7 @@ test("ゲームの見本: 見回りで、作り込み「高」の伸びた投稿
   const file = `play-${hit}-1.mp4`;
   fs.writeFileSync(path.join(dataDir("videos"), file), "x");
   db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, ok) VALUES (?, 2, ?, 'h', 'c', '{}', 1)").run(hit, file);
-  // 伸びた投稿は、いいねの多い順に1回で2件まで（作り込み「低」は入れない）。当たりは、動画のあるものだけ
+  // 話題の投稿は、ゲームの公開の投稿だけを、いいねの多い順に1回で2件まで（役に立つツールの投稿・紹介の投稿は入れない。作り込みの段階は問わない）。当たりは、動画のあるものだけ
   assert.equal(sweepGameRefs(), 3);
   const refs = listGameRefs();
   assert.deepEqual(refs.filter((r) => r.source === "viral").map((r) => r.url).sort(), ["https://x.com/i/status/1001", "https://x.com/i/status/1003"]);
@@ -92,7 +96,7 @@ test("ゲームの見本: 送った X の投稿の画像を取ってタグを付
 
 test("ゲームの見本: 自動で入った見本を消したら、見回りで入れ直さない。送った投稿と同じ投稿は、自動の枠を使わない。取り込み中に消されたら画像を書かない（PR #515 の ai-review の指摘）", async () => {
   reset();
-  const post = (tweet: string, likes: number) => db().prepare("INSERT INTO viral_posts (tweet_id, url, status, likes, analysis) VALUES (?, ?, 'ok', ?, ?)").run(tweet, `https://x.com/i/status/${tweet}`, likes, JSON.stringify({ genre: "g", polish: "high" }));
+  const post = (tweet: string, likes: number) => db().prepare("INSERT INTO viral_posts (tweet_id, url, status, likes, analysis) VALUES (?, ?, 'ok', ?, ?)").run(tweet, `https://x.com/i/status/${tweet}`, likes, JSON.stringify({ genre: "g", type: "launch", aim: "spread" }));
   post("2000000001", 300);
   post("2000000002", 200);
   post("2000000003", 100);

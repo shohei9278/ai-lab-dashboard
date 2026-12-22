@@ -15,7 +15,9 @@ import { VIRAL_ANALYZE_MODEL, readImage } from "./viralPosts";
 // 段1は、棚に入れるところまで（設計書・ツールづくり・公開前の見た目の確かめで見せるのは、段2・段3）
 // 入れるもの:
 // - manual: 運営者が送った X の投稿の URL・ゲームの URL・画像
-// - viral: 集めている伸びた投稿のうち、見た目の作り込みが「高」のもの（自動。1回の見回りで GAME_REF_VIRAL_PER_SWEEP 件まで）
+// - viral: 集めている話題の投稿のうち、ゲームの公開の投稿（type が launch で、ねらいが「広がる」）すべて（自動。1回の見回りで GAME_REF_VIRAL_PER_SWEEP 件まで）
+//   前は作り込み「高」だけにしていたが、作り込みの段階はリンク先の画面を撮れた投稿にしか付かず、303件中30件しか入らなかった。
+//   見本の良し悪しは、入れるときの条件で絞らず、AI が付けた見た目の点で選ぶ（段2）ことにした
 // - own: 自分たちの当たり（当たりの印か「続ける」の、公開中の版の遊ぶ様子の動画のコマ）
 // 画像は AI に見せるだけで、公開サイトには載せない。来た人には、他人の作品の画像を出さない（proxy.ts）
 // ゲームのページは、本番の中のブラウザでは開かず、外の画面撮影サービス（microlinkShot.ts）で撮る（社内のネットワークに届かないように。PR #515 の ai-review の指摘）
@@ -33,8 +35,6 @@ export type GameRefScores = Partial<Record<keyof typeof LOOK_SCORES, number>>;
 export const GAME_REF_SHOTS_MAX = 4;
 // 1回の見回りで、伸びた投稿から棚に入れる数（AI のタグ付けの費用が一度にかからないように）
 export const GAME_REF_VIRAL_PER_SWEEP = 2;
-// 伸びた投稿から入れるのは、取り込んでからこの日数のうちの投稿だけ
-export const GAME_REF_VIRAL_DAYS = 60;
 // 送れる画像の大きさ（1枚）
 export const GAME_REF_IMAGE_BYTES_MAX = 5_000_000;
 
@@ -119,16 +119,16 @@ function saveShot(id: number, i: number, type: string, body: Buffer): string {
   return file;
 }
 
-// 見回りで、伸びた投稿（作り込み「高」）と、自分たちの当たりを棚に入れる（設計の「決めたこと」）
+// 見回りで、話題の投稿のうちゲームの公開の投稿と、自分たちの当たりを棚に入れる（設計の「決めたこと」）
 // 伸びた投稿は、待ちが残っていない回だけ、GAME_REF_VIRAL_PER_SWEEP 件ずつ（タグ付けの費用を一度にかけないように）
 export function sweepGameRefs(): number {
   let n = 0;
   const waiting = db().prepare("SELECT 1 FROM game_refs WHERE status = 'queued' LIMIT 1").get();
   if (!waiting) {
-    const posts = db().prepare(`SELECT id, tweet_id FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_extract(analysis, '$.polish') = 'high'
-        AND at >= datetime('now', ?) AND id NOT IN (SELECT viral_post_id FROM game_refs WHERE viral_post_id IS NOT NULL)
+    const posts = db().prepare(`SELECT id, tweet_id FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL
+        AND json_extract(analysis, '$.type') = 'launch' AND json_extract(analysis, '$.aim') = 'spread' AND id NOT IN (SELECT viral_post_id FROM game_refs WHERE viral_post_id IS NOT NULL)
         AND ('https://x.com/i/status/' || tweet_id) NOT IN (SELECT url FROM game_refs WHERE url IS NOT NULL)
-      ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(`-${GAME_REF_VIRAL_DAYS} days`, GAME_REF_VIRAL_PER_SWEEP) as { id: number; tweet_id: string }[];
+      ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(GAME_REF_VIRAL_PER_SWEEP) as { id: number; tweet_id: string }[];
     for (const p of posts) n += db().prepare("INSERT OR IGNORE INTO game_refs (source, url, viral_post_id) VALUES ('viral', ?, ?)").run(`https://x.com/i/status/${p.tweet_id}`, p.id).changes;
   }
   // 自分たちの当たり: 当たりの印か「続ける」の、公開中の版（動画があるもの）。同じ作品の同じ版は1回だけ
