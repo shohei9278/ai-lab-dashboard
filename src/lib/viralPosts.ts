@@ -170,7 +170,7 @@ async function linkMeta(link: string): Promise<LinkMeta | null> {
 }
 
 // 投稿の添付画像を読む。形式（JPEG・PNG）を本文を読む前に確かめ、5MBを超えたら読むのをやめる（PR #312 の ai-review の指摘）
-async function readImage(x: Response): Promise<{ type: string; body: Buffer } | null> {
+export async function readImage(x: Response): Promise<{ type: string; body: Buffer } | null> {
   const type = x.headers.get("content-type") ?? "";
   if (!x.ok || !/image\/(jpeg|png)/.test(type) || !x.body) {
     await x.body?.cancel().catch(() => {});

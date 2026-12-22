@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { isOwner } from "@/lib/viewer";
 import { listRefs, type RefTags } from "@/lib/designRefs";
 import { PageIntro } from "@/components/PageIntro";
@@ -18,6 +19,7 @@ export default async function RefsPage() {
       <PageIntro title="デザインの参考">
         AIがページをデザインするときに見せる、参考のLPです。{owner ? "あなた" : "運営者"}が選んだページの最初の画面を撮り、AIが雰囲気・業種・構成・配色のタグを付けます。
         参考は「雰囲気と質」のためだけに使い、配置や文言はまねさせません。公開サイトには載りません。
+        ゲームの見た目の見本は、<Link href="/game-refs" className="text-accent underline">ゲームの見本</Link>にためています。
         <br />
         <b>今は使っていません。</b>参考あり・なしで作り比べても差がはっきりしなかったため、LPのデザインは「Claude と別の会社のAIの作り比べ」に変えました。集めた参考は残してあります。
       </PageIntro>

@@ -1,0 +1,89 @@
+import { isOwner } from "@/lib/viewer";
+import { PageIntro } from "@/components/PageIntro";
+import { FUN_PLACES } from "@/lib/funTraits";
+import { LOOK_SCORES } from "@/lib/lookScores";
+import { gameRefShots, listGameRefs, type GameRefScores, type GameRefSource, type GameRefTags } from "@/lib/gameRefs";
+import { AddGameRefs, DeleteGameRef } from "./GameRefActions";
+
+export const dynamic = "force-dynamic";
+
+const SOURCE_LABEL: Record<GameRefSource, string> = { manual: "運営者が送った", viral: "伸びた投稿", own: "自分たちの当たり" };
+const SCORE_LABEL: Record<keyof typeof LOOK_SCORES, string> = { texture: "質感", response: "動きの応え", scenes: "場面の変化", climax: "結果の瞬間", world: "世界観", full: "画面の使い方", quiet: "余計なものの少なさ" };
+const parse = <T,>(s: string | null): T | null => { try { return s ? (JSON.parse(s) as T) : null; } catch { return null; } };
+
+// ゲームの見本の棚（gameRefs.ts）
+export default async function GameRefsPage() {
+  const owner = await isOwner();
+  // 来た人には、取り込めた見本の AI のタグとメモだけを出す（題名・失敗の理由・取り込み中の見本は、運営者にだけ。PR #515 の ai-review の指摘）
+  const refs = listGameRefs().filter((r) => owner || r.status === "ok");
+  const ok = refs.filter((r) => r.status === "ok");
+  const waiting = refs.filter((r) => r.status === "queued").length;
+  const count = (s: GameRefSource) => ok.filter((r) => r.source === s).length;
+  return (
+    <div className="space-y-6">
+      <PageIntro title="ゲームの見本">
+        ゲーム（ねらいが「広がる」）の見た目を作り込むときに、AIに見せる「目指す見た目の見本」です。{owner ? "あなた" : "運営者"}が送ったもの・伸びた投稿のうち作り込みが高いもの・自分たちの当たりを入れ、AIが構図・光と質感・文字の出し方などのタグと、まねしたい良い点と、見た目の点を付けます。
+        見本は雰囲気と質の目安にだけ使い、題材・キャラクター・画面の配置はまねさせません。公開サイトには載りません。
+        <br />
+        <b>今は棚にためるところまでです。</b>設計書・ツールづくり・公開前の見た目の確かめで見せるのは、このあと足します。
+      </PageIntro>
+
+      {owner && (
+        <section className="card space-y-3 p-4">
+          <h2 className="font-bold">見本を送る</h2>
+          <AddGameRefs />
+        </section>
+      )}
+
+      <section className="space-y-2">
+        <h2 className="font-bold">棚（{ok.length}件{waiting ? `・取り込み中 ${waiting}件` : ""}）</h2>
+        <p className="text-xs text-muted">送った {count("manual")}件・伸びた投稿 {count("viral")}件・自分たちの当たり {count("own")}件</p>
+        {!owner && refs.length > 0 && <p className="text-xs text-muted">（デモ表示）他人の作品の画面は伏せています。AIが付けたタグとメモだけを出しています。</p>}
+        {refs.length === 0 ? (
+          <div className="card p-6 text-sm text-ink-2">まだありません。上から送るか、見回りで伸びた投稿と自分たちの当たりが入るのを待ってください。</div>
+        ) : (
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {refs.map((r) => {
+              const t = parse<GameRefTags>(r.tags);
+              const sc = parse<GameRefScores>(r.scores);
+              const shots = gameRefShots(r);
+              return (
+                <li key={r.id} className="card space-y-2 p-3 text-sm">
+                  {owner && shots.length > 0 && (
+                    <div className="grid grid-cols-4 gap-1">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- ダッシュボードの中だけで見る画像 */}
+                      {shots.map((f) => <img key={f} src={`/api/game-refs/${f}`} alt={`${r.title ?? "見本"}の画面`} loading="lazy" className="aspect-[9/16] w-full rounded object-cover" />)}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="rounded border border-line px-1 text-[10px] text-ink-2">{SOURCE_LABEL[r.source]}</span>
+                    {t?.fun && <span className="rounded border border-line px-1 text-[10px] text-ink-2">{FUN_PLACES[t.fun].split("（")[0]}</span>}
+                    {r.status === "queued" && <span className="text-[10px] text-muted">取り込み中</span>}
+                    {r.used > 0 && <span className="num text-[10px] text-muted">見せた回数 {r.used}</span>}
+                  </div>
+                  <div className="font-medium"><span className="num mr-1 text-xs font-normal text-muted">#{r.id}</span>{owner || r.source === "own" ? r.title ?? (r.project_id ? `#${r.project_id}` : "（名前なし）") : "見本"}</div>
+                  {owner && r.status === "error" && <p className="text-xs" style={{ color: "var(--critical)" }}>取り込めませんでした: {r.error}</p>}
+                  {t && (
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs">
+                      {([["題材", t.subject], ["構図", t.camera], ["光と質感", t.light], ["色", t.color], ["文字", t.text], ["演出", t.effect]] as const).filter(([, v]) => v).map(([k, v]) => (
+                        <div key={k} className="contents"><dt className="text-muted">{k}</dt><dd className="text-ink-2">{v}</dd></div>
+                      ))}
+                    </dl>
+                  )}
+                  {r.note && <p className="text-xs">{r.note}</p>}
+                  {sc && Object.keys(sc).length > 0 && (
+                    <p className="num text-[11px] text-muted">{(Object.keys(SCORE_LABEL) as (keyof typeof SCORE_LABEL)[]).filter((k) => sc[k] !== undefined).map((k) => `${SCORE_LABEL[k]} ${sc[k]}`).join("・")}</p>
+                  )}
+                  <div className="flex flex-wrap gap-3 text-xs text-ink-2">
+                    {owner && r.url && <a href={r.url} target="_blank" rel="noreferrer" className="underline">元を開く ↗</a>}
+                    {owner && <DeleteGameRef id={r.id} />}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
