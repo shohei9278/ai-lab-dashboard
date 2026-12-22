@@ -1138,6 +1138,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "hit_core_by", "TEXT"], // 芯を書いたのは誰か（ai / human）
   // 芯を書いた日時（UTC）。列を足すとき、#101 の芯を運営者の言葉で入れる（seedHitCore。projects のほかの列を足したあとに動かすため、いちばん最後に置く）
   ["projects", "hit_core_at", "TEXT"],
+  ["game_refs", "video_frames", "INTEGER"], // X の投稿の見本: 1 = 動画のコマを入れた / 0 = 動画がない・取れなかった（表紙・写真のまま） / 空 = 動画のコマを取る前に入った（gameRefs.ts が見回りで入れ直す）
 ];
 
 // 「広がる」の当たりの線を「遊んだ人300人（回ってきた人は数えない）」にしたとき（PR #475）、前の線で当たりになっていたが、新しい線に大きく届かない2件の印を外す
