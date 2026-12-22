@@ -37,6 +37,8 @@ test("ゲームの見本: 見回りで、話題の投稿のうちゲームの公
   post("1001", game, 100);
   post("1002", { type: "launch", aim: "useful", polish: "high" }, 9999);
   post("1003", { ...game, polish: "low" }, 50);
+  // 取り込んでから60日より前の投稿も入れる（前は直近60日だけだった。PR #516 の ai-review の指摘）
+  db().prepare("UPDATE viral_posts SET at = datetime('now', '-90 days') WHERE tweet_id = '1003'").run();
   post("1004", game, 10);
   post("1005", { type: "share", aim: "spread", polish: "high" }, 8888);
   const project = (title: string, hit: number, stage = "live") => Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, spread_hit, public_version) VALUES (?, 't', 'p', 's', 'h', 'r', ?, 'claude', 'tool', 'spread', ?, 2)").run(title, stage, hit).lastInsertRowid);
