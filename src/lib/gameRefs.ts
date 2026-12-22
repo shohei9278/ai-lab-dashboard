@@ -1,0 +1,287 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { launchBrowser } from "./browser";
+import { GuardError, aiPaused, callJsonWithImages, canSendImages, isObj, isStr, type ClaudeContent } from "./ai";
+import { dataDir, db } from "./db";
+import { FUN_PLACES, parseFunPlace, type FunPlace } from "./funTraits";
+import { logEvent } from "./loop";
+import { LOOK_SCORES } from "./lookScores";
+import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
+import { VIRAL_ANALYZE_MODEL, readImage } from "./viralPosts";
+
+// ゲームの見本の棚（設計: ゲームの見本の棚。docs/design-game-refs.md）
+// ゲーム（ねらいが「広がる」）の、目指す見た目の見本の画像をためて、AI がタグ・まねしたい良い点・見た目の物差しの点を付ける
+// 段1は、棚に入れるところまで（設計書・ツールづくり・公開前の見た目の確かめで見せるのは、段2・段3）
+// 入れるもの:
+// - manual: 運営者が送った X の投稿の URL・ゲームの URL・画像
+// - viral: 集めている伸びた投稿のうち、見た目の作り込みが「高」のもの（自動。1回の見回りで GAME_REF_VIRAL_PER_SWEEP 件まで）
+// - own: 自分たちの当たり（当たりの印か「続ける」の、公開中の版の遊ぶ様子の動画のコマ）
+// 画像は AI に見せるだけで、公開サイトには載せない。来た人には、他人の作品の画像を出さない（proxy.ts）
+
+export type GameRefSource = "manual" | "viral" | "own";
+export type GameRef = {
+  id: number; at: string; source: GameRefSource; url: string | null; viral_post_id: number | null; project_id: number | null; version: number | null;
+  title: string | null; status: "queued" | "ok" | "error"; error: string | null; shots: string | null; tags: string | null; note: string | null; scores: string | null; used: number;
+};
+export type GameRefTags = { fun: FunPlace | null; subject: string; camera: string; light: string; color: string; text: string; effect: string };
+export type GameRefScores = Partial<Record<keyof typeof LOOK_SCORES, number>>;
+
+// 1つの見本に置く画像の数（最初の画面・遊んでいる途中・山場・結果）
+export const GAME_REF_SHOTS_MAX = 4;
+// 1回の見回りで、伸びた投稿から棚に入れる数（AI のタグ付けの費用が一度にかからないように）
+export const GAME_REF_VIRAL_PER_SWEEP = 2;
+// 伸びた投稿から入れるのは、取り込んでからこの日数のうちの投稿だけ
+export const GAME_REF_VIRAL_DAYS = 60;
+// 送れる画像の大きさ（1枚）
+export const GAME_REF_IMAGE_BYTES_MAX = 5_000_000;
+
+const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean };
+const DIR = () => dataDir("game-refs");
+
+export function listGameRefs(): GameRef[] {
+  return db().prepare("SELECT * FROM game_refs ORDER BY id DESC").all() as GameRef[];
+}
+export const gameRefShots = (r: Pick<GameRef, "shots">): string[] => {
+  try {
+    const v = r.shots ? (JSON.parse(r.shots) as unknown) : [];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
+export function gameRefShotPath(file: string): string | null {
+  if (!/^g-\d+-\d\.(jpg|png)$/.test(file)) return null;
+  const p = path.join(DIR(), file);
+  return fs.existsSync(p) ? p : null;
+}
+
+// X の投稿の URL なら、投稿の番号（x.com・twitter.com・mobile.twitter.com の /<名前>/status/<番号>）
+export function tweetIdOf(url: string): string | null {
+  const m = /^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/[^/]+\/status(?:es)?\/(\d{5,25})(?:[/?#]|$)/i.exec(url.trim());
+  return m ? m[1] : null;
+}
+// 同じ投稿を2回入れないよう、X の投稿は形をそろえる
+export const normalizeGameRefUrl = (url: string): string => {
+  const id = tweetIdOf(url);
+  return id ? `https://x.com/i/status/${id}` : url.trim();
+};
+
+// 運営者が送った URL を受け付ける（重複は無視）。取り込みは後ろで1件ずつ行う
+export function queueGameRefUrls(urls: string[]): number {
+  let n = 0;
+  for (const raw of urls) {
+    const url = raw.trim();
+    if (!/^https:\/\/[^\s]+$/.test(url) || url.length > 500) continue;
+    n += db().prepare("INSERT OR IGNORE INTO game_refs (source, url) VALUES ('manual', ?)").run(normalizeGameRefUrl(url)).changes;
+  }
+  if (n) void processGameRefQueue();
+  return n;
+}
+
+// 運営者が送った画像（JPEG・PNG。GAME_REF_SHOTS_MAX 枚まで）を受け付ける。タグ付けは後ろで行う
+export function addGameRefImages(images: { type: string; body: Buffer }[], title?: string): number {
+  const ok = images.filter((x) => /^image\/(jpeg|png)$/.test(x.type) && x.body.length > 0 && x.body.length <= GAME_REF_IMAGE_BYTES_MAX).slice(0, GAME_REF_SHOTS_MAX);
+  if (!ok.length) throw new Error(`JPEG か PNG の画像（1枚 ${GAME_REF_IMAGE_BYTES_MAX / 1_000_000}MB まで）を送ってください`);
+  const id = Number(db().prepare("INSERT INTO game_refs (source, title) VALUES ('manual', ?)").run(title?.trim().slice(0, 120) || null).lastInsertRowid);
+  const files = ok.map((x, i) => saveShot(id, i, x.type, x.body));
+  db().prepare("UPDATE game_refs SET shots = ? WHERE id = ?").run(JSON.stringify(files), id);
+  void processGameRefQueue();
+  return id;
+}
+
+export function deleteGameRef(id: number) {
+  const r = db().prepare("SELECT * FROM game_refs WHERE id = ?").get(id) as GameRef | undefined;
+  if (!r) return;
+  for (const f of gameRefShots(r)) {
+    const p = gameRefShotPath(f);
+    if (p) fs.rmSync(p, { force: true });
+  }
+  db().prepare("DELETE FROM game_refs WHERE id = ?").run(id);
+}
+
+function saveShot(id: number, i: number, type: string, body: Buffer): string {
+  const file = `g-${id}-${i}.${type.includes("png") ? "png" : "jpg"}`;
+  fs.writeFileSync(path.join(DIR(), file), body);
+  return file;
+}
+
+// 見回りで、伸びた投稿（作り込み「高」）と、自分たちの当たりを棚に入れる（設計の「決めたこと」）
+// 伸びた投稿は、待ちが残っていない回だけ、GAME_REF_VIRAL_PER_SWEEP 件ずつ（タグ付けの費用を一度にかけないように）
+export function sweepGameRefs(): number {
+  let n = 0;
+  const waiting = db().prepare("SELECT 1 FROM game_refs WHERE status = 'queued' LIMIT 1").get();
+  if (!waiting) {
+    const posts = db().prepare(`SELECT id, tweet_id FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL AND json_extract(analysis, '$.polish') = 'high'
+        AND at >= datetime('now', ?) AND id NOT IN (SELECT viral_post_id FROM game_refs WHERE viral_post_id IS NOT NULL)
+      ORDER BY COALESCE(likes, 0) DESC, id DESC LIMIT ?`).all(`-${GAME_REF_VIRAL_DAYS} days`, GAME_REF_VIRAL_PER_SWEEP) as { id: number; tweet_id: string }[];
+    for (const p of posts) n += db().prepare("INSERT OR IGNORE INTO game_refs (source, url, viral_post_id) VALUES ('viral', ?, ?)").run(`https://x.com/i/status/${p.tweet_id}`, p.id).changes;
+  }
+  // 自分たちの当たり: 当たりの印か「続ける」の、公開中の版（動画があるもの）。同じ作品の同じ版は1回だけ
+  const hits = db().prepare(`SELECT id, title, public_version AS v FROM projects WHERE demo = 0 AND aim = 'spread' AND public_version IS NOT NULL
+      AND (spread_hit = 1 OR stage = 'continued') AND stage NOT IN ('killed', 'rejected')
+      AND NOT EXISTS (SELECT 1 FROM game_refs r WHERE r.project_id = projects.id AND r.version = projects.public_version)`).all() as { id: number; title: string; v: number }[];
+  for (const h of hits) {
+    if (!latestPlayMedia(h.id, h.v)) continue;
+    n += db().prepare("INSERT OR IGNORE INTO game_refs (source, project_id, version, title) VALUES ('own', ?, ?, ?)").run(h.id, h.v, h.title.slice(0, 120)).changes;
+  }
+  if (n || db().prepare("SELECT 1 FROM game_refs WHERE status = 'queued' LIMIT 1").get()) void processGameRefQueue();
+  return n;
+}
+
+export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
+  if (g.__aiLabGameRefQueue) return;
+  g.__aiLabGameRefQueue = true;
+  try {
+    for (;;) {
+      // 緊急停止・予算の上限の間は始めない（待ちのまま残し、解けたあとの見回りで続ける）
+      if (aiPaused()) break;
+      const r = db().prepare("SELECT * FROM game_refs WHERE status = 'queued' ORDER BY id LIMIT 1").get() as GameRef | undefined;
+      if (!r) break;
+      try {
+        await captureGameRef(r, deps);
+      } catch (e) {
+        if (e instanceof GuardError && aiPaused()) break;
+        db().prepare("UPDATE game_refs SET status = 'error', error = ? WHERE id = ?").run((e instanceof Error ? e.message : String(e)).slice(0, 300), r.id);
+      }
+    }
+  } finally {
+    g.__aiLabGameRefQueue = false;
+  }
+}
+
+// テストで、外へ読みに行く所と AI を差し替える
+export type CaptureDeps = { get: (url: string) => Promise<Response>; tag: typeof tagGameRef; page: typeof pageShots };
+const fxGet = (u: string) => fetch(u, { headers: { "User-Agent": "ai-product-lab (game refs)" }, redirect: "error", signal: AbortSignal.timeout(20_000) });
+
+export async function captureGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}) {
+  const { get, tag, page } = { get: fxGet, tag: tagGameRef, page: pageShots, ...deps };
+  let files = gameRefShots(r);
+  let title = r.title;
+  if (!files.length) {
+    const got = r.source === "own" ? await ownShots(r) : r.url && tweetIdOf(r.url) ? await tweetShots(tweetIdOf(r.url)!, get) : r.url ? await page(r.url) : { title: null, images: [] };
+    if (!got.images.length) throw new Error(r.source === "own" ? "遊ぶ様子の動画からコマを取り出せませんでした" : "画像を取れませんでした（読めない投稿・ページ）");
+    files = got.images.slice(0, GAME_REF_SHOTS_MAX).map((x, i) => saveShot(r.id, i, x.type, x.body));
+    title = title ?? got.title;
+    db().prepare("UPDATE game_refs SET shots = ?, title = ? WHERE id = ?").run(JSON.stringify(files), title, r.id);
+  }
+  const images = files.flatMap((f) => {
+    const p = gameRefShotPath(f);
+    return p ? [{ type: f.endsWith(".png") ? ("image/png" as const) : ("image/jpeg" as const), body: fs.readFileSync(p) }] : [];
+  });
+  const t = await tag({ ...r, title }, images);
+  if (t.useless) {
+    db().prepare("UPDATE game_refs SET status = 'error', error = ?, title = COALESCE(title, ?) WHERE id = ?").run("見本にならない（ゲームの画面が映っていない）", t.title || null, r.id);
+    return;
+  }
+  db().prepare("UPDATE game_refs SET status = 'ok', error = NULL, title = COALESCE(title, ?), tags = ?, note = ?, scores = ? WHERE id = ?")
+    .run(t.title || null, JSON.stringify(t.tags), t.note, JSON.stringify(t.scores), r.id);
+  logEvent(null, "system", "game-ref", `ゲームの見本を棚に入れました: ${title || t.title || r.url || `#${r.id}`}`);
+}
+
+type Shots = { title: string | null; images: { type: string; body: Buffer }[] };
+
+// X の投稿: 添付の画像と、動画のサムネイル（読み取りは fxtwitter。転送は受けない）
+async function tweetShots(id: string, get: (url: string) => Promise<Response>): Promise<Shots> {
+  const res = await get(`https://api.fxtwitter.com/status/${id}`);
+  const t = ((await res.json().catch(() => ({}))) as { tweet?: { text?: string; media?: { photos?: { url: string }[]; videos?: { thumbnail_url?: unknown }[] } } }).tweet;
+  if (!res.ok || !t) return { title: null, images: [] };
+  const urls = [...(t.media?.photos ?? []).map((p) => p.url), ...(t.media?.videos ?? []).map((v) => (isObj(v) ? v.thumbnail_url : null))]
+    .filter((u): u is string => typeof u === "string" && /^https:\/\/pbs\.twimg\.com\//.test(u));
+  const images: Shots["images"] = [];
+  for (const u of urls.slice(0, GAME_REF_SHOTS_MAX)) {
+    const img = await get(u).then((x) => readImage(x)).catch(() => null);
+    if (img) images.push(img);
+  }
+  return { title: (t.text ?? "").replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || null, images };
+}
+
+// ゲームのページ: スマホの幅で開き、最初の画面と、真ん中を押したあとの画面を撮る
+async function pageShots(url: string): Promise<Shots> {
+  const browser = await launchBrowser();
+  if (!browser) throw new Error("確認用のブラウザを開けませんでした（理由はサーバーのログ）");
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: "ja-JP" });
+    const p = await ctx.newPage();
+    await p.goto(url, { waitUntil: "networkidle", timeout: 30_000 }).catch(() => p.waitForTimeout(3000));
+    await p.waitForTimeout(2500);
+    const title = (await p.title()).slice(0, 120) || null;
+    const images = [{ type: "image/jpeg", body: await p.screenshot({ type: "jpeg", quality: 80 }) }];
+    await p.mouse.click(195, 470).catch(() => undefined);
+    await p.waitForTimeout(1500);
+    images.push({ type: "image/jpeg", body: await p.screenshot({ type: "jpeg", quality: 80 }) });
+    return { title, images };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+// 自分たちの当たり: 公開中の版の遊ぶ様子の動画から、20%・45%・70%・95% の所のコマを、上下の帯を除いて取り出す
+async function ownShots(r: GameRef): Promise<Shots> {
+  if (!r.project_id || !r.version) return { title: null, images: [] };
+  const media = latestPlayMedia(r.project_id, r.version);
+  if (!media) return { title: null, images: [] };
+  const probe = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", media.video], { encoding: "utf8" });
+  const sec = Number(probe.stdout);
+  if (!(sec > 0)) return { title: null, images: [] };
+  const images: Shots["images"] = [];
+  const tmp = path.join(DIR(), `tmp-${r.id}.jpg`);
+  try {
+    for (const at of [0.2, 0.45, 0.7, 0.95]) {
+      await ffmpeg(["-y", "-loglevel", "error", "-ss", (sec * at).toFixed(2), "-i", media.video, "-frames:v", "1", "-vf", `crop=${PLAY_BANDS.width}:${PLAY_BANDS.height - PLAY_BANDS.top - PLAY_BANDS.bottom}:0:${PLAY_BANDS.top},scale=540:-2`, "-q:v", "3", tmp], 30_000).catch(() => undefined);
+      if (fs.existsSync(tmp)) images.push({ type: "image/jpeg", body: fs.readFileSync(tmp) });
+      fs.rmSync(tmp, { force: true });
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+  return { title: null, images };
+}
+
+// AI にタグ・まねしたい良い点・見た目の点を付けさせる（画像を見るので、画像を見られる AI のキーが要る）
+export type GameRefTagging = { useless: boolean; title: string; tags: GameRefTags; note: string; scores: GameRefScores };
+export function parseGameRefTagging(v: unknown): GameRefTagging | null {
+  if (!isObj(v)) return null;
+  if (v.useless === true) return { useless: true, title: isStr(v.title) ? v.title.slice(0, 120) : "", tags: emptyTags(), note: "", scores: {} };
+  if (!isStr(v.note) || !v.note.trim()) return null;
+  const s = (x: unknown, n = 80) => (isStr(x) ? x.replace(/\s+/g, " ").trim().slice(0, n) : "");
+  const scores: GameRefScores = {};
+  if (isObj(v.scores)) for (const k of Object.keys(LOOK_SCORES) as (keyof typeof LOOK_SCORES)[]) {
+    const x = Number((v.scores as Record<string, unknown>)[k]);
+    if (Number.isInteger(x) && x >= 0 && x <= 3) scores[k] = x;
+  }
+  return {
+    useless: false,
+    title: s(v.title, 120),
+    tags: { fun: parseFunPlace(v.fun), subject: s(v.subject), camera: s(v.camera), light: s(v.light), color: s(v.color), text: s(v.text), effect: s(v.effect) },
+    note: s(v.note, 300),
+    scores,
+  };
+}
+const emptyTags = (): GameRefTags => ({ fun: null, subject: "", camera: "", light: "", color: "", text: "", effect: "" });
+
+export async function tagGameRef(r: Pick<GameRef, "id" | "source" | "url" | "title">, images: { type: "image/png" | "image/jpeg"; body: Buffer }[]): Promise<GameRefTagging> {
+  if (!images.length) throw new Error("見る画像がありません");
+  if (!canSendImages(VIRAL_ANALYZE_MODEL)) throw new Error("画像を見られる AI（Claude）のキーがないため、タグを付けられません");
+  const content: ClaudeContent = images.map((x) => ({ type: "image" as const, source: { type: "base64" as const, media_type: x.type, data: x.body.toString("base64") } }));
+  return callJsonWithImages<GameRefTagging>({
+    purpose: "ゲームの見本のタグ付け",
+    modelId: VIRAL_ANALYZE_MODEL,
+    system: `あなたはゲームのアートディレクターです。スマホで遊ぶ小さなゲームの画面を見て、ほかのゲームの見た目を作り込むときの「見本」として使えるように、短いタグと良い点と点数を付けます。
+- title: 何のゲームか（20文字くらい）
+- fun: 面白さの置き場。次のどれか1つ: ${Object.entries(FUN_PLACES).map(([k, d]) => `${k}（${d}）`).join(" / ")}
+- subject: 題材の種類（例: 料理・スポーツ・動物・日用品・ホラー）
+- camera: 画面の構図（カメラの位置・主役の大きさと置き場所。例: 正面の低い目線・主役が画面の6割）
+- light: 光と質感（例: 夕方の斜めの光・強い影・写真のような質感）
+- color: 色（例: 黒地に暖色・パステル）
+- text: 文字の出し方（例: 太い大きな数字を上に・字幕のような一言）
+- effect: 演出（例: 当たった瞬間の暗転とスロー・紙吹雪）
+- note: この画面の、まねしたい良い点を1〜2文（具体的に。光・質感・構図・演出のどこが良いか。題材や遊びの中身ではなく、見た目の作り込み）
+- scores: 見た目の物差し（0〜3の整数）。${Object.entries(LOOK_SCORES).map(([k, d]) => `${k}: ${d}`).join(" / ")}
+ゲームの画面が映っていない（文字だけの告知・人物の写真だけ・読み込めていない画面など）ときは {"useless": true, "title": ""} だけを返す。
+出力はJSONのみ: {"title":"","fun":"look","subject":"","camera":"","light":"","color":"","text":"","effect":"","note":"","scores":{"texture":0,"response":0,"scenes":0,"climax":0,"world":0,"full":0,"quiet":0}}`,
+    user: `見本の候補（${r.source === "own" ? "自分たちの当たりの作品の、遊ぶ様子の動画のコマ" : r.source === "viral" ? "Xで伸びた投稿の画像" : "運営者が送った見本"}${r.title ? `。題名: ${r.title}` : ""}）の画像:`,
+    images: content,
+    validate: (x): x is GameRefTagging => parseGameRefTagging(x) !== null,
+  }).then((x) => parseGameRefTagging(x)!);
+}

@@ -1,0 +1,28 @@
+import { NextResponse } from "next/server";
+import { GAME_REF_IMAGE_BYTES_MAX, GAME_REF_SHOTS_MAX, addGameRefImages, deleteGameRef, queueGameRefUrls } from "@/lib/gameRefs";
+
+// ゲームの見本の棚: URL・画像を受け付ける・消す（運営者だけ。来た人の GET 以外は proxy.ts で断る）
+// 画像は multipart（files に JPEG・PNG を GAME_REF_SHOTS_MAX 枚まで、title に名前）。それ以外は JSON（urls か deleteId）
+export async function POST(req: Request) {
+  if ((req.headers.get("content-type") ?? "").startsWith("multipart/form-data")) {
+    const form = await req.formData().catch(() => null);
+    if (!form) return NextResponse.json({ error: "画像を読めませんでした" }, { status: 400 });
+    const files = form.getAll("files").filter((f): f is File => typeof f === "object" && f !== null && "arrayBuffer" in f).slice(0, GAME_REF_SHOTS_MAX);
+    if (files.some((f) => f.size > GAME_REF_IMAGE_BYTES_MAX)) return NextResponse.json({ error: `画像は1枚 ${GAME_REF_IMAGE_BYTES_MAX / 1_000_000}MB までです` }, { status: 400 });
+    try {
+      const images = await Promise.all(files.map(async (f) => ({ type: f.type, body: Buffer.from(await f.arrayBuffer()) })));
+      const title = form.get("title");
+      return NextResponse.json({ id: addGameRefImages(images, typeof title === "string" ? title : undefined) });
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+    }
+  }
+  const body = (await req.json().catch(() => ({}))) as { urls?: unknown; deleteId?: unknown };
+  if (typeof body.deleteId === "number") {
+    deleteGameRef(body.deleteId);
+    return NextResponse.json({ ok: true });
+  }
+  const urls = Array.isArray(body.urls) ? body.urls.filter((u): u is string => typeof u === "string") : [];
+  if (!urls.length) return NextResponse.json({ error: "URLがありません" }, { status: 400 });
+  return NextResponse.json({ added: queueGameRefUrls(urls.slice(0, 50)) });
+}

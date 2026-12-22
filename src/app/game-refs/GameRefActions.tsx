@@ -1,0 +1,79 @@
+"use client";
+
+import { useRouterRefresh } from "@/components/RefreshProvider";
+import { useState } from "react";
+
+// 見本を消す
+export function DeleteGameRef({ id }: { id: number }) {
+  const { refresh } = useRouterRefresh();
+  return (
+    <button
+      type="button"
+      className="underline"
+      onClick={async () => {
+        if (!confirm("この見本を消しますか？（画像も消えます）")) return;
+        await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ deleteId: id }) });
+        refresh();
+      }}
+    >
+      消す
+    </button>
+  );
+}
+
+// 見本を送る: URL をまとめて貼るか、画像（JPEG・PNG を4枚まで）を送る
+export function AddGameRefs() {
+  const { refresh } = useRouterRefresh();
+  const [text, setText] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [title, setTitle] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1">
+        <label htmlFor="game-ref-urls" className="text-xs text-muted">X の投稿の URL か、ゲームのページの URL（1行に1つ）</label>
+        <textarea id="game-ref-urls" value={text} onChange={(e) => setText(e.target.value)} rows={3} className="block w-full rounded-lg border border-line bg-surface px-2 py-1 text-sm" placeholder="https://x.com/…/status/…" />
+        <button
+          type="button"
+          disabled={!text.trim() || busy}
+          className="rounded-lg border border-line px-3 py-1 text-xs disabled:opacity-50"
+          onClick={async () => {
+            setBusy(true);
+            const res = await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ urls: text.split(/\s+/).filter(Boolean) }) });
+            const data = await res.json().catch(() => ({}));
+            setBusy(false);
+            setMsg(res.ok ? `${data.added}件を受け付けました（画像を取ってタグを付けます。1件 30秒ほど）` : data.error ?? "受け付けられませんでした");
+            if (res.ok) { setText(""); refresh(); }
+          }}
+        >
+          URL を送る
+        </button>
+      </div>
+      <div className="space-y-1 border-t border-line pt-3">
+        <label htmlFor="game-ref-files" className="text-xs text-muted">または、画像を送る（JPEG・PNG を4枚まで。1つの見本にまとめます）</label>
+        <input id="game-ref-files" type="file" accept="image/jpeg,image/png" multiple onChange={(e) => setFiles(Array.from(e.target.files ?? []).slice(0, 4))} className="block w-full text-sm" />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="名前（任意。例: 斬撃豆腐）" aria-label="見本の名前" className="block w-full rounded-lg border border-line bg-surface px-2 py-1 text-sm" />
+        <button
+          type="button"
+          disabled={!files.length || busy}
+          className="rounded-lg border border-line px-3 py-1 text-xs disabled:opacity-50"
+          onClick={async () => {
+            setBusy(true);
+            const form = new FormData();
+            for (const f of files) form.append("files", f);
+            if (title.trim()) form.append("title", title.trim());
+            const res = await fetch("/api/game-refs", { method: "POST", body: form });
+            const data = await res.json().catch(() => ({}));
+            setBusy(false);
+            setMsg(res.ok ? "受け付けました（タグを付けます）" : data.error ?? "受け付けられませんでした");
+            if (res.ok) { setFiles([]); setTitle(""); refresh(); }
+          }}
+        >
+          画像を送る
+        </button>
+      </div>
+      {msg && <p className="text-xs text-ink-2" role="status">{msg}</p>}
+    </div>
+  );
+}

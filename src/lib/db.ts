@@ -590,6 +590,26 @@ CREATE TABLE IF NOT EXISTS sns_comments (
   replied_at TEXT,
   UNIQUE (platform, ext_id)
 );
+-- ゲームの見本の棚: ゲーム（ねらいが「広がる」）の、目指す見た目の見本の画像とタグ（gameRefs.ts。AIに見せるだけで、公開はしない）
+-- source: manual（運営者が送った）/ viral（伸びた投稿のうち作り込みが「高」）/ own（自分たちの当たり）
+CREATE TABLE IF NOT EXISTS game_refs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  source TEXT NOT NULL,
+  url TEXT UNIQUE, -- 元の URL（画像を送ったときは空）
+  viral_post_id INTEGER UNIQUE, -- 伸びた投稿から入れたとき
+  project_id INTEGER, -- 自分たちの当たりから入れたとき
+  version INTEGER,
+  title TEXT,
+  status TEXT NOT NULL DEFAULT 'queued', -- queued / ok / error
+  error TEXT,
+  shots TEXT, -- JSON: dataDir("game-refs") の中のファイル名の配列（最大4枚）
+  tags TEXT, -- JSON: { fun, subject, camera, light, color, text, effect }
+  note TEXT, -- まねしたい良い点（AIのメモ）
+  scores TEXT, -- JSON: 見た目の物差し（lookScores.ts）の点
+  used INTEGER NOT NULL DEFAULT 0, -- 案件に見せた回数
+  UNIQUE (project_id, version)
+);
 -- デザインの参考のライブラリ: あなたが選んだLPのURLから、画面を撮ってAIがタグを付ける（ページを作るときの参考にだけ使う。公開はしない）
 CREATE TABLE IF NOT EXISTS design_refs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

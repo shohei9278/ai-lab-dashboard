@@ -35,7 +35,7 @@ export async function proxy(req: NextRequest) {
   }
   // 開くだけで登録が走るページ（ブックマークレットの窓）と、他人のサイトの画面は、来た人には出さない
   if (pathname === "/refs/add" || pathname === "/viral/add") return NextResponse.redirect(new URL("/login", req.url));
-  if (pathname.startsWith("/api/refs/")) return new NextResponse("公開中のデモでは表示しません", { status: 403 });
+  if (pathname.startsWith("/api/refs/") || pathname.startsWith("/api/game-refs/")) return new NextResponse("公開中のデモでは表示しません", { status: 403 });
   return pass("guest");
 }
 

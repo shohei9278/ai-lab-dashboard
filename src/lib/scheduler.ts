@@ -15,6 +15,7 @@ import { maybeAutoPost } from "./sns";
 import { syncComments } from "./snsComments";
 import { maybeDailyBackup, maybeOffsiteBackup } from "./backup";
 import { resumeRefQueue } from "./designRefs";
+import { sweepGameRefs } from "./gameRefs";
 import { backfillViralApps, backfillViralReactions, backfillViralShots, backfillViralTags, maybeScheduledSearch, resumeViralQueue } from "./viralPosts";
 import { maybeRecordFollowersSafe } from "./hits";
 import { maybeCreatePlan, runPlanTasks } from "./plan";
@@ -158,6 +159,12 @@ async function tickNow() {
   // 運営のアカウントのフォロワー数を1日1回記録する（当たりから学ぶ）
   await maybeRecordFollowersSafe();
   resumeRefQueue();
+  // ゲームの見本の棚: 伸びた投稿（作り込み「高」）と自分たちの当たりを入れ、待ちを1件ずつタグ付けする（gameRefs.ts）
+  try {
+    sweepGameRefs();
+  } catch (e) {
+    logEvent(null, "system", "game-ref-error", `ゲームの見本の棚でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
   resumeViralQueue();
   // 決まった日の朝の、X の話題の投稿と「欲しい」の声の検索（取り込んだ投稿のまとめを待つので、見回りは待たせない）
   // そのあと、話題の投稿を型に分ける（何人もが作って広がっている型を、アイデア出しに渡す。viralForms.ts）
