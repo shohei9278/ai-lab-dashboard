@@ -3,7 +3,7 @@ import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
 import { finishHitUpdates } from "./hitUpdate";
 import { reviewUndecidedHolds } from "./holdReview";
-import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
+import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, runSpreadStock, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -310,5 +310,11 @@ async function tickNow() {
     await runDaily();
   } catch (e) {
     logEvent(null, "system", "daily-error", `毎日の自動実行でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+  }
+  // 「広がる」の在庫を足す（毎朝の実行のあと〜14時。止めるかどうかは runSpreadStock の中で決める。12/23 に運営者が決めた）
+  try {
+    await runSpreadStock();
+  } catch (e) {
+    logEvent(null, "system", "spread-stock-error", `「広がる」の在庫を足す処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
   }
 }

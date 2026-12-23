@@ -104,6 +104,7 @@ export async function POST(req: Request) {
     ["maxPending", 1, 50],
     ["maxLive", 1, 20],
     ["spreadPerDay", 0, 5],
+    ["spreadStock", 0, 6],
     ["spreadJudgeDays", 1, 14],
     ["spreadHitPlays", 1, 100_000],
     ["spreadHitShares", 0, 100_000], // 0 ならシェアは当たりの線に使わない（12/17 に運営者が決めた）
