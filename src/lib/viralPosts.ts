@@ -369,6 +369,17 @@ export const VIRAL_QUERIES_EN = [
   "(quiz OR \"personality test\" OR generator OR \"what's your\" OR \"which one are you\") (\"I made\" OR \"I built\" OR \"try it\" OR \"my result\") -is:retweet -is:reply lang:en",
 ];
 
+// ゲームの公開の投稿だけを読むときの言葉（設定の viralGameOnly。12/23 に運営者が決めた）
+// 外の読み取りサービス（1回0.1円ほど）がなくなり、X の公式は読んだ投稿1件ごとに $0.005 かかる。全部の言葉で読むと1回約1,050円になるので、
+// 「広がる」の材料になるゲームの公開の投稿だけに絞る（「欲しい」の声も読まない）。見込みは1回200〜300円
+export const VIRAL_GAME_QUERIES = [
+  VIRAL_QUERIES[3],
+  "(ゲーム OR 遊べる OR 遊んで) (url:github.io OR url:vercel.app OR url:netlify.app OR url:pages.dev OR url:unityroom.com OR url:itch.io OR url:freem.ne.jp) -is:retweet -is:reply lang:ja",
+];
+export const VIRAL_GAME_QUERIES_EN = [VIRAL_QUERIES_EN[1]];
+// 設定に合わせた、検索の言葉
+export const viralQueriesFor = (s: { viralGameOnly: boolean }) => (s.viralGameOnly ? { ja: VIRAL_GAME_QUERIES, en: VIRAL_GAME_QUERIES_EN, wants: false } : { ja: VIRAL_QUERIES, en: VIRAL_QUERIES_EN, wants: true });
+
 // 取り込む下限（いいね）と、言葉ごとに取り込む最大の件数（反応の大きい順）
 // 前は「いいね50以上」の固い線だったが、生まれたばかりの投稿ではほとんど超えず、0件の日が続いた
 export const VIRAL_MIN_LIKES = 20;
@@ -378,10 +389,11 @@ export const VIRAL_PICKS = { ja: 7, en: 3 } as const;
 
 // 1回の検索（話題の投稿と「欲しい」の声）で読む投稿の数。X の API は、読んだ投稿1件ごとに費用がかかる
 // 1回の検索の費用の目安（円。読み取り先の1件の値段で見積もる。画面に出す）
-export const searchYen = (s: { viralPerQuery: number; wantsPerQuery: number; usdJpy?: number }) => Math.max(1, Math.round(searchReads(s) * searchReadCostUsd() * (s.usdJpy ?? 150)));
+export const searchYen = (s: { viralPerQuery: number; wantsPerQuery: number; viralGameOnly: boolean; usdJpy?: number }) => Math.max(1, Math.round(searchReads(s) * searchReadCostUsd() * (s.usdJpy ?? 150)));
 
-export function searchReads(s: { viralPerQuery: number; wantsPerQuery: number }): number {
-  return (VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length) * s.viralPerQuery + (s.wantsPerQuery > 0 ? WANT_QUERIES.length * s.wantsPerQuery : 0);
+export function searchReads(s: { viralPerQuery: number; wantsPerQuery: number; viralGameOnly: boolean }): number {
+  const q = viralQueriesFor(s);
+  return (q.ja.length + q.en.length) * s.viralPerQuery + (q.wants && s.wantsPerQuery > 0 ? WANT_QUERIES.length * s.wantsPerQuery : 0);
 }
 
 type Found = { id: string; score: number; likes: number };
@@ -402,10 +414,11 @@ export async function searchViral(since: string, until?: string): Promise<{ read
       const m = p.public_metrics;
       return m ? [{ id: p.id, likes: m.like_count, score: m.like_count + (m.bookmark_count ?? 0) * 2 + m.retweet_count * 3 }] : [];
     });
-    const ja = await searchEach(VIRAL_QUERIES, s.viralPerQuery, since, (n) => { read += n; }, until);
+    const q = viralQueriesFor(s);
+    const ja = await searchEach(q.ja, s.viralPerQuery, since, (n) => { read += n; }, until);
     costs.push(...ja.costs);
     // 日本語の検索が途中で失敗したら、英語は読まない（回数の上限などで続けて失敗するため）
-    const en = ja.error ? { posts: [] as XSearchPost[], error: undefined, costs: [], note: undefined } : await searchEach(VIRAL_QUERIES_EN, s.viralPerQuery, since, (n) => { read += n; }, until);
+    const en = ja.error ? { posts: [] as XSearchPost[], error: undefined, costs: [], note: undefined } : await searchEach(q.en, s.viralPerQuery, since, (n) => { read += n; }, until);
     costs.push(...en.costs);
     const note = ja.note ?? en.note;
     if (note) logEvent(null, "system", "viral-error", note);
@@ -456,6 +469,8 @@ async function searchAllOnce(): Promise<SearchResult> {
       }
     }
     if (v.error) return { read: v.read, added: v.added, wants: 0, wantsError: `話題の投稿の検索が途中で失敗したため、読みませんでした（${v.error}）` };
+    // ゲームの投稿だけを読む設定では、「欲しい」の声は読まない（12/23 に運営者が決めた）
+    if (!viralQueriesFor(s).wants) return { read: v.read, added: v.added, wants: 0 };
     // 声を使う回（役に立つ・需要を確かめる）を今日作れず、まだ渡していない声が残っているなら、「欲しい」の声は読まない（話題の投稿の検索は変えない）
     const wantsPause = wantsSearchPause();
     if (wantsPause) {
