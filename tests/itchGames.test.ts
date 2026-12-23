@@ -21,8 +21,8 @@ test("itch.io の一覧: 題名・ゲームのページ・サムネイル・説�
   assert.equal(xs[0].image, "https://img.itch.zone/abc/1.png");
   assert.equal(xs[0].description, "A tiny game 1");
   assert.equal(xs[1].image, null, "ほかの所の画像は取らない");
-  // 大人向けの作品は入れない
-  const adult = item(9).replace("A <b>tiny</b> game 9", "18+ Yandere romance");
+  // 大人向けの作品は入れない（説明の後ろのほうにある印も見る）
+  const adult = item(9).replace("A <b>tiny</b> game 9", `${"long text ".repeat(40)} 18+ Yandere romance`);
   assert.deepEqual(parseItchFeed(feed([adult, item(10)]), "高評価").map((x) => x.link), ["https://dev10.itch.io/game-10"]);
 });
 
@@ -45,10 +45,15 @@ test("itch.io を読む: 一覧ごとに上から決まった数まで、まだ�
   // 2回目は、同じゲームを入れ直さない（消した見本も入れ直さない）
   db().prepare("UPDATE game_refs SET status = 'deleted' WHERE source = 'itch' AND url = 'https://dev1.itch.io/game-1'").run();
   assert.equal((await readItchGames({ get })).added, 2, "1つ目の一覧の残りの2件だけ");
-  // 一覧を読めなくても止めず、理由を返す
+  // 一覧を読めなくても止めず、理由を返す。1つも読めなかったら、前回の日時を進めない
+  const lastBefore = getSettings().lastItchRead;
   const bad = await readItchGames({ get: async () => new Response("no", { status: 503 }) });
   assert.equal(bad.added, 0);
   assert.match(bad.error ?? "", /読めませんでした（503）/);
+  assert.equal(getSettings().lastItchRead, lastBefore);
+  // 大きすぎる一覧は読まない
+  const big = await readItchGames({ get: async () => new Response("x".repeat(2_100_000), { status: 200 }) });
+  assert.match(big.error ?? "", /大きすぎて読みませんでした/);
 });
 
 test("itch.io を読む: 週1回・設定でオフにできる。アイデア出しには、タグを付けたものだけを渡す", async () => {
@@ -57,11 +62,11 @@ test("itch.io を読む: 週1回・設定でオフにできる。アイデア出
   try {
     saveSettings({ itchRead: false, lastItchRead: "" });
     const before = db().prepare("SELECT COUNT(*) FROM events WHERE kind = 'game-ref-itch'").pluck().get() as number;
-    await maybeReadItch();
+    maybeReadItch();
     assert.equal(db().prepare("SELECT COUNT(*) FROM events WHERE kind = 'game-ref-itch'").pluck().get(), before, "オフなら読まない");
     // 前に読んでから7日たっていなければ読まない
     saveSettings({ itchRead: true, lastItchRead: new Date().toISOString() });
-    await maybeReadItch();
+    maybeReadItch();
     assert.equal(db().prepare("SELECT COUNT(*) FROM events WHERE kind = 'game-ref-itch'").pluck().get(), before);
     // アイデア出しの材料
     db().prepare("DELETE FROM game_refs").run();

@@ -460,48 +460,89 @@ export async function tagGameRef(r: Pick<GameRef, "id" | "source" | "url" | "tit
 
 // itch.io の人気・高評価のブラウザゲームを読み、まだ棚にないものを入れる（12/23 に運営者が決めた。itchGames.ts）
 // 一覧のサムネイルを1枚取って入れ、タグ付けは取り込みの順番待ちで行う（サムネイルが取れなければ、ゲームのページの最初の画面を撮る）
-// 消した見本も行は残るので、同じゲームは入れ直さない
+// サムネイルは先に取ってから、行を入れるのと画像を書くのを同じ書き込みにする（入れた行を、画像を書く前に順番待ちが拾わないように。PR #522 の ai-review の指摘）
+// 消した見本も行は残るので、同じゲームは入れ直さない。同時に1つだけ動かす
+const gi = globalThis as unknown as { __aiLabItchReading?: boolean; __aiLabItchTriedAt?: number };
 export async function readItchGames(deps: { get?: (url: string) => Promise<Response> } = {}): Promise<{ added: number; read: number; error?: string }> {
-  const get = deps.get ?? ((u: string) => fetch(u, { headers: { "User-Agent": "ai-product-lab (game refs)" }, redirect: "error", signal: AbortSignal.timeout(20_000) }));
+  if (gi.__aiLabItchReading) return { added: 0, read: 0, error: "いま読んでいる途中です" };
+  gi.__aiLabItchReading = true;
+  gi.__aiLabItchTriedAt = Date.now();
+  try {
+    return await readItchOnce(deps.get ?? ((u: string) => fetch(u, { headers: { "User-Agent": "ai-product-lab (game refs)" }, redirect: "error", signal: AbortSignal.timeout(20_000) })));
+  } finally {
+    gi.__aiLabItchReading = false;
+  }
+}
+// 本文を、上限の大きさまで読む（超えたら読むのをやめて null。PR #522 の ai-review の指摘）
+async function readTextCapped(res: Response, max: number): Promise<string | null> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+async function readItchOnce(get: (url: string) => Promise<Response>): Promise<{ added: number; read: number; error?: string }> {
   let added = 0;
   let read = 0;
+  let feedsOk = 0;
   const errors: string[] = [];
+  const known = db().prepare("SELECT 1 FROM game_refs WHERE url = ?");
   for (const f of ITCH_FEEDS) {
     try {
       const res = await get(f.url);
-      const text = res.ok ? await res.text() : "";
-      if (!res.ok || text.length > ITCH_FEED_BYTES_MAX) {
-        errors.push(`${f.label}: 読めませんでした（${res.status}）`);
+      const text = res.ok ? await readTextCapped(res, ITCH_FEED_BYTES_MAX) : null;
+      if (text === null) {
+        if (res.ok) errors.push(`${f.label}: 大きすぎて読みませんでした`);
+        else errors.push(`${f.label}: 読めませんでした（${res.status}）`);
+        await res.body?.cancel().catch(() => {});
         continue;
       }
+      feedsOk++;
       const items = parseItchFeed(text, f.label);
       read += items.length;
       let took = 0;
       for (const it of items) {
         if (took >= ITCH_PER_FEED) break;
+        if (known.get(it.link)) continue;
+        const img = it.image ? await get(it.image).then((x) => readImage(x)).catch(() => null) : null;
+        const kind = img ? imageKindOf(img.body) : null;
+        // ここから下は await がないので、行を入れてから画像を書くまでの間に、順番待ちが拾うことはない
         const ins = db().prepare("INSERT OR IGNORE INTO game_refs (source, url, title) VALUES ('itch', ?, ?)").run(it.link, `${it.title}（itch.io・${f.label}）`.slice(0, 120));
         if (!ins.changes) continue;
         const id = Number(ins.lastInsertRowid);
+        if (img && kind) db().prepare("UPDATE game_refs SET shots = ? WHERE id = ?").run(JSON.stringify([saveShot(id, 0, kind, img.body)]), id);
         took++;
         added++;
-        if (!it.image) continue;
-        const img = await get(it.image).then((x) => readImage(x)).catch(() => null);
-        const kind = img ? imageKindOf(img.body) : null;
-        if (img && kind) db().prepare("UPDATE game_refs SET shots = ? WHERE id = ? AND status = 'queued'").run(JSON.stringify([saveShot(id, 0, kind, img.body)]), id);
       }
     } catch (e) {
       errors.push(`${f.label}: ${(e instanceof Error ? e.message : String(e)).slice(0, 100)}`);
     }
   }
-  saveSettings({ lastItchRead: new Date().toISOString() });
-  logEvent(null, "system", "game-ref-itch", `itch.io の人気・高評価のブラウザゲームを読み、${read}件から${added}件を見本の棚に入れました${errors.length ? `（${errors.join(" / ")}）` : ""}`);
+  // 1つも一覧を読めなかったときは、前回の日時を進めない（次の見回りで、時間をあけて試し直す。PR #522 の ai-review の指摘）
+  if (feedsOk > 0) saveSettings({ lastItchRead: new Date().toISOString() });
+  logEvent(null, "system", "game-ref-itch", feedsOk > 0
+    ? `itch.io の人気・高評価のブラウザゲームを読み、${read}件から${added}件を見本の棚に入れました${errors.length ? `（${errors.join(" / ")}）` : ""}`
+    : `itch.io の一覧を読めませんでした（${errors.join(" / ")}）。時間をあけて試し直します`);
   if (added) void processGameRefQueue();
   return { added, read, error: errors.length ? errors.join(" / ") : undefined };
 }
 
 // 週1回（前に読んだ日から ITCH_EVERY_DAYS 日ごと）の朝6時以降に、itch.io を読む（見回りから呼ぶ。設定 itchRead・緊急停止で止める）
-export async function maybeReadItch(now = Date.now()): Promise<void> {
+// 一覧を読めなかったときは、ITCH_RETRY_MIN 分あけて試し直す。見回りを待たせないよう、読むのは裏で進める（PR #522 の ai-review の指摘）
+export const ITCH_RETRY_MIN = 60;
+export function maybeReadItch(now = Date.now()): void {
   const s = getSettings();
   if (!s.itchRead || s.killSwitch || !searchDue(s.lastItchRead, ITCH_EVERY_DAYS, now)) return;
-  await readItchGames();
+  if (gi.__aiLabItchTriedAt && now - gi.__aiLabItchTriedAt < ITCH_RETRY_MIN * 60_000) return;
+  void readItchGames().catch((e) => logEvent(null, "system", "game-ref-error", `itch.io を読む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
 }

@@ -167,7 +167,7 @@ async function tickNow() {
   }
   // itch.io の人気・高評価のブラウザゲームを、週1回棚に入れる（止めるかどうかは maybeReadItch の中で決める。12/23 に運営者が決めた）
   try {
-    await maybeReadItch();
+    maybeReadItch();
   } catch (e) {
     logEvent(null, "system", "game-ref-error", `itch.io を読む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }

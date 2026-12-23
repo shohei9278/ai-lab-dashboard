@@ -33,12 +33,12 @@ export function parseItchFeed(xml: string, feed: string): ItchItem[] {
     const link = decode(tag(b, "link")).split(/[?#]/)[0];
     if (!/^https:\/\/[a-z0-9][a-z0-9-]*\.itch\.io\/[a-z0-9][a-z0-9_-]*\/?$/i.test(link)) continue;
     const image = decode(tag(b, "imageurl"));
-    const title = decode(tag(b, "plainTitle") || tag(b, "title")).replace(/\s+/g, " ").trim().slice(0, 120);
-    const description = decode(decode(tag(b, "description")).replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim().slice(0, 200);
+    const title = decode(tag(b, "plainTitle") || tag(b, "title")).replace(/\s+/g, " ").trim();
+    const description = decode(decode(tag(b, "description")).replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
     if (!title) continue;
-    // 大人向けの作品は入れない（高評価の一覧に「18+」の作品が混ざる）
+    // 大人向けの作品は入れない（高評価の一覧に「18+」の作品が混ざる）。切り詰める前の全文で見る（PR #522 の ai-review の指摘）
     if (ADULT.test(`${title} ${description}`)) continue;
-    out.push({ title, link: link.replace(/\/$/, ""), image: /^https:\/\/img\.itch\.zone\/[^\s"<>]+$/.test(image) ? image : null, description, feed });
+    out.push({ title: title.slice(0, 120), link: link.replace(/\/$/, ""), image: /^https:\/\/img\.itch\.zone\/[^\s"<>]+$/.test(image) ? image : null, description: description.slice(0, 200), feed });
   }
   return out;
 }

@@ -92,11 +92,17 @@ export function ReadItchNow() {
         onClick={async () => {
           setBusy(true);
           setMsg(null);
-          const res = await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "itch" }) });
-          const data = (await res.json().catch(() => ({}))) as { added?: number; read?: number; error?: string };
-          setBusy(false);
-          setMsg(res.ok ? `${data.read ?? 0}件を読み、${data.added ?? 0}件を棚に入れました（タグ付けは裏で進みます）${data.error ? `（${data.error}）` : ""}` : data.error ?? "読めませんでした");
-          refresh();
+          // 通信に失敗しても、ボタンを押せる状態に戻す（PR #522 の ai-review の指摘）
+          try {
+            const res = await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "itch" }) });
+            const data = (await res.json().catch(() => ({}))) as { added?: number; read?: number; error?: string };
+            setMsg(res.ok ? `${data.read ?? 0}件を読み、${data.added ?? 0}件を棚に入れました（タグ付けは裏で進みます）${data.error ? `（${data.error}）` : ""}` : data.error ?? "読めませんでした");
+            refresh();
+          } catch {
+            setMsg("通信に失敗しました。もう一度押してください");
+          } finally {
+            setBusy(false);
+          }
         }}
       >
         {busy ? "読んでいます…" : "itch.io を今すぐ読む"}
