@@ -1114,7 +1114,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "oshi", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "oshi_decided_at", "TEXT"], // 推しを、運営者が作ると決めた時刻（UTC）。日・週の件数は、この時刻に作ったものとして数える // 案を選ぶルーティンの推しで、運営者が作ると決める前の案件（作れる件数・判断待ちの上限に数えない。selectRoutine.ts）
   ["projects", "moment", "TEXT"], // 設計書で決めた売りの瞬間（JSON。「広がる」のツールだけ。公開前の確かめに使う。lookCheck.ts の Moment）
-  ["projects", "fun_place", "TEXT"], // アイデアのときに割り当てた面白さの置き場（funTraits.ts の FUN_PLACES のキー。「広がる」の案だけ。設計書に渡す）
+  ["projects", "fun_place", "TEXT"],
+  ["projects", "game_ref_ids", "TEXT"], // 設計書と公開前の見た目の確かめに見せる、ゲームの見本の棚の見本（JSON の番号の配列。最初に選んだものを使い続ける。gameRefs.ts の gameRefsFor。12/23 に運営者が決めた） // アイデアのときに割り当てた面白さの置き場（funTraits.ts の FUN_PLACES のキー。「広がる」の案だけ。設計書に渡す）
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）
   ["viral_posts", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない投稿を先に渡す（viralPosts.ts の ideaViral）
   ["viral_posts", "page_shot", "INTEGER"], // 1 = 本文のリンク先の画面を撮って、まとめの AI に見せた / 0 = 撮れなかった・リンクがない / 空 = 撮る前に読んだ投稿（裏で撮り直す）。アイデア出しには 1 だけ渡す
@@ -1592,6 +1593,7 @@ export type ProjectRow = {
   oshi: number; // 案を選ぶルーティンの推しで、運営者が決める前（1）
   oshi_decided_at: string | null;
   fun_place: string | null; // アイデアのときに割り当てた面白さの置き場（funTraits.ts）
+  game_ref_ids?: string | null; // 見せるゲームの見本（gameRefs.ts の gameRefsFor）
   fun_tags: string | null; // 面白さの置き場・見た目の作り込み・型（JSON。viralTrends.ts）
   published_at: string | null;
   publish_at: string | null; // 予約した公開の時刻（UTC）
