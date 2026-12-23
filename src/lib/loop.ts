@@ -1,6 +1,6 @@
 import { sliceText } from "./wellFormed";
 import { markSeen } from "./materials";
-import { aiPublishTimeOnDay, spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
+import { SPREAD_STOCK_UNTIL_HOUR, aiPublishTimeOnDay, jstHourAt, spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -738,26 +738,80 @@ export function spreadMadeToday(): number {
     .filter((p) => seriesParentOf(p.ai_reason) === null).length;
 }
 
-// 「広がる」の新しい作品を作らない日が続いたら、休む・予算のペース・枠・承認待ちを越えて1件作る（12/16 に運営者が決めた）
-// 直近14日で、毎日の自動実行が「広がる」を作ったのは5日だけだった（朝会の休み6日・予算のペース2日・枠が満杯1日）
-export const SPREAD_IDLE_FORCE_DAYS = 2;
-// 「広がる」の新しい作品（シリーズを除く。作ると決めていない推しも除く）を作っていない日数（今日の前の日まで。today: 日本時間の今日）。一度も作っていなければ大きな数
-// 「広がる」に公開待ち（作っている途中・公開の判断待ち・公開の予約。シリーズも含む）があるあいだは数えない（0）。
-// 公開待ちが全部なくなったら、最後に公開した日（シリーズも含む）・公開せずに見送った日・最後に作った日のいちばん遅い日から数え直す（12/17 に運営者が決めた。
-// 公開待ちの作品があるなら、新しく作らなくても出すものは途切れない。予算のペースを越えて作り、運営者の公開前の確認を詰まらせないように）
-export function spreadIdleDays(today = jstToday()): number {
-  const waiting = db().prepare("SELECT 1 FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND stage IN ('idea', 'lp', 'deciding') AND published_at IS NULL LIMIT 1").get();
-  if (waiting) return 0;
-  const rows = db().prepare("SELECT ai_reason, date(COALESCE(oshi_decided_at, created_at), '+9 hours') AS day FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' ORDER BY day DESC").all() as { ai_reason: string | null; day: string }[];
-  const published = db().prepare("SELECT date(published_at, '+9 hours') FROM projects WHERE demo = 0 AND aim = 'spread' AND published_at IS NOT NULL").pluck().all() as string[];
-  // 公開せずに公開待ちでなくなった（見送り・お休みにした）日。見送った日を残す欄はないので、最後に更新した日で見る（遅めに出るだけで、早く作ることはない。PR #463 の ai-review の指摘）
-  const ended = db().prepare("SELECT date(updated_at, '+9 hours') FROM projects WHERE demo = 0 AND oshi = 0 AND aim = 'spread' AND published_at IS NULL AND stage IN ('killed', 'hold')").pluck().all() as string[];
-  const days = [...rows.filter((r) => seriesParentOf(r.ai_reason) === null).map((r) => r.day), ...published, ...ended];
-  if (days.includes(today)) return 0;
-  const last = days.filter((d) => d < today).sort().at(-1);
-  if (!last) return 999;
-  return Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${last}T00:00:00Z`)) / 86_400_000) - 1;
+// 「広がる」は、在庫を見て作る（12/23 に運営者が決めた）。毎日19時に1件出すので、まだ公開していない作品が目安（設定の spreadStock）より少なければ、足りない分を作る
+// 前は、毎朝のアイデア出しで、予算の日割り・1日の上限の中で作り、作らない日が2日続いたら1件作っていた（12/16〜）。公開待ちが1件でもあると作らず、
+// 予算の日割りで止まった 12/23 は、在庫が #108 の1件だけなのに作らなかった
+// 在庫に数えるもの: 19時の予約待ち（当たりのシリーズで、元の作品が落ち始めた・7日目で時刻が決まったものを含む）・公開の承認待ち・作っている途中（チェック・直しを含む）
+// 数えないもの: 当たりのシリーズで、元の作品が落ち始めるまで待つもの（いつ出るか分からない）・人の作業待ち・仕組み待ち・まだ作ると決めていない推し・見送り・撤退・お休み
+export type SpreadStock = { reserved: { id: number; at: string }[]; approval: number[]; making: number[]; total: number; selecting: boolean };
+export function spreadStock(): SpreadStock {
+  const rows = db().prepare(`SELECT p.id, p.ai_reason, p.publish_at, p.publish_at_reason FROM projects p WHERE p.demo = 0 AND p.oshi = 0 AND p.aim = 'spread' AND p.published_at IS NULL AND p.public_slug IS NULL
+      AND p.stage IN ('idea', 'lp', 'deciding') AND NOT (${NEEDS_WAIT_SQL}) AND NOT (p.missing IS NOT NULL AND p.stage = 'idea') ORDER BY COALESCE(p.publish_at, '9999'), p.id`).all() as
+    { id: number; ai_reason: string | null; publish_at: string | null; publish_at_reason: string | null }[];
+  const pendingPublish = new Set(db().prepare("SELECT project_id FROM approvals WHERE kind = 'publish' AND status = 'pending'").pluck().all() as number[]);
+  const today = jstToday();
+  const fell = (parent: number) => startedFalling(parent, today) !== null;
+  const out: SpreadStock = { reserved: [], approval: [], making: [], total: 0, selecting: false };
+  for (const r of rows) {
+    if (r.publish_at) {
+      if (r.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) continue;
+      out.reserved.push({ id: r.id, at: r.publish_at });
+    } else {
+      // 当たりの次の作品は、承認しても元が落ち始めるまで待つので、毎日の在庫に数えない。元がもう落ち始めていれば、承認したらすぐ予約が入るので数える（PR #521 の ai-review の指摘）
+      const parent = nextWorkParentOf(r.ai_reason);
+      if (parent !== null && !fell(parent)) continue;
+      if (pendingPublish.has(r.id)) out.approval.push(r.id);
+      else out.making.push(r.id);
+    }
+  }
+  out.total = out.reserved.length + out.approval.length + out.making.length;
+  // 案を選ぶルーティンが選んでいる途中（選んだ案は、そのあと作り始める。待つ間に、在庫を足すアイデア出しを重ねないように）
+  out.selecting = !!db().prepare("SELECT 1 FROM select_jobs WHERE status IN ('waiting', 'chosen', 'fallback', 'finishing') LIMIT 1").get();
+  return out;
 }
+// 在庫を足すのを止める条件（アイデア出しを始めるときと、案件にする直前の両方で見る。時間・試す間隔は、始めるときだけ見る。PR #521 の ai-review の指摘）
+export function spreadStockStopped(s = getSettings()): string | null {
+  if (s.killSwitch) return "緊急停止中";
+  if (!s.dailyEnabled) return "毎日の自動実行がオフ";
+  const w = aimWeightsOf(s);
+  if (!(w.spread > 0) && AIM_KEYS.some((a) => w[a] > 0)) return "「広がる」の配分が0";
+  if (!budgetState().creativeOk) return "今月の予算の上限に近い";
+  return null;
+}
+// 在庫を足すために、今作ってよい「広がる」の数と、作らない理由
+// 当たりの兆しで集中する日（hot）は、在庫が0のときだけ1件作る（12/23 に運営者が決めた。在庫が1件以上あれば、今までどおり休む）
+// 朝会が休むと決めた日（paused）は、設定の「休む日も『広がる』は作る」（spreadOnPause）がオンなら作る
+export function spreadStockRoom(o: { hot: boolean; paused: boolean }, st = spreadStock()): { n: number; why: string | null; stock: SpreadStock } {
+  const s = getSettings();
+  const no = (why: string) => ({ n: 0, why, stock: st });
+  if (s.spreadStock <= 0) return no("「広がる」の在庫の目安が0なので、自動では作らない");
+  const need = s.spreadStock - st.total;
+  if (need <= 0) return no(`「広がる」の在庫（まだ公開していない作品）が${st.total}件で、目安の${s.spreadStock}件に届いている`);
+  if (o.paused && !s.spreadOnPause) return no("今日の計画で新しい案件づくりを休むと決めた（設定で、休む日は「広がる」も作らない）");
+  if (o.hot && st.total > 0) return no(`当たりの兆しで集中する日で、「広がる」の在庫が${st.total}件ある`);
+  // 兆しの日に作るのは、その日1件まで（作った1件を見送って在庫がまた0になっても、同じ日に2件目は作らない。PR #521 の ai-review の指摘）
+  if (o.hot && spreadMadeToday() > 0) return no("当たりの兆しで集中する日で、今日はもう「広がる」を1件作った");
+  const room = spreadRoom({ daily: true });
+  if (room <= 0) return no(autoSettings().spreadPerDay ? `今日の「広がる」は、もう1日の上限（${autoSettings().spreadPerDay}件）まで作った` : "「広がる」は、毎日の自動では作らない設定");
+  return { n: Math.min(need, room, o.hot ? 1 : Infinity), why: null, stock: st };
+}
+// 在庫の1行（案件の一覧の「ゲーム（広がる）」・朝会の材料。運営者も AI も同じ数字を見る）
+export function spreadStockLine(st = spreadStock()): string {
+  const next = st.reserved[0];
+  return `${next ? `次の公開: #${next.id}（${jstLabel(fromDbTime(next.at))}）` : "次の公開: まだない"} ／ 予約待ち ${st.reserved.length}件・承認待ち ${st.approval.length}件・作っている途中 ${st.making.length}件（在庫 ${st.total}件・目安 ${getSettings().spreadStock}件）`;
+}
+// 今の朝会の決め（休む日・当たりの兆しの日）で、作ってよい数（案件にする直前の見直しにも使う）
+// 止める条件（spreadStockStopped）も見る（ルーティンの答えを待つ間に、自動実行をオフにした・緊急停止した などのとき、作らない）
+export function spreadStockRoomNow(): ReturnType<typeof spreadStockRoom> {
+  const stopped = spreadStockStopped();
+  if (stopped) return { n: 0, why: stopped, stock: spreadStock() };
+  const paused = planPausesNew();
+  return spreadStockRoom({ hot: paused ? planPausedForHot() : false, paused: !!paused });
+}
+// 在庫を足すアイデア出しで、1日に試す回数・間隔（時間の終わりは publishSchedule.ts の SPREAD_STOCK_UNTIL_HOUR）
+export { SPREAD_STOCK_UNTIL_HOUR };
+export const SPREAD_STOCK_TRIES = 3;
+export const SPREAD_STOCK_GAP_MIN = 60;
 
 // ねらいごとの、新しい案件を作れない理由（作れるねらいは入らない）
 // 「広がる」は、毎日の自動アイデア出しのときだけ1日の上限を見る（人が頼んだときは止めない）。ほかのねらいは、集客中の上限
@@ -792,10 +846,8 @@ export function spreadRoom({ daily = false } = {}): number {
 // 会議の間（1〜2分）にお休みの案件を集客に戻すなどして上限が変わることがあるので、会議の前の確かめだけに頼らない
 // 「広がる」は、作ったばかりの案件（まだ集客中ではない）も数えるよう、確かめ直した時点の残りの件数を、作るたびに減らす
 // 落ちてきた当たりのシリーズ（reason の最初の #番号 がその当たり）は、「広がる」の上限・1日の上限とは別に、当たり1件につき1件だけ通す（hitSeries.ts。12/15 に運営者が決めた）
-// force: 「広がる」を作らない日が続いた日（spreadIdleDays）。「広がる」を1件だけ、枠・1日の上限を越えて通す
-export function createGate({ daily = false, force = false } = {}): (aim: Aim, reason?: string | null) => string | null {
+export function createGate({ daily = false } = {}): (aim: Aim, reason?: string | null) => string | null {
   let room = spreadRoom({ daily });
-  let forced = force ? 1 : 0;
   // 毎日の自動のアイデア出しのときだけ（運営者が手で出すときは、特別扱いしない。PR #440 の ai-review の指摘）
   const series = new Set(daily ? seriesDue(jstToday()).filter((d) => d.kind === "series").map((d) => d.id) : []);
   const used = new Set<number>();
@@ -813,10 +865,6 @@ export function createGate({ daily = false, force = false } = {}): (aim: Aim, re
         used.add(parent);
         return null;
       }
-    }
-    if (aim === "spread" && forced > 0) {
-      forced--;
-      return null;
     }
     const late = aimBlocks({ daily })[aim] ?? (aim === "spread" && room <= 0 ? "今回作ってよい「広がる」の件数に達しています" : undefined);
     if (late) return late;
@@ -5543,10 +5591,6 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     if (!force && s.lastDailyRun === today()) return { ran: false, message: "今日はもう実行済みです", projectIds: [] };
 
     expireStale(s.staleDays);
-    // 「広がる」を作らない日が続いたら、今日は「広がる」だけを1件、朝会の休み・予算のペース・枠・承認待ちを越えて作る（12/16 に運営者が決めた。月の予算の上限と緊急停止では止める）
-    const idle = spreadIdleDays();
-    const spreadForce = idle >= SPREAD_IDLE_FORCE_DAYS && (aimWeightsOf(s).spread > 0 || AIM_KEYS.every((a) => !(aimWeightsOf(s)[a] > 0)));
-    const FORCE_WHY = `「広がる」の新しい作品を作らない日が${idle >= 999 ? "ずっと" : `${idle}日`}続いたので、今日は「広がる」だけを1件作る`;
     // デモ案件の承認待ちは数えない
     const pending = (db()
       // 案を選ぶルーティンの推し（運営者が見るだけの判断待ち・上限なし）は数えない（selectRoutine.ts）
@@ -5554,18 +5598,16 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
       .get() as { n: number }).n;
     // 育てる段階に入った案件は数えない（うまくいった案件があっても、新しいアイデアは止めない）
     // 「広がる」の案件は別に数え、上限に達したねらいだけを出さない（全部のねらいが作れないときだけ休む）
-    if (pending >= s.maxPending && !spreadForce) return skip(`承認待ちが${pending}件たまっているため、アイデア出しを休みました（上限${s.maxPending}件）`);
+    if (pending >= s.maxPending) return skip(`承認待ちが${pending}件たまっているため、アイデア出しを休みました（上限${s.maxPending}件）`);
     const live = liveCounts().normal;
     const blocks = aimBlocks({ daily: true });
+    // 「広がる」は、毎朝のアイデア出しでは作らず、在庫を見て別に作る（runSpreadStock。12/23 に運営者が決めた）
+    blocks.spread = SPREAD_BY_STOCK;
     // 今の流入で、判断の基準まで届けられる件数（「広がる」は自分の投稿で広がるかを見るので、ここでは数えない）
     const cap = trafficCapacity();
     if (live < s.maxLive && live >= cap.projects) {
       const why = `直近7日の訪問は1日あたり約${cap.perDay}人で、集客中の${live}件を${cap.days * 2}日のうちに判断の基準（${cap.visits}人）まで届けられる見込みがない（今の流入で育てられるのは${cap.projects}件まで）`;
       for (const a of AIM_KEYS) if (a !== "spread") blocks[a] = why;
-    }
-    if (spreadForce) {
-      for (const a of AIM_KEYS) if (a !== "spread") blocks[a] = FORCE_WHY;
-      delete blocks.spread;
     }
     const weights = aimWeightsOf(s);
     const used = AIM_KEYS.filter((a) => weights[a] > 0);
@@ -5574,8 +5616,7 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     // この時点の休む理由と決まりを残す（日報は、日報を書く時点の設定や、作り直したあとの計画ではなく、これを読む）
     // 休まない日も「休まない」として残す。止まった実行は、先に進んだ実行の記録を上書きしない（plan.ts の recordPauseRule）
     const pauseRule = { reason: paused, spread_on_pause: s.spreadOnPause, hot: paused ? planPausedForHot() : false };
-    if (paused && spreadForce) recordPauseRule({ ...pauseRule, passed: true });
-    else if (paused) {
+    if (paused) {
       const r = pausedDaily(paused, { spreadOnPause: s.spreadOnPause, blocks, used, hot: pauseRule.hot });
       recordPauseRule({ ...pauseRule, passed: !("skip" in r) });
       if ("skip" in r) return skip(r.skip);
@@ -5585,24 +5626,22 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     // 月の予算のペースに合わせて、今日新しく作る案件の数を決める（1件ごとの作り方は変えない）
     const b = budgetState();
     if (!b.creativeOk) return skip(`今月の予算の${Math.round((b.creativeCap / b.budget) * 100)}%を使ったため、新しい案件は休みました（残りはSNSの投稿と判断に使います）`);
-    if (b.newToday === 0 && !spreadForce) return skip(`予算のペースを守るため、今日は新しい案件を休みました（今日使える額 約${Math.round(b.allowanceToday)}円・1件 約${Math.round(b.perProject)}円）`);
+    if (b.newToday === 0) return skip(`予算のペースを守るため、今日は新しい案件を休みました（今日使える額 約${Math.round(b.allowanceToday)}円・1件 約${Math.round(b.perProject)}円）`);
     // ほかのアイデア出しが動いていたら、今回は見送って次の確認（5分後）に回す（実行済みの印は付けない）
     const busy = ideaRunning();
     if (busy) return { ran: false, message: `いま「${busy}」が動いているため、終わってから実行します`, projectIds: [] };
     const exclude = Object.keys(blocks) as Aim[];
     if (exclude.length) logEvent(null, "system", "daily", `毎日の自動実行: 今日は ${exclude.map((a) => AIMS[a].label).join("・")} を出しません（${[...new Set(Object.values(blocks))].join("。")}）`);
-    if (spreadForce) logEvent(null, "system", "spread-force", `毎日の自動実行: ${FORCE_WHY}（朝会の休み・予算のペース・「広がる」の枠・承認待ちを越える。12/16 に運営者が決めた）`);
-    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, spreadForce ? 1 : b.newToday, false, { exclude, spreadRoom: spreadForce ? 1 : spreadRoom({ daily: true }), series: seriesDue(jstToday()).filter((d) => d.kind === "learn"), champion: true, challenge: true }));
+    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, b.newToday, false, { exclude, spreadRoom: 0, series: seriesDue(jstToday()).filter((d) => d.kind === "learn"), champion: true, challenge: true }));
     if (!candidates.length) return skip("どのAIからもアイデアを得られなかったため休みました");
     // 案を選ぶルーティンにつながっていれば、3社の点の高い案を調べ、直し、付け直してもらってから案件にする（selectRoutine.ts。12/13 に運営者が決めた）
     // 答えが来たら（来なければ3社の点で）、見回りが案件にする。休む決まりは、そのときに案件ごとに残す
-    // 「広がる」を越えて作る日は、ルーティンに選ばせずに作る（ルーティンの答えを待つ間に、枠の門で止まらないように）
-    if (scoring && kept.length && selectRoutineOn() && !spreadForce) {
+    if (scoring && kept.length && selectRoutineOn()) {
       queueSelectJob({ origin: "daily", theme: "", daily: true, candidates, kept: kept.map((c) => c.label), pauseRule }, scoring);
       saveSettings({ lastDailyRun: today() });
       return { ran: true, message: `${candidates.length}件の候補から案件にする${kept.length}件を、クラウドの Claude Code（ルーティン「案を選ぶ」）に調べて選んでもらいます`, projectIds: [] };
     }
-    const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "daily", theme: "", daily: true, wait: true, force: spreadForce });
+    const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "daily", theme: "", daily: true, wait: true });
     logSkippedIdeas(candidates, kept.map((c) => c.id));
     // 作った案件ごとに、作ったときの決まりを残す（あとで同じ日に設定や計画が変わっても、日報はこれを渡す）
     recordPauseProjects(ids, pauseRule);
@@ -5620,6 +5659,48 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
   }
 }
 
+export const SPREAD_BY_STOCK = "「広がる」は、毎朝のアイデア出しでは作らず、在庫を見て別に作る";
+
+// 「広がる」の在庫を足す（12/23 に運営者が決めた）。見回りから、毎朝の実行のあとに呼ぶ
+// 在庫が目安より少なければ、「広がる」だけのアイデア出しをして、足りない分（1日の上限まで）を作る。予算の日割り・承認待ちの数では止めない
+// 止めるのは、緊急停止・毎日の自動実行がオフ・時間の外（毎朝の実行の時刻〜14時）・今日の毎朝の実行がまだ・月の予算の上限・「広がる」の配分だけが0・
+// ほかのアイデア出しや案を選ぶルーティンが動いている・今日もう SPREAD_STOCK_TRIES 回試した・前に試してから SPREAD_STOCK_GAP_MIN 分たっていない とき
+// 案を選ぶルーティンにつながっていれば、毎朝と同じく選んでもらってから作る（選んでいる間は在庫を足さない）
+export async function runSpreadStock(now = Date.now()): Promise<{ ran: boolean; message: string; projectIds: number[] }> {
+  const no = (message: string) => ({ ran: false, message, projectIds: [] as number[] });
+  const s = getSettings();
+  if (s.killSwitch || !s.dailyEnabled) return no("緊急停止中か、毎日の自動実行がオフ");
+  const h = jstHourAt(now);
+  if (h < s.dailyHour || h >= SPREAD_STOCK_UNTIL_HOUR) return no("在庫を足す時間の外");
+  if (s.lastDailyRun !== today()) return no("今日の毎朝の実行がまだ");
+  const stopped = spreadStockStopped(s);
+  if (stopped) return no(stopped);
+  const tries = db().prepare("SELECT at FROM events WHERE kind = 'spread-stock' AND date(at, '+9 hours') = ? ORDER BY id DESC").pluck().all(jstToday()) as string[];
+  if (tries.length >= SPREAD_STOCK_TRIES) return no(`今日はもう${SPREAD_STOCK_TRIES}回試した`);
+  if (tries[0] && now - fromDbTime(tries[0]) < SPREAD_STOCK_GAP_MIN * 60_000) return no(`前に試してから${SPREAD_STOCK_GAP_MIN}分たっていない`);
+  const st = spreadStock();
+  if (st.selecting || ideaRunning()) return no("ほかのアイデア出しか、案を選ぶルーティンが動いている");
+  const paused = planPausesNew();
+  const hot = paused ? planPausedForHot() : false;
+  const r = spreadStockRoom({ hot, paused: !!paused }, st);
+  if (!r.n) return no(r.why ?? "作らない");
+  const pauseRule = { reason: paused, spread_on_pause: s.spreadOnPause, hot };
+  logEvent(null, "system", "spread-stock", `「広がる」の在庫が${st.total}件（19時の予約待ち${st.reserved.length}件・承認待ち${st.approval.length}件・作っている途中${st.making.length}件）で、目安の${s.spreadStock}件より少ないので、「広がる」だけのアイデア出しをして${r.n}件作ります${hot ? "（当たりの兆しで集中する日だが、在庫が0なので1件）" : ""}`);
+  const { candidates, kept, scoring } = await withIdeaLock("「広がる」の在庫のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, r.n, false, { aim: "spread", spreadRoom: r.n, series: seriesDue(jstToday()).filter((d) => d.kind === "learn"), champion: true, challenge: true }));
+  if (!candidates.length) {
+    logEvent(null, "system", "spread-stock-skip", "「広がる」の在庫のアイデア出しで、どのAIからも案を得られませんでした（あとでもう一度試します）");
+    return no("案を得られなかった");
+  }
+  if (scoring && kept.length && selectRoutineOn()) {
+    queueSelectJob({ origin: "daily", theme: "", daily: true, candidates, kept: kept.map((c) => c.label), pauseRule, stock: true }, scoring);
+    return { ran: true, message: `${candidates.length}件の候補から案件にする${kept.length}件を、クラウドの Claude Code（ルーティン「案を選ぶ」）に選んでもらいます`, projectIds: [] };
+  }
+  const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "daily", theme: "", daily: true, wait: true, stock: true });
+  logSkippedIdeas(candidates, kept.map((c) => c.id));
+  recordPauseProjects(ids, pauseRule);
+  return { ran: true, message: `${candidates.length}件の候補から${ids.length}件を進めました`, projectIds: ids };
+}
+
 // 採点のあとに選んだ案を、案件にする（毎日の自動実行・手で出したとき・案を選ぶルーティンの答え・ルーティンで選べなかったとき。selectRoutine.ts）
 // revise: ルーティンが直したアイデア（変える項目だけ）/ notes: ルーティンが見つけたこと（設計書の材料に渡す）/ missing: 今ない仕組みが要るとき（仕組み待ちにする）/ score: ルーティンの点
 // wait: 作り始めを1件ずつ待つ（毎日の自動実行・見回り）。待たないときは、裏で順に作り始める（手で出したとき。画面を待たせない）
@@ -5630,14 +5711,16 @@ export const ideaWithRevision = (idea: Idea, r: IdeaRevision | null | undefined)
   return { ...idea, ...rest, ...(deep_plan ? { deep: deep_plan } : {}) };
 };
 // beat: 1件作るごとに呼ぶ（案を選ぶルーティンの答えで作るとき、作っている途中だと知らせる。selectRoutine.ts）
-export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine"; beat?: () => void; force?: boolean }): Promise<number[]> {
+// stock: 「広がる」の在庫を足すアイデア出しの案（runSpreadStock）。1件作る直前ごとに、今の在庫と設定で作ってよいかを見直す（AI の答えやルーティンを待つ間に、在庫が目安に届いた・目安を変えたときに作りすぎないように。PR #521 の ai-review の指摘）
+export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine"; beat?: () => void; stock?: boolean }): Promise<number[]> {
   const ids: number[] = [];
-  const gate = createGate({ daily: o.daily, force: o.force });
+  const gate = createGate({ daily: o.daily });
   for (const pk of picks) {
     const { c } = pk;
     const idea = ideaWithRevision(c.idea, pk.revise);
     // 会議の間（ルーティンが選んでいる間）に、そのねらいの上限に達していたら作らない（会議の前の確かめだけに頼らない）
-    const late = gate(aimOfIdea(idea), idea.reason);
+    const stockFull = o.stock && aimOfIdea(idea) === "spread" ? spreadStockRoomNow() : null;
+    const late = stockFull && !stockFull.n ? stockFull.why : gate(aimOfIdea(idea), idea.reason);
     if (late) {
       logEvent(null, "ai", "idea-skipped", `アイデア「${idea.title}」は、案件にしませんでした（${late}）`);
       continue;

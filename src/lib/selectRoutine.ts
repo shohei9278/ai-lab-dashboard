@@ -33,7 +33,8 @@ const TEXT_MAX = { reason: 400, findings: 3000, check: 800, why: 1500 } as const
 
 // count・aim: 取り置いた会議で、案件にする数と、運営者が選んだねらい（枠が空いて選び直すときに使う。holdSelectJob）
 // batch: 元になったアイデア会議（idea_candidates.batch_id。同じ会議を2回取り置かないように）
-export type SelectCtx = { origin: "daily" | "manual"; theme: string; daily: boolean; candidates: Candidate[]; kept: string[]; pauseRule?: PauseRule; count?: number; aim?: Aim; batch?: string };
+// stock: 「広がる」の在庫を足すアイデア出しの案（作る直前に在庫を見直す。loop.ts の runSpreadStock）
+export type SelectCtx = { origin: "daily" | "manual"; theme: string; daily: boolean; candidates: Candidate[]; kept: string[]; pauseRule?: PauseRule; count?: number; aim?: Aim; batch?: string; stock?: boolean };
 export type SelectJob = {
   id: number; created_at: string; status: "held" | "waiting" | "chosen" | "fallback" | "finishing" | "done" | "gone"; finish_at: number; finish_key: string | null; ctx: string; scoring_system: string; scoring_user: string; result: string | null;
   job_key: string | null; routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; error: string | null;
@@ -363,7 +364,7 @@ async function finishOne(j: SelectJob, chosen: boolean, key: string): Promise<nu
     const idea = (l: string) => r.ideas.find((x) => x.label === l)!;
     for (const l of r.picks.filter((x) => made(byLabel(x)))) { await resume(byLabel(l)); beat(); }
     newIds = await makeIdeaProjects(r.picks.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l), revise: idea(l).fix, notes: selectNotes(byLabel(l), idea(l)), missing: idea(l).missing, score: idea(l).score })), ctx.candidates.length,
-      { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, by: "routine", beat });
+      { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, by: "routine", beat, stock: ctx.stock });
     for (const o of r.oshi) {
       const c = byLabel(o.label);
       if (made(c)) continue;
@@ -376,7 +377,7 @@ async function finishOne(j: SelectJob, chosen: boolean, key: string): Promise<nu
     picked = r.picks;
   } else {
     for (const l of ctx.kept.filter((x) => made(byLabel(x)))) { await resume(byLabel(l)); beat(); }
-    newIds = await makeIdeaProjects(ctx.kept.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l) })), ctx.candidates.length, { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, beat });
+    newIds = await makeIdeaProjects(ctx.kept.filter((l) => !made(byLabel(l))).map((l) => ({ c: byLabel(l) })), ctx.candidates.length, { origin: ctx.origin, theme: ctx.theme, daily: ctx.daily, wait: true, beat, stock: ctx.stock });
     keptIds = ctx.kept.map((l) => byLabel(l).id);
     picked = ctx.kept;
   }

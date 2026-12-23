@@ -4,7 +4,7 @@ import { markSeen } from "./materials";
 import { limitTags } from "./hashtags";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
-import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, expectedPublishes, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
+import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, expectedPublishes, spreadStockLine, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { promoObserveLeft, promoStops, promoStopsText } from "./promoStop";
@@ -37,7 +37,7 @@ import { projectType } from "./aims";
 import { dayContextText, tokyoWeather, type DayWeather } from "./dayContext";
 import { hotPauseReason, hotScan, hotText, recordHot, type HotProject, type RoamingProject } from "./hot";
 import { scoreProvisional } from "./provisionalScore";
-import { PUBLISH_POST_GAP_MIN, fromDbTime, jstLabel, shiftPostAroundPublishes } from "./publishSchedule";
+import { PUBLISH_POST_GAP_MIN, fromDbTime, jstLabel, shiftPostAroundPublishes, spreadStockHours } from "./publishSchedule";
 
 // 毎日の計画: 毎朝AIが全案件を振り返り、今のネック（届かない・使われない など）を1つ決めて、今日やることを決める
 // - やること: 案件の宣伝の投稿 / 宣伝ではない普通の投稿 / ページを直す / 新しい案件づくりを休む / 次のアイデア出しに課題を伝える
@@ -482,6 +482,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     promoStopsText(),
     `投稿してよい時間: ${POST_START}〜${POST_END}時`,
     `今日の公開の予約（公開した直後に、各場所へ宣伝を1件ずつ自動で出す。この前後${PUBLISH_POST_GAP_MIN}分には投稿の予定を入れない）: ${scheduledPublishesOn(now.day).map((x) => x.label).join("、") || "なし"}${publishesMovedFrom(now.day).length ? `\n今日の予約だが、ほかの日に回る見込みの公開（今日の計画に入れない）: ${publishesMovedFrom(now.day).join("、")}` : ""}`,
+    `「広がる」の在庫（初めての公開は毎日19時に1件。${spreadStockHours(s.dailyHour) ? `まだ公開していない作品が目安より少なければ、${spreadStockHours(s.dailyHour)}に「広がる」だけのアイデア出しで自動で足す` : "毎日の自動実行の時刻が14時以降なので、自動では足さない"}。計画で作る指示は要らない）: ${spreadStockLine()}`,
     `予算: 今月の残り 約${Math.max(0, Math.round(s.monthlyBudgetJpy - monthSpendUsd() * s.usdJpy))}円（月${s.monthlyBudgetJpy}円）・新しい案件1件 約${Math.round(b.perProject)}円・今日の予算のペースで作れる新しい案件 ${b.newToday}件`,
     `最近のAIの宣伝の投稿と、そこからの訪問・成果:\n${recentPosts.join("\n") || "（なし）"}`,
     `最近の普通の投稿（リンクがないので、訪問の数は分からない。反応は投稿の翌日と3日後に取り込む）:\n${plains.join("\n") || "（なし）"}`,

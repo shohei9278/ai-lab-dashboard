@@ -3,7 +3,8 @@ import { PageIntro } from "@/components/PageIntro";
 import { ShowMore } from "@/components/ShowMore";
 import { db, getSettings, type ApprovalRow, type ProjectRow, type Stage } from "@/lib/db";
 import { pct } from "@/lib/format";
-import { CONV, MODE_LABEL, STAGE_LABEL, allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock, projectTotals, targetRate } from "@/lib/loop";
+import { CONV, MODE_LABEL, NEXT_WORK_HOLD, STAGE_LABEL, allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock, projectTotals, spreadStockLine, targetRate } from "@/lib/loop";
+import { fromDbTime, jstLabel, spreadStockHowText } from "@/lib/publishSchedule";
 import { getModel } from "@/lib/models";
 import { IdeaForm } from "@/components/IdeaForm";
 import { BriefForm } from "@/components/BriefForm";
@@ -93,6 +94,13 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
               </Link>
             ))}
           </nav>
+        )}
+        {/* 「広がる」の在庫（毎日19時に1件出す。目安より少なければ、毎日の自動実行の時刻〜14時に自動で足す。12/23 に運営者が決めた） */}
+        {tab === "game" && !filter && (
+          <div className="rounded-lg border border-line bg-surface px-3 py-2 text-sm">
+            <span className="font-bold">在庫</span> <span className="num text-ink-2">{spreadStockLine()}</span>
+            <div className="text-xs text-muted">まだ公開していない「広がる」の数です。毎日19時に1件出します。{spreadStockHowText(s.dailyHour)}（元の作品が落ち始めるまで待つシリーズは数えません）。</div>
+          </div>
         )}
         {filter && all.length > 0 && projects.length === 0 ? (
           <div className="card p-6 text-sm text-ink-2">「{q}」に当てはまる案件はありません。番号は「66」や「#66 69」、名前は題名の一部で探せます。</div>
@@ -191,6 +199,8 @@ function ProjectCard({ p, pending, target, owner }: { p: ProjectRow; pending: Ap
       {/* 人の判断が要るものと、AIが自動で進めている作業（ルーティンが作る・直す開発待ち）を分ける */}
       {wait?.kind === "human" && <div className="text-xs font-medium text-accent">● {owner ? "あなたの判断待ち" : "運営者の判断待ち"}</div>}
       {wait?.kind === "ai" && <div className="text-xs text-ink-2">● AIが作業中（{wait.working ? "Claude Code が作っています" : "Claude Code が作る順番を待っています"}）</div>}
+      {/* 公開の予約（「広がる」は毎日19時。当たりの次の作品は、元の作品が落ち始めるまで待つ） */}
+      {p.stage === "lp" && p.publish_at && <div className="num text-xs text-ink-2">● {p.publish_at_reason?.startsWith(NEXT_WORK_HOLD) ? "元の作品が落ち始めるまで公開を待っています" : `公開の予約（${jstLabel(fromDbTime(p.publish_at))}）`}</div>}
       {/* AI が公開を予約しただけの案件（まだ公開していない）は出さない（予約公開。PR #285 の ai-review の指摘） */}
       {!!p.auto_published && !(p.stage === "lp" && p.publish_at) && (p.human_review
         ? <div className="text-xs text-muted">AIだけで公開（確認済み）</div>

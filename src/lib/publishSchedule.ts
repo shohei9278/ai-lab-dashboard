@@ -55,6 +55,15 @@ export const spreadPublishAt = (now: number): number => spreadTimeOnDay(jstHourA
 // その時刻の理由の文
 export const spreadPublishWhy = (now: number): string =>
   `「広がる」の初めての公開は毎日${SPREAD_PUBLISH_HOUR}時にそろえる（${SPREAD_CUTOFF_HOUR}時より前に決まったものはその日、${SPREAD_CUTOFF_HOUR}時以降は次の日。${jstHourAt(now) < SPREAD_CUTOFF_HOUR ? "今は締め切りの前なので今日" : "今は締め切りを過ぎたので次の日"}）`;
+// 「広がる」の在庫を足すアイデア出しをする時間の終わり（日本時間の時。毎朝の実行の時刻〜この時刻の前。翌日の19時に間に合わせるため。loop.ts の runSpreadStock）
+export const SPREAD_STOCK_UNTIL_HOUR = 14;
+// 在庫を足す時間（毎朝の実行の時刻から。"9〜14時" の形）。時間がない（毎朝の実行が14時以降）なら null
+export const spreadStockHours = (dailyHour: number): string | null => dailyHour < SPREAD_STOCK_UNTIL_HOUR ? `${dailyHour}〜${SPREAD_STOCK_UNTIL_HOUR}時` : null;
+// 在庫の足し方の案内（画面向けの言い方）。時間がないときは、足さないことだけを書く（PR #521 の ai-review の指摘）
+export const spreadStockHowText = (dailyHour: number): string => {
+  const h = spreadStockHours(dailyHour);
+  return h ? `在庫が目安より少なければ、${h}に「広がる」だけのアイデア出しで足します` : `毎日の自動実行の時刻が${SPREAD_STOCK_UNTIL_HOUR}時以降なので、自動では足しません`;
+};
 // 今夜の18〜22時（もう22時を過ぎていれば、次の日の夜）。start〜end（end は含まない）
 export function tonight(now: number): { start: number; end: number } {
   const start = aiStartOn(now);
