@@ -49,7 +49,15 @@ export const GAME_REF_RECHECK_PER_RUN = 2;
 // 動画のコマで入れ直す見本: 動画のコマを取る前に入った X の投稿のうち、棚に入っているものと、表紙では「見本にならない」となったもの
 const RECHECKABLE = "source IN ('viral', 'manual') AND url LIKE 'https://x.com/i/status/%' AND video_frames IS NULL AND (status = 'ok' OR (status = 'error' AND error LIKE '見本にならない%'))";
 
-const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean; __aiLabGameRefRecheckFails?: Map<number, number> };
+const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean; __aiLabGameRefRecheckFails?: Map<number, number>; __aiLabGameRefLater?: { day: string; ids: number[] } };
+// 外の撮影サービスの1日の上限で、今日は撮れなかった見本（日本時間の日が変わったら、また試す）
+// 前は上限に当たると順番待ちを丸ごと止めていて、後ろのサムネイル付きの見本や動画のコマの見本まで、次の日まで待たされていた（12/23 の itch.io の16件）
+const laterToday = (): number[] => {
+  const day = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
+  if (g.__aiLabGameRefLater?.day !== day) g.__aiLabGameRefLater = { day, ids: [] };
+  return g.__aiLabGameRefLater.ids;
+};
+const QUEUED_NOW = "status = 'queued' AND id NOT IN (SELECT value FROM json_each(?))";
 // 入れ直しに失敗した回数（サーバーを起動し直すと0に戻る。失敗が続くときに、毎回の見回りで動画を取り続けないように）
 const recheckFails = (g.__aiLabGameRefRecheckFails ??= new Map());
 export const GAME_REF_RECHECK_TRIES = 3;
@@ -144,7 +152,8 @@ function saveShot(id: number, i: number, type: string, body: Buffer): string {
 // 伸びた投稿は、待ちが残っていない回だけ、GAME_REF_VIRAL_PER_SWEEP 件ずつ（タグ付けの費用を一度にかけないように）
 export function sweepGameRefs(): number {
   let n = 0;
-  const waiting = db().prepare("SELECT 1 FROM game_refs WHERE status = 'queued' LIMIT 1").get();
+  // 今日は撮れない（撮影の上限に当たった）見本は、待ちに数えない（伸びた投稿を足すのを止めないように）
+  const waiting = db().prepare(`SELECT 1 FROM game_refs WHERE ${QUEUED_NOW} LIMIT 1`).get(JSON.stringify(laterToday()));
   if (!waiting) {
     const posts = db().prepare(`SELECT id, tweet_id FROM viral_posts WHERE status = 'ok' AND analysis IS NOT NULL
         AND json_extract(analysis, '$.type') = 'launch' AND json_extract(analysis, '$.aim') = 'spread' AND id NOT IN (SELECT viral_post_id FROM game_refs WHERE viral_post_id IS NOT NULL)
@@ -164,7 +173,7 @@ export function sweepGameRefs(): number {
     if (v === undefined) continue;
     n += db().prepare("INSERT OR IGNORE INTO game_refs (source, project_id, version, title) VALUES ('own', ?, ?, ?)").run(h.id, v, h.title.slice(0, 120)).changes;
   }
-  if (n || db().prepare(`SELECT 1 FROM game_refs WHERE status = 'queued' OR (${RECHECKABLE}) LIMIT 1`).get()) void processGameRefQueue();
+  if (n || db().prepare(`SELECT 1 FROM game_refs WHERE (${QUEUED_NOW}) OR (${RECHECKABLE}) LIMIT 1`).get(JSON.stringify(laterToday()))) void processGameRefQueue();
   return n;
 }
 
@@ -176,14 +185,17 @@ export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
     for (;;) {
       // 緊急停止・予算の上限の間は始めない（待ちのまま残し、解けたあとの見回りで続ける）
       if (aiPaused()) break;
-      const r = db().prepare("SELECT * FROM game_refs WHERE status = 'queued' ORDER BY id LIMIT 1").get() as GameRef | undefined;
+      const r = db().prepare(`SELECT * FROM game_refs WHERE ${QUEUED_NOW} ORDER BY id LIMIT 1`).get(JSON.stringify(laterToday())) as GameRef | undefined;
       if (r) {
         try {
           await captureGameRef(r, deps);
         } catch (e) {
           if (e instanceof GuardError && aiPaused()) break;
-          // 外の撮影サービスの1日の上限: 待ちのまま残し、次の日の見回りで続ける
-          if (e instanceof GameRefLater) break;
+          // 外の撮影サービスの1日の上限: この見本だけ待ちのまま残して次の日に回し、ほかの見本は続ける
+          if (e instanceof GameRefLater) {
+            laterToday().push(r.id);
+            continue;
+          }
           db().prepare("UPDATE game_refs SET status = 'error', error = ? WHERE id = ?").run((e instanceof Error ? e.message : String(e)).slice(0, 300), r.id);
         }
         continue;
@@ -459,7 +471,7 @@ export async function tagGameRef(r: Pick<GameRef, "id" | "source" | "url" | "tit
 }
 
 // itch.io の人気・高評価のブラウザゲームを読み、まだ棚にないものを入れる（12/23 に運営者が決めた。itchGames.ts）
-// 一覧のサムネイルを1枚取って入れ、タグ付けは取り込みの順番待ちで行う（サムネイルが取れなければ、ゲームのページの最初の画面を撮る）
+// 一覧のサムネイルを1枚取って入れ、タグ付けは取り込みの順番待ちで行う（サムネイルを取れない作品は入れない。12/23 に、撮影の枠を使い切って取り込みが止まったため）
 // サムネイルは先に取ってから、行を入れるのと画像を書くのを同じ書き込みにする（入れた行を、画像を書く前に順番待ちが拾わないように。PR #522 の ai-review の指摘）
 // 消した見本も行は残るので、同じゲームは入れ直さない。同時に1つだけ動かす
 const gi = globalThis as unknown as { __aiLabItchReading?: boolean; __aiLabItchTriedAt?: number };
@@ -518,13 +530,15 @@ async function readItchOnce(get: (url: string) => Promise<Response>): Promise<{ 
       for (const it of items) {
         if (took >= ITCH_PER_FEED) break;
         if (known.get(it.link)) continue;
+        // 一覧のサムネイル（JPEG・PNG）を取れた作品だけを入れる（取れない作品のために、外の撮影サービスの1日の枠を使わない）。取れなかった作品は、次に読むときの候補に残る
         const img = it.image ? await get(it.image).then((x) => readImage(x)).catch(() => null) : null;
         const kind = img ? imageKindOf(img.body) : null;
+        if (!img || !kind) continue;
         // ここから下は await がないので、行を入れてから画像を書くまでの間に、順番待ちが拾うことはない
         const ins = db().prepare("INSERT OR IGNORE INTO game_refs (source, url, title) VALUES ('itch', ?, ?)").run(it.link, `${it.title}（itch.io・${f.label}）`.slice(0, 120));
         if (!ins.changes) continue;
         const id = Number(ins.lastInsertRowid);
-        if (img && kind) db().prepare("UPDATE game_refs SET shots = ? WHERE id = ?").run(JSON.stringify([saveShot(id, 0, kind, img.body)]), id);
+        db().prepare("UPDATE game_refs SET shots = ? WHERE id = ?").run(JSON.stringify([saveShot(id, 0, kind, img.body)]), id);
         took++;
         added++;
       }

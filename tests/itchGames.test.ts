@@ -55,7 +55,9 @@ test("itch.io を読む: 一覧ごとに上から決まった数まで、まだ�
   const many = Array.from({ length: ITCH_PER_FEED + 2 }, (_, i) => item(i + 1));
   const get = async (u: string) => {
     if (u === ITCH_FEEDS[0].url) return new Response(feed(many), { status: 200 });
-    if (u === ITCH_FEEDS[1].url) return new Response(feed([item(1), item(50)]), { status: 200 });
+    if (u === ITCH_FEEDS[1].url) return new Response(feed([item(1), item(50), item(60, { image: "https://img.itch.zone/abc/60.gif" })]), { status: 200 });
+    // サムネイルが JPEG・PNG でない作品（GIF など）は入れない
+    if (u.endsWith("/60.gif")) return new Response("GIF89a", { status: 200, headers: { "content-type": "image/gif" } });
     return new Response(PNG, { status: 200, headers: { "content-type": "image/png" } });
   };
   const r = await readItchGames({ get });
@@ -64,6 +66,7 @@ test("itch.io を読む: 一覧ごとに上から決まった数まで、まだ�
   assert.equal(refs.length, ITCH_PER_FEED + 1);
   assert.ok(refs.every((x) => x.status === "queued" && gameRefShots(x).length === 1));
   assert.ok(refs.some((x) => x.title?.startsWith("Game 50 & Co（itch.io・高評価）")));
+  assert.ok(!refs.some((x) => x.url === "https://dev60.itch.io/game-60"), "サムネイルを取れない作品は入れない");
   assert.ok(getSettings().lastItchRead);
   // 2回目は、同じゲームを入れ直さない（消した見本も入れ直さない）
   db().prepare("UPDATE game_refs SET status = 'deleted' WHERE source = 'itch' AND url = 'https://dev1.itch.io/game-1'").run();

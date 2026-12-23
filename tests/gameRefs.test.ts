@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { dataDir, db } from "../src/lib/db";
-import { GAME_REF_RECHECK_PER_RUN, GAME_REF_RECHECK_TRIES, addGameRefImages, captureGameRef, deleteGameRef, gameRefShotPath, gameRefShotServable, gameRefShots, listGameRefs, normalizeGameRefUrl, parseGameRefTagging, pickTweetVideo, processGameRefQueue, queueGameRefUrls, recheckGameRef, sweepGameRefs, tweetIdOf, type GameRef, type GameRefTagging } from "../src/lib/gameRefs";
+import { GameRefLater, GAME_REF_RECHECK_PER_RUN, GAME_REF_RECHECK_TRIES, addGameRefImages, captureGameRef, deleteGameRef, gameRefShotPath, gameRefShotServable, gameRefShots, listGameRefs, normalizeGameRefUrl, parseGameRefTagging, pickTweetVideo, processGameRefQueue, queueGameRefUrls, recheckGameRef, sweepGameRefs, tweetIdOf, type GameRef, type GameRefTagging } from "../src/lib/gameRefs";
 
 // ゲームの見本の棚（docs/design-game-refs.md）
 
@@ -319,4 +319,25 @@ test("ゲームの見本: 前に入った X の見本は、動画の投稿なら
   assert.equal(row(goneFlaky).status, "deleted");
   assert.equal(row(goneFlaky).video_frames, null);
   assert.deepEqual(tmpLeft(), []);
+});
+
+test("ゲームの見本: 撮影サービスの1日の上限に当たった見本だけを次の日に回し、ほかの見本の取り込みは続ける（12/23 に itch.io の16件が止まった）", async () => {
+  reset();
+  // 先頭は、ページを撮る見本（上限に当たる）。後ろは、画像のある見本
+  queueGameRefUrls(["https://some-game.example.com/"]);
+  const imgId = addGameRefImages([{ type: "image/png", body: PNG }], "画像の見本");
+  let pages = 0;
+  g.__aiLabGameRefQueue = false;
+  await processGameRefQueue({ page: async () => { pages++; throw new GameRefLater("上限"); }, tag: async () => tagging });
+  assert.equal(pages, 1, "上限に当たった見本は、同じ日に何度も撮りに行かない");
+  assert.equal(row(imgId).status, "ok", "後ろの見本は取り込まれる");
+  const later = listGameRefs().find((x) => x.url === "https://some-game.example.com/")!;
+  assert.equal(later.status, "queued", "上限に当たった見本は、待ちのまま残る");
+  // 同じ日のうちは、もう撮りに行かない。見回りで伸びた投稿を足すのも止めない
+  g.__aiLabGameRefQueue = false;
+  await processGameRefQueue({ page: async () => { pages++; throw new GameRefLater("上限"); }, tag: async () => tagging });
+  assert.equal(pages, 1);
+  db().prepare("INSERT INTO viral_posts (tweet_id, url, status, likes, analysis) VALUES ('7000000001', 'https://x.com/i/status/7000000001', 'ok', 10, ?)").run(JSON.stringify({ genre: "g", type: "launch", aim: "spread" }));
+  g.__aiLabGameRefQueue = true;
+  assert.equal(sweepGameRefs(), 1, "今日は撮れない見本は、待ちに数えない");
 });
