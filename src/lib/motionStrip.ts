@@ -35,7 +35,7 @@ export async function frameDiffs(video: string, crop = ""): Promise<number[]> {
   try {
     const file = path.join(dir, "diff.txt");
     await run(["-i", video, "-vf", `fps=${MOTION_FPS},${crop}${CENTER}scale=${DIFF_W}:-2,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=${file}`, "-f", "null", "-"]);
-    return [...fs.readFileSync(file, "utf8").matchAll(/YAVG=([\d.]+)/g)].map((m) => Number(m[1]));
+    return parseYavg(fs.readFileSync(file, "utf8"));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -44,6 +44,10 @@ export async function frameDiffs(video: string, crop = ""): Promise<number[]> {
 // 場面の切り替えとみなす差: 中央値の8倍。ただし CUT_FLOOR より小さくはしない
 // （ほとんど止まった動画では中央値が0に近く、8倍だけだと、ふつうの動きまで切り替えにしてしまうため。白い暗転などの切り替えは、差が50を超える）
 export const CUT_FLOOR = 25;
+// ffmpeg の書き出した差を読む。「8e-05」のような指数の書き方も、そのまま数にする（指数を落として 8 と読まないように。PR #525 の ai-review の指摘）。読めない値は 0
+export function parseYavg(text: string): number[] {
+  return [...text.matchAll(/YAVG=(\S+)/g)].map((m) => { const n = Number(m[1]); return Number.isFinite(n) ? n : 0; });
+}
 // 8コマの並びの始まり（コマの番号）。場面の切り替えと、除くコマ（早送りなど）をまたぐ並びは選ばない。なければ null
 export function pickMotionWindow(d: number[], exclude: ReadonlySet<number> = new Set()): number | null {
   if (d.length < MOTION_FRAMES - 1) return null;

@@ -183,7 +183,13 @@ async function compareMotion(p: ProjectRow, ours: Buffer, refs: PickedMotion[], 
 const motionLine = (m: MotionLook) => {
   const same = m.refs.filter((x) => x.same).map((x) => `#${x.id}`);
   const all = m.refs.map((x) => `#${x.id}`).join("・");
-  if (!same.length) return m.refs.some((x) => x.same === false) ? `・動きの8コマ: 同じ種類の動きの見本がなく、比べない（${all}）` : `・動きの8コマ: 見本（${all}）とは比べられなかった`;
+  if (!same.length) {
+    // 種類が違った見本と、答えを読めなかった見本を分けて書く（PR #525 の ai-review の指摘）
+    const other = m.refs.filter((x) => x.same === false).map((x) => `#${x.id}`).join("・");
+    const unread = m.refs.filter((x) => x.same === null).map((x) => `#${x.id}`).join("・");
+    if (!other) return `・動きの8コマ: 見本（${all}）とは比べられなかった`;
+    return `・動きの8コマ: 同じ種類の動きの見本がなく、比べない（違う種類: ${other}${unread ? `。答えを読めなかった: ${unread}` : ""}）`;
+  }
   const done = MOTION_KEYS.filter((k) => m[k] !== null);
   if (!done.length) return `・動きの8コマ: 見本（${same.join("・")}）とは比べられなかった`;
   return `・動きの8コマを見本（${same.join("・")}）と比べて下: ${done.filter((k) => m[k] === -1).map((k) => `${MOTION_LABEL[k]}${k === "smooth" ? "（記録だけ）" : ""}`).join("・") || "なし"}`;

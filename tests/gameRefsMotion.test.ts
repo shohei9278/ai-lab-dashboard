@@ -10,7 +10,7 @@ import { dataDir, db } from "../src/lib/db";
 import { GAME_REF_MOTION_PER_RUN, captureGameRef, deleteGameRef, fillGameRefMotion, gameRefMotions, gameRefShotServable, listGameRefs, processGameRefQueue, queueGameRefUrls, type GameRef, type GameRefTagging } from "../src/lib/gameRefs";
 import { MOTION_GAP, checkLook, lookGaps, parseMotion, type Look, type LookDeps } from "../src/lib/lookCheck";
 import { getProject } from "../src/lib/loop";
-import { CUT_FLOOR, MOTION_FRAMES, MOTION_MIN_SUM, motionStrip, pickMotionWindow } from "../src/lib/motionStrip";
+import { CUT_FLOOR, MOTION_FRAMES, MOTION_MIN_SUM, motionStrip, parseYavg, pickMotionWindow } from "../src/lib/motionStrip";
 
 // ゲームの見本の棚 段2b: 動きの連続8コマ（docs/design-game-refs-2.md。12/23 に運営者が決めた）
 
@@ -63,6 +63,10 @@ test("動きの8コマ: 場面の切り替えと早送りのコマをまたぐ�
   assert.ok(f === null || f > 13 || f + MOTION_FRAMES - 1 <= 13, `下限を超えた差をまたいでいる: ${f}`);
   // コマが足りない
   assert.equal(pickMotionWindow([5, 5, 5]), null);
+  // ffmpeg の差の指数の書き方（8e-05）は、指数ごと読む。わずかな差だけでは選ばない
+  const ya = parseYavg("frame:0\nlavfi.signalstats.YAVG=8e-05\nframe:1\nlavfi.signalstats.YAVG=1.5E+00\nframe:2\nlavfi.signalstats.YAVG=nan\n");
+  assert.deepEqual(ya, [8e-5, 1.5, 0]);
+  assert.equal(pickMotionWindow(parseYavg(Array.from({ length: 20 }, () => "lavfi.signalstats.YAVG=8e-05").join("\n"))), null);
   assert.ok(MOTION_MIN_SUM > 0);
 });
 
@@ -200,6 +204,11 @@ test("公開前の見た目の確かめ: 動きの8コマが撮れたら、動�
     const unreadable = (async () => { n++; return n === 1 ? answers[0] : "読めない"; }) as unknown as LookDeps["call"];
     await checkLook(getProject(me)!, 1, { images: async () => ({ pics: [JPG], motion: JPG }), call: unreadable, shelf: () => [], refs: async () => ({ kind: "level", images: [] }), motions });
     assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").pluck().get(me) as string, /見本（#11・#12・#13）とは比べられなかった/);
+    // 種類が違った見本と、答えを読めなかった見本が混ざったときは、分けて書く
+    n = 0;
+    const mixed = (async () => { n++; return n === 1 ? answers[0] : n === 2 ? JSON.stringify({ same: false, smooth: null, physics: null, response: null, afterglow: null }) : "読めない"; }) as unknown as LookDeps["call"];
+    await checkLook(getProject(me)!, 1, { images: async () => ({ pics: [JPG], motion: JPG }), call: mixed, shelf: () => [], refs: async () => ({ kind: "level", images: [] }), motions });
+    assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").pluck().get(me) as string, /違う種類: #11。答えを読めなかった: #12・#13/);
 
     // 動きの8コマが撮れなかった（ふつうの録り方・台本がない）ときは、比べない
     n = 0;
