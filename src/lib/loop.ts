@@ -3698,6 +3698,17 @@ export function debateStats() {
   };
 }
 
+// ページの直しと自動の判断を止めない承認待ちの種類（提案箱 #272）。当たった芯の確認（core。askHitCore）は、シリーズ・学んだ新作・大きめの更新の案だけを止める判断待ちなので、
+// 当たった作品のページの直し（planImprove）と自動の判断（maybeAutoJudge）は止めない（前は、当たりのたびに芯の確認が出て、いちばん伸ばしたい作品の直しが止まっていた）
+export const NON_BLOCKING_KINDS: ApprovalRow["kind"][] = ["core"];
+export const IMPROVE_APPROVAL_WAITING = "この案件には承認待ちがあるため";
+// この案件に、直しと自動の判断を止める承認待ち（NON_BLOCKING_KINDS 以外）があるか。計画の材料（plan.ts）も同じ決まりで見る
+export function improveApprovalWaiting(projectId: number): boolean {
+  return !!db()
+    .prepare(`SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind NOT IN (${NON_BLOCKING_KINDS.map(() => "?").join(", ")})`)
+    .get(projectId, ...NON_BLOCKING_KINDS);
+}
+
 // 毎日の計画から呼ぶ: 集客中の案件のページ（ツールなら画面）を、決めた内容で直して差し替える（チェックを通らなければ人に回す）
 // 判断からの改善と同じ条件（improveBlocked）を通す。結果: published = 直して公開した / held = チェックで問題が残り承認待ちにした / blocked = 条件に合わず直さなかった
 export type ImproveOutcome = { kind: "published" | "held" | "blocked"; detail: string; version?: number };
@@ -3706,7 +3717,7 @@ export async function planImprove(projectId: number, instruction: string, check?
   const p = getProject(projectId);
   if (!p || p.demo || p.stage !== "live") return { kind: "blocked", detail: "集客中の案件ではないため" };
   if (buildingNow(projectId)) return { kind: "blocked", detail: "この案件は、いま作業中のため" };
-  if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(projectId)) return { kind: "blocked", detail: "この案件には承認待ちがあるため" };
+  if (improveApprovalWaiting(projectId)) return { kind: "blocked", detail: IMPROVE_APPROVAL_WAITING };
   const gate = improveBlocked(p);
   if (gate) return { kind: "blocked", detail: gate.reason };
   // 動くツールの直しは、だれが作ったツールでも、クラウドの Claude Code（ルーティン）に頼む（12/6 に運営者が決めた。API で AI がツール全体を書き直すと1回 約90円かかり、
@@ -4843,8 +4854,8 @@ export const judgedToday = (p: Pick<ProjectRow, "judged_at">, now = Date.now()) 
 
 export async function maybeAutoJudge(projectId: number) {
   const p = getProject(projectId)!;
-  const pending = db().prepare("SELECT COUNT(*) AS n FROM approvals WHERE project_id = ? AND status = 'pending'").get(projectId) as { n: number };
-  if (p.stage !== "live" || pending.n > 0 || redesignWaiting(p)) return false;
+  // 当たった芯の確認（core）は数えない（NON_BLOCKING_KINDS。提案箱 #272）
+  if (p.stage !== "live" || improveApprovalWaiting(projectId) || redesignWaiting(p)) return false;
   const s = getSettings();
   // ねらいが「広がる」の案件（育てる段階に入る前）は、決めた日数たったら、遊んだ人・シェアの数と利用率で見る
   // 当たり（遊んだ人・シェアが基準以上か、訪問が下限以上で利用率が目標以上）なら今の判断の流れ（続ける・育てる）へ
