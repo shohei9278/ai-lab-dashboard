@@ -36,6 +36,9 @@ test("itch.io の一覧: 題名・ゲームのページ・サムネイル・説�
   // &nbsp; をはさんだ年齢表記も見る
   const nbsp = item(13).replace("A <b>tiny</b> game 13", "18&amp;nbsp;+ only");
   assert.deepEqual(parseItchFeed(feed([nbsp]), "高評価"), []);
+  // 全角の「１８＋」・絵文字だけの印も見る。一般の語（sextant）は外さない
+  for (const mark of ["１８＋ only", "18＋ only", "🔞 only"]) assert.deepEqual(parseItchFeed(feed([item(16).replace("A <b>tiny</b> game 16", mark)]), "高評価"), [], mark);
+  assert.equal(parseItchFeed(feed([item(17).replace("A <b>tiny</b> game 17", "Navigate with a sextant")]), "高評価").length, 1);
   // 飾りの付いた題名（title）にだけある印も見る
   const tagged = item(15).replace("<title><![CDATA[Game 15 [Free] [Puzzle]]]></title>", "<title><![CDATA[Game 15 [Free] [18+]]]></title>");
   assert.deepEqual(parseItchFeed(feed([tagged]), "高評価"), []);

@@ -16,7 +16,8 @@ export const ITCH_EVERY_DAYS = 7;
 export const ITCH_FEED_BYTES_MAX = 2_000_000;
 
 // 大人向けの作品の印（題名か説明にあれば入れない）
-const ADULT = /18\s*\+|\bnsfw\b|\badult\b|\bhentai\b|\bporn|\bsex|\berotic|\blewd\b|R-?18/i;
+// 単語で見る（sextant のような一般の語を外さない）。全角の「１８＋」は NFKC でそろえてから見る（PR #522 の ai-review の指摘）
+const ADULT = /18\s*\+|🔞|\bnsfw\b|\badults?\b|\bhentai\b|\bporn\w*|\bsex(y|ual|uality)?\b|\berotic\w*|\blewd\b|\bR-?18\b/i;
 
 export type ItchItem = { title: string; link: string; image: string | null; description: string; feed: string };
 
@@ -49,7 +50,7 @@ export function parseItchFeed(xml: string, feed: string): ItchItem[] {
     if (!title) continue;
     // 大人向けの作品は入れない（高評価の一覧に「18+」の作品が混ざる）。切り詰める前の全文で見る（PR #522 の ai-review の指摘）
     // 表示に使わない方の題名（[18+] のような印は、飾りの付いた title にだけ入ることがある）も見る（PR #522 の ai-review の指摘）
-    if (ADULT.test(`${plain} ${full} ${description}`)) continue;
+    if (ADULT.test(`${plain} ${full} ${description}`.normalize("NFKC"))) continue;
     out.push({ title: title.slice(0, 120), link: link.replace(/\/$/, ""), image: /^https:\/\/img\.itch\.zone\/[^\s"<>]+$/.test(image) ? image : null, description: description.slice(0, 200), feed });
   }
   return out;
