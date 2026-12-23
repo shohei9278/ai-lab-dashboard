@@ -62,7 +62,7 @@ export const spreadStockHours = (dailyHour: number): string | null => dailyHour 
 // 在庫の足し方の案内（画面向けの言い方）。時間がないときは、足さないことだけを書く（PR #521 の ai-review の指摘）
 export const spreadStockHowText = (dailyHour: number): string => {
   const h = spreadStockHours(dailyHour);
-  return h ? `目安より少なければ、${h}に「広がる」だけのアイデア出しで足します` : `毎日の自動実行の時刻が${SPREAD_STOCK_UNTIL_HOUR}時以降なので、自動では足しません`;
+  return h ? `在庫が目安より少なければ、${h}に「広がる」だけのアイデア出しで足します` : `毎日の自動実行の時刻が${SPREAD_STOCK_UNTIL_HOUR}時以降なので、自動では足しません`;
 };
 // 今夜の18〜22時（もう22時を過ぎていれば、次の日の夜）。start〜end（end は含まない）
 export function tonight(now: number): { start: number; end: number } {

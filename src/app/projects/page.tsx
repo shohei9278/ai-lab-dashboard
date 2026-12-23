@@ -99,7 +99,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
         {tab === "game" && !filter && (
           <div className="rounded-lg border border-line bg-surface px-3 py-2 text-sm">
             <span className="font-bold">在庫</span> <span className="num text-ink-2">{spreadStockLine()}</span>
-            <div className="text-xs text-muted">まだ公開していない「広がる」の数です。毎日19時に1件出し、{spreadStockHowText(s.dailyHour)}（元の作品が落ち始めるまで待つシリーズは数えません）。</div>
+            <div className="text-xs text-muted">まだ公開していない「広がる」の数です。毎日19時に1件出します。{spreadStockHowText(s.dailyHour)}（元の作品が落ち始めるまで待つシリーズは数えません）。</div>
           </div>
         )}
         {filter && all.length > 0 && projects.length === 0 ? (

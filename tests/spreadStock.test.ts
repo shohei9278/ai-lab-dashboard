@@ -45,6 +45,16 @@ test("在庫の数え方: 予約待ち・承認待ち・作っている途中を
   // 落ち始めて時刻が決まったシリーズは数える
   db().prepare("UPDATE projects SET publish_at_reason = '【次の作品・元が落ち始めた】' WHERE id = ?").run(hold);
   assert.equal(spreadStock().total, 4);
+  // 予約の前（作っている途中・承認待ち）でも、元の作品がもう落ち始めていれば数える（PR #521 の ai-review の指摘）
+  const parent = add({ stage: "live", published: true });
+  const visit = (day: string, v: number) => db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, 0, 0, 0, 'real', 1)").run(parent, day, v);
+  const day = (n: number) => new Date(Date.parse(`${jstToday()}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  visit(day(-3), 1000);
+  visit(day(-1), 900);
+  const making2 = add({ reason: `#${parent} のシリーズ。三塁手` });
+  assert.equal(spreadStock().making.includes(making2), false, "元がまだ落ちていなければ数えない");
+  db().prepare("UPDATE metrics SET visits = 300 WHERE project_id = ? AND day = ?").run(parent, day(-1));
+  assert.equal(spreadStock().making.includes(making2), true, "元が落ち始めていれば数える");
 });
 
 test("在庫を足す数: 目安に足りない分を、1日の上限まで。兆しの日は在庫が0のときだけ1件。休む日は設定しだい", () => {
@@ -154,7 +164,7 @@ test("在庫を足す時間の案内は、毎日の自動実行の時刻から�
   assert.equal(spreadStockHours(9), "9〜14時");
   assert.equal(spreadStockHours(11), "11〜14時");
   assert.equal(spreadStockHours(14), null);
-  assert.equal(spreadStockHowText(9), "目安より少なければ、9〜14時に「広がる」だけのアイデア出しで足します");
+  assert.equal(spreadStockHowText(9), "在庫が目安より少なければ、9〜14時に「広がる」だけのアイデア出しで足します");
   // 時間がないときは、足さないことだけ（「足します」と並べない）
   assert.equal(spreadStockHowText(15), "毎日の自動実行の時刻が14時以降なので、自動では足しません");
 });

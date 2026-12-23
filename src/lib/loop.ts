@@ -749,23 +749,26 @@ export function spreadStock(): SpreadStock {
       AND p.stage IN ('idea', 'lp', 'deciding') AND NOT (${NEEDS_WAIT_SQL}) AND NOT (p.missing IS NOT NULL AND p.stage = 'idea') ORDER BY COALESCE(p.publish_at, '9999'), p.id`).all() as
     { id: number; ai_reason: string | null; publish_at: string | null; publish_at_reason: string | null }[];
   const pendingPublish = new Set(db().prepare("SELECT project_id FROM approvals WHERE kind = 'publish' AND status = 'pending'").pluck().all() as number[]);
+  const today = jstToday();
+  const fell = (parent: number) => startedFalling(parent, today) !== null;
   const out: SpreadStock = { reserved: [], approval: [], making: [], total: 0, selecting: false };
   for (const r of rows) {
     if (r.publish_at) {
       if (r.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) continue;
       out.reserved.push({ id: r.id, at: r.publish_at });
-    } else if (nextWorkParentOf(r.ai_reason) !== null) continue; // 当たりの次の作品は、承認しても元が落ち始めるまで待つので、毎日の在庫に数えない
-    else if (pendingPublish.has(r.id)) out.approval.push(r.id);
-    else out.making.push(r.id);
+    } else {
+      // 当たりの次の作品は、承認しても元が落ち始めるまで待つので、毎日の在庫に数えない。元がもう落ち始めていれば、承認したらすぐ予約が入るので数える（PR #521 の ai-review の指摘）
+      const parent = nextWorkParentOf(r.ai_reason);
+      if (parent !== null && !fell(parent)) continue;
+      if (pendingPublish.has(r.id)) out.approval.push(r.id);
+      else out.making.push(r.id);
+    }
   }
   out.total = out.reserved.length + out.approval.length + out.making.length;
   // 案を選ぶルーティンが選んでいる途中（選んだ案は、そのあと作り始める。待つ間に、在庫を足すアイデア出しを重ねないように）
   out.selecting = !!db().prepare("SELECT 1 FROM select_jobs WHERE status IN ('waiting', 'chosen', 'fallback', 'finishing') LIMIT 1").get();
   return out;
 }
-// 在庫を足すために、今作ってよい「広がる」の数と、作らない理由
-// 当たりの兆しで集中する日（hot）は、在庫が0のときだけ1件作る（12/23 に運営者が決めた。在庫が1件以上あれば、今までどおり休む）
-// 朝会が休むと決めた日（paused）は、設定の「休む日も『広がる』は作る」（spreadOnPause）がオンなら作る
 // 在庫を足すのを止める条件（アイデア出しを始めるときと、案件にする直前の両方で見る。時間・試す間隔は、始めるときだけ見る。PR #521 の ai-review の指摘）
 export function spreadStockStopped(s = getSettings()): string | null {
   if (s.killSwitch) return "緊急停止中";
@@ -775,6 +778,9 @@ export function spreadStockStopped(s = getSettings()): string | null {
   if (!budgetState().creativeOk) return "今月の予算の上限に近い";
   return null;
 }
+// 在庫を足すために、今作ってよい「広がる」の数と、作らない理由
+// 当たりの兆しで集中する日（hot）は、在庫が0のときだけ1件作る（12/23 に運営者が決めた。在庫が1件以上あれば、今までどおり休む）
+// 朝会が休むと決めた日（paused）は、設定の「休む日も『広がる』は作る」（spreadOnPause）がオンなら作る
 export function spreadStockRoom(o: { hot: boolean; paused: boolean }, st = spreadStock()): { n: number; why: string | null; stock: SpreadStock } {
   const s = getSettings();
   const no = (why: string) => ({ n: 0, why, stock: st });
