@@ -417,7 +417,7 @@ test("一度当たった作品: 今の起点で当たりの印が付いていれ
   assert.equal(getProject(resumed)!.growth_phase, 0);
 });
 
-test("次の作品の公開待ち: 元の作品が落ち始めたら、予約の時刻より前でも、AI が決める夜の時刻（18〜22時）に予約し直して公開する。落ち始めていなければ待つ（12/16 に運営者が決めた）", async () => {
+test("次の作品の公開待ち: 元の作品が落ち始めたら、予約の時刻より前でも、その日の19時に予約し直して公開する。落ち始めていなければ待つ（12/16 に運営者が決めた。12/23 に19時にそろえた）", async () => {
   reset();
   const today = jstToday();
   const noon = Date.parse(`${today}T12:00:00+09:00`);
@@ -430,20 +430,21 @@ test("次の作品の公開待ち: 元の作品が落ち始めたら、予約の
   // 前の日 900人（山の90%）: まだ待つ
   assert.equal(await publishScheduledDue(noon), 0);
   assert.equal(getProject(next)!.publish_at_reason?.startsWith(NEXT_WORK_HOLD), true);
-  // 前の日 400人（山の40%）: 落ち始めたので、昼でもすぐには出さず、夜の時刻に予約し直す（テストでは AI のキーがないので、決められずに次の18時）
+  // 前の日 400人（山の40%）: 落ち始めたので、昼でもすぐには出さず、その日の19時に予約し直す（17時より前に分かったので今日。AI に聞かない）
   db().prepare("UPDATE metrics SET visits = 400 WHERE project_id = ? AND day = ?").run(parent, addDays(today, -1));
   assert.equal(await publishScheduledDue(noon), 0);
   const p = getProject(next)!;
   assert.equal(p.stage, "lp");
-  assert.equal(p.publish_at, toDbTime(Date.parse(`${today}T18:00:00+09:00`)));
+  assert.equal(p.publish_at, toDbTime(Date.parse(`${today}T19:00:00+09:00`)));
   assert.match(p.publish_at_reason ?? "", new RegExp(`^${NEXT_WORK_FELL}元の作品 #${parent} が落ち始めた（いちばん多い日 .* に訪問1000人 → 前の日 400人）`));
   // 予約し直したら、もう聞き直さない
   assert.equal(await publishScheduledDue(noon + 60_000), 0);
   assert.equal(getProject(next)!.publish_at, p.publish_at);
   // 夜の時刻になったら公開し、元の作品の落ち方の教訓を書こうとする（テストでは AI のキーがないので、書けなかったと残る）
-  assert.equal(await publishScheduledDue(Date.parse(`${today}T18:05:00+09:00`)), 1);
+  assert.equal(await publishScheduledDue(Date.parse(`${today}T18:05:00+09:00`)), 0);
+  assert.equal(await publishScheduledDue(Date.parse(`${today}T19:05:00+09:00`)), 1);
   assert.equal(getProject(next)!.stage, "live");
-  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").get(next) as { message: string }).message, new RegExp(`元の作品 #${parent} が落ち始めたあと、AI が決めた時刻になったので`));
+  assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").get(next) as { message: string }).message, new RegExp(`元の作品 #${parent} が落ち始めたあと、決めた時刻になったので`));
   assert.ok(db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind IN ('lesson', 'lesson-error')").get(parent));
 });
 

@@ -40,6 +40,21 @@ const aiStartOn = (ms: number) => {
 };
 // その日（日本時間）の18〜22時の時刻: 18〜22時ならそのまま、ほかはその日の18時（22時を過ぎていても、次の日にしない。次の作品の7日目の予約。PR #449 の ai-review の指摘）
 export const aiPublishTimeOnDay = (ms: number): number => (inAiPublishHours(ms) ? ms : aiStartOn(ms));
+// 「広がる」の初めての公開は、毎日19時にそろえる（12/23 に運営者が決めた）。前は AI が18〜22時の中で決めるか、承認したときの時刻で、11時台〜22時台にばらけていた。
+// 確かめ・直しの時間をとるため、作品は前の日までに作っておき、その日の17時より前に承認されたものだけを、その日の19時に出す（17時以降は、次の日の19時）
+// 当たりのシリーズ（元が落ち始めた日・7日目）も、同じ19時に出す。時刻は AI に聞かない
+export const SPREAD_PUBLISH_HOUR = 19;
+export const SPREAD_CUTOFF_HOUR = 17;
+// その日（日本時間）の19時
+export const spreadTimeOnDay = (ms: number): number => {
+  const d = new Date(ms + JST_MS);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), SPREAD_PUBLISH_HOUR) - JST_MS;
+};
+// 今決まった「広がる」の初めての公開の時刻: 17時より前なら今日の19時、17時以降は次の日の19時
+export const spreadPublishAt = (now: number): number => spreadTimeOnDay(jstHourAt(now) < SPREAD_CUTOFF_HOUR ? now : now + 86_400_000);
+// その時刻の理由の文
+export const spreadPublishWhy = (now: number): string =>
+  `「広がる」の初めての公開は毎日${SPREAD_PUBLISH_HOUR}時にそろえる（${SPREAD_CUTOFF_HOUR}時より前に決まったものはその日、${SPREAD_CUTOFF_HOUR}時以降は次の日。${jstHourAt(now) < SPREAD_CUTOFF_HOUR ? "今は締め切りの前なので今日" : "今は締め切りを過ぎたので次の日"}）`;
 // 今夜の18〜22時（もう22時を過ぎていれば、次の日の夜）。start〜end（end は含まない）
 export function tonight(now: number): { start: number; end: number } {
   const start = aiStartOn(now);
