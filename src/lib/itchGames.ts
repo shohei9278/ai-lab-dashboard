@@ -22,7 +22,7 @@ export type ItchItem = { title: string; link: string; image: string | null; desc
 
 // 文字参照を戻す（10進・16進の数字の参照も。PR #522 の ai-review の指摘）
 const code = (n: number) => (Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "");
-const decode = (s: string) => s.replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+const decode = (s: string) => s.replace(/&nbsp;/g, " ").replace(/&plus;/g, "+").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
   .replace(/&#x([0-9a-f]+);/gi, (_, h) => code(parseInt(h, 16))).replace(/&#(\d+);/g, (_, n) => code(Number(n))).replace(/&amp;/g, "&");
 const tag = (block: string, name: string): string => {
   const m = new RegExp(`<${name}>\\s*(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?\\s*</${name}>`).exec(block);

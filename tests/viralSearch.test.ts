@@ -382,3 +382,15 @@ test("定期の検索（12/23 に運営者が決めた）: ゲームの公開の
     saveSettings({ viralGameOnly: false });
   }
 });
+
+test("今すぐ検索（PR #522 の ai-review の指摘）: 画面が見積もりに使った条件が今の設定と違えば、検索しない", async () => {
+  const { POST } = await import("../src/app/api/viral/route");
+  saveSettings({ viralGameOnly: true, viralPerQuery: 20, wantsPerQuery: 10 });
+  try {
+    const res = await POST(new Request("http://localhost/api/viral", { method: "POST", body: JSON.stringify({ action: "search", expect: { viralGameOnly: false, viralPerQuery: 20, wantsPerQuery: 10 } }) }));
+    assert.equal(res.status, 409);
+    assert.match(((await res.json()) as { error: string }).error, /画面を読み直して/);
+  } finally {
+    saveSettings({ viralGameOnly: false });
+  }
+});

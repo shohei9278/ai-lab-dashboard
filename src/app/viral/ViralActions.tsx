@@ -92,7 +92,11 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
     setSaving((x) => x + 1);
     try {
       const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
-      if (!res.ok) setMsg("設定を保存できませんでした。画面を読み直してください");
+      // 応答がエラーでも、サーバーで保存されたか分からない（途中の中継が 504 を返した など）ので、読み直すまで検索を押せないままにする（PR #522 の ai-review の指摘）
+      if (!res.ok) {
+        setUnsure(true);
+        setMsg("設定が保存されたか分かりません。画面を読み直してから検索してください");
+      }
       refresh();
       return res.ok;
     } catch {
@@ -148,7 +152,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
           onClick={async () => {
             setBusy(true);
             setMsg(null);
-            const res = await post({ action: "search" });
+            const res = await post({ action: "search", expect: { viralGameOnly: go, viralPerQuery: n, wantsPerQuery: w } });
             const data = await res.json().catch(() => ({}));
             setBusy(false);
             setMsg(res.ok ? `${data.read}件を読み、話題の投稿を${data.added}件・「欲しい」の声を${data.wants}件取り込みました${data.wantsError ? `（声の検索は失敗: ${data.wantsError}）` : ""}` : data.error ?? "検索できませんでした");
