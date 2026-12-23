@@ -1,3 +1,4 @@
+import { motionStrip } from "./motionStrip";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { autoSettings, autopilotLevel } from "./autopilot";
@@ -358,7 +359,8 @@ export const STEPPED_BUDGET_MS = 6 * 60_000;
 // stepBudgetMs: 1コマずつ録るときの時間の上限（テストで短くする。書かなければ STEPPED_BUDGET_MS）
 export type RenderOpts = { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; seed?: number; realtime?: boolean; stepBudgetMs?: number };
 // stepped: 1コマずつ録れたか。fallback: 1コマずつ録れず、ふつうの録り方にしたときの理由
-export type PlayRender = { done: number; failed: string[]; shots: Buffer[]; stepped?: boolean; fallback?: string };
+// fastFrames: 1コマずつ録ったときの、早送りの間のコマの番号（ふつうの録り方では分からないので空）
+export type PlayRender = { done: number; failed: string[]; shots: Buffer[]; stepped?: boolean; fallback?: string; fastFrames?: number[] };
 // 1コマずつ録れなかったとき（時間を超えた・途中で失敗した）は、ふつうの録り方で録り直す（動画づくりを止めない）
 // 時刻で待つ書き方のツール（while (Date.now() - t < 30) など）は、止めた時計の上では先へ進まず、ページが止まる（テストで分かった）
 export async function renderPlay(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string): Promise<PlayRender> {
@@ -371,7 +373,7 @@ export async function renderPlay(script: PlayScript, toolHtml: string, opts: Ren
   }
 }
 
-async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string, stepped: boolean): Promise<{ done: number; failed: string[]; shots: Buffer[] }> {
+async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string, stepped: boolean): Promise<{ done: number; failed: string[]; shots: Buffer[]; fastFrames?: number[] }> {
   const browser = await launch();
   if (typeof browser === "string") throw new Error(browser);
   // 1コマずつ録るときの見張り: ページが止まって（時刻で待つツールなど）時計を進める呼び出しが返らないときも、時間の上限（と少しの余裕）でブラウザを閉じて終える
@@ -586,7 +588,8 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       // 結果を読めるよう、最後に止める（残りの時間まで。動画は最後に15秒で切るので、結果を見せる場面が切れないよう短くする）
       await clock.wait(Math.max(300, Math.min(2200, (PLAY_SECONDS_MAX - recorded()) * 1000)));
     };
-    if (stepped) await recordStepped(page, body, out, () => browser.close(), { maxSeconds: PLAY_SECONDS_MAX, deadline });
+    let fastFrames: number[] | undefined;
+    if (stepped) fastFrames = (await recordStepped(page, body, out, () => browser.close(), { maxSeconds: PLAY_SECONDS_MAX, deadline })).fastFrames;
     else await recordToMp4(page, async (rawHold) => {
       const start = Date.now();
       let held = 0;
@@ -604,7 +607,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     } finally {
       fs.rmSync(lastShot, { force: true });
     }
-    return { done, failed, shots };
+    return { done, failed, shots, ...(fastFrames ? { fastFrames } : {}) };
   } catch (e) {
     if (timedOut) throw new SteppedTimeout(`1コマずつ録る時間の上限（${Math.round(budget / 1000)}秒）を超えました（ページが止まった可能性があります）`);
     throw e;
@@ -774,6 +777,11 @@ export async function makeOnce(projectId: number, step: (status: string) => void
 // 見た目の確かめ（lookCheck.ts）に使う、遊んでいる画面のコマ（1秒に1枚。ツールの枠だけを切り出す）。作った人の台本がない・1つも操作できないときは null
 // AI は呼ばない。動画づくりと同じ順番待ちに入れる（ブラウザと動画の変換でメモリを使うので、同時に録画しない）。録画とコマのファイルは残さない
 export function playFrames(p: ProjectRow, lp: Lp): Promise<Buffer[] | null> {
+  return playLook(p, lp).then((x) => x?.frames ?? null);
+}
+// 公開前の見た目の確かめに見せる、1秒ごとのコマと、動きの連続8コマ（12/23。motionStrip.ts）
+// 動きの8コマは、1コマずつ録れたときだけ作る（早送りの区間を避けるため。ふつうの録り方では、早送りの区間が分からない）。選べなければ null
+export function playLook(p: ProjectRow, lp: Lp): Promise<{ frames: Buffer[]; motion: Buffer | null } | null> {
   const tool = lp.tool;
   const given = tool ? givenPlayScript(p.id, tool.html) : null;
   if (!tool || !given) return Promise.resolve(null);
@@ -785,7 +793,9 @@ export function playFrames(p: ProjectRow, lp: Lp): Promise<Buffer[] | null> {
       const r = await renderPlay({ hook: given.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: given.steps, caption: "" }, tool.html, { data: tool.data, fonts: tool.fonts, illustration: lp.design?.illustration?.url, images: tool.images, seed: given.seed ?? 1 }, p.title, mp4);
       if (!r.done) return null;
       await ffmpeg(["-i", mp4, "-vf", `fps=1,crop=1080:${1920 - TOP - BOTTOM}:0:${TOP},scale=${PHONE_W}:-2`, "-q:v", "3", path.join(dir, "f%02d.jpg")]);
-      return fs.readdirSync(dir).filter((f) => f.endsWith(".jpg")).sort().slice(0, PLAY_SECONDS_MAX + 1).map((f) => fs.readFileSync(path.join(dir, f)));
+      const frames = fs.readdirSync(dir).filter((f) => f.endsWith(".jpg")).sort().slice(0, PLAY_SECONDS_MAX + 1).map((f) => fs.readFileSync(path.join(dir, f)));
+      const motion = r.stepped && r.fastFrames ? await motionStrip(mp4, { crop: `crop=1080:${1920 - TOP - BOTTOM}:0:${TOP},`, exclude: new Set(r.fastFrames) }).catch(() => null) : null;
+      return { frames, motion };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
