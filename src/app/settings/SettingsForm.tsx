@@ -161,7 +161,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
           <Field label="承認待ちの上限" note="これ以上たまっていたら、その日は休みます。"><input type="number" min={1} {...num("maxPending")} className={input} /></Field>
           <Field label="集客中の上限（「広がる」以外）" note="これ以上あれば、その日は「広がる」以外のねらいを出しません。"><input type="number" min={1} {...num("maxLive")} className={input} /></Field>
           <Field label="「広がる」を1日に作る数" note="在庫を足すときに、1日に作る上限です（手で頼んだ分は数えますが、止めません）。0 で自動では作りません。"><input type="number" min={0} max={5} {...num("spreadPerDay")} className={input} /></Field>
-          <Field label="「広がる」の在庫の目安" note="まだ公開していない「広がる」（19時の予約待ち・承認待ち・作っている途中）がこれより少なければ、9〜14時の見回りで足りない分を作ります。予算の日割りでは止めません（月の予算の上限・緊急停止では止めます）。0 で自動では作りません。"><input type="number" min={0} max={6} {...num("spreadStock")} className={input} /></Field>
+          <Field label="「広がる」の在庫の目安" note="まだ公開していない「広がる」（19時の予約待ち・承認待ち・作っている途中）がこれより少なければ、毎日の自動実行の時刻から14時までの見回りで足りない分を作ります（毎日の自動実行の時刻が14時以降だと、自動では足しません）。予算の日割りでは止めません（月の予算の上限・緊急停止では止めます）。0 で自動では作りません。"><input type="number" min={0} max={6} {...num("spreadStock")} className={input} /></Field>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={v.spreadOnPause} onChange={(e) => set("spreadOnPause", e.target.checked)} />
             <span>

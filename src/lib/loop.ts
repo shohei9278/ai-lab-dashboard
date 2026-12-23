@@ -1,6 +1,6 @@
 import { sliceText } from "./wellFormed";
 import { markSeen } from "./materials";
-import { aiPublishTimeOnDay, jstHourAt, spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
+import { SPREAD_STOCK_UNTIL_HOUR, aiPublishTimeOnDay, jstHourAt, spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -783,8 +783,13 @@ export function spreadStockLine(st = spreadStock()): string {
   const next = st.reserved[0];
   return `${next ? `次の公開: #${next.id}（${jstLabel(fromDbTime(next.at))}）` : "次の公開: まだない"} ／ 予約待ち ${st.reserved.length}件・承認待ち ${st.approval.length}件・作っている途中 ${st.making.length}件（在庫 ${st.total}件・目安 ${getSettings().spreadStock}件）`;
 }
-// 在庫を足すアイデア出しをする時間（日本時間。毎朝の実行のあと〜14時。翌日の19時に間に合わせるため）と、1日に試す回数・間隔
-export const SPREAD_STOCK_UNTIL_HOUR = 14;
+// 今の朝会の決め（休む日・当たりの兆しの日）で、作ってよい数（案件にする直前の見直しにも使う）
+export function spreadStockRoomNow(): ReturnType<typeof spreadStockRoom> {
+  const paused = planPausesNew();
+  return spreadStockRoom({ hot: paused ? planPausedForHot() : false, paused: !!paused });
+}
+// 在庫を足すアイデア出しで、1日に試す回数・間隔（時間の終わりは publishSchedule.ts の SPREAD_STOCK_UNTIL_HOUR）
+export { SPREAD_STOCK_UNTIL_HOUR };
 export const SPREAD_STOCK_TRIES = 3;
 export const SPREAD_STOCK_GAP_MIN = 60;
 
@@ -5668,10 +5673,10 @@ export async function runSpreadStock(now = Date.now()): Promise<{ ran: boolean; 
     return no("案を得られなかった");
   }
   if (scoring && kept.length && selectRoutineOn()) {
-    queueSelectJob({ origin: "daily", theme: "", daily: true, candidates, kept: kept.map((c) => c.label), pauseRule }, scoring);
+    queueSelectJob({ origin: "daily", theme: "", daily: true, candidates, kept: kept.map((c) => c.label), pauseRule, stock: true }, scoring);
     return { ran: true, message: `${candidates.length}件の候補から案件にする${kept.length}件を、クラウドの Claude Code（ルーティン「案を選ぶ」）に選んでもらいます`, projectIds: [] };
   }
-  const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "daily", theme: "", daily: true, wait: true });
+  const ids = await makeIdeaProjects(kept.map((c) => ({ c })), candidates.length, { origin: "daily", theme: "", daily: true, wait: true, stock: true });
   logSkippedIdeas(candidates, kept.map((c) => c.id));
   recordPauseProjects(ids, pauseRule);
   return { ran: true, message: `${candidates.length}件の候補から${ids.length}件を進めました`, projectIds: ids };
@@ -5687,14 +5692,16 @@ export const ideaWithRevision = (idea: Idea, r: IdeaRevision | null | undefined)
   return { ...idea, ...rest, ...(deep_plan ? { deep: deep_plan } : {}) };
 };
 // beat: 1件作るごとに呼ぶ（案を選ぶルーティンの答えで作るとき、作っている途中だと知らせる。selectRoutine.ts）
-export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine"; beat?: () => void }): Promise<number[]> {
+// stock: 「広がる」の在庫を足すアイデア出しの案（runSpreadStock）。1件作る直前ごとに、今の在庫と設定で作ってよいかを見直す（AI の答えやルーティンを待つ間に、在庫が目安に届いた・目安を変えたときに作りすぎないように。PR #521 の ai-review の指摘）
+export async function makeIdeaProjects(picks: readonly IdeaPick[], total: number, o: { origin: "daily" | "manual"; theme: string; daily: boolean; wait: boolean; by?: "routine"; beat?: () => void; stock?: boolean }): Promise<number[]> {
   const ids: number[] = [];
   const gate = createGate({ daily: o.daily });
   for (const pk of picks) {
     const { c } = pk;
     const idea = ideaWithRevision(c.idea, pk.revise);
     // 会議の間（ルーティンが選んでいる間）に、そのねらいの上限に達していたら作らない（会議の前の確かめだけに頼らない）
-    const late = gate(aimOfIdea(idea), idea.reason);
+    const stockFull = o.stock && aimOfIdea(idea) === "spread" ? spreadStockRoomNow() : null;
+    const late = stockFull && !stockFull.n ? stockFull.why : gate(aimOfIdea(idea), idea.reason);
     if (late) {
       logEvent(null, "ai", "idea-skipped", `アイデア「${idea.title}」は、案件にしませんでした（${late}）`);
       continue;

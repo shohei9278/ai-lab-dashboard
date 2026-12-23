@@ -4,7 +4,7 @@ import { ShowMore } from "@/components/ShowMore";
 import { db, getSettings, type ApprovalRow, type ProjectRow, type Stage } from "@/lib/db";
 import { pct } from "@/lib/format";
 import { CONV, MODE_LABEL, NEXT_WORK_HOLD, STAGE_LABEL, allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock, projectTotals, spreadStockLine, targetRate } from "@/lib/loop";
-import { fromDbTime, jstLabel } from "@/lib/publishSchedule";
+import { fromDbTime, jstLabel, spreadStockHours } from "@/lib/publishSchedule";
 import { getModel } from "@/lib/models";
 import { IdeaForm } from "@/components/IdeaForm";
 import { BriefForm } from "@/components/BriefForm";
@@ -95,11 +95,11 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
             ))}
           </nav>
         )}
-        {/* 「広がる」の在庫（毎日19時に1件出す。目安より少なければ、9〜14時に自動で足す。12/23 に運営者が決めた） */}
+        {/* 「広がる」の在庫（毎日19時に1件出す。目安より少なければ、毎日の自動実行の時刻〜14時に自動で足す。12/23 に運営者が決めた） */}
         {tab === "game" && !filter && (
           <div className="rounded-lg border border-line bg-surface px-3 py-2 text-sm">
             <span className="font-bold">在庫</span> <span className="num text-ink-2">{spreadStockLine()}</span>
-            <div className="text-xs text-muted">まだ公開していない「広がる」の数です。毎日19時に1件出し、目安より少なければ、9〜14時に「広がる」だけのアイデア出しで足します（元の作品が落ち始めるまで待つシリーズは数えません）。</div>
+            <div className="text-xs text-muted">まだ公開していない「広がる」の数です。毎日19時に1件出し、目安より少なければ、{spreadStockHours(s.dailyHour)}に「広がる」だけのアイデア出しで足します（元の作品が落ち始めるまで待つシリーズは数えません）。</div>
           </div>
         )}
         {filter && all.length > 0 && projects.length === 0 ? (

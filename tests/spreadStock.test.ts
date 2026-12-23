@@ -2,8 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { toDbTime } from "../src/lib/publishSchedule";
-import { NEXT_WORK_HOLD, SPREAD_BY_STOCK, SPREAD_STOCK_GAP_MIN, SPREAD_STOCK_TRIES, jstToday, runDaily, runSpreadStock, schedulePublish, spreadStock, spreadStockLine, spreadStockRoom } from "../src/lib/loop";
+import { spreadStockHours, toDbTime } from "../src/lib/publishSchedule";
+import { NEXT_WORK_HOLD, SPREAD_BY_STOCK, makeIdeaProjects, type Candidate, SPREAD_STOCK_GAP_MIN, SPREAD_STOCK_TRIES, jstToday, runDaily, runSpreadStock, schedulePublish, spreadStock, spreadStockLine, spreadStockRoom } from "../src/lib/loop";
 
 // 「広がる」は、在庫（まだ公開していない作品）を見て作る（12/23 に運営者が決めた。目安は3件）
 
@@ -121,4 +121,26 @@ test("毎朝のアイデア出しでは、「広がる」を作らない（在�
   } finally {
     saveSettings({ lastDailyRun: s.lastDailyRun });
   }
+});
+
+test("在庫を足す案は、作る直前に在庫を見直す。AI やルーティンを待つ間に目安に届いていたら作らない（PR #521 の ai-review の指摘）", async () => {
+  reset();
+  const s = getSettings();
+  saveSettings({ spreadStock: 2, spreadPerDay: 2 });
+  try {
+    add();
+    add();
+    const c = { id: 999999, idea: { title: "遅れて届いた案", reason: "r", aim: "spread", kind: "tool" } } as unknown as Candidate;
+    const ids = await makeIdeaProjects([{ c }], 1, { origin: "daily", theme: "", daily: true, wait: false, stock: true });
+    assert.deepEqual(ids, []);
+    assert.match(db().prepare("SELECT message FROM events WHERE kind = 'idea-skipped'").pluck().get() as string, /遅れて届いた案.*目安の2件に届いている/);
+  } finally {
+    saveSettings({ spreadStock: s.spreadStock, spreadPerDay: s.spreadPerDay });
+  }
+});
+
+test("在庫を足す時間の案内は、毎日の自動実行の時刻から作る（PR #521 の ai-review の指摘）", () => {
+  assert.equal(spreadStockHours(9), "9〜14時");
+  assert.equal(spreadStockHours(11), "11〜14時");
+  assert.match(spreadStockHours(14), /自動では足さない/);
 });
