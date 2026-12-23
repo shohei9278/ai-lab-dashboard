@@ -257,7 +257,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         </dl>
       )}
 
-      <p className="text-xs text-muted">{a.kind === "data" && !a.data?.id ? "修正を指示すると、データを作り直します。データを自分で入れると、承認できるようになります。" : a.nextWorkOf !== undefined ? `当たり #${a.nextWorkOf} の次の作品なので、承認しても、#${a.nextWorkOf} の訪問が落ち始めた日の${SPREAD_PUBLISH_HOUR}時まで公開を待ちます（落ち始めなくても7日目の${SPREAD_PUBLISH_HOUR}時に公開。すぐ出すときは、承認のあと案件の画面の「今すぐ公開」）。` : spreadFirst && when === "ai" ? `承認すると、${SPREAD_PUBLISH_HOUR}時まで「作成」のまま待ち、${SPREAD_PUBLISH_HOUR}時に公開されて「集客中」になります。` : k.after}</p>
+      <p className="text-xs text-muted">{a.kind === "data" && !a.data?.id ? "修正を指示すると、データを作り直します。データを自分で入れると、承認できるようになります。" : a.nextWorkOf !== undefined ? `当たり #${a.nextWorkOf} の次の作品なので、承認しても、#${a.nextWorkOf} の訪問が${a.funCheck !== undefined ? `落ち始めた日の${SPREAD_PUBLISH_HOUR}時（落ち始めたと分かったのが${SPREAD_CUTOFF_HOUR}時以降なら次の日の${SPREAD_PUBLISH_HOUR}時）` : "落ち始めた夜（18〜22時。時刻は AI が選ぶ）"}まで公開を待ちます（落ち始めなくても7日目の${a.funCheck !== undefined ? `${SPREAD_PUBLISH_HOUR}時` : "夜"}に公開。すぐ出すときは、承認のあと案件の画面の「今すぐ公開」）。` : spreadFirst && when === "ai" ? `承認すると、${SPREAD_PUBLISH_HOUR}時まで「作成」のまま待ち、${SPREAD_PUBLISH_HOUR}時に公開されて「集客中」になります。` : k.after}</p>
 
       {revising && (
         <textarea
@@ -334,7 +334,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           {scheduling && publishAt && !publishAtJst && <span className="w-full text-xs" style={{ color: "var(--critical)" }} role="alert">時刻が読めません。選び直してください</span>}
           {scheduling && <span className="w-full text-xs text-muted">時刻まで「作成」のまま待ち、時刻になったら公開して、Threads・Bluesky に宣伝を1件ずつ出します。14日以内で選べます。</span>}
           {when === "ai" && (spreadFirst
-            ? <span className="w-full text-xs text-muted">「広がる」の初めての公開は、毎日{SPREAD_PUBLISH_HOUR}時にそろえます。{SPREAD_CUTOFF_HOUR}時までに承認すると今日の{SPREAD_PUBLISH_HOUR}時、それより後は明日の{SPREAD_PUBLISH_HOUR}時に予約します（1日1件なので、先に待っている作品があれば、その次の日の{SPREAD_PUBLISH_HOUR}時）。</span>
+            ? <span className="w-full text-xs text-muted">「広がる」の初めての公開は、毎日{SPREAD_PUBLISH_HOUR}時にそろえます。{SPREAD_CUTOFF_HOUR}時より前に承認すると今日の{SPREAD_PUBLISH_HOUR}時、{SPREAD_CUTOFF_HOUR}時以降は明日の{SPREAD_PUBLISH_HOUR}時に予約します（1日1件なので、先に待っている作品があれば、その次の日の{SPREAD_PUBLISH_HOUR}時）。</span>
             : <span className="w-full text-xs text-muted">承認すると、全自動の公開と同じように、AI が投稿の成績などを見て公開の時刻を決め（日本時間の18〜22時・今から48時間以内）、その時刻に予約します。今が良い時間なら、すぐ公開します。決めた時刻と理由は、案件の画面に出ます。</span>)}
         </div>
       )}

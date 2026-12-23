@@ -119,7 +119,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <input type="checkbox" className="mt-1" checked={v.autoPublishTiming} onChange={(e) => set("autoPublishTiming", e.target.checked)} />
             <span>
               全自動で初めて公開するときは、公開する時刻を AI に決めさせる
-              <span className="block text-xs text-muted">チェックを通ったあと、軽い AI が、時間帯ごとの投稿の成績と対象読者から、18〜22時の間で48時間以内の時刻を決めて予約します（1回1円未満）。決めた時刻と理由は経過に残り、案件の画面で「今すぐ公開」「予約を取り消す」ができます。オフにすると、今までどおりすぐ公開します。改善した版の差し替えは、いつもすぐです。「広がる」の初めての公開は、この設定によらず、AI に聞かずに毎日19時にそろえます（17時までに決まったものはその日、それより後は次の日）。</span>
+              <span className="block text-xs text-muted">チェックを通ったあと、軽い AI が、時間帯ごとの投稿の成績と対象読者から、18〜22時の間で48時間以内の時刻を決めて予約します（1回1円未満）。決めた時刻と理由は経過に残り、案件の画面で「今すぐ公開」「予約を取り消す」ができます。オフにすると、今までどおりすぐ公開します。改善した版の差し替えは、いつもすぐです。「広がる」の初めての公開は、この設定によらず、AI に聞かずに毎日19時にそろえます（17時より前に決まったものはその日、17時以降は次の日）。</span>
             </span>
           </label>
         )}
