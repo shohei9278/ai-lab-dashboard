@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { dataDir, db } from "../src/lib/db";
-import { gameRefContent, gameRefImages, gameRefsDesignText, gameRefsFor, pickGameRefIds, subjectNear, type PickedRef } from "../src/lib/gameRefs";
+import { gameRefContent, gameRefImages, gameRefNotes, gameRefsDesignText, gameRefsFor, pickGameRefIds, subjectNear, type PickedRef } from "../src/lib/gameRefs";
 import { CMP_GAP, checkLook, lookGaps, parseLook, type LookDeps } from "../src/lib/lookCheck";
 import { getProject } from "../src/lib/loop";
 
@@ -37,6 +37,12 @@ test("見本の選び方: 題材が近い → 面白さの置き場が同じ →
   addRef({ source: "own", subject: "ソフト", projectId: me, title: "自分", scores: { texture: 3, world: 3 } });
   assert.deepEqual(pickGameRefIds(getProject(me)!), [near, sameFun, ownOther]);
   assert.ok(high);
+  // 題材の近さは丸めずに比べる: より近い見本は、置き場や見た目の点より先（PR #524 の ai-review の指摘）
+  const nearer = addRef({ subject: "ソフトクリームを巻く", fun: "touch", scores: { texture: 0 } });
+  assert.equal(pickGameRefIds(getProject(me)!)[0], nearer);
+  // 画像のファイルがない見本は選ばない
+  for (const f of JSON.parse(db().prepare("SELECT shots FROM game_refs WHERE id = ?").pluck().get(nearer) as string) as string[]) fs.rmSync(path.join(dataDir("game-refs"), f), { force: true });
+  assert.equal(pickGameRefIds(getProject(me)!)[0], near);
 });
 
 test("見本の記録: 最初に選んだ見本を使い続け、使った回数を足す。見本が消されたら選び直す", () => {
@@ -51,6 +57,10 @@ test("見本の記録: 最初に選んだ見本を使い続け、使った回数
   db().prepare("UPDATE game_refs SET status = 'deleted' WHERE id = ?").run(b);
   const c = addRef({ subject: "おやつ" });
   assert.deepEqual(gameRefsFor(getProject(me)!), [a, c]);
+  // 記録した見本の画像がなくなったら、選び直す（PR #524 の ai-review の指摘）
+  for (const f of JSON.parse(db().prepare("SELECT shots FROM game_refs WHERE id = ?").pluck().get(c) as string) as string[]) fs.rmSync(path.join(dataDir("game-refs"), f), { force: true });
+  const d = addRef({ subject: "甘いもの" });
+  assert.deepEqual(gameRefsFor(getProject(me)!), [a, d]);
   assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'game-refs' ORDER BY id DESC").pluck().get(me) as string, /見た目の見本を、ゲームの見本の棚から選びました/);
 });
 
@@ -66,6 +76,9 @@ test("見本を見せる形: 動画のコマが4枚なら途中の2枚。外の�
   assert.equal(refs[1].images.length, 1);
   const content = gameRefContent(refs);
   assert.equal(content.filter((c) => c.type === "image").length, 3);
+  // 設計書の文は、画像を読まずに作る（画像が読めなくても、文は渡せる）
+  assert.equal(gameRefNotes([v])[0].images.length, 0);
+  assert.equal(gameRefNotes([v])[0].note, refs[0].note);
   const t = gameRefsDesignText(refs);
   assert.match(t, /<game_refs>\n- 見本1（Xで伸びた投稿）: 構図 正面 \/ 光と質感 柔らかい光/);
   assert.match(t, /見た目と動きの目標/);
@@ -82,6 +95,10 @@ test("見本と比べる: 項目ごとに -1・0・1 だけを読み、「はっ
   const low = parseLook(JSON.stringify({ ...scores, full: 1, hero: 3, cmp: { full: -1 } }), 0, false, true)!;
   assert.equal(lookGaps(low).length, 1);
   assert.equal(parseLook(JSON.stringify({ ...scores, hero: 3 }), 0)?.cmp, undefined, "比べない回は cmp を付けない");
+  // 作品の画面で見えなかった項目（null）は、比べた答えも使わない（PR #524 の ai-review の指摘）
+  const unseen = parseLook(JSON.stringify({ ...scores, full: null, quiet: null, hero: 3, cmp: { full: -1, quiet: -1 } }), 0, false, true)!;
+  assert.deepEqual([unseen.cmp!.full, unseen.cmp!.quiet], [null, null]);
+  assert.deepEqual(lookGaps(unseen), []);
 });
 
 test("公開前の見た目の確かめ: 棚の見本があれば、話題作の1枚の代わりに見本と比べ、見本と比べて下の項目を残す", async () => {
@@ -103,7 +120,7 @@ test("公開前の見た目の確かめ: 棚の見本があれば、話題作の
     assert.equal(refsCalled, 0, "話題作の1枚は取りに行かない");
     assert.match(sent.system, /cmp:/);
     assert.match(sent.texts, /ここから下は「見本」/);
-    assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").pluck().get(me) as string, /見本（#7）と比べて下: 動きの応え/);
+    assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").pluck().get(me) as string, /見本（#7）と7項目を比べて下: 動きの応え/);
   } finally {
     if (keep === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep;
   }

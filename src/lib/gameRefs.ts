@@ -585,13 +585,16 @@ export function subjectNear(subject: string, text: string): number {
 }
 const lookSum = (r: Pick<RefRow, "scores">) => Object.values(parseJ<Record<string, number>>(r.scores) ?? {}).reduce((x, y) => x + (Number(y) || 0), 0);
 // 選び方: 題材が近い → 面白さの置き場が同じ → 見た目の点が高い → 使った回数が少ない。自分たちの当たりは、見た目の点が高い順に1件（その案件自身は除く）
+// 見せられる画像が1枚以上ある見本か（選ぶときと、記録した見本を使い続けるかを決めるときの、共通の決まり。PR #524 の ai-review の指摘）
+const refHasImage = (r: Pick<RefRow, "shots">) => gameRefShots(r).some((f) => gameRefShotPath(f) !== null);
 export function pickGameRefIds(p: Pick<ProjectRow, "id" | "title" | "solution" | "fun_place">, n = GAME_REFS_PER_PROJECT): number[] {
-  const rows = db().prepare("SELECT id, source, project_id, title, tags, note, scores, used, shots FROM game_refs WHERE status = 'ok' AND shots IS NOT NULL").all() as RefRow[];
+  const rows = (db().prepare("SELECT id, source, project_id, title, tags, note, scores, used, shots FROM game_refs WHERE status = 'ok' AND shots IS NOT NULL").all() as RefRow[]).filter(refHasImage);
   const text = `${p.title} ${p.solution}`;
   const rank = (r: RefRow) => {
     const t = parseJ<GameRefTags>(r.tags);
     const near = subjectNear(t?.subject ?? "", text);
-    return { r, near: near >= 0.3 ? 2 : near > 0.1 ? 1 : 0, fun: t?.fun && t.fun === p.fun_place ? 1 : 0, look: lookSum(r) };
+    // 題材の近さは丸めずに比べる（より近い見本を先にする。PR #524 の ai-review の指摘）
+    return { r, near, fun: t?.fun && t.fun === p.fun_place ? 1 : 0, look: lookSum(r) };
   };
   const outer = rows.filter((r) => r.source !== "own").map(rank)
     .sort((a, b) => b.near - a.near || b.fun - a.fun || b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id).slice(0, n).map((x) => x.r.id);
@@ -601,7 +604,10 @@ export function pickGameRefIds(p: Pick<ProjectRow, "id" | "title" | "solution" |
 // 案件に見せる見本（最初に選んだものを使い続ける。消された見本があれば選び直す）。選んだら、使った回数を足して経過に残す
 export function gameRefsFor(p: Pick<ProjectRow, "id" | "title" | "solution" | "fun_place">): number[] {
   const cur = parseJ<number[]>((db().prepare("SELECT game_ref_ids FROM projects WHERE id = ?").pluck().get(p.id) as string | null) ?? null) ?? [];
-  const ok = cur.length > 0 && cur.every((id) => db().prepare("SELECT 1 FROM game_refs WHERE id = ? AND status = 'ok'").get(id));
+  const ok = cur.length > 0 && cur.every((id) => {
+    const r = db().prepare("SELECT shots FROM game_refs WHERE id = ? AND status = 'ok'").get(id) as Pick<RefRow, "shots"> | undefined;
+    return !!r && refHasImage(r);
+  });
   if (ok) return cur;
   const ids = pickGameRefIds(p);
   if (!ids.length) return [];
@@ -614,19 +620,33 @@ export function gameRefsFor(p: Pick<ProjectRow, "id" | "title" | "solution" | "f
 }
 // 外の文に入っていても、区切りを壊さないように（AI のメモは、外の作品の画面から書いたもの）
 const safeText = (x: string) => x.replace(/</g, "＜").replace(/>/g, "＞").replace(/\s+/g, " ").slice(0, 300);
-// 見本ごとに、画像2枚（動画のコマが4枚あれば、遊んでいる途中の2枚目と3枚目）とメモを取り出す。画像がなくなった見本は外す
+// 見本の名前・タグ・良い点（画像は読まない。設計書の指示の文に使う。画像が読めなくても、文は渡せるように。PR #524 の ai-review の指摘）
+export function gameRefNotes(ids: number[]): PickedRef[] {
+  return ids.flatMap((id) => {
+    const r = db().prepare("SELECT id, source, project_id, title, tags, note, scores, used, shots FROM game_refs WHERE id = ? AND status = 'ok'").get(id) as RefRow | undefined;
+    return r ? [refOf(r, [])] : [];
+  });
+}
+// 見本ごとに、画像2枚（動画のコマが4枚あれば、遊んでいる途中の2枚目と3枚目）とメモを取り出す。画像を読めない見本は外す
 export function gameRefImages(ids: number[]): PickedRef[] {
   return ids.flatMap((id) => {
     const r = db().prepare("SELECT id, source, project_id, title, tags, note, scores, used, shots FROM game_refs WHERE id = ? AND status = 'ok'").get(id) as RefRow | undefined;
     if (!r) return [];
     const files = gameRefShots(r);
     const pick = files.length >= 4 ? [files[1], files[2]] : files.slice(0, 2);
-    const images = pick.flatMap((f) => { const p = gameRefShotPath(f); return p ? [{ type: f.endsWith(".png") ? ("image/png" as const) : ("image/jpeg" as const), body: fs.readFileSync(p) }] : []; });
+    const images = pick.flatMap((f) => {
+      const p = gameRefShotPath(f);
+      if (!p) return [];
+      try { return [{ type: f.endsWith(".png") ? ("image/png" as const) : ("image/jpeg" as const), body: fs.readFileSync(p) }]; } catch { return []; }
+    });
     if (!images.length) return [];
-    // 外の作品の題名は出さない（題材をまねしやすくなるため。自分たちの当たりだけ題名を出す）
-    const label = r.source === "own" ? `${GAME_REF_SOURCE_LABEL.own}「${safeText(r.title ?? "")}」` : GAME_REF_SOURCE_LABEL[r.source];
-    return [{ id: r.id, source: r.source, label, note: safeText(r.note ?? ""), tags: parseJ<GameRefTags>(r.tags), images }];
+    return [refOf(r, images)];
   });
+}
+function refOf(r: RefRow, images: PickedRef["images"]): PickedRef {
+  // 外の作品の題名は出さない（題材をまねしやすくなるため。自分たちの当たりだけ題名を出す）
+  const label = r.source === "own" ? `${GAME_REF_SOURCE_LABEL.own}「${safeText(r.title ?? "")}」` : GAME_REF_SOURCE_LABEL[r.source];
+  return { id: r.id, source: r.source, label, note: safeText(r.note ?? ""), tags: parseJ<GameRefTags>(r.tags), images };
 }
 // AI に見せる形（見本ごとに、名前・良い点・画像）
 export function gameRefContent(refs: PickedRef[]): ClaudeContent {
