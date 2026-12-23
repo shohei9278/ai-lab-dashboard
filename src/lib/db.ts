@@ -1116,6 +1116,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "moment", "TEXT"], // 設計書で決めた売りの瞬間（JSON。「広がる」のツールだけ。公開前の確かめに使う。lookCheck.ts の Moment）
   ["projects", "fun_place", "TEXT"],
   ["projects", "game_ref_ids", "TEXT"], // 設計書と公開前の見た目の確かめに見せる、ゲームの見本の棚の見本（JSON の番号の配列。最初に選んだものを使い続ける。gameRefs.ts の gameRefsFor。12/23 に運営者が決めた） // アイデアのときに割り当てた面白さの置き場（funTraits.ts の FUN_PLACES のキー。「広がる」の案だけ。設計書に渡す）
+  ["game_refs", "motion", "TEXT"], // 動きの連続8コマを並べた画像のファイル名（g-<番号>-m.jpg）。空の文字 = 作れなかった（動画がない・動きが少ない）。NULL = まだ作っていない（12/23。motionStrip.ts）
   ["projects", "viral_refs", "TEXT"], // アイデアを出したときに切り口を借りた、Xで伸びた投稿の番号（JSON の配列）。作るとき・設計書にそのまとめを渡す（viralPosts.ts の viralRefText）
   ["viral_posts", "idea_used_at", "TEXT"], // 最後にアイデア出しに渡した時刻（UTC）。空はまだ渡していない。まだ渡していない投稿を先に渡す（viralPosts.ts の ideaViral）
   ["viral_posts", "page_shot", "INTEGER"], // 1 = 本文のリンク先の画面を撮って、まとめの AI に見せた / 0 = 撮れなかった・リンクがない / 空 = 撮る前に読んだ投稿（裏で撮り直す）。アイデア出しには 1 だけ渡す

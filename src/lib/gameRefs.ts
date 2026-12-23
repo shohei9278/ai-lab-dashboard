@@ -9,6 +9,7 @@ import { logEvent } from "./loop";
 import { LOOK_SCORES } from "./lookScores";
 import { imageKindOf, microlinkShot } from "./microlinkShot";
 import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
+import { motionStrip } from "./motionStrip";
 import { ITCH_EVERY_DAYS, ITCH_FEEDS, ITCH_FEED_BYTES_MAX, ITCH_PER_FEED, isRss, parseItchFeed } from "./itchGames";
 import { VIRAL_ANALYZE_MODEL, readImage, searchDue } from "./viralPosts";
 
@@ -32,6 +33,7 @@ export type GameRef = {
   id: number; at: string; source: GameRefSource; url: string | null; viral_post_id: number | null; project_id: number | null; version: number | null;
   title: string | null; status: "queued" | "ok" | "error" | "deleted"; error: string | null; shots: string | null; tags: string | null; note: string | null; scores: string | null; used: number;
   video_frames: number | null;
+  motion?: string | null;
 };
 export type GameRefTags = { fun: FunPlace | null; subject: string; camera: string; light: string; color: string; text: string; effect: string };
 export type GameRefScores = Partial<Record<keyof typeof LOOK_SCORES, number>>;
@@ -50,7 +52,12 @@ export const GAME_REF_RECHECK_PER_RUN = 2;
 // 動画のコマで入れ直す見本: 動画のコマを取る前に入った X の投稿のうち、棚に入っているものと、表紙では「見本にならない」となったもの
 const RECHECKABLE = "source IN ('viral', 'manual') AND url LIKE 'https://x.com/i/status/%' AND video_frames IS NULL AND (status = 'ok' OR (status = 'error' AND error LIKE '見本にならない%'))";
 
-const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean; __aiLabGameRefRecheckFails?: Map<number, number>; __aiLabGameRefLater?: { day: string; ids: number[] } };
+// 動きの連続8コマを作り足す見本: 動画のコマで入った X の見本のうち、まだ作っていないもの（AI は使わない。12/23 に運営者が決めた）
+// 自分たちの当たりは作らない（録画に早送りの区間があり、前の録画ではその区間が分からないため）
+const MOTION_FILLABLE = "status = 'ok' AND url LIKE 'https://x.com/i/status/%' AND video_frames = 1 AND motion IS NULL";
+// 1回の取り込みで、動きの8コマを作り足す数（動画を取りに行く通信を一度にかけないように）
+export const GAME_REF_MOTION_PER_RUN = 2;
+const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean; __aiLabGameRefRecheckFails?: Map<number, number>; __aiLabGameRefMotionFails?: Map<number, number>; __aiLabGameRefLater?: { day: string; ids: number[] } };
 // 外の撮影サービスの1日の上限で、今日は撮れなかった見本（日本時間の日が変わったら、また試す）
 // 前は上限に当たると順番待ちを丸ごと止めていて、後ろのサムネイル付きの見本や動画のコマの見本まで、次の日まで待たされていた（12/23 の itch.io の16件）
 const laterToday = (): number[] => {
@@ -62,6 +69,8 @@ const QUEUED_NOW = "status = 'queued' AND id NOT IN (SELECT value FROM json_each
 // 入れ直しに失敗した回数（サーバーを起動し直すと0に戻る。失敗が続くときに、毎回の見回りで動画を取り続けないように）
 const recheckFails = (g.__aiLabGameRefRecheckFails ??= new Map());
 export const GAME_REF_RECHECK_TRIES = 3;
+// 動きの8コマの作り足しに失敗した回数（GAME_REF_RECHECK_TRIES 回失敗したら「作れなかった」にする）
+const motionFails = (g.__aiLabGameRefMotionFails ??= new Map());
 const DIR = () => dataDir("game-refs");
 
 export function listGameRefs(): GameRef[] {
@@ -78,7 +87,7 @@ export const gameRefShots = (r: Pick<GameRef, "shots">): string[] => {
   }
 };
 export function gameRefShotPath(file: string): string | null {
-  if (!/^g-\d+-\d\.(jpg|png)$/.test(file)) return null;
+  if (!/^g-\d+-(\d|m)\.(jpg|png)$/.test(file)) return null;
   const p = path.join(DIR(), file);
   return fs.existsSync(p) ? p : null;
 }
@@ -86,7 +95,7 @@ export function gameRefShotPath(file: string): string | null {
 export function gameRefShotServable(file: string): string | null {
   const p = gameRefShotPath(file);
   if (!p) return null;
-  return db().prepare("SELECT 1 FROM game_refs r, json_each(r.shots) j WHERE r.status != 'deleted' AND j.value = ? LIMIT 1").get(file) ? p : null;
+  return db().prepare("SELECT 1 FROM game_refs r WHERE r.status != 'deleted' AND (r.motion = ? OR EXISTS (SELECT 1 FROM json_each(r.shots) j WHERE j.value = ?)) LIMIT 1").get(file, file) ? p : null;
 }
 
 // X の投稿の URL なら、投稿の番号（x.com・twitter.com・mobile.twitter.com の /<名前>/status/<番号>）
@@ -129,13 +138,19 @@ export function addGameRefImages(images: { type: string; body: Buffer }[], title
 export function deleteGameRef(id: number) {
   const r = db().prepare("SELECT * FROM game_refs WHERE id = ?").get(id) as GameRef | undefined;
   if (!r) return;
-  db().prepare("UPDATE game_refs SET status = 'deleted', error = NULL, title = NULL, shots = NULL, tags = NULL, note = NULL, scores = NULL WHERE id = ?").run(id);
-  for (const f of gameRefShots(r)) {
+  db().prepare("UPDATE game_refs SET status = 'deleted', error = NULL, title = NULL, shots = NULL, tags = NULL, note = NULL, scores = NULL, motion = NULL WHERE id = ?").run(id);
+  for (const f of [...gameRefShots(r), ...(r.motion ? [r.motion] : [])]) {
     const p = gameRefShotPath(f);
     if (p) fs.rmSync(p, { force: true });
   }
 }
 
+// 動きの連続8コマ（JPEG）を書く。ファイル名を返す
+function saveMotion(id: number, body: Buffer): string {
+  const file = `g-${id}-m.jpg`;
+  fs.writeFileSync(path.join(DIR(), file), body);
+  return file;
+}
 function saveShot(id: number, i: number, type: string, body: Buffer): string {
   const file = `g-${id}-${i}.${type.includes("png") ? "png" : "jpg"}`;
   const p = path.join(DIR(), file);
@@ -174,7 +189,7 @@ export function sweepGameRefs(): number {
     if (v === undefined) continue;
     n += db().prepare("INSERT OR IGNORE INTO game_refs (source, project_id, version, title) VALUES ('own', ?, ?, ?)").run(h.id, v, h.title.slice(0, 120)).changes;
   }
-  if (n || db().prepare(`SELECT 1 FROM game_refs WHERE (${QUEUED_NOW}) OR (${RECHECKABLE}) LIMIT 1`).get(JSON.stringify(laterToday()))) void processGameRefQueue();
+  if (n || db().prepare(`SELECT 1 FROM game_refs WHERE (${QUEUED_NOW}) OR (${RECHECKABLE}) OR (${MOTION_FILLABLE}) LIMIT 1`).get(JSON.stringify(laterToday()))) void processGameRefQueue();
   return n;
 }
 
@@ -217,6 +232,17 @@ export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
         if (fails >= GAME_REF_RECHECK_TRIES) db().prepare(`UPDATE game_refs SET video_frames = 0 WHERE id = ? AND ${RECHECKABLE}`).run(o.id);
       }
     }
+    // 最後に、前に入った動画の見本に、動きの連続8コマを1回に GAME_REF_MOTION_PER_RUN 件まで作り足す（AI は使わないので、キーや予算の上限とは関係なく進める）
+    const filling = db().prepare(`SELECT * FROM game_refs WHERE ${MOTION_FILLABLE} ORDER BY id LIMIT ?`).all(GAME_REF_MOTION_PER_RUN) as GameRef[];
+    for (const o of filling) {
+      try {
+        await fillGameRefMotion(o, deps);
+      } catch {
+        const fails = (motionFails.get(o.id) ?? 0) + 1;
+        motionFails.set(o.id, fails);
+        if (fails >= GAME_REF_RECHECK_TRIES) db().prepare(`UPDATE game_refs SET motion = '' WHERE id = ? AND ${MOTION_FILLABLE}`).run(o.id);
+      }
+    }
   } finally {
     g.__aiLabGameRefQueue = false;
   }
@@ -238,7 +264,9 @@ export async function captureGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
     if (!stillQueued(r.id)) return;
     files = got.images.slice(0, GAME_REF_SHOTS_MAX).map((x, i) => saveShot(r.id, i, x.type, x.body));
     title = title ?? got.title;
-    db().prepare("UPDATE game_refs SET shots = ?, title = ?, video_frames = ? WHERE id = ?").run(JSON.stringify(files), title, got.video === undefined ? null : got.video ? 1 : 0, r.id);
+    // 動画の投稿なら、動きの連続8コマも残す（作れなければ空の文字。X の投稿でないときは触らない）
+    const motion = got.motion ? saveMotion(r.id, got.motion) : got.video !== undefined ? "" : null;
+    db().prepare("UPDATE game_refs SET shots = ?, title = ?, video_frames = ?, motion = COALESCE(?, motion) WHERE id = ?").run(JSON.stringify(files), title, got.video === undefined ? null : got.video ? 1 : 0, motion, r.id);
   }
   const images = files.flatMap((f) => {
     const p = gameRefShotPath(f);
@@ -255,9 +283,22 @@ export async function captureGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
   logEvent(null, "system", "game-ref", `ゲームの見本を棚に入れました: ${title || t.title || r.url || `#${r.id}`}`);
 }
 
+// 前に入った動画の見本に、動きの連続8コマを作り足す（AI は使わない）。動画がなくなった・動きが少なくて選べないときは「作れなかった」（空の文字）にする
+export async function fillGameRefMotion(r: GameRef, deps: Partial<CaptureDeps> = {}) {
+  const { get } = { get: fxGet, ...deps };
+  const id = r.url ? tweetIdOf(r.url) : null;
+  const got = id ? await tweetShots(id, get, { motionOnly: true }) : null;
+  // 投稿を読めなかった（一時的な失敗かもしれない）: 失敗として、次の回でもう一度試す
+  if (got && !got.read) throw new Error("投稿を読めませんでした");
+  // 取っているあいだに消された・作り足しの対象でなくなったら、書かない（ここから下は await がないので、途中で消されることはない）
+  if (!db().prepare(`SELECT 1 FROM game_refs WHERE id = ? AND ${MOTION_FILLABLE}`).get(r.id)) return;
+  db().prepare(`UPDATE game_refs SET motion = ? WHERE id = ? AND ${MOTION_FILLABLE}`).run(got?.motion ? saveMotion(r.id, got.motion) : "", r.id);
+}
+
 // video: X の投稿のとき、動画のコマを入れたか（X の投稿でないときは空）
 // read: X の投稿のとき、投稿を読めたか（読めないときは、動画があるかも分からない）
-type Shots = { title: string | null; images: { type: string; body: Buffer }[]; video?: boolean; read?: boolean };
+// motion: 動画の投稿のとき、動きの連続8コマ（作れなければ null）
+type Shots = { title: string | null; images: { type: string; body: Buffer }[]; video?: boolean; read?: boolean; motion?: Buffer | null };
 
 // 前に入った X の見本を、動画の投稿なら動画のコマで入れ直す（タグも付け直す）。動画のない投稿は、今の見本のまま印だけ付ける
 // 入れ直すあいだも、棚には今の見本を出したままにする（待ちに戻すと、棚から一度消えるため）
@@ -288,8 +329,8 @@ export async function recheckGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
       db().prepare("UPDATE game_refs SET status = 'error', error = ?, shots = ?, video_frames = 1, title = COALESCE(title, ?), tags = NULL, note = NULL, scores = NULL WHERE id = ?")
         .run("見本にならない（ゲームの画面が映っていない）", JSON.stringify(files), t.title || got.title, r.id);
     } else {
-      db().prepare("UPDATE game_refs SET status = 'ok', error = NULL, shots = ?, video_frames = 1, title = COALESCE(title, ?), tags = ?, note = ?, scores = ? WHERE id = ?")
-        .run(JSON.stringify(files), t.title || got.title, JSON.stringify(t.tags), t.note, JSON.stringify(t.scores), r.id);
+      db().prepare("UPDATE game_refs SET status = 'ok', error = NULL, shots = ?, video_frames = 1, title = COALESCE(title, ?), tags = ?, note = ?, scores = ?, motion = ? WHERE id = ?")
+        .run(JSON.stringify(files), t.title || got.title, JSON.stringify(t.tags), t.note, JSON.stringify(t.scores), got.motion ? saveMotion(r.id, got.motion) : "", r.id);
     }
   } catch (e) {
     for (const f of files) fs.rmSync(path.join(DIR(), f), { force: true });
@@ -368,14 +409,25 @@ function durationOf(video: string, timeoutMs = 20_000): Promise<number> {
 }
 
 // X の動画を取ってきて、コマを取り出す（取ってきた動画は、取り出したら消す）。4コマそろわなければ空（写真と表紙を使う。PR #518 の ai-review の指摘）
-async function tweetVideoFrames(url: string, get: (url: string) => Promise<Response>): Promise<Shots["images"]> {
+// 動きの連続8コマも、同じ動画から作る（作れなければ null。コマが4枚そろわなければ、どちらも使わない）
+async function tweetVideoFrames(url: string, get: (url: string) => Promise<Response>): Promise<{ frames: Shots["images"]; motion: Buffer | null }> {
+  const got = await withTweetVideo(url, get, async (file) => {
+    const frames = await framesOf(file);
+    if (frames.length !== GAME_REF_SHOTS_MAX) return { frames: [], motion: null };
+    return { frames, motion: await motionStrip(file).catch(() => null) };
+  });
+  return got ?? { frames: [], motion: null };
+}
+// 動きの連続8コマだけを作る（前に入った見本への作り足し。静止画のコマは作り直さないので、4コマそろうかは見ない。PR #525 の ai-review の指摘）
+const tweetVideoMotion = (url: string, get: (url: string) => Promise<Response>) => withTweetVideo(url, get, (file) => motionStrip(file).catch(() => null));
+// X の動画を取ってきて一時のファイルに書き、fn に渡す（終わったら消す）。取れなければ null
+async function withTweetVideo<T>(url: string, get: (url: string) => Promise<Response>, fn: (file: string) => Promise<T>): Promise<T | null> {
   const body = await get(url).then(readVideo).catch(() => null);
-  if (!body) return [];
+  if (!body) return null;
   const file = path.join(DIR(), `tmp-v-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
   try {
     fs.writeFileSync(file, body);
-    const frames = await framesOf(file);
-    return frames.length === GAME_REF_SHOTS_MAX ? frames : [];
+    return await fn(file);
   } finally {
     fs.rmSync(file, { force: true });
   }
@@ -384,15 +436,17 @@ async function tweetVideoFrames(url: string, get: (url: string) => Promise<Respo
 // X の投稿: 動画があれば、最初の動画のコマ（4枚）。なければ添付の画像と、動画の表紙（読み取りは fxtwitter。転送は受けない）
 // 動画のコマで4枚になるので、動画と写真の両方がある投稿でも、動画のコマを入れる（ゲームの投稿は、ほとんどが動画1本）
 // photos: false なら、動画のコマを取れなかったときに、写真と表紙を取りに行かない（入れ直しのとき）
-async function tweetShots(id: string, get: (url: string) => Promise<Response>, o: { photos?: boolean } = {}): Promise<Shots> {
+// motionOnly: 動きの連続8コマだけを作る（静止画のコマ・写真・表紙は取らない）
+async function tweetShots(id: string, get: (url: string) => Promise<Response>, o: { photos?: boolean; motionOnly?: boolean } = {}): Promise<Shots> {
   const res = await get(`https://api.fxtwitter.com/status/${id}`).catch(() => null);
   const t = res ? ((await res.json().catch(() => ({}))) as { tweet?: { text?: string; media?: { photos?: { url: string }[]; videos?: unknown[] } } }).tweet : undefined;
   if (!res?.ok || !t) return { title: null, images: [], video: false, read: false };
   const title = (t.text ?? "").replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || null;
   const videos = Array.isArray(t.media?.videos) ? t.media.videos : [];
   const first = videos.map(pickTweetVideo).find((u): u is string => !!u);
-  const frames = first ? await tweetVideoFrames(first, get) : [];
-  if (frames.length) return { title, images: frames.slice(0, GAME_REF_SHOTS_MAX), video: true, read: true };
+  if (o.motionOnly) return { title, images: [], video: !!first, read: true, motion: first ? await tweetVideoMotion(first, get) : null };
+  const v = first ? await tweetVideoFrames(first, get) : { frames: [], motion: null };
+  if (v.frames.length) return { title, images: v.frames.slice(0, GAME_REF_SHOTS_MAX), video: true, read: true, motion: v.motion };
   if (o.photos === false) return { title, images: [], video: false, read: true };
   const urls = [...(t.media?.photos ?? []).map((p) => p.url), ...videos.map((v) => (isObj(v) ? v.thumbnail_url : null))]
     .filter((u): u is string => typeof u === "string" && /^https:\/\/pbs\.twimg\.com\//.test(u));
@@ -645,6 +699,21 @@ export function gameRefImages(ids: number[]): PickedRef[] {
     }
     if (!images.length) return [];
     return [refOf(r, images, i + 1)];
+  });
+}
+// 見本ごとの、動きの連続8コマ（作ってある見本だけ。番号は選んだ順のまま）
+export type PickedMotion = { id: number; no: number; body: Buffer };
+export function gameRefMotions(ids: number[]): PickedMotion[] {
+  return ids.flatMap((id, i) => {
+    const f = db().prepare("SELECT motion FROM game_refs WHERE id = ? AND status = 'ok'").pluck().get(id) as string | null | undefined;
+    const p = f ? gameRefShotPath(f) : null;
+    if (!p) return [];
+    try {
+      const body = fs.readFileSync(p);
+      return body.length ? [{ id, no: i + 1, body }] : [];
+    } catch {
+      return [];
+    }
   });
 }
 function refOf(r: RefRow, images: PickedRef["images"], no: number): PickedRef {
