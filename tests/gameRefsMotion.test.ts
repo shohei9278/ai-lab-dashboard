@@ -63,6 +63,11 @@ test("動きの8コマ: 場面の切り替えと早送りのコマをまたぐ�
   assert.ok(f === null || f > 13 || f + MOTION_FRAMES - 1 <= 13, `下限を超えた差をまたいでいる: ${f}`);
   // コマが足りない
   assert.equal(pickMotionWindow([5, 5, 5]), null);
+  // 差が偶数個のときの中央値は、真ん中の2つの平均（1 と 6 なら 3.5。判定の値は 28）。差が 40 の所は切り替えとして除く
+  const even = [...Array(15).fill(1), ...Array(15).fill(6)];
+  even[20] = 40;
+  const e = pickMotionWindow(even)!;
+  assert.ok(e !== null && (e > 20 || e + MOTION_FRAMES - 1 <= 20), `差が 40 の切り替えをまたいでいる: ${e}`);
   // ffmpeg の差の指数の書き方（8e-05）は、指数ごと読む。わずかな差だけでは選ばない
   const ya = parseYavg("frame:0\nlavfi.signalstats.YAVG=8e-05\nframe:1\nlavfi.signalstats.YAVG=1.5E+00\nframe:2\nlavfi.signalstats.YAVG=nan\n");
   assert.deepEqual(ya, [8e-5, 1.5, 0]);

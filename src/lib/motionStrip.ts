@@ -52,7 +52,9 @@ export function parseYavg(text: string): number[] {
 export function pickMotionWindow(d: number[], exclude: ReadonlySet<number> = new Set()): number | null {
   if (d.length < MOTION_FRAMES - 1) return null;
   const sorted = [...d].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
+  // 偶数個のときは、真ん中の2つの平均（大きい方を使うと、判定の値が高くなり、切り替えを拾う。PR #525 の ai-review の指摘）
+  const h = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[h] : (sorted[h - 1] + sorted[h]) / 2;
   const cutAt = Math.max(CUT_FLOOR, 8 * median);
   let best: { s: number; sum: number } | null = null;
   for (let s = 0; s + MOTION_FRAMES - 1 <= d.length; s++) {
