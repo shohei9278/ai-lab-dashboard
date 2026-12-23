@@ -15,7 +15,7 @@ import { maybeAutoPost } from "./sns";
 import { syncComments } from "./snsComments";
 import { maybeDailyBackup, maybeOffsiteBackup } from "./backup";
 import { resumeRefQueue } from "./designRefs";
-import { sweepGameRefs } from "./gameRefs";
+import { maybeReadItch, sweepGameRefs } from "./gameRefs";
 import { backfillViralApps, backfillViralReactions, backfillViralShots, backfillViralTags, maybeScheduledSearch, resumeViralQueue } from "./viralPosts";
 import { maybeRecordFollowersSafe } from "./hits";
 import { maybeCreatePlan, runPlanTasks } from "./plan";
@@ -164,6 +164,12 @@ async function tickNow() {
     sweepGameRefs();
   } catch (e) {
     logEvent(null, "system", "game-ref-error", `ゲームの見本の棚でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // itch.io の人気・高評価のブラウザゲームを、週1回棚に入れる（止めるかどうかは maybeReadItch の中で決める。12/23 に運営者が決めた）
+  try {
+    await maybeReadItch();
+  } catch (e) {
+    logEvent(null, "system", "game-ref-error", `itch.io を読む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   resumeViralQueue();
   // 決まった日の朝の、X の話題の投稿と「欲しい」の声の検索（取り込んだ投稿のまとめを待つので、見回りは待たせない）

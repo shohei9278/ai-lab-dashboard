@@ -5,6 +5,10 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { clampPerQuery, lagWindow, searchSince } from "../src/lib/xPost";
 import { VIRAL_MIN_LIKES, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, drainQueue, maybeScheduledSearch, pickViral, searchAll, searchDue, searchReads } from "../src/lib/viralPosts";
 import { WANT_QUERIES } from "../src/lib/userWants";
+import { VIRAL_GAME_QUERIES, VIRAL_GAME_QUERIES_EN, searchViral, viralQueriesFor } from "../src/lib/viralPosts";
+
+// このファイルのテストは、全部の言葉で読む形を見る（ゲームの投稿だけを読む形は、いちばん下のテストで見る。12/23 に初めの値をゲームだけにした）
+saveSettings({ viralGameOnly: false });
 
 test("話題の投稿の検索: 読み始めは前回の検索のあと（7日より前・未来・なしなら、読める一番古いところ）", () => {
   const now = Date.parse("2026-11-17T12:00:00Z");
@@ -48,8 +52,10 @@ test("話題の投稿の検索（運営者の依頼で広げた）: 日本語11�
   assert.ok(VIRAL_QUERIES_EN.every((q) => q.includes("lang:en")));
   // X の検索の言葉の長さの上限（512文字）に収まり、リポスト・返信は読まない
   for (const q of [...VIRAL_QUERIES, ...VIRAL_QUERIES_EN, ...WANT_QUERIES]) assert.ok(q.length <= 512 && q.includes("-is:retweet") && q.includes("-is:reply"), q);
-  assert.equal(searchReads({ viralPerQuery: 20, wantsPerQuery: 10 }), 14 * 20 + 3 * 10);
-  assert.equal(searchReads({ viralPerQuery: 20, wantsPerQuery: 0 }), 280);
+  assert.equal(searchReads({ viralPerQuery: 20, wantsPerQuery: 10, viralGameOnly: false }), 14 * 20 + 3 * 10);
+  assert.equal(searchReads({ viralPerQuery: 20, wantsPerQuery: 0, viralGameOnly: false }), 280);
+  // ゲームの公開の投稿だけを読む: 日本語2種類・英語1種類で、「欲しい」の声は読まない（12/23 に運営者が決めた）
+  assert.equal(searchReads({ viralPerQuery: 100, wantsPerQuery: 10, viralGameOnly: true }), 3 * 100);
   // 初めの値: 話題の投稿は検索1つあたり20件・2日遅らせて読む、「欲しい」の声は10件
   const s = getSettings();
   assert.equal(s.viralPerQuery, 20);
@@ -348,5 +354,31 @@ test("「欲しい」の声の検索の見送り（提案箱 #194）: 役に立�
     for (const k of Object.keys(X_ENV)) delete process.env[k];
     saveSettings({ maxLive: before });
     db().prepare("DELETE FROM user_wants").run();
+  }
+});
+
+test("定期の検索（12/23 に運営者が決めた）: ゲームの公開の投稿だけを読む設定では、ゲームの言葉の3種類だけを読み、「欲しい」の声は読まない", async () => {
+  assert.ok(VIRAL_GAME_QUERIES.every((q) => q.includes("lang:ja") && q.includes("-is:retweet") && q.length <= 512));
+  assert.ok(VIRAL_GAME_QUERIES.some((q) => q.includes("ブラウザゲーム") && q.includes("#unity1week")));
+  assert.ok(VIRAL_GAME_QUERIES_EN.every((q) => q.includes("#gamedev") && q.includes("lang:en")));
+  const calls: URL[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    calls.push(new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url));
+    return new Response(JSON.stringify({ data: [], meta: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as typeof fetch;
+  Object.assign(process.env, { X_API_KEY: "k", X_API_SECRET: "s", X_ACCESS_TOKEN: "t", X_ACCESS_SECRET: "ts" });
+  try {
+    // 検索の一式（searchAll）は前のテストの続きを待つことがあるので、話題の投稿の検索（searchViral）を直接呼んで、読む言葉を見る
+    saveSettings({ viralGameOnly: true });
+    await searchViral(new Date(Date.now() - 3 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z"));
+    assert.deepEqual(calls.map((u) => u.searchParams.get("query")), [...VIRAL_GAME_QUERIES, ...VIRAL_GAME_QUERIES_EN]);
+    // 「欲しい」の声は読まない（searchAll は、この印を見て声の検索を飛ばす）
+    assert.equal(viralQueriesFor({ viralGameOnly: true }).wants, false);
+    assert.equal(viralQueriesFor({ viralGameOnly: false }).wants, true);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const k of ["X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_SECRET"]) delete process.env[k];
+    saveSettings({ viralGameOnly: false });
   }
 });

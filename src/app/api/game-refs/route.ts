@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { GAME_REF_IMAGE_BYTES_MAX, GAME_REF_SHOTS_MAX, addGameRefImages, deleteGameRef, queueGameRefUrls } from "@/lib/gameRefs";
+import { GAME_REF_IMAGE_BYTES_MAX, GAME_REF_SHOTS_MAX, addGameRefImages, deleteGameRef, queueGameRefUrls, readItchGames } from "@/lib/gameRefs";
 
 // ゲームの見本の棚: URL・画像を受け付ける・消す（運営者だけ。来た人の GET 以外は proxy.ts で断る）
 // 画像は multipart（files に JPEG・PNG を GAME_REF_SHOTS_MAX 枚まで、title に名前）。それ以外は JSON（urls か deleteId）
@@ -20,7 +20,9 @@ export async function POST(req: Request) {
   const raw = (await req.json().catch(() => null)) as unknown;
   // 中身がオブジェクトでない（null・配列・数など）ときは、入力の間違いとして断る（PR #515 の ai-review の指摘）
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return NextResponse.json({ error: "送り方が違います" }, { status: 400 });
-  const body = raw as { urls?: unknown; deleteId?: unknown };
+  const body = raw as { urls?: unknown; deleteId?: unknown; action?: unknown };
+  // itch.io の人気・高評価のブラウザゲームを、今すぐ読む（ふだんは週1回の見回り。運営者が試すとき）
+  if (body.action === "itch") return NextResponse.json(await readItchGames());
   if (typeof body.deleteId === "number") {
     deleteGameRef(body.deleteId);
     return NextResponse.json({ ok: true });

@@ -1,0 +1,56 @@
+import { db } from "./db";
+
+// itch.io の人気・高評価のブラウザゲーム（12/23 に運営者が決めた）
+// 外の読み取りサービスがなくなり、X の話題の投稿を安く読めなくなったので、X 以外のゲームの場所も見る。
+// itch.io は公式の RSS（/games/<一覧>.xml）があり、robots.txt でも止めていない。一覧の並び順が人気の目安（いいね数・評価の数字はない）
+// 読んだゲームは、ゲームの見本の棚（gameRefs.ts）に入れ、AI がタグを付けたものを、アイデア出しの材料にも渡す（itchIdeaText）
+// unityroom は、robots.txt で AI 向けの読み取りを断り、規約で情報の転載を禁じているので、自動では読まない（気になる作品は、運営者が URL を棚に送る）
+export const ITCH_FEEDS = [
+  { url: "https://itch.io/games/new-and-popular/html5.xml", label: "新着で人気" },
+  { url: "https://itch.io/games/top-rated/html5.xml", label: "高評価" },
+] as const;
+// 1つの一覧から入れる数（上から。まだ棚にないものだけ）と、読む間隔（日）
+export const ITCH_PER_FEED = 8;
+export const ITCH_EVERY_DAYS = 7;
+// 一覧の XML の大きさの上限
+export const ITCH_FEED_BYTES_MAX = 2_000_000;
+
+// 大人向けの作品の印（題名か説明にあれば入れない）
+const ADULT = /18\+|\bnsfw\b|\badult\b|\bhentai\b|\bporn|\bsex|\berotic|\blewd\b|R-?18/i;
+
+export type ItchItem = { title: string; link: string; image: string | null; description: string; feed: string };
+
+const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&amp;/g, "&");
+const tag = (block: string, name: string): string => {
+  const m = new RegExp(`<${name}>\\s*(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?\\s*</${name}>`).exec(block);
+  return m ? m[1].trim() : "";
+};
+// 一覧の RSS から、ゲームを上から順に取り出す（ゲームのページは <作者>.itch.io の下、画像は img.itch.zone のものだけ）
+export function parseItchFeed(xml: string, feed: string): ItchItem[] {
+  const out: ItchItem[] = [];
+  for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    const b = m[1];
+    const link = decode(tag(b, "link")).split(/[?#]/)[0];
+    if (!/^https:\/\/[a-z0-9][a-z0-9-]*\.itch\.io\/[a-z0-9][a-z0-9_-]*\/?$/i.test(link)) continue;
+    const image = decode(tag(b, "imageurl"));
+    const title = decode(tag(b, "plainTitle") || tag(b, "title")).replace(/\s+/g, " ").trim().slice(0, 120);
+    const description = decode(decode(tag(b, "description")).replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!title) continue;
+    // 大人向けの作品は入れない（高評価の一覧に「18+」の作品が混ざる）
+    if (ADULT.test(`${title} ${description}`)) continue;
+    out.push({ title, link: link.replace(/\/$/, ""), image: /^https:\/\/img\.itch\.zone\/[^\s"<>]+$/.test(image) ? image : null, description, feed });
+  }
+  return out;
+}
+
+// アイデア出しに渡す、棚に入った itch.io のゲーム（AI がタグを付けたもの。新しい順に max 件）
+export function itchIdeaText(max = 8): string {
+  const rows = db().prepare("SELECT title, tags, note FROM game_refs WHERE source = 'itch' AND status = 'ok' ORDER BY id DESC LIMIT ?").all(max) as { title: string | null; tags: string | null; note: string | null }[];
+  if (!rows.length) return "";
+  const line = (r: (typeof rows)[number]) => {
+    let t: { subject?: string; fun?: string | null } = {};
+    try { t = r.tags ? (JSON.parse(r.tags) as typeof t) : {}; } catch { /* 読めないタグは使わない */ }
+    return `- ${r.title ?? "（名前なし）"}${t.subject ? `（${t.subject}${t.fun ? `・面白さの置き場 ${t.fun}` : ""}）` : ""}${r.note ? `: ${r.note}` : ""}`;
+  };
+  return `\n\n海外のブラウザゲームで人気のもの（itch.io の新着で人気・高評価の一覧から。遊び方・見た目の作り込みの参考。題材・名前・キャラクターはそのまま借りない）:\n${rows.map(line).join("\n")}`;
+}

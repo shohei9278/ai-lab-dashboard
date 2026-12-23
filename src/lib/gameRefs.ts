@@ -2,13 +2,14 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { GuardError, aiPaused, callJsonWithImages, canSendImages, isObj, isStr, type ClaudeContent } from "./ai";
-import { dataDir, db } from "./db";
+import { dataDir, db, getSettings, saveSettings } from "./db";
 import { FUN_PLACES, parseFunPlace, type FunPlace } from "./funTraits";
 import { logEvent } from "./loop";
 import { LOOK_SCORES } from "./lookScores";
 import { imageKindOf, microlinkShot } from "./microlinkShot";
 import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
-import { VIRAL_ANALYZE_MODEL, readImage } from "./viralPosts";
+import { ITCH_EVERY_DAYS, ITCH_FEEDS, ITCH_FEED_BYTES_MAX, ITCH_PER_FEED, parseItchFeed } from "./itchGames";
+import { VIRAL_ANALYZE_MODEL, readImage, searchDue } from "./viralPosts";
 
 // ゲームの見本の棚（設計: ゲームの見本の棚。docs/design-game-refs.md）
 // ゲーム（ねらいが「広がる」）の、目指す見た目の見本の画像をためて、AI がタグ・まねしたい良い点・見た目の物差しの点を付ける
@@ -25,7 +26,7 @@ import { VIRAL_ANALYZE_MODEL, readImage } from "./viralPosts";
 // X の動画の投稿は、動画をいったん取ってきて、自分たちの当たりと同じ所のコマを4枚取り出す（動画のファイルは、取り出したら消す。12/22 に運営者が決めた）。
 //   前は動画の表紙の1枚だけで、始まりの画面のことが多く、山場や演出が写っていなかった。前に入った見本（video_frames が空）も、見回りで入れ直す
 
-export type GameRefSource = "manual" | "viral" | "own";
+export type GameRefSource = "manual" | "viral" | "own" | "itch";
 export type GameRef = {
   id: number; at: string; source: GameRefSource; url: string | null; viral_post_id: number | null; project_id: number | null; version: number | null;
   title: string | null; status: "queued" | "ok" | "error" | "deleted"; error: string | null; shots: string | null; tags: string | null; note: string | null; scores: string | null; used: number;
@@ -451,8 +452,56 @@ export async function tagGameRef(r: Pick<GameRef, "id" | "source" | "url" | "tit
 - scores: 見た目の物差し（0〜3の整数）。${Object.entries(LOOK_SCORES).map(([k, d]) => `${k}: ${d}`).join(" / ")}
 ゲームの画面が映っていない（文字だけの告知・人物の写真だけ・読み込めていない画面など）ときは {"useless": true, "title": ""} だけを返す。
 出力はJSONのみ: {"title":"","fun":"look","subject":"","camera":"","light":"","color":"","text":"","effect":"","note":"","scores":{"texture":0,"response":0,"scenes":0,"climax":0,"world":0,"full":0,"quiet":0}}`,
-    user: `見本の候補（${r.source === "own" ? "自分たちの当たりの作品の、遊ぶ様子の動画のコマ" : r.source === "viral" ? "Xで伸びた投稿の画像（動画の投稿は、動画の途中のコマ）" : "運営者が送った見本（X の動画の投稿は、動画の途中のコマ）"}${r.title ? `。題名: ${r.title}` : ""}）の画像:`,
+    user: `見本の候補（${r.source === "own" ? "自分たちの当たりの作品の、遊ぶ様子の動画のコマ" : r.source === "itch" ? "itch.io で人気のブラウザゲームの、一覧のサムネイル（なければゲームのページの最初の画面）" : r.source === "viral" ? "Xで伸びた投稿の画像（動画の投稿は、動画の途中のコマ）" : "運営者が送った見本（X の動画の投稿は、動画の途中のコマ）"}${r.title ? `。題名: ${r.title}` : ""}）の画像:`,
     images: content,
     validate: (x): x is GameRefTagging => parseGameRefTagging(x) !== null,
   }).then((x) => parseGameRefTagging(x)!);
+}
+
+// itch.io の人気・高評価のブラウザゲームを読み、まだ棚にないものを入れる（12/23 に運営者が決めた。itchGames.ts）
+// 一覧のサムネイルを1枚取って入れ、タグ付けは取り込みの順番待ちで行う（サムネイルが取れなければ、ゲームのページの最初の画面を撮る）
+// 消した見本も行は残るので、同じゲームは入れ直さない
+export async function readItchGames(deps: { get?: (url: string) => Promise<Response> } = {}): Promise<{ added: number; read: number; error?: string }> {
+  const get = deps.get ?? ((u: string) => fetch(u, { headers: { "User-Agent": "ai-product-lab (game refs)" }, redirect: "error", signal: AbortSignal.timeout(20_000) }));
+  let added = 0;
+  let read = 0;
+  const errors: string[] = [];
+  for (const f of ITCH_FEEDS) {
+    try {
+      const res = await get(f.url);
+      const text = res.ok ? await res.text() : "";
+      if (!res.ok || text.length > ITCH_FEED_BYTES_MAX) {
+        errors.push(`${f.label}: 読めませんでした（${res.status}）`);
+        continue;
+      }
+      const items = parseItchFeed(text, f.label);
+      read += items.length;
+      let took = 0;
+      for (const it of items) {
+        if (took >= ITCH_PER_FEED) break;
+        const ins = db().prepare("INSERT OR IGNORE INTO game_refs (source, url, title) VALUES ('itch', ?, ?)").run(it.link, `${it.title}（itch.io・${f.label}）`.slice(0, 120));
+        if (!ins.changes) continue;
+        const id = Number(ins.lastInsertRowid);
+        took++;
+        added++;
+        if (!it.image) continue;
+        const img = await get(it.image).then((x) => readImage(x)).catch(() => null);
+        const kind = img ? imageKindOf(img.body) : null;
+        if (img && kind) db().prepare("UPDATE game_refs SET shots = ? WHERE id = ? AND status = 'queued'").run(JSON.stringify([saveShot(id, 0, kind, img.body)]), id);
+      }
+    } catch (e) {
+      errors.push(`${f.label}: ${(e instanceof Error ? e.message : String(e)).slice(0, 100)}`);
+    }
+  }
+  saveSettings({ lastItchRead: new Date().toISOString() });
+  logEvent(null, "system", "game-ref-itch", `itch.io の人気・高評価のブラウザゲームを読み、${read}件から${added}件を見本の棚に入れました${errors.length ? `（${errors.join(" / ")}）` : ""}`);
+  if (added) void processGameRefQueue();
+  return { added, read, error: errors.length ? errors.join(" / ") : undefined };
+}
+
+// 週1回（前に読んだ日から ITCH_EVERY_DAYS 日ごと）の朝6時以降に、itch.io を読む（見回りから呼ぶ。設定 itchRead・緊急停止で止める）
+export async function maybeReadItch(now = Date.now()): Promise<void> {
+  const s = getSettings();
+  if (!s.itchRead || s.killSwitch || !searchDue(s.lastItchRead, ITCH_EVERY_DAYS, now)) return;
+  await readItchGames();
 }

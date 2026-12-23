@@ -5,7 +5,7 @@ import { GrowthTabs } from "@/components/LabTabs";
 import { getSettings } from "@/lib/db";
 import { jstDateTime } from "@/lib/format";
 import { microlinkPerDay } from "@/lib/microlinkShot";
-import { VIRAL_MANUAL_FIRST, VIRAL_MIN_LIKES, VIRAL_SEARCH_HOUR, VIRAL_SHOT_DAYS, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, listViral } from "@/lib/viralPosts";
+import { VIRAL_GAME_QUERIES, VIRAL_GAME_QUERIES_EN, VIRAL_MANUAL_FIRST, VIRAL_MIN_LIKES, VIRAL_SEARCH_HOUR, VIRAL_SHOT_DAYS, VIRAL_PICKS, VIRAL_QUERIES, VIRAL_QUERIES_EN, listViral } from "@/lib/viralPosts";
 import { searchConfigured, searchReadCostUsd, searchVia } from "@/lib/xPost";
 import { WANT_QUERIES, listWants } from "@/lib/userWants";
 import Link from "next/link";
@@ -63,10 +63,11 @@ export default async function ViralPage() {
             アイデアの参考に、海外で伸びた英語の投稿（作って公開したツール・ブラウザゲーム・結果を見せ合う遊び）も {VIRAL_QUERIES_EN.length}種類読みます。
             いいね{VIRAL_MIN_LIKES}以上のものから、反応の大きい順に、日本語は最大{VIRAL_PICKS.ja}件・英語は最大{VIRAL_PICKS.en}件を取り込みます（日本語の投稿が埋もれないよう、分けて選びます）。
             続けて「〇〇できるアプリ欲しい」などの声と、「〇〇の管理が面倒」のような困りごと（{WANT_QUERIES.length}種類）を読み、いいね5以上のものからAIがプロダクトの需要だけを残します。{via === "twitterapis" ? "読み取りは、外の読み取りサービス TwitterAPIs（X の公式ではない）で、1回（約20件）$0.0008 です。" : "X の API は、読んだ投稿1件ごとに $0.005 かかります。"}
+            {` 「ゲームの公開の投稿だけ読む」をオンにすると、ゲームの公開の言葉（「ゲーム作りました」「ブラウザゲーム」「#unity1week」・個人のゲームを置く場所へのリンクなど）の日本語${VIRAL_GAME_QUERIES.length}種類と英語${VIRAL_GAME_QUERIES_EN.length}種類だけを読み、「欲しい」の声は読みません（外の読み取りサービスがなくなり、X の公式で全部を読むと1回約1,000円かかるため。12/23 に運営者が決めた）。${s.viralGameOnly ? "今はオンです。" : "今はオフです。"}`}
             {s.lastViralSearch ? ` 前回: ${jstDateTime(s.lastViralSearch)}` : " まだ検索していません。"}
           </p>
           {!ready && <p className="text-xs" style={{ color: "var(--critical)" }}>X の APIキーも TwitterAPIs の鍵も設定されていないため、検索できません。</p>}
-          <SearchControls enabled={s.viralSearch} everyDays={s.viralEveryDays} hour={VIRAL_SEARCH_HOUR} perQuery={s.viralPerQuery} lagDays={s.viralLagDays} wantsPerQuery={s.wantsPerQuery} viralQueries={VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length} wantQueries={WANT_QUERIES.length} ready={ready} readUsd={searchReadCostUsd()} />
+          <SearchControls enabled={s.viralSearch} everyDays={s.viralEveryDays} hour={VIRAL_SEARCH_HOUR} perQuery={s.viralPerQuery} lagDays={s.viralLagDays} wantsPerQuery={s.wantsPerQuery} viralQueries={VIRAL_QUERIES.length + VIRAL_QUERIES_EN.length} gameQueries={VIRAL_GAME_QUERIES.length + VIRAL_GAME_QUERIES_EN.length} gameOnly={s.viralGameOnly} wantQueries={WANT_QUERIES.length} ready={ready} readUsd={searchReadCostUsd()} />
         </section>
       </div>
 

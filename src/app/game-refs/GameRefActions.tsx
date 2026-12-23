@@ -77,3 +77,31 @@ export function AddGameRefs() {
     </div>
   );
 }
+
+// itch.io の人気・高評価のブラウザゲームを、今すぐ読む（ふだんは週1回。12/23 に運営者が決めた）
+export function ReadItchNow() {
+  const { refresh } = useRouterRefresh();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <button
+        type="button"
+        disabled={busy}
+        className="rounded-lg border border-line px-3 py-1 disabled:opacity-50"
+        onClick={async () => {
+          setBusy(true);
+          setMsg(null);
+          const res = await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "itch" }) });
+          const data = (await res.json().catch(() => ({}))) as { added?: number; read?: number; error?: string };
+          setBusy(false);
+          setMsg(res.ok ? `${data.read ?? 0}件を読み、${data.added ?? 0}件を棚に入れました（タグ付けは裏で進みます）${data.error ? `（${data.error}）` : ""}` : data.error ?? "読めませんでした");
+          refresh();
+        }}
+      >
+        {busy ? "読んでいます…" : "itch.io を今すぐ読む"}
+      </button>
+      {msg && <span role="status" className="text-ink-2">{msg}</span>}
+    </div>
+  );
+}
