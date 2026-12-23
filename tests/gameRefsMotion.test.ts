@@ -5,11 +5,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { GuardError } from "../src/lib/ai";
 import { dataDir, db } from "../src/lib/db";
 import { GAME_REF_MOTION_PER_RUN, captureGameRef, deleteGameRef, fillGameRefMotion, gameRefMotions, gameRefShotServable, listGameRefs, processGameRefQueue, queueGameRefUrls, type GameRef, type GameRefTagging } from "../src/lib/gameRefs";
 import { MOTION_GAP, checkLook, lookGaps, parseMotion, type Look, type LookDeps } from "../src/lib/lookCheck";
 import { getProject } from "../src/lib/loop";
-import { MOTION_FRAMES, MOTION_MIN_SUM, motionStrip, pickMotionWindow } from "../src/lib/motionStrip";
+import { CUT_FLOOR, MOTION_FRAMES, MOTION_MIN_SUM, motionStrip, pickMotionWindow } from "../src/lib/motionStrip";
 
 // ゲームの見本の棚 段2b: 動きの連続8コマ（docs/design-game-refs-2.md。12/23 に運営者が決めた）
 
@@ -52,6 +53,14 @@ test("動きの8コマ: 場面の切り替えと早送りのコマをまたぐ�
   // 早送りのコマをまたぐ並びは選ばない
   const ex = pickMotionWindow(d, new Set([12]))!;
   assert.ok(ex > 12 || ex + MOTION_FRAMES - 1 < 12, `早送りのコマをまたいでいる: ${ex}`);
+  // 切り替えとみなす差は、中央値の8倍。ただし CUT_FLOOR より小さくはしない（ほとんど止まった動画で、ふつうの動きまで切り替えにしないように）
+  const calm = Array(30).fill(0.5);
+  for (let i = 10; i < 17; i++) calm[i] = 6;
+  assert.equal(pickMotionWindow(calm), 10, "中央値 0.5 の8倍（4）を超えても、下限より小さい差は切り替えにしない");
+  const flash = [...calm];
+  flash[13] = CUT_FLOOR + 1;
+  const f = pickMotionWindow(flash);
+  assert.ok(f === null || f > 13 || f + MOTION_FRAMES - 1 <= 13, `下限を超えた差をまたいでいる: ${f}`);
   // コマが足りない
   assert.equal(pickMotionWindow([5, 5, 5]), null);
   assert.ok(MOTION_MIN_SUM > 0);
@@ -170,6 +179,27 @@ test("公開前の見た目の確かめ: 動きの8コマが撮れたら、動�
     const look = JSON.parse(db().prepare("SELECT look FROM lp_versions WHERE project_id = ? AND version = 1").pluck().get(me) as string) as Look;
     assert.deepEqual(look.motion, { refs: [{ id: 11, same: true }, { id: 12, same: false }, { id: 13, same: true }], smooth: -1, physics: -1, response: 0, afterglow: -1 });
     assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").pluck().get(me) as string, /動きの8コマを見本（#11・#13）と比べて下: 滑らかさ（記録だけ）・重さと勢い・余韻/);
+
+    // 途中で予算の上限になったら、そこで比べるのをやめ、それまでの答えと見た目の確かめの結果を残す
+    n = 0;
+    const guarded = (async () => { n++; if (n === 1) return answers[0]; if (n === 2) return answers[1]; throw new GuardError("今月のAI予算の上限に達しています"); }) as unknown as LookDeps["call"];
+    const gapsG = await checkLook(getProject(me)!, 1, { images: async () => ({ pics: [JPG], motion: JPG }), call: guarded, shelf: () => [], refs: async () => ({ kind: "level", images: [] }), motions });
+    assert.deepEqual(gapsG, [MOTION_GAP.afterglow]);
+    assert.equal(n, 3, "上限のあとは聞かない");
+    const lookG = JSON.parse(db().prepare("SELECT look FROM lp_versions WHERE project_id = ? AND version = 1").pluck().get(me) as string) as Look;
+    assert.deepEqual(lookG.motion?.refs, [{ id: 11, same: true }]);
+    // 最初から上限なら、動きは比べず、見た目の確かめの結果だけを残す
+    n = 0;
+    const guardedFirst = (async () => { n++; if (n === 1) return answers[0]; throw new GuardError("上限"); }) as unknown as LookDeps["call"];
+    assert.deepEqual(await checkLook(getProject(me)!, 1, { images: async () => ({ pics: [JPG], motion: JPG }), call: guardedFirst, shelf: () => [], refs: async () => ({ kind: "level", images: [] }), motions }), []);
+    const lookF = JSON.parse(db().prepare("SELECT look FROM lp_versions WHERE project_id = ? AND version = 1").pluck().get(me) as string) as Look & { at: string };
+    assert.equal(lookF.motion, undefined);
+    assert.ok(lookF.at);
+    // 答えを読めなかったときは「比べられなかった」と残す（同じ種類の見本がなかったのとは分ける）
+    n = 0;
+    const unreadable = (async () => { n++; return n === 1 ? answers[0] : "読めない"; }) as unknown as LookDeps["call"];
+    await checkLook(getProject(me)!, 1, { images: async () => ({ pics: [JPG], motion: JPG }), call: unreadable, shelf: () => [], refs: async () => ({ kind: "level", images: [] }), motions });
+    assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").pluck().get(me) as string, /見本（#11・#12・#13）とは比べられなかった/);
 
     // 動きの8コマが撮れなかった（ふつうの録り方・台本がない）ときは、比べない
     n = 0;

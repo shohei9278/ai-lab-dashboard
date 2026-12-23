@@ -287,7 +287,7 @@ export async function captureGameRef(r: GameRef, deps: Partial<CaptureDeps> = {}
 export async function fillGameRefMotion(r: GameRef, deps: Partial<CaptureDeps> = {}) {
   const { get } = { get: fxGet, ...deps };
   const id = r.url ? tweetIdOf(r.url) : null;
-  const got = id ? await tweetShots(id, get, { photos: false }) : null;
+  const got = id ? await tweetShots(id, get, { motionOnly: true }) : null;
   // 投稿を読めなかった（一時的な失敗かもしれない）: 失敗として、次の回でもう一度試す
   if (got && !got.read) throw new Error("投稿を読めませんでした");
   // 取っているあいだに消された・作り足しの対象でなくなったら、書かない（ここから下は await がないので、途中で消されることはない）
@@ -411,14 +411,23 @@ function durationOf(video: string, timeoutMs = 20_000): Promise<number> {
 // X の動画を取ってきて、コマを取り出す（取ってきた動画は、取り出したら消す）。4コマそろわなければ空（写真と表紙を使う。PR #518 の ai-review の指摘）
 // 動きの連続8コマも、同じ動画から作る（作れなければ null。コマが4枚そろわなければ、どちらも使わない）
 async function tweetVideoFrames(url: string, get: (url: string) => Promise<Response>): Promise<{ frames: Shots["images"]; motion: Buffer | null }> {
-  const body = await get(url).then(readVideo).catch(() => null);
-  if (!body) return { frames: [], motion: null };
-  const file = path.join(DIR(), `tmp-v-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
-  try {
-    fs.writeFileSync(file, body);
+  const got = await withTweetVideo(url, get, async (file) => {
     const frames = await framesOf(file);
     if (frames.length !== GAME_REF_SHOTS_MAX) return { frames: [], motion: null };
     return { frames, motion: await motionStrip(file).catch(() => null) };
+  });
+  return got ?? { frames: [], motion: null };
+}
+// 動きの連続8コマだけを作る（前に入った見本への作り足し。静止画のコマは作り直さないので、4コマそろうかは見ない。PR #525 の ai-review の指摘）
+const tweetVideoMotion = (url: string, get: (url: string) => Promise<Response>) => withTweetVideo(url, get, (file) => motionStrip(file).catch(() => null));
+// X の動画を取ってきて一時のファイルに書き、fn に渡す（終わったら消す）。取れなければ null
+async function withTweetVideo<T>(url: string, get: (url: string) => Promise<Response>, fn: (file: string) => Promise<T>): Promise<T | null> {
+  const body = await get(url).then(readVideo).catch(() => null);
+  if (!body) return null;
+  const file = path.join(DIR(), `tmp-v-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
+  try {
+    fs.writeFileSync(file, body);
+    return await fn(file);
   } finally {
     fs.rmSync(file, { force: true });
   }
@@ -427,13 +436,15 @@ async function tweetVideoFrames(url: string, get: (url: string) => Promise<Respo
 // X の投稿: 動画があれば、最初の動画のコマ（4枚）。なければ添付の画像と、動画の表紙（読み取りは fxtwitter。転送は受けない）
 // 動画のコマで4枚になるので、動画と写真の両方がある投稿でも、動画のコマを入れる（ゲームの投稿は、ほとんどが動画1本）
 // photos: false なら、動画のコマを取れなかったときに、写真と表紙を取りに行かない（入れ直しのとき）
-async function tweetShots(id: string, get: (url: string) => Promise<Response>, o: { photos?: boolean } = {}): Promise<Shots> {
+// motionOnly: 動きの連続8コマだけを作る（静止画のコマ・写真・表紙は取らない）
+async function tweetShots(id: string, get: (url: string) => Promise<Response>, o: { photos?: boolean; motionOnly?: boolean } = {}): Promise<Shots> {
   const res = await get(`https://api.fxtwitter.com/status/${id}`).catch(() => null);
   const t = res ? ((await res.json().catch(() => ({}))) as { tweet?: { text?: string; media?: { photos?: { url: string }[]; videos?: unknown[] } } }).tweet : undefined;
   if (!res?.ok || !t) return { title: null, images: [], video: false, read: false };
   const title = (t.text ?? "").replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || null;
   const videos = Array.isArray(t.media?.videos) ? t.media.videos : [];
   const first = videos.map(pickTweetVideo).find((u): u is string => !!u);
+  if (o.motionOnly) return { title, images: [], video: !!first, read: true, motion: first ? await tweetVideoMotion(first, get) : null };
   const v = first ? await tweetVideoFrames(first, get) : { frames: [], motion: null };
   if (v.frames.length) return { title, images: v.frames.slice(0, GAME_REF_SHOTS_MAX), video: true, read: true, motion: v.motion };
   if (o.photos === false) return { title, images: [], video: false, read: true };

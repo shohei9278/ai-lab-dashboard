@@ -41,12 +41,15 @@ export async function frameDiffs(video: string, crop = ""): Promise<number[]> {
   }
 }
 
-// 8コマの並びの始まり（コマの番号）。場面の切り替え（差が中央値の8倍か25を超える所）と、除くコマ（早送りなど）をまたぐ並びは選ばない。なければ null
+// 場面の切り替えとみなす差: 中央値の8倍。ただし CUT_FLOOR より小さくはしない
+// （ほとんど止まった動画では中央値が0に近く、8倍だけだと、ふつうの動きまで切り替えにしてしまうため。白い暗転などの切り替えは、差が50を超える）
+export const CUT_FLOOR = 25;
+// 8コマの並びの始まり（コマの番号）。場面の切り替えと、除くコマ（早送りなど）をまたぐ並びは選ばない。なければ null
 export function pickMotionWindow(d: number[], exclude: ReadonlySet<number> = new Set()): number | null {
   if (d.length < MOTION_FRAMES - 1) return null;
   const sorted = [...d].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
-  const cutAt = Math.max(25, 8 * median);
+  const cutAt = Math.max(CUT_FLOOR, 8 * median);
   let best: { s: number; sum: number } | null = null;
   for (let s = 0; s + MOTION_FRAMES - 1 <= d.length; s++) {
     let sum = 0;
