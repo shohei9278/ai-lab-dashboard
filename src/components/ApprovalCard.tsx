@@ -10,6 +10,7 @@ import { fixInstruction, pageOnlyIssues } from "@/lib/fixText";
 import { hasUnpublishedVersion, versionLabel } from "@/lib/versionLabel";
 import { TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME } from "../../lp-site/src/lp/content";
 import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
+import { SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR } from "@/lib/publishSchedule";
 
 export type ApprovalView = {
   id: number;
@@ -104,7 +105,9 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   // 公開の時刻（予約公開。初めて公開するときだけ。空ならすぐ公開。publishSchedule.ts。12/2 に運営者が決めた）
   const canSchedule = a.kind === "publish" && a.project.publicVersion === null && !a.project.demo;
   // 公開の時: now = 今すぐ / ai = 時刻を AI に任せる（全自動と同じ決め方。12/5 に運営者が決めた）/ time = 運営者が時刻を決める
-  const [when, setWhen] = useState<"now" | "ai" | "time">("now");
+  // 「広がる」の初めての公開（当たりの次の作品を除く）は、毎日19時に予約するのを初めの選択にする（12/23 に運営者が決めた。サーバーは "ai" を19時の予約にする）
+  const spreadFirst = canSchedule && a.funCheck !== undefined && a.nextWorkOf === undefined;
+  const [when, setWhen] = useState<"now" | "ai" | "time">(spreadFirst ? "ai" : "now");
   const scheduling = when === "time";
   const [publishAt, setPublishAt] = useState("");
   const publishAtJst = scheduling && publishAt ? toJst(publishAt) : undefined;
@@ -254,7 +257,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         </dl>
       )}
 
-      <p className="text-xs text-muted">{a.kind === "data" && !a.data?.id ? "修正を指示すると、データを作り直します。データを自分で入れると、承認できるようになります。" : a.nextWorkOf !== undefined ? `当たり #${a.nextWorkOf} の次の作品なので、承認しても、#${a.nextWorkOf} の訪問が落ち始めた夜（18〜22時）まで公開を待ちます（落ち始めなくても7日目の夜に公開。すぐ出すときは、承認のあと案件の画面の「今すぐ公開」）。` : k.after}</p>
+      <p className="text-xs text-muted">{a.kind === "data" && !a.data?.id ? "修正を指示すると、データを作り直します。データを自分で入れると、承認できるようになります。" : a.nextWorkOf !== undefined ? `当たり #${a.nextWorkOf} の次の作品なので、承認しても、#${a.nextWorkOf} の訪問が落ち始めた日の${SPREAD_PUBLISH_HOUR}時まで公開を待ちます（落ち始めなくても7日目の${SPREAD_PUBLISH_HOUR}時に公開。すぐ出すときは、承認のあと案件の画面の「今すぐ公開」）。` : spreadFirst && when === "ai" ? `承認すると、${SPREAD_PUBLISH_HOUR}時まで「作成」のまま待ち、${SPREAD_PUBLISH_HOUR}時に公開されて「集客中」になります。` : k.after}</p>
 
       {revising && (
         <textarea
@@ -312,7 +315,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           {a.nextWorkOf === undefined && (
             <label className="flex items-center gap-1">
               <input type="radio" name={`when-${a.id}`} checked={when === "ai"} onChange={() => setWhen("ai")} />
-              時刻を AI に任せる
+              {spreadFirst ? `${SPREAD_PUBLISH_HOUR}時に公開` : "時刻を AI に任せる"}
             </label>
           )}
           <label className="flex items-center gap-1">
@@ -330,7 +333,9 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           )}
           {scheduling && publishAt && !publishAtJst && <span className="w-full text-xs" style={{ color: "var(--critical)" }} role="alert">時刻が読めません。選び直してください</span>}
           {scheduling && <span className="w-full text-xs text-muted">時刻まで「作成」のまま待ち、時刻になったら公開して、Threads・Bluesky に宣伝を1件ずつ出します。14日以内で選べます。</span>}
-          {when === "ai" && <span className="w-full text-xs text-muted">承認すると、全自動の公開と同じように、AI が投稿の成績などを見て公開の時刻を決め（日本時間の18〜22時・今から48時間以内）、その時刻に予約します。今が良い時間なら、すぐ公開します。決めた時刻と理由は、案件の画面に出ます。</span>}
+          {when === "ai" && (spreadFirst
+            ? <span className="w-full text-xs text-muted">「広がる」の初めての公開は、毎日{SPREAD_PUBLISH_HOUR}時にそろえます。{SPREAD_CUTOFF_HOUR}時までに承認すると今日の{SPREAD_PUBLISH_HOUR}時、それより後は明日の{SPREAD_PUBLISH_HOUR}時に予約します（1日1件なので、先に待っている作品があれば、その次の日の{SPREAD_PUBLISH_HOUR}時）。</span>
+            : <span className="w-full text-xs text-muted">承認すると、全自動の公開と同じように、AI が投稿の成績などを見て公開の時刻を決め（日本時間の18〜22時・今から48時間以内）、その時刻に予約します。今が良い時間なら、すぐ公開します。決めた時刻と理由は、案件の画面に出ます。</span>)}
         </div>
       )}
 
@@ -352,8 +357,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         ) : (
           <>
             {!(a.kind === "data" && !a.data?.id) && a.kind !== "dev" && (
-              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
-                ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
+              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && spreadFirst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
+                ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && spreadFirst ? `承認して、${SPREAD_PUBLISH_HOUR}時に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
               </ActionButton>
             )}
             <ActionButton disabled={!!busy} onClick={() => { if (a.core && !comment) setComment(a.core.text); setRevising(true); }}>{a.core ? "芯を言い直す" : "修正を指示"}</ActionButton>

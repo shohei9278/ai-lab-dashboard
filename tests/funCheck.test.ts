@@ -80,7 +80,7 @@ test("当たりの次の作品は、人が承認しても、公開待ちに入�
     assert.equal(p.stage, "lp");
     assert.equal(p.publish_at_by, "human-ai");
     assert.ok(p.publish_at_reason?.startsWith(NEXT_WORK_HOLD));
-    assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").pluck().get(next) as string, new RegExp(`元の作品 #${parent} が落ち始めたら、その夜（18〜22時）に AI が時刻を選んで公開します`));
+    assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled'").pluck().get(next) as string, new RegExp(`元の作品 #${parent} が落ち始めたら、その日の19時（落ち始めたと分かったのが17時より後なら次の日の19時）に公開します`));
     // 感想は承認でも残す（公開待ちなので「公開した」ではなく「公開を承認した」。PR #450 の ai-review の指摘）
     assert.match(db().prepare("SELECT fact FROM lessons WHERE project_id = ?").pluck().get(next) as string, /公開を承認した$/);
   } finally {

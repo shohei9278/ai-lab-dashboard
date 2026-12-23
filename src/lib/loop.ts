@@ -1,6 +1,6 @@
 import { sliceText } from "./wellFormed";
 import { markSeen } from "./materials";
-import { aiPublishTimeOnDay, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
+import { spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -2983,6 +2983,16 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
       logAutoPublishScheduled(projectId, at, reason);
       return;
     }
+    // 「広がる」の初めての公開は、毎日19時にそろえる（17時までならその日、それより後は次の日。AI に時刻を聞かない。12/23 に運営者が決めた）
+    const cur = getProject(projectId)!;
+    if (isSpreadFirst(cur)) {
+      const nowMs = Date.now();
+      const slotted = slotAtDecide(cur, spreadPublishAt(nowMs), spreadPublishWhy(nowMs));
+      const reason = slotted.reason ?? spreadPublishWhy(nowMs);
+      db().transaction(() => { markAuto(); schedulePublish(projectId, slotted.at, "ai", reason); })();
+      logAutoPublishScheduled(projectId, slotted.at, reason);
+      return;
+    }
     // 初めて公開するときは、公開する時刻を AI に決めさせて予約する（設定。オフならすぐ。改善した版の差し替えはいつもすぐ。12/2 に運営者が決めた）
     if (!p.public_slug && getSettings().autoPublishTiming) {
       const when = await decidePublishTime(getProject(projectId)!);
@@ -3942,7 +3952,14 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     if (target?.public_slug) throw new Error("公開中の差し替えは、予約できません（すぐ差し替えます）");
     // デモの案件は見回りが公開しないので、予約しない（画面でも出していない。PR #285 の ai-review の指摘）
     if (target?.demo) throw new Error("デモの案件は、公開を予約できません");
-    if (opts.publishAt === "ai" && target) {
+    if (opts.publishAt === "ai" && target && isSpreadFirst(target)) {
+      // 「広がる」の初めての公開は、毎日19時（17時までの承認はその日、それより後は次の日）。AI に時刻を聞かない（12/23 に運営者が決めた）
+      const nowMs = Date.now();
+      const slotted = slotAtDecide(target, spreadPublishAt(nowMs), spreadPublishWhy(nowMs));
+      publishAt = slotted.at;
+      publishBy = "human-ai";
+      publishReason = slotted.reason ?? spreadPublishWhy(nowMs);
+    } else if (opts.publishAt === "ai" && target) {
       // 時刻を AI に任せる（全自動の公開と同じ決め方。18〜22時・48時間以内。12/5 に運営者が決めた。12/16 に夜に狭めた）
       // すぐと決まっても、今が公開する時間の外なら、次の18時に予約する
       const when = await decidePublishTime(target, opts.publishAsk);
@@ -4103,7 +4120,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
         if (parent !== null) {
           const at = nextWorkHoldAt(Date.now());
           schedulePublish(pid, at, "human-ai", `${NEXT_WORK_HOLD}元の作品 #${parent} が落ち始めるか、${NEXT_WORK_HOLD_DAYS}日目まで公開を待つ`);
-          logEvent(pid, "human", "publish-scheduled", `公開を承認しました。当たりの次の作品なので、元の作品 #${parent} が落ち始めたら、その夜（18〜22時）に AI が時刻を選んで公開します。落ち始めなくても${jstLabel(at)}（${NEXT_WORK_HOLD_DAYS}日目）に公開します（今すぐ出すときは「今すぐ公開」）`);
+          logEvent(pid, "human", "publish-scheduled", `公開を承認しました。当たりの次の作品なので、元の作品 #${parent} が落ち始めたら、その日の${SPREAD_PUBLISH_HOUR}時（落ち始めたと分かったのが17時より後なら次の日の${SPREAD_PUBLISH_HOUR}時）に公開します。落ち始めなくても${jstLabel(at)}（${NEXT_WORK_HOLD_DAYS}日目）に公開します（今すぐ出すときは「今すぐ公開」）`);
         } else {
           if (aiNowReason) logEvent(pid, "system", "publish-time", `公開の時刻: AI がすぐ公開すると決めました（${aiNowReason}）`);
           setStage(pid, "live");
@@ -4269,8 +4286,10 @@ const jstDayOf = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slic
 export function spreadPublishSlot(projectId: number, at: number, extra?: { id: number; day: string }): { ok: true } | { ok: false; day: string; last: { id: number; day: string } | null; every: number; after: number | null } {
   const found = db().prepare("SELECT id, date(published_at, '+9 hours') AS day FROM projects WHERE demo = 0 AND aim = 'spread' AND published_at IS NOT NULL AND id != ? ORDER BY published_at DESC, id DESC LIMIT 1").get(projectId) as { id: number; day: string } | undefined;
   const last = extra && (!found || extra.day > found.day) ? extra : found;
-  const others = db().prepare("SELECT publish_at FROM projects WHERE demo = 0 AND aim = 'spread' AND stage = 'lp' AND id != ? AND publish_at IS NOT NULL AND publish_at_reason LIKE ? ORDER BY publish_at").pluck().all(projectId, `${PUBLISH_SLOT_WAIT}%`) as string[];
   const self = db().prepare("SELECT publish_at_reason FROM projects WHERE id = ?").pluck().get(projectId) as string | null;
+  // 先に待っている予約のうち、この予約より先に出す順のものだけを見る（元が落ち始めた次の作品は、ふつうの作品の枠待ちに並ばない。slotPriority）
+  const others = (db().prepare("SELECT publish_at, publish_at_reason FROM projects WHERE demo = 0 AND aim = 'spread' AND stage = 'lp' AND id != ? AND publish_at IS NOT NULL AND publish_at_reason LIKE ? ORDER BY publish_at").all(projectId, `${PUBLISH_SLOT_WAIT}%`) as { publish_at: string; publish_at_reason: string | null }[])
+    .filter((o) => slotPriority(o.publish_at_reason) <= slotPriority(self)).map((o) => o.publish_at);
   return slotRule({ last: last ?? null, others: others.map(fromDbTime), waitingSelf: !!self?.startsWith(PUBLISH_SLOT_WAIT), at });
 }
 type SlotResult = { ok: true } | { ok: false; day: string; last: { id: number; day: string } | null; every: number; after: number | null };
@@ -4293,10 +4312,18 @@ export const slotOriginalReason = (reason: string | null | undefined) => {
   const k = reason.indexOf(SLOT_SEP);
   return k >= 0 ? reason.slice(k + SLOT_SEP.length) : "";
 };
-// 枠を待つ日の、予約していた時刻と同じ時刻（18〜22時の外なら、その日の18時）
+// 1日1件の枠を使う順（小さいほど先）: 元の作品が落ち始めた次の作品 0 → 7日目の次の作品 1 → そのほか 2（12/23 に運営者が決めた）
+export const slotPriority = (reason: string | null | undefined): number => {
+  const o = slotOriginalReason(reason);
+  return o.startsWith(NEXT_WORK_FELL) ? 0 : o.startsWith(NEXT_WORK_HOLD) ? 1 : 2;
+};
+// 同じ時刻の予約を見る順: 運営者が時刻を決めた予約（-1）を先に、AI が時刻を決めた予約は slotPriority の順
+const slotOrder = (r: { publish_at_by: string | null; publish_at_reason: string | null }): number =>
+  aiTimedReservation(r.publish_at_by, r.publish_at_reason) ? slotPriority(r.publish_at_reason) : -1;
+// 枠を待つ日の、公開の時刻（その日の19時。「広がる」の初めての公開は毎日19時にそろえる。12/23 に運営者が決めた。前は予約していた時刻と同じ時刻）
 export function slotTime(publishAt: number, day: string): number {
   const days = Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${jstDayOf(publishAt)}T00:00:00Z`)) / 86_400_000);
-  return aiPublishTimeOnDay(publishAt + Math.max(0, days) * 86_400_000);
+  return spreadTimeOnDay(publishAt + Math.max(0, days) * 86_400_000);
 }
 // 枠を待つ理由の文（見回り・時刻を決めたとき で同じ）
 const slotWhy = (slot: { every: number; after: number | null; last: { id: number; day: string } | null }) =>
@@ -4334,10 +4361,10 @@ export function expectedPublishes(): ExpectedPublish[] {
   const out: ExpectedPublish[] = [];
   // 回すたびに少なくとも1分あとになり、日をまたいで進むので、件数の数十倍で必ず終わる（念のため上限を置く）
   for (let guard = 0; queue.length && guard < rows.length * 50; guard++) {
-    queue.sort((a, b) => a.at - b.at || a.r.id - b.r.id);
+    queue.sort((a, b) => a.at - b.at || slotOrder(a.r) - slotOrder(b.r) || a.r.id - b.r.id);
     const q = queue[0];
     if (q.slotted) {
-      const others = queue.filter((o) => o !== q && o.slotted && o.waiting).map((o) => o.at).sort((a, b) => a - b);
+      const others = queue.filter((o) => o !== q && o.slotted && o.waiting && slotPriority(o.r.publish_at_reason) <= slotPriority(q.r.publish_at_reason)).map((o) => o.at).sort((a, b) => a - b);
       const slot = slotRule({ last, others, waitingSelf: q.waiting, at: q.at });
       if (!slot.ok) {
         const m = slotMove(slot, q.at, q.r.publish_at_reason);
@@ -4354,17 +4381,19 @@ export function expectedPublishes(): ExpectedPublish[] {
   return out;
 }
 // 枠に入らなかった予約の、振り替え先の時刻と、保存する理由（時刻を決めたとき・見回り で同じ決まりにする。PR #478 の ai-review の指摘）
-// 出してよい日の、予約していた時刻と同じ時刻。先に枠を待っている予約があれば、そのあと（予約の時刻の順に出るので、1分あと）
+// 出してよい日の19時。先に枠を待っている予約があれば、そのいちばん遅い予約の次の日の19時（1日1件なので、待っている予約がそれぞれ1日を使う。12/23 に19時にそろえた）
 function slotMove(slot: { day: string; every: number; after: number | null; last: { id: number; day: string } | null }, t: number, reason: string | null): { at: number; reason: string; why: string } {
   const why = slotWhy(slot);
+  const afterDay = slot.after !== null ? addDays(jstDayOf(slot.after), slot.every) : null;
+  const day = afterDay && afterDay > slot.day ? afterDay : slot.day;
   return {
-    at: Math.max(slotTime(t, slot.day), slot.after !== null ? slot.after + 60_000 : 0),
+    at: slotTime(t, day),
     reason: `${PUBLISH_SLOT_WAIT}${why}${SLOT_SEP}${slotOriginalReason(reason)}`.slice(0, 500),
     why,
   };
 }
-// 次の作品の公開待ちの予約の時刻（NEXT_WORK_HOLD_DAYS 日目の18〜22時。22時を過ぎた時刻から数えても、8日目にしない。publishStep・decide）
-export const nextWorkHoldAt = (now: number): number => aiPublishTimeOnDay(now + NEXT_WORK_HOLD_DAYS * 86_400_000);
+// 次の作品の公開待ちの予約の時刻（NEXT_WORK_HOLD_DAYS 日目の19時。22時を過ぎた時刻から数えても、8日目にしない。publishStep・decide。12/23 に19時にそろえた）
+export const nextWorkHoldAt = (now: number): number => spreadTimeOnDay(now + NEXT_WORK_HOLD_DAYS * 86_400_000);
 
 // 当たりの作品の落ち方を、教訓に残す（次の作品を公開したとき。12/15 に運営者が決めた）
 async function recordFall(parent: number, next: number) {
@@ -4389,7 +4418,10 @@ const clearSchedule = (projectId: number) => db().prepare("UPDATE projects SET p
 // 予約した時刻になった案件を公開する（5分ごとの見回りから呼ぶ）。緊急停止中は待つ
 export async function publishScheduledDue(now = Date.now()): Promise<number> {
   if (getSettings().killSwitch) return 0;
-  const due = db().prepare("SELECT id, publish_at, publish_at_by, publish_at_reason, ai_reason FROM projects WHERE stage = 'lp' AND demo = 0 AND publish_at IS NOT NULL ORDER BY publish_at").all() as { id: number; publish_at: string; publish_at_by: string | null; publish_at_reason: string | null; ai_reason: string | null }[];
+  // 同じ時刻の予約は、運営者が時刻を決めた予約 → 元が落ち始めた次の作品 → 7日目の次の作品 → そのほか の順に見る（1日1件の枠をこの順に使う。12/23 に運営者が決めた。
+  // 19時にそろえたので、同じ時刻に重なりやすい。運営者が時刻を決めた予約は枠で止めないので、先に出して枠を使ってもらう）
+  const due = (db().prepare("SELECT id, publish_at, publish_at_by, publish_at_reason, ai_reason FROM projects WHERE stage = 'lp' AND demo = 0 AND publish_at IS NOT NULL ORDER BY publish_at, id").all() as { id: number; publish_at: string; publish_at_by: string | null; publish_at_reason: string | null; ai_reason: string | null }[])
+    .sort((a, b) => (a.publish_at < b.publish_at ? -1 : a.publish_at > b.publish_at ? 1 : slotOrder(a) - slotOrder(b)));
   // 1件ずつ、その時点の時刻で見る（前の案件の公開や AI への問い合わせの間に、22時を過ぎることがあるため。PR #449 の ai-review の指摘）
   const started = Date.now();
   const at = () => now + (Date.now() - started);
@@ -4399,7 +4431,8 @@ export async function publishScheduledDue(now = Date.now()): Promise<number> {
   for (const r of due) {
     // 1件ずつ、公開する前に緊急停止を確かめる（前の案件を公開している間にオンにされたら、残りの予約はそのまま待つ。PR #285 の ai-review の指摘）
     if (getSettings().killSwitch) break;
-    // 当たりの次の作品の公開待ち（publishStep）は、元の作品が落ち始めたら、予約の時刻より前でも、AI が決める夜の時刻（18〜22時）に予約し直す（12/16 に運営者が決めた。前は落ち始めたと分かった朝に公開していた）
+    // 当たりの次の作品の公開待ち（publishStep）は、元の作品が落ち始めたら、予約の時刻より前でも、夜の時刻に予約し直す（12/16 に運営者が決めた。前は落ち始めたと分かった朝に公開していた）
+    // 「広がる」はその日の19時（12/23 に19時にそろえた）、ほかのねらいは AI が決める夜の時刻（18〜22時）
     const holding = !!r.publish_at_reason?.startsWith(NEXT_WORK_HOLD);
     const fellMark = !!r.publish_at_reason?.startsWith(NEXT_WORK_FELL);
     // 公開の枠を待っている予約（元が落ち始めた次の作品・7日目の次の作品・AI が時刻を決めたもの）。時刻は決まっているので、もう AI に聞き直さない
@@ -4409,8 +4442,8 @@ export async function publishScheduledDue(now = Date.now()): Promise<number> {
     if (fell) {
       const p = getProject(r.id);
       if (!p) continue;
-      // その夜（もう22時を過ぎていれば次の夜）の時刻にする（PR #449 の ai-review の指摘）
-      const when = await decidePublishTime(p, callJson, at(), tonight(at()).end);
+      // 「広がる」は、その日の19時（17時より後に分かったら次の日の19時。12/23 に運営者が決めた）。ほかは、その夜（もう22時を過ぎていれば次の夜）に AI が決める（PR #449 の ai-review の指摘）
+      const when = isSpreadFirst(p) ? { at: spreadPublishAt(at()), reason: spreadPublishWhy(at()) } : await decidePublishTime(p, callJson, at(), tonight(at()).end);
       const fellReason = `${NEXT_WORK_FELL}元の作品 #${parent} が落ち始めた（いちばん多い日 ${fell.peakDay.slice(5)} に訪問${fell.peak}人 → 前の日 ${fell.yesterday}人）。${when.reason}`;
       // 決めた時点で、2日に1件の枠も当てる（slotAtDecide）
       const slotted = slotAtDecide(p, Math.max(when.at, at()), fellReason);
@@ -4418,7 +4451,7 @@ export async function publishScheduledDue(now = Date.now()): Promise<number> {
       const reason = slotted.reason ?? fellReason;
       // AI に聞いている間に、予約が取り消された・入れ直されたら変えない
       if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_by = 'ai', publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ?").run(toDbTime(t), reason, r.id, r.publish_at).changes) continue;
-      logEvent(r.id, "system", "publish-time", `公開の時刻: 元の作品 #${parent} が落ち始めたので、AI が${slotted.why ? `${jstLabel(Math.max(when.at, at()))}を選びましたが、${slotted.why}、${jstLabel(t)}にしました` : `${jstLabel(t)}に公開すると決めました`}（${fellReason.slice(NEXT_WORK_FELL.length)}）`);
+      logEvent(r.id, "system", "publish-time", `公開の時刻: 元の作品 #${parent} が落ち始めたので、${isSpreadFirst(p) ? "" : "AI が"}${slotted.why ? `${jstLabel(Math.max(when.at, at()))}を選びましたが、${slotted.why}、${jstLabel(t)}にしました` : `${jstLabel(t)}に公開すると決めました`}（${fellReason.slice(NEXT_WORK_FELL.length)}）`);
       r.publish_at = toDbTime(t);
       r.publish_at_by = "ai";
       r.publish_at_reason = reason;
@@ -4446,7 +4479,7 @@ export async function publishScheduledDue(now = Date.now()): Promise<number> {
       }
     }
     // 前の案件を公開している間に、予約が取り消された・入れ直された案件は飛ばす（読んだときの時刻のままのときだけ公開する。PR #285 の ai-review の指摘）
-    const why = fell || fellMark || r.publish_at_reason?.startsWith(NEXT_WORK_FELL) ? `元の作品 #${parent} が落ち始めたあと、AI が決めた時刻になったので` : slotWait ? "公開の枠が空いた時刻になったので" : "予約した時刻になったので";
+    const why = fell || fellMark || r.publish_at_reason?.startsWith(NEXT_WORK_FELL) ? `元の作品 #${parent} が落ち始めたあと、決めた時刻になったので` : slotWait ? "公開の枠が空いた時刻になったので" : "予約した時刻になったので";
     if (await publishScheduledNow(r.id, why, r.publish_at)) {
       n++;
       if (spreadFirst) spreadJustPublished = { id: r.id, day: jstDayOf(at()) };

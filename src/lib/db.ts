@@ -1339,7 +1339,7 @@ export type Settings = {
   playVideoOnPublish: boolean;
   fullAuto: boolean; // 自動モードの案件は、公開・撤退も人の承認なしで行う（人はあとから見て印を付ける）
   autoPublishPerWeek: number; // 人の承認なしで新しく公開してよい件数（直近7日）
-  autoPublishTiming: boolean; // 全自動で初めて公開するとき、公開する時刻（18〜22時・48時間以内）を AI に決めさせる。オフならすぐ公開（12/2 に運営者が決めた）
+  autoPublishTiming: boolean; // 全自動で初めて公開するとき、公開する時刻（18〜22時・48時間以内）を AI に決めさせる。オフならすぐ公開（12/2 に運営者が決めた）。「広がる」の初めての公開は、これによらず毎日19時（12/23）
   autoPost: boolean; // 集客中の案件を、AIが X に自動で投稿する（X のAPIキーが必要）
   autoPostPerDay: number; // 自動投稿の上限（直近24時間）
   judgeAfterDays: number; // 訪問が少なくても、公開（または前の判断）からこの日数がたったらAIに判断させる
