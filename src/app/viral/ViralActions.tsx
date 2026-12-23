@@ -86,6 +86,8 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
   // 保存している間は、ほかの設定と「今すぐ検索」を押せないようにする（保存より先に検索が届くと、前の設定で読んで費用がかかる。保存が並ぶと、画面とサーバーの設定が食い違う）。
   // 保存に失敗したら、画面の値を前の値に戻す（見積もりも、サーバーに残っている値に合わせる。PR #522 の ai-review の指摘）
   const [saving, setSaving] = useState(0);
+  // 通信が途中で切れて、保存されたか分からないときは、画面を読み直すまで検索を押せないままにする（PR #522 の ai-review の指摘）
+  const [unsure, setUnsure] = useState(false);
   const save = async (patch: Record<string, unknown>): Promise<boolean> => {
     setSaving((x) => x + 1);
     try {
@@ -94,7 +96,8 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
       refresh();
       return res.ok;
     } catch {
-      setMsg("設定を保存できませんでした。画面を読み直してください");
+      setUnsure(true);
+      setMsg("設定が保存されたか分かりません。画面を読み直してから検索してください");
       return false;
     } finally {
       setSaving((x) => x - 1);
@@ -140,7 +143,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <button
           type="button"
-          disabled={!ready || busy || saving > 0}
+          disabled={!ready || busy || saving > 0 || unsure}
           className="rounded-lg border border-line px-3 py-1 disabled:opacity-50"
           onClick={async () => {
             setBusy(true);

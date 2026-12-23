@@ -22,14 +22,16 @@ export type ItchItem = { title: string; link: string; image: string | null; desc
 
 // 文字参照を戻す（10進・16進の数字の参照も。PR #522 の ai-review の指摘）
 const code = (n: number) => (Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "");
-const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+const decode = (s: string) => s.replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
   .replace(/&#x([0-9a-f]+);/gi, (_, h) => code(parseInt(h, 16))).replace(/&#(\d+);/g, (_, n) => code(Number(n))).replace(/&amp;/g, "&");
 const tag = (block: string, name: string): string => {
   const m = new RegExp(`<${name}>\\s*(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?\\s*</${name}>`).exec(block);
   return m ? m[1].trim() : "";
 };
 // RSS の形をしているか（空の一覧は正しい一覧。HTML のページやこわれた応答は読めなかったとする。PR #522 の ai-review の指摘）
-export const isRss = (xml: string) => /^\s*(<\?xml[^>]*\?>\s*)?<rss[\s>]/i.test(xml) && /<channel[\s>][\s\S]*<\/channel>\s*<\/rss>\s*$/i.test(xml);
+// 項目の開きと閉じの数もそろっているかを見る（</item> が欠けた応答も、読めなかったとする。PR #522 の ai-review の指摘）
+export const isRss = (xml: string) => /^\s*(<\?xml[^>]*\?>\s*)?<rss[\s>]/i.test(xml) && /<channel[\s>][\s\S]*<\/channel>\s*<\/rss>\s*$/i.test(xml)
+  && (xml.match(/<item>/g) ?? []).length === (xml.match(/<\/item>/g) ?? []).length;
 // 一覧の RSS から、ゲームを上から順に取り出す（ゲームのページは <作者>.itch.io の下、画像は img.itch.zone のものだけ）
 export function parseItchFeed(xml: string, feed: string): ItchItem[] {
   const out: ItchItem[] = [];
@@ -40,7 +42,8 @@ export function parseItchFeed(xml: string, feed: string): ItchItem[] {
     const image = decode(tag(b, "imageurl"));
     // 題名も説明も、XML の参照を戻したあと、中の HTML の参照ももう一度戻す
     const title = decode(decode(tag(b, "plainTitle") || tag(b, "title"))).replace(/\s+/g, " ").trim();
-    const description = decode(decode(tag(b, "description")).replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+    // 戻せなかった名前付きの参照（&hellip; など）は空白にして、表示と同じ並びで見る
+    const description = decode(decode(tag(b, "description")).replace(/<[^>]*>/g, " ")).replace(/&[a-z][a-z0-9]*;/gi, " ").replace(/\s+/g, " ").trim();
     if (!title) continue;
     // 大人向けの作品は入れない（高評価の一覧に「18+」の作品が混ざる）。切り詰める前の全文で見る（PR #522 の ai-review の指摘）
     if (ADULT.test(`${title} ${description}`)) continue;

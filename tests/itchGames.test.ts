@@ -31,6 +31,11 @@ test("itch.io の一覧: 題名・ゲームのページ・サムネイル・説�
   assert.equal(isRss("<html><body>Not found</body></html>"), false);
   // 閉じタグが欠けた RSS は、読めなかったとする
   assert.equal(isRss(feed([item(1)]).replace("</rss>", "")), false);
+  // 開きと閉じの数が合わない（</item> が欠けた）RSS も、読めなかったとする
+  assert.equal(isRss(feed([item(1).replace("</item>", "")])), false);
+  // &nbsp; をはさんだ年齢表記も見る
+  const nbsp = item(13).replace("A <b>tiny</b> game 13", "18&amp;nbsp;+ only");
+  assert.deepEqual(parseItchFeed(feed([nbsp]), "高評価"), []);
   // 数字と「+」に別々の書式が付いた年齢表記も見る
   const styled = item(12).replace("A <b>tiny</b> game 12", "<b>18</b><i>+</i> only");
   assert.deepEqual(parseItchFeed(feed([styled]), "高評価"), []);
