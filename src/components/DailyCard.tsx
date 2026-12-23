@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "./LoopAction";
 import { useIdeaBusy } from "./useIdeaBusy";
-import { spreadStockHours } from "@/lib/publishSchedule";
+import { spreadStockHowText } from "@/lib/publishSchedule";
 
 export function DailyCard({ enabled, hour, lastRun, lastMessage, count, keep, modeLabel }: {
   enabled: boolean; hour: number; lastRun: string; lastMessage: string | null; count: number; keep: number; modeLabel: string;
@@ -23,7 +23,7 @@ export function DailyCard({ enabled, hour, lastRun, lastMessage, count, keep, mo
             </span>
           </h2>
           <p className="text-xs text-muted">
-            毎日{hour}時以降に、3社のAIが{count}件ずつアイデアを出し、作者を伏せて3社で採点して上位を最大{keep}件進めます（月の予算のペースに合わせて、件数は自動で減らします）。「広がる」はここでは作らず、在庫が目安より少なければ、{spreadStockHours(hour)}に「広がる」だけのアイデア出しで足します。進め方: {modeLabel}。
+            毎日{hour}時以降に、3社のAIが{count}件ずつアイデアを出し、作者を伏せて3社で採点して上位を最大{keep}件進めます（月の予算のペースに合わせて、件数は自動で減らします）。「広がる」はここでは作らず、在庫を見て別に作ります（在庫が{spreadStockHowText(hour)}）。進め方: {modeLabel}。
             <Link href="/settings" className="ml-1 underline">設定</Link>
           </p>
         </div>

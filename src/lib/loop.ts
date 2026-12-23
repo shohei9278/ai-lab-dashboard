@@ -766,6 +766,15 @@ export function spreadStock(): SpreadStock {
 // 在庫を足すために、今作ってよい「広がる」の数と、作らない理由
 // 当たりの兆しで集中する日（hot）は、在庫が0のときだけ1件作る（12/23 に運営者が決めた。在庫が1件以上あれば、今までどおり休む）
 // 朝会が休むと決めた日（paused）は、設定の「休む日も『広がる』は作る」（spreadOnPause）がオンなら作る
+// 在庫を足すのを止める条件（アイデア出しを始めるときと、案件にする直前の両方で見る。時間・試す間隔は、始めるときだけ見る。PR #521 の ai-review の指摘）
+export function spreadStockStopped(s = getSettings()): string | null {
+  if (s.killSwitch) return "緊急停止中";
+  if (!s.dailyEnabled) return "毎日の自動実行がオフ";
+  const w = aimWeightsOf(s);
+  if (!(w.spread > 0) && AIM_KEYS.some((a) => w[a] > 0)) return "「広がる」の配分が0";
+  if (!budgetState().creativeOk) return "今月の予算の上限に近い";
+  return null;
+}
 export function spreadStockRoom(o: { hot: boolean; paused: boolean }, st = spreadStock()): { n: number; why: string | null; stock: SpreadStock } {
   const s = getSettings();
   const no = (why: string) => ({ n: 0, why, stock: st });
@@ -774,6 +783,8 @@ export function spreadStockRoom(o: { hot: boolean; paused: boolean }, st = sprea
   if (need <= 0) return no(`「広がる」の在庫（まだ公開していない作品）が${st.total}件で、目安の${s.spreadStock}件に届いている`);
   if (o.paused && !s.spreadOnPause) return no("今日の計画で新しい案件づくりを休むと決めた（設定で、休む日は「広がる」も作らない）");
   if (o.hot && st.total > 0) return no(`当たりの兆しで集中する日で、「広がる」の在庫が${st.total}件ある`);
+  // 兆しの日に作るのは、その日1件まで（作った1件を見送って在庫がまた0になっても、同じ日に2件目は作らない。PR #521 の ai-review の指摘）
+  if (o.hot && spreadMadeToday() > 0) return no("当たりの兆しで集中する日で、今日はもう「広がる」を1件作った");
   const room = spreadRoom({ daily: true });
   if (room <= 0) return no(autoSettings().spreadPerDay ? `今日の「広がる」は、もう1日の上限（${autoSettings().spreadPerDay}件）まで作った` : "「広がる」は、毎日の自動では作らない設定");
   return { n: Math.min(need, room, o.hot ? 1 : Infinity), why: null, stock: st };
@@ -784,7 +795,10 @@ export function spreadStockLine(st = spreadStock()): string {
   return `${next ? `次の公開: #${next.id}（${jstLabel(fromDbTime(next.at))}）` : "次の公開: まだない"} ／ 予約待ち ${st.reserved.length}件・承認待ち ${st.approval.length}件・作っている途中 ${st.making.length}件（在庫 ${st.total}件・目安 ${getSettings().spreadStock}件）`;
 }
 // 今の朝会の決め（休む日・当たりの兆しの日）で、作ってよい数（案件にする直前の見直しにも使う）
+// 止める条件（spreadStockStopped）も見る（ルーティンの答えを待つ間に、自動実行をオフにした・緊急停止した などのとき、作らない）
 export function spreadStockRoomNow(): ReturnType<typeof spreadStockRoom> {
+  const stopped = spreadStockStopped();
+  if (stopped) return { n: 0, why: stopped, stock: spreadStock() };
   const paused = planPausesNew();
   return spreadStockRoom({ hot: paused ? planPausedForHot() : false, paused: !!paused });
 }
@@ -5653,8 +5667,8 @@ export async function runSpreadStock(now = Date.now()): Promise<{ ran: boolean; 
   const h = jstHourAt(now);
   if (h < s.dailyHour || h >= SPREAD_STOCK_UNTIL_HOUR) return no("在庫を足す時間の外");
   if (s.lastDailyRun !== today()) return no("今日の毎朝の実行がまだ");
-  const w = aimWeightsOf(s);
-  if (!(w.spread > 0) && AIM_KEYS.some((a) => w[a] > 0)) return no("「広がる」の配分が0");
+  const stopped = spreadStockStopped(s);
+  if (stopped) return no(stopped);
   const tries = db().prepare("SELECT at FROM events WHERE kind = 'spread-stock' AND date(at, '+9 hours') = ? ORDER BY id DESC").pluck().all(jstToday()) as string[];
   if (tries.length >= SPREAD_STOCK_TRIES) return no(`今日はもう${SPREAD_STOCK_TRIES}回試した`);
   if (tries[0] && now - fromDbTime(tries[0]) < SPREAD_STOCK_GAP_MIN * 60_000) return no(`前に試してから${SPREAD_STOCK_GAP_MIN}分たっていない`);
@@ -5664,7 +5678,6 @@ export async function runSpreadStock(now = Date.now()): Promise<{ ran: boolean; 
   const hot = paused ? planPausedForHot() : false;
   const r = spreadStockRoom({ hot, paused: !!paused }, st);
   if (!r.n) return no(r.why ?? "作らない");
-  if (!budgetState().creativeOk) return no("今月の予算の上限に近い");
   const pauseRule = { reason: paused, spread_on_pause: s.spreadOnPause, hot };
   logEvent(null, "system", "spread-stock", `「広がる」の在庫が${st.total}件（19時の予約待ち${st.reserved.length}件・承認待ち${st.approval.length}件・作っている途中${st.making.length}件）で、目安の${s.spreadStock}件より少ないので、「広がる」だけのアイデア出しをして${r.n}件作ります${hot ? "（当たりの兆しで集中する日だが、在庫が0なので1件）" : ""}`);
   const { candidates, kept, scoring } = await withIdeaLock("「広がる」の在庫のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, r.n, false, { aim: "spread", spreadRoom: r.n, series: seriesDue(jstToday()).filter((d) => d.kind === "learn"), champion: true, challenge: true }));

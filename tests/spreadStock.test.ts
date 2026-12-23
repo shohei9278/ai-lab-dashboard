@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { spreadStockHours, toDbTime } from "../src/lib/publishSchedule";
+import { spreadStockHowText, spreadStockHours, toDbTime } from "../src/lib/publishSchedule";
 import { NEXT_WORK_HOLD, SPREAD_BY_STOCK, makeIdeaProjects, type Candidate, SPREAD_STOCK_GAP_MIN, SPREAD_STOCK_TRIES, jstToday, runDaily, runSpreadStock, schedulePublish, spreadStock, spreadStockLine, spreadStockRoom } from "../src/lib/loop";
 
 // 「広がる」は、在庫（まだ公開していない作品）を見て作る（12/23 に運営者が決めた。目安は3件）
@@ -64,6 +64,12 @@ test("在庫を足す数: 目安に足りない分を、1日の上限まで。�
     saveSettings({ spreadOnPause: false });
     assert.match(spreadStockRoom({ hot: false, paused: true }, empty).why ?? "", /休む/);
     saveSettings({ spreadOnPause: true });
+    // 兆しの日に作るのは1日1件まで（作った1件を見送って在庫が0に戻っても、2件目は作らない。PR #521 の ai-review の指摘）
+    const first = add({ daysAgo: 0 });
+    db().prepare("UPDATE projects SET stage = 'rejected' WHERE id = ?").run(first);
+    assert.match(spreadStockRoom({ hot: true, paused: true }, empty).why ?? "", /今日はもう「広がる」を1件作った/);
+    assert.equal(spreadStockRoom({ hot: false, paused: false }, empty).n, 1, "ふだんの日は、1日の上限の残り");
+    db().prepare("DELETE FROM projects").run();
     // 今日もう1日の上限まで作った
     add({ daysAgo: 0 });
     add({ daysAgo: 0 });
@@ -126,7 +132,7 @@ test("毎朝のアイデア出しでは、「広がる」を作らない（在�
 test("在庫を足す案は、作る直前に在庫を見直す。AI やルーティンを待つ間に目安に届いていたら作らない（PR #521 の ai-review の指摘）", async () => {
   reset();
   const s = getSettings();
-  saveSettings({ spreadStock: 2, spreadPerDay: 2 });
+  saveSettings({ spreadStock: 2, spreadPerDay: 2, dailyEnabled: true, killSwitch: false });
   try {
     add();
     add();
@@ -134,13 +140,21 @@ test("在庫を足す案は、作る直前に在庫を見直す。AI やルー�
     const ids = await makeIdeaProjects([{ c }], 1, { origin: "daily", theme: "", daily: true, wait: false, stock: true });
     assert.deepEqual(ids, []);
     assert.match(db().prepare("SELECT message FROM events WHERE kind = 'idea-skipped'").pluck().get() as string, /遅れて届いた案.*目安の2件に届いている/);
+    // 待つ間に毎日の自動実行をオフにしたら、在庫が足りなくても作らない（PR #521 の ai-review の指摘）
+    db().prepare("DELETE FROM projects").run();
+    saveSettings({ dailyEnabled: false });
+    assert.deepEqual(await makeIdeaProjects([{ c }], 1, { origin: "daily", theme: "", daily: true, wait: false, stock: true }), []);
+    assert.match(db().prepare("SELECT message FROM events WHERE kind = 'idea-skipped' ORDER BY id DESC").pluck().get() as string, /毎日の自動実行がオフ/);
   } finally {
-    saveSettings({ spreadStock: s.spreadStock, spreadPerDay: s.spreadPerDay });
+    saveSettings({ spreadStock: s.spreadStock, spreadPerDay: s.spreadPerDay, dailyEnabled: s.dailyEnabled });
   }
 });
 
 test("在庫を足す時間の案内は、毎日の自動実行の時刻から作る（PR #521 の ai-review の指摘）", () => {
   assert.equal(spreadStockHours(9), "9〜14時");
   assert.equal(spreadStockHours(11), "11〜14時");
-  assert.match(spreadStockHours(14), /自動では足さない/);
+  assert.equal(spreadStockHours(14), null);
+  assert.equal(spreadStockHowText(9), "目安より少なければ、9〜14時に「広がる」だけのアイデア出しで足します");
+  // 時間がないときは、足さないことだけ（「足します」と並べない）
+  assert.equal(spreadStockHowText(15), "毎日の自動実行の時刻が14時以降なので、自動では足しません");
 });
