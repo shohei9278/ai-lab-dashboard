@@ -83,9 +83,21 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
   const queries = go ? gameQueries : viralQueries;
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const save = async (patch: Record<string, unknown>) => {
-    await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
-    refresh();
+  // 保存している間は「今すぐ検索」を押せないようにする（保存より先に検索が届くと、前の設定で読んで費用がかかる。PR #522 の ai-review の指摘）
+  const [saving, setSaving] = useState(0);
+  const save = async (patch: Record<string, unknown>): Promise<boolean> => {
+    setSaving((x) => x + 1);
+    try {
+      const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+      if (!res.ok) setMsg("設定を保存できませんでした。画面を読み直してください");
+      refresh();
+      return res.ok;
+    } catch {
+      setMsg("設定を保存できませんでした。画面を読み直してください");
+      return false;
+    } finally {
+      setSaving((x) => x - 1);
+    }
   };
   const yenOf = (posts: number) => Math.max(1, Math.round(posts * readUsd * 150));
   const yen = yenOf(queries * n + (!go && w > 0 ? wantQueries * w : 0));
@@ -96,7 +108,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
         決まった日の朝{hour}時に、自動で検索する（1回 約{yen}円・月に約{Math.round((yen * 30) / every)}円）
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">
-        <input type="checkbox" checked={go} disabled={!ready} onChange={(e) => { setGo(e.target.checked); void save({ viralGameOnly: e.target.checked }); }} />
+        <input type="checkbox" checked={go} disabled={!ready} onChange={(e) => { const v = e.target.checked; setGo(v); void save({ viralGameOnly: v }).then((ok) => { if (!ok) setGo(!v); }); }} />
         ゲームの公開の投稿だけ読む（{gameQueries}種類。「欲しい」の声は読まない）
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">
@@ -127,7 +139,7 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <button
           type="button"
-          disabled={!ready || busy}
+          disabled={!ready || busy || saving > 0}
           className="rounded-lg border border-line px-3 py-1 disabled:opacity-50"
           onClick={async () => {
             setBusy(true);

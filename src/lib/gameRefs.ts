@@ -8,7 +8,7 @@ import { logEvent } from "./loop";
 import { LOOK_SCORES } from "./lookScores";
 import { imageKindOf, microlinkShot } from "./microlinkShot";
 import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
-import { ITCH_EVERY_DAYS, ITCH_FEEDS, ITCH_FEED_BYTES_MAX, ITCH_PER_FEED, parseItchFeed } from "./itchGames";
+import { ITCH_EVERY_DAYS, ITCH_FEEDS, ITCH_FEED_BYTES_MAX, ITCH_PER_FEED, isRss, parseItchFeed } from "./itchGames";
 import { VIRAL_ANALYZE_MODEL, readImage, searchDue } from "./viralPosts";
 
 // ゲームの見本の棚（設計: ゲームの見本の棚。docs/design-game-refs.md）
@@ -507,8 +507,12 @@ async function readItchOnce(get: (url: string) => Promise<Response>): Promise<{ 
         await res.body?.cancel().catch(() => {});
         continue;
       }
-      feedsOk++;
+      if (!isRss(text)) {
+        errors.push(`${f.label}: RSS ではない応答でした`);
+        continue;
+      }
       const items = parseItchFeed(text, f.label);
+      feedsOk++;
       read += items.length;
       let took = 0;
       for (const it of items) {
