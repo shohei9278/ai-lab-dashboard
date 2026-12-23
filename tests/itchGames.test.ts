@@ -36,6 +36,9 @@ test("itch.io の一覧: 題名・ゲームのページ・サムネイル・説�
   // &nbsp; をはさんだ年齢表記も見る
   const nbsp = item(13).replace("A <b>tiny</b> game 13", "18&amp;nbsp;+ only");
   assert.deepEqual(parseItchFeed(feed([nbsp]), "高評価"), []);
+  // 飾りの付いた題名（title）にだけある印も見る
+  const tagged = item(15).replace("<title><![CDATA[Game 15 [Free] [Puzzle]]]></title>", "<title><![CDATA[Game 15 [Free] [18+]]]></title>");
+  assert.deepEqual(parseItchFeed(feed([tagged]), "高評価"), []);
   const plus = item(14).replace("A <b>tiny</b> game 14", "18&amp;plus; only");
   assert.deepEqual(parseItchFeed(feed([plus]), "高評価"), []);
   // 数字と「+」に別々の書式が付いた年齢表記も見る

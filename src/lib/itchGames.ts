@@ -41,12 +41,15 @@ export function parseItchFeed(xml: string, feed: string): ItchItem[] {
     if (!/^https:\/\/[a-z0-9][a-z0-9-]*\.itch\.io\/[a-z0-9][a-z0-9_-]*\/?$/i.test(link)) continue;
     const image = decode(tag(b, "imageurl"));
     // 題名も説明も、XML の参照を戻したあと、中の HTML の参照ももう一度戻す
-    const title = decode(decode(tag(b, "plainTitle") || tag(b, "title"))).replace(/\s+/g, " ").trim();
+    const plain = decode(decode(tag(b, "plainTitle"))).replace(/\s+/g, " ").trim();
+    const full = decode(decode(tag(b, "title"))).replace(/\s+/g, " ").trim();
+    const title = plain || full;
     // 戻せなかった名前付きの参照（&hellip; など）は空白にして、表示と同じ並びで見る
     const description = decode(decode(tag(b, "description")).replace(/<[^>]*>/g, " ")).replace(/&[a-z][a-z0-9]*;/gi, " ").replace(/\s+/g, " ").trim();
     if (!title) continue;
     // 大人向けの作品は入れない（高評価の一覧に「18+」の作品が混ざる）。切り詰める前の全文で見る（PR #522 の ai-review の指摘）
-    if (ADULT.test(`${title} ${description}`)) continue;
+    // 表示に使わない方の題名（[18+] のような印は、飾りの付いた title にだけ入ることがある）も見る（PR #522 の ai-review の指摘）
+    if (ADULT.test(`${plain} ${full} ${description}`)) continue;
     out.push({ title: title.slice(0, 120), link: link.replace(/\/$/, ""), image: /^https:\/\/img\.itch\.zone\/[^\s"<>]+$/.test(image) ? image : null, description: description.slice(0, 200), feed });
   }
   return out;

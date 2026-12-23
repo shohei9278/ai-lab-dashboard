@@ -390,6 +390,11 @@ test("今すぐ検索（PR #522 の ai-review の指摘）: 画面が見積も�
     const res = await POST(new Request("http://localhost/api/viral", { method: "POST", body: JSON.stringify({ action: "search", expect: { viralGameOnly: false, viralPerQuery: 20, wantsPerQuery: 10 } }) }));
     assert.equal(res.status, 409);
     assert.match(((await res.json()) as { error: string }).error, /画面を読み直して/);
+    // 条件を送らない（古い画面）・一部だけの送り方も断る
+    const none = await POST(new Request("http://localhost/api/viral", { method: "POST", body: JSON.stringify({ action: "search" }) }));
+    assert.equal(none.status, 409);
+    const part = await POST(new Request("http://localhost/api/viral", { method: "POST", body: JSON.stringify({ action: "search", expect: { viralGameOnly: true } }) }));
+    assert.equal(part.status, 409);
   } finally {
     saveSettings({ viralGameOnly: false });
   }

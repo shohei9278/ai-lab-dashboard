@@ -12,7 +12,8 @@ export async function POST(req: Request) {
       const s = getSettings();
       const e = (typeof body.expect === "object" && body.expect !== null ? body.expect : {}) as Record<string, unknown>;
       const now = { viralGameOnly: s.viralGameOnly, viralPerQuery: s.viralPerQuery, wantsPerQuery: s.wantsPerQuery };
-      if ((Object.keys(now) as (keyof typeof now)[]).some((k) => e[k] !== undefined && e[k] !== now[k])) return NextResponse.json({ error: "検索の設定が、この画面を開いたあとに変わっています。画面を読み直してから検索してください" }, { status: 409 });
+      // 3つとも、型も含めてそろっていなければ検索しない（送らない古い画面・一部だけの送り方も断る。PR #522 の ai-review の指摘）
+      if ((Object.keys(now) as (keyof typeof now)[]).some((k) => e[k] !== now[k])) return NextResponse.json({ error: "検索の設定が、この画面を開いたあとに変わっています。画面を読み直してから検索してください" }, { status: 409 });
       return NextResponse.json(await searchAll());
     }
     if (typeof body.deleteWantId === "number") {

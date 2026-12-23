@@ -15,7 +15,8 @@ type Props = {
   ideaAllDeep: boolean; // ツールを全部じっくり案件として作るか（loop.ts の allToolsDeep）
   ideaPriority: { aim: Aim; why: string } | null; // 今日の朝会が決めた、絞るねらい（plan.ts の planIdeaAim）
   ideaPerModel: number; // 設定の「1社あたりのアイデア数」（IdeaForm の perModel）
-  viral: { ready: boolean; yen: number };
+  // expect: 見積もり（yen）に使った検索の条件。検索のときに送り、今の設定と違えばサーバーが断る（PR #522 の ai-review の指摘）
+  viral: { ready: boolean; yen: number; expect: { viralGameOnly: boolean; viralPerQuery: number; wantsPerQuery: number } };
 };
 type Pick = "meeting" | "idea" | "viral" | null;
 
@@ -47,7 +48,7 @@ export function OwnerActions({ meeting, ideaAuthors, ideaBlocked, ideaAllDeep, i
 }
 
 // X で話題の投稿と「欲しい」の声を今すぐ検索する（件数や、アイデアを出す日の自動検索の設定は、話題の投稿の画面で変える）
-function ViralSearch({ ready, yen }: { ready: boolean; yen: number }) {
+function ViralSearch({ ready, yen, expect }: Props["viral"]) {
   const { refresh } = useRouterRefresh();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -61,7 +62,7 @@ function ViralSearch({ ready, yen }: { ready: boolean; yen: number }) {
         onClick={async () => {
           setBusy(true);
           setMsg(null);
-          const res = await fetch("/api/viral", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "search" }) });
+          const res = await fetch("/api/viral", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "search", expect }) });
           const data = (await res.json().catch(() => ({}))) as { read?: number; added?: number; wants?: number; wantsError?: string; error?: string };
           setBusy(false);
           setMsg(res.ok ? `${data.read}件を読み、話題の投稿を${data.added}件・「欲しい」の声を${data.wants}件取り込みました${data.wantsError ? `（声の検索は失敗: ${data.wantsError}）` : ""}` : data.error ?? "検索できませんでした");
