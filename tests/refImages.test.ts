@@ -174,7 +174,9 @@ test("画像の読み込みは転送を受けず、渡せない AI のときは�
   const src = (await import("node:fs")).readFileSync(new URL("../src/lib/viralPosts.ts", import.meta.url), "utf8");
   assert.match(src, /const fxGet = \(u: string\) => fetch\(u, [^\n]*redirect: "error"/);
   const loop = (await import("node:fs")).readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
-  assert.match(loop, /const refs: RefSet = canSendImages\(\) \? await refImagesFor\(p\)/);
+  // 棚の見本（12/23）があるときと、画像を渡せない AI のときは、話題作の画像を読みに行かない
+  assert.match(loop, /const refs: RefSet = shelf\.length \|\| !canSendImages\(\) \? \{ kind: "level", images: \[\] \} : await refImagesFor\(p\)/);
+  assert.match(loop, /const shelf = spread && canSendImages\(\) \? gameRefImages\(gameRefsFor\(p\)\) : \[\];/);
   const { canSendImages } = await import("../src/lib/ai");
   const keep = { model: getSettings().loopModel, key: process.env.ANTHROPIC_API_KEY };
   try {
