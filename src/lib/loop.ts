@@ -1,6 +1,6 @@
 import { sliceText } from "./wellFormed";
 import { markSeen } from "./materials";
-import { spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
+import { aiPublishTimeOnDay, spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
@@ -2977,7 +2977,7 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
     const parent = p.public_slug ? null : nextWorkParentOf(getProject(projectId)!.ai_reason);
     // 元がもう落ち始めていても、いったん公開待ちに入れる（見回りが、すぐ夜の時刻に予約し直し、公開したら落ち方を教訓に残す。PR #449 の ai-review の指摘）
     if (parent !== null) {
-      const at = nextWorkHoldAt(Date.now());
+      const at = nextWorkHoldAt(Date.now(), isSpreadFirst(getProject(projectId)!));
       const reason = `${NEXT_WORK_HOLD}元の作品 #${parent} が落ち始めるか、${NEXT_WORK_HOLD_DAYS}日目まで公開を待つ`;
       db().transaction(() => { markAuto(); schedulePublish(projectId, at, "ai", reason); })();
       logAutoPublishScheduled(projectId, at, reason);
@@ -4118,7 +4118,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
         const parent = !cur.public_slug ? nextWorkParentOf(cur.ai_reason) : null;
         // 元がもう落ち始めていても、いったん公開待ちに入れる（見回りが、すぐ夜の時刻に予約し直し、公開したら落ち方を教訓に残す。publishStep と同じ）
         if (parent !== null) {
-          const at = nextWorkHoldAt(Date.now());
+          const at = nextWorkHoldAt(Date.now(), isSpreadFirst(cur));
           schedulePublish(pid, at, "human-ai", `${NEXT_WORK_HOLD}元の作品 #${parent} が落ち始めるか、${NEXT_WORK_HOLD_DAYS}日目まで公開を待つ`);
           // 「広がる」は19時、ほかのねらいは AI が夜の時刻を決める（publishScheduledDue と同じ分け方。PR #520 の ai-review の指摘）
           const when = isSpreadFirst(cur) ? `その日の${SPREAD_PUBLISH_HOUR}時（落ち始めたと分かったのが${SPREAD_CUTOFF_HOUR}時以降なら次の日の${SPREAD_PUBLISH_HOUR}時）に公開します` : "その夜（18〜22時）に AI が時刻を選んで公開します";
@@ -4396,8 +4396,9 @@ function slotMove(slot: { day: string; every: number; after: number | null; last
     why,
   };
 }
-// 次の作品の公開待ちの予約の時刻（NEXT_WORK_HOLD_DAYS 日目の19時。22時を過ぎた時刻から数えても、8日目にしない。publishStep・decide。12/23 に19時にそろえた）
-export const nextWorkHoldAt = (now: number): number => spreadTimeOnDay(now + NEXT_WORK_HOLD_DAYS * 86_400_000);
+// 次の作品の公開待ちの予約の時刻（NEXT_WORK_HOLD_DAYS 日目。22時を過ぎた時刻から数えても、8日目にしない。publishStep・decide）
+// 「広がる」はその日の19時（12/23 に19時にそろえた）。ほかのねらいは今までどおり、その日の18〜22時（外なら18時。PR #520 の ai-review の指摘）
+export const nextWorkHoldAt = (now: number, spread: boolean): number => (spread ? spreadTimeOnDay : aiPublishTimeOnDay)(now + NEXT_WORK_HOLD_DAYS * 86_400_000);
 
 // 当たりの作品の落ち方を、教訓に残す（次の作品を公開したとき。12/15 に運営者が決めた）
 async function recordFall(parent: number, next: number) {
@@ -4447,7 +4448,9 @@ export async function publishScheduledDue(now = Date.now()): Promise<number> {
       const p = getProject(r.id);
       if (!p) continue;
       // 「広がる」は、その日の19時（17時以降に分かったら次の日の19時。12/23 に運営者が決めた）。ほかは、その夜（もう22時を過ぎていれば次の夜）に AI が決める（PR #449 の ai-review の指摘）
-      const when = isSpreadFirst(p) ? { at: spreadPublishAt(at()), reason: spreadPublishWhy(at()) } : await decidePublishTime(p, callJson, at(), tonight(at()).end);
+      // 予約の時刻と理由は、同じ時刻から決める（あいだで17時をまたいでも食い違わないように。PR #520 の ai-review の指摘）
+      const found = at();
+      const when = isSpreadFirst(p) ? { at: spreadPublishAt(found), reason: spreadPublishWhy(found) } : await decidePublishTime(p, callJson, found, tonight(found).end);
       const fellReason = `${NEXT_WORK_FELL}元の作品 #${parent} が落ち始めた（いちばん多い日 ${fell.peakDay.slice(5)} に訪問${fell.peak}人 → 前の日 ${fell.yesterday}人）。${when.reason}`;
       // 決めた時点で、2日に1件の枠も当てる（slotAtDecide）
       const slotted = slotAtDecide(p, Math.max(when.at, at()), fellReason);

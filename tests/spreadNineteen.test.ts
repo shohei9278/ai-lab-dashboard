@@ -27,9 +27,11 @@ test("19時にそろえる: 17時より前に決まればその日の19時、17�
   assert.equal(spreadPublishAt(jst(d, "18:30")), jst(addDays(d, 1), "19:00"));
   assert.equal(spreadPublishAt(jst(d, "23:50")), jst(addDays(d, 1), "19:00"));
   assert.equal(spreadTimeOnDay(jst(d, "23:50")), jst(d, "19:00"));
-  // 当たりの次の作品の7日目も19時（22時を過ぎた時刻から数えても8日目にしない）
-  assert.equal(nextWorkHoldAt(jst(d, "22:30")), jst(addDays(d, 7), "19:00"));
-  assert.equal(nextWorkHoldAt(jst(d, "09:00")), jst(addDays(d, 7), "19:00"));
+  // 当たりの次の作品の7日目も、「広がる」は19時（22時を過ぎた時刻から数えても8日目にしない）。ほかのねらいは今までどおり18〜22時（PR #520 の ai-review の指摘）
+  assert.equal(nextWorkHoldAt(jst(d, "22:30"), true), jst(addDays(d, 7), "19:00"));
+  assert.equal(nextWorkHoldAt(jst(d, "09:00"), true), jst(addDays(d, 7), "19:00"));
+  assert.equal(nextWorkHoldAt(jst(d, "20:30"), false), jst(addDays(d, 7), "20:30"));
+  assert.equal(nextWorkHoldAt(jst(d, "09:00"), false), jst(addDays(d, 7), "18:00"));
 });
 
 test("19時にそろえる: 「広がる」の初めての公開を承認して時刻を任せたら、AI に聞かずに19時に予約する。ほかのねらいは今までどおり AI が決める", async () => {
