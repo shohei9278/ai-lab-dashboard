@@ -83,7 +83,8 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
   const queries = go ? gameQueries : viralQueries;
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  // 保存している間は「今すぐ検索」を押せないようにする（保存より先に検索が届くと、前の設定で読んで費用がかかる。PR #522 の ai-review の指摘）
+  // 保存している間は、ほかの設定と「今すぐ検索」を押せないようにする（保存より先に検索が届くと、前の設定で読んで費用がかかる。保存が並ぶと、画面とサーバーの設定が食い違う）。
+  // 保存に失敗したら、画面の値を前の値に戻す（見積もりも、サーバーに残っている値に合わせる。PR #522 の ai-review の指摘）
   const [saving, setSaving] = useState(0);
   const save = async (patch: Record<string, unknown>): Promise<boolean> => {
     setSaving((x) => x + 1);
@@ -104,35 +105,35 @@ export function SearchControls({ enabled, everyDays, hour, perQuery, lagDays, wa
   return (
     <div className="space-y-2 text-sm">
       <label className="flex items-center gap-2">
-        <input type="checkbox" checked={on} disabled={!ready} onChange={(e) => { setOn(e.target.checked); void save({ viralSearch: e.target.checked }); }} />
+        <input type="checkbox" checked={on} disabled={!ready || saving > 0} onChange={(e) => { const v = e.target.checked, was = on; setOn(v); void save({ viralSearch: v }).then((ok) => { if (!ok) setOn(was); }); }} />
         決まった日の朝{hour}時に、自動で検索する（1回 約{yen}円・月に約{Math.round((yen * 30) / every)}円）
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">
-        <input type="checkbox" checked={go} disabled={!ready} onChange={(e) => { const v = e.target.checked; setGo(v); void save({ viralGameOnly: v }).then((ok) => { if (!ok) setGo(!v); }); }} />
+        <input type="checkbox" checked={go} disabled={!ready || saving > 0} onChange={(e) => { const v = e.target.checked, was = go; setGo(v); void save({ viralGameOnly: v }).then((ok) => { if (!ok) setGo(was); }); }} />
         ゲームの公開の投稿だけ読む（{gameQueries}種類。「欲しい」の声は読まない）
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">
         検索する間隔
-        <select value={every} disabled={!ready} onChange={(e) => { const v = Number(e.target.value); setEvery(v); void save({ viralEveryDays: v }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
+        <select value={every} disabled={!ready || saving > 0} onChange={(e) => { const v = Number(e.target.value), was = every; setEvery(v); void save({ viralEveryDays: v }).then((ok) => { if (!ok) setEvery(was); }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
           {[1, 2, 3, 4, 5, 6, 7].map((x) => <option key={x} value={x}>{x === 1 ? "毎日" : `${x}日に1回`}</option>)}
         </select>
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">
         話題の投稿を、検索1つ（{queries}種類）あたり
-        <select value={n} disabled={!ready} onChange={(e) => { const v = Number(e.target.value); setN(v); void save({ viralPerQuery: v }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
+        <select value={n} disabled={!ready || saving > 0} onChange={(e) => { const v = Number(e.target.value), was = n; setN(v); void save({ viralPerQuery: v }).then((ok) => { if (!ok) setN(was); }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
           {[10, 20, 30, 50, 100].map((x) => <option key={x} value={x}>{x}件（{queries * x}件・約{yenOf(queries * x)}円）</option>)}
         </select>
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">
         話題の投稿は、生まれてから
-        <select value={lag} disabled={!ready} onChange={(e) => { const v = Number(e.target.value); setLag(v); void save({ viralLagDays: v }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
+        <select value={lag} disabled={!ready || saving > 0} onChange={(e) => { const v = Number(e.target.value), was = lag; setLag(v); void save({ viralLagDays: v }).then((ok) => { if (!ok) setLag(was); }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
           {[0, 1, 2, 3, 4, 5].map((x) => <option key={x} value={x}>{x ? `${x}日以上` : "すぐ（遅らせない）"}</option>)}
         </select>
         たったものを読む（費用は変わりません）
       </label>
       <label className="flex items-center gap-2 text-xs text-ink-2">
         「欲しい」の声を、検索1つ（{wantQueries}種類）あたり
-        <select value={w} disabled={!ready || go} onChange={(e) => { const v = Number(e.target.value); setW(v); void save({ wantsPerQuery: v }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
+        <select value={w} disabled={!ready || go || saving > 0} onChange={(e) => { const v = Number(e.target.value), was = w; setW(v); void save({ wantsPerQuery: v }).then((ok) => { if (!ok) setW(was); }); }} className="rounded-lg border border-line bg-surface px-2 py-1">
           {[0, 10, 20, 30, 50].map((x) => <option key={x} value={x}>{x ? `${x}件（${wantQueries * x}件・約${yenOf(wantQueries * x)}円）` : "探さない"}</option>)}
         </select>
       </label>
