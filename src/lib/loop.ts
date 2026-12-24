@@ -147,6 +147,7 @@ export const STAGE_LABEL: Record<Stage, string> = {
   continued: "継続",
   killed: "撤退",
   rejected: "見送り",
+  hall: "殿堂入り", // 落ちた当たり。公開は残し、判断・改善・大きめの更新を止める（hallOfFame.ts。12/24 に運営者が決めた）
 };
 
 export const MODE_LABEL = { manual: "毎回承認", auto: "自動で進める" } as const;
@@ -5390,6 +5391,19 @@ export function resumeProject(projectId: number, by: "human" | "system" | "ai" =
   logEvent(projectId, by, "resume", why ?? (by === "human" ? "集客のお休みをやめて、集客に戻しました" : "再開日になったので、集客のお休みから集客に戻しました"));
 }
 
+// 殿堂入りの当たりを、集客（育てる段階）に戻す（hallOfFame.ts。運営者が手で戻すときと、また伸びたとき）
+// 当たりの印・育てる段階はそのまま。戻したあとの7日は、もう一度殿堂入りにしない（HALL_GRACE_DAYS。また伸びた日の次の日に、山と比べて戻されないように）
+export function leaveHall(projectId: number, by: "human" | "system" | "ai" = "human", why?: string) {
+  const p = getProject(projectId);
+  if (p?.stage !== "hall") throw new Error("殿堂入りの案件ではありません");
+  // 当たりの印だけの作品も、育てる段階に戻す（殿堂入りには、当たりの印か育てる段階の作品が入る）。段階と戻した記録はひとまとめに書く（記録が残らないと、7日の間をあけられないため。PR #530 の ai-review の指摘）
+  db().transaction(() => {
+    const n = db().prepare("UPDATE projects SET stage = 'live', growth_phase = 1, hall_at = NULL, resumed_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND stage = 'hall'").run(projectId).changes;
+    if (n !== 1) throw new Error("殿堂入りの案件ではありません");
+    logEvent(projectId, by, "hall-return", why ?? "殿堂入りから、集客（育てる段階）に戻しました");
+  })();
+}
+
 // 撤退した案件を、集客に戻せるか（ページを公開のまま残したツールだけ。閉じたページは、戻しても誰も来ない）
 export const canRevive = (p: Pick<ProjectRow, "stage" | "public_kept" | "public_slug" | "demo">): boolean =>
   p.stage === "killed" && p.public_kept === 1 && !!p.public_slug && !p.demo;
@@ -5413,12 +5427,17 @@ export function reviveProject(projectId: number, by: "human" | "system" | "ai" =
 export function reviveSurging(today = jstToday()): number {
   let n = 0;
   // 今日もう自動で戻した作品は、同じ伸びで二度戻さない（運営者がその日のうちにお休みに戻したら、それを取り消さない。PR #453 の ai-review の指摘）
-  const revivedToday = (id: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND actor = 'system' AND kind IN ('revive', 'resume') AND message LIKE '眠っていた作品が%' AND date(at, '+9 hours') = ?").get(id, today);
+  const revivedToday = (id: number) => !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND actor = 'system' AND kind IN ('revive', 'resume', 'hall-return') AND (message LIKE '眠っていた作品が%' OR message LIKE '殿堂入りの当たりが%') AND date(at, '+9 hours') = ?").get(id, today);
   for (const s of dormantSurges(today)) {
     if (revivedToday(s.id)) continue;
-    const why = `眠っていた作品が、前の日に訪問${s.yesterday}人（その前の7日の1日平均 ${s.avg}人）に伸びたので、自動で集客に戻しました（${s.stage === "hold" ? "お休み" : "撤退"}から。撤退の理由と教訓は残し、戻したあとの数字で次の判定をします）`;
+    const why = s.stage === "hall"
+      ? `殿堂入りの当たりが、前の日に訪問${s.yesterday}人（その前の7日の1日平均 ${s.avg}人）に伸びたので、自動で集客（育てる段階）に戻しました`
+      : `眠っていた作品が、前の日に訪問${s.yesterday}人（その前の7日の1日平均 ${s.avg}人）に伸びたので、自動で集客に戻しました（${s.stage === "hold" ? "お休み" : "撤退"}から。撤退の理由と教訓は残し、戻したあとの数字で次の判定をします）`;
     try {
-      if (s.stage === "hold") resumeProject(s.id, "system", why);
+      if (s.stage === "hall") {
+        leaveHall(s.id, "system", why);
+        notifyHuman(`#${s.id} ${why}`);
+      } else if (s.stage === "hold") resumeProject(s.id, "system", why);
       else reviveProject(s.id, "system", why);
       n++;
     } catch (e) {
