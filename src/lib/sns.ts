@@ -390,8 +390,11 @@ export async function postPromo(projectId: number, platform: AutoPlatform, hint:
 // 公開中の版と設計書が違う版の動画は使わない（作り直す前の動画で宣伝しない。平面の #90 の動画が、3D に作り直したあとも使われるところだった。12/8）
 export function promoVideo(projectId: number): { file: string; caption: string; hook?: string; script?: string } | null {
   const live = getProject(projectId)?.public_version ?? null;
-  const rows = db().prepare("SELECT file, caption, hook, script, version FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").all(projectId) as { file: string; caption: string; hook: string; script: string; version: number }[];
-  for (const v of rows) {
+  // ルーティンが撮って編集した動画（source = 'routine'）は、公開中の版のものだけを、サーバーの自動の動画より先に使う（docs/design-routine-video.md）
+  // ほかの版のルーティンの動画は使わない（設計書が同じでも HTML は変わるため。設計書が同じ別の版の動画を使う決まりは、サーバーの自動の動画だけ。PR #532 の ai-review の指摘）
+  const rows = db().prepare("SELECT file, caption, hook, script, version, source FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY (COALESCE(source, '') = 'routine' AND version = ?) DESC, id DESC").all(projectId, live) as { file: string; caption: string; hook: string; script: string; version: number; source: string | null }[];
+  for (const { source, ...v } of rows) {
+    if (source === "routine" && v.version !== live) continue;
     if (!v.caption?.trim() || (live !== null && designDiffers(projectId, v.version, live))) continue;
     const file = playVideoPath(v.file);
     if (file && fs.existsSync(file)) return v;

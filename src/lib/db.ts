@@ -1069,6 +1069,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "tool_errors_seen", "TEXT"], // 本番のツールのエラーを、どの版で何人まで知らせたか（{"v":版,"n":人数} の JSON。増えたときだけ知らせる）
   ["projects", "spread_hit", "INTEGER"], // 「広がる」の判定の結果（1 当たり / 0 当たらず。判定前は空）
   ["projects", "collect_count", "INTEGER NOT NULL DEFAULT 0"], // 続けると決める前に、AIが「様子を見る（collect）」を選んだ回数（loop.ts の MAX_COLLECT）
+  ["play_videos", "source", "TEXT"], // 誰が撮ったか（routine = ツールを作ったルーティンが手元で録って編集した動画 / 空 = サーバーの自動の録画）。新作の初投稿は routine を先に使う（docs/design-routine-video.md）
+  ["play_videos", "tool_hash", "TEXT"], // ルーティンの動画を録ったツールの HTML のハッシュ（受け取るときに、その版のツールと同じか確かめる）
   ["projects", "hall_at", "TEXT"], // 殿堂入りにした日時（UTC）。落ちた当たりを、公開は残して判断・改善・更新を止めた（hallOfFame.ts。12/24 に運営者が決めた）。集客に戻したら空にする
   ["projects", "public_kept", "INTEGER NOT NULL DEFAULT 0"], // 撤退したが、ツールなので公開のまま残した（1。外部の API・記録を使うものは閉じる）。loop.ts の keepsPublicAfterEnd
   ["projects", "spread_extended", "TEXT"], // 「広がる」の判定を、訪問が少ないので延ばしたときの、判定の起点（UTC の日時）。起点が変われば（判断・再開）また1回延ばせる（提案箱 #106）

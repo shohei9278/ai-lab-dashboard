@@ -4,6 +4,7 @@ import { approvedDeepData, designIssueFromRoutine, devPrototype, devRequestText,
 import { labTokenOk } from "@/lib/toolRoutine";
 import { toolHtmlForFix } from "@/lib/toolAi";
 import { toolPageOf } from "@/lib/toolPage";
+import { toolHashOf } from "@/lib/routineVideo";
 
 // 案件のツールを作るルーティン（クラウドの Claude Code）専用の入口（toolRoutine.ts・docs/routine-tool-build.md）
 // 合言葉（LAB_TOOL_TOKEN）を Authorization: Bearer で送ったときだけ使える。[id] は開発待ちの番号
@@ -39,6 +40,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // 添えてある AI への指示があれば、入れるときと同じ形で付ける（toolAi.ts）
     return html ? text(toolHtmlForFix(p.id, html)) : new Response("Not found", { status: 404 });
   }
+  // 入れたツールの HTML を、ダッシュボードが持っているそのままの形で読む（?file=status の toolHash は、この文字の SHA-256。遊ぶ様子の動画を録るときに使う。docs/routine-tool-build.md）
+  // AI への指示などは付けない（?file=tool は、直すときのために付ける）。読むための部品なので、文字として返す
+  if (file === "tool-raw") {
+    const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+    return html ? new Response(html, { headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } }) : new Response("Not found", { status: 404 });
+  }
   // 直すときに、今の紹介ページを読む（入れるときに lab-page はツールから除くため、?file=tool では読めない）
   if (file === "lab-page") {
     const lp = p.lp ? (JSON.parse(p.lp) as Lp) : undefined;
@@ -58,7 +65,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // 入れたあと、チェック・動作の確かめ・紹介ページづくりがどこまで進んだか（案件の今の判断待ちと、新しい経過）
     const pending = db().prepare("SELECT kind, proposal FROM approvals WHERE project_id = ? AND status = 'pending' ORDER BY id").all(p.id) as { kind: string; proposal: string }[];
     const events = db().prepare("SELECT at, kind, message FROM events WHERE project_id = ? AND at >= ? ORDER BY id DESC LIMIT 15").all(p.id, a.created_at) as { at: string; kind: string; message: string }[];
-    return NextResponse.json({ approval: { id: a.id, status: a.status }, project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version }, pending, events }, { headers: { "Cache-Control": "no-store" } });
+    // toolHash: 今の版のツールの HTML のハッシュ（遊ぶ様子の動画を入れるときに、meta に添えて返す。video/route.ts）
+    const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+    return NextResponse.json({ approval: { id: a.id, status: a.status }, project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version, toolHash: html ? toolHashOf(html) : null }, pending, events }, { headers: { "Cache-Control": "no-store" } });
   }
   return new Response("Bad request", { status: 400 });
 }
