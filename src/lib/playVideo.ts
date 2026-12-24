@@ -132,7 +132,14 @@ const removePlayFiles = (file: string) => {
 // 公開中の版の、いちばん新しい遊ぶ様子の動画と、その最後の画面（ファイルが残っているものだけ。確かめで問題が残ったものは使わない）
 export function latestPlayMedia(projectId: number, version: number): { video: string; shot: string | null } | null {
   // ルーティンが撮って編集した動画（source = 'routine'）があれば、それを先に使う（新作の初投稿の動画。docs/design-routine-video.md）
-  const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY (source = 'routine') DESC, id DESC").all(projectId, version) as { file: string }[];
+  const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY (COALESCE(source, '') = 'routine') DESC, id DESC").all(projectId, version) as { file: string }[];
+  return firstMedia(rows);
+}
+// その版の、使えるルーティンの動画（確かめを通り、ファイルが残っているもの）。なければ null
+export function routineMedia(projectId: number, version: number): { video: string; shot: string | null } | null {
+  return firstMedia(db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 AND source = 'routine' ORDER BY id DESC").all(projectId, version) as { file: string }[]);
+}
+function firstMedia(rows: { file: string }[]): { video: string; shot: string | null } | null {
   for (const r of rows) {
     const video = playVideoPath(r.file);
     if (!video || !fs.existsSync(video)) continue;
@@ -839,7 +846,9 @@ export async function ensurePlayMedia(projectId: number, version: number, need: 
 export function makePlayVideoOnPublish(p: Pick<ProjectRow, "id" | "kind" | "aim">) {
   const s = autoSettings(); // 予算の自動運転で止めることがある
   if (!s.playVideoOnPublish || p.kind !== "tool" || p.aim !== "spread" || s.killSwitch || pending.has(p.id)) return;
-  // ルーティンが撮った、公開した版の動画があれば作らない（費用をかけて、使わない動画を作らないように）
-  if (db().prepare("SELECT 1 FROM play_videos v JOIN projects p ON p.id = v.project_id WHERE v.project_id = ? AND v.version = p.public_version AND v.ok = 1 AND v.source = 'routine'").get(p.id)) return;
+  // ルーティンが撮った、公開した版の動画が使えるなら作らない（費用をかけて、使わない動画を作らないように）
+  // 使えるか（ファイルが残っているか）は、動画を選ぶときと同じ決まりで見る（行だけ残っていて使えないときは作る。PR #532 の ai-review の指摘）
+  const live = (db().prepare("SELECT public_version FROM projects WHERE id = ?").pluck().get(p.id) as number | null) ?? null;
+  if (live !== null && routineMedia(p.id, live)) return;
   void makePlayVideo(p.id).catch((e) => logEvent(p.id, "system", "play-video-error", `遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
 }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { db, type ApprovalRow } from "@/lib/db";
-import { getProject, type Lp } from "@/lib/loop";
-import { ROUTINE_VIDEO_BYTES_MAX, acceptRoutineVideo, parseRoutineVideoMeta, toolHashOf } from "@/lib/routineVideo";
+import { getProject } from "@/lib/loop";
+import { ROUTINE_VIDEO_BYTES_MAX, acceptRoutineVideo, matchesCurrentTool, parseRoutineVideoMeta } from "@/lib/routineVideo";
 import { labTokenOk } from "@/lib/toolRoutine";
 
 // ツールを作ったルーティンが、手元で録って編集した遊ぶ様子の動画を入れる入口（段2。docs/design-routine-video.md・docs/routine-tool-build.md）
@@ -34,11 +34,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const meta = parseRoutineVideoMeta(metaJson);
   if (typeof meta === "string") return NextResponse.json({ error: meta }, { status: 400 });
   // 今の版のツールで録った動画か（録っている間に、直して版が変わることがある）
-  const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
-  if (!html || meta.version !== p.lp_version || meta.toolHash !== toolHashOf(html)) {
-    return NextResponse.json({ error: `今の版（第${p.lp_version}版）のツールと違います。?file=status の project.lpVersion と project.toolHash を確かめ、今の版で録り直してください` }, { status: 409 });
-  }
+  const stale = () => NextResponse.json({ error: `今の版（第${getProject(p.id)?.lp_version ?? p.lp_version}版）のツールと違います。?file=status の project.lpVersion と project.toolHash を読み直し、今の版で録り直してください` }, { status: 409 });
+  if (!matchesCurrentTool(p.id, meta)) return stale();
   const r = await acceptRoutineVideo(p, Buffer.from(await video.arrayBuffer()), meta);
   if ("problems" in r) return NextResponse.json({ error: r.problems.join(" / "), problems: r.problems }, { status: 400 });
-  return NextResponse.json({ id: r.id, ok: r.check.ok, issues: r.check.issues }, { status: 201 });
+  if ("stale" in r) return stale();
+  // ok: 新作の初投稿に使えるか（AI の確かめを通ったか）。skipped: AI がコマを見なかった理由（そのときは使わない）
+  return NextResponse.json({ id: r.id, ok: r.usable, issues: r.check.issues, ...(r.check.skipped ? { skipped: r.check.skipped } : {}) }, { status: 201 });
 }

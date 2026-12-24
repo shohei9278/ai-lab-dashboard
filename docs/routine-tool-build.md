@@ -73,7 +73,7 @@
 8. 遊ぶ様子の動画を撮ります（新作のとき。直す依頼では、遊び方・見た目が変わったときだけ）。7 で `publish` が出たあとに行います
    - なぜ: X の投稿は、新作の初投稿がいちばん当たりやすく、流れてくる動画は最初の1〜2秒で見るかが決まります。サーバーの自動の動画は、台本どおり1回録るだけで、1コマ目が「はじめる」の画面、山場はいつも最後になります。作った人が自分で録って見て、山場を頭に置いた動画を入れます（`docs/design-routine-video.md`）
    - この環境に ffmpeg・ffprobe がないときは、撮らずに報告に書きます（サーバーの自動の動画で出ます）
-   1. 録ります: `?file=tool` で今のツールを読んでファイルにし（入れたものと同じ HTML で録るため）、`npx tsx scripts/play-record.mts <ツールのHTML> "<ツール名>" --steps <台本.json> --seconds <秒>` を動かします
+   1. 録ります: 先に `?file=status` の `project.lpVersion` と `project.toolHash` を控え、続けて `?file=tool` で今のツールを読んでファイルにします（入れたものと同じ HTML で録るため）。読んだあとにもう一度 `?file=status` を見て、控えた値と同じなら、その値をこのツールの版として使います（違えば読み直します）。`npx tsx scripts/play-record.mts <ツールのHTML> "<ツール名>" --steps <台本.json> --seconds <秒>` を動かします
       - 台本は lab-play と同じ形（`{"steps": [...], "hook": "上の一言", "seed": 1}`）で、30個・40秒まで書けます。人の速さで遊ぶ手順にします（ねらって押す・動かす）。編集の元なので、山場を何回か録ってかまいません
       - 時計を止めて1コマずつ録り、種で乱数をそろえるので、同じ台本・同じ種なら同じ動きになります
       - 出るもの: `data/play-record/raw.mp4`（1080×1920。上に一言の帯、下にツール名の帯）と `sheet.jpg`（0.5秒ごとのコマの一覧。1行6コマ＝3秒）
@@ -82,11 +82,12 @@
       - してよいこと: 切る・並べ替える・速さを変える・寄る（中央を切り抜いて 1080×1920 に戻す）・文字を重ねる。ツールの画面そのものを描き変える・別の画面を足すことはしません
       - 1コマ目から遊んでいる画面にします（「はじめる」の画面から始めない）。最初の2秒で何をするものか分かるようにし、最後は結果（できあがったもの・判定）で終えます
       - 上と下の帯は、録った動画のまま残します（寄るときも、帯の中の文字が切れないようにします）
-      - 形: 1080×1920・20秒まで・音なし・h264・9MB まで。例: `ffmpeg -i raw.mp4 -filter_complex "[0:v]trim=6:9,setpts=PTS-STARTPTS[a];[0:v]trim=0:6,setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1[v]" -map "[v]" -an -c:v libx264 -pix_fmt yuv420p -crf 23 -preset veryfast -r 30 edit.mp4`（6〜9秒の山場を頭に置き、0〜6秒をあとに続ける）
+      - 形: mp4・1080×1920・20秒まで・音なし・h264・9MB まで。例: `ffmpeg -i raw.mp4 -filter_complex "[0:v]trim=6:9,setpts=PTS-STARTPTS[a];[0:v]trim=0:6,setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1[v]" -map "[v]" -an -c:v libx264 -pix_fmt yuv420p -crf 23 -preset veryfast -r 30 edit.mp4`（6〜9秒の山場を頭に置き、0〜6秒をあとに続ける）
    4. `npx tsx scripts/play-record.mts --check edit.mp4` で、入れられる形かを確かめ、出てきた最初・途中・最後のコマ（`data/play-record/check-1〜3.jpg`）を自分の目で見ます。大きすぎるときは `-crf` を 26 まで上げます
-   5. 入れます: `?file=status` の `project.lpVersion` と `project.toolHash` を使い、`curl -H "Authorization: Bearer $LAB_TOOL_TOKEN" -F video=@edit.mp4 -F 'meta=<meta.json' $LAB_DASHBOARD_URL/api/tool-jobs/<番号>/video`
-      - `meta.json` は `{"version": lpVersion, "toolHash": "toolHash", "hook": "上の帯の一言（24文字まで。録った動画の帯と同じ）", "caption": "投稿文の案（200文字まで）", "steps": [録った台本の手順], "seed": 種, "edit": "編集でしたこと（何秒から何秒を頭に置いた など）"}`
-      - `201` なら入りました。返ってきた `ok` が false なら、`issues`（AI が最初・途中・最後のコマを見た指摘）を見て、直せるなら編集し直して入れ直します（2回まで）。直せなければ報告に書きます
+   5. 入れる前に `?file=status` を見て、`project.lpVersion` と `project.toolHash` が、録る前に控えた値と同じかを確かめます（違えば、録っている間に直しが入ったので、1 から録り直します）。同じなら、録る前に控えた値を使って入れます: `curl -H "Authorization: Bearer $LAB_TOOL_TOKEN" -F video=@edit.mp4 -F 'meta=<meta.json' $LAB_DASHBOARD_URL/api/tool-jobs/<番号>/video`
+      - `meta.json` は `{"version": 録る前に控えた lpVersion, "toolHash": "録る前に控えた toolHash", "hook": "上の帯の一言（24文字まで。録った動画の帯と同じ）", "caption": "投稿文の案（200文字まで）", "steps": [録った台本の手順], "seed": 種, "edit": "編集でしたこと（何秒から何秒を頭に置いた など）"}`
+      - 台本（`steps`・`hook`・`seed`）は、録ったときのものをそのまま書きます（切ったり変えたりしたものは `400` で断られます）。`edit` も必ず書きます
+      - `201` なら入りました。返ってきた `ok` が false なら、`issues`（AI が最初・途中・最後のコマを見た指摘）を見て、直せるなら編集し直して入れ直します（2回まで）。直せなければ報告に書きます。`skipped` があるときは、AI がコマを見られなかった（ダッシュボードの側の理由）ので、そのまま報告に書きます
       - `400` は形が合わない（理由が `error` にあります）。直して入れ直します。`409` は版が変わった（録っている間に直しが入った）ので、`?file=status` を読み直し、今の版で録り直します
    6. 撮れなかった・入れられなかったときは、報告に書きます（公開は止めません。サーバーの自動の動画で出ます）
 

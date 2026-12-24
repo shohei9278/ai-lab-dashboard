@@ -4,8 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { db, type ProjectRow } from "./db";
-import { logEvent } from "./loop";
-import { checkPlay, ffmpeg, parsePlayScript, playShotPath, playVideoPath, type PlayCheck, type PlayLimits, type PlayScript } from "./playVideo";
+import { getProject, logEvent, type Lp } from "./loop";
+import { PLAY_HOOK_MAX, checkPlay, ffmpeg, parseGivenPlay, parsePlayScript, playShotPath, playVideoPath, type PlayCheck, type PlayLimits, type PlayScript } from "./playVideo";
 
 // 新作の初投稿の動画を、ツールを作ったルーティンが手元で録って編集し、入れる（段2。docs/design-routine-video.md。12/24 に運営者が始めると決めた）
 // - ルーティンは、ツールを入れてチェックを通ったあと（?file=status に publish が出たあと）、scripts/play-record.mts で長めに録り、
@@ -28,7 +28,8 @@ export const ROUTINE_EDIT_MAX = 600;
 // 入れたツールの HTML のハッシュ（?file=status に出し、ルーティンは動画と一緒に返す。今の版のツールで録った動画かを確かめる）
 export const toolHashOf = (html: string) => crypto.createHash("sha256").update(html).digest("hex");
 
-export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean };
+// format: 入れ物の形式（ffprobe の format_name。mp4 なら "mov,mp4,m4a,3gp,3g2,mj2"）
+export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string };
 
 function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -45,15 +46,17 @@ function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
 
 // 動画の形を読む（ffprobe）。読めなければ例外
 export async function probeVideo(file: string): Promise<VideoProbe> {
-  const out = await run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:format=duration", "-of", "json", file]);
-  const j = JSON.parse(out) as { streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number }[]; format?: { duration?: string } };
+  const out = await run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:format=duration,format_name", "-of", "json", file]);
+  const j = JSON.parse(out) as { streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number }[]; format?: { duration?: string; format_name?: string } };
   const v = (j.streams ?? []).find((s) => s.codec_type === "video");
-  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio") };
+  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "" };
 }
 
 // 今の動画と同じ形か（合わない所を文で返す。空なら合っている）
 export function videoProblems(p: VideoProbe, bytes: number): string[] {
   return [
+    // 入れ物は mp4 だけ（mkv などは、投稿先や再生する所で受け付けられないことがある。PR #532 の ai-review の指摘）
+    ...(!p.format.split(",").includes("mp4") ? [`入れ物の形式が ${p.format || "不明"} です（mp4 にしてください。出力のファイル名を .mp4 にする）`] : []),
     ...(bytes > ROUTINE_VIDEO_BYTES_MAX ? [`大きさが${(bytes / 1e6).toFixed(1)}MBで、${ROUTINE_VIDEO_BYTES_MAX / 1e6}MBを超えています`] : []),
     ...(!p.video ? ["映像が入っていません"] : p.video !== "h264" ? [`映像の形式が ${p.video} です（h264 にしてください。-c:v libx264 -pix_fmt yuv420p）`] : []),
     ...(p.width !== ROUTINE_VIDEO_W || p.height !== ROUTINE_VIDEO_H ? [`大きさが ${p.width}×${p.height} です（${ROUTINE_VIDEO_W}×${ROUTINE_VIDEO_H} にしてください）`] : []),
@@ -67,7 +70,8 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
 export async function videoShots(file: string, duration: number): Promise<Buffer[]> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rvideo-"));
   try {
-    const at = [Math.min(0.3, duration / 4), duration / 2];
+    // 最初のコマは、動画の先頭のコマ（1コマ目から遊んでいる画面かを見るため。PR #532 の ai-review の指摘）
+    const at = [0, duration / 2];
     const shots: Buffer[] = [];
     for (const [i, t] of at.entries()) {
       const f = path.join(dir, `s${i}.jpg`);
@@ -85,21 +89,36 @@ export async function videoShots(file: string, duration: number): Promise<Buffer
 
 // ルーティンが動画に添える説明。hook: 上の帯の一言 / caption: 投稿文の案 / steps・seed: 録った台本 / edit: 編集でしたこと（切る・並べ替える など）
 export type RoutineVideoMeta = { version: number; toolHash: string; script: PlayScript; edit: string };
+export const ROUTINE_CAPTION_MAX = 200;
 // 添えた説明を読む（合わなければ理由の文を返す）。台本は録った長さ（ROUTINE_RAW_LIMITS）までを受け付ける
+// 台本・一言・種は、手元で録ったものと同じでなければならない（切ったり落としたりして別の台本にしない）。編集のメモも要る（録画と編集を、あとで追えるように。PR #532 の ai-review の指摘）
 export function parseRoutineVideoMeta(v: unknown): RoutineVideoMeta | string {
   if (typeof v !== "object" || v === null) return "meta が JSON のオブジェクトではありません";
   const o = v as Record<string, unknown>;
-  if (!Number.isInteger(o.version)) return "meta.version（入れた版の番号。?file=status の project.lpVersion）がありません";
-  if (typeof o.toolHash !== "string" || !/^[0-9a-f]{64}$/.test(o.toolHash)) return "meta.toolHash（?file=status の project.toolHash）がありません";
-  const script = parsePlayScript({ hook: o.hook, caption: o.caption, steps: o.steps, seed: o.seed }, ROUTINE_RAW_LIMITS);
-  if (!script) return "meta の hook（上の帯の一言）・caption（投稿文の案）・steps（録った台本の手順）のどれかが欠けているか、形が違います";
-  const edit = typeof o.edit === "string" ? o.edit.trim().slice(0, ROUTINE_EDIT_MAX) : "";
-  return { version: o.version as number, toolHash: o.toolHash, script, edit };
+  if (!Number.isInteger(o.version)) return "meta.version（録る前に ?file=status で控えた project.lpVersion）がありません";
+  if (typeof o.toolHash !== "string" || !/^[0-9a-f]{64}$/.test(o.toolHash)) return "meta.toolHash（録る前に ?file=status で控えた project.toolHash）がありません";
+  if (typeof o.hook !== "string" || !o.hook.trim()) return `meta.hook（上の帯の一言。${PLAY_HOOK_MAX}文字まで）がありません`;
+  const given = parseGivenPlay({ steps: o.steps, hook: o.hook, ...(o.seed !== undefined ? { seed: o.seed } : {}) }, ROUTINE_RAW_LIMITS);
+  if (typeof given === "string") return `meta の台本: ${given}`;
+  if (typeof o.caption !== "string" || !o.caption.trim()) return "meta.caption（投稿文の案）がありません";
+  if (o.caption.trim().length > ROUTINE_CAPTION_MAX) return `meta.caption（投稿文の案）は${ROUTINE_CAPTION_MAX}文字までです`;
+  if (typeof o.edit !== "string" || !o.edit.trim()) return "meta.edit（編集でしたこと。何秒から何秒を頭に置いた など）がありません";
+  if (o.edit.trim().length > ROUTINE_EDIT_MAX) return `meta.edit は${ROUTINE_EDIT_MAX}文字までです`;
+  const script = parsePlayScript({ hook: given.hook, caption: o.caption, steps: given.steps, ...(given.seed !== undefined ? { seed: given.seed } : {}) }, ROUTINE_RAW_LIMITS);
+  if (!script) return "meta.caption（投稿文の案）が、作る人向けのタグを外すと空になります";
+  return { version: o.version as number, toolHash: o.toolHash, script, edit: o.edit.trim() };
+}
+// 今の版のツールで録った動画か（版と HTML のハッシュ）
+export function matchesCurrentTool(projectId: number, meta: Pick<RoutineVideoMeta, "version" | "toolHash">): boolean {
+  const p = getProject(projectId);
+  const html = p?.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+  return !!html && meta.version === p!.lp_version && meta.toolHash === toolHashOf(html);
 }
 
 export type RoutineVideoDeps = { probe: typeof probeVideo; shots: typeof videoShots; check: typeof checkPlay };
 // 受け取った動画を確かめて入れる。形が合わなければ problems を返して入れない。入れたら、AI の3コマの確かめの結果を返す
-export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: RoutineVideoMeta, deps: Partial<RoutineVideoDeps> = {}): Promise<{ problems: string[] } | { id: number; check: PlayCheck }> {
+// stale: 確かめている間に、版が変わった（入れない）
+export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: RoutineVideoMeta, deps: Partial<RoutineVideoDeps> = {}): Promise<{ problems: string[] } | { stale: true } | { id: number; check: PlayCheck; usable: boolean }> {
   const { probe, shots, check } = { probe: probeVideo, shots: videoShots, check: checkPlay, ...deps };
   const file = `play-${p.id}-${Date.now()}${String(Math.floor(Math.random() * 1e6)).padStart(6, "0")}.mp4`;
   const video = playVideoPath(file)!;
@@ -117,12 +136,19 @@ export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: Rout
     const pics = await shots(video, info.duration);
     fs.writeFileSync(playShotPath(file)!, pics.at(-1)!);
     const result = await check(p, meta.script, pics);
-    const id = Number(db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, check_json, ok, source, tool_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'routine', ?)")
-      .run(p.id, meta.version, file, meta.script.hook, meta.script.caption, JSON.stringify({ ...meta.script, edit: meta.edit }), JSON.stringify(result), result.ok ? 1 : 0, meta.toolHash).lastInsertRowid);
+    // AI がコマを見ていない（キーがない など）動画は、確かめを通ったとはしない（使わない。PR #532 の ai-review の指摘）
+    const usable = result.ok && !result.skipped;
+    // 確かめている間に版が変わっていたら入れない。版の確かめと書き込みは、ひとまとめにする（PR #532 の ai-review の指摘）
+    const id = db().transaction(() => {
+      if (!matchesCurrentTool(p.id, meta)) return null;
+      return Number(db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, check_json, ok, source, tool_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'routine', ?)")
+        .run(p.id, meta.version, file, meta.script.hook, meta.script.caption, JSON.stringify({ ...meta.script, edit: meta.edit }), JSON.stringify(result), usable ? 1 : 0, meta.toolHash).lastInsertRowid);
+    })();
+    if (id === null) return { stale: true };
     saved = true;
-    if (result.ok) void import("./playCard").then((m) => m.syncPlayCard(p.id)).catch(() => undefined);
-    logEvent(p.id, "ai", "play-video", `ツールを作ったルーティンが撮って編集した、遊ぶ様子の動画を入れました（第${meta.version}版・${info.duration.toFixed(1)}秒。「${meta.script.hook}」${result.ok ? "。新作の初投稿に使います" : `。確かめで残った問題があるため使いません: ${result.issues.join(" / ").slice(0, 200)}`}）`);
-    return { id, check: result };
+    if (usable) void import("./playCard").then((m) => m.syncPlayCard(p.id)).catch(() => undefined);
+    logEvent(p.id, "ai", "play-video", `ツールを作ったルーティンが撮って編集した、遊ぶ様子の動画を入れました（第${meta.version}版・${info.duration.toFixed(1)}秒。「${meta.script.hook}」${usable ? "。新作の初投稿に使います" : result.skipped ? `。AI のコマの確かめを飛ばしたため使いません（${result.skipped}）` : `。確かめで残った問題があるため使いません: ${result.issues.join(" / ").slice(0, 200)}`}）`);
+    return { id, check: result, usable };
   } finally {
     if (!saved) for (const f of [video, playShotPath(file)!]) fs.rmSync(f, { force: true });
   }
