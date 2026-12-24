@@ -5638,7 +5638,7 @@ export async function runDaily({ force = false } = {}): Promise<DailyResult> {
     if (busy) return { ran: false, message: `いま「${busy}」が動いているため、終わってから実行します`, projectIds: [] };
     const exclude = Object.keys(blocks) as Aim[];
     if (exclude.length) logEvent(null, "system", "daily", `毎日の自動実行: 今日は ${exclude.map((a) => AIMS[a].label).join("・")} を出しません（${[...new Set(Object.values(blocks))].join("。")}）`);
-    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, b.newToday, false, { exclude, spreadRoom: 0, series: seriesDue(jstToday()).filter((d) => d.kind === "learn"), champion: true, challenge: true }));
+    const { candidates, kept, scoring } = await withIdeaLock("毎日のアイデア出し", () => gatherAndScoreIdeas(autoSettings().dailyIdeaCount, b.newToday, false, { exclude, excludeWhy: blocks, spreadRoom: 0, series: seriesDue(jstToday()).filter((d) => d.kind === "learn"), champion: true, challenge: true }));
     if (!candidates.length) return skip("どのAIからもアイデアを得られなかったため休みました");
     // 案を選ぶルーティンにつながっていれば、3社の点の高い案を調べ、直し、付け直してもらってから案件にする（selectRoutine.ts。12/13 に運営者が決めた）
     // 答えが来たら（来なければ3社の点で）、見回りが案件にする。休む決まりは、そのときに案件ごとに残す
@@ -5806,7 +5806,7 @@ export function ideaAuthors(): string[] {
 }
 
 // exclude: いま作れないねらい（集客中の上限など）。spreadRoom: 今回案件にしてよい「広がる」の件数
-async function gatherAndScoreIdeas(perModel: number, keep: number, practice = false, opts: { title?: string; alsoExisting?: string[]; theme?: string; noRevival?: boolean; deepOnly?: boolean; aim?: Aim; genre?: string; exclude?: Aim[]; spreadRoom?: number; series?: SeriesDue[]; champion?: boolean; mechanism?: IdeaMechanism; exploreOnly?: boolean; challenge?: boolean; seriesOnly?: SeriesDue } = {}): Promise<{ candidates: Candidate[]; kept: Candidate[]; scoring?: { system: string; user: string } }> {
+async function gatherAndScoreIdeas(perModel: number, keep: number, practice = false, opts: { title?: string; alsoExisting?: string[]; theme?: string; noRevival?: boolean; deepOnly?: boolean; aim?: Aim; genre?: string; exclude?: Aim[]; excludeWhy?: Partial<Record<Aim, string>>; spreadRoom?: number; series?: SeriesDue[]; champion?: boolean; mechanism?: IdeaMechanism; exploreOnly?: boolean; challenge?: boolean; seriesOnly?: SeriesDue } = {}): Promise<{ candidates: Candidate[]; kept: Candidate[]; scoring?: { system: string; user: string } }> {
   const authors = ideaAuthors();
   // ねらいの配分: 運営者がねらいを選んだらそれだけ、じっくり案件だけならツールのねらいだけ。いま作れないねらいは出させない。各社に交互に配る
   const weights = aimWeightsOf(getSettings());
@@ -6117,7 +6117,7 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
     const firstPick = picked[0]?.c;
     // 優先で選んだのは、そのねらいの下限以上の案のときだけ（下限未満の案がふつうの選び方で選ばれたときは、優先で選んだと書かない。PR #267 の ai-review の指摘）
     const used = !!firstAim && !!firstPick && aimOfIdea(firstPick.idea) === priority.aim && firstPick.avg >= AIM_PICK_FLOOR;
-    const text = `今日の朝会がネック「${BOTTLENECK_LABEL[priority.bottleneck].split("（")[0]}」から「${label}」に絞ると決めていた（${priority.why.slice(0, 120)}）。${!firstAim ? `「${label}」はいま作れないため（集客中の上限など）、点の高い順で選びました` : firstPick?.pick === "challenge" ? `1件目は、挑戦枠（空気「${challengeLabel(firstPick.idea.challenge)}」）の案「${firstPick.idea.title}」にしました（作者ではない会社のAIが ${firstPick.top}点。平均は ${firstPick.avg.toFixed(1)}点）` : used ? `1件目は「${label}」の点のいちばん高い案「${firstPick!.idea.title}」にしました` : `「${label}」の案が${AIM_PICK_FLOOR}点以上にないか、上限などで作れなかったため、点の高い順で選びました`}`;
+    const text = `今日の朝会がネック「${BOTTLENECK_LABEL[priority.bottleneck].split("（")[0]}」から「${label}」に絞ると決めていた（${priority.why.slice(0, 120)}）。${!firstAim ? `「${label}」は${opts.excludeWhy?.[priority.aim] ? `今日のこのアイデア出しでは作らないため（${opts.excludeWhy[priority.aim]}）` : "いま作れないため（集客中の上限など）"}、点の高い順で選びました` : firstPick?.pick === "challenge" ? `1件目は、挑戦枠（空気「${challengeLabel(firstPick.idea.challenge)}」）の案「${firstPick.idea.title}」にしました（作者ではない会社のAIが ${firstPick.top}点。平均は ${firstPick.avg.toFixed(1)}点）` : used ? `1件目は「${label}」の点のいちばん高い案「${firstPick!.idea.title}」にしました` : `「${label}」の案が${AIM_PICK_FLOOR}点以上にないか、上限などで作れなかったため、点の高い順で選びました`}`;
     liveNote({ who: "システム", provider: null, kind: "優先するねらい", text, batch: batchId });
     logEvent(null, "system", "idea-aim", text);
   }

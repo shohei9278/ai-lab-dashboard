@@ -1365,6 +1365,7 @@ export type Settings = {
   viralLagDays: number; // 話題の投稿を、生まれてから何日たったものから読むか（0〜5。伸びる前に読むと拾えないので遅らせる。xPost.ts の lagWindow）
   lastViralSearch: string; // 最後に検索した日時（ISO）。次の検索は、このあとの投稿だけを読む
   viralGameOnly: boolean; // 定期の検索で、ゲームの公開の投稿だけを読む（「欲しい」の声も読まない）。外の読み取りサービスがなくなり、X の公式は1件ごとに費用がかかるため（12/23 に運営者が決めた）
+  promoLaunchOnly: boolean; // 宣伝の投稿は、作品を公開したときの1回だけにする（計画の宣伝・決まった間隔の宣伝・眠っている作品の枠・大きめの更新のお知らせを出さない。タイムラインを作品の一覧のように見せるため。12/24 に運営者が決めた。promoNews.ts）
   itchRead: boolean; // itch.io の人気・高評価のブラウザゲームを、週1回ゲームの見本の棚に入れる（gameRefs.ts の maybeReadItch。12/23 に運営者が決めた）
   lastItchRead: string; // 最後に itch.io を読んだ日時（ISO）
   viralCursor: string; // 話題の投稿で、前回読み終えた所（読んだ範囲の終わり。ISO）。次はここから読む（遅らせて読むので、検索の日時とは別に覚える）
@@ -1437,6 +1438,7 @@ const DEFAULTS: Settings = {
   viralLagDays: 2,
   lastViralSearch: "",
   viralGameOnly: true,
+  promoLaunchOnly: true,
   itchRead: true,
   lastItchRead: "",
   viralCursor: "",
@@ -1486,7 +1488,7 @@ const DEFAULTS: Settings = {
 };
 
 const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "lastItchRead", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
-const BOOL_KEYS = new Set(["viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
+const BOOL_KEYS = new Set(["promoLaunchOnly", "viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {
   const rows = db().prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];

@@ -12,7 +12,7 @@ import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPla
 import { unsupportedNumbers } from "./numberCheck";
 import { jstDay, postPromo, postVideoPromo, promoVideo, safetyQuota, wantsMedia, wantsVideo } from "./sns";
 import { DORMANT_REASON, dormantPick, isDormantDay } from "./dormant";
-import { NO_NEWS, promoNews } from "./promoNews";
+import { LAUNCH_ONLY, NO_NEWS, promoLaunchOnly, promoNews } from "./promoNews";
 import { makePlayVideo } from "./playVideo";
 import { bufferConfigured } from "./bufferPost";
 import { autopilotLevel } from "./autopilot";
@@ -449,7 +449,7 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     const gate = improveBlocked(p);
     const blocked = promoTopBlocked(p.kind, t.visits, t.signups, s);
     const news = promoNews(p.id);
-    return `- #${p.id} ${p.title}（宣伝: ${news ? `してよい（${news.why}）` : "しない（新しい話がない）"}・${KIND_LABEL[p.kind]}${projectType(p) === "play" ? "・遊ぶツール" : ""}・対象: ${p.target}${pub !== null ? `・公開${pub}日目` : ""}・ページの自動改善: ${gate ? `できない（${gate.reason}）` : "できる"}）直近7日: 訪問${p.v7} ${CONV[p.kind].noun}${p.c7} / 累計: 訪問${t.visits} ${CONV[p.kind].noun}${t.signups}（${CONV[p.kind].rate}${(rateOf(t.visits, t.signups) * 100).toFixed(0)}%・目標${(targetRate(p.kind, s) * 100).toFixed(0)}%）${blocked ? `・${PROMO_TOP_BLOCKED}（${blocked}）` : ""}
+    return `- #${p.id} ${p.title}（宣伝: ${news ? `してよい（${news.why}）` : promoLaunchOnly() ? "しない（宣伝は公開したときだけ）" : "しない（新しい話がない）"}・${KIND_LABEL[p.kind]}${projectType(p) === "play" ? "・遊ぶツール" : ""}・対象: ${p.target}${pub !== null ? `・公開${pub}日目` : ""}・ページの自動改善: ${gate ? `できない（${gate.reason}）` : "できる"}）直近7日: 訪問${p.v7} ${CONV[p.kind].noun}${p.c7} / 累計: 訪問${t.visits} ${CONV[p.kind].noun}${t.signups}（${CONV[p.kind].rate}${(rateOf(t.visits, t.signups) * 100).toFixed(0)}%・目標${(targetRate(p.kind, s) * 100).toFixed(0)}%）${blocked ? `・${PROMO_TOP_BLOCKED}（${blocked}）` : ""}
   投稿: ${posts.map((x) => `${AUTO_PLATFORMS[x.platform as AutoPlatform]?.label ?? x.platform} ${x.n}件（そこからの訪問${x.v ?? 0}）`).join("・") || "まだなし"}${p.growth_focus ? `\n  集客の方針: ${p.growth_focus}` : ""}${funnelText(p) ? `\n  ${funnelText(p).replace(/\n/g, "\n  ")}` : ""}`;
   });
   const recentPosts = (db().prepare(
@@ -587,6 +587,8 @@ export function opinionsText(opinions: PlanOpinion[]): string {
 // 宣伝の予定のうち、いちばん遅い1件（文字だけの例外を確かめた予定は除く）を、眠っている作品の宣伝に替える。替えたら、その作品と時刻を返す
 // verified: 文字だけの例外を確かめた予定か（保存するときと同じ判定。PR #453 の ai-review の指摘）
 export function swapDormant(tasks: PlanOut["tasks"], verified: (t: PlanOut["tasks"][number]) => boolean = () => false): { id: number; time: string; platform: string } | null {
+  // 宣伝を公開したときだけにしているときは、眠っている作品の枠も使わない（12/24 に運営者が決めた）
+  if (promoLaunchOnly()) return null;
   const promos = tasks.filter((t) => t.kind === "promo" && t.platform && !verified(t)).sort((a, b) => b.time.localeCompare(a.time));
   const t = promos[0];
   if (!t) return null;
@@ -633,7 +635,7 @@ export async function createPlan({ force = false, ask = callJson, weather = toky
       system: `あなたは「AIが自動でプロダクトを作る実験」の運営責任者です。毎朝、公開中の全案件と最近の結果を振り返り、今いちばんのネックを1つ決めて、今日1日にやることを決めます。決めたことは、そのまま自動で実行されます。
 ネック（bottleneck）は次から1つ: reach（届かない・訪問が少ない）/ use（訪問はあるが登録・利用されない）/ spread（使われるがシェアされない）/ pace（作るペースが合っていない）/ other
 今日できること（tasks）:
-- promo: 公開中の案件の宣伝の投稿（リンク付き）。project_id・platform・angle（切り口）を決める。宣伝は、直近7日の利用（事前登録LPなら登録）が多い上位3案件に集中する（薄く広く投稿すると、どの案件も判断できる量に届かないため。利用が同じくらいなら訪問が多いほう）。訪問が多くても使われていない案件は、宣伝を増やしても成果にならないので、材料に「${PROMO_TOP_BLOCKED}」とある案件は上位3案件に入れない（ページかツールの直しを先にする）。それ以外の案件は週1件まで。ただし公開7日未満の案件は、まだ数字がないので例外として1〜2件出してよい。材料の「今日と明日がどんな日か」（曜日・祝日・天気）も宣伝する案件の選び方に使う: 雨・雪の日や土日・祝日など、家にいる人が多い日は、すでに公開している遊ぶツール（材料に「遊ぶツール」とある案件）の宣伝を優先する（新しく作るためではなく、今あるものの宣伝の選び方に使う。天気がない日は曜日・祝日だけで考える）。上位3案件は、反応が出ている場所を中心に、まだ試していない切り口を混ぜる。「すぐ使える文例・チェックリスト」（freebie）は、投稿の中で対象の人がそのまま使える文例・チェックリストを見せ、続きはツールやページで、とつなぐ切り口
+- promo: ${promoLaunchOnly() ? "今は入れない（宣伝の投稿は、作品を公開したときの1件だけにしている。12/24 に運営者が決めた）。以下は、この決まりを外したときの説明: " : ""}公開中の案件の宣伝の投稿（リンク付き）。project_id・platform・angle（切り口）を決める。宣伝は、直近7日の利用（事前登録LPなら登録）が多い上位3案件に集中する（薄く広く投稿すると、どの案件も判断できる量に届かないため。利用が同じくらいなら訪問が多いほう）。訪問が多くても使われていない案件は、宣伝を増やしても成果にならないので、材料に「${PROMO_TOP_BLOCKED}」とある案件は上位3案件に入れない（ページかツールの直しを先にする）。それ以外の案件は週1件まで。ただし公開7日未満の案件は、まだ数字がないので例外として1〜2件出してよい。材料の「今日と明日がどんな日か」（曜日・祝日・天気）も宣伝する案件の選び方に使う: 雨・雪の日や土日・祝日など、家にいる人が多い日は、すでに公開している遊ぶツール（材料に「遊ぶツール」とある案件）の宣伝を優先する（新しく作るためではなく、今あるものの宣伝の選び方に使う。天気がない日は曜日・祝日だけで考える）。上位3案件は、反応が出ている場所を中心に、まだ試していない切り口を混ぜる。「すぐ使える文例・チェックリスト」（freebie）は、投稿の中で対象の人がそのまま使える文例・チェックリストを見せ、続きはツールやページで、とつなぐ切り口
 - plain: 宣伝ではない普通の投稿（リンクなし。運営アカウント「Hitoride」の投稿）。platform と angle（話題）を決める。話題は次のどれか: 実験の記録（本物の数字）/ 作る裏側（実際にあった出来事）/ 案件の対象の人に役立つ小ネタ / そのまま使える文例・チェックリスト / 気軽な問いかけ
 - promo と plain には、切り口の型（type）も付ける: ${Object.entries(ANGLE_TYPES).map(([k, v]) => `${k}（${v}）`).join(" / ")}
 - improve: 集客中の案件のページ（ツールなら画面）を直す。project_id と angle（何をどう直すか、具体的に）を決める。1日1件まで。訪問がある程度あるのに登録・利用されない案件で、材料に「ページの自動改善: できる」とある案件だけ。結果が「held」（直したが承認待ちで未公開）の改善は、公開ページは変わっていないので、改善の効果として数字を読まない
@@ -1111,6 +1113,8 @@ export async function runTask(t: TaskRow): Promise<TaskResult> {
   }
   // 朝に予定に入れたあとで、新しい話が古くなった（公開から24時間を過ぎた など）宣伝は、出す時刻に見送る（promoNews.ts）
   // 眠っている作品の枠の宣伝は、お休みの作品に出すためのものなので止めない（dormant.ts）
+  // 宣伝を公開したときだけにしているときは、眠っている作品の枠の宣伝も含めて見送る（12/24 に運営者が決めた）
+  if (t.kind === "promo" && promoLaunchOnly()) return { status: "skipped", result: LAUNCH_ONLY };
   if (t.kind === "promo" && t.project_id && !dormantPromo && !promoNews(t.project_id)) return { status: "skipped", result: NO_NEWS };
   if (t.kind === "improve") {
     if (!t.project_id) return { status: "skipped", result: "案件が決まっていない" };

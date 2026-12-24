@@ -1,4 +1,4 @@
-import { db } from "./db";
+import { db, getSettings } from "./db";
 import { addDays } from "./dayContext";
 
 // 宣伝してよい「新しい話」があるか（宣伝は、新作を公開した日と、新しい話があるときだけにする）
@@ -30,7 +30,11 @@ export function surgeOf(visits: (day: string) => number, today: string, publishe
   return null;
 }
 
+// 設定の「宣伝は、作品を公開したときだけにする」がオンなら、新しい話があっても宣伝しない（公開したときの宣伝は sns.ts の postOnPublish・launchWithVideo で、ここは通らない。12/24 に運営者が決めた）
+export const promoLaunchOnly = () => getSettings().promoLaunchOnly;
+export const LAUNCH_ONLY = "宣伝は作品を公開したときだけにしているため見送り（設定の「宣伝は、作品を公開したときだけにする」）";
 export function promoNews(projectId: number, now = Date.now()): PromoNews | null {
+  if (promoLaunchOnly()) return null;
   const p = db().prepare("SELECT published_at FROM projects WHERE id = ?").get(projectId) as { published_at: string | null } | undefined;
   if (!p) return null;
   const since = now - NEWS_HOURS * 3_600_000;

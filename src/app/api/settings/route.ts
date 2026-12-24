@@ -65,6 +65,7 @@ export async function POST(req: Request) {
   }
   if (typeof body.viralSearch === "boolean") patch.viralSearch = body.viralSearch;
   if (typeof body.viralGameOnly === "boolean") patch.viralGameOnly = body.viralGameOnly;
+  if (typeof body.promoLaunchOnly === "boolean") patch.promoLaunchOnly = body.promoLaunchOnly;
   if (typeof body.itchRead === "boolean") patch.itchRead = body.itchRead;
   if (typeof body.showcaseEnabled === "boolean") patch.showcaseEnabled = body.showcaseEnabled;
   if (typeof body.showcaseShowLinks === "boolean") patch.showcaseShowLinks = body.showcaseShowLinks;
