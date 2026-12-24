@@ -18,7 +18,7 @@ import path from "node:path";
 import { takePlayScript } from "../lp-site/src/lp/htmlDom";
 import { ffmpeg, parseGivenPlay, playSeconds, renderPlay } from "../src/lib/playVideo";
 import { isPlaySeed } from "../src/lib/steppedRecord";
-import { ROUTINE_RAW_LIMITS, probeVideo, videoProblems, videoShots } from "../src/lib/routineVideo";
+import { ROUTINE_RAW_LIMITS, inspectVideo, probeVideo, videoShots } from "../src/lib/routineVideo";
 import { parseArgs } from "./toolImageArgs.mts";
 
 const out = path.resolve("data/play-record");
@@ -41,8 +41,7 @@ const take = (name: string): string | undefined => {
 };
 const checkFile = take("--check");
 if (checkFile) {
-  const info = await probeVideo(checkFile);
-  const problems = videoProblems(info, fs.statSync(checkFile).size);
+  const { info, problems } = await inspectVideo(checkFile, fs.statSync(checkFile).size);
   console.log(`${info.width}×${info.height}・${info.duration.toFixed(1)}秒・映像 ${info.video ?? "なし"}・音 ${info.audio ? "あり" : "なし"}・${(fs.statSync(checkFile).size / 1e6).toFixed(1)}MB`);
   if (problems.length) {
     for (const p of problems) console.log(`入れられない: ${p}`);

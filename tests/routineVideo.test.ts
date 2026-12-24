@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { latestPlayMedia, makePlayVideoOnPublish, playVideoPath, playVideoPending, routineMedia } from "../src/lib/playVideo";
-import { ROUTINE_RAW_LIMITS, ROUTINE_VIDEO_BYTES_MAX, acceptRoutineVideo, parseRoutineVideoMeta, probeVideo, toolHashOf, videoProblems, videoShots, type VideoProbe } from "../src/lib/routineVideo";
+import { ROUTINE_RAW_LIMITS, ROUTINE_VIDEO_BYTES_MAX, acceptRoutineVideo, inspectVideo, parseRoutineVideoMeta, probeFrames, toolHashOf, videoProblems, videoShots, type VideoProbe } from "../src/lib/routineVideo";
 import { promoVideo } from "../src/lib/sns";
 import { GET } from "../src/app/api/tool-jobs/[id]/route";
 import { POST } from "../src/app/api/tool-jobs/[id]/video/route";
@@ -29,13 +29,19 @@ const addTool = (o: { version?: number; publicVersion?: number | null } = {}) =>
   return { projectId, approvalId, version };
 };
 // 試しの動画（testsrc2。大きさ・長さ・音を変えられる）
-const makeVideo = (o: { w?: number; h?: number; seconds?: number; audio?: boolean; ext?: string } = {}) => {
+const makeVideo = (o: { w?: number; h?: number; seconds?: number; audio?: boolean; ext?: string; rate?: number } = {}) => {
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "rv-test-")), `v.${o.ext ?? "mp4"}`);
-  const args = ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=size=${o.w ?? 1080}x${o.h ?? 1920}:rate=30:duration=${o.seconds ?? 3}`];
+  const args = ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=size=${o.w ?? 1080}x${o.h ?? 1920}:rate=${o.rate ?? 10}:duration=${o.seconds ?? 3}`];
   if (o.audio) args.push("-f", "lavfi", "-i", `anullsrc=r=44100:cl=mono`, "-shortest");
-  args.push("-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", f);
+  args.push("-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "35", f);
   assert.equal(spawnSync("ffmpeg", args).status, 0);
   return f;
+};
+// 表示するコマの時刻と長さ（大きさの決まりは見ない。コマの取り出しのテスト用）
+const framesInfo = async (f: string) => {
+  const r = await probeFrames(f);
+  assert.ok(r.shown !== null);
+  return { duration: r.shown, frames: r.times, start: r.start };
 };
 const meta = (version: number, extra: Record<string, unknown> = {}) => ({ version, toolHash: toolHashOf(HTML), hook: "あと1段で高値", caption: "巻くほど高くなる。倒れたら0円", steps: [{ do: "click", target: "はじめる" }, { do: "wait", ms: 2000 }], seed: 3, edit: "6〜9秒の山場を頭に置いた", ...extra });
 
@@ -83,7 +89,7 @@ test("ルーティンの動画: 最後の画面が1秒より長く止まって�
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "rv-test-")), "slow.mp4");
   try {
     assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=0.5:duration=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "0.5", f]).status, 0);
-    const shots = await videoShots(f, await probeVideo(f));
+    const shots = await videoShots(f, await framesInfo(f));
     assert.equal(shots.length, 3);
     assert.ok(shots.every((b) => b[0] === 0xff && b[1] === 0xd8));
   } finally {
@@ -100,7 +106,7 @@ test("ルーティンの動画: 真ん中の時刻のあとに新しいコマが
     fs.writeFileSync(path.join(dir, "list.txt"), "file 'a.png'\nduration 1.5\nfile 'b.png'\nduration 2.5\nfile 'b.png'\n");
     const f = path.join(dir, "vfr.mp4");
     assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", path.join(dir, "list.txt"), "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", f]).status, 0);
-    const shots = await videoShots(f, await probeVideo(f));
+    const shots = await videoShots(f, await framesInfo(f));
     assert.equal(shots.length, 3);
     assert.ok(!shots[0].equals(shots[1]), "途中のコマは、真ん中の時刻に見えている2枚目（青）で、最初（赤）とは違う");
   } finally {
@@ -115,7 +121,7 @@ test("ルーティンの動画: 開始の時刻が0でない mp4 でも、先頭
   try {
     const f = path.join(dir, "offset.mp4");
     assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:r=30:d=2", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=30:d=2", "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-output_ts_offset", "5", f]).status, 0);
-    const info = await probeVideo(f);
+    const info = await framesInfo(f);
     assert.ok(Math.abs(info.duration - 4) < 0.05, `表示する長さは4秒（${info.duration}）`);
     const shots = await videoShots(f, info);
     assert.equal(shots.length, 3);
@@ -134,12 +140,32 @@ test("ルーティンの動画: キーフレーム以外で切った mp4（映�
     const cut = path.join(dir, "cut.mp4");
     assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=6", "-c:v", "libx264", "-g", "60", "-pix_fmt", "yuv420p", src]).status, 0);
     assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-ss", "1.3", "-i", src, "-c", "copy", cut]).status, 0);
-    const info = await probeVideo(cut);
+    const info = await framesInfo(cut);
     assert.ok(Math.abs(info.duration - 4.7) < 0.05, `表示する長さは4.7秒（${info.duration}）`);
     assert.ok((info.frames ?? [])[0] >= 0, "映らないコマ（時刻が負）は入らない");
     assert.equal((await videoShots(cut, info)).length, 3);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ルーティンの動画: 長さは実際に表示する長さを丸めずに比べ、20秒ちょうどは通し、1コマでも超えたら断る。見出しで分かる不備は、コマを読む前に断る（ffmpeg があるときだけ）", async (t) => {
+  if (!hasFfmpeg()) return t.skip("ffmpeg・ffprobe がありません");
+  const ok20 = makeVideo({ seconds: 20 });
+  const over = makeVideo({ seconds: 20.1 });
+  const small = makeVideo({ w: 320, h: 240 });
+  try {
+    const a = await inspectVideo(ok20, fs.statSync(ok20).size);
+    assert.deepEqual(a.problems, []);
+    assert.equal(a.info.duration, 20);
+    const b = await inspectVideo(over, fs.statSync(over).size);
+    assert.match(b.problems.join(), /20秒を超えて/);
+    // 大きさ違いは、見出しだけで断る（表示するコマは読まない）
+    const c = await inspectVideo(small, fs.statSync(small).size);
+    assert.match(c.problems.join(), /320×240/);
+    assert.equal(c.info.frames, undefined);
+  } finally {
+    for (const f of [ok20, over, small]) fs.rmSync(path.dirname(f), { recursive: true, force: true });
   }
 });
 

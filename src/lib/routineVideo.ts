@@ -59,15 +59,37 @@ export async function probeVideo(file: string): Promise<VideoProbe> {
   const vs = (j.streams ?? []).filter((s) => s.codec_type === "video");
   const v = vs[0];
   const rotation = Number(v?.side_data_list?.find((x) => x.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0) || 0;
-  // 実際に表示するコマの時刻と長さ（入れ物の長さ・パケットの時刻は、先頭の空の区間や、映らないデコード用のコマを含むことがある。PR #532 の ai-review の指摘）
-  // 20秒・60コマ/秒でも1200コマで、デコードは数秒で終わる
-  const rows = vs.length ? (await run("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "frame=pts_time,duration_time", "-of", "csv=p=0", file], 60_000))
-    .split("\n").map((x) => x.trim()).filter(Boolean).map((x) => x.split(",").map(Number)).filter(([t]) => Number.isFinite(t)) : [];
-  const frames = rows.map(([t]) => t).sort((x, y) => x - y);
-  const lastDur = rows.reduce((a, r) => (r[0] >= a[0] ? r : a), [-Infinity, 0])[1];
-  const shown = frames.length ? frames.at(-1)! + (Number.isFinite(lastDur) ? lastDur : 0) - frames[0] : 0;
-  const startOut = vs.length ? (await run("ffprobe", ["-v", "error", "-f", "mov", "-show_entries", "format=start_time", "-of", "csv=p=0", file], 30_000)).trim() : "";
-  return { frames, start: Number(startOut) || 0, width: v?.width ?? 0, height: v?.height ?? 0, duration: shown > 0 ? Math.round(shown * 1000) / 1000 : Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length, rotation, sar: v?.sample_aspect_ratio ?? "", pix: v?.pix_fmt ?? "" };
+  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length, rotation, sar: v?.sample_aspect_ratio ?? "", pix: v?.pix_fmt ?? "" };
+}
+
+// 実際に表示するコマを読む（デコードする。mp4 の編集の区切りを反映したあとのコマ。映らないデコード用のコマ・先頭の空の区間は入らない）
+// times: 表示の時刻 / shown: 先頭のコマから最後のコマが終わるまでの長さ（丸めない。最後のコマの長さを読めなければ null）/ odd: 途中で形が変わるコマ
+export async function probeFrames(file: string): Promise<{ times: number[]; shown: number | null; start: number; odd: string[] }> {
+  type F = { pts_time?: string; duration_time?: string; pkt_duration_time?: string; width?: number; height?: number; pix_fmt?: string; sample_aspect_ratio?: string };
+  const out = await run("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "frame=pts_time,duration_time,pkt_duration_time,width,height,pix_fmt,sample_aspect_ratio:format=start_time", "-of", "json", file], 60_000);
+  const j = JSON.parse(out) as { frames?: F[]; format?: { start_time?: string } };
+  const fr = (j.frames ?? []).filter((f) => f.pts_time !== undefined && Number.isFinite(Number(f.pts_time))).sort((x, y) => Number(x.pts_time) - Number(y.pts_time));
+  const times = fr.map((f) => Number(f.pts_time));
+  // 最後のコマの長さは、新しい duration_time か、古い pkt_duration_time（ffprobe の版で名前が違う）。どちらもなければ、0秒で補わずに「読めない」とする（PR #532 の ai-review の指摘）
+  const last = fr.at(-1);
+  const lastDur = last ? Number(last.duration_time ?? last.pkt_duration_time) : NaN;
+  const shown = times.length && Number.isFinite(lastDur) && lastDur > 0 ? times.at(-1)! + lastDur - times[0] : null;
+  // 途中で大きさ・画素の形式・画素の比が変わるコマ（つないだ素材の設定が違う など。PR #532 の ai-review の指摘）
+  const bad = fr.find((f) => f.width !== ROUTINE_VIDEO_W || f.height !== ROUTINE_VIDEO_H || (f.pix_fmt !== undefined && f.pix_fmt !== "yuv420p") || (f.sample_aspect_ratio !== undefined && !["1:1", "0:1", "N/A"].includes(f.sample_aspect_ratio)));
+  const odd = bad ? [`${Number(bad.pts_time).toFixed(2)}秒のコマが ${bad.width}×${bad.height}・${bad.pix_fmt ?? "?"}・画素の比 ${bad.sample_aspect_ratio ?? "?"} です（すべてのコマを 1080×1920・yuv420p・1:1 にしてください）`] : [];
+  return { times, shown, start: Number(j.format?.start_time) || 0, odd };
+}
+
+// 入れられる形か（入口と手元の --check で共通）。見出しの情報だけで分かる不備を先に見て、通ったものだけコマを読む（読む手間を、断る動画にかけない。PR #532 の ai-review の指摘）
+// 長さは、実際に表示する長さ（丸めない）で比べる
+export async function inspectVideo(file: string, bytes: number): Promise<{ problems: string[]; info: VideoProbe }> {
+  const head = await probeVideo(file);
+  const pre = videoProblems({ ...head, duration: ROUTINE_VIDEO_SECONDS_MIN }, bytes);
+  if (pre.length) return { problems: pre, info: head };
+  const f = await probeFrames(file);
+  if (f.shown === null) return { problems: ["最後のコマの長さを読めません（書き出し直してください）"], info: head };
+  const info: VideoProbe = { ...head, duration: f.shown, frames: f.times, start: f.start };
+  return { problems: [...videoProblems(info, bytes), ...f.odd], info };
 }
 
 // 今の動画と同じ形か（合わない所を文で返す。空なら合っている）
@@ -152,11 +174,11 @@ export function matchesCurrentTool(projectId: number, meta: Pick<RoutineVideoMet
   return !!html && meta.version === p!.lp_version && meta.toolHash === toolHashOf(html);
 }
 
-export type RoutineVideoDeps = { probe: typeof probeVideo; shots: typeof videoShots; check: typeof checkPlay };
+export type RoutineVideoDeps = { inspect: typeof inspectVideo; shots: typeof videoShots; check: typeof checkPlay };
 // 受け取った動画を確かめて入れる。形が合わなければ problems を返して入れない。入れたら、AI の3コマの確かめの結果を返す
 // stale: 確かめている間に、版が変わった（入れない）
 export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: RoutineVideoMeta, deps: Partial<RoutineVideoDeps> = {}): Promise<{ problems: string[] } | { stale: true } | { id: number; check: PlayCheck; usable: boolean }> {
-  const { probe, shots, check } = { probe: probeVideo, shots: videoShots, check: checkPlay, ...deps };
+  const { inspect, shots, check } = { inspect: inspectVideo, shots: videoShots, check: checkPlay, ...deps };
   const file = `play-${p.id}-${Date.now()}${String(Math.floor(Math.random() * 1e6)).padStart(6, "0")}.mp4`;
   const video = playVideoPath(file)!;
   let saved = false;
@@ -164,12 +186,12 @@ export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: Rout
     fs.writeFileSync(video, body);
     let info: VideoProbe;
     try {
-      info = await probe(video);
+      const r = await inspect(video, body.length);
+      if (r.problems.length) return { problems: r.problems };
+      info = r.info;
     } catch (e) {
       return { problems: [`動画として読めません（${(e instanceof Error ? e.message : String(e)).slice(0, 120)}）`] };
     }
-    const problems = videoProblems(info, body.length);
-    if (problems.length) return { problems };
     let pics: Buffer[];
     try {
       pics = await shots(video, info);
