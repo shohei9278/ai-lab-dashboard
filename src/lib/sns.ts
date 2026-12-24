@@ -390,7 +390,8 @@ export async function postPromo(projectId: number, platform: AutoPlatform, hint:
 // 公開中の版と設計書が違う版の動画は使わない（作り直す前の動画で宣伝しない。平面の #90 の動画が、3D に作り直したあとも使われるところだった。12/8）
 export function promoVideo(projectId: number): { file: string; caption: string; hook?: string; script?: string } | null {
   const live = getProject(projectId)?.public_version ?? null;
-  const rows = db().prepare("SELECT file, caption, hook, script, version FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").all(projectId) as { file: string; caption: string; hook: string; script: string; version: number }[];
+  // ルーティンが撮って編集した動画（source = 'routine'）を先に使う。同じ版の中で比べる（古い版のルーティンの動画を、新しい版の動画より先にしない）
+  const rows = db().prepare("SELECT file, caption, hook, script, version FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY version DESC, (source = 'routine') DESC, id DESC").all(projectId) as { file: string; caption: string; hook: string; script: string; version: number }[];
   for (const v of rows) {
     if (!v.caption?.trim() || (live !== null && designDiffers(projectId, v.version, live))) continue;
     const file = playVideoPath(v.file);

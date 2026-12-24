@@ -1,0 +1,141 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { db, saveSettings } from "../src/lib/db";
+import { latestPlayMedia, makePlayVideoOnPublish, playVideoPath, playVideoPending } from "../src/lib/playVideo";
+import { ROUTINE_RAW_LIMITS, ROUTINE_VIDEO_BYTES_MAX, acceptRoutineVideo, parseRoutineVideoMeta, toolHashOf, videoProblems, type VideoProbe } from "../src/lib/routineVideo";
+import { promoVideo } from "../src/lib/sns";
+import { GET } from "../src/app/api/tool-jobs/[id]/route";
+import { POST } from "../src/app/api/tool-jobs/[id]/video/route";
+
+// 新作の初投稿の動画を、ツールを作ったルーティンが撮って入れる（段2。docs/design-routine-video.md。12/24 に運営者が始めると決めた）
+
+const LAB = "y".repeat(40);
+const HTML = "<button>はじめる</button>";
+const hasFfmpeg = () => spawnSync("ffmpeg", ["-version"]).status === 0 && spawnSync("ffprobe", ["-version"]).status === 0;
+const reset = () => {
+  db().pragma("foreign_keys = OFF");
+  try { for (const t of ["play_videos", "events", "approvals", "projects"]) db().prepare(`DELETE FROM ${t}`).run(); } finally { db().pragma("foreign_keys = ON"); }
+};
+const addTool = (o: { version?: number; publicVersion?: number | null } = {}) => {
+  const version = o.version ?? 2;
+  const projectId = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, lp, lp_version, public_version) VALUES ('巻きすぎソフト', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', 'spread', ?, ?, ?)")
+    .run(JSON.stringify({ tool: { html: HTML } }), version, o.publicVersion ?? null).lastInsertRowid);
+  const approvalId = Number(db().prepare("INSERT INTO approvals (project_id, kind, status, proposal, reason, payload) VALUES (?, 'dev', 'approved', '作る', '設計書', '{}')").run(projectId).lastInsertRowid);
+  return { projectId, approvalId, version };
+};
+// 試しの動画（testsrc2。大きさ・長さ・音を変えられる）
+const makeVideo = (o: { w?: number; h?: number; seconds?: number; audio?: boolean } = {}) => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "rv-test-")), "v.mp4");
+  const args = ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=size=${o.w ?? 1080}x${o.h ?? 1920}:rate=30:duration=${o.seconds ?? 3}`];
+  if (o.audio) args.push("-f", "lavfi", "-i", `anullsrc=r=44100:cl=mono`, "-shortest");
+  args.push("-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", f);
+  assert.equal(spawnSync("ffmpeg", args).status, 0);
+  return f;
+};
+const meta = (version: number, extra: Record<string, unknown> = {}) => ({ version, toolHash: toolHashOf(HTML), hook: "あと1段で高値", caption: "巻くほど高くなる。倒れたら0円", steps: [{ do: "click", target: "はじめる" }, { do: "wait", ms: 2000 }], seed: 3, edit: "6〜9秒の山場を頭に置いた", ...extra });
+
+test("ルーティンの動画: 形の決まり（1080×1920・2〜20秒・音なし・h264・9MB まで）と、添える説明の読み方", () => {
+  const ok: VideoProbe = { width: 1080, height: 1920, duration: 15, video: "h264", audio: false };
+  assert.deepEqual(videoProblems(ok, 5_000_000), []);
+  assert.equal(videoProblems({ ...ok, width: 720, height: 1280 }, 1).length, 1);
+  assert.match(videoProblems({ ...ok, duration: 21 }, 1).join(), /20秒を超えて/);
+  assert.match(videoProblems({ ...ok, duration: 1 }, 1).join(), /短すぎ/);
+  assert.match(videoProblems({ ...ok, audio: true }, 1).join(), /音が入って/);
+  assert.match(videoProblems({ ...ok, video: "hevc" }, 1).join(), /h264/);
+  assert.match(videoProblems(ok, ROUTINE_VIDEO_BYTES_MAX + 1).join(), /MBを超えて/);
+  // 説明: 版・ツールの印・一言・投稿文の案・台本が要る。台本は録った長さ（40秒・30個）まで受け付ける
+  const m = parseRoutineVideoMeta(meta(2));
+  assert.ok(typeof m !== "string" && m.script.hook === "あと1段で高値" && m.edit.startsWith("6〜9秒"));
+  assert.match(parseRoutineVideoMeta({ ...meta(2), toolHash: "abc" }) as string, /toolHash/);
+  assert.match(parseRoutineVideoMeta({ ...meta(2), caption: undefined }) as string, /caption/);
+  const long = Array.from({ length: 12 }, (_, i) => (i % 2 ? { do: "wait", ms: 2500 } : { do: "click", target: "はじめる" }));
+  const lm = parseRoutineVideoMeta(meta(2, { steps: long }));
+  assert.ok(typeof lm !== "string" && lm.script.steps.length === 12, "15秒を超える台本も、録った長さまでは受け付ける");
+  assert.ok(ROUTINE_RAW_LIMITS.seconds >= 40);
+});
+
+test("ルーティンの動画: 入れた動画は、同じ版の新作の初投稿で、サーバーの自動の動画より先に使う。公開のときに、サーバーの動画を作らない（ffmpeg があるときだけ）", async (t) => {
+  if (!hasFfmpeg()) return t.skip("ffmpeg・ffprobe がありません");
+  reset();
+  const { projectId, version } = addTool({ publicVersion: 2 });
+  const p = db().prepare("SELECT * FROM projects WHERE id = ?").get(projectId) as Parameters<typeof acceptRoutineVideo>[0];
+  const v = makeVideo();
+  try {
+    const m = parseRoutineVideoMeta(meta(version));
+    assert.ok(typeof m !== "string");
+    let looked = 0;
+    const r = await acceptRoutineVideo(p, fs.readFileSync(v), m, { check: async (_p, _s, shots) => { looked = shots.length; return { ok: true, issues: [] }; } });
+    assert.ok("id" in r && r.check.ok);
+    assert.equal(looked, 3, "最初・途中・最後のコマを AI の確かめに渡す");
+    const row = db().prepare("SELECT * FROM play_videos WHERE id = ?").get((r as { id: number }).id) as { source: string; tool_hash: string; file: string; caption: string };
+    assert.equal(row.source, "routine");
+    assert.equal(row.tool_hash, toolHashOf(HTML));
+    assert.ok(fs.existsSync(playVideoPath(row.file)!));
+    // あとからサーバーの自動の動画ができても、同じ版ならルーティンの動画を先に使う
+    const serverFile = `play-${projectId}-9999.mp4`;
+    fs.copyFileSync(v, playVideoPath(serverFile)!);
+    db().prepare("INSERT INTO play_videos (project_id, version, file, hook, caption, script, check_json, ok) VALUES (?, ?, ?, 'h', 'c', '{}', '{}', 1)").run(projectId, version, serverFile);
+    assert.equal(path.basename(latestPlayMedia(projectId, version)!.video), row.file);
+    assert.equal(promoVideo(projectId)?.file, row.file);
+    // 公開のときに、ルーティンの動画があれば、サーバーの自動の動画を作らない
+    saveSettings({ playVideoOnPublish: true });
+    makePlayVideoOnPublish({ id: projectId, kind: "tool", aim: "spread" });
+    assert.equal(playVideoPending(projectId), false);
+    // 形が合わない動画は入れない（ファイルも残さない）
+    const small = makeVideo({ w: 720, h: 1280 });
+    const before = fs.readdirSync(path.dirname(playVideoPath(row.file)!)).length;
+    const bad = await acceptRoutineVideo(p, fs.readFileSync(small), m, { check: async () => ({ ok: true, issues: [] }) });
+    assert.ok("problems" in bad && /720×1280/.test(bad.problems.join()));
+    assert.equal(fs.readdirSync(path.dirname(playVideoPath(row.file)!)).length, before);
+    const loud = makeVideo({ audio: true });
+    const bad2 = await acceptRoutineVideo(p, fs.readFileSync(loud), m, { check: async () => ({ ok: true, issues: [] }) });
+    assert.ok("problems" in bad2 && /音が入って/.test(bad2.problems.join()));
+    // AI の確かめで問題が残った動画は入れるが使わない
+    const nope = await acceptRoutineVideo(p, fs.readFileSync(v), m, { check: async () => ({ ok: false, issues: ["結果が見えない"] }) });
+    assert.ok("id" in nope && !nope.check.ok);
+    assert.equal(promoVideo(projectId)?.file, row.file);
+  } finally {
+    fs.rmSync(path.dirname(v), { recursive: true, force: true });
+  }
+});
+
+test("ルーティンの動画の入口: 合言葉が要る。様子にツールの印が出る。版か印が違えば 409、説明が欠ければ 400、合えば 201（ffmpeg があるときだけ）", async (t) => {
+  if (!hasFfmpeg()) return t.skip("ffmpeg・ffprobe がありません");
+  reset();
+  process.env.LAB_TOOL_TOKEN = LAB;
+  const keep = process.env.ANTHROPIC_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY; // AI の確かめは飛ばす（キーがないとき）
+  const { approvalId, version } = addTool();
+  const v = makeVideo();
+  try {
+    const params = Promise.resolve({ id: String(approvalId) });
+    const send = (m: unknown, auth = `Bearer ${LAB}`) => {
+      const form = new FormData();
+      form.set("video", new Blob([new Uint8Array(fs.readFileSync(v))], { type: "video/mp4" }), "edit.mp4");
+      form.set("meta", typeof m === "string" ? m : JSON.stringify(m));
+      return POST(new Request(`http://x/api/tool-jobs/${approvalId}/video`, { method: "POST", headers: { authorization: auth }, body: form }), { params });
+    };
+    assert.equal((await send(meta(version), "Bearer wrong")).status, 401);
+    // 様子に、今の版とツールの印が出る
+    const st = await (await GET(new Request(`http://x/api/tool-jobs/${approvalId}?file=status`, { headers: { authorization: `Bearer ${LAB}` } }), { params })).json() as { project: { lpVersion: number; toolHash: string } };
+    assert.deepEqual([st.project.lpVersion, st.project.toolHash], [version, toolHashOf(HTML)]);
+    assert.equal((await send(meta(version - 1))).status, 409, "版が違う");
+    assert.equal((await send(meta(version, { toolHash: "0".repeat(64) }))).status, 409, "ツールの印が違う");
+    assert.equal((await send("{")).status, 400);
+    assert.equal((await send(meta(version, { hook: "" }))).status, 400);
+    const ok = await send(meta(version));
+    assert.equal(ok.status, 201);
+    const body = await ok.json() as { id: number; ok: boolean };
+    assert.equal(body.ok, true);
+    assert.equal(db().prepare("SELECT source FROM play_videos WHERE id = ?").pluck().get(body.id), "routine");
+    assert.match(db().prepare("SELECT message FROM events WHERE kind = 'play-video' ORDER BY id DESC").pluck().get() as string, /ルーティンが撮って編集した/);
+  } finally {
+    if (keep !== undefined) process.env.ANTHROPIC_API_KEY = keep;
+    fs.rmSync(path.dirname(v), { recursive: true, force: true });
+  }
+});

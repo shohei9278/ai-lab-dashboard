@@ -66,10 +66,13 @@ export const waitWithin = (s: PlayStep, seconds: number): PlayStep => ({ ...s, m
 export const PLAY_TIME_RULE = `動画は${PLAY_SECONDS_MAX}秒まで（始まりの0.7秒と、終わりに結果を見せる2.2秒を含む）。手順の長さの見積もりは、click ${stepSeconds({ do: "click" })}秒・fill ${stepSeconds({ do: "fill" })}秒＋1文字0.07秒・drag ${stepSeconds({ do: "drag" })}秒・wait は ms のとおり・早送りの wait は ms÷fast に（1＋0.06×fast）を掛けた長さ。合計が${PLAY_SECONDS_MAX}秒を超えると、超えた手順から先は切られる。早送りでない wait は1回3000msまで`;
 
 // AIの台本を、決めた形にそろえる（読めない・押す所がないものは null）。長さが上限を超える分の手順は切る
-export function parsePlayScript(v: unknown): PlayScript | null {
+// limits: 手順の数と長さの上限（書かなければ PLAY_STEPS_MAX・PLAY_SECONDS_MAX。ルーティンが編集の元に長めに録るときだけ延ばす。scripts/play-record.mts）
+export type PlayLimits = { steps: number; seconds: number };
+export const PLAY_LIMITS: PlayLimits = { steps: PLAY_STEPS_MAX, seconds: PLAY_SECONDS_MAX };
+export function parsePlayScript(v: unknown, limits: PlayLimits = PLAY_LIMITS): PlayScript | null {
   if (!isObj(v) || !Array.isArray(v.steps)) return null;
   const steps: PlayStep[] = [];
-  for (const s of v.steps.slice(0, PLAY_STEPS_MAX)) {
+  for (const s of v.steps.slice(0, limits.steps)) {
     if (!isObj(s)) continue;
     let step: PlayStep | null = null;
     if (s.do === "wait") {
@@ -89,7 +92,7 @@ export function parsePlayScript(v: unknown): PlayScript | null {
       step = { do: "drag", target: s.target.trim().slice(0, 80), dx, dy, ...(from ? { from } : {}) };
     }
     if (!step) continue;
-    if (playSeconds([...steps, step]) > PLAY_SECONDS_MAX) break;
+    if (playSeconds([...steps, step]) > limits.seconds) break;
     steps.push(step);
   }
   // 押すかドラッグする手順が1つもない台本は使わない（入れて待つだけでは、遊ぶ様子にならない）
@@ -128,7 +131,8 @@ const removePlayFiles = (file: string) => {
 
 // 公開中の版の、いちばん新しい遊ぶ様子の動画と、その最後の画面（ファイルが残っているものだけ。確かめで問題が残ったものは使わない）
 export function latestPlayMedia(projectId: number, version: number): { video: string; shot: string | null } | null {
-  const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY id DESC").all(projectId, version) as { file: string }[];
+  // ルーティンが撮って編集した動画（source = 'routine'）があれば、それを先に使う（新作の初投稿の動画。docs/design-routine-video.md）
+  const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY (source = 'routine') DESC, id DESC").all(projectId, version) as { file: string }[];
   for (const r of rows) {
     const video = playVideoPath(r.file);
     if (!video || !fs.existsSync(video)) continue;
@@ -187,16 +191,16 @@ export const PLAY_STEP_RULES = `- click: target に、押すボタンなどに�
 // seed: ツールの乱数の種（書いたら、その種で録る。play-check.mts で見たのと同じ動きになる）
 export type GivenPlay = { steps: PlayStep[]; hook?: string; seed?: number };
 // 読めて、すべての手順がそのまま使えるときだけ台本にする。そうでなければ、何がだめかの文を返す（入れるときに断る）
-export function parseGivenPlay(v: unknown): GivenPlay | string {
+export function parseGivenPlay(v: unknown, limits: PlayLimits = PLAY_LIMITS): GivenPlay | string {
   if (!isObj(v) || !Array.isArray(v.steps)) return "steps（手順の配列）がありません";
   // 一言も、書いた値をそのまま使えるときだけ受け付ける（文字でない・前後に空白がある・長すぎるときは断る。PR #107 の ai-review の指摘）
   if (v.hook !== undefined && (typeof v.hook !== "string" || !v.hook.trim() || v.hook !== v.hook.trim() || v.hook.length > PLAY_HOOK_MAX)) return `hook（動画の上の一言）は、前後に空白のない${PLAY_HOOK_MAX}文字以内の文字にしてください`;
   const hook = typeof v.hook === "string" ? v.hook : undefined;
   if (v.seed !== undefined && !isPlaySeed(v.seed)) return "seed（乱数の種）は、0〜2147483647 の整数にしてください";
-  const parsed = parsePlayScript({ hook: hook ?? "x", caption: "x", steps: v.steps });
+  const parsed = parsePlayScript({ hook: hook ?? "x", caption: "x", steps: v.steps }, limits);
   if (!parsed) return "押す・なぞる手順が1つもないか、手順の形が違います";
-  if (v.steps.length > PLAY_STEPS_MAX) return `手順は${PLAY_STEPS_MAX}個までです（${v.steps.length}個あります）`;
-  if (parsed.steps.length !== v.steps.length) return `${v.steps.length}個の手順のうち、${parsed.steps.length}個しか使えません（形が違う手順があるか、${PLAY_SECONDS_MAX}秒に収まりません）`;
+  if (v.steps.length > limits.steps) return `手順は${limits.steps}個までです（${v.steps.length}個あります）`;
+  if (parsed.steps.length !== v.steps.length) return `${v.steps.length}個の手順のうち、${parsed.steps.length}個しか使えません（形が違う手順があるか、${limits.seconds}秒に収まりません）`;
   // 数の範囲などをそろえた手順が、書いたものと違うときも断る（書いた人が確かめた台本と、録画する台本を同じにするため）
   // 書いた値は、そろえたあとも同じでなければならない（範囲の外の値・使えない値は、変えられたり落とされたりする）。書かなかった値（dy など）は既定の値でよい
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -357,7 +361,8 @@ export const STEPPED_BUDGET_MS = 6 * 60_000;
 // seed: ツールの乱数の種（書かなければ 1。同じ種なら、録るたびに同じ動きになる）
 // realtime: 1コマずつではなく、ふつうの録り方で録る（時間の流れのまま画面を受け取る。前の録り方）
 // stepBudgetMs: 1コマずつ録るときの時間の上限（テストで短くする。書かなければ STEPPED_BUDGET_MS）
-export type RenderOpts = { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; seed?: number; realtime?: boolean; stepBudgetMs?: number };
+// maxSeconds: 録る長さの上限（書かなければ PLAY_SECONDS_MAX）
+export type RenderOpts = { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; seed?: number; realtime?: boolean; stepBudgetMs?: number; maxSeconds?: number };
 // stepped: 1コマずつ録れたか。fallback: 1コマずつ録れず、ふつうの録り方にしたときの理由
 // fastFrames: 1コマずつ録ったときの、早送りの間のコマの番号（ふつうの録り方では分からないので空）
 export type PlayRender = { done: number; failed: string[]; shots: Buffer[]; stepped?: boolean; fallback?: string; fastFrames?: number[] };
@@ -379,6 +384,8 @@ async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts
   // 1コマずつ録るときの見張り: ページが止まって（時刻で待つツールなど）時計を進める呼び出しが返らないときも、時間の上限（と少しの余裕）でブラウザを閉じて終える
   // 期限は、ページを開く所から動画に変換し終えるまでの全体にかける（PR #513 の ai-review の指摘）
   const budget = opts.stepBudgetMs ?? STEPPED_BUDGET_MS;
+  // 録る長さの上限（ふだんは PLAY_SECONDS_MAX。ルーティンが編集の元に長めに録るときだけ延ばす。scripts/play-record.mts）
+  const maxS = opts.maxSeconds ?? PLAY_SECONDS_MAX;
   const deadline = Date.now() + budget;
   let timedOut = false;
   const watchdog = stepped ? setTimeout(() => { timedOut = true; void browser.close().catch(() => undefined); }, budget + Math.min(30_000, budget)) : undefined;
@@ -530,16 +537,16 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
         await page.evaluate(() => { document.getElementById("ff")!.style.display = "none"; });
       };
       for (const [i, step] of script.steps.entries()) {
-        if (recorded() + stepSeconds(step) + 2.2 > PLAY_SECONDS_MAX) {
+        if (recorded() + stepSeconds(step) + 2.2 > maxS) {
           // 残りが待つ手順だけなら、失敗にしない。入る分だけ待って終え、結果が映ったかは、動画の最後のコマで確かめる（#83 では、結果が出ているのに最後の1.5秒の待ちが切れただけで落ちる。12/8 に分かった）
           const rest = script.steps.slice(i);
           if (rest.every((s) => s.do === "wait")) {
             for (const w of rest) {
-              const left = PLAY_SECONDS_MAX - 2.2 - recorded();
+              const left = maxS - 2.2 - recorded();
               if (left < 0.1) break;
               await runWait(waitWithin(w, left));
             }
-          } else failed.push(`${PLAY_SECONDS_MAX}秒に収めるため、${i + 1}番目から先の手順を切った`);
+          } else failed.push(`${maxS}秒に収めるため、${i + 1}番目から先の手順を切った`);
           break;
         }
         try {
@@ -586,10 +593,10 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       if (shots.length < 2) await clock.hold(checkShot);
       await page.evaluate(() => { document.getElementById("finger")!.style.opacity = "0"; });
       // 結果を読めるよう、最後に止める（残りの時間まで。動画は最後に15秒で切るので、結果を見せる場面が切れないよう短くする）
-      await clock.wait(Math.max(300, Math.min(2200, (PLAY_SECONDS_MAX - recorded()) * 1000)));
+      await clock.wait(Math.max(300, Math.min(2200, (maxS - recorded()) * 1000)));
     };
     let fastFrames: number[] | undefined;
-    if (stepped) fastFrames = (await recordStepped(page, body, out, () => browser.close(), { maxSeconds: PLAY_SECONDS_MAX, deadline })).fastFrames;
+    if (stepped) fastFrames = (await recordStepped(page, body, out, () => browser.close(), { maxSeconds: maxS, deadline })).fastFrames;
     else await recordToMp4(page, async (rawHold) => {
       const start = Date.now();
       let held = 0;
@@ -598,7 +605,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
         hold: async (fn) => { const t = Date.now(); await rawHold(fn); held += Date.now() - t; },
         seconds: () => (Date.now() - start - held) / 1000,
       });
-    }, out, () => browser.close(), { maxSeconds: PLAY_SECONDS_MAX });
+    }, out, () => browser.close(), { maxSeconds: maxS });
     // 最後のコマは、15秒で切ったあとの動画の終わりから取る。録画の画面から撮ると、切れて動画に映っていない結果を見て、合格にすることがある（PR #355 の ai-review の指摘）
     const lastShot = out.replace(/\.mp4$/, "") + "-last.jpg";
     try {
@@ -631,7 +638,7 @@ export const playCheckSystem = () => `あなたは短い縦長の動画（Xの�
 出力はJSONのみ: {"issues":["問題と、台本をどう直すか"]}`;
 
 // 録画のコマ（最初・途中・最後）をAIに見せて、伝わるかを確かめる（Claude のキーがなければ確かめを飛ばす）
-async function checkPlay(p: ProjectRow, script: PlayScript, shots: Buffer[]): Promise<PlayCheck> {
+export async function checkPlay(p: ProjectRow, script: PlayScript, shots: Buffer[]): Promise<PlayCheck> {
   if (!claudeModelId()) return { ok: true, issues: [], skipped: "Claude のキーがないため、コマの確かめを飛ばしました" };
   const out = await callClaude({
     purpose: "遊ぶ様子の動画の確かめ",
@@ -832,5 +839,7 @@ export async function ensurePlayMedia(projectId: number, version: number, need: 
 export function makePlayVideoOnPublish(p: Pick<ProjectRow, "id" | "kind" | "aim">) {
   const s = autoSettings(); // 予算の自動運転で止めることがある
   if (!s.playVideoOnPublish || p.kind !== "tool" || p.aim !== "spread" || s.killSwitch || pending.has(p.id)) return;
+  // ルーティンが撮った、公開した版の動画があれば作らない（費用をかけて、使わない動画を作らないように）
+  if (db().prepare("SELECT 1 FROM play_videos v JOIN projects p ON p.id = v.project_id WHERE v.project_id = ? AND v.version = p.public_version AND v.ok = 1 AND v.source = 'routine'").get(p.id)) return;
   void makePlayVideo(p.id).catch((e) => logEvent(p.id, "system", "play-video-error", `遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
 }
