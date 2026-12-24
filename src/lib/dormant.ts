@@ -36,12 +36,17 @@ export function dormantSurges(today: string): { id: number; stage: string; yeste
   const rows = db().prepare(`SELECT p.id, p.stage FROM projects p WHERE (${DORMANT_WHERE}) OR (p.stage = 'hall' AND p.demo = 0)`).all() as { id: number; stage: string }[];
   const out: { id: number; stage: string; yesterday: number; avg: number }[] = [];
   for (const r of rows) {
-    const v = (day: string) => (db().prepare("SELECT COALESCE(SUM(visits), 0) FROM metrics WHERE project_id = ? AND source != 'simulated' AND day = ?").pluck().get(r.id, day) as number);
-    const yesterday = v(y);
-    if (yesterday < DORMANT_SURGE_MIN) continue;
-    const before = db().prepare("SELECT COALESCE(SUM(visits), 0) FROM metrics WHERE project_id = ? AND source != 'simulated' AND day >= ? AND day < ?").pluck().get(r.id, from, y) as number;
-    const avg = before / 7;
-    if (yesterday >= Math.max(DORMANT_SURGE_MIN, avg * DORMANT_SURGE_RATE)) out.push({ id: r.id, stage: r.stage, yesterday, avg: Math.round(avg * 10) / 10 });
+    const s = surgeOf(r.id, today, y, from);
+    if (s) out.push({ id: r.id, stage: r.stage, ...s });
   }
   return out;
+}
+// 作品が前の日に伸びたか（前の日の訪問が DORMANT_SURGE_MIN 人以上で、その前の7日の1日平均の DORMANT_SURGE_RATE 倍以上）。伸びていなければ null
+// 殿堂入りの見回り（hallOfFame.ts）も、伸びている作品を殿堂入りにしないために使う（入れた次の見回りで、同じ数字で戻さないように。PR #530 の ai-review の指摘）
+export function surgeOf(id: number, today: string, y = addDays(today, -1), from = addDays(today, -8)): { yesterday: number; avg: number } | null {
+  const yesterday = db().prepare("SELECT COALESCE(SUM(visits), 0) FROM metrics WHERE project_id = ? AND source != 'simulated' AND day = ?").pluck().get(id, y) as number;
+  if (yesterday < DORMANT_SURGE_MIN) return null;
+  const before = db().prepare("SELECT COALESCE(SUM(visits), 0) FROM metrics WHERE project_id = ? AND source != 'simulated' AND day >= ? AND day < ?").pluck().get(id, from, y) as number;
+  const avg = before / 7;
+  return yesterday >= Math.max(DORMANT_SURGE_MIN, avg * DORMANT_SURGE_RATE) ? { yesterday, avg: Math.round(avg * 10) / 10 } : null;
 }

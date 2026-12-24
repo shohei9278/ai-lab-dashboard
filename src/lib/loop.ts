@@ -5396,8 +5396,12 @@ export function resumeProject(projectId: number, by: "human" | "system" | "ai" =
 export function leaveHall(projectId: number, by: "human" | "system" | "ai" = "human", why?: string) {
   const p = getProject(projectId);
   if (p?.stage !== "hall") throw new Error("殿堂入りの案件ではありません");
-  db().prepare("UPDATE projects SET stage = 'live', hall_at = NULL, resumed_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND stage = 'hall'").run(projectId);
-  logEvent(projectId, by, "hall-return", why ?? "殿堂入りから、集客（育てる段階）に戻しました");
+  // 当たりの印だけの作品も、育てる段階に戻す（殿堂入りには、当たりの印か育てる段階の作品が入る）。段階と戻した記録はひとまとめに書く（記録が残らないと、7日の間をあけられないため。PR #530 の ai-review の指摘）
+  db().transaction(() => {
+    const n = db().prepare("UPDATE projects SET stage = 'live', growth_phase = 1, hall_at = NULL, resumed_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND stage = 'hall'").run(projectId).changes;
+    if (n !== 1) throw new Error("殿堂入りの案件ではありません");
+    logEvent(projectId, by, "hall-return", why ?? "殿堂入りから、集客（育てる段階）に戻しました");
+  })();
 }
 
 // 撤退した案件を、集客に戻せるか（ページを公開のまま残したツールだけ。閉じたページは、戻しても誰も来ない）

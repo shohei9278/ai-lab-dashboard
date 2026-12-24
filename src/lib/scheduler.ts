@@ -101,8 +101,13 @@ async function tickNow() {
   // 公開中のLPの本物の数字は、毎回取り込む
   // 取り込みは毎回、公開からの全部の記録を読み直すので、1回失敗しても数字は消えない。
   // PCのスリープ明けなどの一時的な失敗でエラーを積まないよう、3回続けて失敗したときだけ記録する（その後は1時間ごと）
+  // 取り込みが通ったか（殿堂入りの見回りは、通ったときだけ。古い数字で、訪問が0人に見えないように。PR #530 の ai-review の指摘）
+  let synced = false;
   try {
-    if (publishingConfigured()) await syncAndJudge();
+    if (publishingConfigured()) {
+      await syncAndJudge();
+      synced = true;
+    }
     g.__aiLabSyncFails = 0;
   } catch (e) {
     const n = (g.__aiLabSyncFails = (g.__aiLabSyncFails ?? 0) + 1);
@@ -118,7 +123,7 @@ async function tickNow() {
   }
   // 落ちた当たりを殿堂入りにする（取り込んだ数字で見る。AI は使わない。hallOfFame.ts。12/24 に運営者が決めた）
   try {
-    runHallOfFame();
+    if (synced) runHallOfFame();
   } catch (e) {
     logEvent(null, "system", "hall-error", `落ちた当たりを殿堂入りにする見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }

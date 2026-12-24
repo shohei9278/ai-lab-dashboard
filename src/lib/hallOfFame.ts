@@ -1,5 +1,6 @@
 import { addDays } from "./dayContext";
 import { db } from "./db";
+import { surgeOf } from "./dormant";
 import { SERIES_FALL_RATE } from "./hitSeries";
 import { notifyHuman } from "./liveNotify";
 import { jstToday, logEvent } from "./loop";
@@ -23,7 +24,10 @@ const ELIGIBLE = `p.demo = 0 AND p.aim = 'spread' AND p.kind = 'tool' AND p.stag
   AND (p.spread_hit = 1 OR p.growth_phase = 1)
   AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending')`;
 
-export type HallCheck = { peak: number; peakDay: string; fallDay: string; recentAvg: number };
+// recent: 直近 HALL_RECENT_DAYS 日の訪問（古い日から）。経過に残す（毎日低かったのか、持ち直していたのかが分かるように。PR #530 の ai-review の指摘）
+export type HallCheck = { peak: number; peakDay: string; fallDay: string; recentAvg: number; recent: number[] };
+// 日ごとの訪問は、取り込みのたびに公開からの全部の記録から作り直す（publish.ts の syncRealMetrics）ので、行のない日は0人。
+// 取り込みに失敗した回は数字が古いままなので、殿堂入りの見回りは、その回の取り込みが通ったときだけ呼ぶ（scheduler.ts。PR #530 の ai-review の指摘）
 
 // 日ごとの訪問（day → 人数）から、殿堂入りの条件を満たすか（満たさなければ null）。today は日本時間の今日
 export function hallCheckOf(visits: Map<string, number>, today: string): HallCheck | null {
@@ -38,10 +42,9 @@ export function hallCheckOf(visits: Map<string, number>, today: string): HallChe
     if ((visits.get(d) ?? 0) <= peak * SERIES_FALL_RATE) { fallDay = d; break; }
   }
   if (!fallDay || addDays(fallDay, HALL_FALL_DAYS) > today) return null;
-  let sum = 0;
-  for (let i = 1; i <= HALL_RECENT_DAYS; i++) sum += visits.get(addDays(today, -i)) ?? 0;
-  const recentAvg = sum / HALL_RECENT_DAYS;
-  return recentAvg <= peak * HALL_RATE ? { peak, peakDay, fallDay, recentAvg: Math.round(recentAvg * 10) / 10 } : null;
+  const recent = Array.from({ length: HALL_RECENT_DAYS }, (_, i) => visits.get(addDays(today, i - HALL_RECENT_DAYS)) ?? 0);
+  const recentAvg = recent.reduce((a, b) => a + b, 0) / HALL_RECENT_DAYS;
+  return recentAvg <= peak * HALL_RATE ? { peak, peakDay, fallDay, recentAvg: Math.round(recentAvg * 10) / 10, recent } : null;
 }
 
 // 殿堂入りにする当たり（AI は使わない）
@@ -52,6 +55,8 @@ export function hallDue(today = jstToday()): ({ id: number; title: string } & Ha
     // 殿堂入りから戻して HALL_GRACE_DAYS 日の間は入れない
     const back = db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = 'hall-return' AND date(at, '+9 hours') > ?").get(r.id, addDays(today, -HALL_GRACE_DAYS));
     if (back) continue;
+    // 前の日に伸びている作品は入れない（入れても、次の見回りで同じ数字のまま集客に戻すことになるため）
+    if (surgeOf(r.id, today)) continue;
     const visits = new Map((db().prepare("SELECT day, SUM(visits) AS v FROM metrics WHERE project_id = ? AND source != 'simulated' GROUP BY day").all(r.id) as { day: string; v: number }[]).map((x) => [x.day, x.v]));
     const c = hallCheckOf(visits, today);
     if (c) out.push({ id: r.id, title: r.title, ...c });
@@ -64,7 +69,7 @@ export function runHallOfFame(today = jstToday()): number {
   const due = hallDue(today);
   const done: string[] = [];
   for (const d of due) {
-    const why = `殿堂入りにしました: 訪問の山は ${d.peakDay.slice(5)} の${d.peak}人で、${d.fallDay.slice(5)} から落ち始めて${HALL_FALL_DAYS}日たち、直近${HALL_RECENT_DAYS}日の1日平均は${d.recentAvg}人（山の${Math.round(HALL_RATE * 100)}%以下）。公開と記録・当たりの印は残し、AI の判断・自動の改善・大きめの更新を止めます。また伸びたら、自動で集客に戻します`;
+    const why = `殿堂入りにしました: 訪問の山は ${d.peakDay.slice(5)} の${d.peak}人で、${d.fallDay.slice(5)} から落ち始めて${HALL_FALL_DAYS}日たち、直近${HALL_RECENT_DAYS}日は ${d.recent.join("・")}人で1日平均${d.recentAvg}人（山の${Math.round(HALL_RATE * 100)}%以下）。公開と記録・当たりの印は残し、AI の判断・自動の改善・大きめの更新を止めます。また伸びたら、自動で集客に戻します`;
     const n = db().transaction(() => {
       const r = db().prepare(`UPDATE projects SET stage = 'hall', hall_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND id IN (SELECT p.id FROM projects p WHERE ${ELIGIBLE})`).run(d.id).changes;
       if (r) logEvent(d.id, "system", "hall", why);

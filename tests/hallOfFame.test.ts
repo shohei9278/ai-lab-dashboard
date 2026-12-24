@@ -26,13 +26,15 @@ test("殿堂入りの条件: 落ち始めてから7日たち、直近3日の平�
   const m = (byAgo: Record<number, number>) => new Map(Object.entries(byAgo).map(([ago, v]) => [addDays(today, -Number(ago)), v] as [string, number]));
   // 山 1000人（9日前）、8日前に落ち始め（300人 ≤ 500人）。直近3日は 10人 → 入る
   const ok = hallCheckOf(m({ 9: 1000, 8: 300, 7: 100, 6: 50, 5: 30, 4: 20, 3: 10, 2: 10, 1: 10 }), today);
-  assert.deepEqual(ok && { peak: ok.peak, fallDay: ok.fallDay, recentAvg: ok.recentAvg }, { peak: 1000, fallDay: addDays(today, -8), recentAvg: 10 });
+  assert.deepEqual(ok && { peak: ok.peak, fallDay: ok.fallDay, recentAvg: ok.recentAvg, recent: ok.recent }, { peak: 1000, fallDay: addDays(today, -8), recentAvg: 10, recent: [10, 10, 10] });
   // 直近3日の平均が山の5%（50人）を超えていれば入らない
   assert.equal(hallCheckOf(m({ 9: 1000, 8: 300, 3: 60, 2: 60, 1: 60 }), today), null);
   // 落ち始めてから7日たっていなければ入らない
   assert.equal(hallCheckOf(m({ [HALL_FALL_DAYS]: 1000, [HALL_FALL_DAYS - 1]: 300, 1: 1 }), today), null);
-  // 山の半分より上を保っていれば（落ち始めていなければ）入らない
-  assert.equal(hallCheckOf(m({ 20: 1000, 10: 600, 1: 600 }), today), null);
+  // 落ち始めは、山の半分以下になった最初の日（記録のない日は0人）。山の次の日から3日は半分より上で、6日前に初めて半分以下 → まだ7日たっていない
+  const slow = { 10: 1000, 9: 600, 8: 600, 7: 600, 6: 100, 5: 10, 4: 10, 3: 10, 2: 10, 1: 10 };
+  assert.equal(hallCheckOf(m(slow), today), null);
+  assert.equal(hallCheckOf(m(slow), addDays(today, 1))?.fallDay, addDays(today, -6), "落ち始めから7日たった次の日に入る");
   // 今日の分（取り込み途中）は見ない
   assert.equal(hallCheckOf(m({ 0: 5000, 9: 1000, 8: 300, 1: 1 }), today)?.peak, 1000);
   assert.equal(hallCheckOf(new Map(), today), null);
@@ -51,6 +53,10 @@ test("殿堂入り: 落ちた当たりだけを殿堂入りにし、当たりの
   db().prepare("INSERT INTO approvals (project_id, kind, status, proposal, reason, payload) VALUES (?, 'dev', 'pending', 'p', 'r', '{}')").run(waiting);
   const back = add();
   fallen(back, 9, 5);
+  // 前の日に伸びている当たりは入れない（入れても、次の見回りで同じ数字のまま戻すことになる。PR #530 の ai-review の指摘）
+  const surging = add();
+  fallen(surging, 9, 2);
+  db().prepare("UPDATE metrics SET visits = 40 WHERE project_id = ? AND day = ?").run(surging, addDays(today, -1));
   db().prepare("INSERT INTO events (at, project_id, actor, kind, message) VALUES (datetime('now', '-2 days'), ?, 'human', 'hall-return', '戻した')").run(back);
   assert.deepEqual(hallDue(today).map((d) => d.id), [fell]);
   assert.equal(runHallOfFame(today), 1);
@@ -60,7 +66,8 @@ test("殿堂入り: 落ちた当たりだけを殿堂入りにし、当たりの
   assert.equal(p.spread_hit, 1);
   assert.equal(p.growth_phase, 1);
   assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'hall'").pluck().get(fell) as string, /殿堂入りにしました: 訪問の山は .* の1000人で/);
-  for (const id of [fresh, miss, waiting, back]) assert.equal(getProject(id)!.stage, "live");
+  for (const id of [fresh, miss, waiting, back, surging]) assert.equal(getProject(id)!.stage, "live");
+  assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'hall'").pluck().get(fell) as string, /直近3日は 5・5・5人で1日平均5人/);
   // 2回目は何もしない
   assert.equal(runHallOfFame(today), 0);
 });
@@ -83,8 +90,10 @@ test("殿堂入り: また伸びたら自動で集客に戻す。運営者は手
   // 戻したあとの7日は、もう一度殿堂入りにしない
   db().prepare("UPDATE metrics SET visits = 2 WHERE project_id = ? AND day = ?").run(a, addDays(today, -1));
   assert.equal(runHallOfFame(today), 0);
-  // 手で戻す
+  // 手で戻す。当たりの印だけの作品も、育てる段階に戻す（PR #530 の ai-review の指摘）
+  db().prepare("UPDATE projects SET growth_phase = 0 WHERE id = ?").run(b);
   leaveHall(b);
   assert.equal(getProject(b)!.stage, "live");
+  assert.equal(getProject(b)!.growth_phase, 1);
   assert.throws(() => leaveHall(b), /殿堂入りの案件ではありません/);
 });
