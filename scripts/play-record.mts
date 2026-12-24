@@ -26,10 +26,15 @@ fs.mkdirSync(out, { recursive: true });
 
 // --seed・--seconds・--steps・--check を先に取り出し、残りを画像の指定と一緒に読む
 const argv = process.argv.slice(2);
+// 書かなかったオプションは undefined。書いたのに値がない（最後にある・次も -- で始まる）ときは、録らずに止める（PR #532 の ai-review の指摘）
 const take = (name: string): string | undefined => {
   const i = argv.indexOf(name);
   if (i < 0) return undefined;
   const v = argv[i + 1];
+  if (v === undefined || v.startsWith("--")) {
+    console.error(`${name} の値がありません`);
+    process.exit(1);
+  }
   argv.splice(i, 2);
   return v;
 };

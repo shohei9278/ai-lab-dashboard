@@ -75,7 +75,7 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
     ...(p.width !== ROUTINE_VIDEO_W || p.height !== ROUTINE_VIDEO_H ? [`大きさが ${p.width}×${p.height} です（${ROUTINE_VIDEO_W}×${ROUTINE_VIDEO_H} にしてください）`] : []),
     ...(p.pix !== undefined && p.pix !== "yuv420p" ? [`画素の形式が ${p.pix || "不明"} です（yuv420p にしてください。-pix_fmt yuv420p）`] : []),
     // 20秒ちょうどまで（1コマでも超えたら断る。PR #532 の ai-review の指摘）
-    ...(p.duration > ROUTINE_VIDEO_SECONDS_MAX + 0.001 ? [`長さが${p.duration.toFixed(1)}秒で、${ROUTINE_VIDEO_SECONDS_MAX}秒を超えています`] : []),
+    ...(p.duration > ROUTINE_VIDEO_SECONDS_MAX ? [`長さが${p.duration.toFixed(1)}秒で、${ROUTINE_VIDEO_SECONDS_MAX}秒を超えています`] : []),
     ...(p.duration < ROUTINE_VIDEO_SECONDS_MIN ? [`長さが${p.duration.toFixed(1)}秒で、短すぎます（${ROUTINE_VIDEO_SECONDS_MIN}秒以上）`] : []),
     ...(p.audio ? ["音が入っています（-an で外してください）"] : []),
   ];
@@ -87,8 +87,10 @@ export async function videoShots(file: string, duration: number): Promise<Buffer
   try {
     // コマの表示の時刻を読み（中身は読まないので軽い）、先頭・真ん中の時刻に見えているコマ（その時刻までに始まった最後のコマ）・最後のコマの3枚だけを書き出す
     // （真ん中の時刻のあとに新しいコマがない動画・最後の画面が長く止まっている動画でも取れる。前半の全部のコマを書き出さない。PR #532 の ai-review の指摘）
+    // 空の行は数にしない（0秒のコマと読み違えない）。-ss は動画の開始の時刻からの位置なので、コマの時刻から開始の時刻を引いて渡す（開始が0でない mp4 でずれないように。PR #532 の ai-review の指摘）
+    const start = Number((await run("ffprobe", ["-v", "error", "-f", "mov", "-show_entries", "format=start_time", "-of", "csv=p=0", file], 30_000)).trim()) || 0;
     const times = (await run("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", file], 30_000))
-      .split("\n").map((x) => Number(x.trim())).filter((x) => Number.isFinite(x)).sort((x, y) => x - y);
+      .split("\n").map((x) => x.trim()).filter((x) => x !== "" && x !== "N/A").map(Number).filter((x) => Number.isFinite(x)).sort((x, y) => x - y);
     if (!times.length) throw new Error("コマの時刻を読めませんでした");
     const atOrBefore = (t: number) => times.filter((x) => x <= t + 1e-6).at(-1) ?? times[0];
     const picks = [times[0], atOrBefore(times[0] + duration / 2), times.at(-1)!];
@@ -97,7 +99,7 @@ export async function videoShots(file: string, duration: number): Promise<Buffer
       const f = path.join(dir, `s${i}.jpg`);
       // ffmpeg が最後まで正しく終わり、JPEG ができたときだけ使う（途中で失敗したときの書きかけのコマを使わない）
       try {
-        await ffmpeg(["-f", "mov", "-ss", t.toFixed(6), "-i", file, "-map", "0:v:0", "-frames:v", "1", "-q:v", "3", f], 30_000);
+        await ffmpeg(["-f", "mov", "-ss", Math.max(0, t - start).toFixed(6), "-i", file, "-map", "0:v:0", "-frames:v", "1", "-q:v", "3", f], 30_000);
       } catch (e) {
         throw new Error(`${["最初", "途中", "最後"][i]}のコマを取り出せませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 80)}）`);
       }

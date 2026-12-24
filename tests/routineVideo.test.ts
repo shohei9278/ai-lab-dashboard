@@ -60,6 +60,7 @@ test("ルーティンの動画: 形の決まり（1080×1920・2〜20秒・音�
   assert.match(videoProblems({ ...ok, pix: "yuv444p" }, 1).join(), /yuv420p にして/);
   assert.deepEqual(videoProblems({ ...ok, pix: "yuv420p", duration: 20 }, 1), []);
   assert.match(videoProblems({ ...ok, duration: 20.033 }, 1).join(), /20秒を超えて/);
+  assert.match(videoProblems({ ...ok, duration: 20.0005 }, 1).join(), /20秒を超えて/, "1ミリ秒未満でも超えたら断る");
   // 説明: 版・ツールの印・一言・投稿文の案・台本が要る。台本は録った長さ（40秒・30個）まで受け付ける
   const m = parseRoutineVideoMeta(meta(2));
   assert.ok(typeof m !== "string" && m.script.hook === "あと1段で高値" && m.edit.startsWith("6〜9秒"));
@@ -102,6 +103,21 @@ test("ルーティンの動画: 真ん中の時刻のあとに新しいコマが
     const shots = await videoShots(f, 4);
     assert.equal(shots.length, 3);
     assert.ok(!shots[0].equals(shots[1]), "途中のコマは、真ん中の時刻に見えている2枚目（青）で、最初（赤）とは違う");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ルーティンの動画: 開始の時刻が0でない mp4 でも、先頭・途中・最後のコマを取り出せる（ffmpeg があるときだけ）", async (t) => {
+  if (!hasFfmpeg()) return t.skip("ffmpeg・ffprobe がありません");
+  // 開始の時刻が5秒の動画（0〜2秒が赤、2〜4秒が青。PR #532 の ai-review の指摘）
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rv-test-"));
+  try {
+    const f = path.join(dir, "offset.mp4");
+    assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:r=30:d=2", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=30:d=2", "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-output_ts_offset", "5", f]).status, 0);
+    const shots = await videoShots(f, 4);
+    assert.equal(shots.length, 3);
+    assert.ok(!shots[0].equals(shots[2]), "最初（赤）と最後（青）のコマが違う");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
