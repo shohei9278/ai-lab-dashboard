@@ -62,8 +62,11 @@ const FIELD_VALUES_JS = `Array.prototype.filter.call(document.querySelectorAll("
 const PRESSABLE = "button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio], a[href^='#']";
 const CONTROLS = `${PRESSABLE}, input:not([type=hidden]), select, textarea`;
 
-// 3D のツールで、これより少ないと「重い」と返す1秒の画面の数（12/8 に本番で測った。重い場面は約3コマ、物150個・影ありの中くらいは約20〜25コマ。
-// 同じときに動いているほかの作業で少し遅くなっても、中くらいの場面を止めないよう、低めにしている）
+// 3D のツールで、これより少ないと記録に「重い」と残す1秒の画面の数（12/8 に本番で測った。重い場面は約3コマ、物150個・影ありの中くらいは約20〜25コマ）
+// 12/24 から、描く速さは記録だけにした（テストの合否と、直す AI への指摘には使わない。運営者が決めた）。
+// - #116 は、GPU のないテストのブラウザで1秒に4.9コマだったため、物・影・粒を減らす直しが入り、ほかの作品より見た目が劣って見えた
+// - 前は「宣伝の動画も同じブラウザで撮るので、カクカクになる」ことを理由にしていたが、12/22（PR #513）から動画は1コマずつ止めて録るので、重くてもなめらかに撮れる
+// - スマホには GPU があり、テストのブラウザより速く描ける。テストに合わせて見た目を落とす直しはしない
 export const TOOL_MIN_FPS = 10;
 const FPS_LIMIT_MS = 10_000;
 // 3D（WebGL）を使うツールか。three.js は、使うツールが必ず書く宣言（lab-libs）で見分ける（window.THREE・別名など、書き方に左右されないように）
@@ -190,7 +193,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     const keys = opts.short && toolKeys(html).length ? await keysCheck(browser, html, opts) : undefined;
     const noWebgl = fps ? await noWebglCheck(ctx, html, opts) : undefined;
     return {
-      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && (keys?.ok ?? true) && off.length === 0 && (fps?.ok ?? true) && (noWebgl?.ok ?? true),
+      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && (keys?.ok ?? true) && off.length === 0 && (noWebgl?.ok ?? true),
       errors: uniq, clicked, changed, overflow, leaked, used, ...(motion ? { motion } : {}), ...(keys ? { keys } : {}), ...(fps ? { fps } : {}), ...(noWebgl ? { noWebgl } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
     };
   } catch (e) {
@@ -472,8 +475,6 @@ export function testIssues(t: ToolTest): string[] {
     ...(t.motion && !t.motion.ok ? [`スマホを振る動き（labmotion）を流しても、画面がほとんど変わらない（振らずに待ったときに変わった画面 ${pct(t.motion.idle)}・振ったとき ${pct(t.motion.shake)}）。振りの強さは、1つ前に届いた値との差で測らず、重力をならした値からのずれで測る`] : []),
     ...keyIssues(t.keys).map((x) => `${x}（キーは window の keydown で受け取り、遊びに使うキーでは必ず event.preventDefault() を呼ぶ。画面を押したあとに、枠からキーの入力先を外さない（blur() を呼ばない・押した知らせを stopImmediatePropagation で止めない））`),
     ...(t.offscreen?.length ? [`高さ${PLAY_MIN_HEIGHT}pxの画面で、押す所（${t.offscreen.map((x) => `「${x}」`).join("・")}）が画面の下に出ていて、スクロールしないと押せない。遊びの場面は画面いっぱいのまま、ボタンを場面の上に重ねるなどして、遊ぶのに要るものを1画面に入れる`] : []),
-    ...(t.fps?.error !== undefined ? [`3D の描く速さを測れなかった（${t.fps.error}）。操作の途中で、ページを移る・読み込み直すことをしない`] : []),
-    ...(t.fps && t.fps.value !== null && t.fps.value < TOOL_MIN_FPS ? [`3D の描画が重く、GPU のないテストのブラウザで1秒に${t.fps.value}コマしか描けない（${TOOL_MIN_FPS}コマ未満）。宣伝の動画も同じブラウザで撮るので、カクカクになる。見せたい物と遊びは残したまま、物の数・影（shadowMap）・粒（Points）の数・細かい形（球などの分割数）を減らし、setPixelRatio は Math.min(devicePixelRatio, 2) までにして軽くする`] : []),
     ...(t.noWebgl && !t.noWebgl.ok ? [`WebGL を使えない端末・ブラウザ（古いスマホ・アプリの中のブラウザなど）で開くと、止まって遊べない（${t.noWebgl.errors.join(" / ")}）。new THREE.WebGLRenderer は try で囲み（WebGL を自分で使うなら getContext の答えが null かを確かめ）、失敗したら「この端末・ブラウザでは3Dの画面を表示できません」と画面に出す。そのときは3Dを使うボタンを隠すか、押しても描こうとしないようにして、どのボタンを押しても止まらないようにする`] : []),
     ...(t.clicked > 0 && t.used === false ? ["操作しても「使った」と数えられない（画面全体のクリック・入力の知らせを止めない（stopPropagation などを window や document に付けない）。押す所は button 要素にする）"] : []),
   ];

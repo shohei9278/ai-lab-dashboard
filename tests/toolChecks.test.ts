@@ -243,11 +243,11 @@ test("3D のツールの描く速さ: 見分け方・線・遅い方を使うこ
   assert.deepEqual(await frameRate(page(() => new Promise(() => {})), 20), { value: 0 });
   assert.deepEqual(await frameRate(page(() => Promise.reject(new Error("移った\n詳しく")))), { error: "移った" });
   assert.deepEqual(await frameRate(page(() => Promise.resolve(24))), { value: 24 });
-  // 直す AI への指摘
+  // 描く速さは記録だけ: 重くても・測れなくても、直す AI への指摘にはしない（テストに合わせて見た目を落とさない。12/24 に運営者が決めた）
   const base = { ok: false, errors: [], clicked: 1, changed: true, overflow: false, used: true, at: "" };
-  const about3d = (fps: ReturnType<typeof fpsResult>) => testIssues({ ...base, fps }).filter((x) => /3D/.test(x));
-  assert.match(about3d({ value: 3.3, ok: false }).join(), /3D の描画が重く.*1秒に3\.3コマ.*shadowMap/);
-  assert.match(about3d({ value: 60, ok: false, error: "途中で移った" }).join(), /^3D の描く速さを測れなかった（途中で移った）/);
+  const about3d = (fps: ReturnType<typeof fpsResult>) => testIssues({ ...base, fps }).filter((x) => /3D|描/.test(x));
+  assert.deepEqual(about3d({ value: 3.3, ok: false }), []);
+  assert.deepEqual(about3d({ value: 60, ok: false, error: "途中で移った" }), []);
   assert.deepEqual(about3d({ value: 24, ok: true }), []);
 });
 
