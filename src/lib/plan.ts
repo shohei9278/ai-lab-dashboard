@@ -448,8 +448,9 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     const pub = p.published_at ? Math.floor((Date.now() - Date.parse(p.published_at.replace(" ", "T") + "Z")) / 86_400_000) : null;
     const gate = improveBlocked(p);
     const blocked = promoTopBlocked(p.kind, t.visits, t.signups, s);
-    const news = promoNews(p.id);
-    return `- #${p.id} ${p.title}（宣伝: ${news ? `してよい（${news.why}）` : promoLaunchOnly() ? "しない（宣伝は公開したときだけ）" : "しない（新しい話がない）"}・${KIND_LABEL[p.kind]}${projectType(p) === "play" ? "・遊ぶツール" : ""}・対象: ${p.target}${pub !== null ? `・公開${pub}日目` : ""}・ページの自動改善: ${gate ? `できない（${gate.reason}）` : "できる"}）直近7日: 訪問${p.v7} ${CONV[p.kind].noun}${p.c7} / 累計: 訪問${t.visits} ${CONV[p.kind].noun}${t.signups}（${CONV[p.kind].rate}${(rateOf(t.visits, t.signups) * 100).toFixed(0)}%・目標${(targetRate(p.kind, s) * 100).toFixed(0)}%）${blocked ? `・${PROMO_TOP_BLOCKED}（${blocked}）` : ""}
+    // 宣伝を公開したときだけにしているときは、新しい話を調べない（設定は上で読んだ s を使う。PR #529 の ai-review の指摘）
+    const news = s.promoLaunchOnly ? null : promoNews(p.id);
+    return `- #${p.id} ${p.title}（宣伝: ${news ? `してよい（${news.why}）` : s.promoLaunchOnly ? "しない（宣伝は公開したときだけ）" : "しない（新しい話がない）"}・${KIND_LABEL[p.kind]}${projectType(p) === "play" ? "・遊ぶツール" : ""}・対象: ${p.target}${pub !== null ? `・公開${pub}日目` : ""}・ページの自動改善: ${gate ? `できない（${gate.reason}）` : "できる"}）直近7日: 訪問${p.v7} ${CONV[p.kind].noun}${p.c7} / 累計: 訪問${t.visits} ${CONV[p.kind].noun}${t.signups}（${CONV[p.kind].rate}${(rateOf(t.visits, t.signups) * 100).toFixed(0)}%・目標${(targetRate(p.kind, s) * 100).toFixed(0)}%）${blocked ? `・${PROMO_TOP_BLOCKED}（${blocked}）` : ""}
   投稿: ${posts.map((x) => `${AUTO_PLATFORMS[x.platform as AutoPlatform]?.label ?? x.platform} ${x.n}件（そこからの訪問${x.v ?? 0}）`).join("・") || "まだなし"}${p.growth_focus ? `\n  集客の方針: ${p.growth_focus}` : ""}${funnelText(p) ? `\n  ${funnelText(p).replace(/\n/g, "\n  ")}` : ""}`;
   });
   const recentPosts = (db().prepare(

@@ -41,8 +41,16 @@ test("宣伝は公開したときだけ: 朝の計画の宣伝の予定は、眠
   const task = (reason: string | null) => ({ id: 1, plan_id: 1, kind: "promo", platform: "threads", project_id: fresh, angle: "遊び方", reason, status: "pending", at_time: "19:00" }) as unknown as Parameters<typeof runTask>[0];
   assert.deepEqual(await runTask(task("新作の日")), { status: "skipped", result: LAUNCH_ONLY });
   assert.deepEqual(await runTask(task(`${DORMANT_REASON}（週2回）`)), { status: "skipped", result: LAUNCH_ONLY });
-  add(24 * 30, "hold");
-  assert.equal(swapDormant([{ time: "20:00", kind: "promo", platform: "x", project_id: fresh, angle: "a", reason: "r" }]), null);
+  const sleep = add(24 * 30, "hold");
+  const tasks = () => [{ time: "20:00", kind: "promo" as const, platform: "threads", project_id: fresh, angle: "a", reason: "r" }];
+  // 同じ条件で、設定を外せば眠っている作品に入れ替わる（入れ替えの条件がそろっていることを先に確かめる。PR #529 の ai-review の指摘）
+  saveSettings({ promoLaunchOnly: false });
+  try {
+    assert.equal(swapDormant(tasks())?.id, sleep);
+  } finally {
+    saveSettings({ promoLaunchOnly: true });
+  }
+  assert.equal(swapDormant(tasks()), null);
 });
 
 test("宣伝は公開したときだけ: 大きめの更新のお知らせは出さず、下書きも作らずに、運営者へ知らせる", async () => {
