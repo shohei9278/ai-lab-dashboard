@@ -31,7 +31,8 @@ export const toolHashOf = (html: string) => crypto.createHash("sha256").update(h
 // format: 入れ物の形式（ffprobe の format_name。mp4 も mov も "mov,mp4,m4a,3gp,3g2,mj2"）。brand: 入れ物の種類の印（major_brand。mp4 は isom・mp42 など、mov は qt）
 // videos: 映像の数
 // rotation: 再生するときに回す角度（回転の印。0 でなければ、見た目が縦長でなくなる）。sar: 画素の縦横の比（1:1 でなければ、見た目の縦横が変わる）
-export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string; brand?: string; videos?: number; rotation?: number; sar?: string };
+// pix: 画素の形式（yuv420p 以外の 10ビット・4:4:4 などは、投稿先や一部のブラウザで再生できないことがある）
+export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string; brand?: string; videos?: number; rotation?: number; sar?: string; pix?: string };
 // mp4 として受け付ける入れ物の種類の印（mov の "qt" は受け付けない。PR #532 の ai-review の指摘）
 const MP4_BRANDS = new Set(["isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash"]);
 
@@ -50,12 +51,13 @@ function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
 
 // 動画の形を読む（ffprobe）。読めなければ例外
 export async function probeVideo(file: string): Promise<VideoProbe> {
-  const out = await run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation:format=duration,format_name:format_tags=major_brand", "-of", "json", file]);
-  const j = JSON.parse(out) as { streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number; sample_aspect_ratio?: string; tags?: { rotate?: string }; side_data_list?: { rotation?: number | string }[] }[]; format?: { duration?: string; format_name?: string; tags?: { major_brand?: string } } };
+  // 読む形式は mp4 系（mov の読み方）だけにする（受け付けない形式を、その形式の読み方で解析しない。PR #532 の ai-review の指摘）。mov は major_brand で断る
+  const out = await run("ffprobe", ["-v", "error", "-f", "mov", "-show_entries", "stream=codec_type,codec_name,width,height,sample_aspect_ratio,pix_fmt:stream_tags=rotate:stream_side_data=rotation:format=duration,format_name:format_tags=major_brand", "-of", "json", file]);
+  const j = JSON.parse(out) as { streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number; sample_aspect_ratio?: string; pix_fmt?: string; tags?: { rotate?: string }; side_data_list?: { rotation?: number | string }[] }[]; format?: { duration?: string; format_name?: string; tags?: { major_brand?: string } } };
   const vs = (j.streams ?? []).filter((s) => s.codec_type === "video");
   const v = vs[0];
   const rotation = Number(v?.side_data_list?.find((x) => x.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0) || 0;
-  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length, rotation, sar: v?.sample_aspect_ratio ?? "" };
+  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length, rotation, sar: v?.sample_aspect_ratio ?? "", pix: v?.pix_fmt ?? "" };
 }
 
 // 今の動画と同じ形か（合わない所を文で返す。空なら合っている）
@@ -71,7 +73,9 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
     ...(bytes > ROUTINE_VIDEO_BYTES_MAX ? [`大きさが${(bytes / 1e6).toFixed(1)}MBで、${ROUTINE_VIDEO_BYTES_MAX / 1e6}MBを超えています`] : []),
     ...(!p.video ? ["映像が入っていません"] : p.video !== "h264" ? [`映像の形式が ${p.video} です（h264 にしてください。-c:v libx264 -pix_fmt yuv420p）`] : []),
     ...(p.width !== ROUTINE_VIDEO_W || p.height !== ROUTINE_VIDEO_H ? [`大きさが ${p.width}×${p.height} です（${ROUTINE_VIDEO_W}×${ROUTINE_VIDEO_H} にしてください）`] : []),
-    ...(p.duration > ROUTINE_VIDEO_SECONDS_MAX + 0.05 ? [`長さが${p.duration.toFixed(1)}秒で、${ROUTINE_VIDEO_SECONDS_MAX}秒を超えています`] : []),
+    ...(p.pix !== undefined && p.pix !== "yuv420p" ? [`画素の形式が ${p.pix || "不明"} です（yuv420p にしてください。-pix_fmt yuv420p）`] : []),
+    // 20秒ちょうどまで（1コマでも超えたら断る。PR #532 の ai-review の指摘）
+    ...(p.duration > ROUTINE_VIDEO_SECONDS_MAX + 0.001 ? [`長さが${p.duration.toFixed(1)}秒で、${ROUTINE_VIDEO_SECONDS_MAX}秒を超えています`] : []),
     ...(p.duration < ROUTINE_VIDEO_SECONDS_MIN ? [`長さが${p.duration.toFixed(1)}秒で、短すぎます（${ROUTINE_VIDEO_SECONDS_MIN}秒以上）`] : []),
     ...(p.audio ? ["音が入っています（-an で外してください）"] : []),
   ];
@@ -81,28 +85,26 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
 export async function videoShots(file: string, duration: number): Promise<Buffer[]> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rvideo-"));
   try {
-    // ffmpeg が最後まで正しく終わり、JPEG ができたときだけ、そのコマを使う（途中で失敗したときの書きかけのコマを使わない。PR #532 の ai-review の指摘）
-    const grab = async (args: string[], f: string, timeoutMs: number): Promise<Buffer | null> => {
-      fs.rmSync(f, { force: true });
+    // コマの表示の時刻を読み（中身は読まないので軽い）、先頭・真ん中の時刻に見えているコマ（その時刻までに始まった最後のコマ）・最後のコマの3枚だけを書き出す
+    // （真ん中の時刻のあとに新しいコマがない動画・最後の画面が長く止まっている動画でも取れる。前半の全部のコマを書き出さない。PR #532 の ai-review の指摘）
+    const times = (await run("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", file], 30_000))
+      .split("\n").map((x) => Number(x.trim())).filter((x) => Number.isFinite(x)).sort((x, y) => x - y);
+    if (!times.length) throw new Error("コマの時刻を読めませんでした");
+    const atOrBefore = (t: number) => times.filter((x) => x <= t + 1e-6).at(-1) ?? times[0];
+    const picks = [times[0], atOrBefore(times[0] + duration / 2), times.at(-1)!];
+    const shots: Buffer[] = [];
+    for (const [i, t] of picks.entries()) {
+      const f = path.join(dir, `s${i}.jpg`);
+      // ffmpeg が最後まで正しく終わり、JPEG ができたときだけ使う（途中で失敗したときの書きかけのコマを使わない）
       try {
-        await ffmpeg([...args, "-q:v", "3", f], timeoutMs);
-      } catch {
-        fs.rmSync(f, { force: true });
-        return null;
+        await ffmpeg(["-f", "mov", "-ss", t.toFixed(6), "-i", file, "-map", "0:v:0", "-frames:v", "1", "-q:v", "3", f], 30_000);
+      } catch (e) {
+        throw new Error(`${["最初", "途中", "最後"][i]}のコマを取り出せませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 80)}）`);
       }
-      return fs.existsSync(f) ? fs.readFileSync(f) : null;
-    };
-    // 最初のコマは、動画の先頭のコマ（1コマ目から遊んでいる画面かを見るため）。映像は1本目を名指しする
-    const first = await grab(["-i", file, "-map", "0:v:0", "-frames:v", "1"], path.join(dir, "s0.jpg"), 30_000);
-    if (!first) throw new Error("最初のコマを取り出せませんでした");
-    // 途中のコマは、真ん中の時刻に見えているコマ（その時刻までに始まった最後のコマ。真ん中の時刻のあとに新しいコマがない動画でも取れる。PR #532 の ai-review の指摘）
-    const mid = await grab(["-i", file, "-map", "0:v:0", "-t", (duration / 2 + 0.001).toFixed(3), "-update", "1"], path.join(dir, "s1.jpg"), 60_000);
-    if (!mid) throw new Error("途中のコマを取り出せませんでした");
-    // 最後のコマは、終わりの1秒を読んで、読めた最後のコマ。終わりの1秒に新しいコマがない（最後の画面が長く止まっている）動画は、先頭から読み直す
-    const last = (await grab(["-sseof", "-1", "-i", file, "-map", "0:v:0", "-update", "1"], path.join(dir, "last.jpg"), 30_000))
-      ?? (await grab(["-i", file, "-map", "0:v:0", "-update", "1"], path.join(dir, "last.jpg"), 60_000));
-    if (!last) throw new Error("最後のコマを取り出せませんでした");
-    return [first, mid, last];
+      if (!fs.existsSync(f)) throw new Error(`${["最初", "途中", "最後"][i]}のコマを取り出せませんでした`);
+      shots.push(fs.readFileSync(f));
+    }
+    return shots;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

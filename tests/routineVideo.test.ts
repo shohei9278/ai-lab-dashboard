@@ -56,6 +56,10 @@ test("ルーティンの動画: 形の決まり（1080×1920・2〜20秒・音�
   assert.match(videoProblems({ ...ok, rotation: -90 }, 1).join(), /回転の印/);
   assert.match(videoProblems({ ...ok, sar: "4:3" }, 1).join(), /画素の縦横の比/);
   assert.deepEqual(videoProblems({ ...ok, rotation: 0, sar: "1:1" }, 1), []);
+  // 画素の形式は yuv420p だけ。長さは20秒ちょうどまで（1コマ超えたら断る。PR #532 の ai-review の指摘）
+  assert.match(videoProblems({ ...ok, pix: "yuv444p" }, 1).join(), /yuv420p にして/);
+  assert.deepEqual(videoProblems({ ...ok, pix: "yuv420p", duration: 20 }, 1), []);
+  assert.match(videoProblems({ ...ok, duration: 20.033 }, 1).join(), /20秒を超えて/);
   // 説明: 版・ツールの印・一言・投稿文の案・台本が要る。台本は録った長さ（40秒・30個）まで受け付ける
   const m = parseRoutineVideoMeta(meta(2));
   assert.ok(typeof m !== "string" && m.script.hook === "あと1段で高値" && m.edit.startsWith("6〜9秒"));
@@ -97,6 +101,7 @@ test("ルーティンの動画: 真ん中の時刻のあとに新しいコマが
     assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", path.join(dir, "list.txt"), "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", f]).status, 0);
     const shots = await videoShots(f, 4);
     assert.equal(shots.length, 3);
+    assert.ok(!shots[0].equals(shots[1]), "途中のコマは、真ん中の時刻に見えている2枚目（青）で、最初（赤）とは違う");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -149,7 +154,7 @@ test("ルーティンの動画: 入れた動画は、同じ版の新作の初投
     assert.ok("problems" in bad2 && /音が入って/.test(bad2.problems.join()));
     const mkv = makeVideo({ ext: "mkv" });
     const bad3 = await acceptRoutineVideo(p, fs.readFileSync(mkv), m, { check: async () => ({ ok: true, issues: [] }) });
-    assert.ok("problems" in bad3 && /mp4 にして/.test(bad3.problems.join()));
+    assert.ok("problems" in bad3 && /mp4 にして|動画として読めません/.test(bad3.problems.join()), "mkv は断る（mp4 系の読み方でしか読まない）");
     const mov = makeVideo({ ext: "mov" });
     const bad4 = await acceptRoutineVideo(p, fs.readFileSync(mov), m, { check: async () => ({ ok: true, issues: [] }) });
     assert.ok("problems" in bad4 && /qt/.test(bad4.problems.join()), "mov（qt）は断る");

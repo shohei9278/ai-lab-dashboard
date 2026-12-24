@@ -74,7 +74,12 @@ if (play.error) throw new Error(play.error);
 const json = stepsFile ? fs.readFileSync(stepsFile, "utf8") : play.json;
 if (json === null) throw new Error('台本（ツールの <script type="application/json" id="lab-play"> か、--steps の JSON）がありません');
 // 録る長さを先に決め、台本はその長さで確かめる（長さを超える台本は、録る前に断る。PR #532 の ai-review の指摘）
-const seconds = Math.min(ROUTINE_RAW_LIMITS.seconds, Math.max(5, Number(secondsArg) || ROUTINE_RAW_LIMITS.seconds));
+// --seconds は 5〜40 の数（書かなければ40）。範囲の外・数でないときは、録らずに止める（PR #532 の ai-review の指摘）
+const seconds = secondsArg === undefined ? ROUTINE_RAW_LIMITS.seconds : Number(secondsArg);
+if (!Number.isFinite(seconds) || seconds < 5 || seconds > ROUTINE_RAW_LIMITS.seconds) {
+  console.error(`--seconds は 5〜${ROUTINE_RAW_LIMITS.seconds} の数にしてください（${secondsArg}）`);
+  process.exit(1);
+}
 const given = parseGivenPlay(JSON.parse(json), { steps: ROUTINE_RAW_LIMITS.steps, seconds });
 if (typeof given === "string") throw new Error(`台本が使えません: ${given}`);
 const seed = seedArg !== undefined ? Number(seedArg) : given.seed ?? 1;
@@ -87,11 +92,13 @@ console.log(`手順 ${given.steps.length}つ・見積もり ${playSeconds(given.
 const raw = path.join(out, "raw.mp4");
 const r = await renderPlay({ hook: given.hook ?? "（上の一言）", caption: "", steps: given.steps }, play.html.trim(), { fonts: true, images, seed, maxSeconds: seconds, ...(data ? { data: data as unknown[] } : {}) }, title, raw);
 if (r.fallback) console.log(`1コマずつ録れなかったため、ふつうの録り方で録りました: ${r.fallback}`);
+// ふつうの録り方（実時間）では、台本と種が同じでも同じ動きにならないので、入れる動画には使わない（PR #532 の ai-review の指摘）
+if (r.fallback) process.exitCode = 1;
 console.log(`できた手順: ${r.done}つ`);
 for (const f of r.failed) console.log(`できなかった: ${f}`);
 for (const f of r.trimmed ?? []) console.log(`縮めた: ${f}`);
-// できなかった手順・切った手順・縮めた待ちがあれば、録れたとはしない（台本どおりに録れていない動画を、その台本で入れないように。PR #532 の ai-review の指摘）
-if (r.failed.length || r.trimmed?.length) {
+// できなかった手順・切った手順・縮めた待ち・1コマずつ録れなかったときは、録れたとはしない（台本どおりに録れていない動画を、その台本で入れないように。PR #532 の ai-review の指摘）
+if (r.failed.length || r.trimmed?.length || r.fallback) {
   console.log("台本どおりに録れなかったため、この録画は使えません。台本・種・--seconds を直して録り直してください");
   process.exitCode = 1;
 }
