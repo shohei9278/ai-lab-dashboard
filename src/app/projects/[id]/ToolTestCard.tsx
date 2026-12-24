@@ -9,14 +9,14 @@ type Test = { ok: boolean; skipped?: string; errors: string[]; clicked: number; 
 export function ToolTestCard({ id, version, test, author }: { id: number; version: number; test: Test | null; author: { label: string; rewrites: number | null } | null }) {
   const { run, busy, error } = useLoopAction();
   const issues = test && !test.skipped
-    ? [...test.errors, ...(test.clicked > 0 && !test.changed ? ["押しても画面が変わらない"] : []), ...(test.clicked === 0 ? ["押せる所が見つからない"] : []), ...(test.overflow ? ["スマホ幅で横にはみ出している"] : []), ...(test.clicked > 0 && test.used === false ? ["操作しても「使った」と数えられない（計測に届かない）"] : []), ...(test.keyIssues ?? []), ...(test.fps && !test.fps.ok ? [test.fps.error !== undefined ? `3D の描く速さを測れなかった（${test.fps.error}）` : `3D の描画が重い（GPU のないテストのブラウザで1秒に${test.fps.value}コマ。宣伝の動画がカクカクになる）`] : []), ...(test.noWebgl && !test.noWebgl.ok ? [`WebGL を使えない端末で開くと止まる（${test.noWebgl.errors.join(" / ")}）`] : [])]
+    ? [...test.errors, ...(test.clicked > 0 && !test.changed ? ["押しても画面が変わらない"] : []), ...(test.clicked === 0 ? ["押せる所が見つからない"] : []), ...(test.overflow ? ["スマホ幅で横にはみ出している"] : []), ...(test.clicked > 0 && test.used === false ? ["操作しても「使った」と数えられない（計測に届かない）"] : []), ...(test.keyIssues ?? []), ...(test.noWebgl && !test.noWebgl.ok ? [`WebGL を使えない端末で開くと止まる（${test.noWebgl.errors.join(" / ")}）`] : [])]
     : [];
   return (
     <section className="card space-y-3 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="font-bold">ブラウザでの自動テスト（第{version}版）</h2>
-          <p className="text-xs text-muted">スマホの画面幅でツールを開き、入力欄に値を入れて、ボタンなどを順に押します。エラー・結果が出ない・横へのはみ出しがないか、操作が「使った」と数えられるか、キーでも遊べるツールはページに埋め込んだPCの画面でキーが効くか、3D のツールは描く速さが足りるか、WebGL を使えない端末で開いても止まらないかを確かめます。</p>
+          <p className="text-xs text-muted">スマホの画面幅でツールを開き、入力欄に値を入れて、ボタンなどを順に押します。エラー・結果が出ない・横へのはみ出しがないか、操作が「使った」と数えられるか、キーでも遊べるツールはページに埋め込んだPCの画面でキーが効くか、3D のツールは描く速さ（記録だけ）、WebGL を使えない端末で開いても止まらないかを確かめます。</p>
           <p className="mt-1 text-sm">
             コードを書いたAI: <b>{author?.label ?? "記録なし"}</b>
             {author && <span className="ml-1 text-xs text-ink-2">（チェックやテストで書き直した回数 {author.rewrites ?? 0}回）</span>}
@@ -36,6 +36,8 @@ export function ToolTestCard({ id, version, test, author }: { id: number; versio
               <span className="ml-2 text-xs text-muted">{test.clicked}か所を操作・{jstDateTime(test.at)}</span>
             </div>
             {issues.length > 0 && <ul className="list-disc space-y-0.5 pl-5 text-xs text-ink-2">{issues.map((x) => <li key={x}>{x}</li>)}</ul>}
+            {/* 3D の描く速さは記録だけ（問題には数えず、直す AI にも渡さない。toolTest.ts の TOOL_MIN_FPS。12/24 に運営者が決めた） */}
+            {test.fps && <p className="text-xs text-muted">記録: 3D の描く速さ {test.fps.error !== undefined ? `測れなかった（${test.fps.error}）` : `1秒に${test.fps.value}コマ`}（GPU のないテストのブラウザ。スマホでは速くなるので、直しには使いません）</p>}
             {test.firstShotError && <p className="text-xs text-ink-2">何も押す前の1画面を撮れませんでした（一覧のカードとシェア画像はイラストのままになります）: {test.firstShotError}</p>}
           </div>
           {test.screenshot && (
