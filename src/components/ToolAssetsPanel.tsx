@@ -83,7 +83,14 @@ export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border 
         <div className="flex flex-wrap items-center gap-2">
           <input
             value={name}
-            onChange={(e) => { setName(e.target.value.trim()); setMsg(null); }}
+            onChange={(e) => {
+              const v = e.target.value.trim();
+              setName(v);
+              setMsg(null);
+              // 入っている画像の名前なら、その種類を初めの選択にする（見本の差し替えのつもりで、公開の置き場に置かないように。PR #533 の ai-review の指摘）
+              const hit = assets.find((a) => a.name === v);
+              if (hit) setKind(hit.kind);
+            }}
             placeholder="名前（例: night）"
             aria-label="画像の名前"
             className="w-36 rounded-lg border border-line bg-surface px-2 py-1.5"
@@ -122,6 +129,7 @@ export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border 
         </div>
       </div>
       {name && !valid && <p className="mt-1 text-xs text-ink-2">名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください（例: night, depth）</p>}
+      {same?.kind === "ref" && kind === "asset" && <p className="mt-1 text-xs text-ink-2" role="status">見本「{name}」を素材として入れ直すと、入れる画像は公開用の置き場に置かれ、公開されます（あとで見本に戻しても、置いた画像は消えません）。</p>}
       {full && <p className="mt-1 text-xs text-ink-2">{TOOL_ASSET_KIND_LABEL[kind]}は{MAX[kind].count}枚までです。いらないものを外してから入れてください。</p>}
       {msg && <p className="mt-1 text-xs text-ink-2" role="status">{msg}</p>}
       <BusyNote busy={busy} error={error} />

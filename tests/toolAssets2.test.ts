@@ -150,8 +150,8 @@ test("依頼文: 人が手元で作るときは、画面で見る案内にする
 test("設計書: API の AI には入れた画像を見せ、ルーティンの依頼文には取り方を書く", async () => {
   const id = addProject();
   await addToolAsset(id, "dome", PNG.toString("base64"), { kind: "ref", note: "質感の目標" });
-  const own = await toolVisionImages(id);
-  assert.deepEqual(own.images.map((x) => [x.name, x.kind, x.type]), [["dome", "ref", "image/png"]]);
+  const own = await toolVisionImages(id, { shrink: async () => JPG });
+  assert.deepEqual(own.images.map((x) => [x.name, x.kind, x.type]), [["dome", "ref", "image/jpeg"]]);
   const c = ownAssetContent(own);
   assert.match((c[0] as { text: string }).text, /運営者がこの作品に入れた画像/);
   assert.match((c[1] as { text: string }).text, /見本「dome」（使い道: <asset_note>質感の目標<\/asset_note>）/);
@@ -163,6 +163,24 @@ test("設計書: API の AI には入れた画像を見せ、ルーティンの�
   const t = designRequestText(j);
   assert.match(t, /## 運営者が入れた画像（書く前に、全部を取って目で見る）\n- dome（見本・使い道: 質感の目標）/);
   assert.match(t, /api\/design-jobs\/9\?file=assets/);
+});
+
+test("AI に見せる画像: どれも読み直して JPEG にし、壊れた画像だけを飛ばす", async () => {
+  const id = addProject();
+  saveToolAsset(id, "good", URL1, "image/jpeg", 6, { kind: "asset" });
+  saveToolAsset(id, "broken", URL1.replace("bg-", "x-"), "image/jpeg", 6, { kind: "asset" });
+  const ok = (async (url: string) => new Response(new Uint8Array(url.includes("/x-") ? Buffer.from([0xff, 0xd8, 0xff, 0, 0]) : JPG))) as unknown as typeof fetch;
+  const read = async (b: Buffer) => { if (b.length < JPG.length) throw new Error("読めない"); return JPG; };
+  const got = await toolVisionImages(id, { fetchImpl: ok, shrink: read });
+  assert.deepEqual([got.images.map((x) => x.name), got.skipped], [["good"], ["broken"]]);
+});
+
+test("AI に見せる画像: 本物の ffmpeg で、先頭だけ正しい壊れた画像を断る", async () => {
+  const id = addProject();
+  const bad = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 7)]);
+  fs.writeFileSync(path.join(dataDir("tool-refs", `p${id}`), "bad-0123456789.png"), bad);
+  saveToolAsset(id, "bad", "", "image/png", bad.length, { kind: "ref", file: "bad-0123456789.png" });
+  assert.deepEqual(await toolVisionImages(id), { images: [], skipped: ["bad"] });
 });
 
 test("AI に見せる画像: 大きい画像は縮め、読めないものは飛ばし、見本を先に並べる", async () => {
@@ -180,7 +198,7 @@ test("AI に見せる画像: 大きい画像は縮め、読めないものは飛
   assert.deepEqual(await toolVisionImages(id, { fetchImpl: down, shrink: async () => { throw new Error("x"); } }), { images: [], skipped: ["z_ref", "a_asset"] });
   // 種類で絞る
   const ok = (async () => new Response(new Uint8Array(JPG))) as unknown as typeof fetch;
-  assert.deepEqual((await toolVisionImages(id, { kinds: ["asset"], fetchImpl: ok })).images.map((x) => x.name), ["a_asset"]);
+  assert.deepEqual((await toolVisionImages(id, { kinds: ["asset"], fetchImpl: ok, shrink: async () => JPG })).images.map((x) => x.name), ["a_asset"]);
   // 全部の量に収まらないものは、名前順で黙って落とさず、skipped に残す
   const tight = await toolVisionImages(id, { fetchImpl: ok, shrink: async () => JPG, budget: JPG.length });
   assert.deepEqual([tight.images.map((x) => x.name), tight.skipped], [["z_ref"], ["a_asset"]]);
@@ -219,7 +237,15 @@ test("見た目のチェック: 見本を最後に並べて聞き、届き方を
     assert.deepEqual(gaps, [OWN_GAP]);
     assert.match(system, /own: 作品の画面を、最後に並べた「この作品の見本」/);
     assert.match(JSON.stringify(content), /この作品の見本.*見本「dome」/);
-    assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").get(id) as { message: string }).message, /運営者の見本（dome）への届き方 0\/2（見せていない見本: spill）/);
+    const last = () => (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").get(id) as { message: string }).message;
+    assert.match(last(), /運営者の見本（dome）への届き方 0\/2（見せていない見本: spill）/);
+    // 見本が1枚も読めなかったときも、比べられなかったことを残す
+    await checkLook(getProject(id)!, 1, { ...deps, own: async () => ({ images: [], skipped: ["dome", "spill"] }) });
+    assert.match(last(), /運営者の見本（dome・spill）とは比べられなかった/);
+    // AI に断られて見本を外して聞き直したときも、残す
+    let n = 0;
+    await checkLook(getProject(id)!, 1, { ...deps, call: (async () => { if (n++ === 0) throw new Error("画像が大きすぎる"); return JSON.stringify({ ...SCORES, hero: 3 }); }) as unknown as LookDeps["call"] });
+    assert.match(last(), /運営者の見本（dome・spill）とは比べられなかった/);
   } finally {
     if (keep.key === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep.key;
     saveSettings({ killSwitch: keep.s });

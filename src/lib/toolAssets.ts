@@ -173,20 +173,28 @@ async function bodyOfRow(projectId: number, a: ToolAsset, fetchImpl: typeof fetc
   return type ? { type, body } : null;
 }
 
-// AI に見せるときの大きさ: 1枚 1MB を超える画像は、縮めた JPEG にする。案件の画像は全部で 8MB まで（base64 にすると約1.33倍。見本の棚の画像などと合わせても、画像の API の1回の上限 32MB に収める。PR #533 の ai-review の指摘）
+// AI に見せる画像は、どれも ffmpeg で一度読み直して JPEG にする（先頭だけ正しく途中が壊れた画像を、AI に送る前に見つけるため。PR #533 の ai-review の指摘）
+// 長い辺 1568px で 1MB を超えたら、1024px で縮め直す。案件の画像は全部で 8MB まで（base64 にすると約1.33倍。見本の棚の画像などと合わせても、画像の API の1回の上限 32MB に収める）
 const VISION_ONE = 1_000_000;
 const VISION_TOTAL = 8_000_000;
-function shrinkJpeg(b: Buffer): Promise<Buffer> {
+function toJpeg(b: Buffer, edge: number, q: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = spawn("ffmpeg", ["-loglevel", "error", "-i", "pipe:0", "-vf", "scale='min(1568,iw)':'min(1568,ih)':force_original_aspect_ratio=decrease", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "pipe:1"]);
+    const child = spawn("ffmpeg", ["-loglevel", "error", "-xerror", "-i", "pipe:0", "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease`, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", String(q), "pipe:1"]);
     const out: Buffer[] = [];
+    let err = "";
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("ffmpeg が時間内に終わりませんでした")); }, 30_000);
     child.stdout.on("data", (d: Buffer) => out.push(d));
+    child.stderr.on("data", (d: Buffer) => { err += d.toString(); });
     child.on("error", (e) => { clearTimeout(timer); reject(e); });
-    child.on("close", (code) => { clearTimeout(timer); if (code === 0 && out.length) resolve(Buffer.concat(out)); else reject(new Error(`ffmpeg が失敗しました（${code}）`)); });
+    // 読めないところがあれば（終わりのコードが0でも、エラーの文が出たら）断る
+    child.on("close", (code) => { clearTimeout(timer); if (code === 0 && out.length && !err.trim()) resolve(Buffer.concat(out)); else reject(new Error(`画像を読めませんでした（${code}）${err.slice(0, 120)}`)); });
     child.stdin.on("error", () => {});
     child.stdin.end(b);
   });
+}
+async function visionJpeg(b: Buffer): Promise<Buffer> {
+  const first = await toJpeg(b, 1568, 3);
+  return first.length <= VISION_ONE ? first : toJpeg(b, 1024, 6);
 }
 
 // AI に見せる画像（設計書を書く AI・見た目のチェック）。見本を先に、全部を並べる。読めない・縮められない・量に収まらないものは skipped に名前を残す（黙って落とさない。PR #533 の ai-review の指摘）
@@ -199,14 +207,10 @@ export async function toolVisionImages(projectId: number, o: { kinds?: ToolAsset
   let used = 0;
   for (const a of rows) {
     const got = await bodyOfRow(projectId, a, o.fetchImpl).catch(() => null);
-    let pic: AssetBody | null = got;
-    if (got && got.body.length > VISION_ONE) {
-      const small = await (o.shrink ?? shrinkJpeg)(got.body).catch(() => null);
-      pic = small && small.length <= VISION_ONE && sniffImage(small) === "image/jpeg" ? { type: "image/jpeg", body: small } : null;
-    }
-    if (!pic || used + pic.body.length > (o.budget ?? VISION_TOTAL)) { skipped.push(a.name); continue; }
-    used += pic.body.length;
-    images.push({ name: a.name, kind: a.kind, note: a.note, ...pic });
+    const jpg = got ? await (o.shrink ?? visionJpeg)(got.body).catch(() => null) : null;
+    if (!jpg || sniffImage(jpg) !== "image/jpeg" || used + jpg.length > (o.budget ?? VISION_TOTAL)) { skipped.push(a.name); continue; }
+    used += jpg.length;
+    images.push({ name: a.name, kind: a.kind, note: a.note, type: "image/jpeg", body: jpg });
   }
   return { images, skipped };
 }

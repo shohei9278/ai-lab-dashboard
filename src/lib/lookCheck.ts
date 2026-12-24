@@ -250,6 +250,14 @@ const mediaType = (b: Buffer) => (b[0] === 0xff ? "image/jpeg" as const : "image
 const shelfFor = (p: ProjectRow): PickedRef[] => (p.aim === "spread" && p.kind === "tool" ? gameRefImages(gameRefsFor(p)) : []);
 // motions: 選んだ見本の、動きの連続8コマ
 const motionsFor = (p: ProjectRow): PickedMotion[] => (p.aim === "spread" && p.kind === "tool" ? gameRefMotions(gameRefsFor(p)) : []);
+// 運営者の見本と比べた記録。比べられた見本がなくても（全部読めない・AI に断られて外して聞き直した）、比べられなかった見本の名前を残す（PR #533 の ai-review の指摘）
+const ownLine = (shown: VisionSet["images"], set: VisionSet, own: number | null | undefined) => {
+  const all = [...set.images.map((x) => x.name), ...set.skipped];
+  if (!all.length) return "";
+  if (!shown.length) return `・運営者の見本（${all.join("・")}）とは比べられなかった`;
+  const left = all.filter((n) => !shown.some((x) => x.name === n));
+  return `・運営者の見本（${shown.map((x) => x.name).join("・")}）への届き方 ${own === null || own === undefined ? "比べられない" : `${own}/2`}${left.length ? `（見せていない見本: ${left.join("・")}）` : ""}`;
+};
 // own: 運営者がこの案件に入れた見本（全部。量に収まらないものは名前を記録に残す）
 const ownFor = (p: ProjectRow): Promise<VisionSet> => (p.deep ? toolVisionImages(p.id, { kinds: ["ref"] }) : Promise.resolve({ images: [], skipped: [] }));
 export type LookDeps = { images: typeof lookImages; call: typeof callClaude; refs: typeof refImagesFor; shelf: typeof shelfFor; motions: typeof motionsFor; own: typeof ownFor };
@@ -316,7 +324,7 @@ export async function checkLook(p: ProjectRow, version: number, deps: Partial<Lo
     }
     const gaps = lookGaps(look);
     db().prepare("UPDATE lp_versions SET look = ? WHERE project_id = ? AND version = ?").run(JSON.stringify({ ...look, gaps, at: new Date().toISOString() }), p.id, version);
-    logEvent(p.id, "ai", "look-check", `第${version}版の遊んでいる画面を見ました: 画面の使い方 ${look.scores.full === null ? "分からない" : `${look.scores.full}/3`}${typeof look.hero === "number" ? `・いちばん大きく見えるものの作り込み ${look.hero}/3` : ""}${ref.length ? `・話題作と比べた仕上がり ${look.ref === null ? "比べられない" : `${look.ref}/2`}` : ""}${look.cmp ? cmpLine(look.cmp, shelfRefs.map((x) => x.id)) : ""}${own.length ? `・運営者の見本（${own.map((x) => x.name).join("・")}）への届き方 ${look.own === null || look.own === undefined ? "比べられない" : `${look.own}/2`}${ownSet.skipped.length ? `（見せていない見本: ${ownSet.skipped.join("・")}）` : ""}` : ""}${look.motion ? motionLine(look.motion) : ""}${gaps.length ? "。足りない所があります" : ""}`);
+    logEvent(p.id, "ai", "look-check", `第${version}版の遊んでいる画面を見ました: 画面の使い方 ${look.scores.full === null ? "分からない" : `${look.scores.full}/3`}${typeof look.hero === "number" ? `・いちばん大きく見えるものの作り込み ${look.hero}/3` : ""}${ref.length ? `・話題作と比べた仕上がり ${look.ref === null ? "比べられない" : `${look.ref}/2`}` : ""}${look.cmp ? cmpLine(look.cmp, shelfRefs.map((x) => x.id)) : ""}${ownLine(own, ownSet, look.own)}${look.motion ? motionLine(look.motion) : ""}${gaps.length ? "。足りない所があります" : ""}`);
     return gaps;
   } catch (e) {
     if (!(e instanceof GuardError)) logEvent(p.id, "system", "look-check", `遊んでいる画面を確かめられませんでした（公開は止めません）: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
