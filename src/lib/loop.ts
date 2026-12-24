@@ -1463,7 +1463,7 @@ function imagesNote(projectId: number, routine = false): string {
   if (!all.length) return none;
   // 作る側が画像を見ずに作らないように（#116 で、見本の写真を入れたのに、作る側は名前しか知らず、描き方が変わらなかった。12/24）
   const how = routine
-    ? "画像そのものは、開発待ちの `?file=assets`（一覧）と `?file=asset&name=名前`（画像）で取れます"
+    ? "画像そのものは、開発待ちの `?file=assets`（一覧）と `?file=asset&name=名前&id=一覧のid`（画像。取る間に差し替わっていたら 409 になるので、一覧を取り直す）で取れます"
     : "画像は、案件の画面か開発のカードの「画像（素材と見本）」で開いて見られます（保存して手元で使う）";
   const look = `### 作る前に、全部の画像を目で見る
 ${how}。名前と使い道だけで作らず、取った画像を開いて、構図・光・質感・色を確かめてから作ります。${refs.length ? `

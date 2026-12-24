@@ -179,7 +179,10 @@ const VISION_ONE = 1_000_000;
 const VISION_TOTAL = 8_000_000;
 function toJpeg(b: Buffer, edge: number, q: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = spawn("ffmpeg", ["-loglevel", "error", "-xerror", "-i", "pipe:0", "-vf", `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease`, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", String(q), "pipe:1"]);
+    // 透明な所は、灰色の背景に重ねてから JPEG にする（透明のまま JPEG にすると、透明な所が元の色で描かれ、形が見誤られる。PR #533 の ai-review の指摘）
+    const fit = `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease,format=rgba`;
+    const graph = `[0:v]${fit},split[a][b];[a]drawbox=c=0x808080@1:t=fill[bg];[bg][b]overlay=format=auto,format=yuvj420p`;
+    const child = spawn("ffmpeg", ["-loglevel", "error", "-xerror", "-i", "pipe:0", "-filter_complex", graph, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", String(q), "pipe:1"]);
     const out: Buffer[] = [];
     let err = "";
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("ffmpeg が時間内に終わりませんでした")); }, 30_000);
@@ -219,14 +222,19 @@ export async function toolVisionImages(projectId: number, o: { kinds?: ToolAsset
 export const visionAssetLabel = (a: Pick<VisionAsset, "name" | "kind" | "note">) => `${TOOL_ASSET_KIND_LABEL[a.kind]}「${a.name}」${a.note ? `（使い道: <asset_note>${a.note.replace(/</g, "＜")}</asset_note>）` : ""}`;
 
 // 入口（ツールと設計書のルーティン・運営者の画面）で、画像の一覧と画像そのものを返す
-// ?file=assets: 一覧の JSON / ?file=asset&name=名前: 画像そのもの（ダッシュボードの上で開かないよう、添付として返す）。どちらでもなければ null
+// ?file=assets: 一覧の JSON / ?file=asset&name=名前&id=中身の印: 画像そのもの（id は省いてもよい。ダッシュボードの上で開かないよう、添付として返す）。どちらでもなければ null
 export async function assetsResponse(projectId: number, url: URL, fetchImpl: typeof fetch = fetch): Promise<Response | null> {
   const file = url.searchParams.get("file");
   if (file === "assets") return Response.json(toolAssetList(projectId), { headers: { "Cache-Control": "no-store" } });
   if (file !== "asset") return null;
   const name = url.searchParams.get("name") ?? "";
   if (!TOOL_IMAGE_NAME.test(name)) return new Response("Bad request", { status: 400 });
-  const got = await toolAssetBody(projectId, name, fetchImpl);
+  // id（一覧の中身の印）を付けたときは、その版でなければ 409 を返す（一覧を取ってから画像を取る間に差し替わったら、一覧を取り直してもらう。PR #533 の ai-review の指摘）
+  const row = toolAssets(projectId).find((a) => a.name === name);
+  if (!row) return new Response("Not found", { status: 404 });
+  const want = url.searchParams.get("id");
+  if (want !== null && want !== hashOf(row)) return new Response("一覧を取ったあとに画像が差し替わりました。?file=assets を取り直してください", { status: 409, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  const got = await bodyOfRow(projectId, row, fetchImpl);
   if (!got) return new Response("Not found", { status: 404 });
   return new Response(new Uint8Array(got.body), { headers: { "Content-Type": got.type, "Content-Disposition": `attachment; filename="${name}.${EXT[got.type]}"`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
 }

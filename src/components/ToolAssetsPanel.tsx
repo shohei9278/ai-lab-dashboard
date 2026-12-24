@@ -25,13 +25,16 @@ const KIND_NOTE: Record<ToolAssetKind, string> = {
 export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border border-line p-3" }: { projectId: number; assets: PanelAsset[]; frame?: string }) {
   const { run, busy, error } = useLoopAction();
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<ToolAssetKind>("asset");
+  // 選んだ種類と、選んだときの名前。名前が入っている画像とちょうど同じで、その名前のまま選び直していなければ、その画像の種類を使う
+  // （入力の途中で別の画像の名前を通っても、選んだ種類を書き換えない。PR #533 の ai-review の指摘）
+  const [chosen, setChosen] = useState<{ kind: ToolAssetKind; at: string | null }>({ kind: "asset", at: null });
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   // 種類の選択肢の組の名前（同じ画面に欄が2つあっても、選択が混ざらないように）
   const group = useId();
   const valid = TOOL_IMAGE_NAME.test(name);
   const same = assets.find((a) => a.name === name);
+  const kind: ToolAssetKind = same && chosen.at !== name ? same.kind : chosen.kind;
   const ofKind = (k: ToolAssetKind) => assets.filter((a) => a.kind === k);
   const total = ofKind("asset").reduce((s, a) => s + a.bytes, 0);
   const full = ofKind(kind).filter((a) => a.name !== name).length >= MAX[kind].count;
@@ -74,7 +77,7 @@ export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border 
         <div className="flex flex-wrap gap-3 text-sm" role="radiogroup" aria-label="入れる画像の種類">
           {KINDS.map((k) => (
             <label key={k} className="flex items-center gap-1">
-              <input type="radio" name={group} checked={kind === k} onChange={() => { setKind(k); setMsg(null); }} />
+              <input type="radio" name={group} checked={kind === k} onChange={() => { setChosen({ kind: k, at: name }); setMsg(null); }} />
               {TOOL_ASSET_KIND_LABEL[k]}
             </label>
           ))}
@@ -83,14 +86,7 @@ export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border 
         <div className="flex flex-wrap items-center gap-2">
           <input
             value={name}
-            onChange={(e) => {
-              const v = e.target.value.trim();
-              setName(v);
-              setMsg(null);
-              // 入っている画像の名前なら、その種類を初めの選択にする（見本の差し替えのつもりで、公開の置き場に置かないように。PR #533 の ai-review の指摘）
-              const hit = assets.find((a) => a.name === v);
-              if (hit) setKind(hit.kind);
-            }}
+            onChange={(e) => { setName(e.target.value.trim()); setMsg(null); }}
             placeholder="名前（例: night）"
             aria-label="画像の名前"
             className="w-36 rounded-lg border border-line bg-surface px-2 py-1.5"

@@ -2,6 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { dataDir, db, getSettings, saveSettings } from "../src/lib/db";
 import { devRequestText, getProject, ownAssetContent } from "../src/lib/loop";
@@ -23,6 +24,8 @@ const LAB = "x".repeat(40);
 const addProject = (deep = 1) => Number(db().prepare(
   "INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep, aim) VALUES ('コップ', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', ?, 'spread')",
 ).run(deep).lastInsertRowid);
+// 本物の ffmpeg を使うテストは、ffmpeg がない所では飛ばす（routineVideo.test.ts と同じ）
+const noFfmpeg = spawnSync("ffmpeg", ["-version"]).status !== 0;
 const refFiles = (id: number) => fs.readdirSync(dataDir("tool-refs", `p${id}`));
 
 test("見本: 公開せずデータの場所に置き、ツールには渡さない。種類ごとの枚数・大きさ・素材の合計を確かめる", async () => {
@@ -104,6 +107,10 @@ test("入口: 一覧と画像そのものを返す（素材は置き場から取
   assert.equal((await assetsResponse(id, u("file=asset&name=none")))!.status, 404);
   assert.equal((await assetsResponse(id, u("file=asset&name=../x")))!.status, 400);
   assert.equal(await assetsResponse(id, u("file=request")), null);
+  // 一覧の id を付けて取るとき、版が違えば 409（一覧を取り直してもらう）
+  const cur = list[1].id;
+  assert.equal((await assetsResponse(id, u(`file=asset&name=dome&id=${cur}`)))!.status, 200);
+  assert.equal((await assetsResponse(id, u("file=asset&name=dome&id=0000000000")))!.status, 409);
   // 中身の印は、同じ名前・形式・大きさで差し替えても変わる
   const before = list[1].id;
   await addToolAsset(id, "dome", Buffer.from([...PNG.subarray(0, 8), 9, 9, 9, 9]).toString("base64"), { kind: "ref", note: "目標" });
@@ -129,7 +136,7 @@ test("ツールのルーティンの入口: 合言葉がなければ読めず、
     // 依頼文に、見本と、取り方・見比べ方を書く
     const req = await (await get("file=request", `Bearer ${LAB}`)).text();
     assert.match(req, /### 見本（作る側が見て寄せる目標。公開しない。ツールからは読めない・画面に貼らない）\n- dome: image\/png/);
-    assert.match(req, /`\?file=asset&name=名前`/);
+    assert.match(req, /`\?file=asset&name=名前&id=一覧のid`/);
     assert.match(req, /見本と並べて見比べます/);
     assert.doesNotMatch(req, /window\.labAssets\.images\.dome/);
   } finally {
@@ -175,7 +182,22 @@ test("AI に見せる画像: どれも読み直して JPEG にし、壊れた画
   assert.deepEqual([got.images.map((x) => x.name), got.skipped], [["good"], ["broken"]]);
 });
 
-test("AI に見せる画像: 本物の ffmpeg で、先頭だけ正しい壊れた画像を断る", async () => {
+test("AI に見せる画像: 本物の ffmpeg で、透明な所を灰色の背景に重ねて JPEG にする", { skip: noFfmpeg }, async () => {
+  const id = addProject();
+  const dir = dataDir("tool-refs", `p${id}`);
+  const png = path.join(dir, "clear-0123456789.png");
+  // 全部が透明な、64x64 の PNG
+  const made = spawnSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black@0.0:s=64x64,format=rgba", "-frames:v", "1", png]);
+  assert.equal(made.status, 0, String(made.stderr));
+  saveToolAsset(id, "clear", "", "image/png", fs.statSync(png).size, { kind: "ref", file: "clear-0123456789.png" });
+  const got = await toolVisionImages(id);
+  assert.deepEqual([got.images.map((x) => [x.name, x.type]), got.skipped], [[["clear", "image/jpeg"]], []]);
+  const gray = spawnSync("ffmpeg", ["-loglevel", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { input: got.images[0].body });
+  const mid = gray.stdout[32 * 64 + 32];
+  assert.ok(mid > 100 && mid < 156, `透明な所が灰色でない（${mid}）`);
+});
+
+test("AI に見せる画像: 本物の ffmpeg で、先頭だけ正しい壊れた画像を断る", { skip: noFfmpeg }, async () => {
   const id = addProject();
   const bad = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 7)]);
   fs.writeFileSync(path.join(dataDir("tool-refs", `p${id}`), "bad-0123456789.png"), bad);

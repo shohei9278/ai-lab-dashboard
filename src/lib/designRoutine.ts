@@ -103,7 +103,7 @@ function ownAssetsText(j: DesignJob): string {
 
 ## 運営者が入れた画像（書く前に、全部を取って目で見る）
 ${a.map((x) => `- ${x.name}（${TOOL_ASSET_KIND_LABEL[x.kind]}${x.note ? `・使い道: ${x.note}` : ""}）`).join("\n")}
-- 一覧は \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=assets\`、画像そのものは \`?file=asset&name=名前\` で取れます（ほかの呼び出しと同じく、合言葉と合い札を付ける）
+- 一覧は \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=assets\`、画像そのものは \`?file=asset&name=名前&id=一覧のid\` で取れます（取る間に差し替わっていたら 409 になるので、一覧を取り直す）（ほかの呼び出しと同じく、合言葉と合い札を付ける）
 - 素材は、ツールの中で window.labAssets.images.名前 で使う画像です。見本は見た目の目標で、公開しない・画面に貼らない画像です
 - 設計書の「演出・手ざわり」に、見本と比べた見た目の目標（光・影・素材感・形をどこまで寄せるか）と、素材の使い方を書きます`;
 }

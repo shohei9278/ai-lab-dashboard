@@ -31,7 +31,7 @@
 - 依頼文を読む: `GET $LAB_DASHBOARD_URL/api/design-jobs/<番号>`
 - 結果を入れる: `POST $LAB_DASHBOARD_URL/api/design-jobs/<番号>`（`Content-Type: application/json`）
 - 作ったツールを見直す依頼のときだけ: `GET $LAB_DASHBOARD_URL/api/design-jobs/<番号>?file=page`（公開と同じ枠に入れたページ）・`?file=tool`（ツールの HTML）
-- 運営者が案件に画像（素材と見本）を入れているときは、依頼文の最後に「## 運営者が入れた画像」があります。`GET $LAB_DASHBOARD_URL/api/design-jobs/<番号>?file=assets`（一覧の JSON）と `?file=asset&name=名前`（画像そのもの）で全部を取り、目で見てから書きます（12/24。docs/design-tool-assets-2.md）
+- 運営者が案件に画像（素材と見本）を入れているときは、依頼文の最後に「## 運営者が入れた画像」があります。`GET $LAB_DASHBOARD_URL/api/design-jobs/<番号>?file=assets`（一覧の JSON）と `?file=asset&name=名前&id=一覧のid`（画像そのもの。取る間に差し替わっていたら 409 なので、一覧を取り直す）で全部を取り、目で見てから書きます（12/24。docs/design-tool-assets-2.md）
 
 ### 進め方
 1. 依頼文を読みます。依頼文の最初に、設計書を書く依頼か、作ったツールを見直す依頼かが書いてあります
