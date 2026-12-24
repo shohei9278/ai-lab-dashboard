@@ -1,6 +1,7 @@
 import { approvedDeepData, getProject, type Lp } from "@/lib/loop";
 import { isOwner } from "@/lib/viewer";
 import { toolHtmlForFix } from "@/lib/toolAi";
+import { assetsResponse } from "@/lib/toolAssets";
 
 // じっくり案件を Claude Code で作る・直すときに使う、承認したデータ（JSON）と今のツールのHTML（運営者だけ）
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -8,7 +9,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const { id } = await params;
   const p = getProject(Number(id));
   if (!p) return new Response("Not found", { status: 404 });
-  const file = new URL(req.url).searchParams.get("file");
+  const url = new URL(req.url);
+  const file = url.searchParams.get("file");
+  // 入れた画像（素材と見本）。見本は公開していないので、運営者の画面ではここから見る
+  const assets = await assetsResponse(p.id, url);
+  if (assets) return assets;
   if (file === "data") {
     const d = approvedDeepData(p.id);
     if (!d) return new Response("Not found", { status: 404 });

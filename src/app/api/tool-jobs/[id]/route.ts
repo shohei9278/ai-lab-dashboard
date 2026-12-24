@@ -5,11 +5,12 @@ import { labTokenOk } from "@/lib/toolRoutine";
 import { toolHtmlForFix } from "@/lib/toolAi";
 import { toolPageOf } from "@/lib/toolPage";
 import { toolHashOf } from "@/lib/routineVideo";
+import { assetsResponse } from "@/lib/toolAssets";
 
 // 案件のツールを作るルーティン（クラウドの Claude Code）専用の入口（toolRoutine.ts・docs/routine-tool-build.md）
 // 合言葉（LAB_TOOL_TOKEN）を Authorization: Bearer で送ったときだけ使える。[id] は開発待ちの番号
 // できるのは、開発待ちの依頼文・データ・今のツールを読むことと、作ったツールを入れることと、入れたあとの様子を見ることだけ
-// GET ?file=request（依頼文）/ data（承認したデータの JSON）/ tool（今のツールの HTML）/ lab-page（今の紹介ページの文と見た目の JSON）/ page（今のまわりのページの HTML）/ prototype（設計書のルーティンの試作の HTML）/ status（開発待ちと案件の様子）
+// GET ?file=request（依頼文）/ assets（素材と見本の一覧）/ asset&name=名前（画像そのもの）/ data（承認したデータの JSON）/ tool（今のツールの HTML）/ lab-page（今の紹介ページの文と見た目の JSON）/ page（今のまわりのページの HTML）/ prototype（設計書のルーティンの試作の HTML）/ status（開発待ちと案件の様子）
 // POST {"html": "...", "page": "..."}: ツールを入れる（page はツールのまわりのページ。依頼文で要るとした案件では必ず添える。紹介ページの文と見た目の lab-page も必ず添える。12/16 に運営者が決めた）。決まりに合わないときは 400 と理由を返す（直して入れ直せる）。入れたら、チェック・紹介ページづくりは裏で進める
 // POST {"design_issue": "..."}: 設計書のとおりでは直せない穴を見つけたとき、ツールの代わりに理由を入れる。設計書のルーティンが直し、直った設計書で作り直しを頼む（1つの案件で1回だけ。loop.ts の designIssueFromRoutine）
 
@@ -26,7 +27,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!a) return new Response("Not found", { status: 404 });
   const p = getProject(a.project_id);
   if (!p) return new Response("Not found", { status: 404 });
-  const file = new URL(req.url).searchParams.get("file");
+  const url = new URL(req.url);
+  const file = url.searchParams.get("file");
+  // 素材と見本の一覧（?file=assets）と、画像そのもの（?file=asset&name=名前）。作る側が目で見てから作る（docs/design-tool-assets-2.md）
+  const assets = await assetsResponse(p.id, url);
+  if (assets) return assets;
   if (file === "request") {
     const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null };
     return text(devRequestText(p.id, payload.design ?? "", payload.instruction ?? null, true));

@@ -104,8 +104,18 @@ export function isToolResults(v: unknown): v is string[] {
 // じっくり案件のツールに付ける画像（素材）: 名前 → https の URL
 // 名前は、ツールのコードで window.labAssets.images.名前 と書けるように、英小文字で始まる英小文字・数字・_ の24文字まで
 export type ToolImages = Record<string, string>;
-export const TOOL_IMAGES_MAX = 4;
+// 12/24 に運営者が枠を広げると決めた（4枚では、背景・キャラの表情・入れる物を入れられなかった。docs/design-tool-assets-2.md）
+export const TOOL_IMAGES_MAX = 16;
 export const TOOL_IMAGE_BYTES_MAX = 2 * 1024 * 1024;
+// 素材の合計（遊ぶ人が開いたときの読み込みを重くしないため。ダッシュボードが入れるときに確かめる）
+export const TOOL_IMAGES_TOTAL_MAX = 8 * 1024 * 1024;
+// 見本（作る側が見て寄せる目標にするだけの画像。公開しない。ツールからは読めない）
+export const TOOL_REFS_MAX = 8;
+export const TOOL_REF_BYTES_MAX = 5 * 1024 * 1024;
+export type ToolAssetKind = "asset" | "ref";
+export const TOOL_ASSET_KIND_LABEL: Record<ToolAssetKind, string> = { asset: "素材", ref: "見本" };
+// 入れるときに書く「使い道」の長さ（依頼文にそのまま入る）
+export const TOOL_ASSET_NOTE_MAX = 100;
 export const TOOL_IMAGE_NAME = /^[a-z][a-z0-9_]{0,23}$/;
 // 画像の一覧として正しいものだけを返す（名前の形・https の URL・数の上限。1つでもおかしければ使わない）
 // allowData: 画像そのもの（data: の URL）も受け付ける（手元で Claude Code が確かめる play-check だけ。公開する版には入れない）

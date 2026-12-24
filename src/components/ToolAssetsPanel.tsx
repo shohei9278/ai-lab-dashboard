@@ -1,0 +1,134 @@
+"use client";
+
+import { useId, useState } from "react";
+import { BusyNote, useLoopAction } from "./LoopAction";
+import {
+  TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, TOOL_REFS_MAX, TOOL_REF_BYTES_MAX,
+  type ToolAssetKind,
+} from "../../lp-site/src/lp/content";
+
+export type PanelAsset = { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null };
+
+// じっくり案件のツールに付ける画像（開発のカードと案件の画面の両方に置く。12/24。docs/design-tool-assets-2.md）
+// - 素材: ツールの中で使う画像。公開する。ツールでは window.labAssets.images.名前 で読む
+// - 見本: 作る側が見て寄せる目標にするだけの画像。公開しない（見本の絵は、運営者だけが読める入口から出す）
+// 入れた素材は、このあとツールを入れた版から使われる。見本は、次に作る・直すときから作る側に見せる
+const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)}MB`;
+const KINDS: ToolAssetKind[] = ["asset", "ref"];
+const MAX: Record<ToolAssetKind, { count: number; bytes: number }> = { asset: { count: TOOL_IMAGES_MAX, bytes: TOOL_IMAGE_BYTES_MAX }, ref: { count: TOOL_REFS_MAX, bytes: TOOL_REF_BYTES_MAX } };
+const KIND_NOTE: Record<ToolAssetKind, string> = {
+  asset: "ツールの中で使う画像（公開します）。ツールでは window.labAssets.images.名前 で読めます",
+  ref: "見た目の目標にする画像（公開しません）。作る側が見て、遊んでいる画面と見比べて寄せます",
+};
+
+// frame: 囲みの見た目（開発のカードの中では細い枠、案件の画面では1枚のカード）
+export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border border-line p-3" }: { projectId: number; assets: PanelAsset[]; frame?: string }) {
+  const { run, busy, error } = useLoopAction();
+  const [name, setName] = useState("");
+  // 選んだ種類と、選んだときの名前。名前が入っている画像とちょうど同じで、その名前のまま選び直していなければ、その画像の種類を使う
+  // （入力の途中で別の画像の名前を通っても、選んだ種類を書き換えない。PR #533 の ai-review の指摘）
+  const [chosen, setChosen] = useState<{ kind: ToolAssetKind; at: string | null }>({ kind: "asset", at: null });
+  const [note, setNote] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  // 種類の選択肢の組の名前（同じ画面に欄が2つあっても、選択が混ざらないように）
+  const group = useId();
+  const valid = TOOL_IMAGE_NAME.test(name);
+  const same = assets.find((a) => a.name === name);
+  const kind: ToolAssetKind = same && chosen.at !== name ? same.kind : chosen.kind;
+  const ofKind = (k: ToolAssetKind) => assets.filter((a) => a.kind === k);
+  const total = ofKind("asset").reduce((s, a) => s + a.bytes, 0);
+  const full = ofKind(kind).filter((a) => a.name !== name).length >= MAX[kind].count;
+  const src = (a: PanelAsset) => (a.kind === "asset" ? a.url : `/api/dev/${projectId}?file=asset&name=${encodeURIComponent(a.name)}`);
+  return (
+    <div className={frame}>
+      <p className="font-medium">画像（素材と見本）</p>
+      <p className="mt-1 text-xs text-ink-2">
+        名前を付けて入れます（PNG・JPEG・WebP）。素材は{TOOL_IMAGES_MAX}枚・1枚{MAX.asset.bytes / 1024 / 1024}MB・合計{TOOL_IMAGES_TOTAL_MAX / 1024 / 1024}MBまで、見本は{TOOL_REFS_MAX}枚・1枚{MAX.ref.bytes / 1024 / 1024}MBまで。
+        同じ名前で入れると差し替えます。作る側は、どちらも画像そのものを取って見てから作ります。
+      </p>
+      {KINDS.map((k) => (
+        <div key={k} className="mt-2">
+          <p className="text-xs text-muted">
+            {TOOL_ASSET_KIND_LABEL[k]} {ofKind(k).length}/{MAX[k].count}{k === "asset" ? `・合計 ${mb(total)} / ${TOOL_IMAGES_TOTAL_MAX / 1024 / 1024}MB` : ""}
+          </p>
+          {ofKind(k).length > 0 && (
+            <ul className="mt-1 flex flex-wrap gap-2">
+              {ofKind(k).map((a) => (
+                <li key={a.name} className="flex max-w-full items-center gap-2 rounded-lg border border-line p-1.5 pr-2">
+                  <a href={src(a)} target="_blank" rel="noreferrer" className="shrink-0">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={src(a)} alt="" className="h-12 w-12 rounded object-cover" />
+                  </a>
+                  <span className="min-w-0 leading-tight">
+                    <code className="text-xs">{a.name}</code>
+                    <span className="text-xs text-muted">・{Math.round(a.bytes / 1024)}KB</span>
+                    {a.note && <><br /><span className="break-words text-xs text-ink-2">{a.note}</span></>}
+                  </span>
+                  <button type="button" disabled={!!busy} onClick={() => run("外しています…", { action: "tool-asset-remove", projectId, name: a.name })} className="ml-1 shrink-0 rounded border border-line px-2 py-0.5 text-xs">
+                    外す
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+      <div className="mt-3 space-y-2">
+        <div className="flex flex-wrap gap-3 text-sm" role="radiogroup" aria-label="入れる画像の種類">
+          {KINDS.map((k) => (
+            <label key={k} className="flex items-center gap-1">
+              <input type="radio" name={group} checked={kind === k} onChange={() => { setChosen({ kind: k, at: name }); setMsg(null); }} />
+              {TOOL_ASSET_KIND_LABEL[k]}
+            </label>
+          ))}
+        </div>
+        <p className="text-xs text-ink-2">{KIND_NOTE[kind]}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={name}
+            onChange={(e) => { setName(e.target.value.trim()); setMsg(null); }}
+            placeholder="名前（例: night）"
+            aria-label="画像の名前"
+            className="w-36 rounded-lg border border-line bg-surface px-2 py-1.5"
+          />
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={TOOL_ASSET_NOTE_MAX}
+            placeholder={kind === "ref" ? "使い道（例: 水とガラスの質感の目標）" : "使い道（例: 背景にそのまま使う）"}
+            aria-label="画像の使い道"
+            className="min-w-0 flex-1 basis-48 rounded-lg border border-line bg-surface px-2 py-1.5"
+          />
+          <label className={`rounded-lg border border-line px-3 py-1.5 ${valid && !full && !busy ? "cursor-pointer" : "cursor-not-allowed opacity-50"}`}>
+            {same ? "差し替える" : "画像を入れる"}
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              disabled={!valid || full || !!busy}
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                if (f.size > MAX[kind].bytes) { setMsg(`画像が大きすぎます（${mb(f.size)}。${TOOL_ASSET_KIND_LABEL[kind]}は${MAX[kind].bytes / 1024 / 1024}MB まで）`); return; }
+                const data = await new Promise<string>((ok, ng) => {
+                  const r = new FileReader();
+                  r.onload = () => ok(String(r.result).replace(/^data:[^,]*,/, ""));
+                  r.onerror = () => ng(r.error);
+                  r.readAsDataURL(f);
+                }).catch(() => "");
+                if (!data) { setMsg("画像を読めませんでした"); return; }
+                if (await run("入れています…", { action: "tool-asset", projectId, name, data, kind, note })) { setName(""); setNote(""); setMsg(null); }
+              }}
+            />
+          </label>
+        </div>
+      </div>
+      {name && !valid && <p className="mt-1 text-xs text-ink-2">名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください（例: night, depth）</p>}
+      {same?.kind === "ref" && kind === "asset" && <p className="mt-1 text-xs text-ink-2" role="status">見本「{name}」を素材として入れ直すと、入れる画像は公開用の置き場に置かれ、公開されます（あとで見本に戻しても、置いた画像は消えません）。</p>}
+      {full && <p className="mt-1 text-xs text-ink-2">{TOOL_ASSET_KIND_LABEL[kind]}は{MAX[kind].count}枚までです。いらないものを外してから入れてください。</p>}
+      {msg && <p className="mt-1 text-xs text-ink-2" role="status">{msg}</p>}
+      <BusyNote busy={busy} error={error} />
+    </div>
+  );
+}
