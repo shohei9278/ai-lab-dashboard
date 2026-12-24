@@ -68,7 +68,9 @@ function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes">[], name:
 // 画像を入れる（同じ名前なら差し替える。種類を変えて入れ直すこともできる）。決まりに合わないものは、理由を返して入れない
 // kind を書かなければ素材（前の画面から入れたときと同じ）。書いたのに素材・見本のどちらでもなければ断る（見本のつもりの画像を公開の置き場に置かないように。PR #533 の ai-review の指摘）
 // source・prompt: 画像AIで作った画像を入れるとき（assetImages.ts）。経過の書き手も AI にする
-export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown; source?: "human" | "ai"; prompt?: string | null } = {}): Promise<ToolAsset> {
+// guard: 一覧に書く直前（トランザクションの中）に確かめること。false なら書かずに AssetGuardError を投げる（画像AIで作った画像を、終わった開発待ちに入れないため）
+export class AssetGuardError extends Error {}
+export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown; source?: "human" | "ai"; prompt?: string | null; guard?: () => boolean } = {}): Promise<ToolAsset> {
   if (opts.kind !== undefined && opts.kind !== "asset" && opts.kind !== "ref") throw new Error("画像の種類は、素材（asset）か見本（ref）にしてください");
   const kind: ToolAssetKind = opts.kind === "ref" ? "ref" : "asset";
   const note = assetNoteOf(opts.note);
@@ -88,13 +90,13 @@ export async function addToolAsset(projectId: number, name: string, base64: stri
   let replaced: boolean;
   if (kind === "asset") {
     const url = await uploadImage(`tool-assets/p${projectId}/${name}-${hash}.${EXT[type]}`, bytes, type);
-    replaced = saveToolAsset(projectId, name, url, type, bytes.length, { kind, note, source: opts.source, prompt: opts.prompt });
+    replaced = saveToolAsset(projectId, name, url, type, bytes.length, { kind, note, source: opts.source, prompt: opts.prompt, guard: opts.guard });
   } else {
     const file = `${name}-${hash}.${EXT[type]}`;
     const where = path.join(refDir(projectId), file);
     fs.writeFileSync(where, bytes);
     try {
-      replaced = saveToolAsset(projectId, name, "", type, bytes.length, { kind, note, file, source: opts.source, prompt: opts.prompt });
+      replaced = saveToolAsset(projectId, name, "", type, bytes.length, { kind, note, file, source: opts.source, prompt: opts.prompt, guard: opts.guard });
     } catch (e) {
       // 一覧に入らなかった見本のファイルは残さない（同じ中身がもう入っていれば、そのファイルは使われているので消さない）
       if (!toolAssets(projectId).some((a) => a.file === file)) fs.rmSync(where, { force: true });
@@ -108,9 +110,10 @@ export async function addToolAsset(projectId: number, name: string, base64: stri
 // 一覧に書き込む。枚数・合計の上限は、書き込む直前にトランザクションの中で数え直す
 // （保存領域に置いている間に別の画像が入ると、最初の確かめだけでは上限を超える。超えると版の一覧ごと使われなくなる。PR #110 の ai-review の指摘）
 // 差し替えたときは true。前の見本のファイルは、差し替えたあとに消す（公開していないので、ほかに読む所がない）
-export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; file?: string | null; source?: "human" | "ai"; prompt?: string | null } = {}): boolean {
+export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; file?: string | null; source?: "human" | "ai"; prompt?: string | null; guard?: () => boolean } = {}): boolean {
   const kind: ToolAssetKind = opts.kind ?? "asset";
   const { replaced, oldFile } = db().transaction(() => {
+    if (opts.guard && !opts.guard()) throw new AssetGuardError("書く前の確かめが通りませんでした");
     const rows = toolAssets(projectId);
     const old = rows.find((r) => r.name === name);
     const full = capacityError(rows, name, kind, bytes);

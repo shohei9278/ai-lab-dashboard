@@ -88,9 +88,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   // 作る途中で足りない画像を頼む（画像AIで作り、素材・見本に入る。?file=status の wants と ?file=assets で、できたかを見る。docs/design-tool-assets-2.md の段2）
   if (body.want_images !== undefined) {
     if (body.html !== undefined || body.page !== undefined || body.design_issue !== undefined) return NextResponse.json({ error: "want_images は、ほかの項目と分けて送ってください" }, { status: 400 });
-    let names: string[];
+    let names: { id: number; name: string }[];
     try {
-      names = routineWants(a.project_id, a.id, body.want_images).map((w) => w.name);
+      names = routineWants(a.project_id, a.id, body.want_images).map((w) => ({ id: w.id, name: w.name }));
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
     }

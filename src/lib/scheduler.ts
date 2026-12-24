@@ -243,7 +243,8 @@ async function tickNow() {
     // まとめの失敗で、ほかの処理を止めない
   }
   // 作る側が頼んだ画像を、画像AIで作る（作り終わった開発待ちから、ルーティンに頼む。assetImages.ts）
-  await generateWantedAssets().catch((e) => logEvent(null, "system", "asset-want", `頼まれた画像を作る処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // 待たずに裏で作る（画像AIの応答が遅くても、ほかの見回りを遅らせない。作り終わっていない開発待ちは、wantsWaiting でルーティンに頼まない。PR #534 の ai-review の指摘）
+  void generateWantedAssets().catch((e) => logEvent(null, "system", "asset-want", `頼まれた画像を作る処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 開発待ちのツールを、設定の数の範囲でルーティンに頼む
   await autoToolRoutine().catch((e) => logEvent(null, "system", "tool-routine-error", `ツールを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // じっくり案件のデータも、クラウドの Claude Code に頼む（dataRoutine.ts）

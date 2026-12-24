@@ -1469,7 +1469,7 @@ function imagesNote(projectId: number, routine = false): string {
   const refs = all.filter((x) => x.kind === "ref");
   const line = (x: (typeof all)[number]) => `- ${x.name}: ${x.type}・${(x.bytes / 1024).toFixed(0)}KB${x.kind === "asset" ? ` → window.labAssets.images.${x.name}` : ""}${x.note ? `（使い道: ${x.note}）` : ""}`;
   const none = `なし。画像が要るときは、運営者が開発のカードか案件の画面の「画像を入れる」から、名前を付けて入れる（素材は${TOOL_IMAGES_MAX}枚まで・1枚${TOOL_IMAGE_BYTES_MAX / 1024 / 1024}MBまで・合計${TOOL_IMAGES_TOTAL_MAX / 1024 / 1024}MBまで・PNG・JPEG・WebP）`;
-  const want = routine ? `\n足りない画像（写真のような質感・キャラクターの表情違い・入れる物の絵など）は、開発待ちに \`POST {"want_images": [...]}\` で頼めます（画像AIで作り、素材・見本に入ります。1つの開発待ちで${WANT_ROUTINE_MAX}枚まで・1枚 約25円。形は設計書の images と同じ: name・kind・use・size・transparent・prompt・base）。\`?file=status\` の wants が done になったら、\`?file=assets\` から取ります。作れなかった（failed・skipped）ときは、画像なしで作ります` : "";
+  const want = routine ? `\n足りない画像（写真のような質感・キャラクターの表情違い・入れる物の絵など）は、開発待ちに \`POST {"want_images": [...]}\` で頼めます（画像AIで作り、素材・見本に入ります。1つの開発待ちで${WANT_ROUTINE_MAX}枚まで・1枚 約25円。形は設計書の images と同じ: name・kind・use・size・transparent・prompt・base）。返事の wantImages の id の画像が、\`?file=status\` の wants で done になったら、\`?file=assets\` から取ります（同じ名前を前にも頼んでいたら、id で今回の分を見分ける）。作れなかった（failed・skipped）ときは、画像なしで作ります` : "";
   if (!all.length) return `${none}${want}`;
   // 作る側が画像を見ずに作らないように（#116 で、見本の写真を入れたのに、作る側は名前しか知らず、描き方が変わらなかった。12/24）
   const how = routine

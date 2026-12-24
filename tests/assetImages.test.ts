@@ -1,8 +1,9 @@
 import "./setup";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { WANT_DESIGN_MAX, webpHasAlpha, generateWantedAssets, parseWantImages, queueWants, redoAsset, routineWants, wantPrompt, wantsWaiting, wantViews, type Draw, type WantImage } from "../src/lib/assetImages";
+import { WANT_DESIGN_MAX, hasClearPixels, webpHasAlpha, generateWantedAssets, parseWantImages, queueWants, redoAsset, routineWants, wantPrompt, wantsWaiting, wantViews, type Draw, type WantImage } from "../src/lib/assetImages";
 import { devDesignPrompt, devDesignResult, devRequestText, getProject, saveDevRequest } from "../src/lib/loop";
 import { autoToolRoutine, startToolRoutine } from "../src/lib/toolRoutine";
 import { saveToolAsset, toolAssets } from "../src/lib/toolAssets";
@@ -161,11 +162,15 @@ test("ツールのルーティン: 足りない画像を頼め、8枚を超え�
     assert.equal((await post({ want_images: [{ name: "a", kind: "ref", prompt: "p" }], html: "<p>x</p>" })).status, 400);
     const r = await post({ want_images: Array.from({ length: 10 }, (_, i) => ({ name: `w${i}`, kind: "ref", prompt: "p" })) });
     assert.equal(r.status, 202);
-    assert.equal(((await r.json()) as { wantImages: string[] }).wantImages.length, 8);
+    const got = ((await r.json()) as { wantImages: { id: number; name: string }[] }).wantImages;
+    assert.equal(got.length, 8);
+    // 頼んだ番号を返し、status の wants にも同じ番号が出る（同じ名前を前に頼んでいても、今回の分を見分けられる）
+    assert.ok(got.every((x) => x.id > 0));
     assert.match(((await (await post({ want_images: [{ name: "more", kind: "ref", prompt: "p" }] })).json()) as { error: string }).error, /8枚まで/);
     assert.throws(() => routineWants(id, dev, [{ name: "z", kind: "ref", prompt: "p" }]), /8枚まで/);
     const st = await (await GET(new Request(`http://x/api/tool-jobs/${dev}?file=status`, { headers: { authorization: `Bearer ${LAB}` } }), { params: Promise.resolve({ id: String(dev) }) })).json() as { wants: { name: string; status: string }[] };
     assert.equal(st.wants.length, 8);
+    assert.deepEqual((st.wants as unknown as { id: number }[]).map((x) => x.id), got.map((x) => x.id));
     // 依頼文に、頼み方を書く（画像がまだない案件でも）
     assert.match(devRequestText(id, "## 一言で\nコップ", null, true), /POST \{"want_images": \[\.\.\.\]\}/);
     assert.doesNotMatch(devRequestText(id, "## 一言で\nコップ", null, false), /want_images/);
@@ -247,4 +252,45 @@ test("透明の印: WebP の VP8X・VP8L の透明の印を読む", () => {
   const vp8l = Buffer.alloc(32); vp8l.write("RIFF", 0, "latin1"); vp8l.write("WEBP", 8, "latin1"); vp8l.write("VP8L", 12, "latin1"); vp8l[20] = 0x2f; vp8l[24] = 0x10;
   assert.equal(webpHasAlpha(vp8l), true);
   assert.equal(webpHasAlpha(JPG), false);
+});
+
+test("作るとき: 置き場に置いている間に開発待ちが終わったら入れない。1枚分の予算がなければ作らずに待つ", () => withKeys(async () => {
+  clearWants();
+  const id = addProject();
+  const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason) VALUES (?, 'dev', '直す', 'r')").run(id).lastInsertRowid);
+  queueWants(id, dev, [W("late")], "design");
+  // 画像AIが返すまでの間に、運営者が見送った
+  await generateWantedAssets({ draw: async () => { db().prepare("UPDATE approvals SET status = 'rejected' WHERE id = ?").run(dev); return { bytes: JPG, type: "image/jpeg" }; } });
+  assert.deepEqual(toolAssets(id), []);
+  assert.match(wantViews(id)[0].error!, /作っている間に、開発待ちが終わりました/);
+  // 予算: 残りが1枚分（約0.17ドル）に足りなければ、呼ばずに待つ
+  const keep = getSettings();
+  const spent = (db().prepare("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM ai_calls WHERE at >= date('now', 'start of month')").get() as { c: number }).c;
+  saveSettings({ monthlyBudgetJpy: Math.ceil((spent + 0.1) * keep.usdJpy) });
+  try {
+    queueWants(id, null, [W("pricey")], "design");
+    let n = 0;
+    await assert.rejects(generateWantedAssets({ draw: async () => { n++; return { bytes: JPG, type: "image/jpeg" }; } }), /予算の上限/);
+    assert.equal(n, 0);
+    assert.equal(wantViews(id)[0].status, "waiting");
+  } finally {
+    saveSettings({ monthlyBudgetJpy: keep.monthlyBudgetJpy });
+    clearWants();
+  }
+}));
+
+test("透明の確かめ: 透明の印があっても、透明な画素がなければ作れなかったにする", () => withKeys(async () => {
+  clearWants();
+  const id = addProject();
+  const webp = Buffer.alloc(32); webp.write("RIFF", 0, "latin1"); webp.write("WEBP", 8, "latin1"); webp.write("VP8X", 12, "latin1"); webp[20] = 0x10;
+  queueWants(id, null, [W("solid", { transparent: true })], "design");
+  await generateWantedAssets({ draw: async () => ({ bytes: webp, type: "image/webp" }), alphaCheck: async () => false });
+  assert.match(wantViews(id)[0].error!, /背景が透明になっていません/);
+}));
+
+test("透明の確かめ: 本物の ffmpeg で、半透明の画像は透明あり・不透明な画像は透明なし", { skip: spawnSync("ffmpeg", ["-version"]).status !== 0 }, async () => {
+  const make = (color: string) => spawnSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", `color=c=${color}:s=16x16,format=rgba`, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"]).stdout;
+  assert.equal(await hasClearPixels(make("red@0.3")), true);
+  assert.equal(await hasClearPixels(make("red@1.0")), false);
+  assert.equal(await hasClearPixels(Buffer.from("not an image")), false);
 });

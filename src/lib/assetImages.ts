@@ -5,7 +5,8 @@ import { gemini } from "./gemini";
 import { MODELS, pickModel, type ImageModel } from "./illustration";
 import { getProject, logEvent } from "./loop";
 import { publishingConfigured } from "./publish";
-import { addToolAsset, toolAssetBody, toolAssets } from "./toolAssets";
+import { AssetGuardError, addToolAsset, toolAssetBody, toolAssets } from "./toolAssets";
+import { spawn } from "node:child_process";
 import { wellFormed } from "./wellFormed";
 import { TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGE_NAME, type ToolAssetKind } from "../../lp-site/src/lp/content";
 
@@ -77,19 +78,22 @@ export function queueWants(projectId: number, approvalId: number | null, wants: 
 }
 
 // ツールのルーティンが、作る途中で足りない画像を頼む（1つの開発待ちで WANT_ROUTINE_MAX 枚まで）。頼めた画像を返す。1枚も頼めなければ理由を投げる
-export function routineWants(projectId: number, approvalId: number, raw: unknown): WantImage[] {
+export function routineWants(projectId: number, approvalId: number, raw: unknown): (WantImage & { id: number })[] {
   const used = (db().prepare("SELECT COUNT(*) AS n FROM asset_wants WHERE approval_id = ? AND source = 'routine'").get(approvalId) as { n: number }).n;
   const left = WANT_ROUTINE_MAX - used;
   if (left <= 0) throw new Error(`この開発待ちで頼める画像は${WANT_ROUTINE_MAX}枚までです（もう頼み終えています）`);
   const wants = parseWantImages(raw, left);
   if (!wants.length) throw new Error("want_images は、name（英小文字で始まる24文字まで）と prompt のある画像の配列で送ってください");
+  const from = (db().prepare("SELECT COALESCE(MAX(id), 0) AS m FROM asset_wants").get() as { m: number }).m;
   queueWants(projectId, approvalId, wants, "routine");
-  return wants;
+  const ids = db().prepare("SELECT id, name FROM asset_wants WHERE approval_id = ? AND id > ? ORDER BY id").all(approvalId, from) as { id: number; name: string }[];
+  return wants.map((w) => ({ ...w, id: ids.find((x) => x.name === w.name)?.id ?? 0 }));
 }
 
 // 開発待ちの、頼んだ画像の様子（ルーティンが ?file=status で待つ）
-export function approvalWants(approvalId: number): { name: string; status: string; error: string | null }[] {
-  return db().prepare("SELECT name, status, error FROM asset_wants WHERE approval_id = ? ORDER BY id").all(approvalId) as { name: string; status: string; error: string | null }[];
+// id: 頼んだ番号（同じ名前を前にも頼んでいたとき、今回の分を見分けるため。PR #534 の ai-review の指摘）
+export function approvalWants(approvalId: number): { id: number; name: string; status: string; error: string | null }[] {
+  return db().prepare("SELECT id, name, status, error FROM asset_wants WHERE approval_id = ? ORDER BY id").all(approvalId) as { id: number; name: string; status: string; error: string | null }[];
 }
 
 // 作っている途中で止まった（30分たっても working のまま）ものは、作る前に戻す
@@ -165,6 +169,20 @@ export function webpHasAlpha(b: Buffer): boolean {
   return false;
 }
 
+// 本当に透明な画素があるか（ffmpeg で透明さだけを取り出し、ほぼ不透明でない画素を探す。印だけで、中身は全部不透明な画像を通さない。PR #534 の ai-review の指摘）
+export function hasClearPixels(b: Buffer): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn("ffmpeg", ["-loglevel", "error", "-max_pixels", "40000000", "-i", "pipe:0", "-vf", "format=rgba,alphaextract", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]);
+    let clear = false;
+    const timer = setTimeout(() => { child.kill("SIGKILL"); resolve(false); }, 30_000);
+    child.stdout.on("data", (d: Buffer) => { if (!clear && d.some((x) => x < 250)) clear = true; });
+    child.on("error", () => { clearTimeout(timer); resolve(false); });
+    child.on("close", (code) => { clearTimeout(timer); resolve(code === 0 && clear); });
+    child.stdin.on("error", () => {});
+    child.stdin.end(b);
+  });
+}
+
 type WantRow = { id: number; project_id: number; approval_id: number | null; source: string; name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: number; prompt: string; base: string | null };
 const PURPOSE = "ツールの画像";
 const finish = (id: number, status: "done" | "failed" | "skipped", error: string | null) =>
@@ -175,7 +193,7 @@ const finish = (id: number, status: "done" | "failed" | "skipped", error: string
 // - 緊急停止・月の予算の上限: そのまま待つ（止めたのを解けば作る）。1枚ごとに、画像AIを呼ぶ直前に見直す
 // - 作る処理は、同時に1つだけ動かす（ダッシュボードは1つのサーバーで動く。見回りと、ルーティンが頼んだすぐあとが重なっても、数の上限と予算を一緒に超えないように。PR #534 の ai-review の指摘）
 let running: Promise<number> | null = null;
-export function generateWantedAssets(o: { draw?: Draw; max?: number } = {}): Promise<number> {
+export function generateWantedAssets(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean> } = {}): Promise<number> {
   const go = async () => {
     if (running) await running.catch(() => 0);
     return generateNow(o);
@@ -187,7 +205,7 @@ export function generateWantedAssets(o: { draw?: Draw; max?: number } = {}): Pro
   return p;
 }
 
-async function generateNow(o: { draw?: Draw; max?: number }): Promise<number> {
+async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean> }): Promise<number> {
   if (getSettings().killSwitch) return 0;
   const rows = db().prepare(`SELECT * FROM asset_wants WHERE ${STALE_SQL} ORDER BY id LIMIT ?`).all(o.max ?? 6) as WantRow[];
   let made = 0;
@@ -213,21 +231,33 @@ async function generateNow(o: { draw?: Draw; max?: number }): Promise<number> {
     if (perProject >= s.assetImagesPerProject) { end("skipped", `1つの案件で作る上限（${s.assetImagesPerProject}枚）に達しました`); continue; }
     const perDay = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE purpose = ? AND at >= datetime('now', '-1 day')").get(PURPOSE) as { n: number }).n;
     if (perDay >= s.assetImagesPerDay) { end("skipped", `1日に作る上限（${s.assetImagesPerDay}枚）に達しました`); continue; }
-    if (monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) { back(); throw new GuardError("今月のAI予算の上限に達しています"); }
+    // 透明の背景を作れない画像AIしかないときは、呼ばずに終える（数の上限に数えない。PR #534 の ai-review の指摘）
+    if (w.transparent && MODELS[model].provider !== "openai") { end("skipped", "背景が透明の画像は、OpenAI の画像AIでしか作れません（キーがありません）"); continue; }
+    // 予算: これから作る1枚分の目安を足しても、月の上限に収まるときだけ作る（PR #534 の ai-review の指摘）
+    const overBudget = () => (monthSpendUsd() + MODELS[model].costUsd) * getSettings().usdJpy > getSettings().monthlyBudgetJpy;
+    if (overBudget()) { back(); throw new GuardError("今月のAI予算の上限に達しています"); }
     // 元にする画像: 同じ案件で、先に頼んだ同じ名前の画像がまだ作り終わっていなければ、後回しにする（作り終わってから、その版を元にする）
     if (w.base && db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND id < ? AND status IN ('waiting', 'working')").get(w.project_id, w.base, w.id)) { back(); continue; }
     const base = w.base ? await toolAssetBody(w.project_id, w.base).catch(() => null) : null;
     // 元にする画像を読めないときは、元なしで作らない（関係のない画像で置き換えないように。PR #534 の ai-review の指摘）
     if (w.base && !base) { end("failed", `元にする画像「${w.base}」を読めませんでした`); continue; }
+    // 元の画像を読んでいる間に変わったかもしれないので、画像AIを呼ぶ直前に、緊急停止・予算・開発待ちを見直す
     if (getSettings().killSwitch) { back(); break; }
+    if (overBudget()) { back(); throw new GuardError("今月のAI予算の上限に達しています"); }
+    if (!open()) { end("skipped", "開発待ちが終わりました"); continue; }
     let drawn = false;
     let error: string | null = null;
     try {
       const img = await (o.draw ?? drawImage)({ model, prompt: wantPrompt({ prompt: w.prompt, transparent: !!w.transparent }, !!base), size: w.size, transparent: !!w.transparent, base });
       drawn = true;
-      if (w.transparent && !webpHasAlpha(img.bytes)) throw new Error("背景が透明になっていませんでした");
-      if (!open()) { end("skipped", "作っている間に、開発待ちが終わりました"); continue; }
-      await addToolAsset(w.project_id, w.name, img.bytes.toString("base64"), { kind: w.kind, note: w.use, source: "ai", prompt: w.prompt });
+      if (w.transparent && !(webpHasAlpha(img.bytes) && (await (o.alphaCheck ?? hasClearPixels)(img.bytes)))) throw new Error("背景が透明になっていませんでした");
+      // 開発待ちがまだ続いているかは、一覧に書くのと同じトランザクションの中で確かめる（置き場に置いている間に終わったら、入れない）
+      try {
+        await addToolAsset(w.project_id, w.name, img.bytes.toString("base64"), { kind: w.kind, note: w.use, source: "ai", prompt: w.prompt, guard: open });
+      } catch (e) {
+        if (e instanceof AssetGuardError) { end("skipped", "作っている間に、開発待ちが終わりました"); continue; }
+        throw e;
+      }
       finish(w.id, "done", null);
       made++;
     } catch (e) {
