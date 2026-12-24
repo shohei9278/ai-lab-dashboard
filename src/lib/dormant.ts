@@ -32,7 +32,8 @@ export function dormantPick(allowed: (id: number) => boolean = () => true): { id
 export function dormantSurges(today: string): { id: number; stage: string; yesterday: number; avg: number }[] {
   const y = addDays(today, -1);
   const from = addDays(today, -8);
-  const rows = db().prepare(`SELECT p.id, p.stage FROM projects p WHERE ${DORMANT_WHERE}`).all() as { id: number; stage: string }[];
+  // 殿堂入りの当たり（hallOfFame.ts）も、同じ線で見る（また伸びたら集客に戻す。宣伝の枠の dormantPick には入れない）
+  const rows = db().prepare(`SELECT p.id, p.stage FROM projects p WHERE (${DORMANT_WHERE}) OR (p.stage = 'hall' AND p.demo = 0)`).all() as { id: number; stage: string }[];
   const out: { id: number; stage: string; yesterday: number; avg: number }[] = [];
   for (const r of rows) {
     const v = (day: string) => (db().prepare("SELECT COALESCE(SUM(visits), 0) FROM metrics WHERE project_id = ? AND source != 'simulated' AND day = ?").pluck().get(r.id, day) as number);

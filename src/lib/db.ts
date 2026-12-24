@@ -1069,6 +1069,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "tool_errors_seen", "TEXT"], // 本番のツールのエラーを、どの版で何人まで知らせたか（{"v":版,"n":人数} の JSON。増えたときだけ知らせる）
   ["projects", "spread_hit", "INTEGER"], // 「広がる」の判定の結果（1 当たり / 0 当たらず。判定前は空）
   ["projects", "collect_count", "INTEGER NOT NULL DEFAULT 0"], // 続けると決める前に、AIが「様子を見る（collect）」を選んだ回数（loop.ts の MAX_COLLECT）
+  ["projects", "hall_at", "TEXT"], // 殿堂入りにした日時（UTC）。落ちた当たりを、公開は残して判断・改善・更新を止めた（hallOfFame.ts。12/24 に運営者が決めた）。集客に戻したら空にする
   ["projects", "public_kept", "INTEGER NOT NULL DEFAULT 0"], // 撤退したが、ツールなので公開のまま残した（1。外部の API・記録を使うものは閉じる）。loop.ts の keepsPublicAfterEnd
   ["projects", "spread_extended", "TEXT"], // 「広がる」の判定を、訪問が少ないので延ばしたときの、判定の起点（UTC の日時）。起点が変われば（判断・再開）また1回延ばせる（提案箱 #106）
   ["projects", "needs", "TEXT"], // じっくり案件で、作るのに要るもの（保存の場所・外部のAPI・AIなど。needs.ts の Need の JSON）。なければ空
@@ -1639,6 +1640,7 @@ export type ProjectRow = {
   spread_base_at: string | null; // 上の累計を覚えた日時（UTC）
   spread_hit: number | null; // 「広がる」の判定の結果（1 当たり / 0 当たらず）
   public_kept: number; // 撤退したが、公開のまま残した（1）
+  hall_at: string | null; // 殿堂入りにした日時（UTC。hallOfFame.ts）
   collect_count: number; // 続けると決める前に、AIが「様子を見る」を選んだ回数
   spread_extended: string | null; // 「広がる」の判定を延ばしたときの、判定の起点（UTC の日時）
   tool_errors_seen: string | null;
@@ -1688,5 +1690,5 @@ export type MetricRow = { id: number; project_id: number; day: string; visits: n
 export type LessonRow = { id: number; at: string; project_id: number | null; text: string; active: number; fact: string | null; interpretation: string | null; unknown: string | null; certainty: "low" | "mid" | "high" | null; hold_reason: string | null; held_at: string | null; reviewed_at: string | null; revised_from: number | null; replaced_by: number | null; restored_at: string | null; review_note: string | null; reviewed_decided: number | null };
 
 // 案件の段階: アイデア → LP作成 → 集客中 → 判断待ち → 継続 / 撤退（却下はアイデア段階で止めたもの）
-export type Stage = "idea" | "lp" | "live" | "hold" | "deciding" | "continued" | "killed" | "rejected"; // hold = 公開は続けるが、宣伝・判断・改善を止めている
+export type Stage = "idea" | "lp" | "live" | "hold" | "deciding" | "continued" | "killed" | "rejected" | "hall"; // hold = 公開は続けるが、宣伝・判断・改善を止めている / hall = 殿堂入り（落ちた当たり。公開は残し、判断・改善・更新を止める。hallOfFame.ts）
 export type ApprovalKind = "idea" | "publish" | "decision" | "data" | "dev" | "core"; // data = じっくり案件のデータの確認 / dev = じっくり案件のツールを Claude Code で作る（開発待ち） / core = AI が書いた当たりの芯の確認（loop.ts の askHitCore）

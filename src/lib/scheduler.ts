@@ -35,6 +35,7 @@ import { autoDesignRoutine } from "./designRoutine";
 import { autoSelectRoutine } from "./selectRoutine";
 import { autoToolRoutine } from "./toolRoutine";
 import { notifyLongWaits } from "./waits";
+import { runHallOfFame } from "./hallOfFame";
 
 // アプリ（サーバー）が起動している間だけ動く。PCを閉じている間は動かず、次に起動したときに追いつく
 const CHECK_EVERY_MS = 5 * 60 * 1000;
@@ -114,6 +115,12 @@ async function tickNow() {
     reviveSurging();
   } catch (e) {
     logEvent(null, "system", "revive-error", `伸びた作品を集客に戻す見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 落ちた当たりを殿堂入りにする（取り込んだ数字で見る。AI は使わない。hallOfFame.ts。12/24 に運営者が決めた）
+  try {
+    runHallOfFame();
+  } catch (e) {
+    logEvent(null, "system", "hall-error", `落ちた当たりを殿堂入りにする見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 公開・受付終了に失敗したままの案件を、1時間に1回やり直す（提案箱 #84。失敗はそれぞれの案件に publish-error で残る）
   if (publishingConfigured()) {

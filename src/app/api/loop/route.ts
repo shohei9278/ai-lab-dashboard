@@ -2,7 +2,7 @@ import { NextResponse, after } from "next/server";
 import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
 import { GuardError } from "@/lib/ai";
 import {
-  holdProject, ideaRunning, logEvent, resumeProject, reviveProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, reattachGates, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
+  holdProject, ideaRunning, leaveHall, logEvent, resumeProject, reviveProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, reattachGates, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
   type ApprovalAction,
 } from "@/lib/loop";
 import { markMissingWorkDone } from "@/lib/missingWait";
@@ -45,6 +45,9 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       case "resume":
         resumeProject(Number(body.projectId));
+        return NextResponse.json({ ok: true });
+      case "unhall":
+        leaveHall(Number(body.projectId));
         return NextResponse.json({ ok: true });
       case "revive":
         reviveProject(Number(body.projectId));
