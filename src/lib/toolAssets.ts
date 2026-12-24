@@ -1,14 +1,24 @@
 import crypto from "node:crypto";
-import { db } from "./db";
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { dataDir, db } from "./db";
 import { getProject, logEvent } from "./loop";
 import { uploadImage } from "./publish";
-import { TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, type ToolImages } from "../../lp-site/src/lp/content";
+import {
+  TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, TOOL_REFS_MAX, TOOL_REF_BYTES_MAX,
+  type ToolAssetKind, type ToolImages,
+} from "../../lp-site/src/lp/content";
 
-// じっくり案件のツールに付ける画像（素材）（運営者の依頼。#72 のスノードームを、AIで作った景色の画像で作るため）
-// - 人が開発のカードから、名前を付けて入れる。画像は公開用の保存領域に置く（ほかのページからの読み込みを許しているので、ツールの canvas・WebGL にも描ける）
-// - ツールは window.labAssets.images.名前 で URL を読む。版ごとに、そのときの画像の一覧を残す（入れ直しても、公開済みの版の画像は変わらない）
+// じっくり案件のツールに付ける画像（運営者の依頼。#72 のスノードームを、AIで作った景色の画像で作るため）
+// - 人が開発のカードか案件の画面から、名前を付けて入れる
+// - 素材（asset）: 公開用の保存領域に置く（ほかのページからの読み込みを許しているので、ツールの canvas・WebGL にも描ける）
+//   ツールは window.labAssets.images.名前 で URL を読む。版ごとに、そのときの画像の一覧を残す（入れ直しても、公開済みの版の画像は変わらない）
+// - 見本（ref）: 作る側が見て寄せる目標にするだけの画像。公開せず、ダッシュボードのデータの場所に置く。ツールからは読めない
+//   12/24 に運営者が決めた（#116 で、見本の写真を素材として入れて「この質感に近づけて」と頼んだが、作る側は画像を一度も見ておらず、描き方が変わらなかった。docs/design-tool-assets-2.md）
+// - 作る側（ツールと設計書のルーティン）は、入口（/api/tool-jobs・/api/design-jobs）から、素材も見本も画像そのものを取れる
 
-export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string };
+export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null };
 
 const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
 type ImageType = keyof typeof EXT;
@@ -21,53 +31,183 @@ export function sniffImage(b: Buffer): ImageType | null {
   return null;
 }
 
-export function toolAssets(projectId: number): ToolAsset[] {
-  return db().prepare("SELECT name, url, type, bytes, at FROM tool_assets WHERE project_id = ? ORDER BY name").all(projectId) as ToolAsset[];
+// 素材と見本の全部（名前の順）。kind を渡すと、その種類だけ
+export function toolAssets(projectId: number, kind?: ToolAssetKind): ToolAsset[] {
+  const rows = db().prepare("SELECT name, url, type, bytes, at, kind, note, file FROM tool_assets WHERE project_id = ? ORDER BY name").all(projectId) as ToolAsset[];
+  return kind ? rows.filter((r) => r.kind === kind) : rows;
 }
 
-// ツールに渡す形（名前 → URL）。なければ undefined
+// ツールに渡す形（名前 → URL）。素材だけ（見本は渡さない）。なければ undefined
 export function toolImages(projectId: number): ToolImages | undefined {
-  const a = toolAssets(projectId);
+  const a = toolAssets(projectId, "asset");
   return a.length ? Object.fromEntries(a.map((x) => [x.name, x.url])) : undefined;
 }
 
-// 画像を入れる（同じ名前なら差し替える）。決まりに合わないものは、理由を返して入れない
-export async function addToolAsset(projectId: number, name: string, base64: string): Promise<ToolAsset> {
+const MB = (n: number) => `${(n / 1024 / 1024).toFixed(1)}MB`;
+const refDir = (projectId: number) => dataDir("tool-refs", `p${projectId}`);
+// 見本のファイルの場所（名前に置き場の外を指す文字があれば null。書き込むときにこちらで決めた名前だけなので、念のため）
+const refPath = (projectId: number, file: string | null) => (file && /^[a-z0-9_]+-[0-9a-f]{10}\.(png|jpg|webp)$/.test(file) ? path.join(refDir(projectId), file) : null);
+
+// 使い道の1行（改行・制御文字を空白にし、長さで切る。空なら null）
+export function assetNoteOf(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  return t ? [...t].slice(0, TOOL_ASSET_NOTE_MAX).join("") : null;
+}
+
+// 入れられるかを、今の一覧で確かめる（入れられなければ理由。同じ名前は差し替えなので、数に入れない）
+function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes">[], name: string, kind: ToolAssetKind, bytes: number): string | null {
+  const others = rows.filter((r) => r.name !== name && r.kind === kind);
+  if (kind === "ref") return others.length >= TOOL_REFS_MAX ? `見本は${TOOL_REFS_MAX}枚までです（いらないものを外してから入れてください）` : null;
+  if (others.length >= TOOL_IMAGES_MAX) return `素材は${TOOL_IMAGES_MAX}枚までです（いらないものを外してから入れてください）`;
+  const total = others.reduce((s, r) => s + r.bytes, 0) + bytes;
+  return total > TOOL_IMAGES_TOTAL_MAX ? `素材の合計が大きすぎます（入れると${MB(total)}。${TOOL_IMAGES_TOTAL_MAX / 1024 / 1024}MB まで。遊ぶ人が開いたときの読み込みが重くなるため）` : null;
+}
+
+// 画像を入れる（同じ名前なら差し替える。種類を変えて入れ直すこともできる）。決まりに合わないものは、理由を返して入れない
+export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: ToolAssetKind; note?: unknown } = {}): Promise<ToolAsset> {
+  const kind: ToolAssetKind = opts.kind === "ref" ? "ref" : "asset";
+  const note = assetNoteOf(opts.note);
   const p = getProject(projectId);
   if (!p || p.kind !== "tool" || !p.deep) throw new Error("画像を入れられるのは、じっくり案件のツールだけです");
   if (!TOOL_IMAGE_NAME.test(name)) throw new Error("名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください（例: night, depth）");
   const bytes = Buffer.from(base64, "base64");
   if (!bytes.length) throw new Error("画像が空です");
-  if (bytes.length > TOOL_IMAGE_BYTES_MAX) throw new Error(`画像が大きすぎます（${(bytes.length / 1024 / 1024).toFixed(1)}MB。${TOOL_IMAGE_BYTES_MAX / 1024 / 1024}MB まで）`);
+  const max = kind === "ref" ? TOOL_REF_BYTES_MAX : TOOL_IMAGE_BYTES_MAX;
+  if (bytes.length > max) throw new Error(`画像が大きすぎます（${MB(bytes.length)}。${TOOL_ASSET_KIND_LABEL[kind]}は${max / 1024 / 1024}MB まで）`);
   const type = sniffImage(bytes);
   if (!type) throw new Error("PNG・JPEG・WebP の画像だけ入れられます");
-  const now = toolAssets(projectId);
-  if (!now.some((a) => a.name === name) && now.length >= TOOL_IMAGES_MAX) throw new Error(`画像は${TOOL_IMAGES_MAX}枚までです（いらないものを外してから入れてください）`);
-  // 中身ごとに別の場所に置く（差し替えても、公開済みの版が前の画像を読めるように）
+  const full = capacityError(toolAssets(projectId), name, kind, bytes.length);
+  if (full) throw new Error(full);
+  // 中身ごとに別の名前で置く（素材は、差し替えても公開済みの版が前の画像を読めるように）
   const hash = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 10);
-  const url = await uploadImage(`tool-assets/p${projectId}/${name}-${hash}.${EXT[type]}`, bytes, type);
-  const replaced = saveToolAsset(projectId, name, url, type, bytes.length);
-  logEvent(projectId, "human", "tool-asset", `ツールの画像「${name}」（${(bytes.length / 1024).toFixed(0)}KB）を${replaced ? "差し替えました" : "入れました"}。次にツールを入れた版から使えます`);
+  let replaced: boolean;
+  if (kind === "asset") {
+    const url = await uploadImage(`tool-assets/p${projectId}/${name}-${hash}.${EXT[type]}`, bytes, type);
+    replaced = saveToolAsset(projectId, name, url, type, bytes.length, { kind, note });
+  } else {
+    const file = `${name}-${hash}.${EXT[type]}`;
+    const where = path.join(refDir(projectId), file);
+    fs.writeFileSync(where, bytes);
+    try {
+      replaced = saveToolAsset(projectId, name, "", type, bytes.length, { kind, note, file });
+    } catch (e) {
+      // 一覧に入らなかった見本のファイルは残さない（同じ中身がもう入っていれば、そのファイルは使われているので消さない）
+      if (!toolAssets(projectId).some((a) => a.file === file)) fs.rmSync(where, { force: true });
+      throw e;
+    }
+  }
+  logEvent(projectId, "human", "tool-asset", `ツールの${TOOL_ASSET_KIND_LABEL[kind]}「${name}」（${(bytes.length / 1024).toFixed(0)}KB${note ? `・${note}` : ""}）を${replaced ? "差し替えました" : "入れました"}。${kind === "asset" ? "次にツールを入れた版から使えます" : "作る側が見て寄せる目標にします（公開しません）"}`);
   return toolAssets(projectId).find((a) => a.name === name)!;
 }
 
-// 一覧に書き込む。枚数の上限は、書き込む直前にトランザクションの中で数え直す
+// 一覧に書き込む。枚数・合計の上限は、書き込む直前にトランザクションの中で数え直す
 // （保存領域に置いている間に別の画像が入ると、最初の確かめだけでは上限を超える。超えると版の一覧ごと使われなくなる。PR #110 の ai-review の指摘）
-// 差し替えたときは true
-export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number): boolean {
-  return db().transaction(() => {
-    const names = (db().prepare("SELECT name FROM tool_assets WHERE project_id = ?").all(projectId) as { name: string }[]).map((r) => r.name);
-    const replaced = names.includes(name);
-    if (!replaced && names.length >= TOOL_IMAGES_MAX) throw new Error(`画像は${TOOL_IMAGES_MAX}枚までです（いらないものを外してから入れてください）`);
-    db().prepare("INSERT INTO tool_assets (project_id, name, url, type, bytes) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id, name) DO UPDATE SET url = excluded.url, type = excluded.type, bytes = excluded.bytes, at = datetime('now')")
-      .run(projectId, name, url, type, bytes);
-    return replaced;
+// 差し替えたときは true。前の見本のファイルは、差し替えたあとに消す（公開していないので、ほかに読む所がない）
+export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; file?: string | null } = {}): boolean {
+  const kind: ToolAssetKind = opts.kind ?? "asset";
+  const { replaced, oldFile } = db().transaction(() => {
+    const rows = toolAssets(projectId);
+    const old = rows.find((r) => r.name === name);
+    const full = capacityError(rows, name, kind, bytes);
+    if (full) throw new Error(full);
+    db().prepare("INSERT INTO tool_assets (project_id, name, url, type, bytes, kind, note, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, name) DO UPDATE SET url = excluded.url, type = excluded.type, bytes = excluded.bytes, kind = excluded.kind, note = excluded.note, file = excluded.file, at = datetime('now')")
+      .run(projectId, name, url, type, bytes, kind, opts.note ?? null, opts.file ?? null);
+    return { replaced: !!old, oldFile: old?.file && old.file !== (opts.file ?? null) ? old.file : null };
   }).immediate();
+  if (oldFile && !toolAssets(projectId).some((a) => a.file === oldFile)) {
+    const p = refPath(projectId, oldFile);
+    if (p) fs.rmSync(p, { force: true });
+  }
+  return replaced;
 }
 
-// 画像を外す（保存領域の画像は消さない。公開済みの版が読み続けられるように）
+// 画像を外す（素材の保存領域の画像は消さない。公開済みの版が読み続けられるように。見本のファイルは消す）
 export function removeToolAsset(projectId: number, name: string): void {
+  const old = toolAssets(projectId).find((a) => a.name === name);
   const r = db().prepare("DELETE FROM tool_assets WHERE project_id = ? AND name = ?").run(projectId, name);
-  if (!r.changes) throw new Error(`画像「${name}」が見つかりません`);
-  logEvent(projectId, "human", "tool-asset", `ツールの画像「${name}」を外しました。次にツールを入れた版から使われなくなります`);
+  if (!r.changes || !old) throw new Error(`画像「${name}」が見つかりません`);
+  if (old.kind === "ref" && !toolAssets(projectId).some((a) => a.file === old.file)) {
+    const p = refPath(projectId, old.file);
+    if (p) fs.rmSync(p, { force: true });
+  }
+  logEvent(projectId, "human", "tool-asset", `ツールの${TOOL_ASSET_KIND_LABEL[old.kind]}「${name}」を外しました。${old.kind === "asset" ? "次にツールを入れた版から使われなくなります" : "作る側に見せなくなります"}`);
+}
+
+// 運営者の画面（開発のカード・案件の画面）に渡す一覧
+export function panelAssets(projectId: number): { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null }[] {
+  return toolAssets(projectId).map((a) => ({ name: a.name, url: a.url, bytes: a.bytes, kind: a.kind, note: a.note }));
+}
+
+// 入口に返す一覧（作る側が、どれを取って見るかを決めるため）
+export function toolAssetList(projectId: number): { name: string; kind: ToolAssetKind; note: string | null; type: string; bytes: number }[] {
+  return toolAssets(projectId).map((a) => ({ name: a.name, kind: a.kind, note: a.note, type: a.type, bytes: a.bytes }));
+}
+
+// 画像そのもの（素材は公開用の置き場から取り、見本はデータの場所から読む）。ない・読めない・画像でないときは null
+export type AssetBody = { type: ImageType; body: Buffer };
+export async function toolAssetBody(projectId: number, name: string, fetchImpl: typeof fetch = fetch): Promise<AssetBody | null> {
+  const a = toolAssets(projectId).find((x) => x.name === name);
+  if (!a) return null;
+  let body: Buffer;
+  if (a.kind === "ref") {
+    const p = refPath(projectId, a.file);
+    if (!p || !fs.existsSync(p)) return null;
+    body = fs.readFileSync(p);
+  } else {
+    if (!/^https:\/\//.test(a.url)) return null;
+    const r = await fetchImpl(a.url, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
+    if (!r?.ok) return null;
+    body = Buffer.from(await r.arrayBuffer());
+    if (body.length > TOOL_IMAGE_BYTES_MAX * 2) return null;
+  }
+  const type = sniffImage(body);
+  return type ? { type, body } : null;
+}
+
+// AI に見せるときの1枚の大きさの目安（画像の API の上限より小さくしておく）。超える画像は、縮めた JPEG にして見せる
+const VISION_BYTES = 3_500_000;
+function shrinkJpeg(b: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("ffmpeg", ["-loglevel", "error", "-i", "pipe:0", "-vf", "scale='min(1568,iw)':'min(1568,ih)':force_original_aspect_ratio=decrease", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "pipe:1"]);
+    const out: Buffer[] = [];
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("ffmpeg が時間内に終わりませんでした")); }, 30_000);
+    child.stdout.on("data", (d: Buffer) => out.push(d));
+    child.on("error", (e) => { clearTimeout(timer); reject(e); });
+    child.on("close", (code) => { clearTimeout(timer); if (code === 0 && out.length) resolve(Buffer.concat(out)); else reject(new Error(`ffmpeg が失敗しました（${code}）`)); });
+    child.stdin.on("error", () => {});
+    child.stdin.end(b);
+  });
+}
+
+// AI に見せる画像（設計書を書く AI・見た目のチェック）。読めないものは飛ばす。多すぎないよう max 枚まで（見本を先に）
+export type VisionAsset = { name: string; kind: ToolAssetKind; note: string | null; type: ImageType; body: Buffer };
+export async function toolVisionImages(projectId: number, o: { kinds?: ToolAssetKind[]; max?: number; fetchImpl?: typeof fetch; shrink?: (b: Buffer) => Promise<Buffer> } = {}): Promise<VisionAsset[]> {
+  const kinds = o.kinds ?? ["ref", "asset"];
+  const rows = toolAssets(projectId).filter((a) => kinds.includes(a.kind)).sort((x, y) => (x.kind === y.kind ? 0 : x.kind === "ref" ? -1 : 1)).slice(0, o.max ?? 12);
+  const out: VisionAsset[] = [];
+  for (const a of rows) {
+    const got = await toolAssetBody(projectId, a.name, o.fetchImpl).catch(() => null);
+    if (!got) continue;
+    if (got.body.length <= VISION_BYTES) { out.push({ name: a.name, kind: a.kind, note: a.note, ...got }); continue; }
+    const small = await (o.shrink ?? shrinkJpeg)(got.body).catch(() => null);
+    if (small && small.length <= VISION_BYTES && sniffImage(small) === "image/jpeg") out.push({ name: a.name, kind: a.kind, note: a.note, type: "image/jpeg", body: small });
+  }
+  return out;
+}
+
+// AI に見せる1枚ずつの見出し（名前・種類・使い道。使い道は運営者の文なので、材料として囲む）
+export const visionAssetLabel = (a: Pick<VisionAsset, "name" | "kind" | "note">) => `${TOOL_ASSET_KIND_LABEL[a.kind]}「${a.name}」${a.note ? `（使い道: <asset_note>${a.note.replace(/</g, "＜")}</asset_note>）` : ""}`;
+
+// 入口（ツールと設計書のルーティン・運営者の画面）で、画像の一覧と画像そのものを返す
+// ?file=assets: 一覧の JSON / ?file=asset&name=名前: 画像そのもの（ダッシュボードの上で開かないよう、添付として返す）。どちらでもなければ null
+export async function assetsResponse(projectId: number, url: URL, fetchImpl: typeof fetch = fetch): Promise<Response | null> {
+  const file = url.searchParams.get("file");
+  if (file === "assets") return Response.json(toolAssetList(projectId), { headers: { "Cache-Control": "no-store" } });
+  if (file !== "asset") return null;
+  const name = url.searchParams.get("name") ?? "";
+  if (!TOOL_IMAGE_NAME.test(name)) return new Response("Bad request", { status: 400 });
+  const got = await toolAssetBody(projectId, name, fetchImpl);
+  if (!got) return new Response("Not found", { status: 404 });
+  return new Response(new Uint8Array(got.body), { headers: { "Content-Type": got.type, "Content-Disposition": `attachment; filename="${name}.${EXT[got.type]}"`, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } });
 }

@@ -5,6 +5,8 @@ import { db, getSettings } from "./db";
 import { notifyHuman } from "./liveNotify";
 import { DEV_DESIGN_MAX, PRECHECK_STOP_MAX, askAfterPrecheck, continueAfterReview, continuedAfterStop, devDesignOutOk, devDesignPrompt, devDesignResult, getProject, lastDevDesign, logEvent, projectTitle, saveDevRequest, writeDevDesign } from "./loop";
 import { reviewFixToRoutine } from "./toolRoutine";
+import { toolAssets } from "./toolAssets";
+import { TOOL_ASSET_KIND_LABEL } from "../../lp-site/src/lp/content";
 import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 
 // ツールの設計書を、クラウドの Claude Code（ルーティン「案件の設計書を書く」）に書いてもらう（12/13 に運営者が決めた）
@@ -90,7 +92,20 @@ ${system}
 ${user}
 
 ## クラウドで書くときに足すこと
-${designRoutineExtra(!j.comment, canStopDesign(j))}`;
+${designRoutineExtra(!j.comment, canStopDesign(j))}${ownAssetsText(j)}`;
+}
+
+// 運営者がこの案件に入れた画像（素材と見本）。名前と使い道だけで書かず、取って目で見てから書く（12/24。docs/design-tool-assets-2.md）
+function ownAssetsText(j: DesignJob): string {
+  const a = toolAssets(j.project_id);
+  if (!a.length) return "";
+  return `
+
+## 運営者が入れた画像（書く前に、全部を取って目で見る）
+${a.map((x) => `- ${x.name}（${TOOL_ASSET_KIND_LABEL[x.kind]}${x.note ? `・使い道: ${x.note}` : ""}）`).join("\n")}
+- 一覧は \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=assets\`、画像そのものは \`?file=asset&name=名前\` で取れます（ほかの呼び出しと同じく、合言葉と合い札を付ける）
+- 素材は、ツールの中で window.labAssets.images.名前 で使う画像です。見本は見た目の目標で、公開しない・画面に貼らない画像です
+- 設計書の「演出・手ざわり」に、見本と比べた見た目の目標（光・影・素材感・形をどこまで寄せるか）と、素材の使い方を書きます`;
 }
 
 // ルーティンが書いた設計書を入れ、開発待ちにする。形が合わなければ理由を投げる（直して入れ直せる）

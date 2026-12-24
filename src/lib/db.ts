@@ -421,7 +421,8 @@ CREATE TABLE IF NOT EXISTS play_videos (
 );
 
 -- Claude Code がツールと一緒に書いた、遊ぶ様子の動画の台本（手順と一言）。入れたツールの HTML のハッシュと結び付ける
--- じっくり案件のツールに付ける画像（素材）。人が開発のカードから入れる。画像は公開用の保存領域に置き、ここには名前と URL を残す
+-- じっくり案件のツールに付ける画像。人が開発のカードか案件の画面から入れる。素材（kind = asset）は公開用の保存領域に置き、ここには名前と URL を残す
+-- 見本（kind = ref）は公開せず、ダッシュボードのデータの場所に置く（url は空。file にファイル名）
 -- 同じ名前で入れ直すと差し替える（公開済みの版は、前の URL の画像を使い続ける）
 CREATE TABLE IF NOT EXISTS tool_assets (
   project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -934,6 +935,9 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "public_slug", "TEXT"], // 公開用LPサイトでのURLの一部（実際に公開したものだけ）
   ["approvals", "routine_at", "TEXT"], // 開発待ちを、クラウドの Claude Code（ルーティン）に頼んだ日時と、作業の画面の URL（toolRoutine.ts）
   ["approvals", "routine_url", "TEXT"],
+  ["tool_assets", "kind", "TEXT NOT NULL DEFAULT 'asset'"], // asset = 素材（公開用の置き場・ツールで読む） / ref = 見本（データの場所に置く・公開しない。docs/design-tool-assets-2.md）
+  ["tool_assets", "note", "TEXT"], // 使い道（運営者が入れるときに書く1行。依頼文に入る）
+  ["tool_assets", "file", "TEXT"], // 見本のファイル名（dataDir("tool-refs", "p<案件>") の中）。素材は null
   ["approvals", "initial_choice", "TEXT"], // 判断: AIの意見を見る前に人が選んだもの
   ["approvals", "final_choice", "TEXT"], // 判断: AIの意見と議論を見たあとに人が確定したもの
   ["approvals", "routine_tries", "INTEGER NOT NULL DEFAULT 0"], // 開発待ちをルーティンに頼んだ回数（入らなかったら、自動で1回だけ頼み直す。toolRoutine.ts）

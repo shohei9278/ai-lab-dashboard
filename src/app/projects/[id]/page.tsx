@@ -21,6 +21,8 @@ import { Stat, ScrollHint } from "@/components/ui";
 import { ProjectActions } from "./ProjectActions";
 import { HoldPanel } from "./HoldPanel";
 import { HallPanel } from "./HallPanel";
+import { ToolAssetsPanel } from "@/components/ToolAssetsPanel";
+import { panelAssets } from "@/lib/toolAssets";
 import { RevivePanel } from "./RevivePanel";
 import { RevisionForm } from "./RevisionForm";
 import { ToolTestCard } from "./ToolTestCard";
@@ -450,6 +452,13 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
             return v?.tool_model ? { label: modelInfo(v.tool_model).label, rewrites: v.tool_rewrites } : null;
           })()}
         />
+      )}
+
+      {/* じっくり案件のツールの画像（素材と見本）。開発待ちがなくても、いつでも入れられる（12/24。#116 で、指示を送って開発のカードを出さないと入れられなかった）。開発待ちがあるときは、そのカードの中の欄を使う（同じ欄を2つ出さない） */}
+      {owner && isTool && !!p.deep && !p.demo && !approvals.some((a) => a.kind === "dev") && (
+        <section>
+          <ToolAssetsPanel projectId={p.id} assets={panelAssets(p.id)} frame="card p-4" />
+        </section>
       )}
 
       {owner && isTool && !p.demo && lp?.tool && (
