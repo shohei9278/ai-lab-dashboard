@@ -18,7 +18,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!p || p.kind !== "tool") return new Response("Not found", { status: 404 });
   // 大きすぎる本文は、読む前に断る（Content-Length があるとき）
   const len = Number(req.headers.get("content-length") ?? 0);
-  if (len > ROUTINE_VIDEO_BYTES_MAX + 1_000_000) return NextResponse.json({ error: `動画は${ROUTINE_VIDEO_BYTES_MAX / 1e6}MBまでです` }, { status: 413 });
+  // 大きすぎるときも、ほかの形の不備と同じ 400（編集し直して入れ直せる。PR #532 の ai-review の指摘）
+  if (len > ROUTINE_VIDEO_BYTES_MAX + 1_000_000) return NextResponse.json({ error: `動画は${ROUTINE_VIDEO_BYTES_MAX / 1e6}MBまでです（-crf を上げて小さくしてください）` }, { status: 400 });
   let form: FormData;
   try {
     form = await req.formData();
@@ -28,7 +29,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const video = form.get("video");
   const rawMeta = form.get("meta");
   if (!(video instanceof Blob) || typeof rawMeta !== "string") return NextResponse.json({ error: "video（mp4 のファイル）と meta（JSON の文字）を送ってください" }, { status: 400 });
-  if (video.size > ROUTINE_VIDEO_BYTES_MAX) return NextResponse.json({ error: `動画は${ROUTINE_VIDEO_BYTES_MAX / 1e6}MBまでです` }, { status: 413 });
+  if (video.size > ROUTINE_VIDEO_BYTES_MAX) return NextResponse.json({ error: `動画は${ROUTINE_VIDEO_BYTES_MAX / 1e6}MBまでです（-crf を上げて小さくしてください）` }, { status: 400 });
   let metaJson: unknown;
   try { metaJson = JSON.parse(rawMeta); } catch { return NextResponse.json({ error: "meta が JSON として読めません" }, { status: 400 }); }
   const meta = parseRoutineVideoMeta(metaJson);

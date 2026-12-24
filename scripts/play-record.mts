@@ -1,7 +1,8 @@
 // 新作の初投稿の動画を、ツールを作ったルーティンが手元で録って編集するための道具（段2。docs/design-routine-video.md・docs/routine-tool-build.md）
 // 本番と同じ仕組み（renderPlay。時計を止めて1コマずつ録り、乱数は種でそろえる）で、編集の元にする動画を長めに録る。AI は呼ばない（コマは自分の目で見る）
 //
-// 録る:   npx tsx scripts/play-record.mts <ツールのHTML> [ツール名] [--seed 種] [--seconds 秒] [--steps 台本.json] [--image 名前=ファイル ...]
+// 録る:   npx tsx scripts/play-record.mts <ツールのHTML> [ツール名] --expect-hash <toolHash> [--seed 種] [--seconds 秒] [--steps 台本.json] [--data データ.json] [--image 名前=ファイル ...]
+//   - --expect-hash: ?file=status で控えた toolHash。ツールの HTML の SHA-256 と違えば、録らずに止める（別の HTML を録らないように）
 //   - 台本は、ツールの lab-play（<script type="application/json" id="lab-play">）か、--steps の JSON（{"steps": [...], "hook": "...", "seed": 1}）
 //   - 長さは --seconds（40秒まで。書かなければ40秒）。手順は30個まで。入れる動画は、編集して20秒までにする
 //   - 承認したデータを使うツール（window.labData）は、?file=data を保存した JSON を --data で渡す（本番と同じ入力で録るため）
@@ -51,6 +52,7 @@ const seedArg = take("--seed");
 const secondsArg = take("--seconds");
 const stepsFile = take("--steps");
 const dataFile = take("--data");
+const expectHash = take("--expect-hash");
 const { positional, images } = parseArgs(argv);
 const [file, title = "ツール"] = positional;
 if (!file) {
@@ -58,8 +60,15 @@ if (!file) {
   process.exit(1);
 }
 const source = fs.readFileSync(file, "utf8");
-// ツールの印（ダッシュボードの ?file=tool-raw をそのまま保存したファイルなら、?file=status の toolHash と同じになる。入れる前に見比べる）
-console.log(`ツールの印（toolHash と見比べる）: ${crypto.createHash("sha256").update(source).digest("hex")}`);
+// ツールの印（ダッシュボードの ?file=tool-raw をそのまま保存したファイルなら、?file=status の toolHash と同じになる）
+// --expect-hash と違えば、録らずに止める（PR #532 の ai-review の指摘）
+const hash = crypto.createHash("sha256").update(source).digest("hex");
+console.log(`ツールの印: ${hash}`);
+if (expectHash !== undefined && expectHash !== hash) {
+  console.error(`ツールの印が、控えた toolHash（${expectHash}）と違います。?file=tool-raw を保存し直してから録ってください`);
+  process.exit(1);
+}
+if (expectHash === undefined) console.log("（--expect-hash を付けると、控えた toolHash と違うときに録らずに止めます。入れる動画を録るときは必ず付けてください）");
 const play = takePlayScript(source);
 if (play.error) throw new Error(play.error);
 const json = stepsFile ? fs.readFileSync(stepsFile, "utf8") : play.json;

@@ -86,6 +86,22 @@ test("ルーティンの動画: 最後の画面が1秒より長く止まって�
   }
 });
 
+test("ルーティンの動画: 真ん中の時刻のあとに新しいコマがない動画でも、途中のコマ（その時刻に見えているコマ）を取り出せる（ffmpeg があるときだけ）", async (t) => {
+  if (!hasFfmpeg()) return t.skip("ffmpeg・ffprobe がありません");
+  // 0秒と1.5秒にだけコマがあり、1.5秒のコマが4秒まで続く（真ん中の2秒のあとに始まるコマがない。PR #532 の ai-review の指摘）
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rv-test-"));
+  try {
+    for (const [n, c] of [["a", "red"], ["b", "blue"]]) assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `color=c=${c}:s=320x240:d=0.1`, "-frames:v", "1", path.join(dir, `${n}.png`)]).status, 0);
+    fs.writeFileSync(path.join(dir, "list.txt"), "file 'a.png'\nduration 1.5\nfile 'b.png'\nduration 2.5\nfile 'b.png'\n");
+    const f = path.join(dir, "vfr.mp4");
+    assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", path.join(dir, "list.txt"), "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", f]).status, 0);
+    const shots = await videoShots(f, 4);
+    assert.equal(shots.length, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("ルーティンの動画: 入れた動画は、同じ版の新作の初投稿で、サーバーの自動の動画より先に使う。公開のときに、サーバーの動画を作らない（ffmpeg があるときだけ）", async (t) => {
   if (!hasFfmpeg()) return t.skip("ffmpeg・ffprobe がありません");
   reset();

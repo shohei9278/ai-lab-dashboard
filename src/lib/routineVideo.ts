@@ -81,23 +81,28 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
 export async function videoShots(file: string, duration: number): Promise<Buffer[]> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rvideo-"));
   try {
-    // 最初のコマは、動画の先頭のコマ（1コマ目から遊んでいる画面かを見るため。PR #532 の ai-review の指摘）。映像は1本目を名指しする
-    const at = [0, duration / 2];
-    const shots: Buffer[] = [];
-    for (const [i, t] of at.entries()) {
-      const f = path.join(dir, `s${i}.jpg`);
-      await ffmpeg(["-ss", t.toFixed(2), "-i", file, "-map", "0:v:0", "-frames:v", "1", "-q:v", "3", f], 30_000);
-      if (!fs.existsSync(f)) throw new Error(`${t.toFixed(1)}秒目のコマを取り出せませんでした`);
-      shots.push(fs.readFileSync(f));
-    }
-    // 最後のコマは、終わりの1秒を読み、読めた最後のコマで上書きして残す（終わりの直前で画面が変わっても、本当の最後のコマを見る。PR #532 の ai-review の指摘）
-    // 最後の画面が1秒より長く止まっている（終わりの1秒に新しいコマがない）動画は、先頭から読み直して最後のコマを取る（PR #532 の ai-review の指摘）
-    const last = path.join(dir, "last.jpg");
-    await ffmpeg(["-sseof", "-1", "-i", file, "-map", "0:v:0", "-update", "1", "-q:v", "3", last], 30_000).catch(() => undefined);
-    if (!fs.existsSync(last)) await ffmpeg(["-i", file, "-map", "0:v:0", "-update", "1", "-q:v", "3", last], 60_000);
-    if (!fs.existsSync(last)) throw new Error("最後のコマを取り出せませんでした");
-    shots.push(fs.readFileSync(last));
-    return shots;
+    // ffmpeg が最後まで正しく終わり、JPEG ができたときだけ、そのコマを使う（途中で失敗したときの書きかけのコマを使わない。PR #532 の ai-review の指摘）
+    const grab = async (args: string[], f: string, timeoutMs: number): Promise<Buffer | null> => {
+      fs.rmSync(f, { force: true });
+      try {
+        await ffmpeg([...args, "-q:v", "3", f], timeoutMs);
+      } catch {
+        fs.rmSync(f, { force: true });
+        return null;
+      }
+      return fs.existsSync(f) ? fs.readFileSync(f) : null;
+    };
+    // 最初のコマは、動画の先頭のコマ（1コマ目から遊んでいる画面かを見るため）。映像は1本目を名指しする
+    const first = await grab(["-i", file, "-map", "0:v:0", "-frames:v", "1"], path.join(dir, "s0.jpg"), 30_000);
+    if (!first) throw new Error("最初のコマを取り出せませんでした");
+    // 途中のコマは、真ん中の時刻に見えているコマ（その時刻までに始まった最後のコマ。真ん中の時刻のあとに新しいコマがない動画でも取れる。PR #532 の ai-review の指摘）
+    const mid = await grab(["-i", file, "-map", "0:v:0", "-t", (duration / 2 + 0.001).toFixed(3), "-update", "1"], path.join(dir, "s1.jpg"), 60_000);
+    if (!mid) throw new Error("途中のコマを取り出せませんでした");
+    // 最後のコマは、終わりの1秒を読んで、読めた最後のコマ。終わりの1秒に新しいコマがない（最後の画面が長く止まっている）動画は、先頭から読み直す
+    const last = (await grab(["-sseof", "-1", "-i", file, "-map", "0:v:0", "-update", "1"], path.join(dir, "last.jpg"), 30_000))
+      ?? (await grab(["-i", file, "-map", "0:v:0", "-update", "1"], path.join(dir, "last.jpg"), 60_000));
+    if (!last) throw new Error("最後のコマを取り出せませんでした");
+    return [first, mid, last];
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
