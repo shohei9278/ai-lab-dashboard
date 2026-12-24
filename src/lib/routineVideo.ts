@@ -32,7 +32,9 @@ export const toolHashOf = (html: string) => crypto.createHash("sha256").update(h
 // videos: 映像の数
 // rotation: 再生するときに回す角度（回転の印。0 でなければ、見た目が縦長でなくなる）。sar: 画素の縦横の比（1:1 でなければ、見た目の縦横が変わる）
 // pix: 画素の形式（yuv420p 以外の 10ビット・4:4:4 などは、投稿先や一部のブラウザで再生できないことがある）
-export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string; brand?: string; videos?: number; rotation?: number; sar?: string; pix?: string };
+// frames: 実際に表示するコマの時刻（mp4 の編集の区切りを読み方が反映したあとの、デコードしたコマ。映らないデコード用のコマ・先頭の空の区間は入らない）
+// duration: 実際に表示する長さ（先頭の表示のコマから、最後のコマが終わるまで。コマが読めなければ入れ物の長さ）
+export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string; brand?: string; videos?: number; rotation?: number; sar?: string; pix?: string; frames?: number[]; start?: number };
 // mp4 として受け付ける入れ物の種類の印（mov の "qt" は受け付けない。PR #532 の ai-review の指摘）
 const MP4_BRANDS = new Set(["isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash"]);
 
@@ -57,7 +59,15 @@ export async function probeVideo(file: string): Promise<VideoProbe> {
   const vs = (j.streams ?? []).filter((s) => s.codec_type === "video");
   const v = vs[0];
   const rotation = Number(v?.side_data_list?.find((x) => x.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0) || 0;
-  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length, rotation, sar: v?.sample_aspect_ratio ?? "", pix: v?.pix_fmt ?? "" };
+  // 実際に表示するコマの時刻と長さ（入れ物の長さ・パケットの時刻は、先頭の空の区間や、映らないデコード用のコマを含むことがある。PR #532 の ai-review の指摘）
+  // 20秒・60コマ/秒でも1200コマで、デコードは数秒で終わる
+  const rows = vs.length ? (await run("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "frame=pts_time,duration_time", "-of", "csv=p=0", file], 60_000))
+    .split("\n").map((x) => x.trim()).filter(Boolean).map((x) => x.split(",").map(Number)).filter(([t]) => Number.isFinite(t)) : [];
+  const frames = rows.map(([t]) => t).sort((x, y) => x - y);
+  const lastDur = rows.reduce((a, r) => (r[0] >= a[0] ? r : a), [-Infinity, 0])[1];
+  const shown = frames.length ? frames.at(-1)! + (Number.isFinite(lastDur) ? lastDur : 0) - frames[0] : 0;
+  const startOut = vs.length ? (await run("ffprobe", ["-v", "error", "-f", "mov", "-show_entries", "format=start_time", "-of", "csv=p=0", file], 30_000)).trim() : "";
+  return { frames, start: Number(startOut) || 0, width: v?.width ?? 0, height: v?.height ?? 0, duration: shown > 0 ? Math.round(shown * 1000) / 1000 : Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length, rotation, sar: v?.sample_aspect_ratio ?? "", pix: v?.pix_fmt ?? "" };
 }
 
 // 今の動画と同じ形か（合わない所を文で返す。空なら合っている）
@@ -82,15 +92,15 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
 }
 
 // 動画の最初・途中・最後のコマ（AI の確かめと、最後の画面の保存に使う）
-export async function videoShots(file: string, duration: number): Promise<Buffer[]> {
+export async function videoShots(file: string, info: Pick<VideoProbe, "duration" | "frames" | "start">): Promise<Buffer[]> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rvideo-"));
   try {
-    // コマの表示の時刻を読み（中身は読まないので軽い）、先頭・真ん中の時刻に見えているコマ（その時刻までに始まった最後のコマ）・最後のコマの3枚だけを書き出す
+    // 実際に表示するコマの時刻から、先頭・真ん中の時刻に見えているコマ（その時刻までに始まった最後のコマ）・最後のコマの3枚だけを書き出す
     // （真ん中の時刻のあとに新しいコマがない動画・最後の画面が長く止まっている動画でも取れる。前半の全部のコマを書き出さない。PR #532 の ai-review の指摘）
-    // 空の行は数にしない（0秒のコマと読み違えない）。-ss は動画の開始の時刻からの位置なので、コマの時刻から開始の時刻を引いて渡す（開始が0でない mp4 でずれないように。PR #532 の ai-review の指摘）
-    const start = Number((await run("ffprobe", ["-v", "error", "-f", "mov", "-show_entries", "format=start_time", "-of", "csv=p=0", file], 30_000)).trim()) || 0;
-    const times = (await run("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", file], 30_000))
-      .split("\n").map((x) => x.trim()).filter((x) => x !== "" && x !== "N/A").map(Number).filter((x) => Number.isFinite(x)).sort((x, y) => x - y);
+    // -ss は動画の開始の時刻からの位置なので、コマの時刻から開始の時刻を引いて渡す（開始が0でない mp4 でずれないように）
+    const times = info.frames ?? [];
+    const start = info.start ?? 0;
+    const duration = info.duration;
     if (!times.length) throw new Error("コマの時刻を読めませんでした");
     const atOrBefore = (t: number) => times.filter((x) => x <= t + 1e-6).at(-1) ?? times[0];
     const picks = [times[0], atOrBefore(times[0] + duration / 2), times.at(-1)!];
@@ -162,7 +172,7 @@ export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: Rout
     if (problems.length) return { problems };
     let pics: Buffer[];
     try {
-      pics = await shots(video, info.duration);
+      pics = await shots(video, info);
     } catch (e) {
       return { problems: [`コマを取り出せません（${(e instanceof Error ? e.message : String(e)).slice(0, 120)}）`] };
     }

@@ -31,7 +31,8 @@ const take = (name: string): string | undefined => {
   const i = argv.indexOf(name);
   if (i < 0) return undefined;
   const v = argv[i + 1];
-  if (v === undefined || v.startsWith("--")) {
+  // 空の文字・空白だけも、値がないとして止める（シェルの変数が空のまま渡ったとき。PR #532 の ai-review の指摘）
+  if (v === undefined || v.startsWith("--") || !v.trim()) {
     console.error(`${name} の値がありません`);
     process.exit(1);
   }
@@ -47,7 +48,7 @@ if (checkFile) {
     for (const p of problems) console.log(`入れられない: ${p}`);
     process.exit(1);
   }
-  const shots = await videoShots(checkFile, info.duration);
+  const shots = await videoShots(checkFile, info);
   shots.forEach((b, i) => fs.writeFileSync(path.join(out, `check-${i + 1}.jpg`), b));
   console.log(`入れられる形です。最初・途中・最後のコマ: ${out}/check-1〜3.jpg`);
   process.exit(0);
