@@ -65,7 +65,9 @@ function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes">[], name:
 }
 
 // 画像を入れる（同じ名前なら差し替える。種類を変えて入れ直すこともできる）。決まりに合わないものは、理由を返して入れない
-export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: ToolAssetKind; note?: unknown } = {}): Promise<ToolAsset> {
+// kind を書かなければ素材（前の画面から入れたときと同じ）。書いたのに素材・見本のどちらでもなければ断る（見本のつもりの画像を公開の置き場に置かないように。PR #533 の ai-review の指摘）
+export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown } = {}): Promise<ToolAsset> {
+  if (opts.kind !== undefined && opts.kind !== "asset" && opts.kind !== "ref") throw new Error("画像の種類は、素材（asset）か見本（ref）にしてください");
   const kind: ToolAssetKind = opts.kind === "ref" ? "ref" : "asset";
   const note = assetNoteOf(opts.note);
   const p = getProject(projectId);
@@ -139,16 +141,22 @@ export function panelAssets(projectId: number): { name: string; url: string; byt
   return toolAssets(projectId).map((a) => ({ name: a.name, url: a.url, bytes: a.bytes, kind: a.kind, note: a.note }));
 }
 
-// 入口に返す一覧（作る側が、どれを取って見るかを決めるため）
-export function toolAssetList(projectId: number): { name: string; kind: ToolAssetKind; note: string | null; type: string; bytes: number }[] {
-  return toolAssets(projectId).map((a) => ({ name: a.name, kind: a.kind, note: a.note, type: a.type, bytes: a.bytes }));
+// 中身の印（置くときに付けた、中身の SHA-256 の先頭10文字。同じ名前・形式・大きさで差し替えても変わる）
+const hashOf = (a: Pick<ToolAsset, "file" | "url">): string | null => (a.file ?? a.url).match(/-([0-9a-f]{10})\.(png|jpg|webp)$/)?.[1] ?? null;
+
+// 入口に返す一覧（作る側が、どれを取って見るかを決めるため。id は中身の印。PR #533 の ai-review の指摘）
+export function toolAssetList(projectId: number): { name: string; kind: ToolAssetKind; note: string | null; type: string; bytes: number; id: string | null }[] {
+  return toolAssets(projectId).map((a) => ({ name: a.name, kind: a.kind, note: a.note, type: a.type, bytes: a.bytes, id: hashOf(a) }));
 }
 
 // 画像そのもの（素材は公開用の置き場から取り、見本はデータの場所から読む）。ない・読めない・画像でないときは null
 export type AssetBody = { type: ImageType; body: Buffer };
 export async function toolAssetBody(projectId: number, name: string, fetchImpl: typeof fetch = fetch): Promise<AssetBody | null> {
   const a = toolAssets(projectId).find((x) => x.name === name);
-  if (!a) return null;
+  return a ? bodyOfRow(projectId, a, fetchImpl) : null;
+}
+// 一覧の1行が指す画像を読む（名前で引き直さない。読んでいる間に同じ名前で差し替わっても、種類・使い道と中身が食い違わないように。PR #533 の ai-review の指摘）
+async function bodyOfRow(projectId: number, a: ToolAsset, fetchImpl: typeof fetch = fetch): Promise<AssetBody | null> {
   let body: Buffer;
   if (a.kind === "ref") {
     const p = refPath(projectId, a.file);
@@ -165,8 +173,9 @@ export async function toolAssetBody(projectId: number, name: string, fetchImpl: 
   return type ? { type, body } : null;
 }
 
-// AI に見せるときの1枚の大きさの目安（画像の API の上限より小さくしておく）。超える画像は、縮めた JPEG にして見せる
-const VISION_BYTES = 3_500_000;
+// AI に見せるときの大きさ: 1枚 1MB を超える画像は、縮めた JPEG にする。案件の画像は全部で 8MB まで（base64 にすると約1.33倍。見本の棚の画像などと合わせても、画像の API の1回の上限 32MB に収める。PR #533 の ai-review の指摘）
+const VISION_ONE = 1_000_000;
+const VISION_TOTAL = 8_000_000;
 function shrinkJpeg(b: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = spawn("ffmpeg", ["-loglevel", "error", "-i", "pipe:0", "-vf", "scale='min(1568,iw)':'min(1568,ih)':force_original_aspect_ratio=decrease", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "pipe:1"]);
@@ -180,20 +189,26 @@ function shrinkJpeg(b: Buffer): Promise<Buffer> {
   });
 }
 
-// AI に見せる画像（設計書を書く AI・見た目のチェック）。読めないものは飛ばす。多すぎないよう max 枚まで（見本を先に）
+// AI に見せる画像（設計書を書く AI・見た目のチェック）。見本を先に、全部を並べる。読めない・縮められない・量に収まらないものは skipped に名前を残す（黙って落とさない。PR #533 の ai-review の指摘）
 export type VisionAsset = { name: string; kind: ToolAssetKind; note: string | null; type: ImageType; body: Buffer };
-export async function toolVisionImages(projectId: number, o: { kinds?: ToolAssetKind[]; max?: number; fetchImpl?: typeof fetch; shrink?: (b: Buffer) => Promise<Buffer> } = {}): Promise<VisionAsset[]> {
+export type VisionSet = { images: VisionAsset[]; skipped: string[] };
+export async function toolVisionImages(projectId: number, o: { kinds?: ToolAssetKind[]; fetchImpl?: typeof fetch; shrink?: (b: Buffer) => Promise<Buffer>; budget?: number } = {}): Promise<VisionSet> {
   const kinds = o.kinds ?? ["ref", "asset"];
-  const rows = toolAssets(projectId).filter((a) => kinds.includes(a.kind)).sort((x, y) => (x.kind === y.kind ? 0 : x.kind === "ref" ? -1 : 1)).slice(0, o.max ?? 12);
-  const out: VisionAsset[] = [];
+  const rows = toolAssets(projectId).filter((a) => kinds.includes(a.kind)).sort((x, y) => (x.kind === y.kind ? 0 : x.kind === "ref" ? -1 : 1));
+  const images: VisionAsset[] = [], skipped: string[] = [];
+  let used = 0;
   for (const a of rows) {
-    const got = await toolAssetBody(projectId, a.name, o.fetchImpl).catch(() => null);
-    if (!got) continue;
-    if (got.body.length <= VISION_BYTES) { out.push({ name: a.name, kind: a.kind, note: a.note, ...got }); continue; }
-    const small = await (o.shrink ?? shrinkJpeg)(got.body).catch(() => null);
-    if (small && small.length <= VISION_BYTES && sniffImage(small) === "image/jpeg") out.push({ name: a.name, kind: a.kind, note: a.note, type: "image/jpeg", body: small });
+    const got = await bodyOfRow(projectId, a, o.fetchImpl).catch(() => null);
+    let pic: AssetBody | null = got;
+    if (got && got.body.length > VISION_ONE) {
+      const small = await (o.shrink ?? shrinkJpeg)(got.body).catch(() => null);
+      pic = small && small.length <= VISION_ONE && sniffImage(small) === "image/jpeg" ? { type: "image/jpeg", body: small } : null;
+    }
+    if (!pic || used + pic.body.length > (o.budget ?? VISION_TOTAL)) { skipped.push(a.name); continue; }
+    used += pic.body.length;
+    images.push({ name: a.name, kind: a.kind, note: a.note, ...pic });
   }
-  return out;
+  return { images, skipped };
 }
 
 // AI に見せる1枚ずつの見出し（名前・種類・使い道。使い道は運営者の文なので、材料として囲む）

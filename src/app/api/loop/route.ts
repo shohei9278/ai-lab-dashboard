@@ -162,7 +162,7 @@ export async function POST(req: Request) {
       case "tool-asset": {
         // じっくり案件のツールに付ける画像。data は画像の中身（base64）。kind は asset（素材）か ref（見本）。note は使い道の1行
         const p = requireProject(body);
-        const asset = await addToolAsset(p.id, typeof body.name === "string" ? body.name : "", typeof body.data === "string" ? body.data : "", { kind: body.kind === "ref" ? "ref" : "asset", note: body.note });
+        const asset = await addToolAsset(p.id, typeof body.name === "string" ? body.name : "", typeof body.data === "string" ? body.data : "", { kind: body.kind, note: body.note });
         return NextResponse.json({ ok: true, asset });
       }
       case "tool-asset-remove":

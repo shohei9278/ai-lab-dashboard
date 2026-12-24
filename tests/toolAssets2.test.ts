@@ -70,6 +70,12 @@ test("見本: 差し替えと外すときに前のファイルを消し、素材
   assert.deepEqual(refFiles(id), []);
 });
 
+test("種類: 書いたのに素材・見本のどちらでもなければ、置く前に断る", async () => {
+  const id = addProject();
+  await assert.rejects(addToolAsset(id, "dome", PNG.toString("base64"), { kind: "reference" }), /素材（asset）か見本（ref）/);
+  assert.deepEqual(panelAssets(id), []);
+});
+
 test("使い道: 改行・制御文字を空白にし、100文字で切る", () => {
   assert.equal(assetNoteOf("  a\n\tb c  "), "a b c");
   assert.equal(assetNoteOf(""), null);
@@ -83,7 +89,7 @@ test("入口: 一覧と画像そのものを返す（素材は置き場から取
   saveToolAsset(id, "bg", URL1, "image/jpeg", 6, { kind: "asset" });
   const u = (q: string) => new URL(`http://x/api?${q}`);
   const list = await (await assetsResponse(id, u("file=assets")))!.json();
-  assert.deepEqual(list, [{ name: "bg", kind: "asset", note: null, type: "image/jpeg", bytes: 6 }, { name: "dome", kind: "ref", note: "目標", type: "image/png", bytes: PNG.length }]);
+  assert.deepEqual(list.map((x: { id: string | null }) => ({ ...x, id: x.id && x.id.length })), [{ name: "bg", kind: "asset", note: null, type: "image/jpeg", bytes: 6, id: 10 }, { name: "dome", kind: "ref", note: "目標", type: "image/png", bytes: PNG.length, id: 10 }]);
   const ref = (await assetsResponse(id, u("file=asset&name=dome")))!;
   assert.equal(ref.headers.get("content-type"), "image/png");
   assert.match(ref.headers.get("content-disposition")!, /attachment; filename="dome\.png"/);
@@ -98,6 +104,12 @@ test("入口: 一覧と画像そのものを返す（素材は置き場から取
   assert.equal((await assetsResponse(id, u("file=asset&name=none")))!.status, 404);
   assert.equal((await assetsResponse(id, u("file=asset&name=../x")))!.status, 400);
   assert.equal(await assetsResponse(id, u("file=request")), null);
+  // 中身の印は、同じ名前・形式・大きさで差し替えても変わる
+  const before = list[1].id;
+  await addToolAsset(id, "dome", Buffer.from([...PNG.subarray(0, 8), 9, 9, 9, 9]).toString("base64"), { kind: "ref", note: "目標" });
+  const after = (await (await assetsResponse(id, u("file=assets")))!.json())[1];
+  assert.equal(after.bytes, PNG.length);
+  assert.notEqual(after.id, before);
 });
 
 test("ツールのルーティンの入口: 合言葉がなければ読めず、開発待ちの案件の画像だけを返す", async () => {
@@ -139,12 +151,14 @@ test("設計書: API の AI には入れた画像を見せ、ルーティンの�
   const id = addProject();
   await addToolAsset(id, "dome", PNG.toString("base64"), { kind: "ref", note: "質感の目標" });
   const own = await toolVisionImages(id);
-  assert.deepEqual(own.map((x) => [x.name, x.kind, x.type]), [["dome", "ref", "image/png"]]);
+  assert.deepEqual(own.images.map((x) => [x.name, x.kind, x.type]), [["dome", "ref", "image/png"]]);
   const c = ownAssetContent(own);
   assert.match((c[0] as { text: string }).text, /運営者がこの作品に入れた画像/);
   assert.match((c[1] as { text: string }).text, /見本「dome」（使い道: <asset_note>質感の目標<\/asset_note>）/);
   assert.equal(c[2].type, "image");
-  assert.deepEqual(ownAssetContent([]), []);
+  assert.deepEqual(ownAssetContent({ images: [], skipped: [] }), []);
+  // 並べられなかった画像は、名前を書いて知らせる（黙って落とさない。PR #533 の ai-review の指摘）
+  assert.match(JSON.stringify(ownAssetContent({ images: [], skipped: ["spill"] })), /ここに並べていない画像: spill/);
   const j = { id: 9, project_id: id, kind: "design", comment: null, prev: null, instruction: null, status: "waiting", version: null, auto: 1, look: null, snapshot: null, job_key: "k", routine_at: null, routine_url: null, routine_tries: 0, fire_errors: 0, fire_retry_at: 0, api_at: 0, error: null, created_at: "2026-12-24 00:00:00" } as DesignJob;
   const t = designRequestText(j);
   assert.match(t, /## 運営者が入れた画像（書く前に、全部を取って目で見る）\n- dome（見本・使い道: 質感の目標）/);
@@ -160,12 +174,16 @@ test("AI に見せる画像: 大きい画像は縮め、読めないものは飛
   saveToolAsset(id, "z_ref", "", "image/png", big.length, { kind: "ref", file: "z_ref-0123456789.png" });
   const down = (async () => { throw new Error("通信できない"); }) as unknown as typeof fetch;
   const shrunk = await toolVisionImages(id, { fetchImpl: down, shrink: async () => JPG });
-  assert.deepEqual(shrunk.map((x) => [x.name, x.type, x.body.length]), [["z_ref", "image/jpeg", JPG.length]]);
-  // 縮められなければ見せない
-  assert.deepEqual(await toolVisionImages(id, { fetchImpl: down, shrink: async () => { throw new Error("x"); } }), []);
+  assert.deepEqual(shrunk.images.map((x) => [x.name, x.type, x.body.length]), [["z_ref", "image/jpeg", JPG.length]]);
+  assert.deepEqual(shrunk.skipped, ["a_asset"]);
+  // 縮められなければ見せず、名前を残す
+  assert.deepEqual(await toolVisionImages(id, { fetchImpl: down, shrink: async () => { throw new Error("x"); } }), { images: [], skipped: ["z_ref", "a_asset"] });
   // 種類で絞る
   const ok = (async () => new Response(new Uint8Array(JPG))) as unknown as typeof fetch;
-  assert.deepEqual((await toolVisionImages(id, { kinds: ["asset"], fetchImpl: ok })).map((x) => x.name), ["a_asset"]);
+  assert.deepEqual((await toolVisionImages(id, { kinds: ["asset"], fetchImpl: ok })).images.map((x) => x.name), ["a_asset"]);
+  // 全部の量に収まらないものは、名前順で黙って落とさず、skipped に残す
+  const tight = await toolVisionImages(id, { fetchImpl: ok, shrink: async () => JPG, budget: JPG.length });
+  assert.deepEqual([tight.images.map((x) => x.name), tight.skipped], [["z_ref"], ["a_asset"]]);
 });
 
 const SCORES = Object.fromEntries(Object.keys(LOOK_SCORES).map((k) => [k, 2])) as Look["scores"];
@@ -194,14 +212,14 @@ test("見た目のチェック: 見本を最後に並べて聞き、届き方を
       shelf: () => [],
       refs: async () => ({ kind: "level", images: [] }),
       motions: () => [],
-      own: async () => [{ name: "dome", kind: "ref", note: "水の丘", type: "image/png", body: PNG }],
+      own: async () => ({ images: [{ name: "dome", kind: "ref", note: "水の丘", type: "image/png", body: PNG }], skipped: ["spill"] }),
       call: (async (o: { system: string; content: unknown[] }) => { system = o.system; content = o.content; return JSON.stringify({ ...SCORES, hero: 3, own: 0 }); }) as unknown as LookDeps["call"],
     };
     const gaps = await checkLook(getProject(id)!, 1, deps);
     assert.deepEqual(gaps, [OWN_GAP]);
     assert.match(system, /own: 作品の画面を、最後に並べた「この作品の見本」/);
     assert.match(JSON.stringify(content), /この作品の見本.*見本「dome」/);
-    assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").get(id) as { message: string }).message, /運営者の見本（dome）への届き方 0\/2/);
+    assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC").get(id) as { message: string }).message, /運営者の見本（dome）への届き方 0\/2（見せていない見本: spill）/);
   } finally {
     if (keep.key === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep.key;
     saveSettings({ killSwitch: keep.s });
