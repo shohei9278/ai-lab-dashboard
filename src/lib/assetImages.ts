@@ -52,11 +52,12 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
     const o = x as Record<string, unknown>;
     const name = str(o.name, 24);
     const prompt = str(o.prompt, PROMPT_MAX);
-    if (!TOOL_IMAGE_NAME.test(name) || !prompt || out.some((w) => w.name === name)) continue;
+    // 種類は asset か ref だけ。ない・ほかの値は外す（見本のつもりの画像を、公開の素材として作らないように。PR #534 の ai-review の指摘）
+    if (!TOOL_IMAGE_NAME.test(name) || !prompt || out.some((w) => w.name === name) || (o.kind !== "asset" && o.kind !== "ref")) continue;
     const base = str(o.base, 24);
     out.push({
       name,
-      kind: o.kind === "ref" ? "ref" : "asset",
+      kind: o.kind,
       use: str(o.use, TOOL_ASSET_NOTE_MAX) || null,
       size: o.size === "portrait" || o.size === "landscape" ? o.size : "square",
       transparent: o.transparent === true,
@@ -111,9 +112,12 @@ export function redoAsset(projectId: number, name: string, hint: unknown): numbe
   if (a.source !== "ai" || !a.prompt) throw new Error("作り直せるのは、画像AIで作った画像だけです");
   const h = str(hint, HINT_MAX);
   if (!h) throw new Error("どう直すかを、ひとこと書いてください");
-  if (db().prepare(`SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND ${STALE_SQL}`).get(projectId, name)) throw new Error("この画像は、いま作っています");
-  const size = (db().prepare("SELECT size, transparent FROM asset_wants WHERE project_id = ? AND name = ? AND status = 'done' ORDER BY id DESC LIMIT 1").get(projectId, name) as { size: WantSize; transparent: number } | undefined);
-  return queueWants(projectId, null, [{ name, kind: a.kind, use: a.note, size: size?.size ?? "square", transparent: !!size?.transparent, prompt: `${a.prompt}\nRevision requested by the operator (keep everything else): ${h}`, base: name }], "redo");
+  // 同じ名前を作る前・作っている間は断る。確かめと残すのを1つのトランザクションにする（二重に頼まない。PR #534 の ai-review の指摘）
+  return db().transaction(() => {
+    if (db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND status IN ('waiting', 'working')").get(projectId, name)) throw new Error("この画像は、いま作っています");
+    const size = (db().prepare("SELECT size, transparent FROM asset_wants WHERE project_id = ? AND name = ? AND status = 'done' ORDER BY id DESC LIMIT 1").get(projectId, name) as { size: WantSize; transparent: number } | undefined);
+    return queueWants(projectId, null, [{ name, kind: a.kind, use: a.note, size: size?.size ?? "square", transparent: !!size?.transparent, prompt: `${a.prompt}\nRevision requested by the operator (keep everything else): ${h}`, base: name }], "redo");
+  }).immediate();
 }
 
 // 画像AIに送る文（決まりを足す）
@@ -140,6 +144,8 @@ const drawImage: Draw = async ({ model, prompt, size, transparent, base }) => {
     if (!b64) throw new Error("画像が返ってきませんでした");
     return { bytes: Buffer.from(b64, "base64"), type: transparent ? "image/webp" : "image/jpeg" };
   }
+  // Gemini では背景を透明にする指定ができないので、透明の画像は作らない（背景の付いた部品を「できた」としないように。PR #534 の ai-review の指摘）
+  if (transparent) throw new Error("背景が透明の画像は、OpenAI の画像AIでしか作れません（キーがありません）");
   const r = await gemini().models.generateContent({
     model,
     contents: base ? [{ role: "user", parts: [{ inlineData: { mimeType: base.type, data: base.body.toString("base64") } }, { text }] }] : text,
@@ -150,53 +156,87 @@ const drawImage: Draw = async ({ model, prompt, size, transparent, base }) => {
   return { bytes: Buffer.from(part.inlineData.data, "base64"), type: part.inlineData.mimeType ?? "image/png" };
 };
 
+// WebP に透明な所があるか（VP8X の印か、VP8L の透明の印）。透明を頼んだのに付いていない画像は、できたとしない
+export function webpHasAlpha(b: Buffer): boolean {
+  if (b.length < 30 || b.subarray(0, 4).toString("latin1") !== "RIFF" || b.subarray(8, 12).toString("latin1") !== "WEBP") return false;
+  const chunk = b.subarray(12, 16).toString("latin1");
+  if (chunk === "VP8X") return (b[20] & 0x10) !== 0;
+  if (chunk === "VP8L") return b[20] === 0x2f && ((b[24] >> 4) & 1) === 1;
+  return false;
+}
+
 type WantRow = { id: number; project_id: number; approval_id: number | null; source: string; name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: number; prompt: string; base: string | null };
 const PURPOSE = "ツールの画像";
 const finish = (id: number, status: "done" | "failed" | "skipped", error: string | null) =>
   db().prepare("UPDATE asset_wants SET status = ?, error = ?, done_at = datetime('now') WHERE id = ?").run(status, error, id);
 
 // 頼まれた画像を、古い順に作る（見回りと、頼まれたすぐあとに呼ぶ）。作った数を返す
-// - 設定でオフ・案件の上限・1日の上限・キーや置き場がない: 作らずに skipped にする（ルーティンを待たせ続けないように）
-// - 緊急停止・月の予算の上限: そのまま待つ（止めたのを解けば作る）
-export async function generateWantedAssets(o: { draw?: Draw; max?: number; only?: number } = {}): Promise<number> {
-  const s = getSettings();
-  if (s.killSwitch) return 0;
-  const rows = db().prepare(`SELECT * FROM asset_wants WHERE ${STALE_SQL}${o.only ? " AND id = ?" : ""} ORDER BY id LIMIT ?`).all(...(o.only ? [o.only] : []), o.max ?? 6) as WantRow[];
+// - 設定でオフ・案件の上限・1日の上限・キーや置き場がない・開発待ちが終わった・元にする画像がない: 作らずに skipped か failed にする（ルーティンを待たせ続けないように）
+// - 緊急停止・月の予算の上限: そのまま待つ（止めたのを解けば作る）。1枚ごとに、画像AIを呼ぶ直前に見直す
+// - 作る処理は、同時に1つだけ動かす（ダッシュボードは1つのサーバーで動く。見回りと、ルーティンが頼んだすぐあとが重なっても、数の上限と予算を一緒に超えないように。PR #534 の ai-review の指摘）
+let running: Promise<number> | null = null;
+export function generateWantedAssets(o: { draw?: Draw; max?: number } = {}): Promise<number> {
+  const go = async () => {
+    if (running) await running.catch(() => 0);
+    return generateNow(o);
+  };
+  const p = go();
+  const chained = p.catch(() => 0);
+  running = chained;
+  void chained.then(() => { if (running === chained) running = null; });
+  return p;
+}
+
+async function generateNow(o: { draw?: Draw; max?: number }): Promise<number> {
+  if (getSettings().killSwitch) return 0;
+  const rows = db().prepare(`SELECT * FROM asset_wants WHERE ${STALE_SQL} ORDER BY id LIMIT ?`).all(o.max ?? 6) as WantRow[];
   let made = 0;
   for (const w of rows) {
+    const s = getSettings();
+    // 緊急停止は、1枚ごとに見直す（作っている途中で止めたら、残りは作る前のまま待つ）
+    if (s.killSwitch) break;
     // 先に「作っている」を記録できたものだけ作る（見回りと、頼まれたすぐあとの呼び出しが重なっても、2回作らない）
     if (!db().prepare(`UPDATE asset_wants SET status = 'working', claimed_at = datetime('now') WHERE id = ? AND ${STALE_SQL}`).run(w.id).changes) continue;
     const label = `${TOOL_ASSET_KIND_LABEL[w.kind]}「${w.name}」`;
-    const skip = (why: string) => { finish(w.id, "skipped", why); logEvent(w.project_id, "system", "asset-want", `画像AIで${label}を作りませんでした: ${why}`); };
+    const end = (status: "skipped" | "failed", why: string) => { finish(w.id, status, why); logEvent(w.project_id, "system", "asset-want", `画像AIで${label}を${status === "skipped" ? "作りませんでした" : "作れませんでした"}: ${why}`); };
+    const back = () => db().prepare("UPDATE asset_wants SET status = 'waiting', claimed_at = NULL WHERE id = ?").run(w.id);
     const p = getProject(w.project_id);
     if (!p) { finish(w.id, "skipped", "案件がありません"); continue; }
+    // 開発待ちにひも付く画像は、その開発待ちが終わっていれば作らない（見送った・先にツールを入れた。PR #534 の ai-review の指摘）
+    const open = () => w.approval_id === null || !!db().prepare("SELECT 1 FROM approvals WHERE id = ? AND status = 'pending'").get(w.approval_id);
+    if (!open()) { end("skipped", "開発待ちが終わりました"); continue; }
     const model = pickModel();
-    if (!getSettings().assetImagesAuto) { skip("設定の「要る画像を自動で作る」がオフです"); continue; }
-    if (!model) { skip("画像を描けるAIのキーがありません"); continue; }
-    if (w.kind === "asset" && !publishingConfigured()) { skip("素材を置く場所（Supabase）の設定がありません"); continue; }
+    if (!s.assetImagesAuto) { end("skipped", "設定の「要る画像を自動で作る」がオフです"); continue; }
+    if (!model) { end("skipped", "画像を描けるAIのキーがありません"); continue; }
+    if (w.kind === "asset" && !publishingConfigured()) { end("skipped", "素材を置く場所（Supabase）の設定がありません"); continue; }
     const perProject = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE project_id = ? AND purpose = ?").get(w.project_id, PURPOSE) as { n: number }).n;
-    if (perProject >= s.assetImagesPerProject) { skip(`1つの案件で作る上限（${s.assetImagesPerProject}枚）に達しました`); continue; }
+    if (perProject >= s.assetImagesPerProject) { end("skipped", `1つの案件で作る上限（${s.assetImagesPerProject}枚）に達しました`); continue; }
     const perDay = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE purpose = ? AND at >= datetime('now', '-1 day')").get(PURPOSE) as { n: number }).n;
-    if (perDay >= s.assetImagesPerDay) { skip(`1日に作る上限（${s.assetImagesPerDay}枚）に達しました`); continue; }
-    if (monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) {
-      db().prepare("UPDATE asset_wants SET status = 'waiting', claimed_at = NULL WHERE id = ?").run(w.id);
-      throw new GuardError("今月のAI予算の上限に達しています");
-    }
+    if (perDay >= s.assetImagesPerDay) { end("skipped", `1日に作る上限（${s.assetImagesPerDay}枚）に達しました`); continue; }
+    if (monthSpendUsd() * s.usdJpy >= s.monthlyBudgetJpy) { back(); throw new GuardError("今月のAI予算の上限に達しています"); }
+    // 元にする画像: 同じ案件で、先に頼んだ同じ名前の画像がまだ作り終わっていなければ、後回しにする（作り終わってから、その版を元にする）
+    if (w.base && db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND id < ? AND status IN ('waiting', 'working')").get(w.project_id, w.base, w.id)) { back(); continue; }
     const base = w.base ? await toolAssetBody(w.project_id, w.base).catch(() => null) : null;
+    // 元にする画像を読めないときは、元なしで作らない（関係のない画像で置き換えないように。PR #534 の ai-review の指摘）
+    if (w.base && !base) { end("failed", `元にする画像「${w.base}」を読めませんでした`); continue; }
+    if (getSettings().killSwitch) { back(); break; }
+    let drawn = false;
     let error: string | null = null;
     try {
       const img = await (o.draw ?? drawImage)({ model, prompt: wantPrompt({ prompt: w.prompt, transparent: !!w.transparent }, !!base), size: w.size, transparent: !!w.transparent, base });
+      drawn = true;
+      if (w.transparent && !webpHasAlpha(img.bytes)) throw new Error("背景が透明になっていませんでした");
+      if (!open()) { end("skipped", "作っている間に、開発待ちが終わりました"); continue; }
       await addToolAsset(w.project_id, w.name, img.bytes.toString("base64"), { kind: w.kind, note: w.use, source: "ai", prompt: w.prompt });
       finish(w.id, "done", null);
       made++;
     } catch (e) {
       error = (e instanceof Error ? e.message : String(e)).slice(0, 300);
-      finish(w.id, "failed", error);
-      logEvent(w.project_id, "system", "asset-want", `画像AIで${label}を作れませんでした: ${error}`);
+      end("failed", error);
     } finally {
-      // 失敗しても請求されることがあるので、目安の費用で記録する（数の上限も、この記録で数える）
+      // 画像AIが作れたら、入れられなくても費用を記録する。呼んで失敗したときも、請求されることがあるので1回に数える（数の上限も、この記録で数える）
       db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, ?, 0, 0, ?, ?)")
-        .run(w.project_id, PURPOSE, model, error ? 0 : MODELS[model].costUsd, error);
+        .run(w.project_id, PURPOSE, model, drawn ? MODELS[model].costUsd : 0, error);
     }
   }
   return made;

@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { WANT_DESIGN_MAX, generateWantedAssets, parseWantImages, queueWants, redoAsset, routineWants, wantPrompt, wantsWaiting, wantViews, type Draw, type WantImage } from "../src/lib/assetImages";
+import { WANT_DESIGN_MAX, webpHasAlpha, generateWantedAssets, parseWantImages, queueWants, redoAsset, routineWants, wantPrompt, wantsWaiting, wantViews, type Draw, type WantImage } from "../src/lib/assetImages";
 import { devDesignPrompt, devDesignResult, devRequestText, getProject, saveDevRequest } from "../src/lib/loop";
 import { autoToolRoutine, startToolRoutine } from "../src/lib/toolRoutine";
 import { saveToolAsset, toolAssets } from "../src/lib/toolAssets";
@@ -16,6 +16,8 @@ const addProject = (deep = 1) => Number(db().prepare(
   "INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep, aim) VALUES ('コップ', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', ?, 'spread')",
 ).run(deep).lastInsertRowid);
 const W = (name: string, o: Partial<WantImage> = {}): WantImage => ({ name, kind: "ref", use: null, size: "square", transparent: false, prompt: `a ${name}`, base: null, ...o });
+// 前のテストで残った作る前の画像を片付ける（作る処理は、全部の案件の古い順に作るため）
+const clearWants = () => db().prepare("UPDATE asset_wants SET status = 'skipped' WHERE status IN ('waiting', 'working')").run();
 const calls = (projectId: number) => (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE project_id = ? AND purpose = 'ツールの画像'").get(projectId) as { n: number }).n;
 // 画像AIのキーと設定（テストのあいだだけ）
 const withKeys = async (fn: () => Promise<void>, patch: Parameters<typeof saveSettings>[0] = {}) => {
@@ -34,17 +36,20 @@ test("要る画像: 形の合うものだけを読み、名前の重なり・上
     { name: "hand", prompt: "dup" },
     { name: "Bad", prompt: "x" },
     { name: "noprompt" },
-    { name: "hand_wow", kind: "weird", size: "huge", prompt: "surprised hand", base: "hand" },
+    { name: "weird", kind: "reference", prompt: "x" },
+    { name: "nokind", prompt: "x" },
+    { name: "hand_wow", kind: "ref", size: "huge", prompt: "surprised hand", base: "hand" },
     "x",
   ]);
+  // 種類が asset・ref でないもの（ないものも）は外す（見本のつもりの画像を公開の素材にしない。PR #534 の ai-review の指摘）
   assert.deepEqual(got, [
     { name: "hand", kind: "asset", use: "おじいちゃんの手", size: "portrait", transparent: true, prompt: "an old hand", base: null },
-    { name: "hand_wow", kind: "asset", use: null, size: "square", transparent: false, prompt: "surprised hand", base: "hand" },
+    { name: "hand_wow", kind: "ref", use: null, size: "square", transparent: false, prompt: "surprised hand", base: "hand" },
   ]);
-  assert.equal(parseWantImages(Array.from({ length: 20 }, (_, i) => ({ name: `a${i}`, prompt: "p" }))).length, WANT_DESIGN_MAX);
+  assert.equal(parseWantImages(Array.from({ length: 20 }, (_, i) => ({ name: `a${i}`, kind: "ref", prompt: "p" }))).length, WANT_DESIGN_MAX);
   assert.deepEqual(parseWantImages(undefined), []);
   // 設計書の答えに images があっても、なくても受け取る
-  assert.deepEqual(devDesignResult({ design: "## 一言で\nx", images: [{ name: "bg", prompt: "room" }] }, false).images.map((w) => w.name), ["bg"]);
+  assert.deepEqual(devDesignResult({ design: "## 一言で\nx", images: [{ name: "bg", kind: "asset", prompt: "room" }] }, false).images.map((w) => w.name), ["bg"]);
   assert.deepEqual(devDesignResult({ design: "## 一言で\nx" }, false).images, []);
 });
 
@@ -153,12 +158,12 @@ test("ツールのルーティン: 足りない画像を頼め、8枚を超え�
     const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', '直す', 'r', ?)").run(id, JSON.stringify({ design: "## 一言で\nコップ" })).lastInsertRowid);
     const post = (body: unknown) => POST(new Request(`http://x/api/tool-jobs/${dev}`, { method: "POST", headers: { authorization: `Bearer ${LAB}` }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: String(dev) }) });
     assert.equal((await post({ want_images: [{ name: "Bad" }] })).status, 400);
-    assert.equal((await post({ want_images: [{ name: "a", prompt: "p" }], html: "<p>x</p>" })).status, 400);
-    const r = await post({ want_images: Array.from({ length: 10 }, (_, i) => ({ name: `w${i}`, prompt: "p" })) });
+    assert.equal((await post({ want_images: [{ name: "a", kind: "ref", prompt: "p" }], html: "<p>x</p>" })).status, 400);
+    const r = await post({ want_images: Array.from({ length: 10 }, (_, i) => ({ name: `w${i}`, kind: "ref", prompt: "p" })) });
     assert.equal(r.status, 202);
     assert.equal(((await r.json()) as { wantImages: string[] }).wantImages.length, 8);
-    assert.match(((await (await post({ want_images: [{ name: "more", prompt: "p" }] })).json()) as { error: string }).error, /8枚まで/);
-    assert.throws(() => routineWants(id, dev, [{ name: "z", prompt: "p" }]), /8枚まで/);
+    assert.match(((await (await post({ want_images: [{ name: "more", kind: "ref", prompt: "p" }] })).json()) as { error: string }).error, /8枚まで/);
+    assert.throws(() => routineWants(id, dev, [{ name: "z", kind: "ref", prompt: "p" }]), /8枚まで/);
     const st = await (await GET(new Request(`http://x/api/tool-jobs/${dev}?file=status`, { headers: { authorization: `Bearer ${LAB}` } }), { params: Promise.resolve({ id: String(dev) }) })).json() as { wants: { name: string; status: string }[] };
     assert.equal(st.wants.length, 8);
     // 依頼文に、頼み方を書く（画像がまだない案件でも）
@@ -176,4 +181,70 @@ test("画像AIへの文: 透明・元の画像・描かないものの決まり�
   assert.match(t, /Use the attached image as the base/);
   assert.match(t, /no real people.*no logos.*no text/);
   assert.doesNotMatch(wantPrompt({ prompt: "x", transparent: false }, false), /transparent|attached/);
+});
+
+test("作るとき: 同時に呼んでも1つずつ作り、数の上限を一緒に超えない", () => withKeys(async () => {
+  clearWants();
+  const id = addProject();
+  queueWants(id, null, [W("a"), W("b"), W("c")], "design");
+  let n = 0;
+  const draw: Draw = async () => { n++; await new Promise((r) => setTimeout(r, 20)); return { bytes: JPG, type: "image/jpeg" }; };
+  const [x, y] = await Promise.all([generateWantedAssets({ draw }), generateWantedAssets({ draw })]);
+  assert.equal(x + y, 1);
+  assert.equal(n, 1);
+  assert.deepEqual(wantViews(id).map((w) => w.status), ["skipped", "skipped", "done"]);
+}, { assetImagesPerProject: 1 }));
+
+test("作るとき: 元にする画像は、先に頼んだものを作り終えてから使い、読めなければ画像AIを呼ばない", () => withKeys(async () => {
+  clearWants();
+  const id = addProject();
+  const seen: boolean[] = [];
+  const draw: Draw = async (o) => { seen.push(!!o.base); return { bytes: JPG, type: "image/jpeg" }; };
+  // 後の画像が先に並んでいても（max 1 で1枚ずつ）、元にする画像を待つ
+  queueWants(id, null, [W("dome"), W("hand", { base: "dome" })], "design");
+  db().prepare("UPDATE asset_wants SET status = 'working', claimed_at = datetime('now') WHERE project_id = ? AND name = 'dome'").run(id);
+  assert.equal(await generateWantedAssets({ draw }), 0);
+  assert.deepEqual(wantViews(id).map((w) => [w.name, w.status]), [["hand", "waiting"], ["dome", "working"]]);
+  db().prepare("UPDATE asset_wants SET status = 'waiting' WHERE project_id = ? AND name = 'dome'").run(id);
+  assert.equal(await generateWantedAssets({ draw }), 2);
+  assert.deepEqual(seen, [false, true]);
+  // 元にする画像がない（読めない）ときは、画像AIを呼ばずに作れなかったにする
+  queueWants(id, null, [W("ghost", { base: "nothing" })], "design");
+  await generateWantedAssets({ draw });
+  assert.equal(seen.length, 2);
+  assert.match(wantViews(id)[0].error!, /元にする画像「nothing」を読めませんでした/);
+}));
+
+test("作るとき: 開発待ちが終わったら作らず、途中で緊急停止したら残りは待つ。作れたのに入らなくても費用を記録する", () => withKeys(async () => {
+  clearWants();
+  const id = addProject();
+  const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status) VALUES (?, 'dev', '直す', 'r', 'rejected')").run(id).lastInsertRowid);
+  queueWants(id, dev, [W("late")], "design");
+  let n = 0;
+  await generateWantedAssets({ draw: async () => { n++; return { bytes: JPG, type: "image/jpeg" }; } });
+  assert.equal(n, 0);
+  assert.match(wantViews(id)[0].error!, /開発待ちが終わりました/);
+  // 1枚目を作っている間に緊急停止 → 2枚目は作らずに待つ
+  queueWants(id, null, [W("one"), W("two")], "design");
+  await generateWantedAssets({ draw: async () => { saveSettings({ killSwitch: true }); return { bytes: JPG, type: "image/jpeg" }; } });
+  assert.deepEqual(wantViews(id).slice(0, 2).map((w) => [w.name, w.status]), [["two", "waiting"], ["one", "done"]]);
+  saveSettings({ killSwitch: false });
+  // 透明を頼んだのに透明でない画像は、作れなかったにするが、費用は記録する
+  const cost = () => (db().prepare("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM ai_calls WHERE project_id = ? AND purpose = 'ツールの画像'").get(id) as { c: number }).c;
+  const before = cost();
+  db().prepare("DELETE FROM asset_wants WHERE project_id = ? AND name = 'two'").run(id);
+  queueWants(id, null, [W("clear", { transparent: true })], "design");
+  await generateWantedAssets({ draw: async () => ({ bytes: JPG, type: "image/jpeg" }) });
+  assert.match(wantViews(id)[0].error!, /背景が透明になっていません/);
+  assert.ok(cost() > before);
+}));
+
+test("透明の印: WebP の VP8X・VP8L の透明の印を読む", () => {
+  const vp8x = Buffer.alloc(32); vp8x.write("RIFF", 0, "latin1"); vp8x.write("WEBP", 8, "latin1"); vp8x.write("VP8X", 12, "latin1");
+  assert.equal(webpHasAlpha(vp8x), false);
+  vp8x[20] = 0x10;
+  assert.equal(webpHasAlpha(vp8x), true);
+  const vp8l = Buffer.alloc(32); vp8l.write("RIFF", 0, "latin1"); vp8l.write("WEBP", 8, "latin1"); vp8l.write("VP8L", 12, "latin1"); vp8l[20] = 0x2f; vp8l[24] = 0x10;
+  assert.equal(webpHasAlpha(vp8l), true);
+  assert.equal(webpHasAlpha(JPG), false);
 });
