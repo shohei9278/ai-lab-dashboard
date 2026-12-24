@@ -16,14 +16,14 @@ import { THEMES, type IllustrationStyle, type Lp } from "../../lp-site/src/lp/co
 // - 保存先は Supabase の公開用の保存領域（公開サイトとダッシュボードの両方から見える）
 // - 費用は1枚あたりの目安で記録する（画像の料金は大きさと品質で変わるため）
 
-const MODELS = {
+export const MODELS = {
   // high・1536x1024 の目安（外部の料金表で $0.165。予算を少なく見積もらないよう切り上げた）
   "gpt-image-2": { provider: "openai" as const, costUsd: 0.17 },
   "gemini-3.1-flash-image": { provider: "google" as const, costUsd: 0.07 },
 };
-type ImageModel = keyof typeof MODELS;
+export type ImageModel = keyof typeof MODELS;
 
-function pickModel(): ImageModel | null {
+export function pickModel(): ImageModel | null {
   if (hasKey("openai")) return "gpt-image-2";
   if (hasKey("google")) return "gemini-3.1-flash-image";
   return null;

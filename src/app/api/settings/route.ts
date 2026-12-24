@@ -48,6 +48,7 @@ export async function POST(req: Request) {
   if (typeof body.hitUpdate === "boolean") patch.hitUpdate = body.hitUpdate;
   if (typeof body.toolRoutineAuto === "boolean") patch.toolRoutineAuto = body.toolRoutineAuto;
   if (typeof body.toolRoutineFixHeld === "boolean") patch.toolRoutineFixHeld = body.toolRoutineFixHeld;
+  if (typeof body.assetImagesAuto === "boolean") patch.assetImagesAuto = body.assetImagesAuto;
   if (typeof body.toolRoutineNormal === "boolean") patch.toolRoutineNormal = body.toolRoutineNormal;
   if (typeof body.autoAskReview === "boolean") patch.autoAskReview = body.autoAskReview;
   if (typeof body.autoPost === "boolean") patch.autoPost = body.autoPost;
@@ -135,6 +136,8 @@ export async function POST(req: Request) {
     ["deepDevWaitMax", 1, 10],
     ["toolRoutineConcurrent", 0, 5],
     ["toolRoutinePerDay", 0, 20],
+    ["assetImagesPerProject", 0, 100],
+    ["assetImagesPerDay", 0, 200],
     ["needsWaitMax", 0, 20],
     ["aimSpread", 0, 10],
     ["aimUseful", 0, 10],

@@ -140,7 +140,7 @@ export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: numbe
   db().transaction(() => {
     // クラウドの作業はこれで終わったので、作業中の枠（routine_at）も空ける
     if (!db().prepare("UPDATE design_jobs SET status = 'done', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(j.id, j.job_key).changes) throw new DesignJobGone();
-    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment, prototype);
+    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment, prototype, out.images);
     logEvent(j.project_id, "ai", "design-routine-done", `クラウドの Claude Code（ルーティン）が、設計書を書きました（${out.design.length.toLocaleString("en-US")}文字${prototype ? `・試作 ${prototype.length.toLocaleString("en-US")}文字` : ""}）`);
   })();
   return { chars: out.design.length };
@@ -203,7 +203,7 @@ async function runApiDesign(j: DesignJob, now: number, write: () => Promise<Desi
       return false;
     }
     if (!db().prepare("UPDATE design_jobs SET status = 'done' WHERE id = ? AND status = 'api' AND api_at = ?").run(j.id, now).changes) return false;
-    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, j.comment ?? undefined, out.moment);
+    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, j.comment ?? undefined, out.moment, undefined, out.images);
     return true;
   })();
   if (stopped && direct) throw new GuardError("緊急停止中のため、設計書を保存しませんでした");

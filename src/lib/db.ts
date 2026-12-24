@@ -434,6 +434,28 @@ CREATE TABLE IF NOT EXISTS tool_assets (
   PRIMARY KEY (project_id, name)
 );
 
+-- 作る側（設計書・ツールのルーティン）や運営者が頼んだ、画像AIで作る画像（assetImages.ts。12/24。docs/design-tool-assets-2.md の段2）
+-- waiting = 作る前 / working = 作っている / done = 入れた / failed = 作れなかった / skipped = 上限・設定で作らなかった
+-- approval_id: 頼んだ開発待ち（ルーティンは、その開発待ちの画像が作り終わってから頼む）。運営者の作り直しは null
+CREATE TABLE IF NOT EXISTS asset_wants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  approval_id INTEGER,
+  source TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  use TEXT,
+  size TEXT NOT NULL,
+  transparent INTEGER NOT NULL DEFAULT 0,
+  prompt TEXT NOT NULL,
+  base TEXT,
+  status TEXT NOT NULL DEFAULT 'waiting',
+  error TEXT,
+  done_at TEXT,
+  claimed_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS play_scripts (
   project_id INTEGER NOT NULL REFERENCES projects(id),
   html_hash TEXT NOT NULL,
@@ -938,6 +960,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["tool_assets", "kind", "TEXT NOT NULL DEFAULT 'asset'"], // asset = 素材（公開用の置き場・ツールで読む） / ref = 見本（データの場所に置く・公開しない。docs/design-tool-assets-2.md）
   ["tool_assets", "note", "TEXT"], // 使い道（運営者が入れるときに書く1行。依頼文に入る）
   ["tool_assets", "file", "TEXT"], // 見本のファイル名（dataDir("tool-refs", "p<案件>") の中）。素材は null
+  ["tool_assets", "source", "TEXT NOT NULL DEFAULT 'human'"], // human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）
+  ["tool_assets", "prompt", "TEXT"], // 画像AIで作ったときの指示文（作り直すときに使う）
   ["approvals", "initial_choice", "TEXT"], // 判断: AIの意見を見る前に人が選んだもの
   ["approvals", "final_choice", "TEXT"], // 判断: AIの意見と議論を見たあとに人が確定したもの
   ["approvals", "routine_tries", "INTEGER NOT NULL DEFAULT 0"], // 開発待ちをルーティンに頼んだ回数（入らなかったら、自動で1回だけ頼み直す。toolRoutine.ts）
@@ -1320,6 +1344,10 @@ export type Settings = {
   toolRoutineConcurrent: number;
   toolRoutinePerDay: number;
   toolRoutineFixHeld: boolean;
+  // 設計書・ツールのルーティンが「要る画像」を書いたとき、ダッシュボードが画像AIで作るか・1つの案件で作る枚数の上限・1日（24時間）の上限（12/24 に運営者が決めた。docs/design-tool-assets-2.md の段2）
+  assetImagesAuto: boolean;
+  assetImagesPerProject: number;
+  assetImagesPerDay: number;
   toolRoutineNormal: boolean; // 通常案件のツールもじっくり案件として作り、朝の計画・判断からのツールの自動の改善をルーティンに頼むか。オフでも、ツールのコードは AI に書かせず開発待ちにする（12/15 に運営者が決めた。loop.ts の prepareLp・improveFromJudge） // 公開の前のチェックで止まったツールを、ルーティンに直してもらうか（toolRoutine.ts の heldToRoutine）
   // アイデア出しのねらいの配分（重み。0〜10）。広がる・役に立つ・また来てもらう・需要を確かめる
   aimSpread: number;
@@ -1480,6 +1508,9 @@ const DEFAULTS: Settings = {
   toolRoutineConcurrent: 1,
   toolRoutinePerDay: 6, // 11/28 に3から6にした（通常案件の新しいツールも全部ルーティンが作り、ルーティンが作ったツールの直しも頼むようにしたため。運営者が決めた）
   toolRoutineFixHeld: true,
+  assetImagesAuto: true,
+  assetImagesPerProject: 20,
+  assetImagesPerDay: 40,
   toolRoutineNormal: true,
   needsWaitMax: 5,
   aimSpread: 4,
@@ -1495,7 +1526,7 @@ const DEFAULTS: Settings = {
 };
 
 const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "lastItchRead", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
-const BOOL_KEYS = new Set(["promoLaunchOnly", "viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
+const BOOL_KEYS = new Set(["assetImagesAuto", "promoLaunchOnly", "viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {
   const rows = db().prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];

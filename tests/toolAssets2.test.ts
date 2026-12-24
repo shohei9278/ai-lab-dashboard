@@ -9,7 +9,8 @@ import { devRequestText, getProject, ownAssetContent } from "../src/lib/loop";
 import { checkLook, lookGaps, OWN_GAP, parseLook, type Look, type LookDeps } from "../src/lib/lookCheck";
 import { LOOK_SCORES } from "../src/lib/lookScores";
 import { designRequestText, type DesignJob } from "../src/lib/designRoutine";
-import { addToolAsset, assetNoteOf, assetsResponse, panelAssets, removeToolAsset, saveToolAsset, toolAssetBody, toolImages, toolVisionImages } from "../src/lib/toolAssets";
+import { addToolAsset, assetNoteOf, assetsResponse, panelAssets, removeToolAsset, saveToolAsset, toolAssetBody, toolAssets, toolImages, toolVisionImages } from "../src/lib/toolAssets";
+const toolAssetsList = async (id: number) => toolAssets(id).find((a) => a.name === "dome")!;
 import { GET } from "../src/app/api/tool-jobs/[id]/route";
 import { TOOL_IMAGES_TOTAL_MAX, TOOL_REF_BYTES_MAX } from "../lp-site/src/lp/content";
 
@@ -69,7 +70,7 @@ test("見本: 差し替えと外すときに前のファイルを消し、素材
   assert.equal(panelAssets(id)[0].kind, "ref");
   // 一覧に書けば、素材に変わり、見本のファイルは消える
   saveToolAsset(id, "bg", URL1, "image/png", 12, { kind: "asset", note: "背景" });
-  assert.deepEqual(panelAssets(id), [{ name: "bg", url: URL1, bytes: 12, kind: "asset", note: "背景" }]);
+  assert.deepEqual(panelAssets(id), [{ name: "bg", url: URL1, bytes: 12, kind: "asset", note: "背景", ai: false }]);
   assert.deepEqual(refFiles(id), []);
 });
 
@@ -92,7 +93,7 @@ test("入口: 一覧と画像そのものを返す（素材は置き場から取
   saveToolAsset(id, "bg", URL1, "image/jpeg", 6, { kind: "asset" });
   const u = (q: string) => new URL(`http://x/api?${q}`);
   const list = await (await assetsResponse(id, u("file=assets")))!.json();
-  assert.deepEqual(list.map((x: { id: string | null }) => ({ ...x, id: x.id && x.id.length })), [{ name: "bg", kind: "asset", note: null, type: "image/jpeg", bytes: 6, id: 10 }, { name: "dome", kind: "ref", note: "目標", type: "image/png", bytes: PNG.length, id: 10 }]);
+  assert.deepEqual(list.map((x: { id: string | null }) => ({ ...x, id: x.id && x.id.length })), [{ name: "bg", kind: "asset", note: null, type: "image/jpeg", bytes: 6, id: 17 }, { name: "dome", kind: "ref", note: "目標", type: "image/png", bytes: PNG.length, id: 17 }]);
   const ref = (await assetsResponse(id, u("file=asset&name=dome")))!;
   assert.equal(ref.headers.get("content-type"), "image/png");
   assert.match(ref.headers.get("content-disposition")!, /attachment; filename="dome\.png"/);
@@ -117,6 +118,11 @@ test("入口: 一覧と画像そのものを返す（素材は置き場から取
   const after = (await (await assetsResponse(id, u("file=assets")))!.json())[1];
   assert.equal(after.bytes, PNG.length);
   assert.notEqual(after.id, before);
+  // 同じ中身のまま、使い道だけを変えても、版の印は変わる（PR #533 の ai-review の指摘）
+  saveToolAsset(id, "dome", "", "image/png", PNG.length, { kind: "ref", note: "別の目標", file: (await toolAssetsList(id)).file });
+  const third = (await (await assetsResponse(id, u("file=assets")))!.json())[1];
+  assert.equal(third.id.slice(0, 10), after.id.slice(0, 10));
+  assert.notEqual(third.id, after.id);
 });
 
 test("ツールのルーティンの入口: 合言葉がなければ読めず、開発待ちの案件の画像だけを返す", async () => {
@@ -195,6 +201,18 @@ test("AI に見せる画像: 本物の ffmpeg で、透明な所を灰色の背�
   const gray = spawnSync("ffmpeg", ["-loglevel", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], { input: got.images[0].body });
   const mid = gray.stdout[32 * 64 + 32];
   assert.ok(mid > 100 && mid < 156, `透明な所が灰色でない（${mid}）`);
+});
+
+test("AI に見せる画像: 本物の ffmpeg で、半透明の色を、不透明な灰色の上に重ねた色にする", { skip: noFfmpeg }, async () => {
+  const id = addProject();
+  const png = path.join(dataDir("tool-refs", `p${id}`), "half-0123456789.png");
+  // 半分だけ透けた赤（灰色 128 に重ねると、約 191・64・64 になる。PR #533 の ai-review の指摘）
+  assert.equal(spawnSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red@0.5:s=64x64,format=rgba", "-frames:v", "1", png]).status, 0);
+  saveToolAsset(id, "half", "", "image/png", fs.statSync(png).size, { kind: "ref", file: "half-0123456789.png" });
+  const got = await toolVisionImages(id);
+  const rgb = spawnSync("ffmpeg", ["-loglevel", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], { input: got.images[0].body }).stdout;
+  const [r, g, b] = [...rgb.subarray((32 * 64 + 32) * 3, (32 * 64 + 32) * 3 + 3)];
+  assert.ok(Math.abs(r - 191) < 12 && Math.abs(g - 64) < 12 && Math.abs(b - 64) < 12, `${r},${g},${b}`);
 });
 
 test("AI に見せる画像: 本物の ffmpeg で、先頭だけ正しい壊れた画像を断る", { skip: noFfmpeg }, async () => {

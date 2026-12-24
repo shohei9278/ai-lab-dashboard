@@ -1,3 +1,4 @@
+import { generateWantedAssets } from "./assetImages";
 import { getSettings } from "./db";
 import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
@@ -241,6 +242,8 @@ async function tickNow() {
   } catch {
     // まとめの失敗で、ほかの処理を止めない
   }
+  // 作る側が頼んだ画像を、画像AIで作る（作り終わった開発待ちから、ルーティンに頼む。assetImages.ts）
+  await generateWantedAssets().catch((e) => logEvent(null, "system", "asset-want", `頼まれた画像を作る処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 開発待ちのツールを、設定の数の範囲でルーティンに頼む
   await autoToolRoutine().catch((e) => logEvent(null, "system", "tool-routine-error", `ツールを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // じっくり案件のデータも、クラウドの Claude Code に頼む（dataRoutine.ts）

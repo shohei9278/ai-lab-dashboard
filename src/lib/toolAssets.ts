@@ -18,7 +18,8 @@ import {
 //   12/24 に運営者が決めた（#116 で、見本の写真を素材として入れて「この質感に近づけて」と頼んだが、作る側は画像を一度も見ておらず、描き方が変わらなかった。docs/design-tool-assets-2.md）
 // - 作る側（ツールと設計書のルーティン）は、入口（/api/tool-jobs・/api/design-jobs）から、素材も見本も画像そのものを取れる
 
-export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null };
+// source: human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）。prompt: 画像AIで作ったときの指示文
+export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null; source: "human" | "ai"; prompt: string | null };
 
 const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
 type ImageType = keyof typeof EXT;
@@ -33,7 +34,7 @@ export function sniffImage(b: Buffer): ImageType | null {
 
 // 素材と見本の全部（名前の順）。kind を渡すと、その種類だけ
 export function toolAssets(projectId: number, kind?: ToolAssetKind): ToolAsset[] {
-  const rows = db().prepare("SELECT name, url, type, bytes, at, kind, note, file FROM tool_assets WHERE project_id = ? ORDER BY name").all(projectId) as ToolAsset[];
+  const rows = db().prepare("SELECT name, url, type, bytes, at, kind, note, file, source, prompt FROM tool_assets WHERE project_id = ? ORDER BY name").all(projectId) as ToolAsset[];
   return kind ? rows.filter((r) => r.kind === kind) : rows;
 }
 
@@ -66,7 +67,8 @@ function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes">[], name:
 
 // 画像を入れる（同じ名前なら差し替える。種類を変えて入れ直すこともできる）。決まりに合わないものは、理由を返して入れない
 // kind を書かなければ素材（前の画面から入れたときと同じ）。書いたのに素材・見本のどちらでもなければ断る（見本のつもりの画像を公開の置き場に置かないように。PR #533 の ai-review の指摘）
-export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown } = {}): Promise<ToolAsset> {
+// source・prompt: 画像AIで作った画像を入れるとき（assetImages.ts）。経過の書き手も AI にする
+export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown; source?: "human" | "ai"; prompt?: string | null } = {}): Promise<ToolAsset> {
   if (opts.kind !== undefined && opts.kind !== "asset" && opts.kind !== "ref") throw new Error("画像の種類は、素材（asset）か見本（ref）にしてください");
   const kind: ToolAssetKind = opts.kind === "ref" ? "ref" : "asset";
   const note = assetNoteOf(opts.note);
@@ -86,35 +88,35 @@ export async function addToolAsset(projectId: number, name: string, base64: stri
   let replaced: boolean;
   if (kind === "asset") {
     const url = await uploadImage(`tool-assets/p${projectId}/${name}-${hash}.${EXT[type]}`, bytes, type);
-    replaced = saveToolAsset(projectId, name, url, type, bytes.length, { kind, note });
+    replaced = saveToolAsset(projectId, name, url, type, bytes.length, { kind, note, source: opts.source, prompt: opts.prompt });
   } else {
     const file = `${name}-${hash}.${EXT[type]}`;
     const where = path.join(refDir(projectId), file);
     fs.writeFileSync(where, bytes);
     try {
-      replaced = saveToolAsset(projectId, name, "", type, bytes.length, { kind, note, file });
+      replaced = saveToolAsset(projectId, name, "", type, bytes.length, { kind, note, file, source: opts.source, prompt: opts.prompt });
     } catch (e) {
       // 一覧に入らなかった見本のファイルは残さない（同じ中身がもう入っていれば、そのファイルは使われているので消さない）
       if (!toolAssets(projectId).some((a) => a.file === file)) fs.rmSync(where, { force: true });
       throw e;
     }
   }
-  logEvent(projectId, "human", "tool-asset", `ツールの${TOOL_ASSET_KIND_LABEL[kind]}「${name}」（${(bytes.length / 1024).toFixed(0)}KB${note ? `・${note}` : ""}）を${replaced ? "差し替えました" : "入れました"}。${kind === "asset" ? "次にツールを入れた版から使えます" : "作る側が見て寄せる目標にします（公開しません）"}`);
+  logEvent(projectId, opts.source === "ai" ? "ai" : "human", "tool-asset", `${opts.source === "ai" ? "画像AIで作った" : ""}ツールの${TOOL_ASSET_KIND_LABEL[kind]}「${name}」（${(bytes.length / 1024).toFixed(0)}KB${note ? `・${note}` : ""}）を${replaced ? "差し替えました" : "入れました"}。${kind === "asset" ? "次にツールを入れた版から使えます" : "作る側が見て寄せる目標にします（公開しません）"}`);
   return toolAssets(projectId).find((a) => a.name === name)!;
 }
 
 // 一覧に書き込む。枚数・合計の上限は、書き込む直前にトランザクションの中で数え直す
 // （保存領域に置いている間に別の画像が入ると、最初の確かめだけでは上限を超える。超えると版の一覧ごと使われなくなる。PR #110 の ai-review の指摘）
 // 差し替えたときは true。前の見本のファイルは、差し替えたあとに消す（公開していないので、ほかに読む所がない）
-export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; file?: string | null } = {}): boolean {
+export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; file?: string | null; source?: "human" | "ai"; prompt?: string | null } = {}): boolean {
   const kind: ToolAssetKind = opts.kind ?? "asset";
   const { replaced, oldFile } = db().transaction(() => {
     const rows = toolAssets(projectId);
     const old = rows.find((r) => r.name === name);
     const full = capacityError(rows, name, kind, bytes);
     if (full) throw new Error(full);
-    db().prepare("INSERT INTO tool_assets (project_id, name, url, type, bytes, kind, note, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, name) DO UPDATE SET url = excluded.url, type = excluded.type, bytes = excluded.bytes, kind = excluded.kind, note = excluded.note, file = excluded.file, at = datetime('now')")
-      .run(projectId, name, url, type, bytes, kind, opts.note ?? null, opts.file ?? null);
+    db().prepare("INSERT INTO tool_assets (project_id, name, url, type, bytes, kind, note, file, source, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, name) DO UPDATE SET url = excluded.url, type = excluded.type, bytes = excluded.bytes, kind = excluded.kind, note = excluded.note, file = excluded.file, source = excluded.source, prompt = excluded.prompt, at = datetime('now')")
+      .run(projectId, name, url, type, bytes, kind, opts.note ?? null, opts.file ?? null, opts.source ?? "human", opts.prompt ?? null);
     return { replaced: !!old, oldFile: old?.file && old.file !== (opts.file ?? null) ? old.file : null };
   }).immediate();
   if (oldFile && !toolAssets(projectId).some((a) => a.file === oldFile)) {
@@ -137,12 +139,15 @@ export function removeToolAsset(projectId: number, name: string): void {
 }
 
 // 運営者の画面（開発のカード・案件の画面）に渡す一覧
-export function panelAssets(projectId: number): { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null }[] {
-  return toolAssets(projectId).map((a) => ({ name: a.name, url: a.url, bytes: a.bytes, kind: a.kind, note: a.note }));
+export function panelAssets(projectId: number): { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai: boolean }[] {
+  return toolAssets(projectId).map((a) => ({ name: a.name, url: a.url, bytes: a.bytes, kind: a.kind, note: a.note, ai: a.source === "ai" }));
 }
 
-// 中身の印（置くときに付けた、中身の SHA-256 の先頭10文字。同じ名前・形式・大きさで差し替えても変わる）
-const hashOf = (a: Pick<ToolAsset, "file" | "url">): string | null => (a.file ?? a.url).match(/-([0-9a-f]{10})\.(png|jpg|webp)$/)?.[1] ?? null;
+// 版の印（中身の SHA-256 の先頭10文字に、種類と使い道を合わせた印。同じ中身のまま種類・使い道だけを変えても変わる。PR #533 の ai-review の指摘）
+const hashOf = (a: Pick<ToolAsset, "file" | "url" | "kind" | "note">): string | null => {
+  const content = (a.file ?? a.url).match(/-([0-9a-f]{10})\.(png|jpg|webp)$/)?.[1];
+  return content ? `${content}-${crypto.createHash("sha256").update(`${a.kind}\n${a.note ?? ""}`).digest("hex").slice(0, 6)}` : null;
+};
 
 // 入口に返す一覧（作る側が、どれを取って見るかを決めるため。id は中身の印。PR #533 の ai-review の指摘）
 export function toolAssetList(projectId: number): { name: string; kind: ToolAssetKind; note: string | null; type: string; bytes: number; id: string | null }[] {
@@ -177,12 +182,15 @@ async function bodyOfRow(projectId: number, a: ToolAsset, fetchImpl: typeof fetc
 // 長い辺 1568px で 1MB を超えたら、1024px で縮め直す。案件の画像は全部で 8MB まで（base64 にすると約1.33倍。見本の棚の画像などと合わせても、画像の API の1回の上限 32MB に収める）
 const VISION_ONE = 1_000_000;
 const VISION_TOTAL = 8_000_000;
+const MAX_PIXELS = 40_000_000; // 8000×5000 まで
 function toJpeg(b: Buffer, edge: number, q: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     // 透明な所は、灰色の背景に重ねてから JPEG にする（透明のまま JPEG にすると、透明な所が元の色で描かれ、形が見誤られる。PR #533 の ai-review の指摘）
     const fit = `scale='min(${edge},iw)':'min(${edge},ih)':force_original_aspect_ratio=decrease,format=rgba`;
-    const graph = `[0:v]${fit},split[a][b];[a]drawbox=c=0x808080@1:t=fill[bg];[bg][b]overlay=format=auto,format=yuvj420p`;
-    const child = spawn("ffmpeg", ["-loglevel", "error", "-xerror", "-i", "pipe:0", "-filter_complex", graph, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", String(q), "pipe:1"]);
+    // 背景は、元の画像の透明さを引き継がない、不透明な灰色の板にする（半透明の輪郭も、灰色に重ねた色になる。PR #533 の ai-review の指摘）
+    const graph = `[0:v]${fit}[fg];color=c=0x808080:s=16x16,format=rgba[c];[c][fg]scale2ref[bg][fg2];[bg][fg2]overlay=format=auto:shortest=1,format=yuvj420p`;
+    // 読む画素の数に上限を付ける（圧縮の効く、とても大きな画像で、縮める前にメモリを使い切らないように。PR #533 の ai-review の指摘）
+    const child = spawn("ffmpeg", ["-loglevel", "error", "-xerror", "-max_pixels", String(MAX_PIXELS), "-i", "pipe:0", "-filter_complex", graph, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", String(q), "pipe:1"]);
     const out: Buffer[] = [];
     let err = "";
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("ffmpeg が時間内に終わりませんでした")); }, 30_000);

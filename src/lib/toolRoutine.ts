@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { db, getSettings, type ApprovalRow } from "./db";
 import { getProject, lastDevDesign, logEvent, projectTitle, type Lp } from "./loop";
 import { atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
+import { wantsWaiting } from "./assetImages";
 import { dataAutoWork, dataWorking } from "./dataRoutine";
 import { designsWorking } from "./designRoutine";
 import { notifyHuman } from "./liveNotify";
@@ -73,6 +74,7 @@ export async function startToolRoutine(approvalId: number, opts: { manual?: bool
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a || a.kind !== "dev" || a.status !== "pending") throw new Error("ルーティンに頼める開発待ちが見つかりません");
   if (a.routine_at && now - atMs(a.routine_at) < RETRY_MS) throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
+  if (wantsWaiting(a.id)) throw new Error("頼んだ画像を、画像AIで作っています。作り終わってから頼みます");
   // 起動する前に「頼んだ」を先に記録し、記録できた呼び出しだけが起動する（見回りと運営者のボタンが同時に来ても、2回起動しない。PR #130 の ai-review の指摘）
   const stamp = Math.floor(now / 1000);
   const claimed = db().prepare(`UPDATE approvals SET routine_at = datetime(?, 'unixepoch'), routine_url = NULL, routine_tries = routine_tries + 1
@@ -100,8 +102,9 @@ function firedSince(now: number): string[] {
 
 // 頼む順番を待っている開発待ち（まだ頼んでいないものが先、頼み直しが残っているものはそのあと。作業中のものは入れない）
 // 自動で頼む処理と画面の様子で同じものを使う（PR #233 の ai-review の指摘）
-function routineQueue<T extends Pick<ApprovalRow, "status" | "routine_at" | "routine_tries">>(rows: T[], now: number): T[] {
-  const pending = rows.filter((x) => x.status === "pending");
+// 頼んだ画像（画像AIで作る）を作り終わっていない開発待ちは、まだ頼まない（作る側が画像を使えるように。assetImages.ts）
+function routineQueue<T extends Pick<ApprovalRow, "id" | "status" | "routine_at" | "routine_tries">>(rows: T[], now: number): T[] {
+  const pending = rows.filter((x) => x.status === "pending" && !wantsWaiting(x.id));
   return [...pending.filter((x) => !x.routine_at), ...pending.filter((x) => x.routine_at && x.routine_tries < AUTO_TRIES && !working(x, now))];
 }
 
