@@ -1,4 +1,5 @@
 import "./setup";
+import { saveSettings as setPromoSettings } from "../src/lib/db";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
@@ -114,6 +115,9 @@ import { DORMANT_REASON } from "../src/lib/dormant";
 import { getSettings, saveSettings } from "../src/lib/db";
 import { runTask, type TaskRow } from "../src/lib/plan";
 import { metricsProjects } from "../src/lib/publish";
+
+// このファイルは、公開のあとの宣伝（計画・新しい話・眠っている作品の枠・更新のお知らせ）の決まりを確かめる。宣伝を公開したときだけにする設定（12/24 から初めはオン）は外して確かめる
+setPromoSettings({ promoLaunchOnly: false });
 
 test("眠っている作品の枠で替えた宣伝は、お休みの作品でも「人が保留にした案件」として見送らない。ふつうの予定は今までどおり見送る（提案箱 #246）", async () => {
   const hold = add({ stage: "hold", slug: "p-hold" });

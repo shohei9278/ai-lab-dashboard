@@ -8,6 +8,7 @@ import { outsideText } from "./outside";
 import { withExternalRule } from "./untrusted";
 import { notifyHuman } from "./liveNotify";
 import { draftPosts, postPromo } from "./sns";
+import { promoLaunchOnly } from "./promoNews";
 import { AUTO_PLATFORMS, autoPlatforms, postAllowed, type AutoPlatform } from "./snsApi";
 import { bufferConfigured } from "./bufferPost";
 
@@ -143,6 +144,11 @@ export async function announceHitUpdate(projectId: number, card: Pick<HitUpdateC
   const head = `#${projectId}「${p.title}」に大きめの更新「${card.title}」を出しました。`;
   if (!p.public_slug || p.human_review === "bad" || p.sns_paused) {
     notify(`${head}この作品は投稿を止めているので、お知らせは出していません`);
+    return;
+  }
+  // 宣伝を公開したときだけにしているときは、お知らせの投稿も下書きも作らない（12/24 に運営者が決めた）
+  if (promoLaunchOnly()) {
+    notify(`${head}宣伝は作品を公開したときだけにしているので、お知らせは出していません（設定で変えられます）`);
     return;
   }
   const hint = announceHint(card.announce);

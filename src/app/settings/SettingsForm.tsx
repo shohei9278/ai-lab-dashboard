@@ -469,6 +469,15 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
               </span>
             </label>
             {v.autoPost && (
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={v.promoLaunchOnly} onChange={(e) => set("promoLaunchOnly", e.target.checked)} />
+                <span>
+                  宣伝は、作品を公開したときだけにする
+                  <span className="block text-xs text-muted">公開したときの1件（X は遊ぶ様子の動画付き）だけを出し、そのあとの宣伝（毎日の計画の宣伝・決まった間隔の宣伝・眠っている作品の枠・大きめの更新のお知らせ）は出しません。タイムラインが作品の一覧のように見えます。運営者が手で頼む宣伝は止めません。</span>
+                </span>
+              </label>
+            )}
+            {v.autoPost && (
               <div className="space-y-1 rounded-lg bg-surface-2 p-3">
                 <div className="text-sm font-medium">場所ごとに投稿する種類</div>
                 <p className="text-xs text-muted">チェックを外した種類は、その場所には投稿しません（毎日の計画にも入りません）。費用のわりに効いていない場所だけ止める、といった使い方ができます。</p>
