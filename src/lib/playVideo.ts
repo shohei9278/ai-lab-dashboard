@@ -372,7 +372,8 @@ export const STEPPED_BUDGET_MS = 6 * 60_000;
 export type RenderOpts = { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; seed?: number; realtime?: boolean; stepBudgetMs?: number; maxSeconds?: number };
 // stepped: 1コマずつ録れたか。fallback: 1コマずつ録れず、ふつうの録り方にしたときの理由
 // fastFrames: 1コマずつ録ったときの、早送りの間のコマの番号（ふつうの録り方では分からないので空）
-export type PlayRender = { done: number; failed: string[]; shots: Buffer[]; stepped?: boolean; fallback?: string; fastFrames?: number[] };
+// trimmed: 長さに収めるため、終わりの待ちを縮めた・省いた手順（ふつうの録画では失敗にしない。ルーティンの録画では、台本どおりに録れていないので失敗にする。scripts/play-record.mts）
+export type PlayRender = { done: number; failed: string[]; shots: Buffer[]; stepped?: boolean; fallback?: string; fastFrames?: number[]; trimmed?: string[] };
 // 1コマずつ録れなかったとき（時間を超えた・途中で失敗した）は、ふつうの録り方で録り直す（動画づくりを止めない）
 // 時刻で待つ書き方のツール（while (Date.now() - t < 30) など）は、止めた時計の上では先へ進まず、ページが止まる（テストで分かった）
 export async function renderPlay(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string): Promise<PlayRender> {
@@ -385,7 +386,7 @@ export async function renderPlay(script: PlayScript, toolHtml: string, opts: Ren
   }
 }
 
-async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string, stepped: boolean): Promise<{ done: number; failed: string[]; shots: Buffer[]; fastFrames?: number[] }> {
+async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string, stepped: boolean): Promise<{ done: number; failed: string[]; shots: Buffer[]; fastFrames?: number[]; trimmed?: string[] }> {
   const browser = await launch();
   if (typeof browser === "string") throw new Error(browser);
   // 1コマずつ録るときの見張り: ページが止まって（時刻で待つツールなど）時計を進める呼び出しが返らないときも、時間の上限（と少しの余裕）でブラウザを閉じて終える
@@ -442,6 +443,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     if (stepped) await page.clock.runFor(900);
     const shots: Buffer[] = [];
     const failed: string[] = [];
+    const trimmed: string[] = [];
     let done = 0;
     // 押したあと・なぞったあとは、マウスをツールの枠の外（下の帯の隅）へ逃がす。スマホの指は画面から離れるので、マウスが残ったままの hover（星の吹き出しなど）は、
     // 遊ぶ人の画面では出ない。録画にだけ残ると、結果の文字に重なって確かめに落ちていた（#93 の公開のときの動画。12/9 に分かった）
@@ -548,6 +550,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
           // 残りが待つ手順だけなら、失敗にしない。入る分だけ待って終え、結果が映ったかは、動画の最後のコマで確かめる（#83 では、結果が出ているのに最後の1.5秒の待ちが切れただけで落ちる。12/8 に分かった）
           const rest = script.steps.slice(i);
           if (rest.every((s) => s.do === "wait")) {
+            trimmed.push(`${maxS}秒に収めるため、${i + 1}番目から先の待ちを縮めた・省いた`);
             for (const w of rest) {
               const left = maxS - 2.2 - recorded();
               if (left < 0.1) break;
@@ -621,7 +624,7 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     } finally {
       fs.rmSync(lastShot, { force: true });
     }
-    return { done, failed, shots, ...(fastFrames ? { fastFrames } : {}) };
+    return { done, failed, shots, ...(fastFrames ? { fastFrames } : {}), ...(trimmed.length ? { trimmed } : {}) };
   } catch (e) {
     if (timedOut) throw new SteppedTimeout(`1コマずつ録る時間の上限（${Math.round(budget / 1000)}秒）を超えました（ページが止まった可能性があります）`);
     throw e;

@@ -30,7 +30,8 @@ export const toolHashOf = (html: string) => crypto.createHash("sha256").update(h
 
 // format: 入れ物の形式（ffprobe の format_name。mp4 も mov も "mov,mp4,m4a,3gp,3g2,mj2"）。brand: 入れ物の種類の印（major_brand。mp4 は isom・mp42 など、mov は qt）
 // videos: 映像の数
-export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string; brand?: string; videos?: number };
+// rotation: 再生するときに回す角度（回転の印。0 でなければ、見た目が縦長でなくなる）。sar: 画素の縦横の比（1:1 でなければ、見た目の縦横が変わる）
+export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string; brand?: string; videos?: number; rotation?: number; sar?: string };
 // mp4 として受け付ける入れ物の種類の印（mov の "qt" は受け付けない。PR #532 の ai-review の指摘）
 const MP4_BRANDS = new Set(["isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash"]);
 
@@ -49,11 +50,12 @@ function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
 
 // 動画の形を読む（ffprobe）。読めなければ例外
 export async function probeVideo(file: string): Promise<VideoProbe> {
-  const out = await run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:format=duration,format_name:format_tags=major_brand", "-of", "json", file]);
-  const j = JSON.parse(out) as { streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number }[]; format?: { duration?: string; format_name?: string; tags?: { major_brand?: string } } };
+  const out = await run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation:format=duration,format_name:format_tags=major_brand", "-of", "json", file]);
+  const j = JSON.parse(out) as { streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number; sample_aspect_ratio?: string; tags?: { rotate?: string }; side_data_list?: { rotation?: number | string }[] }[]; format?: { duration?: string; format_name?: string; tags?: { major_brand?: string } } };
   const vs = (j.streams ?? []).filter((s) => s.codec_type === "video");
   const v = vs[0];
-  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length };
+  const rotation = Number(v?.side_data_list?.find((x) => x.rotation !== undefined)?.rotation ?? v?.tags?.rotate ?? 0) || 0;
+  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length, rotation, sar: v?.sample_aspect_ratio ?? "" };
 }
 
 // 今の動画と同じ形か（合わない所を文で返す。空なら合っている）
@@ -61,6 +63,9 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
   return [
     // 入れ物は mp4 だけ（mkv などは、投稿先や再生する所で受け付けられないことがある。PR #532 の ai-review の指摘）
     ...(!p.format.split(",").includes("mp4") || (p.brand !== undefined && !MP4_BRANDS.has(p.brand)) ? [`入れ物の形式が ${p.brand ? `${p.format}（${p.brand}）` : p.format || "不明"} です（mp4 にしてください。出力のファイル名を .mp4 にし、-f mov は付けない）`] : []),
+    // 見た目でも縦長の 1080×1920 になるか（回転の印がない・画素が正方形。PR #532 の ai-review の指摘）
+    ...(p.rotation ? [`回転の印（${p.rotation}度）が付いています（回さずに 1080×1920 で書き出してください）`] : []),
+    ...(p.sar && !["1:1", "0:1", "N/A"].includes(p.sar) ? [`画素の縦横の比が ${p.sar} です（1:1 にしてください。-vf setsar=1）`] : []),
     // 映像は1本だけ（確かめた映像と、AI に見せる映像を同じにするため。PR #532 の ai-review の指摘）
     ...((p.videos ?? 1) > 1 ? [`映像が${p.videos}本入っています（1本にしてください）`] : []),
     ...(bytes > ROUTINE_VIDEO_BYTES_MAX ? [`大きさが${(bytes / 1e6).toFixed(1)}MBで、${ROUTINE_VIDEO_BYTES_MAX / 1e6}MBを超えています`] : []),
@@ -86,8 +91,10 @@ export async function videoShots(file: string, duration: number): Promise<Buffer
       shots.push(fs.readFileSync(f));
     }
     // 最後のコマは、終わりの1秒を読み、読めた最後のコマで上書きして残す（終わりの直前で画面が変わっても、本当の最後のコマを見る。PR #532 の ai-review の指摘）
+    // 最後の画面が1秒より長く止まっている（終わりの1秒に新しいコマがない）動画は、先頭から読み直して最後のコマを取る（PR #532 の ai-review の指摘）
     const last = path.join(dir, "last.jpg");
-    await ffmpeg(["-sseof", "-1", "-i", file, "-map", "0:v:0", "-update", "1", "-q:v", "3", last], 30_000);
+    await ffmpeg(["-sseof", "-1", "-i", file, "-map", "0:v:0", "-update", "1", "-q:v", "3", last], 30_000).catch(() => undefined);
+    if (!fs.existsSync(last)) await ffmpeg(["-i", file, "-map", "0:v:0", "-update", "1", "-q:v", "3", last], 60_000);
     if (!fs.existsSync(last)) throw new Error("最後のコマを取り出せませんでした");
     shots.push(fs.readFileSync(last));
     return shots;

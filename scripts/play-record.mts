@@ -4,6 +4,7 @@
 // 録る:   npx tsx scripts/play-record.mts <ツールのHTML> [ツール名] [--seed 種] [--seconds 秒] [--steps 台本.json] [--image 名前=ファイル ...]
 //   - 台本は、ツールの lab-play（<script type="application/json" id="lab-play">）か、--steps の JSON（{"steps": [...], "hook": "...", "seed": 1}）
 //   - 長さは --seconds（40秒まで。書かなければ40秒）。手順は30個まで。入れる動画は、編集して20秒までにする
+//   - 承認したデータを使うツール（window.labData）は、?file=data を保存した JSON を --data で渡す（本番と同じ入力で録るため）
 //   → data/play-record/raw.mp4（録った動画）と、sheet.jpg（0.5秒ごとのコマを並べた1枚。左上から右へ、時間の順）を出す
 //
 // 確かめる: npx tsx scripts/play-record.mts --check <編集した動画.mp4>
@@ -15,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { takePlayScript } from "../lp-site/src/lp/htmlDom";
 import { ffmpeg, parseGivenPlay, playSeconds, renderPlay } from "../src/lib/playVideo";
+import { isPlaySeed } from "../src/lib/steppedRecord";
 import { ROUTINE_RAW_LIMITS, probeVideo, videoProblems, videoShots } from "../src/lib/routineVideo";
 import { parseArgs } from "./toolImageArgs.mts";
 
@@ -48,6 +50,7 @@ if (checkFile) {
 const seedArg = take("--seed");
 const secondsArg = take("--seconds");
 const stepsFile = take("--steps");
+const dataFile = take("--data");
 const { positional, images } = parseArgs(argv);
 const [file, title = "ツール"] = positional;
 if (!file) {
@@ -66,17 +69,21 @@ const seconds = Math.min(ROUTINE_RAW_LIMITS.seconds, Math.max(5, Number(secondsA
 const given = parseGivenPlay(JSON.parse(json), { steps: ROUTINE_RAW_LIMITS.steps, seconds });
 if (typeof given === "string") throw new Error(`台本が使えません: ${given}`);
 const seed = seedArg !== undefined ? Number(seedArg) : given.seed ?? 1;
-if (!Number.isInteger(seed) || seed < 0) throw new Error("--seed は0以上の整数にしてください");
+// 種の範囲は、動画を入れる入口と同じ（入れるときに断られないように）
+if (!isPlaySeed(seed)) throw new Error("--seed は 0〜2147483647 の整数にしてください");
+const data = dataFile ? (JSON.parse(fs.readFileSync(dataFile, "utf8")) as unknown) : undefined;
+if (data !== undefined && !Array.isArray(data)) throw new Error("--data は、?file=data で読んだ JSON の配列にしてください");
 
 console.log(`手順 ${given.steps.length}つ・見積もり ${playSeconds(given.steps).toFixed(1)}秒・最長 ${seconds}秒・乱数の種 ${seed} で録画します…`);
 const raw = path.join(out, "raw.mp4");
-const r = await renderPlay({ hook: given.hook ?? "（上の一言）", caption: "", steps: given.steps }, play.html.trim(), { fonts: true, images, seed, maxSeconds: seconds }, title, raw);
+const r = await renderPlay({ hook: given.hook ?? "（上の一言）", caption: "", steps: given.steps }, play.html.trim(), { fonts: true, images, seed, maxSeconds: seconds, ...(data ? { data: data as unknown[] } : {}) }, title, raw);
 if (r.fallback) console.log(`1コマずつ録れなかったため、ふつうの録り方で録りました: ${r.fallback}`);
 console.log(`できた手順: ${r.done}つ`);
 for (const f of r.failed) console.log(`できなかった: ${f}`);
-// できなかった手順・切った手順があれば、録れたとはしない（その台本を、録った台本として入れないように）
-if (r.failed.length) {
-  console.log("できなかった手順があるため、この録画は使えません。台本か種を直して録り直してください");
+for (const f of r.trimmed ?? []) console.log(`縮めた: ${f}`);
+// できなかった手順・切った手順・縮めた待ちがあれば、録れたとはしない（台本どおりに録れていない動画を、その台本で入れないように。PR #532 の ai-review の指摘）
+if (r.failed.length || r.trimmed?.length) {
+  console.log("台本どおりに録れなかったため、この録画は使えません。台本・種・--seconds を直して録り直してください");
   process.exitCode = 1;
 }
 if (r.fastFrames?.length) console.log(`早送りで撮ったコマ: ${r.fastFrames.length}コマ（編集では、早送りの所を切るか、そのまま早送りとして見せる）`);

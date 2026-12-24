@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { latestPlayMedia, makePlayVideoOnPublish, playVideoPath, playVideoPending, routineMedia } from "../src/lib/playVideo";
-import { ROUTINE_RAW_LIMITS, ROUTINE_VIDEO_BYTES_MAX, acceptRoutineVideo, parseRoutineVideoMeta, toolHashOf, videoProblems, type VideoProbe } from "../src/lib/routineVideo";
+import { ROUTINE_RAW_LIMITS, ROUTINE_VIDEO_BYTES_MAX, acceptRoutineVideo, parseRoutineVideoMeta, toolHashOf, videoProblems, videoShots, type VideoProbe } from "../src/lib/routineVideo";
 import { promoVideo } from "../src/lib/sns";
 import { GET } from "../src/app/api/tool-jobs/[id]/route";
 import { POST } from "../src/app/api/tool-jobs/[id]/video/route";
@@ -52,6 +52,10 @@ test("ルーティンの動画: 形の決まり（1080×1920・2〜20秒・音�
   assert.match(videoProblems({ ...ok, brand: "qt" }, 1).join(), /mp4 にして/, "mov は受け付けない");
   assert.deepEqual(videoProblems({ ...ok, brand: "isom", videos: 1 }, 1), []);
   assert.match(videoProblems({ ...ok, videos: 2 }, 1).join(), /映像が2本/);
+  // 見た目でも縦長の 1080×1920 か（回転の印・画素の縦横の比。PR #532 の ai-review の指摘）
+  assert.match(videoProblems({ ...ok, rotation: -90 }, 1).join(), /回転の印/);
+  assert.match(videoProblems({ ...ok, sar: "4:3" }, 1).join(), /画素の縦横の比/);
+  assert.deepEqual(videoProblems({ ...ok, rotation: 0, sar: "1:1" }, 1), []);
   // 説明: 版・ツールの印・一言・投稿文の案・台本が要る。台本は録った長さ（40秒・30個）まで受け付ける
   const m = parseRoutineVideoMeta(meta(2));
   assert.ok(typeof m !== "string" && m.script.hook === "あと1段で高値" && m.edit.startsWith("6〜9秒"));
@@ -66,6 +70,20 @@ test("ルーティンの動画: 形の決まり（1080×1920・2〜20秒・音�
   const lm = parseRoutineVideoMeta(meta(2, { steps: long }));
   assert.ok(typeof lm !== "string" && lm.script.steps.length === 12, "15秒を超える台本も、録った長さまでは受け付ける");
   assert.ok(ROUTINE_RAW_LIMITS.seconds >= 40);
+});
+
+test("ルーティンの動画: 最後の画面が1秒より長く止まっている動画でも、最後のコマを取り出せる（ffmpeg があるときだけ）", async (t) => {
+  if (!hasFfmpeg()) return t.skip("ffmpeg・ffprobe がありません");
+  // 0.5コマ/秒で4秒（0秒と2秒にだけコマがあり、最後のコマが2秒続く）
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "rv-test-")), "slow.mp4");
+  try {
+    assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=0.5:duration=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "0.5", f]).status, 0);
+    const shots = await videoShots(f, 4);
+    assert.equal(shots.length, 3);
+    assert.ok(shots.every((b) => b[0] === 0xff && b[1] === 0xd8));
+  } finally {
+    fs.rmSync(path.dirname(f), { recursive: true, force: true });
+  }
 });
 
 test("ルーティンの動画: 入れた動画は、同じ版の新作の初投稿で、サーバーの自動の動画より先に使う。公開のときに、サーバーの動画を作らない（ffmpeg があるときだけ）", async (t) => {
