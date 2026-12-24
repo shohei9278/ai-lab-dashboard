@@ -67,6 +67,8 @@ test("ルーティンの動画: 形の決まり（1080×1920・2〜20秒・音�
   assert.deepEqual(videoProblems({ ...ok, pix: "yuv420p", duration: 20 }, 1), []);
   assert.match(videoProblems({ ...ok, duration: 20.033 }, 1).join(), /20秒を超えて/);
   assert.match(videoProblems({ ...ok, duration: 20.0005 }, 1).join(), /20秒を超えて/, "1ミリ秒未満でも超えたら断る");
+  // ffprobe の小数6桁の丸めの幅（10マイクロ秒）だけは許す（24コマ/秒の20秒ちょうどが 20.000001 になることがある。PR #532 の ai-review の指摘）
+  assert.deepEqual(videoProblems({ ...ok, duration: 20.000001 }, 1), []);
   // 説明: 版・ツールの印・一言・投稿文の案・台本が要る。台本は録った長さ（40秒・30個）まで受け付ける
   const m = parseRoutineVideoMeta(meta(2));
   assert.ok(typeof m !== "string" && m.script.hook === "あと1段で高値" && m.edit.startsWith("6〜9秒"));
@@ -160,6 +162,15 @@ test("ルーティンの動画: 長さは実際に表示する長さを丸めず
     assert.equal(a.info.duration, 20);
     const b = await inspectVideo(over, fs.statSync(over).size);
     assert.match(b.problems.join(), /20秒を超えて/);
+    // 途中のコマが壊れた動画は、読めたコマだけで通さない（PR #532 の ai-review の指摘）
+    // 見出しを先頭に置いた（+faststart）動画を途中で切ると、見出しは読めるが、後ろのコマで読み取りのエラーが出る（終わりのコードは0）
+    const fast = path.join(path.dirname(ok20), "fast.mp4");
+    assert.equal(spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=10:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "35", "-movflags", "+faststart", fast]).status, 0);
+    const whole = fs.readFileSync(fast);
+    const broken = path.join(path.dirname(ok20), "broken.mp4");
+    fs.writeFileSync(broken, whole.subarray(0, Math.floor(whole.length * 0.7)));
+    const d = await inspectVideo(broken, fs.statSync(broken).size);
+    assert.match(d.problems.join(), /読めないコマがあります/, "壊れた動画は断る");
     // 大きさ違いは、見出しだけで断る（表示するコマは読まない）
     const c = await inspectVideo(small, fs.statSync(small).size);
     assert.match(c.problems.join(), /320×240/);

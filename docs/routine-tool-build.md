@@ -84,7 +84,7 @@
       - してよいこと: 切る・並べ替える・速さを変える・寄る（中央を切り抜いて 1080×1920 に戻す）・文字を重ねる。ツールの画面そのものを描き変える・別の画面を足すことはしません
       - 1コマ目から遊んでいる画面にします（「はじめる」の画面から始めない）。最初の2秒で何をするものか分かるようにし、最後は結果（できあがったもの・判定）で終えます
       - 上と下の帯は、録った動画のまま残します（寄るときも、帯の中の文字が切れないようにします）
-      - 形: mp4（mov は不可）・映像1本・1080×1920（回転の印なし・画素は正方形。`-vf setsar=1`）・20秒まで・音なし・h264（yuv420p）・9MB まで。例: `ffmpeg -i raw.mp4 -filter_complex "[0:v]trim=6:9,setpts=PTS-STARTPTS[a];[0:v]trim=0:6,setpts=PTS-STARTPTS[b];[a][b]concat=n=2:v=1[v]" -map "[v]" -an -c:v libx264 -pix_fmt yuv420p -crf 23 -preset veryfast -r 30 edit.mp4`（6〜9秒の山場を頭に置き、0〜6秒をあとに続ける）
+      - 形: mp4（mov は不可）・映像1本・1080×1920（回転の印なし・画素は正方形。`-vf setsar=1`）・20秒まで・音なし・h264（yuv420p）・9MB まで。例: `ffmpeg -i raw.mp4 -filter_complex "[0:v]trim=6:9,setpts=PTS-STARTPTS[a];[0:v]trim=2:6,setpts=PTS-STARTPTS[b];[0:v]trim=9:14,setpts=PTS-STARTPTS[c];[a][b][c]concat=n=3:v=1[v]" -map "[v]" -an -c:v libx264 -pix_fmt yuv420p -crf 23 -preset veryfast -r 30 edit.mp4`（6〜9秒の山場を頭に置き、遊び始めた2〜6秒をはさみ、9〜14秒の結果までで終える。「はじめる」の画面の0〜2秒は使わない）
    4. `npx tsx scripts/play-record.mts --check edit.mp4` で、入れられる形かを確かめ、出てきた最初・途中・最後のコマ（`data/play-record/check-1〜3.jpg`）を自分の目で見ます。大きすぎるときは `-crf` を 26 まで上げます
    5. 入れる前に `?file=status` を見て、`project.lpVersion` と `project.toolHash` が、録る前に控えた値と同じかを確かめます（違えば、録っている間に直しが入ったので、1 から録り直します）。同じなら、録る前に控えた値を使って入れます: `curl -H "Authorization: Bearer $LAB_TOOL_TOKEN" -F video=@edit.mp4 -F 'meta=<meta.json' $LAB_DASHBOARD_URL/api/tool-jobs/<番号>/video`
       - `meta.json` は `{"version": 録る前に控えた lpVersion, "toolHash": "録る前に控えた toolHash", "hook": "上の帯の一言（24文字まで。録った動画の帯と同じ）", "caption": "投稿文の案（200文字まで）", "steps": [録った台本の手順], "seed": 種, "edit": "編集でしたこと（何秒から何秒を頭に置いた など）"}`

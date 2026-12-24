@@ -19,6 +19,8 @@ export const ROUTINE_VIDEO_SECONDS_MIN = 2;
 // （上限を上げると、合言葉の要らない入口にも大きな本文が届くようになるため、変えない）。20秒の 1080×1920 は、-crf 23 でふつう 3〜8MB に収まる
 export const ROUTINE_VIDEO_BYTES_MAX = 9_000_000;
 export const ROUTINE_VIDEO_W = 1080;
+// 長さを比べるときに許す丸めの幅（秒）
+const DURATION_EPS = 1e-5;
 export const ROUTINE_VIDEO_H = 1920;
 // 編集の元に録るときの上限（手元の scripts/play-record.mts だけで使う。入れる動画は ROUTINE_VIDEO_SECONDS_MAX まで）
 export const ROUTINE_RAW_LIMITS: PlayLimits = { steps: 30, seconds: 40 };
@@ -39,6 +41,10 @@ export type VideoProbe = { width: number; height: number; duration: number; vide
 const MP4_BRANDS = new Set(["isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash"]);
 
 function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
+  return runWithErr(cmd, args, timeoutMs).then((r) => r.out);
+}
+// 終わりのコードが0でも、標準エラーに出たこと（デコードのエラーなど）も返す
+function runWithErr(cmd: string, args: string[], timeoutMs = 30_000): Promise<{ out: string; err: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args);
     let out = "";
@@ -47,7 +53,7 @@ function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
     child.stderr.on("data", (d: Buffer) => { err += d.toString(); });
     const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`${cmd} が時間内に終わりませんでした`)); }, timeoutMs);
     child.on("error", (e) => { clearTimeout(timer); reject(e); });
-    child.on("close", (code) => { clearTimeout(timer); if (code === 0) resolve(out); else reject(new Error(err.slice(0, 200) || `${cmd} が失敗しました（${code}）`)); });
+    child.on("close", (code) => { clearTimeout(timer); if (code === 0) resolve({ out, err }); else reject(new Error(err.slice(0, 200) || `${cmd} が失敗しました（${code}）`)); });
   });
 }
 
@@ -66,7 +72,7 @@ export async function probeVideo(file: string): Promise<VideoProbe> {
 // times: 表示の時刻 / shown: 先頭のコマから最後のコマが終わるまでの長さ（丸めない。最後のコマの長さを読めなければ null）/ odd: 途中で形が変わるコマ
 export async function probeFrames(file: string): Promise<{ times: number[]; shown: number | null; start: number; odd: string[] }> {
   type F = { pts_time?: string; duration_time?: string; pkt_duration_time?: string; width?: number; height?: number; pix_fmt?: string; sample_aspect_ratio?: string };
-  const out = await run("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "frame=pts_time,duration_time,pkt_duration_time,width,height,pix_fmt,sample_aspect_ratio:format=start_time", "-of", "json", file], 60_000);
+  const { out, err } = await runWithErr("ffprobe", ["-v", "error", "-f", "mov", "-select_streams", "v:0", "-show_entries", "frame=pts_time,duration_time,pkt_duration_time,width,height,pix_fmt,sample_aspect_ratio:format=start_time", "-of", "json", file], 60_000);
   const j = JSON.parse(out) as { frames?: F[]; format?: { start_time?: string } };
   const fr = (j.frames ?? []).filter((f) => f.pts_time !== undefined && Number.isFinite(Number(f.pts_time))).sort((x, y) => Number(x.pts_time) - Number(y.pts_time));
   const times = fr.map((f) => Number(f.pts_time));
@@ -76,7 +82,9 @@ export async function probeFrames(file: string): Promise<{ times: number[]; show
   const shown = times.length && Number.isFinite(lastDur) && lastDur > 0 ? times.at(-1)! + lastDur - times[0] : null;
   // 途中で大きさ・画素の形式・画素の比が変わるコマ（つないだ素材の設定が違う など。PR #532 の ai-review の指摘）
   const bad = fr.find((f) => f.width !== ROUTINE_VIDEO_W || f.height !== ROUTINE_VIDEO_H || (f.pix_fmt !== undefined && f.pix_fmt !== "yuv420p") || (f.sample_aspect_ratio !== undefined && !["1:1", "0:1", "N/A"].includes(f.sample_aspect_ratio)));
-  const odd = bad ? [`${Number(bad.pts_time).toFixed(2)}秒のコマが ${bad.width}×${bad.height}・${bad.pix_fmt ?? "?"}・画素の比 ${bad.sample_aspect_ratio ?? "?"} です（すべてのコマを 1080×1920・yuv420p・1:1 にしてください）`] : [];
+  // 読み取りのエラー（壊れたコマ）が出たら断る。終わりのコードが0でも、読めたコマだけで通さない（PR #532 の ai-review の指摘）
+  const broken = err.trim() ? [`読めないコマがあります（${err.trim().split("\n")[0].slice(0, 120)}）。書き出し直してください`] : [];
+  const odd = [...broken, ...(bad ? [`${Number(bad.pts_time).toFixed(2)}秒のコマが ${bad.width}×${bad.height}・${bad.pix_fmt ?? "?"}・画素の比 ${bad.sample_aspect_ratio ?? "?"} です（すべてのコマを 1080×1920・yuv420p・1:1 にしてください）`] : [])];
   return { times, shown, start: Number(j.format?.start_time) || 0, odd };
 }
 
@@ -107,8 +115,9 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
     ...(p.width !== ROUTINE_VIDEO_W || p.height !== ROUTINE_VIDEO_H ? [`大きさが ${p.width}×${p.height} です（${ROUTINE_VIDEO_W}×${ROUTINE_VIDEO_H} にしてください）`] : []),
     ...(p.pix !== undefined && p.pix !== "yuv420p" ? [`画素の形式が ${p.pix || "不明"} です（yuv420p にしてください。-pix_fmt yuv420p）`] : []),
     // 20秒ちょうどまで（1コマでも超えたら断る。PR #532 の ai-review の指摘）
-    ...(p.duration > ROUTINE_VIDEO_SECONDS_MAX ? [`長さが${p.duration.toFixed(1)}秒で、${ROUTINE_VIDEO_SECONDS_MAX}秒を超えています`] : []),
-    ...(p.duration < ROUTINE_VIDEO_SECONDS_MIN ? [`長さが${p.duration.toFixed(1)}秒で、短すぎます（${ROUTINE_VIDEO_SECONDS_MIN}秒以上）`] : []),
+    // ffprobe の時刻は小数6桁に丸められるので、その幅（10マイクロ秒）だけ許す（20秒ちょうどの動画を、丸めで断らないように。PR #532 の ai-review の指摘）
+    ...(p.duration > ROUTINE_VIDEO_SECONDS_MAX + DURATION_EPS ? [`長さが${p.duration.toFixed(1)}秒で、${ROUTINE_VIDEO_SECONDS_MAX}秒を超えています`] : []),
+    ...(p.duration < ROUTINE_VIDEO_SECONDS_MIN - DURATION_EPS ? [`長さが${p.duration.toFixed(1)}秒で、短すぎます（${ROUTINE_VIDEO_SECONDS_MIN}秒以上）`] : []),
     ...(p.audio ? ["音が入っています（-an で外してください）"] : []),
   ];
 }
