@@ -10,6 +10,7 @@
 //   → 入れられる形か（1080×1920・20秒まで・音なし・9MB まで・h264）を、ダッシュボードと同じ決まりで確かめ、
 //     data/play-record/check-1〜3.jpg（最初・途中・最後のコマ）を出す。入れられないときは理由を出して終わる（終わりのコードは 1）
 // ローカルの ffmpeg・ffprobe と、Playwright のブラウザを使う
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { takePlayScript } from "../lp-site/src/lp/htmlDom";
@@ -53,13 +54,17 @@ if (!file) {
   console.error("使い方: npx tsx scripts/play-record.mts <ツールのHTML> [ツール名] [--seed 種] [--seconds 秒] [--steps 台本.json] [--image 名前=ファイル ...]\n       npx tsx scripts/play-record.mts --check <編集した動画.mp4>");
   process.exit(1);
 }
-const play = takePlayScript(fs.readFileSync(file, "utf8"));
+const source = fs.readFileSync(file, "utf8");
+// ツールの印（ダッシュボードの ?file=tool-raw をそのまま保存したファイルなら、?file=status の toolHash と同じになる。入れる前に見比べる）
+console.log(`ツールの印（toolHash と見比べる）: ${crypto.createHash("sha256").update(source).digest("hex")}`);
+const play = takePlayScript(source);
 if (play.error) throw new Error(play.error);
 const json = stepsFile ? fs.readFileSync(stepsFile, "utf8") : play.json;
 if (json === null) throw new Error('台本（ツールの <script type="application/json" id="lab-play"> か、--steps の JSON）がありません');
-const given = parseGivenPlay(JSON.parse(json), ROUTINE_RAW_LIMITS);
-if (typeof given === "string") throw new Error(`台本が使えません: ${given}`);
+// 録る長さを先に決め、台本はその長さで確かめる（長さを超える台本は、録る前に断る。PR #532 の ai-review の指摘）
 const seconds = Math.min(ROUTINE_RAW_LIMITS.seconds, Math.max(5, Number(secondsArg) || ROUTINE_RAW_LIMITS.seconds));
+const given = parseGivenPlay(JSON.parse(json), { steps: ROUTINE_RAW_LIMITS.steps, seconds });
+if (typeof given === "string") throw new Error(`台本が使えません: ${given}`);
 const seed = seedArg !== undefined ? Number(seedArg) : given.seed ?? 1;
 if (!Number.isInteger(seed) || seed < 0) throw new Error("--seed は0以上の整数にしてください");
 
@@ -69,6 +74,11 @@ const r = await renderPlay({ hook: given.hook ?? "（上の一言）", caption: 
 if (r.fallback) console.log(`1コマずつ録れなかったため、ふつうの録り方で録りました: ${r.fallback}`);
 console.log(`できた手順: ${r.done}つ`);
 for (const f of r.failed) console.log(`できなかった: ${f}`);
+// できなかった手順・切った手順があれば、録れたとはしない（その台本を、録った台本として入れないように）
+if (r.failed.length) {
+  console.log("できなかった手順があるため、この録画は使えません。台本か種を直して録り直してください");
+  process.exitCode = 1;
+}
 if (r.fastFrames?.length) console.log(`早送りで撮ったコマ: ${r.fastFrames.length}コマ（編集では、早送りの所を切るか、そのまま早送りとして見せる）`);
 // 0.5秒ごとのコマを並べた1枚（どこが山場か、何秒目かを見つけるため。左上から右へ、1行に6コマ＝3秒）
 const info = await probeVideo(raw);

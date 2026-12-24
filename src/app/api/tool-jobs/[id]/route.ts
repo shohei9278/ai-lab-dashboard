@@ -40,6 +40,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // 添えてある AI への指示があれば、入れるときと同じ形で付ける（toolAi.ts）
     return html ? text(toolHtmlForFix(p.id, html)) : new Response("Not found", { status: 404 });
   }
+  // 入れたツールの HTML を、ダッシュボードが持っているそのままの形で読む（?file=status の toolHash は、この文字の SHA-256。遊ぶ様子の動画を録るときに使う。docs/routine-tool-build.md）
+  // AI への指示などは付けない（?file=tool は、直すときのために付ける）。読むための部品なので、文字として返す
+  if (file === "tool-raw") {
+    const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+    return html ? new Response(html, { headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } }) : new Response("Not found", { status: 404 });
+  }
   // 直すときに、今の紹介ページを読む（入れるときに lab-page はツールから除くため、?file=tool では読めない）
   if (file === "lab-page") {
     const lp = p.lp ? (JSON.parse(p.lp) as Lp) : undefined;

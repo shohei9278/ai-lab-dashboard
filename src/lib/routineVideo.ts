@@ -28,8 +28,11 @@ export const ROUTINE_EDIT_MAX = 600;
 // 入れたツールの HTML のハッシュ（?file=status に出し、ルーティンは動画と一緒に返す。今の版のツールで録った動画かを確かめる）
 export const toolHashOf = (html: string) => crypto.createHash("sha256").update(html).digest("hex");
 
-// format: 入れ物の形式（ffprobe の format_name。mp4 なら "mov,mp4,m4a,3gp,3g2,mj2"）
-export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string };
+// format: 入れ物の形式（ffprobe の format_name。mp4 も mov も "mov,mp4,m4a,3gp,3g2,mj2"）。brand: 入れ物の種類の印（major_brand。mp4 は isom・mp42 など、mov は qt）
+// videos: 映像の数
+export type VideoProbe = { width: number; height: number; duration: number; video: string | null; audio: boolean; format: string; brand?: string; videos?: number };
+// mp4 として受け付ける入れ物の種類の印（mov の "qt" は受け付けない。PR #532 の ai-review の指摘）
+const MP4_BRANDS = new Set(["isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash"]);
 
 function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -46,17 +49,20 @@ function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
 
 // 動画の形を読む（ffprobe）。読めなければ例外
 export async function probeVideo(file: string): Promise<VideoProbe> {
-  const out = await run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:format=duration,format_name", "-of", "json", file]);
-  const j = JSON.parse(out) as { streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number }[]; format?: { duration?: string; format_name?: string } };
-  const v = (j.streams ?? []).find((s) => s.codec_type === "video");
-  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "" };
+  const out = await run("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:format=duration,format_name:format_tags=major_brand", "-of", "json", file]);
+  const j = JSON.parse(out) as { streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number }[]; format?: { duration?: string; format_name?: string; tags?: { major_brand?: string } } };
+  const vs = (j.streams ?? []).filter((s) => s.codec_type === "video");
+  const v = vs[0];
+  return { width: v?.width ?? 0, height: v?.height ?? 0, duration: Number(j.format?.duration) || 0, video: v?.codec_name ?? null, audio: (j.streams ?? []).some((s) => s.codec_type === "audio"), format: j.format?.format_name ?? "", brand: (j.format?.tags?.major_brand ?? "").trim(), videos: vs.length };
 }
 
 // 今の動画と同じ形か（合わない所を文で返す。空なら合っている）
 export function videoProblems(p: VideoProbe, bytes: number): string[] {
   return [
     // 入れ物は mp4 だけ（mkv などは、投稿先や再生する所で受け付けられないことがある。PR #532 の ai-review の指摘）
-    ...(!p.format.split(",").includes("mp4") ? [`入れ物の形式が ${p.format || "不明"} です（mp4 にしてください。出力のファイル名を .mp4 にする）`] : []),
+    ...(!p.format.split(",").includes("mp4") || (p.brand !== undefined && !MP4_BRANDS.has(p.brand)) ? [`入れ物の形式が ${p.brand ? `${p.format}（${p.brand}）` : p.format || "不明"} です（mp4 にしてください。出力のファイル名を .mp4 にし、-f mov は付けない）`] : []),
+    // 映像は1本だけ（確かめた映像と、AI に見せる映像を同じにするため。PR #532 の ai-review の指摘）
+    ...((p.videos ?? 1) > 1 ? [`映像が${p.videos}本入っています（1本にしてください）`] : []),
     ...(bytes > ROUTINE_VIDEO_BYTES_MAX ? [`大きさが${(bytes / 1e6).toFixed(1)}MBで、${ROUTINE_VIDEO_BYTES_MAX / 1e6}MBを超えています`] : []),
     ...(!p.video ? ["映像が入っていません"] : p.video !== "h264" ? [`映像の形式が ${p.video} です（h264 にしてください。-c:v libx264 -pix_fmt yuv420p）`] : []),
     ...(p.width !== ROUTINE_VIDEO_W || p.height !== ROUTINE_VIDEO_H ? [`大きさが ${p.width}×${p.height} です（${ROUTINE_VIDEO_W}×${ROUTINE_VIDEO_H} にしてください）`] : []),
@@ -70,16 +76,19 @@ export function videoProblems(p: VideoProbe, bytes: number): string[] {
 export async function videoShots(file: string, duration: number): Promise<Buffer[]> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rvideo-"));
   try {
-    // 最初のコマは、動画の先頭のコマ（1コマ目から遊んでいる画面かを見るため。PR #532 の ai-review の指摘）
+    // 最初のコマは、動画の先頭のコマ（1コマ目から遊んでいる画面かを見るため。PR #532 の ai-review の指摘）。映像は1本目を名指しする
     const at = [0, duration / 2];
     const shots: Buffer[] = [];
     for (const [i, t] of at.entries()) {
       const f = path.join(dir, `s${i}.jpg`);
-      await ffmpeg(["-ss", t.toFixed(2), "-i", file, "-frames:v", "1", "-q:v", "3", f], 30_000);
+      await ffmpeg(["-ss", t.toFixed(2), "-i", file, "-map", "0:v:0", "-frames:v", "1", "-q:v", "3", f], 30_000);
+      if (!fs.existsSync(f)) throw new Error(`${t.toFixed(1)}秒目のコマを取り出せませんでした`);
       shots.push(fs.readFileSync(f));
     }
+    // 最後のコマは、終わりの1秒を読み、読めた最後のコマで上書きして残す（終わりの直前で画面が変わっても、本当の最後のコマを見る。PR #532 の ai-review の指摘）
     const last = path.join(dir, "last.jpg");
-    await ffmpeg(["-sseof", "-0.3", "-i", file, "-frames:v", "1", "-q:v", "3", last], 30_000);
+    await ffmpeg(["-sseof", "-1", "-i", file, "-map", "0:v:0", "-update", "1", "-q:v", "3", last], 30_000);
+    if (!fs.existsSync(last)) throw new Error("最後のコマを取り出せませんでした");
     shots.push(fs.readFileSync(last));
     return shots;
   } finally {
@@ -98,6 +107,8 @@ export function parseRoutineVideoMeta(v: unknown): RoutineVideoMeta | string {
   if (!Number.isInteger(o.version)) return "meta.version（録る前に ?file=status で控えた project.lpVersion）がありません";
   if (typeof o.toolHash !== "string" || !/^[0-9a-f]{64}$/.test(o.toolHash)) return "meta.toolHash（録る前に ?file=status で控えた project.toolHash）がありません";
   if (typeof o.hook !== "string" || !o.hook.trim()) return `meta.hook（上の帯の一言。${PLAY_HOOK_MAX}文字まで）がありません`;
+  // 種は必ず書く（録り直しに要る。既定の1で録ったときも1と書く。PR #532 の ai-review の指摘）
+  if (o.seed === undefined) return "meta.seed（録ったときの乱数の種。既定で録ったときは 1）がありません";
   const given = parseGivenPlay({ steps: o.steps, hook: o.hook, ...(o.seed !== undefined ? { seed: o.seed } : {}) }, ROUTINE_RAW_LIMITS);
   if (typeof given === "string") return `meta の台本: ${given}`;
   if (typeof o.caption !== "string" || !o.caption.trim()) return "meta.caption（投稿文の案）がありません";
@@ -133,7 +144,12 @@ export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: Rout
     }
     const problems = videoProblems(info, body.length);
     if (problems.length) return { problems };
-    const pics = await shots(video, info.duration);
+    let pics: Buffer[];
+    try {
+      pics = await shots(video, info.duration);
+    } catch (e) {
+      return { problems: [`コマを取り出せません（${(e instanceof Error ? e.message : String(e)).slice(0, 120)}）`] };
+    }
     fs.writeFileSync(playShotPath(file)!, pics.at(-1)!);
     const result = await check(p, meta.script, pics);
     // AI がコマを見ていない（キーがない など）動画は、確かめを通ったとはしない（使わない。PR #532 の ai-review の指摘）

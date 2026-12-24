@@ -49,6 +49,9 @@ test("ルーティンの動画: 形の決まり（1080×1920・2〜20秒・音�
   assert.match(videoProblems({ ...ok, video: "hevc" }, 1).join(), /h264/);
   assert.match(videoProblems(ok, ROUTINE_VIDEO_BYTES_MAX + 1).join(), /MBを超えて/);
   assert.match(videoProblems({ ...ok, format: "matroska,webm" }, 1).join(), /mp4 にして/);
+  assert.match(videoProblems({ ...ok, brand: "qt" }, 1).join(), /mp4 にして/, "mov は受け付けない");
+  assert.deepEqual(videoProblems({ ...ok, brand: "isom", videos: 1 }, 1), []);
+  assert.match(videoProblems({ ...ok, videos: 2 }, 1).join(), /映像が2本/);
   // 説明: 版・ツールの印・一言・投稿文の案・台本が要る。台本は録った長さ（40秒・30個）まで受け付ける
   const m = parseRoutineVideoMeta(meta(2));
   assert.ok(typeof m !== "string" && m.script.hook === "あと1段で高値" && m.edit.startsWith("6〜9秒"));
@@ -57,6 +60,7 @@ test("ルーティンの動画: 形の決まり（1080×1920・2〜20秒・音�
   // 録った台本と違う形（使えない手順が混ざる）・編集のメモがない・投稿文の案が長すぎる は断る（切ったり落としたりして受け付けない。PR #532 の ai-review の指摘）
   assert.match(parseRoutineVideoMeta(meta(2, { steps: [{ do: "click", target: "はじめる" }, { do: "jump" }] })) as string, /台本/);
   assert.match(parseRoutineVideoMeta(meta(2, { edit: "" })) as string, /edit/);
+  assert.match(parseRoutineVideoMeta(meta(2, { seed: undefined })) as string, /seed/);
   assert.match(parseRoutineVideoMeta(meta(2, { caption: "あ".repeat(201) })) as string, /200文字まで/);
   const long = Array.from({ length: 12 }, (_, i) => (i % 2 ? { do: "wait", ms: 2500 } : { do: "click", target: "はじめる" }));
   const lm = parseRoutineVideoMeta(meta(2, { steps: long }));
@@ -112,6 +116,9 @@ test("ルーティンの動画: 入れた動画は、同じ版の新作の初投
     const mkv = makeVideo({ ext: "mkv" });
     const bad3 = await acceptRoutineVideo(p, fs.readFileSync(mkv), m, { check: async () => ({ ok: true, issues: [] }) });
     assert.ok("problems" in bad3 && /mp4 にして/.test(bad3.problems.join()));
+    const mov = makeVideo({ ext: "mov" });
+    const bad4 = await acceptRoutineVideo(p, fs.readFileSync(mov), m, { check: async () => ({ ok: true, issues: [] }) });
+    assert.ok("problems" in bad4 && /qt/.test(bad4.problems.join()), "mov（qt）は断る");
     // AI の確かめで問題が残った動画・確かめを飛ばした動画は、入れるが使わない
     const nope = await acceptRoutineVideo(p, fs.readFileSync(v), m, { check: async () => ({ ok: false, issues: ["結果が見えない"] }) });
     assert.ok("id" in nope && !nope.usable);
@@ -149,6 +156,9 @@ test("ルーティンの動画の入口: 合言葉が要る。様子にツール
     // 様子に、今の版とツールの印が出る
     const st = await (await GET(new Request(`http://x/api/tool-jobs/${approvalId}?file=status`, { headers: { authorization: `Bearer ${LAB}` } }), { params })).json() as { project: { lpVersion: number; toolHash: string } };
     assert.deepEqual([st.project.lpVersion, st.project.toolHash], [version, toolHashOf(HTML)]);
+    // ?file=tool-raw は、ダッシュボードが持っているそのままのツール（その SHA-256 が toolHash）
+    const raw = await (await GET(new Request(`http://x/api/tool-jobs/${approvalId}?file=tool-raw`, { headers: { authorization: `Bearer ${LAB}` } }), { params })).text();
+    assert.equal(toolHashOf(raw), st.project.toolHash);
     assert.equal((await send(meta(version - 1))).status, 409, "版が違う");
     assert.equal((await send(meta(version, { toolHash: "0".repeat(64) }))).status, 409, "ツールの印が違う");
     assert.equal((await send("{")).status, 400);
