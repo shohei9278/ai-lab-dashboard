@@ -4,7 +4,7 @@ import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
 import { finishHitUpdates } from "./hitUpdate";
 import { reviewUndecidedHolds } from "./holdReview";
-import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, runSpreadStock, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
+import { checkHitCores, expectedPublishes, logEvent, type ExpectedPublish, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, runSpreadStock, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -164,6 +164,13 @@ async function tickNow() {
   } catch (e) {
     logEvent(null, "system", "plan-reshift-error", `今日の計画の投稿の予定を見直せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
+  // 公開する前の公開の見込みを取っておき、同じ見回りの実行する直前のチェックに渡す（公開できて予約が消えたあとも、遅れて実行する投稿がその公開と重ならないように。PR #551 のレビューの指摘）
+  let pubsBefore: ExpectedPublish[] = [];
+  try {
+    pubsBefore = expectedPublishes();
+  } catch (e) {
+    logEvent(null, "system", "plan-reshift-error", `公開の見込みを読めませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
   // 公開を予約した案件を、時刻になったら公開する（publishSchedule.ts。12/2 に運営者が決めた）
   await publishScheduledDue().catch((e) => logEvent(null, "system", "publish-scheduled-error", `予約した公開でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 世の中の話題は、アイデア出しより先に取っておく
@@ -306,7 +313,7 @@ async function tickNow() {
   // 毎朝の計画を作り、時刻が来た予定を実行する（毎日の自動実行より先に。計画で新しい案件を休むことがあるため）
   await maybeCreatePlan();
   try {
-    await runPlanTasks();
+    await runPlanTasks(pubsBefore);
   } catch (e) {
     logEvent(null, "system", "plan-task-error", `今日の計画の予定の実行でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
   }

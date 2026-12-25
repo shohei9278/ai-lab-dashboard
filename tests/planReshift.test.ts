@@ -2,8 +2,8 @@ import "./setup";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { db } from "../src/lib/db";
-import { reshiftBeforeRun, reshiftTodayTasks, type TaskRow } from "../src/lib/plan";
-import { schedulePublish } from "../src/lib/loop";
+import { reshiftBeforeRun, reshiftTodayTasks, runPlanTasks, type TaskRow } from "../src/lib/plan";
+import { expectedPublishes, schedulePublish } from "../src/lib/loop";
 
 // 計画を作ったあとに入った公開の予約の前後60分から、今日の計画の投稿の予定を外す（提案箱 #290）
 // 12/23: 8時の計画で19:45に置いた投稿が、16時に19:00へ予約し直した公開のあとにそのまま出た
@@ -20,8 +20,8 @@ const addPlan = () => Number(db().prepare("INSERT INTO daily_plans (day, model_i
 const addTask = (plan: number, at: string, o: { kind?: string; status?: string; project?: number | null } = {}) =>
   Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, project_id, angle, reason, status) VALUES (?, ?, ?, 'x', ?, 'a', '動画を見せる', ?)")
     .run(plan, at, o.kind ?? "promo", o.project ?? null, o.status ?? "pending").lastInsertRowid);
-// 予約したとき（schedulePublish の中）の見直しは実際の時計を使うので、時計を計画の日に止める（PR #551 のレビューの指摘）
-const at = (hm: string) => mock.timers.enable({ apis: ["Date"], now: jst(hm) });
+// 予約したとき（schedulePublish の中）の見直しも、公開の見込み（expectedPublishes）も実際の時計を使うので、見直しを呼び終えるまで時計を計画の日に止める（PR #551 のレビューの指摘）
+const at = (hm: string) => { mock.timers.reset(); mock.timers.enable({ apis: ["Date"], now: jst(hm) }); };
 const row = (id: number) => db().prepare("SELECT * FROM plan_tasks WHERE id = ?").get(id) as TaskRow;
 const task = (id: number) => db().prepare("SELECT at_time, status, reason, result FROM plan_tasks WHERE id = ?").get(id) as { at_time: string; status: string; reason: string; result: string | null };
 
@@ -37,6 +37,9 @@ test("計画のあとに19:00の公開を予約すると、19:45の投稿の予�
   at("16:00");
   try {
     schedulePublish(pub, jst("19:00"), "human", null);
+    // もう一度見ても、ずらし直さない
+    at("16:05");
+    assert.equal(reshiftTodayTasks(jst("16:05")), 0);
   } finally {
     mock.timers.reset();
   }
@@ -50,8 +53,6 @@ test("計画のあとに19:00の公開を予約すると、19:45の投稿の予�
   assert.equal(task(far).at_time, "12:00");
   assert.equal(task(done).at_time, "19:30");
   assert.equal(task(improve).at_time, "19:15");
-  // もう一度見ても、ずらし直さない
-  assert.equal(reshiftTodayTasks(jst("16:05")), 0);
   assert.equal(task(promo).at_time, "20:00");
 });
 
@@ -76,11 +77,16 @@ test("ずらすと投稿してよい時間を過ぎる予定は見送りにし�
 
 test("今日の計画がない・公開の予約がない日は何もしない", () => {
   reset();
-  assert.equal(reshiftTodayTasks(jst("16:00")), 0);
-  const plan = addPlan();
-  const t = addTask(plan, "19:45");
-  assert.equal(reshiftTodayTasks(jst("16:00")), 0);
-  assert.equal(task(t).at_time, "19:45");
+  at("16:00");
+  try {
+    assert.equal(reshiftTodayTasks(jst("16:00")), 0);
+    const plan = addPlan();
+    const t = addTask(plan, "19:45");
+    assert.equal(reshiftTodayTasks(jst("16:00")), 0);
+    assert.equal(task(t).at_time, "19:45");
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test("投稿の予定と同じ分に公開を予約しても、その場でずらす", () => {
@@ -105,11 +111,43 @@ test("実行する直前に、いまの時刻で公開の予約と重なる投�
   const ok = addTask(plan, "12:00", { kind: "plain" });
   const improve = addTask(plan, "19:15", { kind: "improve" });
   db().prepare("UPDATE projects SET publish_at = ? WHERE id = ?").run(new Date(jst("20:00")).toISOString().replace("T", " ").slice(0, 19), addProject());
-  assert.equal(reshiftBeforeRun(row(late), day, "19:30"), true);
+  at("19:30");
+  try {
+    assert.equal(reshiftBeforeRun(row(late), day, "19:30"), true);
+    assert.equal(reshiftBeforeRun(row(ok), day, "12:00"), false);
+    assert.equal(reshiftBeforeRun(row(improve), day, "19:15"), false);
+  } finally {
+    mock.timers.reset();
+  }
   assert.equal(task(late).at_time, "21:00");
   assert.match(task(late).reason, /19:00から21:00にずらした/);
-  assert.equal(reshiftBeforeRun(row(ok), day, "12:00"), false);
   assert.equal(task(ok).at_time, "12:00");
-  assert.equal(reshiftBeforeRun(row(improve), day, "19:15"), false);
   assert.equal(task(improve).at_time, "19:15");
+});
+
+test("同じ見回りで公開が済んで予約が消えたあとも、遅れて実行する投稿は、公開する前に読んだ見込みでずらす", async () => {
+  reset();
+  const plan = addPlan();
+  // 18:00の投稿が実行されないまま、19:00の公開を迎えた見回り（19:05）
+  const late = addTask(plan, "18:00");
+  const pub = addProject();
+  db().prepare("UPDATE projects SET publish_at = ? WHERE id = ?").run(new Date(jst("19:00")).toISOString().replace("T", " ").slice(0, 19), pub);
+  at("19:05");
+  try {
+    // 見回り（scheduler.ts の tickNow）と同じく、公開する前に見込みを読む
+    const before = expectedPublishes();
+    assert.equal(before.length, 1);
+    // 一括の見直しは、過ぎた時刻の予定を変えない
+    assert.equal(reshiftTodayTasks(jst("19:05")), 0);
+    // 公開できて、予約が消えた
+    db().prepare("UPDATE projects SET publish_at = NULL, stage = 'live', published_at = datetime('now') WHERE id = ?").run(pub);
+    assert.equal(expectedPublishes().length, 0);
+    await runPlanTasks(before);
+  } finally {
+    mock.timers.reset();
+  }
+  const t = task(late);
+  assert.equal(t.status, "pending");
+  assert.equal(t.at_time, "20:00");
+  assert.match(t.reason, new RegExp(`公開の予約（#${pub} 19:00）と重ならないよう、18:00から20:00にずらした`));
 });

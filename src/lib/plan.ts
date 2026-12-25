@@ -236,9 +236,11 @@ function reshiftTask(day: string, t: TaskRow, from: string, pubs: ExpectedPublis
 }
 
 // 実行する直前に、いまの時刻で公開の予約と重ならないかを見る（予定の時刻を過ぎてから実行する投稿も、予約の直後の見回りより先に動く投稿も、ここで止める。PR #551 のレビューの指摘）。ずらした・見送ったら true
-export function reshiftBeforeRun(t: TaskRow, day: string, hm: string): boolean {
+// earlier は、同じ見回りで公開する前に読んだ公開の見込み（公開できて予約が消えたあとも、その公開と重ならないかを見る。PR #551 のレビューの指摘）
+export function reshiftBeforeRun(t: TaskRow, day: string, hm: string, earlier: ExpectedPublish[] = []): boolean {
   if (t.kind !== "promo" && t.kind !== "plain") return false;
-  const pubs = expectedPublishes().filter((x) => jstDayOfMs(x.at) === day);
+  const seen = new Set<string>();
+  const pubs = [...earlier, ...expectedPublishes()].filter((x) => jstDayOfMs(x.at) === day && !seen.has(`${x.id}:${x.at}`) && !!seen.add(`${x.id}:${x.at}`));
   if (!pubs.length) return false;
   return reshiftTask(day, t, t.at_time > hm ? t.at_time : hm, pubs);
 }
@@ -1247,7 +1249,7 @@ export async function runTask(t: TaskRow): Promise<TaskResult> {
 }
 
 // 5分ごとの見回りから呼ぶ。時刻が来た予定を、1回に1件だけ実行する（投稿が固まらないように）
-export async function runPlanTasks(): Promise<void> {
+export async function runPlanTasks(earlierPubs: ExpectedPublish[] = []): Promise<void> {
   // 公開できたのに完了の処理が残った、ルーティンの直しの予定を先に済ませる（DBだけの処理なので、計画や緊急停止の設定に関わらず）
   retryRoutineImproves();
   const s = getSettings();
@@ -1263,7 +1265,7 @@ export async function runPlanTasks(): Promise<void> {
   const t = db().prepare("SELECT * FROM plan_tasks WHERE plan_id = ? AND status = 'pending' AND at_time <= ? ORDER BY at_time, id LIMIT 1").get(plan.id, now.hm) as TaskRow | undefined;
   if (!t) return;
   // 計画のあとに入った公開の予約と重なる投稿は、実行せずにずらすか見送る（ずらした予定は、その時刻の見回りで実行する）
-  if (reshiftBeforeRun(t, now.day, now.hm)) return;
+  if (reshiftBeforeRun(t, now.day, now.hm, earlierPubs)) return;
   // 実行中に次の見回りで二重に実行しないよう、先に印を付ける
   db().prepare("UPDATE plan_tasks SET status = 'running', done_at = datetime('now') WHERE id = ? AND status = 'pending'").run(t.id);
   let r: TaskResult;
