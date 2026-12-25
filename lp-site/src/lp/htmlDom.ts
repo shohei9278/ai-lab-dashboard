@@ -91,6 +91,12 @@ export function takePlayScript(html: string): { html: string; json: string | nul
   return takeJsonScript(html, "lab-play", "動画の台本");
 }
 
+// 遊びの物差しの、測る用の台本（<script type="application/json" id="lab-measure">{...}</script>）を取り出す（ダッシュボードの playMeasure.ts。12/26）
+// 動画の台本と同じく、公開するツールのコードには入れない
+export function takeMeasureScript(html: string): { html: string; json: string | null; error?: string } {
+  return takeJsonScript(html, "lab-measure", "測る用の台本");
+}
+
 // その場で AI を呼ぶツールに添える、AIへの指示（<script type="application/json" id="lab-ai">{...}</script>）を取り出す（toolAi.ts。docs/design-tool-limits.md）
 // 動画の台本と同じく、公開するツールのコードには入れない（指示は人が承認して、ツールのコードに結び付けて別に持つ）
 export function takeAiScript(html: string): { html: string; json: string | null; error?: string } {

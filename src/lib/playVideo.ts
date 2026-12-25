@@ -216,7 +216,7 @@ export function parseGivenPlay(v: unknown, limits: PlayLimits = PLAY_LIMITS): Gi
   return { steps: parsed.steps, ...(hook ? { hook } : {}), ...(isPlaySeed(v.seed) ? { seed: v.seed } : {}) };
 }
 
-const htmlHash = (html: string) => crypto.createHash("sha256").update(html).digest("hex");
+export const htmlHash = (html: string) => crypto.createHash("sha256").update(html).digest("hex");
 // 入れたツールの HTML（台本の要素を除いたもの）と結び付けて残す。ツールを入れ直すと、新しい HTML の台本になる
 export function savePlayScript(projectId: number, html: string, given: GivenPlay) {
   db().prepare("INSERT INTO play_scripts (project_id, html_hash, script) VALUES (?, ?, ?) ON CONFLICT(project_id, html_hash) DO UPDATE SET script = excluded.script, at = datetime('now'), failed_version = NULL")
@@ -304,7 +304,7 @@ export const bandTitle = (title: string) => title.split(/\s*[―—]\s*/)[0].tri
 // 押せる役の印（role）は、メニューの項目・切り替え・木の形の一覧の項目も含める（PR #106 の ai-review の指摘）
 const CLICKABLE = "button,a,summary,label,canvas,input,select,[onclick]," + ["button", "tab", "option", "slider", "link", "checkbox", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "switch", "treeitem", "gridcell", "combobox", "spinbutton"].map((r) => `[role=${r}]`).join(",");
 // tick: 待つ間に時間を進める（1コマずつ録るときは、止めた時計を進めながら待つ。進めないと、ツールのタイマーで出てくるボタンがいつまでも出ない）
-async function find(frame: Frame, step: PlayStep, wait = FIND_WAIT_MS, tick?: (ms: number) => Promise<void>) {
+export async function find(frame: Frame, step: PlayStep, wait = FIND_WAIT_MS, tick?: (ms: number) => Promise<void>) {
   const t = step.target!;
   // clickable: 文字で探したときは、押しても何も起きない文字（手順の表示など）を押したことにしない
   // #66 で、台本の「焼く」が、ボタン「焼きへ（1個）」ではなく、上の手順の表示「包む → 焼く → 返す」の文字に当たり、押せたことになって先へ進めなかった

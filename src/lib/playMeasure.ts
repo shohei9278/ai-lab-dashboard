@@ -1,0 +1,300 @@
+import type { Frame, Page } from "playwright-core";
+import { db } from "./db";
+import { launch } from "./freePage";
+import { find, htmlHash, parsePlayScript, type PlayStep } from "./playVideo";
+import { seededRandomScript } from "./steppedRecord";
+import { wrapToolHtml } from "../../lp-site/src/lp/toolHtml";
+import type { ToolFiles, ToolImages } from "../../lp-site/src/lp/content";
+import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
+
+// 遊びの物差し（12/26 に運営者と決めた。docs/design-play-measure.md）
+// できたツールを本物の Chromium で何回も遊ばせ、遊びの型ごとに「その型の楽しさ」が成り立っているかを数で見る（AI は呼ばない）
+// - ツールは結果が出たら labScore(数, { fail, item, rare }) を呼ぶ（toolHtml.ts）。測る用の台本 lab-measure に、型と、いくつかの遊び方（runs）を書く
+// - 型: skill（腕を競う）/ luck（運試し）/ chill（まったり・集める）/ guess（診断・当てる）。mix に混ざっている型を書く（混ざっている型の項目は記録だけ）
+// - 段1: 測って画面に出し、×があれば見た目の直しと一緒にルーティンに1回だけ返す。公開は止めない
+
+export type MeasureKind = "skill" | "luck" | "chill" | "guess";
+export const MEASURE_KINDS: MeasureKind[] = ["skill", "luck", "chill", "guess"];
+export const MEASURE_KIND_LABEL: Record<MeasureKind, string> = { skill: "腕を競う", luck: "運試し", chill: "まったり・集める", guess: "診断・当てる" };
+export type MeasureRun = { name: string; steps: PlayStep[] };
+export type MeasureScript = { kind: MeasureKind; mix: MeasureKind[]; runs: MeasureRun[] };
+export const MEASURE_RUNS_MAX = 8;
+export const MEASURE_STEPS_MAX = 60;
+export const MEASURE_SECONDS_MAX = 60;
+// 型ごとに要る遊び方の数（腕と診断は、操作を変えた回で結果が分かれるかを見るので3つ。運試し・まったりは、乱数を変えて見るので1つでよい）
+const RUNS_MIN: Record<MeasureKind, number> = { skill: 3, luck: 1, chill: 1, guess: 3 };
+// 最後の操作のあと、結果を待つ長さ（ゲームの中の時間）
+export const RESULT_WAIT_MS = 15_000;
+// 合否の線
+export const WAIT_OK_MS = 5_000;
+export const LUCK_WAIT_MAX_MS = 6_000;
+export const LUCK_WAIT_MIN_MS = 500;
+export const SAME_TOLERANCE = 0.01;
+export const SKILL_DISTINCT = 3;
+const RESPOND_DIFF = 0.004;
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isKind = (v: unknown): v is MeasureKind => typeof v === "string" && (MEASURE_KINDS as string[]).includes(v);
+
+// 測る用の台本を読む。形が違えば理由（文）を返す（ツールの取り込みで、そのまま作る側に返す）
+export function parseMeasureScript(v: unknown): MeasureScript | string {
+  if (!isObj(v)) return "lab-measure は JSON のオブジェクトで書いてください";
+  if (!isKind(v.kind)) return `lab-measure の kind は ${MEASURE_KINDS.join("・")} のどれかにしてください`;
+  const mix = Array.isArray(v.mix) ? [...new Set(v.mix.filter(isKind))].filter((k) => k !== v.kind) : [];
+  if (!Array.isArray(v.runs)) return "lab-measure の runs に、遊び方を配列で書いてください";
+  const runs: MeasureRun[] = [];
+  for (const [i, r] of v.runs.slice(0, MEASURE_RUNS_MAX).entries()) {
+    if (!isObj(r) || !Array.isArray(r.steps)) return `lab-measure の runs[${i}] に steps を書いてください`;
+    // 動画の台本と同じ手順の書き方（click・fill・wait・drag）で読む。長さの上限だけ広げる
+    const parsed = parsePlayScript({ hook: "m", caption: "m", steps: r.steps }, { steps: MEASURE_STEPS_MAX, seconds: MEASURE_SECONDS_MAX });
+    if (!parsed) return `lab-measure の runs[${i}] の手順が読めません（click か drag を1つは入れる）`;
+    runs.push({ name: typeof r.name === "string" && r.name.trim() ? r.name.trim().slice(0, 30) : `遊び方${i + 1}`, steps: parsed.steps });
+  }
+  if (runs.length < RUNS_MIN[v.kind]) return `lab-measure の runs は、${MEASURE_KIND_LABEL[v.kind]}（${v.kind}）なら${RUNS_MIN[v.kind]}つ以上書いてください（結果が分かれるような、違う遊び方）`;
+  return { kind: v.kind, mix, runs };
+}
+
+// ツールのコードごとに持つ（動画の台本と同じ）
+export function saveMeasureScript(projectId: number, html: string, s: MeasureScript | null): () => void {
+  const hash = htmlHash(html);
+  const before = db().prepare("SELECT script, at FROM measure_scripts WHERE project_id = ? AND html_hash = ?").get(projectId, hash) as { script: string; at: string } | undefined;
+  if (s) db().prepare("INSERT INTO measure_scripts (project_id, html_hash, script) VALUES (?, ?, ?) ON CONFLICT(project_id, html_hash) DO UPDATE SET script = excluded.script, at = datetime('now')").run(projectId, hash, JSON.stringify(s));
+  else db().prepare("DELETE FROM measure_scripts WHERE project_id = ? AND html_hash = ?").run(projectId, hash);
+  return () => {
+    if (before) db().prepare("INSERT INTO measure_scripts (project_id, html_hash, script, at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id, html_hash) DO UPDATE SET script = excluded.script, at = excluded.at").run(projectId, hash, before.script, before.at);
+    else db().prepare("DELETE FROM measure_scripts WHERE project_id = ? AND html_hash = ?").run(projectId, hash);
+  };
+}
+export function measureScriptOf(projectId: number, html: string): MeasureScript | null {
+  const row = db().prepare("SELECT script FROM measure_scripts WHERE project_id = ? AND html_hash = ?").get(projectId, htmlHash(html)) as { script: string } | undefined;
+  if (!row) return null;
+  const s = parseMeasureScript(JSON.parse(row.script));
+  return typeof s === "string" ? null : s;
+}
+
+// ---- 1回遊ばせる ----
+
+export type Score = { v: number | null; fail: boolean; item?: string; rare?: number; better?: "low"; at: number };
+export type RunResult = { index: number; run: string; seed: number; scores: Score[]; result: Score | null; waitMs: number | null; responds: number[]; shared: boolean; error?: string; skipped?: boolean };
+export type ToolEnv = { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles };
+
+const HOST = `<!doctype html><meta charset="utf-8"><style>*{margin:0}html,body{width:375px;height:812px;overflow:hidden}iframe{width:375px;height:812px;border:0}</style><iframe id="f"></iframe><script>
+window.__m=[];addEventListener("message",function(e){var f=document.getElementById("f");if(!f||e.source!==f.contentWindow||!e.data)return;var d=e.data;
+if(d.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}
+if(d.__lab==="score"||d.__lab==="share-text"){window.__m.push({k:d.__lab,d:{v:d.v,fail:d.fail,item:d.item,rare:d.rare,better:d.better},at:Date.now()});return}
+if((d.__lab==="ai-ask"||d.__lab==="shared"||d.__lab==="api")&&e.ports[0]){e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()}});
+</script>`;
+
+export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], seed: number, o: { index: number; name: string; watchResponse?: boolean }): Promise<RunResult> {
+  const out: RunResult = { index: o.index, run: o.name, seed, scores: [], result: null, waitMs: null, responds: [], shared: false };
+  const browser = await launch();
+  if (typeof browser === "string") return { ...out, error: browser, skipped: true };
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "ja-JP", hasTouch: true });
+    const page = await ctx.newPage();
+    // 時計は止めて、こちらで進める（端末の速さに左右されない・同じ操作なら同じ時間）
+    const t0 = Date.parse(`${new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)}T12:00:00+09:00`);
+    await page.clock.install({ time: t0 });
+    await page.clock.pauseAt(t0 + 1000);
+    await page.setContent(HOST);
+    const doc = wrapToolHtml(seededRandomScript(seed) + html, { ...env, libs: await libsForHtml(html) });
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, doc);
+    await page.waitForTimeout(300);
+    const frame = page.frames().find((f) => f.parentFrame());
+    if (!frame) return { ...out, error: "ツールの枠を開けませんでした" };
+    await frame.waitForLoadState("load").catch(() => undefined);
+    await page.clock.runFor(900);
+    const tick = (ms: number) => page.clock.runFor(ms);
+    const shot = () => page.locator("#f").screenshot({ type: "png" });
+    let lastInput = 0;
+    for (const s of steps) {
+      if (s.do === "wait") { await tick(s.ms ?? 800); continue; }
+      const el = await find(frame, s, 1500, tick);
+      if (!el) return { ...out, ...(await collect(page, out, lastInput)), error: `「${s.target}」が見つかりませんでした` };
+      const before = o.watchResponse ? await shot() : null;
+      if (s.do === "fill") await el.fill(s.value ?? "", { timeout: 2000 });
+      else if (s.do === "click") await el.click({ timeout: 2000 });
+      else await drag(page, frame, el, s, tick);
+      await tick(250);
+      lastInput = await page.evaluate(() => Date.now());
+      if (before) out.responds.push(await diffRatio(page, before, await shot()));
+    }
+    // 最後の操作のあと、結果が来るまで（来たあとは少しだけ）時計を進める
+    for (let waited = 0; waited < RESULT_WAIT_MS; waited += 100) {
+      await tick(100);
+      const got = await page.evaluate((t) => (window as unknown as { __m: { k: string; at: number }[] }).__m.some((m) => m.k === "score" && m.at >= t), lastInput);
+      if (got) { await tick(300); break; }
+    }
+    return { ...out, ...(await collect(page, out, lastInput)) };
+  } catch (e) {
+    return { ...out, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) };
+  } finally {
+    await browser.close().catch(() => undefined);
+  }
+}
+
+async function collect(page: Page, out: RunResult, lastInput: number): Promise<Pick<RunResult, "scores" | "result" | "waitMs" | "shared">> {
+  const m = await page.evaluate(() => (window as unknown as { __m: { k: string; d: Record<string, unknown>; at: number }[] }).__m).catch(() => []);
+  const scores: Score[] = m.filter((x) => x.k === "score").map((x) => ({
+    v: typeof x.d.v === "number" ? x.d.v : null, fail: x.d.fail === true, at: x.at,
+    ...(typeof x.d.item === "string" ? { item: x.d.item } : {}), ...(typeof x.d.rare === "number" ? { rare: x.d.rare } : {}), ...(x.d.better === "low" ? { better: "low" as const } : {}),
+  }));
+  const after = scores.filter((s) => s.at >= lastInput);
+  // その回の結果は、最後に知らせた数（途中の数を何度も知らせるゲームもあるため）
+  const result = scores.at(-1) ?? null;
+  return { scores, result, waitMs: after.length ? after[0].at - lastInput : null, shared: out.shared || m.some((x) => x.k === "share-text") };
+}
+
+async function drag(page: Page, frame: Frame, el: Awaited<ReturnType<typeof find>>, s: PlayStep, tick: (ms: number) => Promise<void>) {
+  void frame;
+  await el!.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => undefined);
+  const box = await el!.boundingBox();
+  if (!box) throw new Error(`「${s.target}」の位置が分かりませんでした`);
+  const [fx, fy] = s.from ?? [0.5, 0.5];
+  const sx = box.x + box.width * fx, sy = box.y + box.height * fy;
+  const ex = Math.min(Math.max(sx + box.width * (s.dx ?? 0), 1), 374), ey = Math.min(Math.max(sy + box.height * (s.dy ?? 0), 1), 811);
+  await page.mouse.move(sx, sy);
+  await page.mouse.down();
+  const n = 18;
+  for (let k = 1; k <= n; k++) {
+    const t = (1 - Math.cos((Math.PI * k) / n)) / 2;
+    await page.mouse.move(sx + (ex - sx) * t, sy + (ey - sy) * t);
+    await tick(900 / n);
+  }
+  await page.mouse.up();
+}
+
+// 2枚の画面の、はっきり色が変わった点の割合（0〜1）
+async function diffRatio(page: Page, a: Buffer, b: Buffer): Promise<number> {
+  return page.evaluate(async ([a, b]) => {
+    const [ia, ib] = await Promise.all([a, b].map((src) => new Promise<HTMLImageElement>((ok, ng) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ng; i.src = src; })));
+    const w = Math.min(ia.width, ib.width), h = Math.min(ia.height, ib.height);
+    const [da, dbb] = [ia, ib].map((img) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d")!; x.drawImage(img, 0, 0); return x.getImageData(0, 0, w, h).data; });
+    let changed = 0, n = 0;
+    for (let i = 0; i < da.length; i += 8) { n++; if (Math.max(Math.abs(da[i] - dbb[i]), Math.abs(da[i + 1] - dbb[i + 1]), Math.abs(da[i + 2] - dbb[i + 2])) > 32) changed++; }
+    return n ? changed / n : 0;
+  }, [`data:image/png;base64,${a.toString("base64")}`, `data:image/png;base64,${b.toString("base64")}`]).catch(() => 0);
+}
+
+// ---- どう遊ばせるか（型ごと） ----
+
+export type Plan = { run: number; seed: number; watchResponse: boolean };
+export function measurePlan(s: MeasureScript): Plan[] {
+  const watch = s.kind === "chill" || s.mix.includes("chill");
+  const all: Plan[] = s.runs.map((_, i) => ({ run: i, seed: 1, watchResponse: watch }));
+  // 同じ遊び方を、乱数の種だけ変えて遊ぶ（腕・診断: 運で変わらないか / 運試し・まったり: ちゃんと変わるか）
+  const seeds = s.kind === "luck" ? [2, 3, 4, 5, 6] : s.kind === "chill" ? [2, 3] : [2];
+  return [...all, ...seeds.map((seed) => ({ run: 0, seed, watchResponse: false }))].slice(0, 12);
+}
+
+// ---- 合否 ----
+
+export type Check = { key: string; label: string; ok: boolean | null; detail: string };
+export type MeasureResult = { kind: MeasureKind; mix: MeasureKind[]; checks: Check[]; runs: RunResult[]; issues: string[]; at: string };
+
+const fmt = (s: Score | null) => (s ? (s.item ?? (s.v === null ? "（数なし）" : String(Math.round(s.v * 100) / 100))) + (s.fail ? "（失敗）" : "") : "なし");
+const outcome = (s: Score | null) => (s ? `${s.item ?? ""}|${s.v === null ? "" : Math.round(s.v * 1000) / 1000}` : "");
+const near = (a: number, b: number) => Math.abs(a - b) <= SAME_TOLERANCE * Math.max(Math.abs(a), Math.abs(b), 1e-9);
+
+export function judgeMeasure(s: MeasureScript, runs: RunResult[]): Check[] {
+  const base = runs.filter((r) => r.seed === 1);
+  const seeded = runs.filter((r) => r.index === 0);
+  const checks: Check[] = [];
+  const got = runs.filter((r) => r.result);
+  const errors = runs.filter((r) => r.error).map((r) => `${r.run}: ${r.error}`);
+  checks.push({ key: "result", label: "結果が出る", ok: got.length === runs.length, detail: got.length === runs.length ? `${runs.length}回とも、結果の数（labScore）が来た` : `${runs.length}回のうち${runs.length - got.length}回、結果の数（labScore）が来なかった${errors.length ? `（${errors.slice(0, 2).join(" / ")}）` : ""}` });
+  const waits = runs.map((r) => r.waitMs).filter((w): w is number => w !== null);
+  const maxWait = waits.length ? Math.max(...waits) : null;
+  if (s.kind === "luck") {
+    const minWait = waits.length ? Math.min(...waits) : null;
+    checks.push({ key: "wait", label: "引いてから結果までのドキドキ", ok: maxWait === null ? null : maxWait <= LUCK_WAIT_MAX_MS && (minWait ?? 0) >= LUCK_WAIT_MIN_MS, detail: maxWait === null ? "結果が来ず、測れなかった" : `最後の操作から結果まで ${(minWait! / 1000).toFixed(1)}〜${(maxWait / 1000).toFixed(1)}秒（${LUCK_WAIT_MIN_MS / 1000}〜${LUCK_WAIT_MAX_MS / 1000}秒が目安。すぐ出ると期待の時間がなく、長いと待たされる）` });
+  } else {
+    checks.push({ key: "wait", label: "待たせない", ok: maxWait === null ? null : maxWait <= WAIT_OK_MS, detail: maxWait === null ? "結果が来ず、測れなかった" : `最後の操作から結果まで、長いときで ${(maxWait / 1000).toFixed(1)}秒（${WAIT_OK_MS / 1000}秒まで）` });
+  }
+  if (s.kind === "skill") {
+    const vals = base.map((r) => r.result?.v).filter((v): v is number => typeof v === "number");
+    const distinct = new Set(vals.map((v) => Math.round(v * 1000) / 1000)).size;
+    const need = Math.min(SKILL_DISTINCT, s.runs.length);
+    checks.push({ key: "skill", label: "腕で変わる", ok: vals.length < 2 ? null : distinct >= need, detail: `遊び方を変えた${base.length}回の結果: ${base.map((r) => `${r.run} ${fmt(r.result)}`).join("・")}（${need}通り以上に分かれるか）` });
+    const [a, b] = [seeded.find((r) => r.seed === 1)?.result?.v, seeded.find((r) => r.seed !== 1)?.result?.v];
+    checks.push({ key: "luck-free", label: "運で決まらない", ok: typeof a === "number" && typeof b === "number" ? near(a, b) : null, detail: `同じ遊び方（${s.runs[0].name}）で乱数だけ変えた2回: ${fmt(seeded.find((r) => r.seed === 1)?.result ?? null)} と ${fmt(seeded.find((r) => r.seed !== 1)?.result ?? null)}（ずれ${SAME_TOLERANCE * 100}％まで）` });
+    const low = base.some((r) => r.result?.better === "low");
+    const fail = base.some((r) => r.result?.fail) || (vals.length >= 2 && (low ? Math.max(...vals) >= 2 * Math.min(...vals) : Math.min(...vals) <= Math.max(...vals) / 2));
+    checks.push({ key: "fail", label: "失敗が起きる", ok: vals.length < 2 && !base.some((r) => r.result?.fail) ? null : fail, detail: fail ? "失敗の回か、いちばん良い回の半分以下の回があった" : "どの遊び方でも、失敗も大きな差も出なかった（下手に遊んでも結果が良すぎる）" });
+  }
+  if (s.kind === "luck" || s.kind === "chill") {
+    const outs = new Set(seeded.map((r) => outcome(r.result)).filter(Boolean));
+    checks.push({ key: "vary", label: s.kind === "luck" ? "引くたびに結果が変わる" : "何が出るかが変わる", ok: seeded.filter((r) => r.result).length < 2 ? null : outs.size >= 2, detail: `同じ遊び方で乱数を変えた${seeded.length}回: ${seeded.map((r) => fmt(r.result)).join("・")}` });
+  }
+  if (s.kind === "chill") {
+    const rs = runs.flatMap((r) => r.responds);
+    const okN = rs.filter((d) => d >= RESPOND_DIFF).length;
+    checks.push({ key: "respond", label: "触ると画面が応える", ok: rs.length ? okN / rs.length >= 0.7 : null, detail: rs.length ? `操作${rs.length}回のうち${okN}回で、画面がはっきり変わった（7割以上）` : "操作の前後の画面を撮れなかった" });
+  }
+  if (s.kind === "guess") {
+    const outs = new Set(base.map((r) => outcome(r.result)).filter(Boolean));
+    checks.push({ key: "vary", label: "答えで結果が変わる", ok: base.filter((r) => r.result).length < 2 ? null : outs.size >= 2, detail: `答え方を変えた${base.length}回の結果: ${base.map((r) => `${r.run} ${fmt(r.result)}`).join("・")}` });
+    const shared = runs.some((r) => r.shared);
+    checks.push({ key: "share", label: "結果を人に見せられる", ok: shared, detail: shared ? "結果の一文（labShare）が出た" : "結果の一文（labShare）が出なかった" });
+  }
+  return checks;
+}
+
+export function measureIssues(r: Pick<MeasureResult, "kind" | "checks">): string[] {
+  return r.checks.filter((c) => c.ok === false).map((c) => `遊びの物差し（${MEASURE_KIND_LABEL[r.kind]}）の「${c.label}」が足りない: ${c.detail}`);
+}
+
+// 1つの版を測る。測る用の台本がなければ null（「広がる」のゲームでは、測れなかったことを指摘にする）
+export async function measurePlay(html: string, env: ToolEnv, s: MeasureScript, o: { play?: typeof playOnce } = {}): Promise<MeasureResult> {
+  const play = o.play ?? playOnce;
+  const runs: RunResult[] = [];
+  for (const p of measurePlan(s)) {
+    const r = s.runs[p.run];
+    runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse }));
+  }
+  // ブラウザを開けなかった（テストの環境など）ときは、合否を付けない
+  if (runs.every((r) => r.skipped)) return { kind: s.kind, mix: s.mix, checks: [], runs, issues: [], at: new Date().toISOString() };
+  const checks = judgeMeasure(s, runs);
+  return { kind: s.kind, mix: s.mix, checks, runs, issues: measureIssues({ kind: s.kind, checks }), at: new Date().toISOString() };
+}
+
+// 公開前の流れから呼ぶ: その版のツールを測り、版に残す（lp_versions.measure）。返すのは、ルーティンに返す直しの文
+// 測る用の台本がない「広がる」のゲームは、測れなかったことを直しにする（段1: 公開は止めない）。ブラウザが開けないときは何も返さない
+export async function measureVersion(projectId: number, version: number, o: { play?: typeof playOnce } = {}): Promise<string[]> {
+  const row = db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ?").get(projectId, version) as { lp: string } | undefined;
+  const tool = row ? (JSON.parse(row.lp) as { tool?: { html: string } & ToolEnv }).tool : undefined;
+  if (!tool?.html) return [];
+  const save = (v: unknown) => db().prepare("UPDATE lp_versions SET measure = ? WHERE project_id = ? AND version = ?").run(JSON.stringify(v), projectId, version);
+  const s = measureScriptOf(projectId, tool.html);
+  if (!s) {
+    const issue = "遊びの物差しの測る用の台本（lab-measure）がないので、遊びとして成り立っているかを測れなかった。結果が出たら labScore を呼び、lab-measure に型と遊び方を書く";
+    save({ missing: true, issues: [issue], at: new Date().toISOString() });
+    return [issue];
+  }
+  const r = await measurePlay(tool.html, { data: tool.data, fonts: tool.fonts, images: tool.images, files: tool.files }, s, o);
+  save(r);
+  return r.issues;
+}
+export function versionMeasure(projectId: number, version: number): (MeasureResult & { missing?: undefined }) | { missing: true; issues: string[]; at: string } | null {
+  const row = db().prepare("SELECT measure FROM lp_versions WHERE project_id = ? AND version = ?").get(projectId, version) as { measure: string | null } | undefined;
+  if (!row?.measure) return null;
+  try { return JSON.parse(row.measure); } catch { return null; }
+}
+
+// 作る側（ツールのルーティン）への決まり。「広がる」のゲームの依頼文に入れる（loop.ts の devRequestText）
+export const MEASURE_RULE = `公開の前に、ダッシュボードが本物のブラウザ（スマホの幅 375×812）でツールを何回も遊ばせ、遊びの型ごとの楽しさが成り立っているかを測ります（遊びの物差し）。足りなければ、見た目の直しと一緒に1回だけ直しを頼みます
+- 1回の挑戦の結果が出たら、必ず window.labScore(数, { fail, unit, item, rare, better }) を呼ぶ（公開サイトでは何もしない窓口）
+  - 数: 腕で変わる結果の数（％・cm・枚数・点）。数のない結果（運試し・まったり・診断）は null でよい
+  - fail: その回が失敗なら true / unit: 単位 / item: 出た物・結果の名前（運試し・まったり・診断は必ず）/ rare: 珍しさ（数）/ better: 小さいほど良いなら "low"
+- ツールの HTML の最後に、測る用の台本を1つ添える（公開するツールからは除かれる）:
+  <script type="application/json" id="lab-measure">{"kind":"skill","mix":[],"runs":[{"name":"上手","steps":[...]},{"name":"雑","steps":[...]},{"name":"失敗","steps":[...]}]}</script>
+  - kind: 主な遊びの型。skill（腕を競う）/ luck（運試し）/ chill（まったり・集める）/ guess（診断・当てる）。mix: 混ざっている型（記録だけ）
+  - runs: 遊び方（${MEASURE_RUNS_MAX}つまで）。steps は動画の台本と同じ書き方（click・fill・wait・drag）で、1つ${MEASURE_STEPS_MAX}手順・${MEASURE_SECONDS_MAX}秒まで。1回の挑戦の結果（labScore）が出るところまで書く
+  - skill と guess は、結果が分かれる違う遊び方を3つ以上（上手・雑・失敗する遊び方 / 違う答え方）。luck と chill は1つ以上でよい（乱数を変えて何回か遊ばせる）
+- 測ること（型ごと）:
+  - 全部の型: 結果が出る（最後の操作から${RESULT_WAIT_MS / 1000}秒以内に labScore が来る）
+  - 腕を競う: 遊び方で数が${SKILL_DISTINCT}通り以上に分かれる・同じ遊び方なら乱数を変えても同じ数（ずれ${SAME_TOLERANCE * 100}％まで）・失敗の回かいちばん良い回の半分以下の回がある・最後の操作から結果まで${WAIT_OK_MS / 1000}秒以内
+  - 運試し: 乱数を変えると結果が変わる・最後の操作から結果まで${LUCK_WAIT_MIN_MS / 1000}〜${LUCK_WAIT_MAX_MS / 1000}秒（期待の時間）
+  - まったり・集める: 乱数を変えると出る物が変わる・操作するたびに画面がはっきり変わる・結果まで${WAIT_OK_MS / 1000}秒以内
+  - 診断・当てる: 答え方で結果が変わる・結果の一文（labShare）が出る・結果まで${WAIT_OK_MS / 1000}秒以内
+- 物理や時間で決まるゲームも、時計は止めて進めるので、端末の速さには左右されない。Math.random は種を変えて遊ばせるので、腕を競うゲームでは結果の計算に混ぜない`;

@@ -227,18 +227,22 @@ export const lookReturned = (projectId: number): boolean => !!db().prepare("SELE
 // チェックは通ったが、見た目が目安に足りないツールを、公開の前に1回だけルーティンに直してもらう（12/8 に運営者が決めた。lookCheck.ts）
 // 返せない（もう返した・ルーティンにつながっていない・設定でオフ など）ときは false。呼ぶ側は、そのまま公開に進む（見た目で公開を止めない）
 // チェックで止まったときの直し（heldFix。7日に1回）とは別に数える（見た目の直しのあとに問題が残っても、いつもどおり直してもらえるように）
-export function lookToRoutine(projectId: number, look: string[]): boolean {
+// 遊びの物差し（playMeasure.ts）で足りなかった所の直し（見た目の直しと違い、遊びの中身・ルールを直してよい）
+export const measureInstruction = (fixes: string[]) => `遊びの物差しの直し（公開前に、本物のブラウザで何回も遊ばせて測った結果。遊びの芯が成り立つように、遊びの中身・ルール・結果の出し方を直してよい。測る用の台本 lab-measure も、直した遊び方に合わせて書き直す）:\n${fixes.map((x, i) => `${i + 1}. ${x}`).join("\n")}`;
+// measure: 遊びの物差しで足りなかった所（あれば、見た目の直しと一緒に1回だけ返す。12/26）
+export function lookToRoutine(projectId: number, look: string[], measure: string[] = []): boolean {
   const s = getSettings();
   const p = getProject(projectId);
-  if (!p || p.kind !== "tool" || !look.length || !s.toolRoutineFixHeld || s.killSwitch || !toolRoutineConfigured() || lookReturned(projectId)) return false;
+  if (!p || p.kind !== "tool" || (!look.length && !measure.length) || !s.toolRoutineFixHeld || s.killSwitch || !toolRoutineConfigured() || lookReturned(projectId)) return false;
   if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind = 'dev'").get(projectId)) return false;
-  const instruction = `チェックは通りました。公開の前に、次だけを直してください。\n\n${lookInstruction(look)}`;
+  const what = [look.length ? "見た目" : "", measure.length ? "遊び" : ""].filter(Boolean).join("と");
+  const instruction = `チェックは通りました。公開の前に、次だけを直してください。\n\n${[look.length ? lookInstruction(look) : "", measure.length ? measureInstruction(measure) : ""].filter(Boolean).join("\n\n")}`;
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, lp_version) VALUES (?, 'dev', ?, ?, ?, (SELECT lp_version FROM projects WHERE id = ?))").run(
-    projectId, `「${p.title}」のツールの見た目を、公開の前によくする`,
-    "チェックは通りましたが、遊んでいる画面の見た目が目安に足りなかったので、クラウドの Claude Code（ルーティン）に1回だけ直してもらいます。直したら、見た目では止めずに公開に進みます。",
+    projectId, `「${p.title}」のツールの${what}を、公開の前によくする`,
+    `チェックは通りましたが、${look.length ? "遊んでいる画面の見た目が目安に" : ""}${look.length && measure.length ? "、" : ""}${measure.length ? "遊びの物差しの線に" : ""}足りなかったので、クラウドの Claude Code（ルーティン）に1回だけ直してもらいます。直したら、見た目では止めずに公開に進みます。`,
     JSON.stringify({ design: lastDevDesign(projectId) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください）", instruction, lookFix: true }), projectId,
   );
-  logEvent(projectId, "system", "look-to-routine", `見た目が目安に足りないため、公開の前に、クラウドの Claude Code（ルーティン）に1回だけ直してもらうことにしました: ${look.join(" / ").slice(0, 300)}`);
+  logEvent(projectId, "system", "look-to-routine", `${what}が目安に足りないため、公開の前に、クラウドの Claude Code（ルーティン）に1回だけ直してもらうことにしました: ${[...look, ...measure].join(" / ").slice(0, 300)}`);
   return true;
 }
 
