@@ -4,7 +4,7 @@ import { markSeen } from "./materials";
 import { limitTags } from "./hashtags";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
-import { CERTAINTY_LABEL, CONV, KIND_LABEL, activeLessons, expectedPublishes, spreadStockLine, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
+import { CERTAINTY_LABEL, CONV, IMPROVE_APPROVAL_WAITING, KIND_LABEL, activeLessons, expectedPublishes, improveApprovalWaiting, spreadStockLine, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { promoObserveLeft, promoStops, promoStopsText } from "./promoStop";
@@ -446,7 +446,8 @@ function planMaterial(weather: DayWeather[] = [], due: TrialRow[] = [], hot: Hot
     const t = projectTotals(p.id);
     const posts = db().prepare("SELECT platform, COUNT(*) AS n, SUM(visits) AS v, MAX(posted_at) AS last FROM sns_posts WHERE project_id = ? AND status = 'posted' GROUP BY platform").all(p.id) as { platform: string; n: number; v: number; last: string }[];
     const pub = p.published_at ? Math.floor((Date.now() - Date.parse(p.published_at.replace(" ", "T") + "Z")) / 86_400_000) : null;
-    const gate = improveBlocked(p);
+    // 直しを止める承認待ち（当たった芯の確認は除く。planImprove と同じ決まり。提案箱 #272）があれば、AI が直せない予定を立てないよう「できない」と書く
+    const gate = improveApprovalWaiting(p.id) ? { reason: IMPROVE_APPROVAL_WAITING } : improveBlocked(p);
     const blocked = promoTopBlocked(p.kind, t.visits, t.signups, s);
     // 宣伝を公開したときだけにしているときは、新しい話を調べない（設定は上で読んだ s を使う。PR #529 の ai-review の指摘）
     const news = s.promoLaunchOnly ? null : promoNews(p.id);
