@@ -17,7 +17,7 @@ import { startToolRoutine } from "@/lib/toolRoutine";
 import { setGuestHidden } from "@/lib/guestHidden";
 import { HIT_CORE_MAX, coreEditBlock, setHitCore } from "@/lib/hitSeries";
 import { isHitProject } from "@/lib/loop";
-import { addTopicRef, copyRefsFromProject, createTopic, decidePractice, removeTopicRef, reopenPractice, seedFirstTopics, setPracticeReady, startPracticeRoutine, stopPractice } from "@/lib/practice";
+import { addTopicRef, copyRefsFromProject, createTopic, decidePractice, judgePractice, rejudgeTarget, removeTopicRef, reopenPractice, seedFirstTopics, setPracticeReady, startPracticeRoutine, stopPractice } from "@/lib/practice";
 
 // 長くかかる操作（アイデア会議・毎日の自動実行・遊ぶ様子の動画）は、受け付けたらすぐ返し、裏で進める
 // 会議の前にXの検索も入るので、1回の通信で終わるまで待つと途中で切れ、画面に「通信に失敗しました」と出るため。進み具合はライブと経過で見る
@@ -195,6 +195,12 @@ export async function POST(req: Request) {
       case "practice-ready":
         setPracticeReady(Number(body.topicId), body.ready === true);
         return NextResponse.json({ ok: true });
+      case "practice-rejudge": {
+        // 判定に失敗した練習の結果を、判定し直す（AI を呼ぶ。数十秒かかるので裏で動かす）
+        const r = rejudgeTarget(Number(body.resultId));
+        background(null, "見た目の練習の判定のやり直し", judgePractice(r.id, {}, r.attempt));
+        return NextResponse.json({ accepted: true });
+      }
       case "practice-stop":
         stopPractice(Number(body.topicId), body.reason);
         return NextResponse.json({ ok: true });

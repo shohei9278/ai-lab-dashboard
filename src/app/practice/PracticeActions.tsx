@@ -185,6 +185,22 @@ export function ReadyToggle({ topicId, ready }: { topicId: number; ready: boolea
   );
 }
 
+// 判定に失敗した結果を、判定し直す（AI を呼ぶ）
+// 頼んだあとの様子は、画面を読み直したときのサーバーの様子（判定し直している途中ならボタンが消える）で出す。
+// このボタンの中に「頼んだ」を持たない（同じ理由でまた失敗しても、押せないまま残らないように。2回押しはサーバーが断る。PR #539 の ai-review の指摘）
+export function Rejudge({ resultId }: { resultId: number }) {
+  const { run, busy, error } = useLoopAction();
+  return (
+    <div className="space-y-1">
+      <button type="button" className={button} disabled={!!busy}
+        onClick={() => run("頼んでいます…", { action: "practice-rejudge", resultId })}>
+        AI の判定をやり直す
+      </button>
+      <BusyNote busy={busy} error={error} />
+    </div>
+  );
+}
+
 // 結果のないお題をやめる（頼み直しても入らなかったときなど）
 export function StopTopic({ topicId }: { topicId: number }) {
   const { run, busy, error } = useLoopAction();
