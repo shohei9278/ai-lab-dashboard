@@ -1023,6 +1023,9 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["tool_assets", "file", "TEXT"], // 見本のファイル名（dataDir("tool-refs", "p<案件>") の中）。素材は null
   ["tool_assets", "source", "TEXT NOT NULL DEFAULT 'human'"], // human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）
   ["tool_assets", "prompt", "TEXT"], // 画像AIで作ったときの指示文（作り直すときに使う）
+  // 見た目の練習（practice.ts）: 結果を確かめている途中・案件の見本を写している途中の印（短い期限つき。止まっても期限で外れる）
+  ["practice_topics", "submitting_at", "TEXT"],
+  ["practice_topics", "copying_at", "TEXT"],
   ["asset_wants", "result", "TEXT"], // できた画像の版の印（?file=assets の id と同じ。同じ名前を別々に頼んだとき、どの依頼の画像かを見分ける）
   ["tool_assets", "credit", "TEXT"], // 入手先と権利の表示（例: Poly Haven・CC0）。紹介ページに出す（docs/design-tool-assets-3.md）
   ["approvals", "initial_choice", "TEXT"], // 判断: AIの意見を見る前に人が選んだもの

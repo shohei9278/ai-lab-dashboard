@@ -84,7 +84,8 @@ export default async function PracticePage() {
               {t.status === "waiting" && (
                 <div className="space-y-1 border-t border-line pt-3 text-xs text-ink-2">
                   {t.routine_at && <p>ルーティンに頼んだ日時: {jstDateTime(t.routine_at)}（{t.routine_tries}回目）{working ? "・作業中" : ""}{owner && t.routine_url ? <> ・<a href={t.routine_url} target="_blank" rel="noreferrer" className="underline">作業の様子 ↗</a></> : null}</p>}
-                  {owner && !t.routine_at && <ReadyToggle topicId={t.id} ready={t.ready} />}
+                  {t.copying && <p>案件の見本を写しています。写し終わって、見本を見てから「準備できた」を押してください。</p>}
+                  {owner && !t.routine_at && !t.copying && <ReadyToggle topicId={t.id} ready={t.ready} />}
                   {canStart && <StartPractice topicId={t.id} label={t.routine_at ? "もう一度頼む" : "いま頼む"} />}
                   {owner && !toolRoutineConfigured() && <p>ツールを作るルーティンにつながっていないので、頼めません。</p>}
                   {owner && <StopTopic topicId={t.id} />}
