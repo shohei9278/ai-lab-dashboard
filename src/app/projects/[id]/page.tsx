@@ -303,6 +303,13 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           <Item label={isOwnerIdea(p.idea_model) ? "ねらいに効く理由（AI が整えたもの）" : "AIがこれを選んだ理由"}>{p.ai_reason}</Item>
           <Item label={isOwnerIdea(p.idea_model) ? "見込み（AI が整えたもの）" : "AIの自信度"}>{p.ai_confidence === null ? "—" : `${Math.round(p.ai_confidence * 100)}%`}</Item>
         </dl>
+        {/* 選考のメモ（ルーティン「案を選ぶ」が調べたこと・磨き込みで変えたこと。運営者だけに出す。設計書を書く側にも渡している） */}
+        {owner && p.select_notes && (
+          <details className="rounded-lg border border-line p-2 text-sm" open={/^磨き込み: /m.test(p.select_notes)}>
+            <summary data-demo-ok className="cursor-pointer text-ink-2">選考のメモ{/^磨き込み: /m.test(p.select_notes) ? "（磨き込みで変えたこと）" : ""}</summary>
+            <p className="mt-1 whitespace-pre-wrap text-ink-2">{p.select_notes}</p>
+          </details>
+        )}
         <p className="text-xs text-muted">
           {isOwnerIdea(p.idea_model) ? "アイデア: 運営者の企画（AI の成績には入れていません）" : <>アイデアを考えたAI: {authorHidden ? "（あなたが最初の承認をするまで伏せています）" : modelInfo(p.idea_model ?? p.model_id).label}</>}
           ・LPなどを作るAI: {modelInfo(p.model_id).label}
