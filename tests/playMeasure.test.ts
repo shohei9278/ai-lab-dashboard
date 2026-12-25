@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
 import { PLAY_CORE_DESIGN, devRequestText } from "../src/lib/loop";
-import { MEASURE_RULE, judgeMeasure, measureAllowed, playOnce, measurePlan, measurePlay, measureScriptOf, measureVersion, parseMeasureScript, saveMeasureScript, versionMeasure, type MeasureScript, type RunResult, type Score } from "../src/lib/playMeasure";
+import { MEASURE_PLAYS_MAX, MEASURE_RULE, judgeMeasure, runsMax, measureAllowed, playOnce, measurePlan, measurePlay, measureScriptOf, measureVersion, parseMeasureScript, saveMeasureScript, versionMeasure, type MeasureScript, type RunResult, type Score } from "../src/lib/playMeasure";
 import { lookToRoutine } from "../src/lib/toolRoutine";
 import { takeMeasureScript } from "../lp-site/src/lp/htmlDom";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -33,6 +33,14 @@ test("測る用の台本: 型と遊び方を読む。腕と診断は違う遊び
   // 遊ばせ方: 腕は全部の遊び方と、最初の遊び方を乱数だけ変えて1回 / 運試しは乱数を5つ変える
   assert.deepEqual(measurePlan(SKILL).map((p) => [p.run, p.seed]), [[0, 1], [1, 1], [2, 1], [0, 2]]);
   assert.equal(measurePlan({ kind: "luck", mix: [], runs: [SKILL.runs[0]] }).length, 6);
+  // 運試しは、乱数を変える5回を先に取るので、遊び方は7つまで。8つ書いても、乱数を変える回は全部入る（PR #552 の ai-review の指摘）
+  const eight = parseMeasureScript({ kind: "luck", runs: Array.from({ length: 8 }, (_, i) => ({ name: `r${i}`, steps })) });
+  assert.ok(typeof eight !== "string" && eight.runs.length === runsMax("luck") && runsMax("luck") === 7);
+  const plan = measurePlan({ kind: "luck", mix: [], runs: Array.from({ length: 8 }, () => SKILL.runs[0]) });
+  assert.equal(plan.length, MEASURE_PLAYS_MAX);
+  assert.deepEqual(plan.filter((p) => p.seed !== 1).map((p) => p.seed), [2, 3, 4, 5, 6]);
+  assert.equal(measurePlan({ ...SKILL, runs: Array.from({ length: 8 }, () => SKILL.runs[0]) }).length, 9);
+  assert.match(MEASURE_RULE, /luck は7つまで/);
 });
 
 test("合否（腕を競う）: 遊び方で分かれる・乱数で変わらない・失敗が起きる・待たせない", () => {
@@ -96,6 +104,11 @@ test("合否（運試し・まったり・診断）: 型ごとの楽しさで見
   assert.deepEqual(byKey(guess), { result: true, wait: true, vary: true, share: true });
   // 乱数を変えた回だけ一文が出ないものも×（結果が出た全部の回で見る。PR #552 の ai-review の指摘）
   assert.equal(byKey(judgeMeasure(G, [run(0, 1, sc(null, { item: "a" }), { shared: true }), run(1, 1, sc(null, { item: "b" }), { shared: true }), run(2, 1, sc(null, { item: "a" }), { shared: true }), run(0, 2, sc(null, { item: "a" }))])).share, false);
+  // 運試し・診断も、出た物（item）が書かれていない回があれば×。中身のない報告は結果の種類に数えない（PR #552 の ai-review の指摘）
+  const mixedLuck = judgeMeasure(L, [...items.slice(0, 5).map(() => "金"), null].map((it, i) => run(0, i + 1, sc(null, it ? { item: it } : {}), { waitMs: 1500 })));
+  assert.equal(byKey(mixedLuck).vary, false);
+  assert.match(mixedLuck.find((c) => c.key === "vary")!.detail, /出た物（labScore の item）が書かれていない回があった/);
+  assert.equal(byKey(judgeMeasure(G, [run(0, 1, sc(null, { item: "a" }), { shared: true }), run(1, 1, sc(null, { item: "b" }), { shared: true }), run(2, 1, sc(null), { shared: true }), run(0, 2, sc(null, { item: "a" }), { shared: true })])).vary, false);
   // 一部の結果でしか一文が出ないものは×
   assert.equal(byKey(judgeMeasure(G, [run(0, 1, sc(null, { item: "a" }), { shared: true }), run(1, 1, sc(null, { item: "b" })), run(2, 1, sc(null, { item: "a" }), { shared: true })])).share, false);
 });
@@ -167,6 +180,38 @@ p.onpointermove=function(e){if(!done&&e.buttons&&e.offsetX>200){done=true;window
   const quick = await playOnce(SKILL_TOOL, { fonts: false }, [click("投げる") as never], 1, { index: 0, name: "短い期限", realMs: 50 });
   assert.match(quick.error ?? "", /時間内に終わらなかった/);
   assert.ok(Date.now() - t0 < 3000);
+});
+
+test("本物の Chromium: 画面の応えは、スクロールや自動で動く分を数えない。操作の途中で止まっても数は残す", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  const opt = { index: 0, name: "押す", watchResponse: true };
+  // 画面の外の、押しても何も起きないボタン（押すために動かすスクロールだけでは、応えにしない。PR #552 の ai-review の指摘）
+  const far = `<div style="height:1600px;background:linear-gradient(#f00,#00f)"></div><button>押す</button>`;
+  const f = await playOnce(far, { fonts: false }, [click("押す") as never], 1, opt);
+  assert.ok(f.responds.length === 1 && f.responds[0] < 0.004, `スクロールだけ: ${f.responds}`);
+  // 自動で点滅する所がある画面で、押しても何も起きないボタン（自動で動く分を引く）と、押すと大きな箱が出るボタン
+  const blink = (onclick: string) => `<div id="b" style="width:375px;height:200px;background:#000"></div><div id="x" style="width:300px;height:300px;display:none;background:#e33"></div><button>押す</button>
+<script>setInterval(function(){var b=document.getElementById("b");b.style.background=b.style.background==="rgb(255, 255, 255)"?"rgb(0, 0, 0)":"rgb(255, 255, 255)"},50);document.querySelector("button").onclick=function(){${onclick}}</script>`;
+  const idle = await playOnce(blink(""), { fonts: false }, [click("押す") as never], 1, opt);
+  assert.ok(idle.responds.length === 1 && idle.responds[0] < 0.004, `自動で動く分だけ: ${idle.responds}`);
+  const real = await playOnce(blink(`document.getElementById("x").style.display="block"`), { fonts: false }, [click("押す") as never], 1, opt);
+  assert.ok(real.responds[0] >= 0.004, `押すと箱が出る: ${real.responds}`);
+  // 押せないボタンで止まった回も、それまでに受け取った数は記録に残す（結果にはしない。PR #552 の ai-review の指摘）
+  const stuck = `<button>準備</button><button disabled>本番</button><script>document.querySelector("button").onclick=function(){window.labScore(7)}</script>`;
+  const st = await playOnce(stuck, { fonts: false }, [click("準備") as never, click("本番") as never], 1, { index: 0, name: "途中" });
+  assert.ok(st.error, "止まったことは残る");
+  assert.deepEqual(st.scores.map((x) => x.v), [7]);
+  assert.equal(st.result, null);
+});
+
+test("ブラウザを閉じ終えるのが期限を過ぎたら、その回は「時間内に終わらなかった」（PR #552 の ai-review の指摘）", async () => {
+  const fake = { newContext: async () => { throw new Error("試しの失敗"); }, close: () => new Promise(() => undefined) };
+  const t0 = Date.now();
+  const r = await playOnce("<p>x</p>", { fonts: false }, [click("押す") as never], 1, { index: 0, name: "閉じない", realMs: 400, launch: (async () => fake) as never });
+  assert.match(r.error ?? "", /時間内に終わらなかった（実時間0秒。ブラウザを閉じ終えなかった）/);
+  assert.ok(Date.now() - t0 < 2000);
 });
 
 const addSpread = (html: string) => {
