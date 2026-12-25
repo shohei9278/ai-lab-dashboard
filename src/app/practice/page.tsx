@@ -3,14 +3,14 @@ import { isOwner } from "@/lib/viewer";
 import { PageIntro } from "@/components/PageIntro";
 import { jstDateTime } from "@/lib/format";
 import { toolRoutineConfigured } from "@/lib/toolRoutine";
-import { PRACTICE_REFS_MAX, practiceAutoState, practiceTopicViews, type PracticeResult } from "@/lib/practice";
-import { AddRefs, CreateTopic, DecidePractice, PagePreview, ReadyToggle, RemoveRef, ReopenPractice, SeedTopics, StartPractice, StopTopic } from "./PracticeActions";
+import { PRACTICE_REFS_MAX, REJUDGING, practiceAutoState, isRejudging, practiceTopicViews, type PracticeResult } from "@/lib/practice";
+import { AddRefs, CreateTopic, DecidePractice, PagePreview, ReadyToggle, Rejudge, RemoveRef, ReopenPractice, SeedTopics, StartPractice, StopTopic } from "./PracticeActions";
 
 export const dynamic = "force-dynamic";
 
 // 見た目の練習（practice.ts・docs/design-practice-routine.md）
 const DECISION: Record<NonNullable<PracticeResult["decision"]>, string> = { pass: "合格", redo: "やり直し", stop: "やめた" };
-const judgeText = (r: PracticeResult) => (r.judge === null ? (r.judge_error ? "比べられなかった" : "見比べています") : `${r.judge}/2`);
+const judgeText = (r: PracticeResult) => (r.judge === null ? (r.judge_error?.startsWith(REJUDGING) ? "判定し直しています" : r.judge_error ? "比べられなかった" : "見比べています") : `${r.judge}/2`);
 
 export default async function PracticePage() {
   const owner = await isOwner();
@@ -98,7 +98,8 @@ export default async function PracticePage() {
                     第{results.length}回の結果（{jstDateTime(last.at)}）・AI の判定 <span className="num">{judgeText(last)}</span>{last.decision ? `・${DECISION[last.decision]}` : ""}
                   </p>
                   {last.judge_note && <p className="text-xs text-ink-2">AI の所見: {last.judge_note}</p>}
-                  {last.judge_error && <p className="text-xs text-ink-2">{last.judge_error}</p>}
+                  {last.judge_error && <p className="text-xs text-ink-2">{last.judge_error.startsWith(REJUDGING) ? "AI が判定し直しています（1分ほどで出ます）" : last.judge_error}</p>}
+                  {owner && last.judge === null && last.judge_error && !isRejudging(last.judge_error) && <Rejudge resultId={last.id} />}
                   {owner && (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <div className="space-y-1">

@@ -185,6 +185,21 @@ export function ReadyToggle({ topicId, ready }: { topicId: number; ready: boolea
   );
 }
 
+// 判定に失敗した結果を、判定し直す（AI を呼ぶ）
+export function Rejudge({ resultId }: { resultId: number }) {
+  const { run, busy, error } = useLoopAction();
+  const [sent, setSent] = useState(false);
+  return (
+    <div className="space-y-1">
+      <button type="button" className={button} disabled={!!busy || sent}
+        onClick={async () => { if (await run("頼んでいます…", { action: "practice-rejudge", resultId })) setSent(true); }}>
+        {sent ? "見比べています（1分ほどで画面に出ます）" : "AI の判定をやり直す"}
+      </button>
+      <BusyNote busy={busy} error={error} />
+    </div>
+  );
+}
+
 // 結果のないお題をやめる（頼み直しても入らなかったときなど）
 export function StopTopic({ topicId }: { topicId: number }) {
   const { run, busy, error } = useLoopAction();
