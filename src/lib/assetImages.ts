@@ -38,6 +38,11 @@ images（要る画像。なければ空の配列）: 写真のような質感・
 - transparent: 背景を透明にするか（重ねて動かす部品・キャラクターは true）
 - prompt: 画像AIへの指示（英語。1枚に1つの主役。構図・目線・光・質感・画風をはっきり書く。画像どうしで光と画風をそろえる）
 - base: 元にする画像の name（表情違い・同じ物の別の状態など、そろえたいとき。同じ設計書で先に書いた画像か、人が用意した画像。自分と同じ name を書くと、今ある画像を元にした作り直し。なければ空の文字）
+切り絵の人形にするとき（作り方を切り絵の人形にしたとき）:
+- まず全身の絵を1枚頼む（transparent: true。手足を体から少し離したポーズ。name は 人物（例: grandpa））
+- それを base にして、部品ごとの絵を transparent: true で頼む（name は 人物_部品。例: grandpa_head・grandpa_body・grandpa_arm_l・grandpa_arm_r・grandpa_leg_l・grandpa_leg_r・grandpa_hand_r）。prompt には「同じ人物・同じ絵柄の、その部品だけ」と書き、つなぎ目の側を少し長めに描かせる（重ねたとき継ぎ目が隠れる）
+- use に、部品の名前と、つなぎ目（首・肩・肘・腰・膝）が絵のどの辺にあるかを書く
+- 表情や持ち物を差し替えるなら、それも部品として頼む（例: grandpa_face_surprised）。背景は写真のような1枚絵（transparent: false）にすると、絵柄の人物が映える
 実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない`;
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
