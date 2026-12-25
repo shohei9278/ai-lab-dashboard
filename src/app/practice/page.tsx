@@ -3,14 +3,14 @@ import { isOwner } from "@/lib/viewer";
 import { PageIntro } from "@/components/PageIntro";
 import { jstDateTime } from "@/lib/format";
 import { toolRoutineConfigured } from "@/lib/toolRoutine";
-import { PRACTICE_REFS_MAX, REJUDGING, practiceAutoState, isRejudging, practiceTopicViews, type PracticeResult } from "@/lib/practice";
+import { PRACTICE_REFS_MAX, judgeView, practiceAutoState, practiceTopicViews, type PracticeResult } from "@/lib/practice";
 import { AddRefs, CreateTopic, DecidePractice, PagePreview, ReadyToggle, Rejudge, RemoveRef, ReopenPractice, SeedTopics, StartPractice, StopTopic } from "./PracticeActions";
 
 export const dynamic = "force-dynamic";
 
 // 見た目の練習（practice.ts・docs/design-practice-routine.md）
 const DECISION: Record<NonNullable<PracticeResult["decision"]>, string> = { pass: "合格", redo: "やり直し", stop: "やめた" };
-const judgeText = (r: PracticeResult) => (r.judge === null ? (r.judge_error?.startsWith(REJUDGING) ? "判定し直しています" : r.judge_error ? "比べられなかった" : "見比べています") : `${r.judge}/2`);
+const judgeText = (r: PracticeResult) => judgeView(r).label;
 
 export default async function PracticePage() {
   const owner = await isOwner();
@@ -98,8 +98,9 @@ export default async function PracticePage() {
                     第{results.length}回の結果（{jstDateTime(last.at)}）・AI の判定 <span className="num">{judgeText(last)}</span>{last.decision ? `・${DECISION[last.decision]}` : ""}
                   </p>
                   {last.judge_note && <p className="text-xs text-ink-2">AI の所見: {last.judge_note}</p>}
-                  {last.judge_error && <p className="text-xs text-ink-2">{last.judge_error.startsWith(REJUDGING) ? "AI が判定し直しています（1分ほどで出ます）" : last.judge_error}</p>}
-                  {owner && last.judge === null && last.judge_error && !isRejudging(last.judge_error) && <Rejudge resultId={last.id} />}
+                  {judgeView(last).reason && <p className="text-xs text-ink-2">{judgeView(last).reason}</p>}
+                  {/* 画面を読み直して理由が変わったら、ボタンの「頼んだ」表示も新しくする（key）。PR #539 の ai-review の指摘 */}
+                  {owner && judgeView(last).canRejudge && <Rejudge key={last.judge_error ?? ""} resultId={last.id} />}
                   {owner && (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <div className="space-y-1">
@@ -132,7 +133,13 @@ export default async function PracticePage() {
                 <details className="text-xs">
                   <summary className="cursor-pointer text-ink-2">前の結果（{results.length - 1}件）</summary>
                   <ul className="mt-1 space-y-0.5 text-ink-2">
-                    {results.slice(1).map((r, i) => <li key={r.id}>第{results.length - 1 - i}回（{jstDateTime(r.at)}）: AI <span className="num">{judgeText(r)}</span>・{r.decision ? DECISION[r.decision] : "—"}{r.comment ? `（${r.comment}）` : ""}</li>)}
+                    {results.slice(1).map((r, i) => (
+                      <li key={r.id} className="space-y-1">
+                        <span>第{results.length - 1 - i}回（{jstDateTime(r.at)}）: AI <span className="num">{judgeText(r)}</span>・{r.decision ? DECISION[r.decision] : "—"}{r.comment ? `（${r.comment}）` : ""}</span>
+                        {/* 前の結果でも、判定に失敗していれば判定し直せる（PR #539 の ai-review の指摘） */}
+                        {owner && judgeView(r).canRejudge && <Rejudge key={r.judge_error ?? ""} resultId={r.id} />}
+                      </li>
+                    ))}
                   </ul>
                 </details>
               )}

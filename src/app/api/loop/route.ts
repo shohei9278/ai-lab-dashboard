@@ -198,7 +198,7 @@ export async function POST(req: Request) {
       case "practice-rejudge": {
         // 判定に失敗した練習の結果を、判定し直す（AI を呼ぶ。数十秒かかるので裏で動かす）
         const r = rejudgeTarget(Number(body.resultId));
-        background(null, "見た目の練習の判定のやり直し", judgePractice(r.id));
+        background(null, "見た目の練習の判定のやり直し", judgePractice(r.id, {}, r.attempt));
         return NextResponse.json({ accepted: true });
       }
       case "practice-stop":

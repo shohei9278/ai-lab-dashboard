@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import {
   PRACTICE_REFS_MAX, addTopicRef, autoPracticeRoutine, copyRefsFromProject, createTopic, seedFirstTopics, decidePractice, getTopic, judgePractice, practiceFile, practiceFireText, practiceRequestText,
-  JUDGE_MAX_TOKENS, REJUDGING, isRejudging, practiceDeps, practicesWorking, rejudgeStale, rejudgeTarget, removeTopicRef, setPracticeReady, reopenPractice, startPracticeRoutine, stopPractice, submitPractice, topicRefs, topicResults,
+  JUDGE_MAX_TOKENS, REJUDGING, isRejudging, judgeView, practiceDeps, practicesWorking, rejudgeStale, rejudgeTarget, removeTopicRef, setPracticeReady, reopenPractice, startPracticeRoutine, stopPractice, submitPractice, topicRefs, topicResults,
 } from "../src/lib/practice";
 import { getPart, listParts, partsHint, partsIndexText } from "../src/lib/parts";
 import { devDesignPrompt, devRequestText, getProject } from "../src/lib/loop";
@@ -731,4 +731,35 @@ test("判定し直す: 失敗した結果だけを、印を付けて1回ずつ�
   db().prepare("UPDATE practice_results SET judge = NULL, judge_error = '見比べに失敗しました' WHERE id = ?").run(rid);
   rejudgeTarget(rid);
   finishAll();
+});
+
+test("判定し直し: 古い判定が遅れて終わっても、新しい判定し直しの印と結果を上書きしない", async () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  fired(id);
+  const rid = await submitPractice(id, result());
+  await judgePractice(rid, judgeOk("切れた答え"));
+  const now = Date.now();
+  const first = rejudgeTarget(rid, now - 11 * 60_000); // 10分より前に始めて止まった
+  const second = rejudgeTarget(rid, now);
+  // 古い判定があとで終わっても、書かない
+  await judgePractice(rid, judgeOk('{"own":0,"note":"古い"}'), first.attempt);
+  assert.equal(topicResults(id)[0].judge_error, second.attempt);
+  assert.equal(topicResults(id)[0].judge, null);
+  await judgePractice(rid, judgeOk('{"own":2,"note":"新しい"}'), second.attempt);
+  assert.equal(topicResults(id)[0].judge, 2);
+  assert.equal(topicResults(id)[0].judge_note, "新しい");
+  finishAll();
+});
+
+test("判定の様子: 文字・理由・ボタンを1つの様子から決める（止まった判定し直しは、やり直せると出す）", () => {
+  const now = Date.now();
+  assert.deepEqual(judgeView({ judge: 1, judge_error: null }, now), { label: "1/2", reason: null, canRejudge: false });
+  assert.deepEqual(judgeView({ judge: null, judge_error: null }, now), { label: "見比べています", reason: null, canRejudge: false });
+  assert.deepEqual(judgeView({ judge: null, judge_error: "見比べに失敗しました" }, now), { label: "比べられなかった", reason: "見比べに失敗しました", canRejudge: true });
+  assert.equal(judgeView({ judge: null, judge_error: `${REJUDGING}${now - 1000}` }, now).canRejudge, false);
+  assert.match(judgeView({ judge: null, judge_error: `${REJUDGING}${now - 1000}` }, now).reason!, /判定し直しています/);
+  const stalled = judgeView({ judge: null, judge_error: `${REJUDGING}${now - 11 * 60_000}` }, now);
+  assert.equal(stalled.canRejudge, true);
+  assert.match(stalled.reason!, /途中で止まりました/);
 });

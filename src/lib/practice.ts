@@ -430,27 +430,42 @@ export const JUDGE_MAX_TOKENS = 8000;
 // 判定し直している間は、理由の欄に印（REJUDGING:時刻）を書く（ボタンを2回押しても・見回りのやり直しと重なっても、AI を2回呼ばないように。
 // 止まっても10分たてば、また押せる）。判定が終わると、点か理由で書き換わる
 export const REJUDGING = "REJUDGING:";
+// 画面に出す判定の様子（文字・理由・ボタンで同じものを使う。PR #539 の ai-review の指摘）
+export type JudgeView = { label: string; reason: string | null; canRejudge: boolean };
+export function judgeView(r: Pick<PracticeResult, "judge" | "judge_error">, now = Date.now()): JudgeView {
+  if (r.judge !== null) return { label: `${r.judge}/2`, reason: r.judge_error, canRejudge: false };
+  if (!r.judge_error) return { label: "見比べています", reason: null, canRejudge: false };
+  if (r.judge_error.startsWith(REJUDGING)) {
+    return isRejudging(r.judge_error, now)
+      ? { label: "判定し直しています", reason: "AI が判定し直しています（1分ほどで出ます）", canRejudge: false }
+      : { label: "比べられなかった", reason: "判定し直しが途中で止まりました。もう一度やり直せます", canRejudge: true };
+  }
+  return { label: "比べられなかった", reason: r.judge_error, canRejudge: true };
+}
 export const isRejudging = (e: string | null, now = Date.now()) => !!e?.startsWith(REJUDGING) && now - Number(e.slice(REJUDGING.length)) < LEASE_MS;
-export function rejudgeTarget(resultId: number, now = Date.now()): PracticeResult {
+export function rejudgeTarget(resultId: number, now = Date.now()): PracticeResult & { attempt: string } {
   const r = getResult(resultId);
   if (!r) throw new Error("結果が見つかりません");
   if (r.judge !== null) throw new Error("この結果には、もう AI の判定があります");
   if (!r.judge_error) throw new Error("この結果は、まだ見比べている途中です（終わってから、もう一度試してください）");
   if (isRejudging(r.judge_error, now)) throw new Error("いま判定し直している途中です（1分ほどで画面に出ます）");
-  const claimed = db().prepare("UPDATE practice_results SET judge_error = ? WHERE id = ? AND judge IS NULL AND judge_error = ?").run(`${REJUDGING}${now}`, resultId, r.judge_error).changes;
+  const attempt = `${REJUDGING}${now}`;
+  const claimed = db().prepare("UPDATE practice_results SET judge_error = ? WHERE id = ? AND judge IS NULL AND judge_error = ?").run(attempt, resultId, r.judge_error).changes;
   if (!claimed) throw new Error("いま判定し直している途中です（1分ほどで画面に出ます）");
-  return r;
+  return { ...r, attempt };
 }
 
 export type JudgeDeps = { call: typeof callClaude; shrink: (b: Buffer) => Promise<Buffer> };
 
 // 結果を AI に見比べさせ、0〜2 と短い所見を残す。失敗しても止めない（理由を残し、運営者は画面で判断できる）
-export async function judgePractice(resultId: number, deps: Partial<JudgeDeps> = {}): Promise<void> {
+// attempt: 運営者が判定し直すときの印（rejudgeTarget が書いたもの）。渡したときは、理由の欄がまだその印のときだけ書く
+// （10分を過ぎて、別の判定し直しが始まったあとに、古い判定が遅れて終わっても、新しい判定の印や結果を上書きしない。PR #539 の ai-review の指摘）
+export async function judgePractice(resultId: number, deps: Partial<JudgeDeps> = {}, attempt?: string): Promise<void> {
   const { call, shrink } = { call: callClaude, shrink: visionJpeg, ...deps };
   const r = getResult(resultId);
   if (!r) return;
   const t = getTopic(r.topic_id)!;
-  const save = (judge: number | null, note: string | null, error: string | null) => db().prepare("UPDATE practice_results SET judge = ?, judge_note = ?, judge_error = ? WHERE id = ?").run(judge, note, error, resultId);
+  const save = (judge: number | null, note: string | null, error: string | null) => db().prepare("UPDATE practice_results SET judge = ?, judge_note = ?, judge_error = ? WHERE id = ? AND (? IS NULL OR judge_error = ?)").run(judge, note, error, resultId, attempt ?? null, attempt ?? null);
   const img = (b: Buffer) => ({ type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b.toString("base64") } });
   try {
     if (!r.refs.length) { save(null, null, "見本の画像がないので、比べられませんでした"); notifyResult(t, null); return; }
