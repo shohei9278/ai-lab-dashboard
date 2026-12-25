@@ -5,6 +5,8 @@ import { sliceText } from "./wellFormed";
 import { markSeen } from "./materials";
 import { SPREAD_STOCK_UNTIL_HOUR, aiPublishTimeOnDay, jstHourAt, spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
+import { parse as acornParse } from "acorn";
+import { parseFragment, type DefaultTreeAdapterTypes as P5 } from "parse5";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
 import { formsUsedOf, latestForms, spreadingForms, viralFormsText, type CountedForm } from "./viralForms";
@@ -2077,80 +2079,58 @@ export const toolGates = (p: Pick<ProjectRow, "id" | "needs" | "needs_done">) =>
   ({ ai: aiAllowed(p), shared: sharedAllowed(p), api: apiAllowedSpecs(p)?.map((s) => s.name), record: recordAllowed(p) });
 // 行のコメント（//）の後ろに文が続いて、文までコメントにされている行（提案箱 #273。#108 の第3版で、// 説明 fill.position.set(...); scene.add(fill); が動かなかった）
 // 日本語の説明のあとに「識別子.識別子」と ( か = が続き、; で行が終わるものだけを拾う（ふつうのコメント・URL の // は拾わない）。最初の2つを返す
-// <script> の中を字句として読み、本当の行のコメントだけを見る（文字列・テンプレートリテラル・正規表現・HTML の本文の // は見ない。PR #553 の ai-review の指摘）
+// HTML は parse5 で、JavaScript は acorn で読み、ブラウザで実行されるスクリプトの本当の行のコメントだけを見る（文字列・テンプレートリテラル・正規表現・textarea などの本文の // は見ない。PR #553 の ai-review の指摘）
 const JP_CHAR = /[\u3040-\u30ff\u3400-\u9fff]/;
 const COMMENTED_STMT = /(?:^|[\s、。）)])[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+\s*(?:\(|=(?!=))/g;
+// ブラウザが JavaScript として実行する type（なし・空・JavaScript の MIME の型・module）
+const JS_TYPES = /^(?:|module|(?:text|application)\/(?:x-)?(?:javascript|ecmascript)|text\/(?:jscript|livescript|javascript1\.[0-5]))$/;
+
+// 実行されるスクリプトの中身を、HTML の標準の読み方で取り出す（template の中身は、差し込まれると動くので入れる）
+function executableScripts(html: string): { code: string; module: boolean }[] {
+  const out: { code: string; module: boolean }[] = [];
+  const walk = (p: P5.ParentNode) => {
+    for (const n of p.childNodes) {
+      if (!("tagName" in n)) continue;
+      if (n.tagName === "script") {
+        const type = (n.attrs.find((a) => a.name === "type" && !a.namespace)?.value ?? "").trim().toLowerCase();
+        if (JS_TYPES.test(type)) out.push({ code: n.childNodes.map((c) => ("value" in c ? c.value : "")).join(""), module: type === "module" });
+      }
+      walk(n);
+      if (n.tagName === "template" && "content" in n) walk(n.content as P5.ParentNode);
+    }
+  };
+  walk(parseFragment(html));
+  return out;
+}
 
 // スクリプトの中の行のコメントを、その行（コメントの終わりまで）と一緒に取り出す
-function scriptLineComments(js: string): { line: string; text: string }[] {
+// 文法の誤りがあるときは、その手前までのコメントだけを返す（誤りのあるスクリプトは、ほかの所で動かないと分かる）
+function scriptLineComments(js: string, module: boolean): { line: string; text: string }[] {
   const out: { line: string; text: string }[] = [];
-  const braces: number[] = []; // テンプレートリテラルの ${ … } の中にいるとき、その中の { の深さ
-  let prev = ""; // 直前の、空白でない文字（「/」が割り算か正規表現の始まりかを見分ける）
-  // テンプレートリテラルの文字の部分を読む（i は ` か } の次）。${ で止まれば true
-  const template = (i: number): [number, boolean] => {
-    for (; i < js.length; i++) {
-      if (js[i] === "\\") { i++; continue; }
-      if (js[i] === "`") return [i, false];
-      if (js[i] === "$" && js[i + 1] === "{") return [i + 1, true];
-    }
-    return [i, false];
-  };
-  for (let i = 0; i < js.length; i++) {
-    const c = js[i];
-    if (c === "/" && js[i + 1] === "/") {
-      const n = js.indexOf("\n", i);
-      const end = n < 0 ? js.length : n;
-      out.push({ line: js.slice(js.lastIndexOf("\n", i) + 1, end), text: js.slice(i + 2, end) });
-      i = end;
-      continue;
-    }
-    if (c === "/" && js[i + 1] === "*") { const n = js.indexOf("*/", i + 2); i = n < 0 ? js.length : n + 1; continue; }
-    if (c === "/" && (prev === "" || "(,=:[!&|?{};+-*%<>~^".includes(prev) || /\b(return|typeof|case|in|of)$/.test(js.slice(Math.max(0, i - 7), i).trimEnd()))) {
-      let j = i + 1;
-      let inClass = false;
-      for (; j < js.length && js[j] !== "\n"; j++) {
-        if (js[j] === "\\") { j++; continue; }
-        if (js[j] === "[") inClass = true;
-        else if (js[j] === "]") inClass = false;
-        else if (js[j] === "/" && !inClass) break;
-      }
-      i = j;
-      prev = "/";
-      continue;
-    }
-    if (braces.length && c === "{") { braces[braces.length - 1]++; prev = c; continue; }
-    if (braces.length && c === "}") {
-      if (braces[braces.length - 1] > 0) { braces[braces.length - 1]--; prev = c; continue; }
-      braces.pop();
-      const [j, open] = template(i + 1);
-      if (open) braces.push(0);
-      i = j;
-      prev = open ? "{" : "`";
-      continue;
-    }
-    if (c === "`") {
-      const [j, open] = template(i + 1);
-      if (open) braces.push(0);
-      i = j;
-      prev = open ? "{" : "`";
-      continue;
-    }
-    if (c !== '"' && c !== "'") { if (!/\s/.test(c)) prev = c; continue; }
-    let j = i + 1;
-    for (; j < js.length && js[j] !== c && js[j] !== "\n"; j++) if (js[j] === "\\") j++;
-    i = j;
-    prev = c;
+  try {
+    acornParse(js, {
+      ecmaVersion: "latest",
+      sourceType: module ? "module" : "script",
+      allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true,
+      allowHashBang: true,
+      onComment: (block, text, start, end) => {
+        if (!block) out.push({ line: js.slice(js.lastIndexOf("\n", start) + 1, end), text });
+      },
+    });
+  } catch {
+    // 誤りの手前までのコメントは out に入っている
   }
   return out;
 }
 
 export function commentedStatements(html: string): string[] {
   const found: string[] = [];
-  for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
-    for (const { line, text } of scriptLineComments(m[1])) {
+  for (const s of executableScripts(html)) {
+    for (const { line, text } of scriptLineComments(s.code, s.module)) {
       if (!/;\s*$/.test(text)) continue;
       // 候補を順に見て、日本語の説明に続くものが1つでもあれば拾う（最初の候補が条件に合わなくても、後ろの候補を見る。PR #553 の ai-review の指摘）
-      const hit = [...text.matchAll(COMMENTED_STMT)].some((s) => JP_CHAR.test(text.slice(0, s.index + 1)));
+      const hit = [...text.matchAll(COMMENTED_STMT)].some((m) => JP_CHAR.test(text.slice(0, m.index + 1)));
       if (!hit) continue;
       found.push(line.trim().slice(0, 80));
       if (found.length >= 2) return found;

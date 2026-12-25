@@ -88,6 +88,13 @@ test("決まりのチェック: 行のコメント（//）の後ろに文が続�
   assert.equal(msg("<script>\nconst t = `${(() => {\n  // 説明 a.b(1);\n  return 1;\n})()}`;\n</script>").length, 1);
   // 最初の候補の前に日本語がなくても、日本語の説明に続く後ろの候補があれば出す（PR #553 の ai-review の指摘）
   assert.equal(msg("<script>\n// ctx.save() のあとに状態を戻す ctx.restore();\n</script>").length, 1);
+  // 条件文の直後の正規表現の中の // は、行のコメントではないので出さない。割り算の後ろの本当の行のコメントは出す（PR #553 の2回目の ai-review の指摘）
+  assert.deepEqual(msg("<script>\nif (ok) /[// 説明 a.b(1);]/.test(s);\n</script>"), []);
+  assert.equal(msg("<script>\nconst h = function () {} / 2; // 説明 a.b(1);\n</script>").length, 1);
+  // 実行されないもの（textarea の中に見せる例・JSON などの type のスクリプト）は見ない。module のスクリプトは見る
+  assert.deepEqual(msg("<textarea><script>\n// 説明 a.b(1);\n</script></textarea>\n<script>const x = 1;</script>"), []);
+  assert.deepEqual(msg('<script type="text/plain">\n// 説明 a.b(1);\n</script><script>const x = 1;</script>'), []);
+  assert.equal(msg('<script type="module">\n// 説明 a.b(1);\n</script>').length, 1);
 });
 test("じっくり案件のデータ: 項目がそろった行だけを残し、同じ行を除き、例は等間隔に取る", () => {
   const rows = cleanRows([{ name: "札幌市", mood: "にぎやか" }, { name: "小樽市" }, { name: "函館市", mood: 3 }, "x", { name: "札幌市", mood: "にぎやか" }], FIELDS);
