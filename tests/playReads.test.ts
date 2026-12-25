@@ -256,6 +256,12 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.deepEqual(postLinks("'https://example.com/game/O'Brien/play'"), ["https://example.com/game/O'Brien/play"]);
   assert.deepEqual(postLinks("https://example.com/play?next=(https://example.org/game)"), ["https://example.com/play?next=(https://example.org/game)"]);
   assert.deepEqual(postLinks("URL:https://example.com/game/play"), ["https://example.com/game/play"]);
+  // 3回目の「あとで直す」: 曲がった引用符で囲んだリンク・フラグメントのあとの括弧の次のリンク・ホストのない https://（PR #547）
+  assert.deepEqual(postLinks("‘https://example.com/game/play’から遊べます “https://b.example/x”です"), ["https://example.com/game/play", "https://b.example/x"]);
+  assert.deepEqual(postLinks("‘https://example.com/game/O’Brien/play’"), ["https://example.com/game/O’Brien/play"]);
+  assert.deepEqual(postLinks("https://a.example/play?mode=demo#top（https://b.example/game）"), ["https://a.example/play?mode=demo#top", "https://b.example/game"]);
+  assert.deepEqual(postLinks("https://a.example/play?next=(https://b.example/game)#top"), ["https://a.example/play?next=(https://b.example/game)#top"]);
+  assert.deepEqual(postLinks("リンクは https:// と https://c.example/z"), ["https://c.example/z"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す
