@@ -4,7 +4,7 @@ import { PageIntro } from "@/components/PageIntro";
 import { jstDateTime } from "@/lib/format";
 import { toolRoutineConfigured } from "@/lib/toolRoutine";
 import { PRACTICE_REFS_MAX, practiceAutoState, practiceTopicViews, type PracticeResult } from "@/lib/practice";
-import { AddRefs, CreateTopic, DecidePractice, PagePreview, RemoveRef, ReopenPractice, SeedTopics, StartPractice } from "./PracticeActions";
+import { AddRefs, CreateTopic, DecidePractice, PagePreview, RemoveRef, ReopenPractice, SeedTopics, StartPractice, StopTopic } from "./PracticeActions";
 
 export const dynamic = "force-dynamic";
 
@@ -71,13 +71,14 @@ export default async function PracticePage() {
                       <li key={r.name} className="space-y-0.5">
                         {/* eslint-disable-next-line @next/next/no-img-element -- ダッシュボードの中だけで見る、公開しない画像 */}
                         <img src={`/api/practice/${t.id}/${r.file}`} alt={`見本「${r.name}」`} loading="lazy" className="aspect-square w-full rounded border border-line object-cover" />
-                        <p className="flex items-center justify-between gap-1 text-[11px] text-ink-2"><span className="truncate font-mono">{r.name}</span>{t.status !== "passed" && t.status !== "stopped" && <RemoveRef topicId={t.id} name={r.name} />}</p>
+                        <p className="flex items-center justify-between gap-1 text-[11px] text-ink-2"><span className="truncate font-mono">{r.name}</span>{t.editable && <RemoveRef topicId={t.id} name={r.name} />}</p>
                         {r.note && <p className="text-[11px] text-muted">{r.note}</p>}
                       </li>
                     ))}
                   </ul>
                 )}
-                {owner && t.status !== "passed" && t.status !== "stopped" && <AddRefs topicId={t.id} count={refs.length} max={PRACTICE_REFS_MAX} />}
+                {owner && t.editable && <AddRefs topicId={t.id} count={refs.length} max={PRACTICE_REFS_MAX} />}
+                {owner && (t.status === "judging" || (t.status === "waiting" && t.routine_at)) && <p className="text-[11px] text-muted">頼んでから決めるまでは、見本を変えられません（作る側が見た見本と、AI が比べる見本をそろえるため）。</p>}
               </div>
 
               {t.status === "waiting" && (
@@ -85,6 +86,7 @@ export default async function PracticePage() {
                   {t.routine_at && <p>ルーティンに頼んだ日時: {jstDateTime(t.routine_at)}（{t.routine_tries}回目）{working ? "・作業中" : ""}{owner && t.routine_url ? <> ・<a href={t.routine_url} target="_blank" rel="noreferrer" className="underline">作業の様子 ↗</a></> : null}</p>}
                   {canStart && <StartPractice topicId={t.id} label={t.routine_at ? "もう一度頼む" : "いま頼む"} />}
                   {owner && !toolRoutineConfigured() && <p>ツールを作るルーティンにつながっていないので、頼めません。</p>}
+                  {owner && <StopTopic topicId={t.id} />}
                 </div>
               )}
 
@@ -98,10 +100,10 @@ export default async function PracticePage() {
                   {owner && (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <div className="space-y-1">
-                        <p className="text-[11px] text-muted">見本</p>
+                        <p className="text-[11px] text-muted">見本（この練習で使ったもの）</p>
                         <div className="grid grid-cols-2 gap-1">
                           {/* eslint-disable-next-line @next/next/no-img-element -- ダッシュボードの中だけで見る、公開しない画像 */}
-                          {refs.map((r) => <img key={r.name} src={`/api/practice/${t.id}/${r.file}`} alt={`見本「${r.name}」`} loading="lazy" className="w-full rounded border border-line object-contain" />)}
+                          {last.refs.map((r) => <img key={r.name} src={`/api/practice/${t.id}/${r.file}`} alt={`見本「${r.name}」`} loading="lazy" className="w-full rounded border border-line object-contain" />)}
                         </div>
                       </div>
                       <div className="space-y-1">

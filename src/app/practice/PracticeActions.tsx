@@ -156,6 +156,23 @@ export function DecidePractice({ resultId, defaultUse }: { resultId: number; def
   );
 }
 
+// 結果のないお題をやめる（頼み直しても入らなかったときなど）
+export function StopTopic({ topicId }: { topicId: number }) {
+  const { run, busy, error } = useLoopAction();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  if (!open) return <button type="button" className="text-xs text-ink-2 underline" onClick={() => setOpen(true)}>やめる</button>;
+  return (
+    <div className="space-y-2">
+      <label className="block space-y-1 text-xs text-muted">やめる理由
+        <textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1000} rows={2} className={input} />
+      </label>
+      <button type="button" className={button} disabled={!reason.trim() || !!busy} onClick={() => run("やめています…", { action: "practice-stop", topicId, reason })}>やめる</button>
+      <BusyNote busy={busy} error={error} />
+    </div>
+  );
+}
+
 // 合格・やめたお題を、もう一度練習する
 export function ReopenPractice({ topicId }: { topicId: number }) {
   const { run, busy, error } = useLoopAction();

@@ -898,6 +898,7 @@ CREATE TABLE IF NOT EXISTS material_seen (
 );
 -- 見た目の練習（practice.ts。docs/design-practice-routine.md）。苦手な質感を、本番の外で練習する
 -- status: waiting（練習待ち。comment があればやり直し）/ judging（結果が入り、運営者の判断待ち）/ passed（合格）/ stopped（やめた）
+-- run: いまの起動の実行の番号（起動ごとに変える。結果は、この番号を添えたものだけ受け取る）
 CREATE TABLE IF NOT EXISTS practice_topics (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -909,7 +910,8 @@ CREATE TABLE IF NOT EXISTS practice_topics (
   stop_reason TEXT,
   routine_at TEXT,
   routine_url TEXT,
-  routine_tries INTEGER NOT NULL DEFAULT 0
+  routine_tries INTEGER NOT NULL DEFAULT 0,
+  run TEXT
 );
 -- お題の見本の画像（公開しない。dataDir("practice", "t<番号>") に置く）
 CREATE TABLE IF NOT EXISTS practice_refs (
@@ -923,6 +925,7 @@ CREATE TABLE IF NOT EXISTS practice_refs (
   PRIMARY KEY (topic_id, name)
 );
 -- 練習の結果（作る側が入れた見本のページ・撮った画面・作り方の要点・回ごとの気づき、AI の判定と運営者の判断）
+-- refs: この練習で使った見本（頼んでから決めるまで見本は変えられないので、作る側が見た見本と同じ。AI の判定と画面の比べに使う）
 CREATE TABLE IF NOT EXISTS practice_results (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   topic_id INTEGER NOT NULL REFERENCES practice_topics(id),
@@ -931,6 +934,7 @@ CREATE TABLE IF NOT EXISTS practice_results (
   shots TEXT NOT NULL,
   recipe TEXT NOT NULL,
   rounds TEXT NOT NULL,
+  refs TEXT NOT NULL DEFAULT '[]',
   judge INTEGER,
   judge_note TEXT,
   judge_error TEXT,

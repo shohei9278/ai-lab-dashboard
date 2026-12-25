@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import {
   PRACTICE_REFS_MAX, addTopicRef, autoPracticeRoutine, copyRefsFromProject, createTopic, seedFirstTopics, decidePractice, getTopic, judgePractice, practiceFile, practiceFireText, practiceRequestText,
-  practicesWorking, removeTopicRef, reopenPractice, startPracticeRoutine, submitPractice, topicRefs, topicResults,
+  practicesWorking, removeTopicRef, reopenPractice, startPracticeRoutine, stopPractice, submitPractice, topicRefs, topicResults,
 } from "../src/lib/practice";
 import { getPart, listParts, partsHint, partsIndexText } from "../src/lib/parts";
 import { devDesignPrompt, devRequestText, getProject } from "../src/lib/loop";
@@ -33,8 +33,9 @@ const okFire = (calls: Call[]) => async (url: string, init: RequestInit) => {
 };
 const topic = (part = `part_${Math.random().toString(36).slice(2, 8)}`) => createTopic({ name: "水とガラスのコップ", goal: "縁で水が盛り上がる。\nガラスの縁に光の線。", part });
 // 頼んだことにする（ルーティンを起動せずに、結果を入れられる状態にする）
-const fired = (id: number) => db().prepare("UPDATE practice_topics SET routine_at = datetime('now'), routine_tries = routine_tries + 1 WHERE id = ?").run(id);
-const result = (o: Record<string, unknown> = {}) => ({ html: "<div id=app></div>", shots: [PNG.toString("base64"), JPG.toString("base64")], recipe: "RoomEnvironment と MeshPhysicalMaterial（transmission 1）", rounds: "1回目: 縁が平ら → 2回目: 盛り上げた", ...o });
+const fired = (id: number) => db().prepare("UPDATE practice_topics SET routine_at = datetime('now'), routine_tries = routine_tries + 1, run = 'testrun' WHERE id = ?").run(id);
+const HTML = "<div id=app></div><script>document.getElementById('app').textContent = 'x';</script>";
+const result = (o: Record<string, unknown> = {}) => ({ run: "testrun", html: HTML, shots: [PNG.toString("base64"), JPG.toString("base64")], recipe: "RoomEnvironment と MeshPhysicalMaterial（transmission 1）", rounds: "1回目: 縁が平ら → 2回目: 盛り上げた", ...o });
 const req = (id: number, q: string, auth = `Bearer ${LAB}`) => GET(new Request(`http://x/api/practice-jobs/${id}?${q}`, { headers: { authorization: auth } }), { params: Promise.resolve({ id: String(id) }) });
 const post = (id: number, body: unknown, auth = `Bearer ${LAB}`) => POST(new Request(`http://x/api/practice-jobs/${id}`, { method: "POST", headers: { authorization: auth, "Content-Type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: String(id) }) });
 const judgeOk = (text: string) => ({ call: async () => text, shrink: async (b: Buffer) => Buffer.concat([JPG, b]) });
@@ -86,7 +87,10 @@ test("頼む: 起動の文に練習の番号と手順書を入れ、1時間は�
   assert.match(calls[0].body.text, new RegExp(`練習の番号: ${id}`));
   assert.match(calls[0].body.text, /docs\/routine-practice\.md/);
   assert.match(calls[0].body.text, /やり直しの指示: 縁の光を強く/);
-  assert.equal(practiceFireText(getTopic(id)!), calls[0].body.text);
+  const run = getTopic(id)!.run!;
+  assert.match(run, /^[0-9a-f]{16}$/);
+  assert.equal(practiceFireText(getTopic(id)!, run), calls[0].body.text);
+  assert.doesNotMatch(practiceRequestText(getTopic(id)!), new RegExp(run)); // 実行の番号は起動の文にだけ書く
   assert.equal(getTopic(id)!.routine_tries, 1);
   assert.equal(practicesWorking().length, 1);
   await assert.rejects(startPracticeRoutine(id, { fetchImpl: okFire(calls) }), /1時間/);
@@ -116,13 +120,13 @@ test("自動で頼む: 本番の開発待ち・作業中の練習・1日の数�
   assert.match(calls[0].body.text, new RegExp(`練習の番号: ${a}`));
   // 作業中の練習があれば、次は頼まない
   assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 0);
-  db().prepare("UPDATE practice_topics SET routine_at = datetime('now', '-4 hours') WHERE id = ?").run(a);
-  // 1日の数に達していれば頼まない
+  // a は頼み直しも使い切った（新しいお題 b だけが残る）
+  db().prepare("UPDATE practice_topics SET routine_at = datetime('now', '-4 hours'), routine_tries = 2 WHERE id = ?").run(a);
+  // 1日の数に達していれば、新しいお題は頼まない
   const n = (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'practice-routine' AND at > datetime('now', '-1 day')").get() as { n: number }).n;
   saveSettings({ practicePerDay: n });
   assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 0);
   saveSettings({ practicePerDay: n + 5 });
-  // 頼んでいないもの（b）を、頼み直し（a）より先に頼む
   assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 1);
   assert.match(calls[1].body.text, new RegExp(`練習の番号: ${b}`));
   saveSettings({ practicePerDay: 5 });
@@ -163,8 +167,11 @@ test("結果を入れる: 頼んだお題だけ、形を確かめて入れ、判
     [result({ html: "" }), /html/],
     [result({ html: "x".repeat(60_001) }), /60,000文字/],
     [result({ shots: [] }), /shots/],
-    [result({ shots: ["aGVsbG8="] }), /1枚目/],
+    [result({ shots: ["aGVsbG8=", PNG.toString("base64")] }), /1枚目/],
     [result({ shots: Array(4).fill(PNG.toString("base64")) }), /shots/],
+    [result({ shots: [PNG.toString("base64")] }), /2〜3枚/],
+    [result({ html: "<script>fetch('https://x.example')</script>" }), /枠の決まりに合いません: 外部と通信/],
+    [result({ html: "<div>絵だけ</div>" }), /スクリプトがなく/],
     [result({ recipe: "" }), /recipe/],
     [result({ rounds: "x".repeat(4001) }), /4,000文字/],
   ] as const) {
@@ -182,7 +189,7 @@ test("結果を入れる: 頼んだお題だけ、形を確かめて入れ、判
   assert.throws(() => submitPractice(id, result()), /見つかりません/);
   assert.equal((await post(id, result())).status, 404);
   // 前のページは ?file=last で読める
-  assert.equal(await (await req(id, "file=last")).text(), "<div id=app></div>");
+  assert.equal(await (await req(id, "file=last")).text(), HTML);
   finishAll();
 });
 
@@ -312,4 +319,92 @@ test("最初のお題・案件の見本を写す: お題があれば最初のお
   const got = await copyRefsFromProject(id, pid);
   assert.deepEqual(got, { copied: ["dome"], skipped: [] });
   assert.equal(topicRefs(id)[0].note, "縁の盛り上がり");
+});
+
+test("実行の番号: ほかの回（頼み直す前・やり直す前）の結果は受け取らない", async () => {
+  finishAll();
+  const id = topic();
+  const calls: Call[] = [];
+  await startPracticeRoutine(id, { fetchImpl: okFire(calls), now: Date.now() - 4 * 3600_000 });
+  const old = getTopic(id)!.run!;
+  // 3時間たっても入らず、頼み直した
+  await startPracticeRoutine(id, { fetchImpl: okFire(calls) });
+  const cur = getTopic(id)!.run!;
+  assert.notEqual(old, cur);
+  assert.equal((await post(id, result({ run: old }))).status, 404);
+  assert.equal((await post(id, result({ run: undefined }))).status, 404);
+  assert.equal(getTopic(id)!.status, "waiting");
+  assert.equal((await post(id, result({ run: cur }))).status, 202);
+  assert.equal(getTopic(id)!.status, "judging");
+  finishAll();
+});
+
+test("頼み直し: 1日の数を初めの1回で使い切っても、3時間たてば新しいお題より先に頼み直す（数には数えない）", async () => {
+  finishAll();
+  closeDevs();
+  const a = topic(), b = topic();
+  const calls: Call[] = [];
+  const count = () => (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'practice-routine' AND at > datetime('now', '-1 day')").get() as { n: number }).n;
+  saveSettings({ practicePerDay: count() + 1 });
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 1); // a を頼んで、1日の数を使い切る
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 0); // 作業中
+  db().prepare("UPDATE practice_topics SET routine_at = datetime('now', '-4 hours') WHERE id = ?").run(a);
+  const before = count();
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 1);
+  assert.match(calls[1].body.text, new RegExp(`練習の番号: ${a}`)); // b ではなく、a の頼み直し
+  assert.equal(count(), before);
+  assert.equal(getTopic(a)!.routine_tries, 2);
+  assert.equal(getTopic(b)!.routine_at, null);
+  saveSettings({ practicePerDay: 5 });
+  finishAll();
+});
+
+test("見本: 頼んでから決めるまでは変えられず、結果に控えた見本で判定・比べる", async () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  fired(id);
+  assert.throws(() => addTopicRef(id, "dome", PNG), /頼んでから決めるまで/);
+  assert.throws(() => removeTopicRef(id, "full"), /頼んでから決めるまで/);
+  const rid = submitPractice(id, result());
+  assert.throws(() => addTopicRef(id, "dome", PNG), /頼んでから決めるまで/);
+  const snap = topicResults(id)[0].refs;
+  assert.deepEqual(snap.map((r) => r.name), ["full"]);
+  // やり直しにしたら見本を変えられる。前の結果の控えのファイルは残る
+  decidePractice(rid, { decision: "redo", comment: "寄りで" });
+  removeTopicRef(id, "full");
+  addTopicRef(id, "dome", JPG);
+  assert.ok(practiceFile(id, snap[0].file));
+  let names: string[] = [];
+  await judgePractice(rid, { call: (async (o: { content: { type: string; text?: string }[] }) => { names = o.content.filter((c) => c.type === "text").map((c) => c.text!); return '{"own":2,"note":"届いている"}'; }) as never, shrink: judgeOk("").shrink });
+  assert.ok(names.includes("見本「full」"));
+  assert.ok(!names.includes("見本「dome」"));
+  finishAll();
+});
+
+test("判定: AI が比べられないと答えたら、その旨を残す（見比べ中に見えないように）", async () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  fired(id);
+  const rid = submitPractice(id, result());
+  await judgePractice(rid, judgeOk('{"own":null,"note":"撮った画面が真っ黒"}'));
+  const r = topicResults(id)[0];
+  assert.equal(r.judge, null);
+  assert.match(r.judge_error!, /比べられないと答えました/);
+  assert.equal(r.judge_note, "撮った画面が真っ黒");
+  await judgePractice(rid, judgeOk('{"note":"x"}'));
+  assert.match(topicResults(id)[0].judge_error!, /0〜2 の整数ではありません/);
+  finishAll();
+});
+
+test("やめる: 結果のないお題は理由を添えてやめられ、そのあとに届いた結果は受け取らない", async () => {
+  const id = topic();
+  fired(id);
+  assert.throws(() => stopPractice(id, " "), /理由/);
+  stopPractice(id, "2回頼んでも入らない");
+  assert.equal(getTopic(id)!.status, "stopped");
+  assert.equal(getTopic(id)!.stop_reason, "2回頼んでも入らない");
+  assert.equal((await post(id, result())).status, 404);
+  assert.throws(() => stopPractice(id, "x"), /練習待ちのお題だけ/);
+  // 質感（「素材感」と書いていない指摘）にも、部品の名前を添える
+  assert.match(lookInstruction(["ガラスの質感が写真に届いていない"]), /部品集/);
 });

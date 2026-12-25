@@ -219,7 +219,7 @@ export function heldToRoutine(projectId: number, issues: string[], look: string[
 }
 
 // 見た目の直しの頼み方（見た目だけのとき・チェックの指摘と一緒のときで同じ。遊びを変えない決まりは、見た目の直しにだけかける。PR #357 の ai-review の指摘）
-export const lookInstruction = (look: string[]) => `見た目と画面の使い方の直し（この直しでは、遊びの中身・ルール・操作を変えず、今の動きを壊さない。動画の台本（lab-play）も、直したツールに合わせて入れ直す）:\n${look.map((x, i) => `${i + 1}. ${x}`).join("\n")}${look.some((x) => x.includes("素材感")) && partsHint() ? `\n${partsHint()}` : ""}`;
+export const lookInstruction = (look: string[]) => `見た目と画面の使い方の直し（この直しでは、遊びの中身・ルール・操作を変えず、今の動きを壊さない。動画の台本（lab-play）も、直したツールに合わせて入れ直す）:\n${look.map((x, i) => `${i + 1}. ${x}`).join("\n")}${look.some((x) => /素材感|質感/.test(x)) && partsHint() ? `\n${partsHint()}` : ""}`;
 
 // 見た目の直しを、もうルーティンに返したか（同じ案件では1回だけ。期間に関わらず）
 export const lookReturned = (projectId: number): boolean => !!db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_extract(payload, '$.lookFix') = 1").get(projectId);
