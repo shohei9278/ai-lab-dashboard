@@ -19,7 +19,7 @@ import { resumeRefQueue } from "./designRefs";
 import { maybeReadItch, sweepGameRefs } from "./gameRefs";
 import { backfillViralApps, backfillViralReactions, backfillViralShots, backfillViralTags, maybeScheduledSearch, resumeViralQueue } from "./viralPosts";
 import { maybeRecordFollowersSafe } from "./hits";
-import { maybeCreatePlan, runPlanTasks } from "./plan";
+import { maybeCreatePlan, reshiftTodayTasks, runPlanTasks } from "./plan";
 import { syncReactions } from "./postReactions";
 import { maybeNightlyReport } from "./diary";
 import { expireStaleProposals, mergeSimilarOpen, proposeFromErrors } from "./voices";
@@ -157,6 +157,12 @@ async function tickNow() {
     sweepStuck();
   } catch (e) {
     logEvent(null, "system", "stuck-error", `止まったままの案件の見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 計画を作ったあとに入った・回った公開の予約の前後60分から、今日の計画の投稿の予定を外す（plan.ts の reshiftTodayTasks。提案箱 #290）
+  try {
+    reshiftTodayTasks();
+  } catch (e) {
+    logEvent(null, "system", "plan-reshift-error", `今日の計画の投稿の予定を見直せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 公開を予約した案件を、時刻になったら公開する（publishSchedule.ts。12/2 に運営者が決めた）
   await publishScheduledDue().catch((e) => logEvent(null, "system", "publish-scheduled-error", `予約した公開でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));

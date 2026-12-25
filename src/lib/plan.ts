@@ -37,7 +37,7 @@ import { projectType } from "./aims";
 import { dayContextText, tokyoWeather, type DayWeather } from "./dayContext";
 import { hotPauseReason, hotScan, hotText, recordHot, type HotProject, type RoamingProject } from "./hot";
 import { scoreProvisional } from "./provisionalScore";
-import { PUBLISH_POST_GAP_MIN, fromDbTime, jstLabel, shiftPostAroundPublishes, spreadStockHours } from "./publishSchedule";
+import { PUBLISH_POST_GAP_MIN, fromDbTime, jstLabel, parseJstTime, shiftPostAroundPublishes, spreadStockHours } from "./publishSchedule";
 
 // 毎日の計画: 毎朝AIが全案件を振り返り、今のネック（届かない・使われない など）を1つ決めて、今日やることを決める
 // - やること: 案件の宣伝の投稿 / 宣伝ではない普通の投稿 / ページを直す / 新しい案件づくりを休む / 次のアイデア出しに課題を伝える
@@ -196,6 +196,39 @@ export function publishesMovedFrom(day: string): string[] {
   return expectedPublishes()
     .filter((x) => x.why && jstDayOfMs(x.booked) === day && jstDayOfMs(x.at) !== day)
     .map((x) => `#${x.id} ${x.title}（予約は${jstLabel(x.booked)}だが、${x.why}、${jstLabel(x.at)}に回る見込み。今日は出ない）`);
+}
+
+// 計画を作ったあとに入った公開の予約（承認で19時に予約・運営者が時刻を決めた・予約を回した）に合わせて、今日の計画の待ちの投稿の予定を見直す。
+// 決まりは createPlan と同じ（公開の前後 PUBLISH_POST_GAP_MIN 分にある投稿の予定は、公開の60分あとにずらす。その日の投稿してよい時間を過ぎるなら外す）。
+// 前は計画を作るときだけ当てていて、12/23 に #108 を19:00に予約し直したあと、19:45 の計画の投稿がそのまま出た（提案箱 #290）。AIは呼ばない
+export function reshiftTodayTasks(nowMs = Date.now()): number {
+  const day = jstDay(new Date(nowMs));
+  const hm = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(nowMs));
+  const plan = planFor(day);
+  if (!plan) return 0;
+  // scheduledPublishesOn と同じ数え方（2日に1件の枠を当てた、実際に出る見込みの時刻）
+  const pubs = expectedPublishes().filter((x) => jstDayOfMs(x.at) === day);
+  if (!pubs.length) return 0;
+  const gapMs = PUBLISH_POST_GAP_MIN * 60_000;
+  const tasks = db().prepare("SELECT * FROM plan_tasks WHERE plan_id = ? AND status = 'pending' AND kind IN ('promo', 'plain') AND at_time > ? ORDER BY at_time, id").all(plan.id, hm) as TaskRow[];
+  let n = 0;
+  for (const t of tasks) {
+    const r = shiftPostAroundPublishes(day, t.at_time, pubs.map((x) => x.at), gapMs);
+    if (!r.moved) continue;
+    const at = parseJstTime(`${day} ${t.at_time}`);
+    const hit = at === null ? undefined : pubs.filter((x) => Math.abs(at - x.at) < gapMs).sort((a, b) => a.at - b.at)[0];
+    const pub = hit ? `#${hit.id} ${jstLabel(hit.at).split(" ")[1]}` : "";
+    const note = `公開の予約（${pub}）と重ならないよう、${t.at_time}から${r.hm ?? "今日の予定の外"}にずらした`;
+    // 見ている間に実行が始まった予定は変えない（status と時刻が読んだときのままのときだけ）
+    const changed = r.hm
+      ? db().prepare("UPDATE plan_tasks SET at_time = ?, reason = ? WHERE id = ? AND status = 'pending' AND at_time = ?").run(r.hm, `${t.reason ?? ""}（${note}）`, t.id, t.at_time).changes
+      : db().prepare("UPDATE plan_tasks SET status = 'skipped', reason = ?, result = ?, done_at = datetime('now') WHERE id = ? AND status = 'pending' AND at_time = ?")
+        .run(`${t.reason ?? ""}（${note}）`, `公開の予約（${pub}）の前後${PUBLISH_POST_GAP_MIN}分と重なり、ずらすと投稿してよい時間を過ぎるため見送り`, t.id, t.at_time).changes;
+    if (!changed) continue;
+    n++;
+    logEvent(t.project_id, "system", "plan-reshift", `今日の計画の${TASK_KIND_LABEL[t.kind]}（${t.platform ?? "—"}）: ${note}`);
+  }
+  return n;
 }
 
 function jstNow(): { day: string; hm: string; hour: number } {

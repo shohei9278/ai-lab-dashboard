@@ -1,0 +1,72 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { db } from "../src/lib/db";
+import { reshiftTodayTasks } from "../src/lib/plan";
+import { schedulePublish } from "../src/lib/loop";
+
+// 計画を作ったあとに入った公開の予約の前後60分から、今日の計画の投稿の予定を外す（提案箱 #290）
+// 12/23: 8時の計画で19:45に置いた投稿が、16時に19:00へ予約し直した公開のあとにそのまま出た
+
+const day = "2026-12-23";
+const jst = (hm: string) => Date.parse(`${day}T${hm}:00+09:00`);
+const reset = () => {
+  db().pragma("foreign_keys = OFF");
+  try { for (const t of ["plan_tasks", "daily_plans", "events", "approvals", "projects"]) db().prepare(`DELETE FROM ${t}`).run(); } finally { db().pragma("foreign_keys = ON"); }
+};
+const addProject = (stage = "lp") =>
+  Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim) VALUES ('遊び', 't', 'p', 's', 'h', 'r', ?, 'claude', 'tool', 'auto', 'spread')").run(stage).lastInsertRowid);
+const addPlan = () => Number(db().prepare("INSERT INTO daily_plans (day, model_id, content) VALUES (?, 'm', '{}')").run(day).lastInsertRowid);
+const addTask = (plan: number, at: string, o: { kind?: string; status?: string; project?: number | null } = {}) =>
+  Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, project_id, angle, reason, status) VALUES (?, ?, ?, 'x', ?, 'a', '動画を見せる', ?)")
+    .run(plan, at, o.kind ?? "promo", o.project ?? null, o.status ?? "pending").lastInsertRowid);
+const task = (id: number) => db().prepare("SELECT at_time, status, reason, result FROM plan_tasks WHERE id = ?").get(id) as { at_time: string; status: string; reason: string; result: string | null };
+
+test("計画のあとに19:00の公開を予約すると、19:45の投稿の予定は20:00にずれ、理由と記録が残る", () => {
+  reset();
+  const plan = addPlan();
+  const live = addProject("live");
+  const promo = addTask(plan, "19:45", { project: live });
+  const far = addTask(plan, "12:00", { kind: "plain" });
+  const done = addTask(plan, "19:30", { status: "done" });
+  const improve = addTask(plan, "19:15", { kind: "improve", project: live });
+  const pub = addProject();
+  schedulePublish(pub, jst("19:00"), "human", null);
+  assert.equal(reshiftTodayTasks(jst("16:00")), 1);
+  const t = task(promo);
+  assert.equal(t.at_time, "20:00");
+  assert.equal(t.status, "pending");
+  assert.match(t.reason, new RegExp(`公開の予約（#${pub} 19:00）と重ならないよう、19:45から20:00にずらした`));
+  assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'plan-reshift'").pluck().get(live) as string, /19:45から20:00にずらした/);
+  // 重ならない予定・済んだ予定・ページを直す予定は変えない
+  assert.equal(task(far).at_time, "12:00");
+  assert.equal(task(done).at_time, "19:30");
+  assert.equal(task(improve).at_time, "19:15");
+  // もう一度見ても、ずらし直さない
+  assert.equal(reshiftTodayTasks(jst("16:05")), 0);
+  assert.equal(task(promo).at_time, "20:00");
+});
+
+test("ずらすと投稿してよい時間を過ぎる予定は見送りにし、もう過ぎた時刻の予定は変えない", () => {
+  reset();
+  const plan = addPlan();
+  const late = addTask(plan, "21:15");
+  const past = addTask(plan, "15:30");
+  schedulePublish(addProject(), jst("21:30"), "human", null);
+  schedulePublish(addProject(), jst("15:00"), "human", null);
+  assert.equal(reshiftTodayTasks(jst("16:00")), 1);
+  const t = task(late);
+  assert.equal(t.status, "skipped");
+  assert.match(t.result ?? "", /前後60分と重なり、ずらすと投稿してよい時間を過ぎるため見送り/);
+  assert.equal(task(past).at_time, "15:30");
+  assert.equal(task(past).status, "pending");
+});
+
+test("今日の計画がない・公開の予約がない日は何もしない", () => {
+  reset();
+  assert.equal(reshiftTodayTasks(jst("16:00")), 0);
+  const plan = addPlan();
+  const t = addTask(plan, "19:45");
+  assert.equal(reshiftTodayTasks(jst("16:00")), 0);
+  assert.equal(task(t).at_time, "19:45");
+});
