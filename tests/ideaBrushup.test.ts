@@ -25,6 +25,8 @@ test("依頼文: 点の高い3案まで磨き、守るのは誰向け・ねら�
   assert.ok(text.includes(OPERATOR_BRUSH_EXAMPLE));
   assert.match(text, /<play_reads>\n- 見本 #\d+: 一言のルール 氷を3回だけ切る[\s\S]*借りたい作り 腕で変わる％ ＜x＞\n<\/play_reads>/);
   assert.match(text, /"brush":null（磨かない）または \{"before"/);
+  assert.match(text, /磨いて前提が変わった項目は、点を付ける前に、手順2の確かめをやり直す/);
+  assert.match(text, /磨いた版で、今ない仕組みが要るかを決め直し、missing を必ず書く/);
   assert.equal(WORK_MS, 90 * 60 * 1000); // 磨き込みで作業が長くなる
 });
 
@@ -35,8 +37,11 @@ test("結果: 磨いた案は fix に磨いた版を書き、problem は変え�
   assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "チキン1円玉", problem: "別の気持ち" } })], picks: ["A"], oshi: [] }, ctx()), /problem（芯の気持ち）を変えないで/);
   // after がない
   assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: { ...BRUSH, after: "" }, fix: { title: "t" } })], picks: ["A"], oshi: [] }, ctx()), /brush.after/);
+  // 磨く前の点がない・今ない仕組みを決め直していない（PR #542 の ai-review の指摘）
+  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t" } })], picks: ["A"], oshi: [] }, ctx()), /base_score に磨く前の案の点/);
+  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t" }, base_score: 5, missing: undefined })], picks: ["A"], oshi: [] }, ctx()), /missing に書いてください（要らなければ null）/);
   // 4案を磨いた
-  const four = ["A", "B", "C", "D"].map((l) => idea(l, { brush: BRUSH, fix: { title: `${l}2` } }));
+  const four = ["A", "B", "C", "D"].map((l) => idea(l, { brush: BRUSH, fix: { title: `${l}2` }, base_score: 5 }));
   assert.throws(() => parseSelectResult({ ideas: four, picks: ["A"], oshi: [] }, ctx()), new RegExp(`${BRUSH_MAX}案まで`));
   assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t" }, base_score: 11 })], picks: ["A"], oshi: [] }, ctx()), /base_score は 1〜10/);
   const r = parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "チキン1円玉", solution: "順番に入れて、あふれさせた人の負け" }, score: 8.4, base_score: 6.2 }), idea("B")], picks: ["A", "B"], oshi: [] }, ctx());

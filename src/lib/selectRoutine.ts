@@ -242,7 +242,9 @@ export function selectRequestText(j: SelectJob): string {
    - 材料6の「遊びの作りの棚」から、似た遊びで効いている作りを借りる（題材・絵・文・キャラクターは借りない。作りの考え方だけ）
    - 世界観・オチ・人に見せたくなる瞬間を足す。材料6の「運営者の磨き込みの手本」の進め方を参考にする
    - 遊び方・ルール・世界観は大きく変えてよい。守るのは「誰向け」「ねらい」と、案の芯の気持ち（problem に書いた、その人のどんな気持ちに刺さるか）だけ。problem は変えない
-   - 磨いた版は fix に書き（title・solution・deep_plan・hypothesis のうち変える項目）、brush に、元 → 後・借りた作り・なぜ面白くなるかを書く。base_score に元の案の点、score に磨いた版の点を書く
+   - 磨いた版は fix に書き（title・solution・deep_plan・hypothesis のうち変える項目）、brush に、元 → 後・借りた作り・なぜ面白くなるかを書く。base_score に元の案の点（必ず書く）、score に磨いた版の点を書く
+   - 磨いて前提が変わった項目は、点を付ける前に、手順2の確かめをやり直す（例: 遊び方を変えたなら似た作品・既にある案件との重なり、売りを変えたなら試作で出せるか）。やり直した結果を findings に書く
+   - 磨いた版で、今ない仕組みが要るかを決め直し、missing を必ず書く（要らなければ null。磨いた案では、元の案の指定を引き継がない）
    - 磨いても良くならない案は、磨かずにそのまま（brush は null）。磨かない案でも、穴を直せば良くなるなら、今までどおり fix に直した値を書いてよい
 4. 作れるかは、下の材料2で仕分ける。作りにくさ・今ない仕組みが要ることでは点を下げない。今ない仕組みが要る案は missing に書く（案件にしたら仕組み待ちになり、足りない仕組みを提案箱で作る。案件にする案のうち ${SELECT_MISSING_MAX}件まで）。作れるか言い切れない所は check に書く（設計書で手当てする）
 5. 付け直した点（磨いた案は磨いた版の点）の高い順に、${ctx.kept.length}件まで picks に入れる。どれも作る価値がないと分かったら、少なくてもよい
@@ -320,6 +322,10 @@ export function parseSelectResult(body: unknown, ctx: SelectCtx): SelectResult {
       brush = { before: str(b.before, TEXT_MAX.brush, `「${label}」の brush.before`), after: str(b.after, TEXT_MAX.brush, `「${label}」の brush.after`), borrowed: str(b.borrowed, TEXT_MAX.brush, `「${label}」の brush.borrowed`, false) || "なし", why: str(b.why, TEXT_MAX.brush, `「${label}」の brush.why`) };
       if (!fix || !Object.keys(fix).length) throw new Error(`「${label}」は brush を書いたので、磨いた版を fix に書いてください（title・solution・deep_plan・hypothesis のうち変える項目）`);
       if (fix.problem !== undefined) throw new Error(`「${label}」の磨き込みでは problem（芯の気持ち）を変えないでください`);
+      // 磨く前の点は必ず書く（運営者が磨く前後を比べられるように。PR #542 の ai-review の指摘）
+      if (typeof v.base_score !== "number") throw new Error(`「${label}」は brush を書いたので、base_score に磨く前の案の点（1〜10）を書いてください`);
+      // 磨いた版で今ない仕組みを決め直す（書かないと、元の案の指定を引き継いで、要らない仕組み待ちになることがある。PR #542 の ai-review の指摘）
+      if (v.missing === undefined) throw new Error(`「${label}」は brush を書いたので、磨いた版で今ない仕組みが要るかを missing に書いてください（要らなければ null）`);
     }
     let baseScore: number | null = null;
     if (v.base_score !== null && v.base_score !== undefined) {
