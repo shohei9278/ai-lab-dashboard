@@ -64,7 +64,7 @@ for (const [name, lib] of Object.entries(TOOL_LIBS)) {
       // ES モジュールの版は、いったん CommonJS の形（module.exports = …）に直してから包む。大域の var にしない（ツールの const CANNON = window.CANNON が、二重の宣言で止まらないように）
       : esm ? `"use strict";var module={exports:{}};\n${transformSync(file, { format: "cjs", target: "es2017" }).code}\n;window[${JSON.stringify(lib.global)}]=module.exports;`
       : file;
-    const license = fs.readFileSync(path.join(tmp, "package", "LICENSE"), "utf8").trim();
+    const license = fs.readFileSync(path.join(tmp, "package", "licenseFile" in lib ? lib.licenseFile : "LICENSE"), "utf8").trim();
     const oneLine = (s: string) => s.replace(/\*\//g, "* /").replace(/\s+/g, " ").trim();
     const notices: readonly string[] = "notices" in lib ? lib.notices : [];
     const min = transformSync(raw, { minify: true, legalComments: "none", target: "es2017", charset: "utf8", supported: { "template-literal": false }, ...(cjs || esm ? { format: "iife" as const } : {}) }).code.replace(/\n$/, "");
