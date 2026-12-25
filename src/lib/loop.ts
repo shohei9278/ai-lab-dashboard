@@ -1540,7 +1540,13 @@ export function designIssueFromRoutine(approvalId: number, issue: string): Promi
 // 伸びた「球場のメリークリスマス」は、人物を頭・胴・腕・脚・帽子・バットなどの部品に分けた絵を、コードで組み立てて動かしていた（1枚の絵を貼るだけでは、こう動かない）
 // 選んだかは、設計書の「作り方: 切り絵の人形」の1行で見る（how は作り方を比べて書くので、「切り絵も考えたが three にした」でも「切り絵」の語が入る。PR #543 の ai-review の指摘）
 // 行の全体で見る（「作り方: 立体（three）。切り絵の人形は使わない」のように、同じ行で使わないと書いたものを選んだと読まない。PR #543 の「あとで直す」）
-export const choseCutout = (design: string): boolean => /^[\s>*#-]*作り方\**\s*[:：]\s*\**\s*切り絵の人形\s*(?:[（(][^）)\n]*[）)])?\s*\**\s*$/m.test(design);
+// 1行ずつ見て、「作り方:」の値（太字の印・空白を除く）が「切り絵の人形」か「切り絵の人形（canvas 2D）」だけのときに選んだとみなす（括弧の中で使わないと書いた・次の行に書いたものは読まない。PR #547 の ai-review の指摘）
+export const choseCutout = (design: string): boolean => design.split("\n").some((line) => {
+  const m = line.replace(/^[ \t>*#-]*/, "").match(/^作り方\**[ \t]*[:：](.*)$/);
+  if (!m) return false;
+  const v = m[1].replace(/\*/g, "").replace(/\s+/g, "");
+  return v === "切り絵の人形" || /^切り絵の人形[（(]canvas2d[）)]$/i.test(v);
+});
 export const CUTOUT_BUILD = `## 切り絵の人形の組み立て方（設計書の作り方が切り絵のとき）
 - 部品の画像（素材）を読み込み、canvas 2D で組み立てる。部品ごとに、つなぎ目（首・肩・肘・腰・膝）を回す軸にし、親の部品に付けて動かす（胴 → 腕 → 手、胴 → 脚 → 足）
 - つなぎ目の位置は、画像の透明でない所の境目から測って決める（画像AIの絵はずれがあるので、名前と使い道の文だけで決めない）。作る前に、全部の部品の画像を取って目で見る

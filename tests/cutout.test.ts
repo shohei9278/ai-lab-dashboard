@@ -37,6 +37,9 @@ test("作る側の依頼文: 設計書の作り方が切り絵のときだけ、
   assert.ok(!choseCutout("作り方: 立体（three）。切り絵の人形は使わない"));
   assert.ok(!choseCutout("作り方：平面の絵（canvas 2D）と切り絵の人形"));
   assert.ok(!choseCutout("作り方: 切り絵の人形は使わない"));
+  // 括弧の中で使わないと書いた・値が次の行にある（PR #547 の ai-review の指摘）
+  assert.ok(!choseCutout("作り方: 切り絵の人形（使わない）"));
+  assert.ok(!choseCutout("作り方:\n切り絵の人形"));
   assert.match(devDesignPrompt(getProject(id)!).system, /選んだら、設計書に「作り方: 切り絵の人形」とだけ書いた1行を足す（ほかの作り方・選んだ理由は別の行に書く）/);
   assert.match(CUTOUT_BUILD, /つなぎ目の位置は、画像の透明でない所の境目から測って決める/);
   assert.match(CUTOUT_BUILD, /重なりの順（奥の腕・脚 → 胴 → 頭 → 手前の腕・脚）/);
