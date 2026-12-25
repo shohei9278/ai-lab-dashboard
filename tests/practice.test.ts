@@ -587,33 +587,77 @@ test("判定: 読めない見本・撮った画面が1枚でもあれば、点�
   finishAll();
 });
 
-test("案件の見本を写すときは、写し始める前に準備の印を外す", async () => {
+test("案件の見本を写すときは、写し始める前に準備の印を外す（写せる見本がない案件なら、何も変えない）", async () => {
   const id = topic();
   setPracticeReady(id, true);
   await assert.rejects(copyRefsFromProject(id, addProject()), /写せる見本の画像がありません/);
+  assert.equal(getTopic(id)!.ready, 1);
+  const pid = addProject();
+  await addToolAsset(pid, "full", PNG.toString("base64"), { kind: "ref" });
+  await copyRefsFromProject(id, pid);
   assert.equal(getTopic(id)!.ready, 0);
   finishAll();
 });
 
-test("結果を入れ始めたら、作業中の時間を数え直す（確かめの間に頼み直しで番号が変わらない。断られても同じ回で入れ直せる）", async () => {
+test("結果を確かめている間だけ作業中にし、頼んだ時刻は変えない（断られたら、いつもどおり頼み直す）", async () => {
   finishAll();
   closeDevs();
   const id = readyTopic();
   fired(id);
   db().prepare("UPDATE practice_topics SET routine_at = datetime('now', '-4 hours') WHERE id = ?").run(id);
-  await assert.rejects(submitPractice(id, result({ shots: [PNG.toString("base64")] })), /2〜3枚/);
+  const at = getTopic(id)!.routine_at;
+  // 画像を確かめている途中（ffmpeg の代わりの部品を、こちらが返すまで待たせる）
+  // どの画像も、こちらが止めを外すまで待たせる
+  let release: () => void = () => {};
+  const gate = new Promise<void>((ok) => { release = ok; });
+  const keep = practiceDeps.decode;
+  practiceDeps.decode = () => gate.then(() => JPG);
+  const pending = submitPractice(id, result());
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(practicesWorking().length, 1);
   const calls: Call[] = [];
-  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 0);
-  assert.equal(getTopic(id)!.run, "testrun");
-  await submitPractice(id, result());
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 0); // 確かめている間は頼み直さない
+  release();
+  practiceDeps.decode = keep;
+  await pending;
   assert.equal(getTopic(id)!.status, "judging");
-  // ほかの回の番号では、作業中の時間を延ばさない
+  // 断られたときは、印を外し、頼んだ時刻はそのまま（直した版が来なければ頼み直す）
   const id2 = readyTopic();
   fired(id2);
   db().prepare("UPDATE practice_topics SET routine_at = datetime('now', '-4 hours') WHERE id = ?").run(id2);
-  await assert.rejects(submitPractice(id2, result({ run: "other" })), /見つかりません/);
-  assert.equal(practicesWorking().length, 0);
+  const at2 = getTopic(id2)!.routine_at;
+  await assert.rejects(submitPractice(id2, result({ shots: [PNG.toString("base64")] })), /2〜3枚/);
+  assert.equal(getTopic(id2)!.routine_at, at2);
+  assert.equal(getTopic(id2)!.submitting_at, null);
+  assert.ok(at);
+  db().prepare("UPDATE practice_topics SET status = 'stopped' WHERE id = ?").run(id);
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 1);
+  assert.match(calls[0].body.text, new RegExp(`練習の番号: ${id2}`));
+  // 同じ回のまま入れ直せない（頼み直しで番号が変わった）ことも確かめる
+  await assert.rejects(submitPractice(id2, result()), /見つかりません/);
+  finishAll();
+});
+
+test("見本を写している途中は、準備の印・いま頼む・ほかの写しを断る", async () => {
+  finishAll();
+  const id = topic();
+  const pid = addProject();
+  await addToolAsset(pid, "full", PNG.toString("base64"), { kind: "ref" });
+  let release: () => void = () => {};
+  const slow = (async () => { await new Promise<void>((ok) => { release = ok; }); return new Response(PNG); }) as typeof fetch;
+  // 見本の置き場のファイルは fetch を使わずに読むので、写す途中を作るため、いったん印だけ付けて確かめる
+  db().prepare("UPDATE practice_topics SET copying_at = datetime('now') WHERE id = ?").run(id);
+  assert.throws(() => setPracticeReady(id, true), /写している途中/);
+  await assert.rejects(startPracticeRoutine(id, { manual: true, fetchImpl: okFire([]) }), /写している途中/);
+  await assert.rejects(copyRefsFromProject(id, pid, slow), /写している途中/);
+  void release;
+  // 期限（10分）を過ぎた印は外れたものとみなす
+  db().prepare("UPDATE practice_topics SET copying_at = datetime('now', '-11 minutes') WHERE id = ?").run(id);
+  const got = await copyRefsFromProject(id, pid);
+  assert.deepEqual(got.copied, ["full"]);
+  assert.equal(getTopic(id)!.copying_at, null); // 写し終わったら外す
+  setPracticeReady(id, true);
+  assert.equal(getTopic(id)!.ready, 1);
   finishAll();
 });
 
@@ -627,6 +671,11 @@ test("判定が入らないまま止まった結果は、見回りで判定し�
   assert.equal(await rejudgeStale(judgeOk('{"own":1,"note":"縁が弱い"}')), 1);
   assert.equal(topicResults(id)[0].judge, 1);
   assert.equal(await rejudgeStale(judgeOk('{"own":2,"note":"x"}')), 0);
+  // 運営者が先に判断した結果も、判定が止まっていれば判定し直す
+  decidePractice(rid, { decision: "redo", comment: "寄りで" });
+  db().prepare("UPDATE practice_results SET judge = NULL, judge_error = NULL WHERE id = ?").run(rid);
+  assert.equal(await rejudgeStale(judgeOk('{"own":0,"note":"y"}')), 1);
+  assert.equal(topicResults(id)[0].judge, 0);
   finishAll();
 });
 

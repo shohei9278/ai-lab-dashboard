@@ -23,7 +23,7 @@ import { TOOL_LIBS, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
 export type PracticeStatus = "waiting" | "judging" | "passed" | "stopped";
 export type PracticeTopic = {
   id: number; at: string; name: string; goal: string; part: string; status: PracticeStatus; comment: string | null; stop_reason: string | null;
-  routine_at: string | null; routine_url: string | null; routine_tries: number; run: string | null; ready: number;
+  routine_at: string | null; routine_url: string | null; routine_tries: number; run: string | null; ready: number; submitting_at: string | null; copying_at: string | null;
 };
 export type PracticeRef = { topic_id: number; name: string; type: string; bytes: number; file: string; note: string | null; at: string };
 // 結果に控えた、その練習で使った見本（AI の判定と画面の比べは、これを使う）
@@ -158,20 +158,28 @@ export function removeTopicRef(topicId: number, name: string): void {
 // 入れられたものの名前と、入れられなかったもの（理由つき）を返す
 export async function copyRefsFromProject(topicId: number, projectId: number, fetchImpl?: typeof fetch): Promise<{ copied: string[]; skipped: string[] }> {
   openTopic(topicId);
-  // 写し始める前に準備の印を外す（画像を取っている間に、見回りが古い見本のまま頼まないように。PR #537 の ai-review の指摘）
-  db().prepare("UPDATE practice_topics SET ready = 0 WHERE id = ?").run(topicId);
   const refs = toolAssets(projectId, "ref").filter((a) => sniffable(a.type));
   if (!refs.length) throw new Error(`案件 #${projectId} には、写せる見本の画像がありません`);
+  // 写し始める前に、写している途中の印を付け、準備の印を外す（画像を取っている間に、見回り・運営者のボタンが、古い見本や一部だけの見本で頼まないように）
+  // 頼む前のお題で、ほかに写している途中でないときだけ
+  const stamp = Math.floor(Date.now() / 1000);
+  const claimed = db().prepare(`UPDATE practice_topics SET copying_at = datetime(?, 'unixepoch'), ready = 0 WHERE id = ? AND status = 'waiting' AND routine_at IS NULL
+    AND (copying_at IS NULL OR copying_at <= datetime(?, 'unixepoch'))`).run(stamp, topicId, stamp - LEASE_MS / 1000).changes;
+  if (!claimed) throw new Error("いま見本を写している途中か、もう練習を頼んだお題です（写し終わってから、もう一度試してください）");
   const copied: string[] = [], skipped: string[] = [];
-  for (const a of refs) {
-    const got = await toolAssetBody(projectId, a.name, fetchImpl).catch(() => null);
-    if (!got) { skipped.push(`${a.name}（読めませんでした）`); continue; }
-    try {
-      addTopicRef(topicId, a.name, got.body, a.note);
-      copied.push(a.name);
-    } catch (e) {
-      skipped.push(`${a.name}（${e instanceof Error ? e.message : String(e)}）`);
+  try {
+    for (const a of refs) {
+      const got = await toolAssetBody(projectId, a.name, fetchImpl).catch(() => null);
+      if (!got) { skipped.push(`${a.name}（読めませんでした）`); continue; }
+      try {
+        addTopicRef(topicId, a.name, got.body, a.note);
+        copied.push(a.name);
+      } catch (e) {
+        skipped.push(`${a.name}（${e instanceof Error ? e.message : String(e)}）`);
+      }
     }
+  } finally {
+    db().prepare("UPDATE practice_topics SET copying_at = NULL WHERE id = ?").run(topicId);
   }
   if (copied.length) logEvent(null, "human", "practice", `案件 #${projectId} の見本（${copied.join("・")}）を、練習のお題 #${topicId} の見本に写しました`);
   return { copied, skipped };
@@ -192,8 +200,15 @@ const readRef = (topicId: number, r: ResultRef): Buffer | null => {
 
 // ---- 作る側への依頼 ----
 
-// 作業中か（頼んでから3時間以内で、まだ結果が入っていない）
-export const practiceWorking = (t: Pick<PracticeTopic, "status" | "routine_at">, now = Date.now()) => t.status === "waiting" && !!t.routine_at && now - atMs(t.routine_at) < ROUTINE_WORK_MS;
+// 結果を確かめている途中・見本を写している途中の印の期限（止まっても、この時間で外れる）
+const LEASE_MS = 10 * 60 * 1000;
+const leased = (at: string | null | undefined, now: number) => !!at && now - atMs(at) < LEASE_MS;
+// 作業中か（頼んでから3時間以内で、まだ結果が入っていない。3時間を過ぎていても、今の回の結果を確かめている途中なら作業中）
+// 頼んだ時刻は変えない（確かめで断った結果の直しが来ないときに、頼み直しを遅らせないように。PR #538 で直した「あとで直す」）
+export const practiceWorking = (t: Pick<PracticeTopic, "status" | "routine_at"> & { submitting_at?: string | null }, now = Date.now()) =>
+  t.status === "waiting" && !!t.routine_at && (now - atMs(t.routine_at) < ROUTINE_WORK_MS || leased(t.submitting_at, now));
+// 案件の見本を写している途中か（その間は、準備の印も起動も断る）
+export const practiceCopying = (t: Pick<PracticeTopic, "copying_at">, now = Date.now()) => leased(t.copying_at, now);
 
 // 起動のときに渡す文（ルーティンの側では、外から来た信用しない文として受け取る）
 export function practiceFireText(t: PracticeTopic, run: string): string {
@@ -233,13 +248,14 @@ export async function startPracticeRoutine(topicId: number, opts: { manual?: boo
   const now = opts.now ?? Date.now();
   const t = getTopic(topicId);
   if (!t || t.status !== "waiting") throw new Error("頼める練習が見つかりません（練習待ちのお題だけ頼めます）");
+  if (practiceCopying(t, now)) throw new Error("いま案件の見本を写している途中です。写し終わって、見本を見てから頼んでください");
   if (t.routine_at && now - atMs(t.routine_at) < RETRY_MS) throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
   // 起動する前に「頼んだ」を記録し、記録できた呼び出しだけが起動する（見回りと運営者のボタンが同時に来ても、2回起動しない）
   const stamp = Math.floor(now / 1000);
   // 起動ごとに実行の番号を変える（前の回の作業があとから結果を入れても、受け取らない。PR #537 の ai-review の指摘）
   const run = crypto.randomBytes(8).toString("hex");
   const claimed = db().prepare(`UPDATE practice_topics SET routine_at = datetime(?, 'unixepoch'), routine_url = NULL, routine_tries = routine_tries + 1, run = ?
-    WHERE id = ? AND status = 'waiting' AND (routine_at IS NULL OR routine_at <= datetime(?, 'unixepoch'))`).run(stamp, run, topicId, stamp - RETRY_MS / 1000).changes;
+    WHERE id = ? AND status = 'waiting' AND (routine_at IS NULL OR routine_at <= datetime(?, 'unixepoch')) AND (copying_at IS NULL OR copying_at <= datetime(?, 'unixepoch'))`).run(stamp, run, topicId, stamp - RETRY_MS / 1000, stamp - LEASE_MS / 1000).changes;
   if (!claimed) throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
   let url: string | null;
   try {
@@ -296,12 +312,20 @@ export async function autoPracticeRoutine(opts: { fetchImpl?: Fetch; now?: numbe
 
 // 判定が入らないまま止まった結果（結果を入れた直後にダッシュボードが入れ替わった など）を、見回りで判定し直す（PR #537 の ai-review の指摘）
 // 判定は、点か理由のどちらかを必ず残すので、同じ結果を何度も判定し直さない
+// 運営者が先に判断した結果も対象にする（前の結果に「見比べています」が残らないように。PR #538）
+// 見回りは待たずに裏で動かすので、同じ時に2つ動かない（同じ結果を2回判定しない）ようにする
 const JUDGE_STALE_MIN = 15;
+let rejudging = false;
 export async function rejudgeStale(deps: Partial<JudgeDeps> = {}): Promise<number> {
-  const rows = db().prepare(`SELECT r.id FROM practice_results r JOIN practice_topics t ON t.id = r.topic_id
-    WHERE t.status = 'judging' AND r.judge IS NULL AND r.judge_error IS NULL AND r.decision IS NULL AND r.at < datetime('now', ?) ORDER BY r.id`).all(`-${JUDGE_STALE_MIN} minutes`) as { id: number }[];
-  for (const r of rows) await judgePractice(r.id, deps);
-  return rows.length;
+  if (rejudging) return 0;
+  rejudging = true;
+  try {
+    const rows = db().prepare("SELECT id FROM practice_results WHERE judge IS NULL AND judge_error IS NULL AND at < datetime('now', ?) ORDER BY id").all(`-${JUDGE_STALE_MIN} minutes`) as { id: number }[];
+    for (const r of rows) await judgePractice(r.id, deps);
+    return rows.length;
+  } finally {
+    rejudging = false;
+  }
 }
 
 // いま作業中の練習（本番の「作業中」に出す。結果を入れている途中に本番が入れ替わらないように）
@@ -323,9 +347,17 @@ export async function submitPractice(topicId: number, body: unknown, opts: { dec
   const b = body as { html?: unknown; shots?: unknown; recipe?: unknown; rounds?: unknown; run?: unknown };
   // ほかの回（頼み直す前・やり直す前）の結果は受け取らない
   if (typeof b.run !== "string" || b.run !== t.run) throw new PracticeGone();
-  // 今の回の作業が結果を入れ始めたので、作業中の時間を今から数え直す（画像を確かめている間に3時間を過ぎ、頼み直しで番号が変わって、入れ始めた結果が断られないように。
-  // 確かめで断っても、同じ回のまま入れ直せる。PR #537 の ai-review の指摘）
-  db().prepare("UPDATE practice_topics SET routine_at = datetime('now') WHERE id = ? AND status = 'waiting' AND run = ?").run(topicId, b.run);
+  // 今の回の作業が結果を入れ始めたので、確かめている間だけの印を付ける（確かめの間に3時間を過ぎても、頼み直しで番号が変わって断られないように）
+  // 頼んだ時刻は変えない。確かめで断ったら印を外す（同じ回のまま入れ直せる。直した版が来なければ、いつもどおり3時間で頼み直す。PR #538）
+  db().prepare("UPDATE practice_topics SET submitting_at = datetime('now') WHERE id = ? AND status = 'waiting' AND run = ?").run(topicId, b.run);
+  try {
+    return await acceptPractice(t, b, opts);
+  } finally {
+    db().prepare("UPDATE practice_topics SET submitting_at = NULL WHERE id = ? AND run = ?").run(topicId, b.run);
+  }
+}
+async function acceptPractice(t: PracticeTopic, b: { html?: unknown; shots?: unknown; recipe?: unknown; rounds?: unknown; run?: unknown }, opts: { decode?: (b: Buffer) => Promise<Buffer> }): Promise<number> {
+  const topicId = t.id;
   const html = typeof b.html === "string" ? b.html.trim() : "";
   if (!html) throw new Error("html（見本のページ）を入れてください");
   if (html.length > PRACTICE_HTML_MAX) throw new Error(`html は${PRACTICE_HTML_MAX.toLocaleString("en-US")}文字以内にしてください（今は${html.length.toLocaleString("en-US")}文字）`);
@@ -493,7 +525,10 @@ export function decidePractice(resultId: number, input: { decision?: unknown; co
 export function setPracticeReady(topicId: number, ready: boolean): void {
   const t = getTopic(topicId);
   if (!t || t.status !== "waiting") throw new Error("準備の印を変えられるのは、練習待ちのお題だけです");
-  db().prepare("UPDATE practice_topics SET ready = ? WHERE id = ?").run(ready ? 1 : 0, topicId);
+  if (ready && practiceCopying(t)) throw new Error("いま案件の見本を写している途中です。写し終わって、見本を見てから押してください");
+  // 写している途中に印が付かないよう、書くときにも確かめる
+  const ok = db().prepare(`UPDATE practice_topics SET ready = ? WHERE id = ? AND status = 'waiting' AND (? = 0 OR copying_at IS NULL OR copying_at <= datetime('now', '-${LEASE_MS / 60000} minutes'))`).run(ready ? 1 : 0, topicId, ready ? 1 : 0).changes;
+  if (!ok) throw new Error("いま案件の見本を写している途中です。写し終わって、見本を見てから押してください");
   logEvent(null, "human", "practice", `見た目の練習「${t.name}」を${ready ? "準備できたにしました（自動で頼む順に入ります）" : "準備中に戻しました（自動では頼みません）"}`);
 }
 
@@ -554,12 +589,13 @@ export async function seedFirstTopics(fetchImpl?: typeof fetch): Promise<{ creat
 }
 
 // 練習の画面に出す一覧（今の時刻で決まる「練習中」「頼み直せるか」も、ここで決める）
-export type PracticeTopicView = Omit<PracticeTopic, "ready"> & { ready: boolean; label: string; working: boolean; startable: boolean; editable: boolean; refs: PracticeRef[]; results: PracticeResult[] };
+export type PracticeTopicView = Omit<PracticeTopic, "ready"> & { ready: boolean; copying: boolean; label: string; working: boolean; startable: boolean; editable: boolean; refs: PracticeRef[]; results: PracticeResult[] };
 export function practiceTopicViews(now = Date.now()): PracticeTopicView[] {
   const configured = toolRoutineConfigured();
   return listTopics().map((t) => {
     const working = practiceWorking(t, now);
     const label = t.status === "waiting" ? (working ? "練習中" : t.comment ? "やり直し待ち" : "練習待ち") : t.status === "judging" ? "あなたの判断待ち" : t.status === "passed" ? "合格" : "やめた";
-    return { ...t, ready: !!t.ready, label, working, editable: refsEditable(t), startable: t.status === "waiting" && configured && (!t.routine_at || now - atMs(t.routine_at) >= RETRY_MS), refs: topicRefs(t.id), results: topicResults(t.id) };
+    const copying = practiceCopying(t, now);
+    return { ...t, ready: !!t.ready, copying, label, working, editable: refsEditable(t) && !copying, startable: !copying && t.status === "waiting" && configured && (!t.routine_at || now - atMs(t.routine_at) >= RETRY_MS), refs: topicRefs(t.id), results: topicResults(t.id) };
   });
 }
