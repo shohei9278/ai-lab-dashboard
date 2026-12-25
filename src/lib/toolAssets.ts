@@ -77,18 +77,98 @@ export function glbProblem(b: Buffer): string | null {
   };
   const buffers = list("buffers"), images = list("images");
   if (!buffers || !images) return "GLB の中の buffers・images の形が違います";
-  if (buffers.some((x) => x.uri !== undefined) || images.some((x) => x.uri !== undefined)) return "外のファイル（.bin・テクスチャの画像）を指しています。すべてを1つの .glb に入れて書き出してください";
-  // 中に入っている前提のデータ（buffers）は、BIN の区切りに収まっていること
-  const bin = chunks.find((c) => c.type === 0x004e4942);
-  if (buffers.length > 1) return "GLB の中のデータ（buffers）は1つにしてください";
-  if (buffers.length === 1) {
-    const need = buffers[0].byteLength;
-    if (typeof need !== "number" || !Number.isInteger(need) || need < 0) return "GLB の中のデータ（buffers）の長さが読めません";
-    if (!bin || need > bin.len) return "GLB の中のデータ（BIN）が足りません（書き出しのときに欠けたかもしれません）";
+  // 外のファイルを指すもの（.bin・テクスチャの画像の URL）は断る。中に data: で埋め込んだものは、1つのファイルで完結しているので受け付ける（PR #535 の ai-review の指摘）
+  // base64 は、ブラウザが読める形（4文字ずつ・= は最後の2つまで）だけを受け付ける（PR #536 の ai-review の指摘）
+  const B64 = "((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)";
+  const DATA_BUF = new RegExp(`^data:application/(?:octet-stream|gltf-buffer);base64,${B64}$`);
+  const DATA_IMG = new RegExp(`^data:image/(?:png|jpeg|webp);base64,${B64}$`);
+  if (buffers.some((x) => x.uri !== undefined && !(typeof x.uri === "string" && DATA_BUF.test(x.uri))) || images.some((x) => x.uri !== undefined && !(typeof x.uri === "string" && DATA_IMG.test(x.uri) && x.uri.length > 30))) return "外のファイル（.bin・テクスチャの画像）を指しているか、埋め込んだ中身が読めない形です。すべてを1つの .glb に入れて書き出してください";
+  // 埋め込んだテクスチャの画像は、中身の形式が書かれた形式（PNG・JPEG・WebP）と同じこと（PR #536 の ai-review の指摘）
+  for (const x of images) {
+    if (typeof x.uri !== "string") continue;
+    const mm = x.uri.match(/^data:(image\/(?:png|jpeg|webp));base64,(.*)$/);
+    if (!mm || sniffImage(Buffer.from(mm[2], "base64")) !== mm[1]) return "GLB の中に埋め込んだテクスチャの画像の中身が、書かれた形式（PNG・JPEG・WebP）と違います";
   }
+  // テクスチャの画像は、埋め込み（uri）か区切り（bufferView）のどちらか一方だけ（両方あると、読み込みの部品は区切りを読む。PR #536 の ai-review の指摘）
+  if (images.some((x) => x.uri !== undefined && x.bufferView !== undefined)) return "GLB の中のテクスチャの画像に、埋め込みと区切りの両方が書かれています（どちらか一方にしてください）";
+  // データ（buffers）の長さ: uri のないものは BIN の区切り（GLB では最初の1つだけ）、data: のものは埋め込んだ中身に収まること
+  const bin = chunks.find((c) => c.type === 0x004e4942);
+  const sizes: number[] = [];
+  for (const [k, x] of buffers.entries()) {
+    const need = x.byteLength;
+    if (typeof need !== "number" || !Number.isInteger(need) || need < 0) return "GLB の中のデータ（buffers）の長さが読めません";
+    if (x.uri === undefined) {
+      if (k !== 0) return "GLB の中のデータ（buffers）のうち、BIN を使えるのは最初の1つだけです";
+      if (!bin || need > bin.len) return "GLB の中のデータ（BIN）が足りません（書き出しのときに欠けたかもしれません）";
+    } else {
+      const have = Buffer.from((x.uri as string).match(DATA_BUF)![1], "base64").length;
+      if (need > have) return "GLB の中に埋め込んだデータが、書かれた長さより短いです";
+    }
+    sizes.push(need);
+  }
+  // データの区切り（bufferViews）が、指すデータの範囲に収まること（はみ出すと、読み込むときに失敗する。PR #535 の ai-review の指摘）
+  const views = list("bufferViews");
+  if (!views) return "GLB の中の bufferViews の形が違います";
+  for (const v of views) {
+    const bi = v.buffer, off = v.byteOffset ?? 0, len = v.byteLength;
+    if (typeof bi !== "number" || !Number.isInteger(bi) || bi < 0 || bi >= sizes.length) return "GLB の中の bufferViews が、ないデータを指しています";
+    if (typeof off !== "number" || !Number.isInteger(off) || off < 0 || typeof len !== "number" || !Number.isInteger(len) || len < 1) return "GLB の中の bufferViews の位置・長さが読めません";
+    if (off + len > sizes[bi]) return "GLB の中の bufferViews が、データの範囲をはみ出しています（書き出しのときに壊れたかもしれません）";
+  }
+  if (images.some((x) => x.uri === undefined && !(typeof x.bufferView === "number" && Number.isInteger(x.bufferView) && x.bufferView >= 0 && x.bufferView < views.length))) return "GLB の中のテクスチャの画像が、ない区切りを指しています";
   const names = [...(Array.isArray(j.extensionsRequired) ? j.extensionsRequired : []), ...(Array.isArray(j.extensionsUsed) ? j.extensionsUsed : [])].filter((x): x is string => typeof x === "string");
   const bad = names.filter((x) => /draco|meshopt|ktx|basisu/i.test(x));
   if (bad.length) return `圧縮（${[...new Set(bad)].join("・")}）は使えません（枠の中で WebAssembly を動かせないため）。圧縮なしで書き出してください`;
+  return null;
+}
+
+// HDR（Radiance）の中身が、ツールで読めるか（見出し・形式・大きさの行・宣言した画素を読み切れるか）。読めなければ理由（PR #535 の ai-review の指摘）
+export function hdrProblem(b: Buffer): string | null {
+  const head = b.subarray(0, Math.min(b.length, 4096)).toString("latin1");
+  if (!head.startsWith("#?RADIANCE") && !head.startsWith("#?RGBE")) return "HDR（Radiance）として読めません";
+  // 見出しを1行ずつ読む（改行は LF でも CRLF でもよい。読み込みの部品と同じく、行末の CR は空白として扱う。PR #536 の ai-review の指摘）
+  let at = 0;
+  const nextLine = (): string | null => {
+    const nl = head.indexOf("\n", at);
+    if (nl < 0) return null;
+    const line = head.slice(at, nl).replace(/\r$/, "");
+    at = nl + 1;
+    return line;
+  };
+  let format = false;
+  for (let line = nextLine(); ; line = nextLine()) {
+    if (line === null) return "HDR の見出しの終わりが見つかりません";
+    if (line.trim() === "") break;
+    // 形式は RGBE だけ（読み込みの部品は、画素を RGBE として読むので、XYZE などは色が変わる。PR #536 の ai-review の指摘）
+    if (/^\s*FORMAT=/.test(line)) format = /^\s*FORMAT=32-bit_rle_rgbe\s*$/.test(line);
+  }
+  if (!format) return "HDR の形式が FORMAT=32-bit_rle_rgbe ではありません";
+  // 大きさの行（-Y 高さ +X 幅）は、改行で終わっていること。画素はその改行の直後から数える。区切りの空白は、読み込みの部品と同じく、いくつでもよい
+  const dims = nextLine();
+  if (dims === null) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
+  const m = dims.match(/^\s*-Y\s+(\d+)\s+\+X\s+(\d+)\s*$/);
+  if (!m) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
+  const h = Number(m[1]), w = Number(m[2]);
+  if (!h || !w || h * w > 40_000_000) return "HDR の大きさがおかしいです";
+  const px = b.subarray(at);
+  // 読み方は、読み込みの部品と同じく、最初の4バイトで1回だけ決める（幅 8〜32767 で 2,2,幅 で始まれば、全部の行が行ごとの圧縮。そうでなければ全部ふつうの並び。PR #536 の ai-review の指摘）
+  const rle = w >= 8 && w <= 0x7fff && px.length >= 4 && px[0] === 2 && px[1] === 2 && !(px[2] & 0x80);
+  if (!rle) return px.length >= w * h * 4 ? null : "HDR の画素が途中で切れています";
+  let pos = 0;
+  for (let y = 0; y < h; y++) {
+    if (pos + 4 > px.length) return "HDR の画素が途中で切れています";
+    if (px[pos] !== 2 || px[pos + 1] !== 2 || ((px[pos + 2] << 8) | px[pos + 3]) !== w) return "HDR の行の始まりが壊れています";
+    pos += 4;
+    for (let ptr = 0; ptr < w * 4;) {
+      if (pos >= px.length) return "HDR の画素が途中で切れています";
+      let n = px[pos++];
+      const run = n > 128;
+      if (run) n -= 128;
+      if (!n || ptr + n > w * 4) return "HDR の画素の並びが壊れています";
+      if (run) { if (pos >= px.length) return "HDR の画素が途中で切れています"; pos += 1; } else { if (pos + n > px.length) return "HDR の画素が途中で切れています"; pos += n; }
+      ptr += n;
+    }
+  }
   return null;
 }
 
@@ -168,7 +248,8 @@ export async function addToolAsset(projectId: number, name: string, base64: stri
   if (file3d && !credit) throw new Error("3Dモデル・HDR は、入手先と権利を書いてください（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）");
   const max = file3d ? TOOL_FILE_BYTES_MAX : kind === "ref" ? TOOL_REF_BYTES_MAX : TOOL_IMAGE_BYTES_MAX;
   if (bytes.length > max) throw new Error(`大きすぎます（${MB(bytes.length)}。${file3d ? "3Dモデル・HDR" : TOOL_ASSET_KIND_LABEL[kind]}は${max / 1024 / 1024}MB まで）`);
-  if (type === "model/gltf-binary") { const why = glbProblem(bytes); if (why) throw new Error(why); }
+  const why = type === "model/gltf-binary" ? glbProblem(bytes) : type === "image/vnd.radiance" ? hdrProblem(bytes) : null;
+  if (why) throw new Error(why);
   const full = capacityError(toolAssets(projectId), name, kind, bytes.length, type);
   if (full) throw new Error(full);
   // 中身ごとに別の名前で置く（素材は、差し替えても公開済みの版が前の画像を読めるように）
@@ -233,10 +314,11 @@ export function panelAssets(projectId: number): { name: string; url: string; byt
 }
 
 // 版の印（中身の SHA-256 の先頭10文字に、種類と使い道を合わせた印。同じ中身のまま種類・使い道だけを変えても変わる。PR #533 の ai-review の指摘）
-const hashOf = (a: Pick<ToolAsset, "file" | "url" | "kind" | "note">): string | null => {
+export const assetVersionId = (a: Pick<ToolAsset, "file" | "url" | "kind" | "note">): string | null => hashOf(a);
+function hashOf(a: Pick<ToolAsset, "file" | "url" | "kind" | "note">): string | null {
   const content = (a.file ?? a.url).match(/-([0-9a-f]{10})\.(png|jpg|webp|glb|hdr)$/)?.[1];
   return content ? `${content}-${crypto.createHash("sha256").update(`${a.kind}\n${a.note ?? ""}`).digest("hex").slice(0, 6)}` : null;
-};
+}
 
 // 入口に返す一覧（作る側が、どれを取って見るかを決めるため。id は中身の印。PR #533 の ai-review の指摘）
 export function toolAssetList(projectId: number): { name: string; kind: ToolAssetKind; note: string | null; type: string; bytes: number; id: string | null }[] {

@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { devRequestText, staticToolIssues } from "../src/lib/loop";
-import { addToolAsset, glbProblem, panelAssets, saveToolAsset, sniffAsset, toolAssetBody, toolCredits, toolFiles, toolImages, toolVisionImages } from "../src/lib/toolAssets";
+import { addToolAsset, glbProblem, hdrProblem, panelAssets, saveToolAsset, sniffAsset, toolAssetBody, toolCredits, toolFiles, toolImages, toolVisionImages } from "../src/lib/toolAssets";
 import { launchBrowser } from "../src/lib/browser";
-import { TOOL_FILES_MAX, TOOL_FILE_BYTES_MAX, normalizeLp, toolCreditsOf, toolFilesOf } from "../lp-site/src/lp/content";
+import { TOOL_CREDIT_MAX, TOOL_FILES_MAX, TOOL_FILE_BYTES_MAX, normalizeLp, toolCreditsOf, toolFilesOf } from "../lp-site/src/lp/content";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { loadToolLibs } from "../lp-site/src/lp/toolLibs";
 import { glbWithoutBin, miniGlb, miniHdr, texturedGlb } from "./fixtures/miniAssets";
@@ -119,4 +119,62 @@ test("取るときの大きさ: 3Dモデル・HDR は 6MB まで取れ、それ�
   const at = (n: number) => (async () => new Response(new Uint8Array(body(n)))) as unknown as typeof fetch;
   assert.equal((await toolAssetBody(id, "big", at(5_000_000)))?.type, "model/gltf-binary");
   assert.equal(await toolAssetBody(id, "big", at(TOOL_FILE_BYTES_MAX + 1)), null);
+});
+
+test("GLB の確かめ（残りの直し）: data: で埋め込んだものは受け付け、区切りがデータをはみ出すものは断る", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  // テクスチャの画像を data: で埋め込んだ GLB（1つのファイルで完結している）
+  assert.equal(glbProblem(miniGlb({ images: [{ uri: `data:image/png;base64,${PNG}` }] })), null);
+  // データを data: で埋め込んだ GLB
+  const tri = Buffer.alloc(36).toString("base64");
+  assert.equal(glbProblem(miniGlb({ buffers: [{ byteLength: 36 }, { byteLength: 36, uri: `data:application/octet-stream;base64,${tri}` }] })), null);
+  assert.match(glbProblem(miniGlb({ buffers: [{ byteLength: 36 }, { byteLength: 99, uri: `data:application/octet-stream;base64,${tri}` }] }))!, /短いです/);
+  // 外の URL・ほかの形式の data: は、今までどおり断る
+  assert.match(glbProblem(miniGlb({ images: [{ uri: "data:image/svg+xml;base64,PHN2Zy8+" }] }))!, /外のファイル/);
+  // 区切り（bufferViews）がデータをはみ出す・ないデータを指す
+  assert.match(glbProblem(miniGlb({ bufferViews: [{ buffer: 0, byteOffset: 20, byteLength: 36 }] }))!, /はみ出しています/);
+  assert.match(glbProblem(miniGlb({ bufferViews: [{ buffer: 3, byteLength: 4 }] }))!, /ないデータ/);
+  assert.match(glbProblem(miniGlb({ images: [{ bufferView: 9, mimeType: "image/png" }] }))!, /ない区切り/);
+  // 埋め込みの base64 は、ブラウザが読める形だけ。埋め込みと区切りの両方を書いた画像は断る（PR #536 の ai-review の指摘）
+  assert.match(glbProblem(miniGlb({ buffers: [{ byteLength: 36 }, { byteLength: 3, uri: "data:application/octet-stream;base64,QU=JD" }] }))!, /読めない形/);
+  assert.match(glbProblem(miniGlb({ images: [{ uri: "data:image/png;base64,iVBORw0KGgo=AAAAAAAAAAAAAAAAAAAAAA" }] }))!, /読めない形/);
+  assert.match(glbProblem(miniGlb({ images: [{ uri: `data:image/png;base64,${PNG}`, bufferView: 0, mimeType: "image/png" }] }))!, /両方/);
+  // 埋め込んだ画像の中身が、書かれた形式と違えば断る（PR #536 の ai-review の指摘）
+  assert.match(glbProblem(miniGlb({ images: [{ uri: `data:image/jpeg;base64,${PNG}` }] }))!, /中身が、書かれた形式/);
+  assert.match(glbProblem(miniGlb({ images: [{ uri: `data:image/png;base64,${Buffer.from("not an image at all!!").toString("base64")}` }] }))!, /中身が、書かれた形式/);
+});
+
+test("HDR の確かめ（残りの直し）: 見出し・大きさの行・画素を読み切れるものだけ受け付ける", () => {
+  assert.equal(hdrProblem(miniHdr()), null);
+  assert.match(hdrProblem(miniHdr().subarray(0, miniHdr().length - 3))!, /途中で切れています/);
+  assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\nY 1 X 2\n", "latin1"))!, /大きさの行/);
+  assert.match(hdrProblem(Buffer.from("#?RADIANCE\n\n-Y 1 +X 2\n", "latin1"))!, /形式/);
+  // 形式は RGBE だけ・大きさの行は改行で終わること（PR #536 の ai-review の指摘）
+  assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 2\n12345678", "latin1"))!, /形式/);
+  assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2", "latin1"))!, /大きさの行/);
+  // 改行が CRLF の HDR も読める（PR #536 の ai-review の指摘）
+  assert.equal(hdrProblem(Buffer.concat([Buffer.from("#?RADIANCE\r\nFORMAT=32-bit_rle_rgbe\r\n\r\n-Y 1 +X 2\r\n", "latin1"), Buffer.alloc(8, 1)])), null);
+  assert.match(hdrProblem(Buffer.concat([Buffer.from("#?RADIANCE\r\nFORMAT=32-bit_rle_rgbe\r\n\r\n-Y 1 +X 2\r\n", "latin1"), Buffer.alloc(7, 1)]))!, /途中で切れています/);
+  // 区切りの空白は、読み込みの部品と同じく、いくつでもよい（PR #536 の ai-review の指摘）
+  assert.equal(hdrProblem(Buffer.concat([Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y  1\t+X   2\n", "latin1"), Buffer.alloc(8, 1)])), null);
+  // 行ごとの圧縮（幅8以上）: 2,2,幅 のあと、4つの色ごとに「同じ値の続き」で書いたもの
+  const w = 8, rle = Buffer.from([2, 2, 0, w, 128 + w, 10, 128 + w, 20, 128 + w, 30, 128 + w, 128]);
+  const ok = Buffer.concat([Buffer.from(`#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X ${w}\n`, "latin1"), rle]);
+  assert.equal(hdrProblem(ok), null);
+  assert.match(hdrProblem(ok.subarray(0, ok.length - 2))!, /途中で切れています|壊れています/);
+  // 読み方は最初の4バイトで1回だけ決める: 圧縮の画像の2行目の始まりが壊れていたら断る（バイトが足りていても）
+  const head2 = (h: number) => Buffer.from(`#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y ${h} +X ${w}\n`, "latin1");
+  assert.match(hdrProblem(Buffer.concat([head2(2), rle, Buffer.from([9, 9, 0, w]), Buffer.alloc(40, 1)]))!, /行の始まりが壊れています/);
+  assert.equal(hdrProblem(Buffer.concat([head2(2), rle, rle])), null);
+  // ふつうの並びの画像は、途中の行がたまたま 2,2,幅 で始まっても、ふつうの並びとして読む
+  const flatRow = Buffer.alloc(w * 4, 7);
+  const lookalike = Buffer.concat([Buffer.from([2, 2, 0, w]), Buffer.alloc(w * 4 - 4, 7)]);
+  assert.equal(hdrProblem(Buffer.concat([head2(2), flatRow, lookalike])), null);
+});
+
+test("入手先の表示（残りの直し）: 長さはダッシュボードと同じ数え方で、合わない行だけを外す", () => {
+  const longest = `${"a".repeat(24)}: ${"😀".repeat(TOOL_CREDIT_MAX)}`;
+  assert.deepEqual(toolCreditsOf([longest, "tri: 自作"]), [longest, "tri: 自作"]);
+  assert.deepEqual(toolCreditsOf([`${longest}x`, "tri: 自作", "a\nb"]), ["tri: 自作"]);
+  assert.equal(toolCreditsOf([]), undefined);
 });
