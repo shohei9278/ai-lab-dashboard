@@ -152,6 +152,9 @@ test("HDR の確かめ（残りの直し）: 見出し・大きさの行・画�
   // 形式は RGBE だけ・大きさの行は改行で終わること（PR #536 の ai-review の指摘）
   assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 2\n12345678", "latin1"))!, /形式/);
   assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2", "latin1"))!, /大きさの行/);
+  // 改行が CRLF の HDR も読める（PR #536 の ai-review の指摘）
+  assert.equal(hdrProblem(Buffer.concat([Buffer.from("#?RADIANCE\r\nFORMAT=32-bit_rle_rgbe\r\n\r\n-Y 1 +X 2\r\n", "latin1"), Buffer.alloc(8, 1)])), null);
+  assert.match(hdrProblem(Buffer.concat([Buffer.from("#?RADIANCE\r\nFORMAT=32-bit_rle_rgbe\r\n\r\n-Y 1 +X 2\r\n", "latin1"), Buffer.alloc(7, 1)]))!, /途中で切れています/);
   // 区切りの空白は、読み込みの部品と同じく、いくつでもよい（PR #536 の ai-review の指摘）
   assert.equal(hdrProblem(Buffer.concat([Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y  1\t+X   2\n", "latin1"), Buffer.alloc(8, 1)])), null);
   // 行ごとの圧縮（幅8以上）: 2,2,幅 のあと、4つの色ごとに「同じ値の続き」で書いたもの

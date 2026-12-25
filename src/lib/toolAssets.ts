@@ -126,19 +126,31 @@ export function glbProblem(b: Buffer): string | null {
 export function hdrProblem(b: Buffer): string | null {
   const head = b.subarray(0, Math.min(b.length, 4096)).toString("latin1");
   if (!head.startsWith("#?RADIANCE") && !head.startsWith("#?RGBE")) return "HDR（Radiance）として読めません";
-  const end = head.indexOf("\n\n");
-  if (end < 0) return "HDR の見出しの終わりが見つかりません";
-  // 形式は RGBE だけ（読み込みの部品は、画素を RGBE として読むので、XYZE などは色が変わる。PR #536 の ai-review の指摘）
-  if (!/^\s*FORMAT=32-bit_rle_rgbe\s*$/m.test(head.slice(0, end))) return "HDR の形式が FORMAT=32-bit_rle_rgbe ではありません";
-  // 大きさの行（-Y 高さ +X 幅）は、改行で終わっていること。画素はその改行の直後から数える
-  const nl = head.indexOf("\n", end + 2);
-  if (nl < 0) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
-  // 区切りの空白は、読み込みの部品（RGBELoader）と同じく、いくつでもよい（PR #536 の ai-review の指摘）
-  const m = head.slice(end + 2, nl).match(/^\s*-Y\s+(\d+)\s+\+X\s+(\d+)\s*$/);
+  // 見出しを1行ずつ読む（改行は LF でも CRLF でもよい。読み込みの部品と同じく、行末の CR は空白として扱う。PR #536 の ai-review の指摘）
+  let at = 0;
+  const nextLine = (): string | null => {
+    const nl = head.indexOf("\n", at);
+    if (nl < 0) return null;
+    const line = head.slice(at, nl).replace(/\r$/, "");
+    at = nl + 1;
+    return line;
+  };
+  let format = false;
+  for (let line = nextLine(); ; line = nextLine()) {
+    if (line === null) return "HDR の見出しの終わりが見つかりません";
+    if (line.trim() === "") break;
+    // 形式は RGBE だけ（読み込みの部品は、画素を RGBE として読むので、XYZE などは色が変わる。PR #536 の ai-review の指摘）
+    if (/^\s*FORMAT=/.test(line)) format = /^\s*FORMAT=32-bit_rle_rgbe\s*$/.test(line);
+  }
+  if (!format) return "HDR の形式が FORMAT=32-bit_rle_rgbe ではありません";
+  // 大きさの行（-Y 高さ +X 幅）は、改行で終わっていること。画素はその改行の直後から数える。区切りの空白は、読み込みの部品と同じく、いくつでもよい
+  const dims = nextLine();
+  if (dims === null) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
+  const m = dims.match(/^\s*-Y\s+(\d+)\s+\+X\s+(\d+)\s*$/);
   if (!m) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
   const h = Number(m[1]), w = Number(m[2]);
   if (!h || !w || h * w > 40_000_000) return "HDR の大きさがおかしいです";
-  const px = b.subarray(nl + 1);
+  const px = b.subarray(at);
   // 読み方は、読み込みの部品と同じく、最初の4バイトで1回だけ決める（幅 8〜32767 で 2,2,幅 で始まれば、全部の行が行ごとの圧縮。そうでなければ全部ふつうの並び。PR #536 の ai-review の指摘）
   const rle = w >= 8 && w <= 0x7fff && px.length >= 4 && px[0] === 2 && px[1] === 2 && !(px[2] & 0x80);
   if (!rle) return px.length >= w * h * 4 ? null : "HDR の画素が途中で切れています";

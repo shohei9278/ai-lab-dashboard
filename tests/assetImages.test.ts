@@ -375,19 +375,22 @@ test("残りの直し: 予算で待つ依頼が先頭に30件以上たまって�
 
 test("同じ名前の作り直しで、元が3Dモデル・HDR なら画像AIを呼ばない（PR #536 の ai-review の指摘）", () => withKeys(async () => {
   clearWants();
-  const id = addProject();
-  saveToolAsset(id, "model", "https://abc.supabase.co/storage/v1/object/public/lp-images/tool-assets/p1/model-0123456789.glb", "model/gltf-binary", 40, { kind: "asset", credit: "自作" });
-  queueWants(id, null, [W("model", { kind: "ref", base: "model" })], "design");
-  let n = 0;
   const glb = Buffer.alloc(40); glb.write("glTF", 0, "latin1");
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(new Uint8Array(glb))) as unknown as typeof fetch;
-  try {
-    await generateWantedAssets({ draw: async () => { n++; return { bytes: JPG, type: "image/jpeg" }; } });
-  } finally {
-    globalThis.fetch = realFetch;
+  const hdr = Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n12345678", "latin1");
+  for (const [name, type, ext, body] of [["model", "model/gltf-binary", "glb", glb], ["sky", "image/vnd.radiance", "hdr", hdr]] as const) {
+    const id = addProject();
+    saveToolAsset(id, name, `https://abc.supabase.co/storage/v1/object/public/lp-images/tool-assets/p1/${name}-0123456789.${ext}`, type, body.length, { kind: "asset", credit: "自作" });
+    queueWants(id, null, [W(name, { kind: "ref", base: name })], "design");
+    let n = 0;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(new Uint8Array(body))) as unknown as typeof fetch;
+    try {
+      await generateWantedAssets({ draw: async () => { n++; return { bytes: JPG, type: "image/jpeg" }; } });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.equal(n, 0, name);
+    assert.match(wantViews(id)[0].error!, /画像ではない（3Dモデル・HDR）/, name);
   }
-  assert.equal(n, 0);
-  assert.match(wantViews(id)[0].error!, /画像ではない（3Dモデル・HDR）/);
   clearWants();
 }));
