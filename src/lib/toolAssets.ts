@@ -18,9 +18,10 @@ import {
 //   12/24 に運営者が決めた（#116 で、見本の写真を素材として入れて「この質感に近づけて」と頼んだが、作る側は画像を一度も見ておらず、描き方が変わらなかった。docs/design-tool-assets-2.md）
 // - 作る側（ツールと設計書のルーティン）は、入口（/api/tool-jobs・/api/design-jobs）から、素材も見本も画像そのものを取れる
 
-// source: human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）。prompt: 画像AIで作ったときの指示文
+// source: human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）/ stock = Poly Haven から取った（stockAssets.ts）。prompt: 画像AIで作ったときの指示文
+export type AssetSource = "human" | "ai" | "stock";
 // credit: 入手先と権利の表示（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）。紹介ページに出す
-export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null; source: "human" | "ai"; prompt: string | null; credit: string | null };
+export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null; source: AssetSource; prompt: string | null; credit: string | null };
 
 const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "model/gltf-binary": "glb", "image/vnd.radiance": "hdr" } as const;
 type ImageType = "image/png" | "image/jpeg" | "image/webp";
@@ -228,7 +229,7 @@ function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes" | "type">
 // guard: 一覧に書く直前（トランザクションの中）に確かめること。false なら書かずに AssetGuardError を投げる（画像AIで作った画像を、終わった開発待ちに入れないため）
 export class AssetGuardError extends Error {}
 // credit: 入手先と権利の1行。3Dモデル・HDR は必ず書く（外の素材の場所から持ってくるので。docs/design-tool-assets-3.md）
-export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown; credit?: unknown; source?: "human" | "ai"; prompt?: string | null; guard?: () => boolean } = {}): Promise<ToolAsset> {
+export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown; credit?: unknown; source?: AssetSource; prompt?: string | null; guard?: () => boolean } = {}): Promise<ToolAsset> {
   if (opts.kind !== undefined && opts.kind !== "asset" && opts.kind !== "ref") throw new Error("画像の種類は、素材（asset）か見本（ref）にしてください");
   const kind: ToolAssetKind = opts.kind === "ref" ? "ref" : "asset";
   const note = assetNoteOf(opts.note);
@@ -270,14 +271,14 @@ export async function addToolAsset(projectId: number, name: string, base64: stri
       throw e;
     }
   }
-  logEvent(projectId, opts.source === "ai" ? "ai" : "human", "tool-asset", `${opts.source === "ai" ? "画像AIで作った" : ""}ツールの${TOOL_ASSET_KIND_LABEL[kind]}「${name}」（${(bytes.length / 1024).toFixed(0)}KB${note ? `・${note}` : ""}）を${replaced ? "差し替えました" : "入れました"}。${kind === "asset" ? "次にツールを入れた版から使えます" : "作る側が見て寄せる目標にします（公開しません）"}`);
+  logEvent(projectId, opts.source === "ai" || opts.source === "stock" ? "ai" : "human", "tool-asset", `${opts.source === "ai" ? "画像AIで作った" : opts.source === "stock" ? "Poly Haven から取った" : ""}ツールの${TOOL_ASSET_KIND_LABEL[kind]}「${name}」（${(bytes.length / 1024).toFixed(0)}KB${note ? `・${note}` : ""}）を${replaced ? "差し替えました" : "入れました"}。${kind === "asset" ? "次にツールを入れた版から使えます" : "作る側が見て寄せる目標にします（公開しません）"}`);
   return toolAssets(projectId).find((a) => a.name === name)!;
 }
 
 // 一覧に書き込む。枚数・合計の上限は、書き込む直前にトランザクションの中で数え直す
 // （保存領域に置いている間に別の画像が入ると、最初の確かめだけでは上限を超える。超えると版の一覧ごと使われなくなる。PR #110 の ai-review の指摘）
 // 差し替えたときは true。前の見本のファイルは、差し替えたあとに消す（公開していないので、ほかに読む所がない）
-export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; credit?: string | null; file?: string | null; source?: "human" | "ai"; prompt?: string | null; guard?: () => boolean } = {}): boolean {
+export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; credit?: string | null; file?: string | null; source?: AssetSource; prompt?: string | null; guard?: () => boolean } = {}): boolean {
   const kind: ToolAssetKind = opts.kind ?? "asset";
   const { replaced, oldFile } = db().transaction(() => {
     if (opts.guard && !opts.guard()) throw new AssetGuardError("書く前の確かめが通りませんでした");

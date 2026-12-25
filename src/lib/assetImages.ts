@@ -7,6 +7,7 @@ import { publishingConfigured } from "./publish";
 import { AssetGuardError, addToolAsset, assetVersionId, toolAssetBody, toolAssets } from "./toolAssets";
 import { spawn } from "node:child_process";
 import { wellFormed } from "./wellFormed";
+import { fetchStock, parseStock, stockLabel, stockOf, stockText, type StockCache, type StockWant } from "./stockAssets";
 import { TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGE_NAME, type ToolAssetKind } from "../../lp-site/src/lp/content";
 
 // 作る側が要る画像を書き、ダッシュボードが画像AIで作る（段2。12/24 に運営者が決めた。docs/design-tool-assets-2.md）
@@ -26,7 +27,8 @@ const SIZES: Record<WantSize, { openai: "1024x1024" | "1024x1536" | "1536x1024";
   portrait: { openai: "1024x1536", gemini: "2:3", label: "縦長" },
   landscape: { openai: "1536x1024", gemini: "3:2", label: "横長" },
 };
-export type WantImage = { name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: boolean; prompt: string; base: string | null };
+// stock: 画像AIで作らず、Poly Haven（CC0）から取るもの（stockAssets.ts。12/25）。そのときの prompt は、画面と経過に出す1行
+export type WantImage = { name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: boolean; prompt: string; base: string | null; stock?: StockWant | null };
 
 // 設計書に書かせる「要る画像」の決まり（devDesignPrompt の出力の形に足す。じっくり案件のツールだけ）
 export const WANT_IMAGES_RULE = `
@@ -38,7 +40,13 @@ images（要る画像。なければ空の配列）: 写真のような質感・
 - transparent: 背景を透明にするか（重ねて動かす部品・キャラクターは true）
 - prompt: 画像AIへの指示（英語。1枚に1つの主役。構図・目線・光・質感・画風をはっきり書く。画像どうしで光と画風をそろえる）
 - base: 元にする画像の name（表情違い・同じ物の別の状態など、そろえたいとき。同じ設計書で先に書いた画像か、人が用意した画像。自分と同じ name を書くと、今ある画像を元にした作り直し。なければ空の文字）
-実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない`;
+実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない
+本物の景色（HDR）と、壁・床・地面・木・石・布などの写真の質感は、画像AIで作らず、Poly Haven（CC0・無料）から取れる。立体（three）の作品の写真らしさに効く。費用はかからず、画像AIの枚数の上限にも数えない（1つの設計書で頼める数には数える）
+- 書き方: prompt・size・transparent・base の代わりに stock: "polyhaven"・type・query を書く。kind は "asset"
+- type: "hdri"（景色。three の環境光と背景に使う。1k の .hdr。ツールでは window.labAssets.file("name") で中身を読む）か "texture"（質感の写真。1k の JPEG。window.labAssets.images.name で読む）
+- map（texture のときだけ。1枚に1つ）: "diff"（色）/ "nor_gl"（凹凸。three 向き）/ "rough"（ざらつき）/ "ao"（くぼみの陰）/ "arm"（陰・ざらつき・金属を1枚に）/ "disp"（高さ）。同じ質感の地図は、name を変えて同じ query で頼む
+- query: Poly Haven の素材の名前（例: brown_photostudio_02）か、英語の探す言葉（例: "night city"・"red brick wall"）
+例: {"name":"sky","kind":"asset","use":"夜の街の環境光と背景","stock":"polyhaven","type":"hdri","query":"night city"} / {"name":"wall_nor","kind":"asset","use":"れんがの壁の凹凸","stock":"polyhaven","type":"texture","map":"nor_gl","query":"red brick wall"}`;
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
 
@@ -52,6 +60,13 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
     const o = x as Record<string, unknown>;
     // 名前と元にする画像の名前は、切り詰めずに決まりを確かめる（長すぎる名前を切って、別の画像を指さないように。PR #534 の ai-review の指摘）
     const name = str(o.name, 100);
+    // Poly Haven から取るもの: 景色・質感の写真は素材だけ（見本にしない）。元にする画像・透明は使わない
+    if (o.stock !== undefined) {
+      const stock = parseStock(o);
+      if (!stock || !TOOL_IMAGE_NAME.test(name) || out.some((w) => w.name === name) || (o.kind !== undefined && o.kind !== "asset")) continue;
+      out.push({ name, kind: "asset", use: str(o.use, TOOL_ASSET_NOTE_MAX) || null, size: "square", transparent: false, prompt: stockLabel(stock), base: null, stock });
+      continue;
+    }
     const prompt = str(o.prompt, PROMPT_MAX);
     // 種類は asset か ref だけ。ない・ほかの値は外す（見本のつもりの画像を、公開の素材として作らないように。PR #534 の ai-review の指摘）
     if (!TOOL_IMAGE_NAME.test(name) || !prompt || out.some((w) => w.name === name) || (o.kind !== "asset" && o.kind !== "ref")) continue;
@@ -75,9 +90,13 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
 
 // 頼まれた画像として残す（開発待ちと結び付ける。運営者の作り直しは null）
 export function queueWants(projectId: number, approvalId: number | null, wants: WantImage[], source: "design" | "routine" | "redo"): number {
-  const ins = db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, use, size, transparent, prompt, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-  for (const w of wants) ins.run(projectId, approvalId, source, w.name, w.kind, w.use, w.size, w.transparent ? 1 : 0, w.prompt, w.base);
-  if (wants.length) logEvent(projectId, source === "redo" ? "human" : "ai", "asset-want", `画像AIで作る画像を頼みました（${source === "design" ? "設計書" : source === "routine" ? "ツールを作るルーティン" : "運営者の作り直し"}）: ${wants.map((w) => `${w.name}（${TOOL_ASSET_KIND_LABEL[w.kind]}）`).join("・")}`);
+  const ins = db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, use, size, transparent, prompt, base, stock) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const w of wants) ins.run(projectId, approvalId, source, w.name, w.kind, w.use, w.size, w.transparent ? 1 : 0, w.prompt, w.base, w.stock ? stockText(w.stock) : null);
+  const by = source === "design" ? "設計書" : source === "routine" ? "ツールを作るルーティン" : "運営者の作り直し";
+  const drawn = wants.filter((w) => !w.stock);
+  const stocks = wants.filter((w) => w.stock);
+  if (drawn.length) logEvent(projectId, source === "redo" ? "human" : "ai", "asset-want", `画像AIで作る画像を頼みました（${by}）: ${drawn.map((w) => `${w.name}（${TOOL_ASSET_KIND_LABEL[w.kind]}）`).join("・")}`);
+  if (stocks.length) logEvent(projectId, "ai", "asset-want", `Poly Haven（CC0）から取る素材を頼みました（${by}）: ${stocks.map((w) => `${w.name}（${stockLabel(w.stock!)}）`).join("・")}`);
   return wants.length;
 }
 
@@ -93,7 +112,7 @@ function routineWantsNow(projectId: number, approvalId: number, raw: unknown): (
   const left = WANT_ROUTINE_MAX - used;
   if (left <= 0) throw new Error(`この開発待ちで頼める画像は${WANT_ROUTINE_MAX}枚までです（もう頼み終えています）`);
   const wants = parseWantImages(raw, left);
-  if (!wants.length) throw new Error("want_images は、name（英小文字で始まる24文字まで）と prompt のある画像の配列で送ってください");
+  if (!wants.length) throw new Error("want_images は、name（英小文字で始まる24文字まで）と prompt のある画像か、stock: \"polyhaven\"・type・query（texture は map も）のある素材の配列で送ってください");
   const from = (db().prepare("SELECT COALESCE(MAX(id), 0) AS m FROM asset_wants").get() as { m: number }).m;
   queueWants(projectId, approvalId, wants, "routine");
   const ids = db().prepare("SELECT id, name FROM asset_wants WHERE approval_id = ? AND id > ? ORDER BY id").all(approvalId, from) as { id: number; name: string }[];
@@ -196,7 +215,7 @@ export function hasClearPixels(b: Buffer): Promise<boolean> {
   });
 }
 
-type WantRow = { id: number; project_id: number; approval_id: number | null; source: string; name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: number; prompt: string; base: string | null };
+type WantRow = { id: number; project_id: number; approval_id: number | null; source: string; name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: number; prompt: string; base: string | null; stock: string | null };
 const PURPOSE = "ツールの画像";
 const finish = (id: number, status: "done" | "failed" | "skipped", error: string | null) =>
   db().prepare("UPDATE asset_wants SET status = ?, error = ?, done_at = datetime('now') WHERE id = ?").run(status, error, id);
@@ -206,7 +225,8 @@ const finish = (id: number, status: "done" | "failed" | "skipped", error: string
 // - 緊急停止・月の予算の上限: そのまま待つ（止めたのを解けば作る）。1枚ごとに、画像AIを呼ぶ直前に見直す
 // - 作る処理は、同時に1つだけ動かす（ダッシュボードは1つのサーバーで動く。見回りと、ルーティンが頼んだすぐあとが重なっても、数の上限と予算を一緒に超えないように。PR #534 の ai-review の指摘）
 let running: Promise<number> | null = null;
-export function generateWantedAssets(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean> } = {}): Promise<number> {
+type GenOpts = { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean>; fetchImpl?: typeof fetch };
+export function generateWantedAssets(o: GenOpts = {}): Promise<number> {
   const go = async () => {
     if (running) await running.catch(() => 0);
     return generateNow(o);
@@ -218,13 +238,15 @@ export function generateWantedAssets(o: { draw?: Draw; max?: number; alphaCheck?
   return p;
 }
 
-async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean> }): Promise<number> {
+async function generateNow(o: GenOpts): Promise<number> {
   if (getSettings().killSwitch) return 0;
   // 作らずに終えられるもの（上限・設定・終わった開発待ち）まで届くよう、多めに読む。画像AIを呼ぶのは1回に max 枚まで
   // 予算で待っている依頼が先頭にたまっても、後ろの費用なしで終えられる依頼（上限・設定・終わった開発待ち）まで届くよう、待っている依頼を全部見る（500件まで）
   const rows = db().prepare(`SELECT * FROM asset_wants WHERE ${STALE_SQL} ORDER BY id LIMIT 500`).all() as WantRow[];
   let made = 0;
   let drawCount = 0;
+  // Poly Haven の一覧は、1回の見回りで1度だけ読む
+  const stockCache: StockCache = new Map();
   for (const w of rows) {
     const s = getSettings();
     // 緊急停止は、1枚ごとに見直す（作っている途中で止めたら、残りは作る前のまま待つ）
@@ -239,6 +261,11 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
     // 開発待ちにひも付く画像は、その開発待ちが終わっていれば作らない（見送った・先にツールを入れた。PR #534 の ai-review の指摘）
     const open = () => w.approval_id === null || !!db().prepare("SELECT 1 FROM approvals WHERE id = ? AND status = 'pending'").get(w.approval_id);
     if (!open()) { end("skipped", "開発待ちが終わりました"); continue; }
+    // Poly Haven から取るもの（画像AIは呼ばない。費用・枚数の上限・予算には数えない）
+    if (w.stock) {
+      if (await takeStock(w, { open, fetchImpl: o.fetchImpl, cache: stockCache })) made++;
+      continue;
+    }
     // 元にする画像: 同じ案件で、先に頼んだ同じ名前の画像がまだ作り終わっていなければ、後回しにする（作り終わってから、その版を元にする）
     if (w.base && db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND id < ? AND status IN ('waiting', 'working')").get(w.project_id, w.base, w.id)) { back(); continue; }
     // 見本（公開しない画像）を元にして、公開する素材は作らない。先に頼んだ同じ名前の画像を作り終えてから、今の種類で見る（差し替えの途中で断らないように。PR #534 の ai-review の指摘）
@@ -297,4 +324,27 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
     }
   }
   return made;
+}
+
+// Poly Haven から1つ取って、素材に入れる。入れられたら true（作り終えた・断った記録は、ここで残す）
+async function takeStock(w: WantRow, c: { open: () => boolean; fetchImpl?: typeof fetch; cache: StockCache }): Promise<boolean> {
+  const stock = stockOf(w.stock);
+  const label = `素材「${w.name}」`;
+  const fail = (status: "skipped" | "failed", why: string) => { finish(w.id, status, why); logEvent(w.project_id, "system", "asset-want", `Poly Haven から${label}を${status === "skipped" ? "取りませんでした" : "取れませんでした"}: ${why}`); return false; };
+  if (!stock) return fail("failed", "頼んだ中身（stock）を読めませんでした");
+  // 運営者が「要る画像を自動で作る」を切ったときは、取るのも止める（作る側の頼みで素材が入るのを、まとめて止められるように）
+  if (!getSettings().assetImagesAuto) return fail("skipped", "設定の「要る画像を自動で作る」がオフです");
+  if (!publishingConfigured()) return fail("skipped", "素材を置く場所（Supabase）の設定がありません");
+  try {
+    const got = await fetchStock(stock, { fetchImpl: c.fetchImpl, cache: c.cache });
+    // 取っている間に開発待ちが終わっていたら、入れない
+    if (!c.open()) return fail("skipped", "取っている間に、開発待ちが終わりました");
+    const made1 = await addToolAsset(w.project_id, w.name, got.bytes.toString("base64"), { kind: "asset", note: w.use, credit: `Poly Haven・CC0（${got.id}）`, source: "stock", prompt: null, guard: c.open });
+    db().prepare("UPDATE asset_wants SET result = ? WHERE id = ?").run(assetVersionId(made1), w.id);
+    finish(w.id, "done", null);
+    return true;
+  } catch (e) {
+    if (e instanceof AssetGuardError) return fail("skipped", "取っている間に、開発待ちが終わりました");
+    return fail("failed", (e instanceof Error ? e.message : String(e)).slice(0, 300));
+  }
 }
