@@ -77,7 +77,7 @@ export default async function PracticePage() {
                     ))}
                   </ul>
                 )}
-                {owner && t.editable && <AddRefs topicId={t.id} count={refs.length} max={PRACTICE_REFS_MAX} />}
+                {owner && t.editable && <AddRefs topicId={t.id} count={refs.length} max={PRACTICE_REFS_MAX} names={refs.map((r) => r.name)} />}
                 {owner && (t.status === "judging" || (t.status === "waiting" && t.routine_at)) && <p className="text-[11px] text-muted">頼んでから決めるまでは、見本を変えられません（作る側が見た見本と、AI が比べる見本をそろえるため）。</p>}
               </div>
 

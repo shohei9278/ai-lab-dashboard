@@ -9,12 +9,13 @@ import { PagePreview } from "../practice/PracticeActions";
 
 export const dynamic = "force-dynamic";
 
-// 部品の名前が設計書に出た案件（作り方で選ばれた作品。作る側が実際に使ったかまでは分からない）
-// 設計書の文だけを見て、名前を1つの語として照らし合わせる（ほかの名前の一部や、依頼の別の欄に出たものは数えない。PR #537 の ai-review の指摘）
+// 部品の名前が設計書の「作り方（how）」に出た案件（作り方で選ばれた作品。作る側が実際に使ったかまでは分からない）
+// 設計書の先頭の「- 作り方:」の行だけを見て、名前を1つの語として照らし合わせる（ほかの名前の一部や、設計書の別の所に出たものは数えない。PR #537 の ai-review の指摘）
 function usedIn(name: string): number[] {
   const rows = db().prepare("SELECT project_id, json_extract(payload, '$.design') AS design FROM approvals WHERE kind = 'dev' AND json_valid(payload) AND instr(json_extract(payload, '$.design'), ?) > 0 ORDER BY project_id DESC").all(name) as { project_id: number; design: string | null }[];
   const word = new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`);
-  return [...new Set(rows.filter((r) => r.design && word.test(r.design)).map((r) => r.project_id))].slice(0, 20);
+  const how = (d: string) => /^- 作り方: (.*)$/m.exec(d)?.[1] ?? "";
+  return [...new Set(rows.filter((r) => r.design && word.test(how(r.design))).map((r) => r.project_id))].slice(0, 20);
 }
 
 // 部品集（parts.ts・docs/design-practice-routine.md）
@@ -53,7 +54,7 @@ export default async function PartsPage() {
                   <summary className="cursor-pointer text-ink-2">作り方の要点</summary>
                   <p className="mt-1 whitespace-pre-wrap text-ink-2">{p.recipe}</p>
                 </details>
-                <p className="text-xs text-muted">設計書で名前が出た案件: {used.length ? used.map((id, i) => <span key={id}>{i ? "・" : ""}<Link href={`/projects/${id}`} className="underline">#{id}</Link></span>) : "まだない"}</p>
+                <p className="text-xs text-muted">設計書の作り方で選ばれた案件: {used.length ? used.map((id, i) => <span key={id}>{i ? "・" : ""}<Link href={`/projects/${id}`} className="underline">#{id}</Link></span>) : "まだない"}</p>
               </li>
             );
           })}

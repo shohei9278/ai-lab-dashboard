@@ -36,6 +36,8 @@ export type PracticeResult = {
 export const PRACTICE_REFS_MAX = 4;
 export const PRACTICE_SHOTS_MIN = 2;
 export const PRACTICE_SHOTS_MAX = 3;
+// 撮った画面の1枚の大きさ（3枚を base64 にしてほかの欄と合わせても、proxy を通る本文の上限 10MB に収まるように。PR #537 の ai-review の指摘）
+export const PRACTICE_SHOT_BYTES_MAX = 2 * 1024 * 1024;
 // 見本のページの HTML の長さ（お題の物だけの小さなページ。ライブラリは枠が埋め込むので、ここには入らない）
 export const PRACTICE_HTML_MAX = 60_000;
 export const PRACTICE_TEXT_MAX = 4_000;
@@ -213,7 +215,7 @@ export function practiceRequestText(t: PracticeTopic): string {
     `## 見本の画像（${refs.length}枚。公開しない画像なので、見本のページには貼らない）\n${refs.length ? refs.map((r) => `- ${r.name}${r.note ? `（${r.note}）` : ""}`).join("\n") : "なし（見本がないときは、目標の文だけで作り、届かなかった所に「見本がない」と書く）"}\n一覧は \`GET ${base}?file=assets\`、画像そのものは \`GET ${base}?file=asset&name=名前\` で取れます。作る前に、全部を取って目で見ます`,
     `## 使える道具（ツールと同じ。1つのページで3つまで）\n使うライブラリは、HTML の中に \`<script type="application/json" id="lab-libs">["three","three_addons"]</script>\` のように名前を書くと、枠が埋め込みます（外から読み込まない。外との通信・保存の領域も使えない）\n${TOOL_LIB_NAMES.map((n) => `- ${n}: ${TOOL_LIBS[n].use}`).join("\n")}`,
     `## 部品集（前の練習で合格した作り方）\n${parts || "まだありません"}`,
-    `## 入れ方\n\`POST ${base}\`（JSON）に、次を1回で入れます\n- html: 見本のページ（お題の物だけ。1つの HTML の断片。${PRACTICE_HTML_MAX.toLocaleString("en-US")}文字まで。ツールと同じ枠の決まりで動くこと。外との通信・保存の領域・<html><head><body> など、ツールの決まりに合わないものは断られる。操作は要らない）\n- shots: 撮った画面（決まった角度で${PRACTICE_SHOTS_MIN}〜${PRACTICE_SHOTS_MAX}枚。PNG か JPEG の base64 の配列。1枚${TOOL_REF_BYTES_MAX / 1024 / 1024}MBまで）\n- recipe: 作り方の要点（使った部品・設定の値・効いたこと・効かなかったこと。${PRACTICE_TEXT_MAX.toLocaleString("en-US")}文字まで）\n- rounds: 見比べて直した回数と、回ごとの気づき（${PRACTICE_TEXT_MAX.toLocaleString("en-US")}文字まで）\n- run: 起動の文の「実行の番号」（ほかの回の結果と取り違えないため。違うと 404 になる）\n入れたあと、ダッシュボードの AI が見本と撮った画面を見比べ、運営者が合格・やり直し・やめたを決めます。`,
+    `## 入れ方\n\`POST ${base}\`（JSON）に、次を1回で入れます\n- html: 見本のページ（お題の物だけ。1つの HTML の断片。${PRACTICE_HTML_MAX.toLocaleString("en-US")}文字まで。ツールと同じ枠の決まりで動くこと。外との通信・保存の領域・<html><head><body> など、ツールの決まりに合わないものは断られる。操作は要らない）\n- shots: 撮った画面（決まった角度で${PRACTICE_SHOTS_MIN}〜${PRACTICE_SHOTS_MAX}枚。PNG か JPEG の base64 の配列。1枚${PRACTICE_SHOT_BYTES_MAX / 1024 / 1024}MBまで）\n- recipe: 作り方の要点（使った部品・設定の値・効いたこと・効かなかったこと。${PRACTICE_TEXT_MAX.toLocaleString("en-US")}文字まで）\n- rounds: 見比べて直した回数と、回ごとの気づき（${PRACTICE_TEXT_MAX.toLocaleString("en-US")}文字まで）\n- run: 起動の文の「実行の番号」（ほかの回の結果と取り違えないため。違うと 404 になる）\n入れたあと、ダッシュボードの AI が見本と撮った画面を見比べ、運営者が合格・やり直し・やめたを決めます。`,
   ].filter(Boolean).join("\n\n");
 }
 
@@ -237,7 +239,8 @@ export async function startPracticeRoutine(topicId: number, opts: { manual?: boo
     url = await fireRoutine(URL_VAR, TOKEN_VAR, practiceFireText(t, run), opts.fetchImpl);
   } catch (e) {
     // 元に戻すのは、この呼び出しで取った実行の番号のままのときだけ（起動を待つ間に、運営者がやめた・開き直したお題を、古い番号で作業中に戻さない。PR #537 の ai-review の指摘）
-    db().prepare("UPDATE practice_topics SET routine_at = ?, routine_url = ?, routine_tries = ?, run = ? WHERE id = ? AND run = ? AND status = 'waiting'").run(t.routine_at, t.routine_url, t.routine_tries, t.run, topicId, run);
+    // 自動の頼み直しは、起動できなくても1回に数える（起動の失敗が続いても、頼み直しの上限で止まり、運営者に知らせが届くように。PR #537 の ai-review の指摘）
+    db().prepare("UPDATE practice_topics SET routine_at = ?, routine_url = ?, routine_tries = ?, run = ? WHERE id = ? AND run = ? AND status = 'waiting'").run(t.routine_at, t.routine_url, opts.retry ? t.routine_tries + 1 : t.routine_tries, t.run, topicId, run);
     throw e;
   }
   db().prepare("UPDATE practice_topics SET routine_url = ? WHERE id = ? AND run = ? AND status = 'waiting'").run(url, topicId, run);
@@ -271,7 +274,8 @@ export async function autoPracticeRoutine(opts: { fetchImpl?: Fetch; now?: numbe
   if (!s.toolRoutineAuto || s.killSwitch || s.practicePerDay <= 0 || !toolRoutineConfigured()) return 0;
   if (waiting.some((t) => practiceWorking(t, now)) || devFirst(now)) return 0;
   // 入らなかったものの頼み直しを、新しいお題より先に頼む。頼み直しは1日の数に数えない（初めの1回で1日の数を使い切っても、3時間後に頼み直せるように。PR #537 の ai-review の指摘）
-  const retry = waiting.find((t) => t.routine_at && t.routine_tries < AUTO_TRIES && !practiceWorking(t, now));
+  // 頼み直しも、準備できた印のあるお題だけ（印のないお題を運営者が手で頼んだ回は、自動では頼み直さない。PR #537 の ai-review の指摘）
+  const retry = ready.find((t) => t.routine_at && t.routine_tries < AUTO_TRIES && !practiceWorking(t, now));
   const next = retry ?? (firedSince(now) < s.practicePerDay ? ready.find((t) => !t.routine_at) : undefined);
   if (!next) return 0;
   try {
@@ -313,7 +317,7 @@ export async function submitPractice(topicId: number, body: unknown, opts: { dec
     const buf = typeof s === "string" ? Buffer.from(s.replace(/^data:[^,]*,/, ""), "base64") : Buffer.alloc(0);
     const type = buf.length ? sniffImage(buf) : null;
     if (!type || type === "image/webp") throw new Error(`shots の${i + 1}枚目が、PNG か JPEG の画像ではありません`);
-    if (buf.length > TOOL_REF_BYTES_MAX) throw new Error(`shots の${i + 1}枚目が大きすぎます（1枚${TOOL_REF_BYTES_MAX / 1024 / 1024}MBまで）`);
+    if (buf.length > PRACTICE_SHOT_BYTES_MAX) throw new Error(`shots の${i + 1}枚目が大きすぎます（1枚${PRACTICE_SHOT_BYTES_MAX / 1024 / 1024}MBまで。スマホ幅の PNG か JPEG で撮る）`);
     return { buf, type };
   });
   const recipe = multiLine(b.recipe, PRACTICE_TEXT_MAX + 1);
@@ -519,7 +523,8 @@ export async function seedFirstTopics(fetchImpl?: typeof fetch): Promise<{ creat
         skipped = [e instanceof Error ? e.message : String(e)];
       }
       // 見本を写し終えてから、自動で頼む順に入れる（写せなかったら準備中のまま。ほかのお題も、見本を入れてから運営者が準備できたにする）
-      if (copied.length) db().prepare("UPDATE practice_topics SET ready = 1 WHERE id = ?").run(id);
+      // 全部を写せたときだけ（一部しか写せなかったら準備中のままにし、写せなかったものを運営者に返す。PR #537 の ai-review の指摘）
+      if (copied.length && !skipped.length) db().prepare("UPDATE practice_topics SET ready = 1 WHERE id = ?").run(id);
     }
   }
   return { created: FIRST_TOPICS.length, copied, skipped };

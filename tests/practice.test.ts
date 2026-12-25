@@ -498,3 +498,65 @@ test("判定: 所見のない点数は、点数を残して所見がない旨も
   assert.match(r.judge_error!, /所見を書きませんでした/);
   finishAll();
 });
+
+test("頼み直し: 準備の印のないお題を手で頼んだ回は、自動では頼み直さない", async () => {
+  finishAll();
+  closeDevs();
+  const id = topic();
+  const calls: Call[] = [];
+  await startPracticeRoutine(id, { manual: true, fetchImpl: okFire(calls), now: Date.now() - 4 * 3600_000 });
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 0);
+  setPracticeReady(id, true);
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 1);
+  finishAll();
+});
+
+test("頼み直し: 起動できなくても1回に数え、上限で止めて知らせる（起動の失敗が続いても呼び続けない）", async () => {
+  finishAll();
+  closeDevs();
+  const id = readyTopic();
+  const calls: Call[] = [];
+  await startPracticeRoutine(id, { fetchImpl: okFire(calls), now: Date.now() - 4 * 3600_000 });
+  let fails = 0;
+  const failing = async () => { fails++; return new Response("no", { status: 503 }); };
+  assert.equal(await autoPracticeRoutine({ fetchImpl: failing }), 0);
+  assert.equal(fails, 1);
+  const t = getTopic(id)!;
+  assert.equal(t.routine_tries, 2);
+  assert.equal(await autoPracticeRoutine({ fetchImpl: failing }), 0);
+  assert.equal(fails, 1); // もう頼み直さない
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE kind = 'practice-gave-up' AND message LIKE ?").get(`%練習 #${id}・%`));
+  finishAll();
+});
+
+test("撮った画面: 1枚2MBまで（3枚を base64 にしても、proxy の本文の上限に収まる）", async () => {
+  const id = topic();
+  fired(id);
+  const big = Buffer.concat([PNG, Buffer.alloc(2 * 1024 * 1024)]);
+  await assert.rejects(submitPractice(id, result({ shots: [PNG.toString("base64"), big.toString("base64")] })), /2枚目が大きすぎます（1枚2MBまで/);
+  assert.match(practiceRequestText(getTopic(id)!), /1枚2MBまで/);
+  finishAll();
+});
+
+test("最初のお題: #116 の見本を全部写せたときだけ準備できたにする（一部だけなら準備中のまま）", async () => {
+  // お題を片付けて、1つもない状態にする
+  for (const t of ["practice_refs", "practice_results", "practice_topics"]) db().prepare(`DELETE FROM ${t}`).run();
+  db().prepare("INSERT INTO projects (id, title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep, aim) VALUES (116, 'コップ', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', 1, 'spread')").run();
+  await addToolAsset(116, "full", PNG.toString("base64"), { kind: "ref" });
+  await addToolAsset(116, "dome", JPG.toString("base64"), { kind: "ref" });
+  // 1枚のファイルが読めない
+  const dome = db().prepare("SELECT file FROM tool_assets WHERE project_id = 116 AND name = 'dome'").get() as { file: string };
+  db().prepare("UPDATE tool_assets SET file = ? WHERE project_id = 116 AND name = 'dome'").run(dome.file.replace(/-[0-9a-f]{10}\./, "-ffffffffff."));
+  const got = await seedFirstTopics();
+  assert.equal(got.created, 3);
+  assert.deepEqual(got.copied, ["full"]);
+  assert.match(got.skipped.join(), /dome（読めませんでした）/);
+  const topics = db().prepare("SELECT name, ready FROM practice_topics ORDER BY id").all() as { name: string; ready: number }[];
+  assert.deepEqual(topics.map((t) => t.ready), [0, 0, 0]);
+  // 全部写せたら、水とガラスのコップだけ準備できたにする
+  for (const t of ["practice_refs", "practice_topics"]) db().prepare(`DELETE FROM ${t}`).run();
+  db().prepare("UPDATE tool_assets SET file = ? WHERE project_id = 116 AND name = 'dome'").run(dome.file);
+  const all = await seedFirstTopics();
+  assert.deepEqual(all.skipped, []);
+  assert.deepEqual((db().prepare("SELECT ready FROM practice_topics ORDER BY id").all() as { ready: number }[]).map((t) => t.ready), [1, 0, 0]);
+});

@@ -36,17 +36,30 @@ export function CreateTopic() {
 
 // 最初のお題（3つ）を入れる（お題がまだないときだけ出す）
 export function SeedTopics() {
-  const { run, busy, error } = useLoopAction();
+  const { refresh } = useRouterRefresh();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
   return (
     <div className="space-y-1">
-      <button type="button" className={button} disabled={!!busy} onClick={() => run("入れています…", { action: "practice-seed" })}>最初のお題（3つ）を入れる</button>
-      <BusyNote busy={busy} error={error} />
+      <button type="button" className={button} disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          const res = await fetch("/api/loop", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "practice-seed" }) });
+          const d = (await res.json().catch(() => ({}))) as { copied?: string[]; skipped?: string[]; error?: string };
+          setBusy(false);
+          // 写せなかった見本があれば、そのお題は準備中のまま（見本を入れてから「準備できた」を押す）
+          setMsg(res.ok ? `入れました。#116 から写した見本: ${d.copied?.join("・") || "なし"}${d.skipped?.length ? `（写せなかったもの: ${d.skipped.join(" / ")}。そのお題は準備中のままです）` : ""}` : d.error ?? "入れられませんでした");
+          if (res.ok) refresh();
+        }}>
+        {busy ? "入れています…" : "最初のお題（3つ）を入れる"}
+      </button>
+      {msg && <p className="text-xs text-ink-2" role="status">{msg}</p>}
     </div>
   );
 }
 
 // 見本の画像を入れる・案件の見本を写す
-export function AddRefs({ topicId, count, max }: { topicId: number; count: number; max: number }) {
+export function AddRefs({ topicId, count, max, names = [] }: { topicId: number; count: number; max: number; names?: string[] }) {
   const { run, busy, error } = useLoopAction();
   const [name, setName] = useState("");
   const [note, setNote] = useState("");
@@ -55,6 +68,8 @@ export function AddRefs({ topicId, count, max }: { topicId: number; count: numbe
   const [copying, setCopying] = useState(false);
   const { refresh } = useRouterRefresh();
   const valid = /^[a-z][a-z0-9_]{0,23}$/.test(name);
+  // 今ある見本と同じ名前なら差し替え（枚数に数えない。4枚そろっていても差し替えられる）
+  const full = count >= max && !names.includes(name);
   return (
     <div className="space-y-2">
       <div className="grid gap-2 sm:flex sm:items-end">
@@ -64,9 +79,9 @@ export function AddRefs({ topicId, count, max }: { topicId: number; count: numbe
         <label className="block min-w-0 flex-1 space-y-1 text-xs text-muted">見どころ（任意・1行）
           <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={120} className={input} />
         </label>
-        <label className={`${button} w-fit shrink-0 ${valid && count < max && !busy ? "cursor-pointer" : "cursor-not-allowed opacity-50"}`}>
-          画像を入れる
-          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={!valid || count >= max || !!busy}
+        <label className={`${button} w-fit shrink-0 ${valid && !full && !busy ? "cursor-pointer" : "cursor-not-allowed opacity-50"}`}>
+          {names.includes(name) ? "差し替える" : "画像を入れる"}
+          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={!valid || full || !!busy}
             onChange={async (e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
@@ -94,7 +109,7 @@ export function AddRefs({ topicId, count, max }: { topicId: number; count: numbe
         </button>
       </div>
       {name && !valid && <p className="text-xs text-ink-2">名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください</p>}
-      {count >= max && <p className="text-xs text-ink-2">見本は{max}枚までです。いらないものを外してから入れてください。</p>}
+      {full && <p className="text-xs text-ink-2">見本は{max}枚までです。今ある見本と同じ名前で入れると差し替えます（外さずに差し替えられます）。</p>}
       {msg && <p className="text-xs text-ink-2" role="status">{msg}</p>}
       <BusyNote busy={busy} error={error} />
     </div>
