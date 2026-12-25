@@ -456,6 +456,14 @@ CREATE TABLE IF NOT EXISTS asset_wants (
   claimed_at TEXT
 );
 
+-- 遊びの物差しの、測る用の台本（lab-measure。playMeasure.ts。12/26）。ツールのコード（html_hash）ごとに持つ
+CREATE TABLE IF NOT EXISTS measure_scripts (
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  html_hash TEXT NOT NULL,
+  script TEXT NOT NULL,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (project_id, html_hash)
+);
 CREATE TABLE IF NOT EXISTS play_scripts (
   project_id INTEGER NOT NULL REFERENCES projects(id),
   html_hash TEXT NOT NULL,
@@ -1113,6 +1121,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["lp_versions", "check_verdict", "TEXT"], // 答え合わせの結果（better / worse / flat / unclear）。空は待ち
   ["lp_versions", "check_result", "TEXT"], // 答え合わせの数字と、判断できなかった理由・同じ期間の届け方
   ["lp_versions", "check_decided_at", "TEXT"],
+  ["lp_versions", "measure", "TEXT"], // 公開前に、遊びの物差しで測った結果（JSON。「広がる」の新しいツールだけ。playMeasure.ts）
   ["lp_versions", "look", "TEXT"], // 公開前に、遊んでいる画面で見た目を確かめた結果（JSON。「広がる」の新しいツールだけ。lookCheck.ts）
   ["play_scripts", "failed_version", "INTEGER"], // この台本を引き継いだ動画が、AI の確かめに落ちた版（その版では、この手順のままではもう使わない。playVideo.ts）
   ["plan_tasks", "improve_check", "TEXT"], // 朝会の「ページを直す」予定に、朝会が決めた答え合わせ（JSON。improveCheck.ts）

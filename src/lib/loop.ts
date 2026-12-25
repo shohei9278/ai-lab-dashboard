@@ -35,7 +35,8 @@ import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, TH
 import { toolAssets, toolCredits, toolFiles, toolImages, toolVisionImages, visionAssetLabel, type VisionSet } from "./toolAssets";
 import { WANT_IMAGES_RULE, WANT_ROUTINE_MAX, parseWantImages, queueWants, type WantImage } from "./assetImages";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
-import { hasResultsTag, takeAiScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
+import { hasResultsTag, takeAiScript, takeMeasureScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
+import { MEASURE_RULE, measureVersion, parseMeasureScript, saveMeasureScript, type MeasureScript } from "./playMeasure";
 import { FAQ_KEEP_RULE, keepFaqText, lpFromToolPage, missingPageFields, PAGE_FIELD_LABEL, pageFieldsText, parseToolPageTexts, TOOL_PAGE_LIMITS, toolPageRules, withToolPageTexts, type ToolPageTexts } from "./toolPage";
 import { TOOL_SHARED_CHOICES_MAX, TOOL_SHARED_CHOICE_LEN, TOOL_SHARED_POLL_QUESTIONS_MAX, toolSharedSpecOf, usesToolShared, type ToolSharedSpec } from "../../lp-site/src/lp/toolShared";
 import { TOOL_RECORD_ABS_MAX, TOOL_RECORD_FIELDS_MAX, TOOL_RECORD_VISITOR_DAY_MAX, usesToolRecord } from "../../lp-site/src/lp/toolRecord";
@@ -447,11 +448,16 @@ export const BIG_THING_RULE = "画面に大きく置くもの（開いてすぐ�
 // 遊びの芯（12/25 に運営者が決めた。伸びたブラウザのゲーム3作の作りを調べた。docs/research-hit-games.md）
 // 「この氷どこで切る？」は見た目より遊びの作りで伸びた（運営者の見立て）。中を読むと、一言の数の決まり・腕で変わる数の結果・見た目と当たり判定を合わせた公平さ・
 // 予告・手ごたえ（止め・スロー・待ちの早送り）・名前の付いた段が、3作に共通していた。#116 は見た目もゲームも「微妙」だった
+// 12/26: 遊びの型を書き分けた（棚の199件を型に分けると、腕を競うものは表示回数の約4分の1で、診断・当てる・運試し・まったりも伸びていた。混ざっているから面白いものもある。運営者と決めた）
 export const PLAY_CORE_DESIGN = `ゲーム（遊んで結果が出るもの）なら、遊びの芯として、次を「遊び方・使い方」「演出・手ざわり」に書く:
-- ルールは一言で言える数の決まりにする（例: 3回だけ切る・あと3メートル進む・1分間）。結果は、運で選ばれた1つではなく、腕で変わる数（％・距離・残り・枚数）にして、人と比べられるようにする
-- 運だけで結果が決まる遊びにしない。物理を使うなら、見た目の形と当たり判定の形を合わせ、同じ操作なら同じ結果になるようにする（失敗しても自分のせいだと納得できる）
+- まず遊びの型を決め、「遊び方・使い方」の最初に「遊びの型: 主な型（混ざっている型）」の1行を書く。型は 腕を競う / 運試し / まったり・集める / 診断・当てる。混ざっているから面白いものもある（例: 運で出た選手で打順を組む＝運試しに作るが混ざる）。型ごとの楽しさを外さない:
+  - 腕を競う: 結果は、運で選ばれた1つではなく、腕で変わる数（％・距離・残り・枚数）にして、人と比べられるようにする。運だけで結果が決まる遊びにしない。物理を使うなら、見た目の形と当たり判定の形を合わせ、同じ操作なら同じ結果になるようにする（失敗しても自分のせいだと納得できる）
+  - 運試し: 運を試すのが楽しさ。引く・回すから結果までの期待の時間（回る・めくる。1〜4秒ほど）と、当たりの珍しさを引く前に見せる。惜しい外れを作る。結果は引くたびに変わる
+  - まったり・集める: 触っている間ずっと手ざわりが返ってくる。何が出るかの楽しみと、集めた数の進みを見せる。失敗はなくてよい
+  - 診断・当てる: 答えで結果が変わる（結果の種類を十分に用意する）。結果は人に見せたくなる一文と画像にする。2分ほどで終わる
+- ルールは一言で言える数の決まりにする（例: 3回だけ切る・あと3メートル進む・1分間・10回だけ引く）
 - 避ける・ねらう遊びは、危ないもの・次に来るものを、来る前に見せる（予告の線・影・音）。見てから動ける間をとる
-- 手ごたえ: 当たった・切った瞬間を一瞬止める、大事な瞬間だけゆっくり見せる、結果が決まるまでの待ちは早送りにする（止まるのを待たせない）
+- 手ごたえ: 当たった・切った瞬間を一瞬止める、大事な瞬間だけゆっくり見せる、結果が決まるまでの待ちは早送りにする（止まるのを待たせない。運試しの期待の時間は別）
 - 失敗も、見ていて笑えるオチにする（ただ「失敗」と出すだけにしない）
 - 少しずつ難しくなる段を作り、段に名前を付ける（次の段がもう1回の目標になる）
 - 任意: 日付からお題を決めて、毎日だれでも同じお題にする（保存なしで、結果の数を投稿で比べられる）`;
@@ -1582,6 +1588,8 @@ export function devRequestText(projectId: number, design: string, instruction: s
     needsNote(p) ? `## 人が用意したもの（人の作業待ちで「済み」にしたもの）\n${needsNote(p)}\n素材の場所・使い方など、ここに書いていないことは、作る前に運営者に聞く。` : "",
     `## 作るときの決まり（AIが書くときと同じ。ただし Claude Code で作るときは、コードの長さは${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）\n${rules}`,
     lookGuide(p) ? `## 見た目と演出の目安\n${lookGuide(p)}\n入れたあと、公開の前に、遊んでいる画面（動画の台本で録画したコマ）を AI が見て、設計書の「売りの瞬間」の確かめと、画面の使い方を見る。足りなければ、1回だけ直しを頼む。動画の台本は、売りの瞬間が映るように書く。${playExamplesText(p)}` : "",
+    // 遊びの物差し（playMeasure.ts。12/26）: 「広がる」のツールに、結果の数の知らせ方と測る用の台本の書き方を渡す
+    p.aim === "spread" && p.kind === "tool" ? `## 遊びの物差し（「広がる」のゲームは必ず添える）\n${MEASURE_RULE}` : "",
     `## 遊ぶ様子の動画の台本（任意。ねらいが「広がる」のツールは付ける）\nSNS に載せる縦長の動画（${PLAY_SECONDS_MAX}秒まで・スマホ幅360px・高さ510pxの枠で本物のツールを操作して録画する）の台本を、ツールの HTML の中に <script type="application/json" id="lab-play">{"hook":"動画の上の一言（${PLAY_HOOK_MAX}文字以内。20文字くらいまでが読みやすい。なくてもよい）","steps":[...]}</script> として入れる。入れると、本番の動画づくりで、AIが台本を書く代わりにこの手順で録画する（投稿文の案はAIが書く。この要素は公開するツールからは除く）。録画は、ページの時計を止めて1/30秒ずつ進めて撮る（3D でもカクつかない）。ツールの乱数（Math.random）は、台本の "seed"（0〜2147483647 の整数。書かなければ1）からそろえるので、同じ台本・同じ seed なら、手元の確かめと本番で同じ動きになる（時刻は録る日の12時ちょうどから始まるので、日付で変わる出題などは録る日のものになる）。乱数で場面が変わるツールは、見せ場が映る seed を選んで書いてよい。時刻を見ながら空回りして待つ書き方（while (Date.now() - t < 30) {} など）は、止めた時計の上ではページが止まるので使わない（そのときは、ふつうの録り方で録り直す）。手順の書き方:\n${PLAY_STEP_RULES}\n手順の値は決まりの範囲の中で書く（範囲の外・形の違う手順があると、ツールを入れるときに断られる）。ai-lab のリポジトリで \`npx tsx scripts/play-check.mts <ツールのHTML>\` を実行すると、本番と同じ仕組みで録画して、どの手順ができたか・最初・途中・最後のコマを出すので、最後の結果まで映ることを確かめてから入れる`,
     routine ? `## 紹介ページの文と見た目（必ず添える）\n${toolPageRules(true)}` : `## 紹介ページの文と見た目（任意。添えるのがおすすめ）\n${toolPageRules(false)}`,
     // 今の案件の説明（遊び方・仕組みが変わったら、lab-page の solution で書き直してもらう。12/17）
@@ -1653,7 +1661,18 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     // 何も書いていない {} は、添えなかったときと同じ（全部の欄を AI に任せる）
     if (Object.keys(r).length) pageTexts = r;
   }
-  const t = pageTag.html.trim();
+  // 遊びの物差しの、測る用の台本（あれば）も取り出し、公開するツールからは除く（playMeasure.ts。12/26）。形が違う台本は、理由を返して入れない
+  const measureTag = takeMeasureScript(pageTag.html);
+  if (measureTag.error) throw new Error(measureTag.error);
+  let measureSpec: MeasureScript | null = null;
+  if (measureTag.json !== null) {
+    let v: unknown;
+    try { v = JSON.parse(measureTag.json); } catch { throw new Error("測る用の台本（lab-measure）が JSON として読めません"); }
+    const m = parseMeasureScript(v);
+    if (typeof m === "string") throw new Error(m);
+    measureSpec = m;
+  }
+  const t = measureTag.html.trim();
   if (!t) throw new Error("ツールのHTMLが空です");
   if (t.length > TOOL_HTML_MAX) throw new Error(`ツールのHTMLが長すぎます（${t.length.toLocaleString("en-US")}文字。${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）`);
   const p = getProject(a.project_id)!;
@@ -1697,6 +1716,7 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
   const undoPlay = replacePlayScript(p.id, t, given);
   const undoAi = replaceAiSpec(p.id, t, aiSpec);
   const undoShared = replaceGateSpec("shared", p.id, t, sharedSpec);
+  const undoMeasure = saveMeasureScript(p.id, t, measureSpec);
   logEvent(p.id, by === "Claude Code" ? "human" : "ai", "dev-upload", `${by} で作ったツール（${(t.length / 1000).toFixed(1)}千文字）を入れました${given ? `。遊ぶ様子の動画の台本（手順${given.steps.length}つ）も入れました` : ""}${aiSpec ? "。AIへの指示も添えました（公開の承認で、人が確かめます）" : ""}${sharedSpec ? "。共有の保存の決まりも添えました（公開の承認で、人が確かめます）" : ""}${pageTexts ? `。紹介ページの文（${pageFieldsText(pageTexts)}）も添えました` : ""}${pageHtml ? `。まわりのページ（${(pageHtml.length / 1000).toFixed(1)}千文字）も添えました` : ""}${newSolution ? "。案件の説明の書き直しも添えました（版ができたら書き換えます）" : ""}`);
   const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null; improve?: { plan?: ImproveCheck }; plan_task_id?: number };
   const instruction = payload.instruction ?? undefined;
@@ -1710,6 +1730,7 @@ export function startDevUpload(approvalId: number, html: string, by = "Claude Co
     undoPlay();
     undoAi();
     undoShared();
+    undoMeasure();
     addApproval(p.id, "dev", a.proposal, `入れたツールの取り込みに失敗しました（${msg}）。同じHTMLを、もう一度ここから入れてください。`, payload);
     throw e;
   });
@@ -3089,7 +3110,12 @@ async function buildAndPublish(p: ProjectRow, projectId: number, instruction: st
   // 「広がる」の新しいツールは、公開の前に、遊んでいる画面で見た目を確かめる（lookCheck.ts。12/8 に運営者が決めた）
   // 目安に足りなければ、1回だけルーティンに直してもらう（チェックの指摘もあれば、下で一緒に返す）。返せない・もう返したときは、見た目では止めずに先へ進む
   const look = looksBeforePublish({ ...p, lp_version: version }) && opts.toolHtml !== undefined ? await whileBuilding(projectId, "遊んでいる画面の見た目を確かめています", () => checkLook(p, version)) : [];
-  if (review.ok && lookToRoutine(projectId, look)) return;
+  // 遊びの物差し: 本物のブラウザで何回も遊ばせ、遊びの型ごとの楽しさが成り立っているかを測る（playMeasure.ts。12/26 に運営者が決めた）
+  // 段1: 足りなければ、見た目の直しと一緒に1回だけルーティンに返す。返せない・もう返したときは、止めずに先へ進む。測れなかった（エラー）ときも止めない
+  const played = looksBeforePublish({ ...p, lp_version: version }) && opts.toolHtml !== undefined
+    ? await whileBuilding(projectId, "遊びの物差しで、何回か遊ばせて測っています", () => measureVersion(projectId, version)).catch((e) => { logEvent(projectId, "system", "measure-error", `遊びの物差しで測れませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)); return [] as string[]; })
+    : [];
+  if (review.ok && lookToRoutine(projectId, look, played)) return;
   // 作ったあとの見直し: 設計書を書いた側（設計書のルーティン）が、出来たツールを遊んで、設計書のとおりかを見る（12/13 に運営者が決めた。designRoutine.ts）
   // 頼んだら、答えが来てから（来なければ時間で）公開の判断に進む（continueAfterReview）。1つの案件で1回だけ
   // 残った指摘が紹介ページの文だけのとき（ツールそのものはチェックを通った）も見直す。紹介ページの文はツールのルーティンでは直らず、

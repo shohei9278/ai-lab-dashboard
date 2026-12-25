@@ -27,6 +27,7 @@ import { wantViews } from "@/lib/assetImages";
 import { RevivePanel } from "./RevivePanel";
 import { RevisionForm } from "./RevisionForm";
 import { ToolTestCard } from "./ToolTestCard";
+import { PlayMeasureCard } from "./PlayMeasureCard";
 import { keyIssues, type ToolTest } from "@/lib/toolTest";
 import { NotifyCard } from "./NotifyCard";
 import { IllustrationControls } from "./IllustrationControls";
@@ -461,6 +462,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           })()}
         />
       )}
+      {owner && isTool && lp?.tool && <PlayMeasureCard projectId={p.id} version={p.lp_version} />}
 
       {/* じっくり案件のツールの画像（素材と見本）。開発待ちがなくても、いつでも入れられる（12/24。#116 で、指示を送って開発のカードを出さないと入れられなかった）。開発待ちがあるときは、そのカードの中の欄を使う（同じ欄を2つ出さない） */}
       {owner && isTool && !!p.deep && !p.demo && !approvals.some((a) => a.kind === "dev") && (
