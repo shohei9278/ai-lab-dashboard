@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
 import { PLAY_CORE_DESIGN, devRequestText } from "../src/lib/loop";
-import { MEASURE_RULE, judgeMeasure, playOnce, measurePlan, measurePlay, measureScriptOf, measureVersion, parseMeasureScript, saveMeasureScript, versionMeasure, type MeasureScript, type RunResult, type Score } from "../src/lib/playMeasure";
+import { MEASURE_RULE, judgeMeasure, measureAllowed, playOnce, measurePlan, measurePlay, measureScriptOf, measureVersion, parseMeasureScript, saveMeasureScript, versionMeasure, type MeasureScript, type RunResult, type Score } from "../src/lib/playMeasure";
 import { lookToRoutine } from "../src/lib/toolRoutine";
 import { takeMeasureScript } from "../lp-site/src/lp/htmlDom";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -49,6 +49,28 @@ test("合否（腕を競う）: 遊び方で分かれる・乱数で変わらな
   // 数のない結果（labScore(null)）は、腕を競う型では足りない（測れなかったにしない。PR #552 の ai-review の指摘）
   const noNum = judgeMeasure(SKILL, [run(0, 1, sc(null, { item: "x" })), run(1, 1, sc(null)), run(2, 1, sc(null)), run(0, 2, sc(null))]);
   assert.deepEqual([byKey(noNum).skill, byKey(noNum)["luck-free"]], [false, false]);
+  // 失敗の回がなく、全回同点（0点・負の数でも）なら「失敗が起きる」は×（PR #552 の ai-review の指摘）
+  assert.equal(byKey(judgeMeasure(SKILL, [run(0, 1, sc(0)), run(1, 1, sc(0)), run(2, 1, sc(0)), run(0, 2, sc(0))])).fail, false);
+  assert.equal(byKey(judgeMeasure(SKILL, [run(0, 1, sc(-5)), run(1, 1, sc(-5)), run(2, 1, sc(-5)), run(0, 2, sc(-5))])).fail, false);
+  assert.equal(byKey(judgeMeasure(SKILL, [run(0, 1, sc(-1)), run(1, 1, sc(-9)), run(2, 1, sc(-4)), run(0, 2, sc(-1))])).fail, true);
+});
+
+test("通してよい通信: 登録した素材の URL そのものと Google Fonts の読み取りだけ", () => {
+  const assets = new Set(["https://x.supabase.co/storage/v1/object/public/lp-images/tool-assets/p1/sky-0123456789.hdr"]);
+  assert.equal(measureAllowed([...assets][0], "GET", assets), true);
+  assert.equal(measureAllowed([...assets][0], "POST", assets), false);
+  assert.equal(measureAllowed("https://x.supabase.co/rest/v1/secret", "GET", assets), false, "同じ置き場の別の場所は通さない");
+  assert.equal(measureAllowed("https://fonts.googleapis.com/css2?family=Noto+Sans+JP", "GET", assets), true);
+  assert.equal(measureAllowed("https://fonts.gstatic.com/s/x.woff2", "GET", assets), true);
+  assert.equal(measureAllowed("https://example.com/", "GET", assets), false);
+});
+
+test("全体の時間: 時間内に全部を遊ばせられなければ「測り終えた」を×で残す", async () => {
+  const slow = async (_h: string, _e: unknown, _st: unknown, seed: number, o: { index: number; name: string }) => { await new Promise((ok) => setTimeout(ok, 1500)); return run(o.index, seed, sc(o.index === 2 ? 1 : 30 - o.index * 10, { fail: o.index === 2 })); };
+  const r = await measurePlay("<p>x</p>", { fonts: false }, SKILL, { play: slow as never, realMs: 6600 });
+  assert.equal(r.checks[0].key, "complete");
+  assert.equal(r.checks[0].ok, false);
+  assert.match(r.checks[0].detail, /4回のうち[1-2]回しか遊ばせられなかった/);
 });
 
 test("合否（運試し・まったり・診断）: 型ごとの楽しさで見る。運で変わるのは良いこと", () => {
@@ -67,8 +89,10 @@ test("合否（運試し・まったり・診断）: 型ごとの楽しさで見
   assert.equal(byKey(judgeMeasure(C, [run(0, 1, sc(1, { item: "石" })), run(0, 2, sc(2, { item: "石" })), run(0, 3, sc(3, { item: "石" }))])).vary, false);
   assert.equal(byKey(judgeMeasure(C, [run(0, 1, sc(1)), run(0, 2, sc(2)), run(0, 3, sc(3))])).vary, false);
   const G: MeasureScript = { ...SKILL, kind: "guess" };
-  const guess = judgeMeasure(G, [run(0, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(1, 1, sc(null, { item: "犬タイプ" }), { shared: true }), run(2, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(0, 2, sc(null, { item: "猫タイプ" }))]);
+  const guess = judgeMeasure(G, [run(0, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(1, 1, sc(null, { item: "犬タイプ" }), { shared: true }), run(2, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(0, 2, sc(null, { item: "猫タイプ" }), { shared: true })]);
   assert.deepEqual(byKey(guess), { result: true, wait: true, vary: true, share: true });
+  // 乱数を変えた回だけ一文が出ないものも×（結果が出た全部の回で見る。PR #552 の ai-review の指摘）
+  assert.equal(byKey(judgeMeasure(G, [run(0, 1, sc(null, { item: "a" }), { shared: true }), run(1, 1, sc(null, { item: "b" }), { shared: true }), run(2, 1, sc(null, { item: "a" }), { shared: true }), run(0, 2, sc(null, { item: "a" }))])).share, false);
   // 一部の結果でしか一文が出ないものは×
   assert.equal(byKey(judgeMeasure(G, [run(0, 1, sc(null, { item: "a" }), { shared: true }), run(1, 1, sc(null, { item: "b" })), run(2, 1, sc(null, { item: "a" }), { shared: true })])).share, false);
 });
@@ -109,6 +133,17 @@ fetch("https://example.com/").then(function(){o.textContent+="通信できた"},
   const hang = `<button>押す</button><script>document.querySelector("button").onclick=function(){setTimeout(function(){for(;;){}},100)}</script>`;
   const h = await playOnce(hang, { fonts: false }, [click("押す") as never], 1, { index: 0, name: "押す", realMs: 8000 });
   assert.match(h.error ?? "", /時間内に終わらなかった（実時間8秒）/);
+  // 台本を最後まで遊べなかった回は、途中の数を結果にしない（PR #552 の ai-review の指摘）
+  const early = `<button>押す</button><script>document.querySelector("button").onclick=function(){window.labScore(5)}</script>`;
+  const e = await playOnce(early, { fonts: false }, [click("押す") as never, click("ない") as never], 1, { index: 0, name: "途中まで" });
+  assert.equal(e.scores.length, 1);
+  assert.equal(e.result, null);
+  assert.match(e.error ?? "", /「ない」が見つかりませんでした/);
+  // 結果の一文は、結果の数より後に出たものだけを数える（結果の前の案内文は数えない）
+  const before = `<button>答える</button><script>document.querySelector("button").onclick=function(){window.labShare("答えてね");window.labScore(null,{item:"猫"})}</script>`;
+  const after = before.replace(`window.labShare("答えてね");window.labScore(null,{item:"猫"})`, `window.labScore(null,{item:"猫"});window.labShare("あなたは猫タイプ")`);
+  assert.equal((await playOnce(before, { fonts: false }, [click("答える") as never], 1, { index: 0, name: "前" })).shared, false);
+  assert.equal((await playOnce(after, { fonts: false }, [click("答える") as never], 1, { index: 0, name: "後" })).shared, true);
 });
 
 const addSpread = (html: string) => {

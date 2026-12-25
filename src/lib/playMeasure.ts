@@ -77,6 +77,18 @@ export function measureScriptOf(projectId: number, html: string): MeasureScript 
 
 // ---- 1回遊ばせる ----
 
+// 遊ばせている間に通してよい通信: 登録した素材の URL そのもの（GET）と、Google Fonts の読み取り（GET）
+export function measureAllowed(url: string, method: string, assetUrls: Set<string>): boolean {
+  if (method !== "GET") return false;
+  if (assetUrls.has(url)) return true;
+  try {
+    const x = new URL(url);
+    return (x.origin === "https://fonts.googleapis.com" && x.pathname.startsWith("/css")) || x.origin === "https://fonts.gstatic.com";
+  } catch {
+    return false;
+  }
+}
+
 export type Score = { v: number | null; fail: boolean; item?: string; rare?: number; better?: "low"; at: number };
 export type RunResult = { index: number; run: string; seed: number; scores: Score[]; result: Score | null; waitMs: number | null; responds: number[]; shared: boolean; error?: string; skipped?: boolean };
 export type ToolEnv = { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles };
@@ -97,15 +109,19 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
   const watchdog = setTimeout(() => { timedOut = true; void browser.close().catch(() => undefined); }, o.realMs ?? RUN_REAL_MS);
   try {
     const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "ja-JP", hasTouch: true });
-    // 外への通信は止める（素材の置き場と、文字の形の読み込みだけ通す。公開サイトの枠の決まりと同じく、ツールは外とつながない。PR #552 の ai-review の指摘）
-    const allowed = new Set([...Object.values(env.images ?? {}), ...Object.values(env.files ?? {})].flatMap((u) => { try { return [new URL(u).origin]; } catch { return []; } }));
-    await ctx.route("**/*", (route) => {
-      const u = route.request().url();
+    // 外への通信は止める。通すのは、登録した素材の URL そのものと、文字の形の読み込み（Google Fonts）の読み取り（GET）だけ。転送（リダイレクト）は通さない
+    // WebSocket も止める（公開サイトの枠の決まりと同じく、ツールは外とつながない。PR #552 の ai-review の指摘）
+    const assetUrls = new Set([...Object.values(env.images ?? {}), ...Object.values(env.files ?? {})]);
+    await ctx.route("**/*", async (route) => {
+      const req = route.request();
+      const u = req.url();
       if (u.startsWith("data:") || u.startsWith("blob:") || u.startsWith("about:")) return route.continue();
-      let origin = "";
-      try { origin = new URL(u).origin; } catch {}
-      return allowed.has(origin) || origin === "https://fonts.googleapis.com" || origin === "https://fonts.gstatic.com" ? route.continue() : route.abort();
+      if (!measureAllowed(u, req.method(), assetUrls)) return route.abort();
+      const res = await route.fetch({ maxRedirects: 0 }).catch(() => null);
+      if (!res || (res.status() >= 300 && res.status() < 400)) return route.abort();
+      return route.fulfill({ response: res });
     });
+    await ctx.routeWebSocket(/.*/, (ws) => ws.close());
     const page = await ctx.newPage();
     // 時計は止めて、こちらで進める（端末の速さに左右されない・同じ操作なら同じ時間）
     const t0 = Date.parse(`${new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)}T12:00:00+09:00`);
@@ -126,7 +142,8 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
     for (const s of steps) {
       if (s.do === "wait") { await tick(s.ms ?? 800); continue; }
       const el = await find(frame, s, 1500, tick);
-      if (!el) return { ...out, ...(await collect(page, out, lastInput)), error: `「${s.target}」が見つかりませんでした` };
+      // 台本を最後まで遊べなかった回は、それまでの数を記録に残すが、結果にはしない（PR #552 の ai-review の指摘）
+      if (!el) return { ...out, ...(await collect(page, out, lastInput)), result: null, waitMs: null, shared: false, error: `「${s.target}」が見つかりませんでした` };
       const before = o.watchResponse ? await shot() : null;
       // 待ち時間の起点は、操作を入れた時刻（画面の変化を見るための待ちは含めない。PR #552 の ai-review の指摘）
       if (s.do === "fill") { lastInput = await now(); await el.fill(s.value ?? "", { timeout: 2000 }); }
@@ -152,14 +169,16 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
 
 async function collect(page: Page, out: RunResult, lastInput: number): Promise<Pick<RunResult, "scores" | "result" | "waitMs" | "shared">> {
   const m = await page.evaluate(() => (window as unknown as { __m: { k: string; d: Record<string, unknown>; at: number }[] }).__m).catch(() => []);
-  const scores: Score[] = m.filter((x) => x.k === "score").map((x) => ({
+  const idx = new Map<Score, number>();
+  const scores: Score[] = m.flatMap((x, i) => (x.k === "score" ? [{ x, i }] : [])).map(({ x, i }) => { const sc: Score = {
     v: typeof x.d.v === "number" ? x.d.v : null, fail: x.d.fail === true, at: x.at,
     ...(typeof x.d.item === "string" ? { item: x.d.item } : {}), ...(typeof x.d.rare === "number" ? { rare: x.d.rare } : {}), ...(x.d.better === "low" ? { better: "low" as const } : {}),
-  }));
+  }; idx.set(sc, i); return sc; });
   // その回の結果は、最後の操作から RESULT_WAIT_MS 以内に来た最初の数。待ち時間も同じ数から測る（途中経過の数・遅れて来た数を結果にしない。PR #552 の ai-review の指摘）
   const result = scores.find((s) => s.at >= lastInput && s.at - lastInput <= RESULT_WAIT_MS) ?? null;
-  // 結果の一文は、結果が出たあと（最後の操作のあと）に、空でない文が出たときだけ数える（始めの画面の紹介文などは数えない）
-  const shared = !!result && m.some((x) => x.k === "share-text" && x.at >= lastInput && typeof x.d.text === "string" && x.d.text.trim().length > 0);
+  // 結果の一文は、採用した結果の数より後に届いた、空でない文だけを数える（受け取った順で見る。始めの画面の紹介文・結果の前の案内文は数えない。PR #552 の ai-review の指摘）
+  const after = result ? idx.get(result)! : Infinity;
+  const shared = !!result && m.some((x, i) => i > after && x.k === "share-text" && typeof x.d.text === "string" && x.d.text.trim().length > 0);
   return { scores, result, waitMs: result ? result.at - lastInput : null, shared: out.shared || shared };
 }
 
@@ -241,8 +260,9 @@ export function judgeMeasure(s: MeasureScript, runs: RunResult[]): Check[] {
     const [a, b] = [seeded.find((r) => r.seed === 1)?.result?.v, seeded.find((r) => r.seed !== 1)?.result?.v];
     const seededNoNumber = seeded.some((r) => r.result && typeof r.result.v !== "number");
     checks.push({ key: "luck-free", label: "運で決まらない", ok: seededNoNumber ? false : typeof a === "number" && typeof b === "number" ? near(a, b) : null, detail: `同じ遊び方（${s.runs[0].name}）で乱数だけ変えた2回: ${fmt(seeded.find((r) => r.seed === 1)?.result ?? null)} と ${fmt(seeded.find((r) => r.seed !== 1)?.result ?? null)}（ずれ${SAME_TOLERANCE * 100}％まで）` });
-    const low = base.some((r) => r.result?.better === "low");
-    const fail = base.some((r) => r.result?.fail) || (vals.length >= 2 && (low ? Math.max(...vals) >= 2 * Math.min(...vals) : Math.min(...vals) <= Math.max(...vals) / 2));
+    // 失敗の回がなければ、いちばん良い回といちばん悪い回の差が、大きい方の値の半分以上あるか（全回同点・0点・負の数でも、差がなければ○にしない。PR #552 の ai-review の指摘）
+    const gap = vals.length >= 2 ? Math.max(...vals) - Math.min(...vals) : 0;
+    const fail = base.some((r) => r.result?.fail) || (gap > 0 && gap >= 0.5 * Math.max(Math.abs(Math.max(...vals)), Math.abs(Math.min(...vals))));
     checks.push({ key: "fail", label: "失敗が起きる", ok: vals.length < 2 && !base.some((r) => r.result?.fail) ? null : fail, detail: fail ? "失敗の回か、いちばん良い回の半分以下の回があった" : "どの遊び方でも、失敗も大きな差も出なかった（下手に遊んでも結果が良すぎる）" });
   }
   if (s.kind === "luck" || s.kind === "chill") {
@@ -261,7 +281,7 @@ export function judgeMeasure(s: MeasureScript, runs: RunResult[]): Check[] {
     const outs = new Set(base.map((r) => outcome(r.result)).filter(Boolean));
     checks.push({ key: "vary", label: "答えで結果が変わる", ok: base.filter((r) => r.result).length < 2 ? null : outs.size >= 2, detail: `答え方を変えた${base.length}回の結果: ${base.map((r) => `${r.run} ${fmt(r.result)}`).join("・")}` });
     // 結果が出た回のどれでも、結果のあとに空でない一文（labShare）が出ていること（一部の結果でしか出ないものは足りない）
-    const withResult = base.filter((r) => r.result);
+    const withResult = runs.filter((r) => r.result);
     const sharedN = withResult.filter((r) => r.shared).length;
     checks.push({ key: "share", label: "結果を人に見せられる", ok: withResult.length ? sharedN === withResult.length : null, detail: `結果が出た${withResult.length}回のうち${sharedN}回で、結果のあとに結果の一文（labShare）が出た` });
   }
@@ -277,15 +297,19 @@ export async function measurePlay(html: string, env: ToolEnv, s: MeasureScript, 
   const play = o.play ?? playOnce;
   const runs: RunResult[] = [];
   const deadline = Date.now() + (o.realMs ?? MEASURE_REAL_MS);
-  for (const p of measurePlan(s)) {
-    // 全体の実時間の上限を過ぎたら、残りは遊ばせない（測れた分で見る）
-    if (Date.now() > deadline) break;
+  const plan = measurePlan(s);
+  for (const p of plan) {
+    // 全体の実時間の上限: 各回には、残り時間と1回の上限の短い方を割り当てる（ブラウザを開く所から閉じるまで。PR #552 の ai-review の指摘）
+    const left = deadline - Date.now();
+    if (left < 5_000) break;
     const r = s.runs[p.run];
-    runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse }));
+    runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse, realMs: Math.min(RUN_REAL_MS, left) }));
   }
   // ブラウザを開けなかった（テストの環境など）ときは、合否を付けない
   if (runs.every((r) => r.skipped)) return { kind: s.kind, mix: s.mix, checks: [], runs, issues: [], at: new Date().toISOString() };
   const checks = judgeMeasure(s, runs);
+  // 時間内に全部を遊ばせられなかったときは、全部○と区別できるよう「測り終えていない」を×で残す
+  if (runs.length < plan.length) checks.unshift({ key: "complete", label: "測り終えた", ok: false, detail: `時間内（実時間${Math.round((o.realMs ?? MEASURE_REAL_MS) / 60_000)}分）に、${plan.length}回のうち${runs.length}回しか遊ばせられなかった（重すぎるか、止まりがち）` });
   return { kind: s.kind, mix: s.mix, checks, runs, issues: measureIssues({ kind: s.kind, checks }), at: new Date().toISOString() };
 }
 
