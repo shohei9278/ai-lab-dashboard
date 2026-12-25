@@ -35,6 +35,7 @@ import { autoDataRoutine } from "./dataRoutine";
 import { autoDesignRoutine } from "./designRoutine";
 import { autoSelectRoutine } from "./selectRoutine";
 import { autoToolRoutine } from "./toolRoutine";
+import { autoPracticeRoutine } from "./practice";
 import { notifyLongWaits } from "./waits";
 import { runHallOfFame } from "./hallOfFame";
 
@@ -247,6 +248,8 @@ async function tickNow() {
   void generateWantedAssets().catch((e) => logEvent(null, "system", "asset-want", `頼まれた画像を作る処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 開発待ちのツールを、設定の数の範囲でルーティンに頼む
   await autoToolRoutine().catch((e) => logEvent(null, "system", "tool-routine-error", `ツールを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // 見た目の練習も、本番の開発待ちがないときに、ツールを作るルーティンに頼む（practice.ts。1日に頼む数は設定で決める）
+  await autoPracticeRoutine().catch((e) => logEvent(null, "system", "practice-routine-error", `見た目の練習をルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // じっくり案件のデータも、クラウドの Claude Code に頼む（dataRoutine.ts）
   await autoDataRoutine().catch((e) => logEvent(null, "system", "data-routine-error", `データを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   await autoDesignRoutine().catch((e) => logEvent(null, "system", "design-routine-error", `設計書を書くルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));

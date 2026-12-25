@@ -26,6 +26,8 @@ export async function proxy(req: NextRequest) {
   if (pathname.startsWith("/api/data-jobs/") && method === "POST" && (req.headers.get("authorization") ?? "").startsWith("Bearer ")) return pass("guest");
   // 設計書を書くルーティンの入口も同じ（合言葉は /api/design-jobs で確かめる）
   if (pathname.startsWith("/api/design-jobs/") && method === "POST" && (req.headers.get("authorization") ?? "").startsWith("Bearer ")) return pass("guest");
+  // 見た目の練習の入口も同じ（ツールを作るルーティンが使う。合言葉は /api/practice-jobs で確かめる）
+  if (pathname.startsWith("/api/practice-jobs/") && method === "POST" && (req.headers.get("authorization") ?? "").startsWith("Bearer ")) return pass("guest");
   // 案を選ぶルーティンの入口も同じ（合言葉は /api/select-jobs で確かめる）
   if (pathname.startsWith("/api/select-jobs/") && method === "POST" && (req.headers.get("authorization") ?? "").startsWith("Bearer ")) return pass("guest");
   // コードの見直しのルーティンの入口と、提案箱のルーティンが見送る入口も同じ（合言葉が正しいかは、それぞれの入口で確かめる）
@@ -35,7 +37,8 @@ export async function proxy(req: NextRequest) {
   }
   // 開くだけで登録が走るページ（ブックマークレットの窓）と、他人のサイトの画面は、来た人には出さない
   if (pathname === "/refs/add" || pathname === "/viral/add") return NextResponse.redirect(new URL("/login", req.url));
-  if (pathname.startsWith("/api/refs/") || pathname.startsWith("/api/game-refs/")) return new NextResponse("公開中のデモでは表示しません", { status: 403 });
+  // 練習の見本（運営者が入れた、公開しない画像）と、練習の見本のページも出さない
+  if (pathname.startsWith("/api/refs/") || pathname.startsWith("/api/game-refs/") || pathname.startsWith("/api/practice/")) return new NextResponse("公開中のデモでは表示しません", { status: 403 });
   return pass("guest");
 }
 

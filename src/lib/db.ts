@@ -896,6 +896,61 @@ CREATE TABLE IF NOT EXISTS material_seen (
   n INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (kind, item_id, scene)
 );
+-- 見た目の練習（practice.ts。docs/design-practice-routine.md）。苦手な質感を、本番の外で練習する
+-- status: waiting（練習待ち。comment があればやり直し）/ judging（結果が入り、運営者の判断待ち）/ passed（合格）/ stopped（やめた）
+CREATE TABLE IF NOT EXISTS practice_topics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  name TEXT NOT NULL,
+  goal TEXT NOT NULL,
+  part TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'waiting',
+  comment TEXT,
+  stop_reason TEXT,
+  routine_at TEXT,
+  routine_url TEXT,
+  routine_tries INTEGER NOT NULL DEFAULT 0
+);
+-- お題の見本の画像（公開しない。dataDir("practice", "t<番号>") に置く）
+CREATE TABLE IF NOT EXISTS practice_refs (
+  topic_id INTEGER NOT NULL REFERENCES practice_topics(id),
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  file TEXT NOT NULL,
+  note TEXT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (topic_id, name)
+);
+-- 練習の結果（作る側が入れた見本のページ・撮った画面・作り方の要点・回ごとの気づき、AI の判定と運営者の判断）
+CREATE TABLE IF NOT EXISTS practice_results (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  topic_id INTEGER NOT NULL REFERENCES practice_topics(id),
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  html TEXT NOT NULL,
+  shots TEXT NOT NULL,
+  recipe TEXT NOT NULL,
+  rounds TEXT NOT NULL,
+  judge INTEGER,
+  judge_note TEXT,
+  judge_error TEXT,
+  decision TEXT,
+  comment TEXT,
+  decided_at TEXT
+);
+-- 部品集（運営者が合格にした練習の作り方）。同じ名前を上書きしても、前の版は残す
+CREATE TABLE IF NOT EXISTS parts (
+  name TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  use TEXT NOT NULL,
+  recipe TEXT NOT NULL,
+  html TEXT NOT NULL,
+  shots TEXT NOT NULL,
+  topic_id INTEGER NOT NULL,
+  result_id INTEGER NOT NULL,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (name, version)
+);
 `;
 
 const g = globalThis as unknown as { __aiLabDb?: Database.Database; __aiLabSchema?: string };
@@ -1350,6 +1405,8 @@ export type Settings = {
   assetImagesAuto: boolean;
   assetImagesPerProject: number;
   assetImagesPerDay: number;
+  // 見た目の練習を、ツールを作るルーティンに1日（24時間）に頼む数（practice.ts。初めは1。開発待ちを先に頼む）
+  practicePerDay: number;
   toolRoutineNormal: boolean; // 通常案件のツールもじっくり案件として作り、朝の計画・判断からのツールの自動の改善をルーティンに頼むか。オフでも、ツールのコードは AI に書かせず開発待ちにする（12/15 に運営者が決めた。loop.ts の prepareLp・improveFromJudge） // 公開の前のチェックで止まったツールを、ルーティンに直してもらうか（toolRoutine.ts の heldToRoutine）
   // アイデア出しのねらいの配分（重み。0〜10）。広がる・役に立つ・また来てもらう・需要を確かめる
   aimSpread: number;
@@ -1513,6 +1570,7 @@ const DEFAULTS: Settings = {
   assetImagesAuto: true,
   assetImagesPerProject: 20,
   assetImagesPerDay: 40,
+  practicePerDay: 1,
   toolRoutineNormal: true,
   needsWaitMax: 5,
   aimSpread: 4,

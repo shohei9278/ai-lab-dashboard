@@ -375,7 +375,7 @@ function toJpeg(b: Buffer, edge: number, q: number): Promise<Buffer> {
     child.stdin.end(b);
   });
 }
-async function visionJpeg(b: Buffer): Promise<Buffer> {
+export async function visionJpeg(b: Buffer): Promise<Buffer> {
   const first = await toJpeg(b, 1568, 3);
   return first.length <= VISION_ONE ? first : toJpeg(b, 1024, 6);
 }

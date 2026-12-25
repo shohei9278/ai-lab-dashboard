@@ -1,4 +1,5 @@
 import { itchIdeaText } from "./itchGames";
+import { listParts, partsIndexText } from "./parts";
 import { gameRefContent, gameRefImages, gameRefNotes, gameRefsDesignText, gameRefsFor } from "./gameRefs";
 import { sliceText } from "./wellFormed";
 import { markSeen } from "./materials";
@@ -1327,7 +1328,9 @@ ${BIG_THING_RULE}
 - missing: 使える作り方では出せない real と、出すのに要るもの（例: 毛並みの写真・本物の音の録音）。なければ空の文字
 ${FORM_NAME_DESIGN}
 ${SPOT_DESIGN}
-使えるライブラリ（外から読み込まず、ページが埋め込む。使うなら how に名前を書く）: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].use}）`).join(" / ")}`;
+使えるライブラリ（外から読み込まず、ページが埋め込む。使うなら how に名前を書く）: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].use}）`).join(" / ")}${partsDesignLine()}`;
+// 部品集（見た目の練習で、運営者が合格にした作り方。parts.ts）を、設計書を書く側にも渡す。how で使う部品を選ばせる（部品がなければ何も足さない）
+const partsDesignLine = () => { const t = listParts(); return t.length ? `\n部品集（見た目の練習で、写真の見本に届いた作り方。作る側が中身を読んで作品に組み込む）: ${t.map((x) => `${x.name}（${x.use}）`).join(" / ")}。how で、使う部品があれば名前を書く` : ""; };
 
 // 設計書を書く AI に、話題作の画像と一緒に渡す断り（まねさせない。題材をまねさせない決まりは viralRefText と同じ）
 export const REF_DESIGN_NOTE = "ここから下の画像は、アイデアを出したときに切り口を借りた、Xで伸びた作品の投稿の画像（参考）。仕上がりの水準（質感・動きの細かさ・画面の作り込み）を知るためだけに見る。題材・絵柄・配色・配置・キャラクター・文言はまねしない。設計書の「演出・手ざわり」と「作り込むところ」で、この水準に届くように書く（届かない所は、そう書く）";
@@ -1542,6 +1545,8 @@ export function devRequestText(projectId: number, design: string, instruction: s
     devPrototype(projectId) ? "## 試作\n設計書を書いたルーティンが、売りの瞬間を確かめた小さな試作の HTML があります（ルーティンは開発待ちの ?file=prototype で読めます。手元の Claude Code では、案件の画面からは取れません）。そのまま使わず、確かめ済みの部品（計算の式・描き方・物理の決め方など）として読み、ツールの作りに合わせて書き直す" : "",
     `## データ\n${dataNote}`,
     `## 画像（素材と見本）\n${imagesNote(projectId, routine)}`,
+    // 部品集（見た目の練習で、運営者が合格にした作り方。docs/design-practice-routine.md）
+    (() => { const t = partsIndexText(routine ? "`GET $LAB_DASHBOARD_URL/api/tool-jobs/<番号>?file=part&name=名前` で取れます" : "ダッシュボードの「部品集」の画面で見られます"); return t ? `## 部品集（見た目の練習で、写真の見本に届いた作り方）\n${t}` : ""; })(),
     needsNote(p) ? `## 人が用意したもの（人の作業待ちで「済み」にしたもの）\n${needsNote(p)}\n素材の場所・使い方など、ここに書いていないことは、作る前に運営者に聞く。` : "",
     `## 作るときの決まり（AIが書くときと同じ。ただし Claude Code で作るときは、コードの長さは${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）\n${rules}`,
     lookGuide(p) ? `## 見た目と演出の目安\n${lookGuide(p)}\n入れたあと、公開の前に、遊んでいる画面（動画の台本で録画したコマ）を AI が見て、設計書の「売りの瞬間」の確かめと、画面の使い方を見る。足りなければ、1回だけ直しを頼む。動画の台本は、売りの瞬間が映るように書く。${playExamplesText(p)}` : "",

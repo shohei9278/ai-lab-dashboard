@@ -6,6 +6,7 @@ import { toolHtmlForFix } from "@/lib/toolAi";
 import { toolPageOf } from "@/lib/toolPage";
 import { toolHashOf } from "@/lib/routineVideo";
 import { assetsResponse } from "@/lib/toolAssets";
+import { partResponse } from "@/lib/parts";
 import { WantClosedError, approvalWants, generateWantedAssets, routineWants } from "@/lib/assetImages";
 
 // 案件のツールを作るルーティン（クラウドの Claude Code）専用の入口（toolRoutine.ts・docs/routine-tool-build.md）
@@ -34,6 +35,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   // 素材と見本の一覧（?file=assets）と、画像そのもの（?file=asset&name=名前）。作る側が目で見てから作る（docs/design-tool-assets-2.md）
   const assets = await assetsResponse(p.id, url);
   if (assets) return assets;
+  // 部品集の部品（?file=part&name=名前。見た目の練習で、運営者が合格にした作り方。parts.ts）
+  const part = partResponse(url);
+  if (part) return part;
   if (file === "request") {
     const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null };
     return text(devRequestText(p.id, payload.design ?? "", payload.instruction ?? null, true));

@@ -17,6 +17,7 @@ import { startToolRoutine } from "@/lib/toolRoutine";
 import { setGuestHidden } from "@/lib/guestHidden";
 import { HIT_CORE_MAX, coreEditBlock, setHitCore } from "@/lib/hitSeries";
 import { isHitProject } from "@/lib/loop";
+import { addTopicRef, copyRefsFromProject, createTopic, decidePractice, removeTopicRef, reopenPractice, seedFirstTopics, startPracticeRoutine } from "@/lib/practice";
 
 // 長くかかる操作（アイデア会議・毎日の自動実行・遊ぶ様子の動画）は、受け付けたらすぐ返し、裏で進める
 // 会議の前にXの検索も入るので、1回の通信で終わるまで待つと途中で切れ、画面に「通信に失敗しました」と出るため。進み具合はライブと経過で見る
@@ -173,6 +174,27 @@ export async function POST(req: Request) {
         background(p.id, "画像を作り直す", generateWantedAssets().then(() => undefined));
         return NextResponse.json({ ok: true });
       }
+      // 見た目の練習（practice.ts）: お題を立てる・見本を入れる/外す/案件から写す・いま頼む・合格/やり直し/やめた・もう一度練習する
+      case "practice-create":
+        return NextResponse.json({ ok: true, id: createTopic(body) });
+      case "practice-seed":
+        return NextResponse.json({ ok: true, ...(await seedFirstTopics()) });
+      case "practice-ref":
+        addTopicRef(Number(body.topicId), typeof body.name === "string" ? body.name : "", Buffer.from(typeof body.data === "string" ? body.data : "", "base64"), body.note);
+        return NextResponse.json({ ok: true });
+      case "practice-ref-remove":
+        removeTopicRef(Number(body.topicId), typeof body.name === "string" ? body.name : "");
+        return NextResponse.json({ ok: true });
+      case "practice-copy-refs":
+        return NextResponse.json({ ok: true, ...(await copyRefsFromProject(Number(body.topicId), Number(body.projectId))) });
+      case "practice-start":
+        return NextResponse.json({ ok: true, sessionUrl: await startPracticeRoutine(Number(body.topicId), { manual: true }) });
+      case "practice-decide":
+        decidePractice(Number(body.resultId), { decision: body.decision, comment: body.comment, use: body.use });
+        return NextResponse.json({ ok: true });
+      case "practice-reopen":
+        reopenPractice(Number(body.topicId), body.comment);
+        return NextResponse.json({ ok: true });
       case "tool-asset-remove":
         removeToolAsset(requireProject(body).id, typeof body.name === "string" ? body.name : "");
         return NextResponse.json({ ok: true });

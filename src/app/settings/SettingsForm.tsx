@@ -234,6 +234,9 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <Field label="1つの案件で作る画像の上限" note="作り直しも数えます。0 で作りません。"><input type="number" min={0} max={100} {...num("assetImagesPerProject")} className={input} /></Field>
             <Field label="1日（24時間）に作る画像の上限" note="全部の案件で数えます。0 で作りません。"><input type="number" min={0} max={200} {...num("assetImagesPerDay")} className={input} /></Field>
           </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="練習を1日に頼む数" note="見た目の練習（苦手な質感の練習）を、ツールを作るルーティンに頼む数です。本番の開発待ちがあるときは、そちらを先に頼みます。手で頼んだ分も数えます。0 で自動では頼みません。"><input type="number" min={0} max={5} {...num("practicePerDay")} className={input} /></Field>
+          </div>
         </div>
         <div className="space-y-2 border-t border-line pt-3">
           <h3 className="text-sm font-bold">ねらいの配分</h3>
