@@ -446,7 +446,8 @@ async function startSelectRoutine(j: SelectJob, now: number, fetchImpl?: Fetch):
 
 const jobsIn = (status: SelectJob["status"]) => db().prepare("SELECT * FROM select_jobs WHERE status = ? ORDER BY id").all(status) as SelectJob[];
 // 選考が待っている・作業中か（棚を読む仕事 playReads.ts は、選考を先にするため、このときは頼まない）
-export const selectBusy = (now = Date.now()): boolean => jobsIn("waiting").length > 0 || routineBusy(now);
+// 終わった選考（選び終えた・3社の点で選んだ）は数えない（選考の起動の間隔を守る routineBusy とは分ける。PR #541 の ai-review の指摘）
+export const selectBusy = (): boolean => jobsIn("waiting").length > 0;
 const routineBusy = (now: number) => (db().prepare("SELECT routine_at FROM select_jobs WHERE routine_at IS NOT NULL").all() as { routine_at: string }[]).some((r) => now - atMs(r.routine_at) < WORK_MS);
 
 // 見回りから呼ぶ: 選び終えたものを案件にし、同時に1件・1日 SELECT_ROUTINE_PER_DAY 件まで頼む

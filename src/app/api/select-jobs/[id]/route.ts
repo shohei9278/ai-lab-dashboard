@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { dataTokenOk } from "@/lib/dataRoutine";
 import { getSettings } from "@/lib/db";
 import { SelectJobGone, SelectPaused, finishSelectJobs, selectJob, selectJobOk, selectRequestText, submitRoutineSelect } from "@/lib/selectRoutine";
-import { PLAY_ID, PlayReadGone, playJob, playRequestText, submitPlayRead } from "@/lib/playReads";
+import { PLAY_ID, PlayReadGone, PlayReadPaused, playJob, playRequestText, submitPlayRead } from "@/lib/playReads";
 
 // 案を選ぶルーティン（クラウドの Claude Code）専用の入口（selectRoutine.ts・docs/routine-select-build.md）
 // 番号の頭に r が付いたもの（r<見本の番号>）は、同じルーティンに頼んだ「遊びの作りの棚」の仕事（playReads.ts。保存してある指示を変えずに使うため、同じ入口で受ける）
@@ -86,6 +86,7 @@ async function playPost(id: string, req: Request): Promise<Response> {
     return NextResponse.json({ accepted: true, ...submitPlayRead(r, body) }, { status: 202 });
   } catch (e) {
     if (e instanceof PlayReadGone) return NextResponse.json({ error: e.message }, { status: 404 });
+    if (e instanceof PlayReadPaused) return NextResponse.json({ error: e.message }, { status: 503 });
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
   }
 }

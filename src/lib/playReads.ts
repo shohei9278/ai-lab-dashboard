@@ -98,7 +98,7 @@ export async function startPlayRead(refId: number, opts: { manual?: boolean; fet
   const r = rowOf(refId);
   if (!r || !playReadable(r)) throw new Error("遊びの作りを読める見本ではありません（取り込めた、運営者が送った見本・伸びた投稿・itch.io のもので、URL があるものだけ）");
   // 手で押したときも自動のときも、選考を先にし、ほかの見本を読んでいる間は重ねて頼まない（同じルーティンに仕事を重ねない。PR #541 の ai-review の指摘）
-  if (selectBusy(now)) throw new Error("アイデア会議の選考が待っているか作業中です。選考が終わってから頼めます");
+  if (selectBusy()) throw new Error("アイデア会議の選考が待っているか作業中です。選考が終わってから頼めます");
   if (playsWorking(now).some((w) => w.id !== refId)) throw new Error("ほかの見本の遊びの作りを読んでいる途中です。終わってから頼めます");
   if (r.play_routine_at && now - atMs(r.play_routine_at) < RETRY_MS && r.play_status === "waiting") throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
   const key = crypto.randomBytes(24).toString("hex");
@@ -131,7 +131,7 @@ export async function autoPlayRead(opts: { fetchImpl?: Fetch; now?: number } = {
   for (const r of db().prepare("SELECT * FROM game_refs WHERE play_status = 'waiting' AND play_tries >= ?").all(PLAY_READ_TRIES) as Row[]) {
     if (!playWorking(r, now)) db().prepare("UPDATE game_refs SET play_status = 'failed', play_key = NULL, play_note = ? WHERE id = ? AND play_status = 'waiting'").run(`ルーティンに${r.play_tries}回頼みましたが、入りませんでした`, r.id);
   }
-  if (!selectRoutineOn() || s.playReadsPerDay <= 0 || selectBusy(now)) return 0;
+  if (!selectRoutineOn() || s.playReadsPerDay <= 0 || selectBusy()) return 0;
   if ((db().prepare("SELECT play_status, play_routine_at FROM game_refs WHERE play_status = 'waiting'").all() as Row[]).some((r) => playWorking(r, now))) return 0;
   if (firedSince(now) >= s.playReadsPerDay) return 0;
   const next = playQueue(now)[0];
@@ -180,7 +180,10 @@ const gameUrl = (v: unknown): string | null => {
 };
 
 // 結果を入れる（読めた / 遊べない）。形が違えば理由を投げる（入れ直せる）
+export class PlayReadPaused extends Error { constructor() { super("緊急停止中です。依頼は消えていません。しばらくしてから入れ直してください"); } }
 export function submitPlayRead(r: Row, body: unknown): { status: "ok" | "skip" } {
+  // 本文を受け取っている間に緊急停止に入ったときも、依頼と合い札を残して断る（PR #541 の ai-review の指摘）
+  if (getSettings().killSwitch) throw new PlayReadPaused();
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("JSON のオブジェクトで送ってください");
   const b = body as Record<string, unknown>;
   const url = gameUrl(b.game_url);
@@ -188,8 +191,9 @@ export function submitPlayRead(r: Row, body: unknown): { status: "ok" | "skip" }
     const why = oneLine(b.skip, 300);
     if (!why) throw new Error("skip には、遊べない・読めない理由を書いてください");
     // 見つけたページの URL は理由に添える（前に読めた作りの「読んだページ」は書き換えない。PR #541 の ai-review の指摘）
+    // 理由だけを短くし、確かめた URL は切らずに残す（PR #541 の ai-review の指摘）
     const note = url ? `${why}（${url}）` : why;
-    const done = db().prepare("UPDATE game_refs SET play_status = 'skip', play_note = ?, play_key = NULL WHERE id = ? AND play_status = 'waiting' AND play_key = ?").run(note.slice(0, 600), r.id, r.play_key).changes;
+    const done = db().prepare("UPDATE game_refs SET play_status = 'skip', play_note = ?, play_key = NULL WHERE id = ? AND play_status = 'waiting' AND play_key = ?").run(note, r.id, r.play_key).changes;
     if (!done) throw new PlayReadGone();
     logEvent(null, "ai", "play-read", `ゲームの見本 #${r.id} の遊びの作りは、読みませんでした: ${why.slice(0, 120)}`);
     return { status: "skip" };

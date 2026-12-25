@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { GET, POST } from "../src/app/api/select-jobs/[id]/route";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { PLAY_READ_TRIES, autoPlayRead, playQueue, playView, playsWorking, startPlayRead } from "../src/lib/playReads";
+import { PLAY_READ_TRIES, PlayReadPaused, autoPlayRead, submitPlayRead, playJob, playQueue, playView, playsWorking, startPlayRead } from "../src/lib/playReads";
 import { playReadOf } from "../src/lib/playReadText";
 import { gameRefNotes, gameRefsDesignText } from "../src/lib/gameRefs";
 import { autoSelectRoutine, queueSelectJob } from "../src/lib/selectRoutine";
@@ -211,4 +211,22 @@ test("URL は切らずに依頼文に入れ、長すぎる game_url は切らず
   assert.match(((await res.json()) as { error: string }).error, /2000文字まで/);
   assert.equal((await post(`r${id}`, key, { ...READ, game_url: long })).status, 202);
   assert.equal((db().prepare("SELECT play_url FROM game_refs WHERE id = ?").get(id) as { play_url: string }).play_url, long);
+});
+
+test("終わった選考は、棚を読むのを止めない。緊急停止の間は、入れようとした結果を断り、依頼を残す", async () => {
+  const id = addRef("manual", "https://example.com/a/");
+  const sj = queueSelectJob({ origin: "manual", theme: "", daily: false, candidates: [], kept: [] }, { system: "s", user: "u" });
+  // 選考が3社の点で選び終えた（頼んだ時刻は残っている）
+  db().prepare("UPDATE select_jobs SET status = 'fallback', routine_at = datetime('now') WHERE id = ?").run(sj);
+  const calls: string[] = [];
+  await startPlayRead(id, { manual: true, fetchImpl: fire(calls) });
+  const key = keyOf(calls[0]);
+  const job = playJob(`r${id}`, key)!;
+  saveSettings({ killSwitch: true });
+  assert.throws(() => submitPlayRead(job, READ), PlayReadPaused);
+  saveSettings({ killSwitch: false });
+  assert.ok(playJob(`r${id}`, key)); // 依頼と合い札は残っている
+  assert.equal((await post(`r${id}`, key, { skip: "理由", game_url: `https://example.com/?q=${"c".repeat(800)}` })).status, 202);
+  assert.ok((db().prepare("SELECT play_note FROM game_refs WHERE id = ?").get(id) as { play_note: string }).play_note.endsWith(`${"c".repeat(800)}）`));
+  db().prepare("DELETE FROM select_jobs").run();
 });
