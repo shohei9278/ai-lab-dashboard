@@ -250,6 +250,11 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.deepEqual(postLinks("（https://example.com/game/play）から遊べます"), ["https://example.com/game/play"]);
   assert.deepEqual(postLinks("https://example.com/play?next=https://example.org/game"), ["https://example.com/play?next=https://example.org/game"]);
   assert.deepEqual(postLinks("https://example.com/game/O'Brien'"), ["https://example.com/game/O'Brien'"]);
+  // 2回目の指摘: 引用符のすぐ後ろの文・括弧付きの問い合わせの値・空白のない「URL:」
+  assert.deepEqual(postLinks("'https://example.com/game/play'から遊べます"), ["https://example.com/game/play"]);
+  assert.deepEqual(postLinks("'https://example.com/game/O'Brien/play'"), ["https://example.com/game/O'Brien/play"]);
+  assert.deepEqual(postLinks("https://example.com/play?next=(https://example.org/game)"), ["https://example.com/play?next=(https://example.org/game)"]);
+  assert.deepEqual(postLinks("URL:https://example.com/game/play"), ["https://example.com/game/play"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す
