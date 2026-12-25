@@ -442,14 +442,15 @@ export function judgeView(r: Pick<PracticeResult, "judge" | "judge_error">, now 
   }
   return { label: "比べられなかった", reason: r.judge_error, canRejudge: true };
 }
-export const isRejudging = (e: string | null, now = Date.now()) => !!e?.startsWith(REJUDGING) && now - Number(e.slice(REJUDGING.length)) < LEASE_MS;
+export const isRejudging = (e: string | null, now = Date.now()) => !!e?.startsWith(REJUDGING) && now - parseInt(e.slice(REJUDGING.length), 10) < LEASE_MS;
 export function rejudgeTarget(resultId: number, now = Date.now()): PracticeResult & { attempt: string } {
   const r = getResult(resultId);
   if (!r) throw new Error("結果が見つかりません");
   if (r.judge !== null) throw new Error("この結果には、もう AI の判定があります");
   if (!r.judge_error) throw new Error("この結果は、まだ見比べている途中です（終わってから、もう一度試してください）");
   if (isRejudging(r.judge_error, now)) throw new Error("いま判定し直している途中です（1分ほどで画面に出ます）");
-  const attempt = `${REJUDGING}${now}`;
+  // 印は毎回違う文字にする（時刻だけだと、同じミリ秒に始まった2つの判定し直しを見分けられない）
+  const attempt = `${REJUDGING}${now}-${crypto.randomBytes(4).toString("hex")}`;
   const claimed = db().prepare("UPDATE practice_results SET judge_error = ? WHERE id = ? AND judge IS NULL AND judge_error = ?").run(attempt, resultId, r.judge_error).changes;
   if (!claimed) throw new Error("いま判定し直している途中です（1分ほどで画面に出ます）");
   return { ...r, attempt };
@@ -465,10 +466,15 @@ export async function judgePractice(resultId: number, deps: Partial<JudgeDeps> =
   const r = getResult(resultId);
   if (!r) return;
   const t = getTopic(r.topic_id)!;
-  const save = (judge: number | null, note: string | null, error: string | null) => db().prepare("UPDATE practice_results SET judge = ?, judge_note = ?, judge_error = ? WHERE id = ? AND (? IS NULL OR judge_error = ?)").run(judge, note, error, resultId, attempt ?? null, attempt ?? null);
+  // 書けたとき（判定し直しの印が、まだこの判定のものだったとき）だけ、運営者に知らせる（古い判定が遅れて終わっても、知らせを出さない。PR #539 の ai-review の指摘）
+  const save = (judge: number | null, note: string | null, error: string | null) => {
+    const changed = db().prepare("UPDATE practice_results SET judge = ?, judge_note = ?, judge_error = ? WHERE id = ? AND (? IS NULL OR judge_error = ?)").run(judge, note, error, resultId, attempt ?? null, attempt ?? null).changes;
+    if (changed) notifyResult(t, judge);
+    return changed > 0;
+  };
   const img = (b: Buffer) => ({ type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b.toString("base64") } });
   try {
-    if (!r.refs.length) { save(null, null, "見本の画像がないので、比べられませんでした"); notifyResult(t, null); return; }
+    if (!r.refs.length) { save(null, null, "見本の画像がないので、比べられませんでした"); return; }
     const refs: { name: string; jpg: Buffer }[] = [];
     const missed: string[] = [];
     for (const ref of r.refs) {
@@ -483,7 +489,7 @@ export async function judgePractice(resultId: number, deps: Partial<JudgeDeps> =
       if (jpg) shots.push(jpg); else missed.push(`撮った画面 ${i + 1}`);
     }
     // 読めない画像が1枚でもあれば、残りだけで点を付けず、比べなかったとして名前を残す（どれが外れたか分からないまま判断しないように。PR #537 の ai-review の指摘）
-    if (missed.length || !shots.length) { save(null, null, `読めない画像があったので、比べませんでした: ${missed.join("・") || "撮った画面"}`); notifyResult(t, null); return; }
+    if (missed.length || !shots.length) { save(null, null, `読めない画像があったので、比べませんでした: ${missed.join("・") || "撮った画面"}`); return; }
     const content: ClaudeContent = [
       { type: "text", text: `お題「${t.name}」\n目標: ${fence("practice_goal", t.goal)}` },
       ...refs.flatMap((x) => [{ type: "text" as const, text: `見本「${x.name}」` }, img(x.jpg)]),
@@ -497,18 +503,16 @@ export async function judgePractice(resultId: number, deps: Partial<JudgeDeps> =
     // 比べられないと答えたときは、その旨を残す（判定がないまま「見比べています」に見えないように。PR #537 の ai-review の指摘）。範囲の外・ないときは、形の違いとして扱う
     if (v.own === null) {
       save(null, note, "AI が、見本と撮った画面を比べられないと答えました");
-      notifyResult(t, null);
+     
       return;
     }
     if (!Number.isInteger(v.own) || (v.own as number) < 0 || (v.own as number) > 2) throw new Error("判定の数が 0〜2 の整数ではありませんでした");
     const own = v.own as number;
     // 所見がないときは、点数は残し、所見がない旨も残す（運営者が、所見のない判定だと分かるように。PR #537 の ai-review の指摘）
-    save(own, note, note ? null : "AI が所見を書きませんでした（点数だけ）");
-    logEvent(null, "ai", "practice-judge", `見た目の練習「${t.name}」を見本と見比べました: ${own}/2`);
-    notifyResult(t, own);
+    if (save(own, note, note ? null : "AI が所見を書きませんでした（点数だけ）")) logEvent(null, "ai", "practice-judge", `見た目の練習「${t.name}」を見本と見比べました: ${own}/2`);
   } catch (e) {
     save(null, null, (e instanceof GuardError ? `AI を呼べませんでした: ${e.message}` : `見比べに失敗しました: ${e instanceof Error ? e.message : String(e)}`).slice(0, 200));
-    notifyResult(t, null);
+   
   }
 }
 const notifyResult = (t: PracticeTopic, own: number | null) =>

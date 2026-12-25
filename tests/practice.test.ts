@@ -712,7 +712,7 @@ test("判定し直す: 失敗した結果だけを、印を付けて1回ずつ�
   const now = Date.now();
   rejudgeTarget(rid, now);
   const marked = topicResults(id)[0].judge_error!;
-  assert.equal(marked, `${REJUDGING}${now}`);
+  assert.match(marked, new RegExp(`^${REJUDGING}${now}-[0-9a-f]{8}$`));
   assert.ok(isRejudging(marked, now + 1000));
   // 判定し直している間は、もう一度押しても断る（AI を2回呼ばない）。見回りのやり直しの対象にもならない
   assert.throws(() => rejudgeTarget(rid, now + 1000), /判定し直している途中/);
@@ -762,4 +762,26 @@ test("判定の様子: 文字・理由・ボタンを1つの様子から決め�
   const stalled = judgeView({ judge: null, judge_error: `${REJUDGING}${now - 11 * 60_000}` }, now);
   assert.equal(stalled.canRejudge, true);
   assert.match(stalled.reason!, /途中で止まりました/);
+});
+
+test("判定し直し: 同じ理由で続けて失敗しても、また判定し直せる。古い判定が終わっても経過に残さない", async () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  fired(id);
+  const rid = await submitPractice(id, result());
+  await judgePractice(rid, judgeOk("切れた答え"));
+  const reason = topicResults(id)[0].judge_error;
+  const a = rejudgeTarget(rid);
+  await judgePractice(rid, judgeOk("切れた答え"), a.attempt);
+  assert.equal(topicResults(id)[0].judge_error, reason); // 同じ理由で失敗
+  const b = rejudgeTarget(rid); // また頼める
+  const judged = () => (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'practice-judge'").get() as { n: number }).n;
+  const before = judged();
+  // 古い印（a）の判定が遅れて終わっても、書かず、経過にも残さない
+  await judgePractice(rid, judgeOk('{"own":2,"note":"古い"}'), a.attempt);
+  assert.equal(topicResults(id)[0].judge_error, b.attempt);
+  assert.equal(judged(), before);
+  await judgePractice(rid, judgeOk('{"own":1,"note":"新しい"}'), b.attempt);
+  assert.equal(judged(), before + 1);
+  finishAll();
 });
