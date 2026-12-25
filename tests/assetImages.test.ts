@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { WANT_DESIGN_MAX, hasClearPixels, webpHasAlpha, generateWantedAssets, parseWantImages, queueWants, redoAsset, routineWants, wantPrompt, wantsWaiting, wantViews, type Draw, type WantImage } from "../src/lib/assetImages";
+import { WANT_DESIGN_MAX, approvalWants, hasClearPixels, webpHasAlpha, generateWantedAssets, parseWantImages, queueWants, redoAsset, routineWants, wantPrompt, wantsWaiting, wantViews, type Draw, type WantImage } from "../src/lib/assetImages";
 import { devDesignPrompt, devDesignResult, devRequestText, getProject, saveDevRequest } from "../src/lib/loop";
 import { autoToolRoutine, startToolRoutine } from "../src/lib/toolRoutine";
-import { saveToolAsset, toolAssets } from "../src/lib/toolAssets";
+import { assetVersionId, saveToolAsset, toolAssets } from "../src/lib/toolAssets";
 import { GET, POST } from "../src/app/api/tool-jobs/[id]/route";
 
 // 作る側が要る画像を書き、ダッシュボードが画像AIで作る（段2。12/24 に運営者が決めた。docs/design-tool-assets-2.md）
@@ -311,4 +311,57 @@ test("見本を元に素材は作らない・元の名前が決まりに合わ�
   // 終わった開発待ちには、ルーティンから画像を頼めない
   const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status) VALUES (?, 'dev', '直す', 'r', 'approved')").run(id).lastInsertRowid);
   assert.throws(() => routineWants(id, dev, [{ name: "z", kind: "ref", prompt: "p" }]), /開発待ちが終わっています/);
+}));
+
+test("残りの直し: 同じ名前の作り直し・文字以外の元・差し替えの途中・できた版の印・画面の件数・予算待ちの先頭", () => withKeys(async () => {
+  clearWants();
+  // 同じ名前を元にした作り直しは受け付け、文字以外の元は外す
+  assert.deepEqual(parseWantImages([{ name: "dome", kind: "ref", prompt: "p", base: "dome" }, { name: "x", kind: "ref", prompt: "p", base: ["dome"] }, { name: "y", kind: "ref", prompt: "p", base: null }]).map((w) => [w.name, w.base]), [["dome", "dome"], ["y", null]]);
+  const id = addProject();
+  const jpg = async () => ({ bytes: JPG, type: "image/jpeg" });
+  // 見本「same」を、先に素材に差し替える依頼がある間は、それを元にした素材を失敗にしない（作り終えてから、今の種類で見る）
+  saveToolAsset(id, "same", "", "image/jpeg", 10, { kind: "ref", file: "same-0123456789.jpg" });
+  queueWants(id, null, [W("same", { kind: "ref" })], "design");
+  db().prepare("UPDATE asset_wants SET status = 'working', claimed_at = datetime('now') WHERE project_id = ? AND name = 'same'").run(id);
+  queueWants(id, null, [W("from_same", { kind: "ref", base: "same" })], "design");
+  await generateWantedAssets({ draw: jpg });
+  assert.equal(wantViews(id).find((w) => w.name === "from_same")!.status, "waiting");
+  clearWants();
+  // できた画像の版の印を残し、ルーティンの様子に出す
+  const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason) VALUES (?, 'dev', '直す', 'r')").run(id).lastInsertRowid);
+  queueWants(id, dev, [W("pic")], "design");
+  await generateWantedAssets({ draw: jpg });
+  const st = approvalWants(dev)[0];
+  assert.equal(st.status, "done");
+  assert.equal(st.result, assetVersionId(toolAssets(id).find((a) => a.name === "pic")!));
+  // 画面: 作る前・作っているものは、新しい順の10件の外でも出す
+  queueWants(id, null, [W("first")], "design");
+  db().prepare("UPDATE asset_wants SET status = 'working', claimed_at = datetime('now') WHERE project_id = ? AND name = 'first'").run(id);
+  for (let i = 0; i < 12; i++) queueWants(id, null, [W(`d${i}`)], "design");
+  db().prepare("UPDATE asset_wants SET status = 'done' WHERE project_id = ? AND name LIKE 'd%'").run(id);
+  assert.ok(wantViews(id).some((w) => w.name === "first" && w.status === "working"));
+  assert.equal(wantViews(id).filter((w) => w.status === "done").length, 10);
+  clearWants();
+}));
+
+test("残りの直し: 予算で待つ依頼が先頭に30件以上たまっても、後ろの費用なしで終えられる依頼まで届く", () => withKeys(async () => {
+  clearWants();
+  const keep = getSettings();
+  const spent = (db().prepare("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM ai_calls WHERE at >= date('now', 'start of month')").get() as { c: number }).c;
+  saveSettings({ monthlyBudgetJpy: Math.ceil((spent + 0.1) * keep.usdJpy) });
+  try {
+    const id = addProject();
+    for (let i = 0; i < 35; i++) queueWants(id, null, [W(`w${i}`)], "design");
+    // 最後の1件は、終わった開発待ちの依頼（費用なしで終えられる）
+    const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status) VALUES (?, 'dev', '直す', 'r', 'rejected')").run(id).lastInsertRowid);
+    queueWants(id, dev, [W("late")], "design");
+    let n = 0;
+    await generateWantedAssets({ draw: async () => { n++; return { bytes: JPG, type: "image/jpeg" }; } });
+    assert.equal(n, 0);
+    assert.equal(wantViews(id).find((w) => w.name === "late")!.status, "skipped");
+    assert.equal(approvalWants(dev)[0].status, "skipped");
+  } finally {
+    saveSettings({ monthlyBudgetJpy: keep.monthlyBudgetJpy });
+    clearWants();
+  }
 }));

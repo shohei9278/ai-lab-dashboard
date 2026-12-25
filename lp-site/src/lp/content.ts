@@ -127,11 +127,13 @@ export function toolFilesOf(v: unknown, allowData = false): ToolFiles | undefine
   if (!e.every(([k, u]) => TOOL_IMAGE_NAME.test(k) && okUrl(u))) return undefined;
   return Object.fromEntries(e) as ToolFiles;
 }
-// 入手先と権利の表示の一覧（文字だけ・1行・長さと数の上限）
+// 1行の長さの上限（「名前: 入手先と権利」。名前24文字・区切り2文字・入手先 TOOL_CREDIT_MAX 文字。数えるのは、ダッシュボードと同じく文字（コードポイント）で。PR #535 の ai-review の指摘）
+export const TOOL_CREDIT_LINE_MAX = TOOL_CREDIT_MAX + 26;
+// 入手先と権利の表示の一覧（文字だけ・1行・長さと数の上限）。合わない行だけを外す（1行のせいで、ほかの素材の表示まで消さない）
 export function toolCreditsOf(v: unknown): string[] | undefined {
-  if (!Array.isArray(v) || !v.length || v.length > TOOL_IMAGES_MAX + TOOL_FILES_MAX) return undefined;
-  if (!v.every((x) => typeof x === "string" && x.trim().length > 0 && x.length <= TOOL_CREDIT_MAX * 2 && !/[\u0000-\u001f]/.test(x))) return undefined;
-  return v.map((x) => (x as string).trim());
+  if (!Array.isArray(v)) return undefined;
+  const ok = v.filter((x): x is string => typeof x === "string" && x.trim().length > 0 && [...x.trim()].length <= TOOL_CREDIT_LINE_MAX && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(x)).map((x) => x.trim()).slice(0, TOOL_IMAGES_MAX);
+  return ok.length ? ok : undefined;
 }
 // 見本（作る側が見て寄せる目標にするだけの画像。公開しない。ツールからは読めない）
 export const TOOL_REFS_MAX = 8;

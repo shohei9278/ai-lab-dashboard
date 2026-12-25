@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { devRequestText, staticToolIssues } from "../src/lib/loop";
-import { addToolAsset, glbProblem, panelAssets, saveToolAsset, sniffAsset, toolAssetBody, toolCredits, toolFiles, toolImages, toolVisionImages } from "../src/lib/toolAssets";
+import { addToolAsset, glbProblem, hdrProblem, panelAssets, saveToolAsset, sniffAsset, toolAssetBody, toolCredits, toolFiles, toolImages, toolVisionImages } from "../src/lib/toolAssets";
 import { launchBrowser } from "../src/lib/browser";
-import { TOOL_FILES_MAX, TOOL_FILE_BYTES_MAX, normalizeLp, toolCreditsOf, toolFilesOf } from "../lp-site/src/lp/content";
+import { TOOL_CREDIT_MAX, TOOL_FILES_MAX, TOOL_FILE_BYTES_MAX, normalizeLp, toolCreditsOf, toolFilesOf } from "../lp-site/src/lp/content";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { loadToolLibs } from "../lp-site/src/lp/toolLibs";
 import { glbWithoutBin, miniGlb, miniHdr, texturedGlb } from "./fixtures/miniAssets";
@@ -119,4 +119,39 @@ test("取るときの大きさ: 3Dモデル・HDR は 6MB まで取れ、それ�
   const at = (n: number) => (async () => new Response(new Uint8Array(body(n)))) as unknown as typeof fetch;
   assert.equal((await toolAssetBody(id, "big", at(5_000_000)))?.type, "model/gltf-binary");
   assert.equal(await toolAssetBody(id, "big", at(TOOL_FILE_BYTES_MAX + 1)), null);
+});
+
+test("GLB の確かめ（残りの直し）: data: で埋め込んだものは受け付け、区切りがデータをはみ出すものは断る", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  // テクスチャの画像を data: で埋め込んだ GLB（1つのファイルで完結している）
+  assert.equal(glbProblem(miniGlb({ images: [{ uri: `data:image/png;base64,${PNG}` }] })), null);
+  // データを data: で埋め込んだ GLB
+  const tri = Buffer.alloc(36).toString("base64");
+  assert.equal(glbProblem(miniGlb({ buffers: [{ byteLength: 36 }, { byteLength: 36, uri: `data:application/octet-stream;base64,${tri}` }] })), null);
+  assert.match(glbProblem(miniGlb({ buffers: [{ byteLength: 36 }, { byteLength: 99, uri: `data:application/octet-stream;base64,${tri}` }] }))!, /短いです/);
+  // 外の URL・ほかの形式の data: は、今までどおり断る
+  assert.match(glbProblem(miniGlb({ images: [{ uri: "data:image/svg+xml;base64,PHN2Zy8+" }] }))!, /外のファイル/);
+  // 区切り（bufferViews）がデータをはみ出す・ないデータを指す
+  assert.match(glbProblem(miniGlb({ bufferViews: [{ buffer: 0, byteOffset: 20, byteLength: 36 }] }))!, /はみ出しています/);
+  assert.match(glbProblem(miniGlb({ bufferViews: [{ buffer: 3, byteLength: 4 }] }))!, /ないデータ/);
+  assert.match(glbProblem(miniGlb({ images: [{ bufferView: 9, mimeType: "image/png" }] }))!, /ない区切り/);
+});
+
+test("HDR の確かめ（残りの直し）: 見出し・大きさの行・画素を読み切れるものだけ受け付ける", () => {
+  assert.equal(hdrProblem(miniHdr()), null);
+  assert.match(hdrProblem(miniHdr().subarray(0, miniHdr().length - 3))!, /途中で切れています/);
+  assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\nY 1 X 2\n", "latin1"))!, /大きさの行/);
+  assert.match(hdrProblem(Buffer.from("#?RADIANCE\n\n-Y 1 +X 2\n", "latin1"))!, /形式/);
+  // 行ごとの圧縮（幅8以上）: 2,2,幅 のあと、4つの色ごとに「同じ値の続き」で書いたもの
+  const w = 8, rle = Buffer.from([2, 2, 0, w, 128 + w, 10, 128 + w, 20, 128 + w, 30, 128 + w, 128]);
+  const ok = Buffer.concat([Buffer.from(`#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X ${w}\n`, "latin1"), rle]);
+  assert.equal(hdrProblem(ok), null);
+  assert.match(hdrProblem(ok.subarray(0, ok.length - 2))!, /途中で切れています|壊れています/);
+});
+
+test("入手先の表示（残りの直し）: 長さはダッシュボードと同じ数え方で、合わない行だけを外す", () => {
+  const longest = `${"a".repeat(24)}: ${"😀".repeat(TOOL_CREDIT_MAX)}`;
+  assert.deepEqual(toolCreditsOf([longest, "tri: 自作"]), [longest, "tri: 自作"]);
+  assert.deepEqual(toolCreditsOf([`${longest}x`, "tri: 自作", "a\nb"]), ["tri: 自作"]);
+  assert.equal(toolCreditsOf([]), undefined);
 });

@@ -2,7 +2,7 @@
 // --image 名前=ファイル を、公開と同じ window.labAssets.images の形（名前 → URL）にする。手元では画像そのもの（data: の URL）を渡す
 // --file 名前=ファイル（3Dモデル .glb・HDR の景色 .hdr）を、window.labAssets.file(名前) で読める形にする（12/25。docs/design-tool-assets-3.md）
 import fs from "node:fs";
-import { glbProblem, sniffAsset, sniffImage } from "../src/lib/toolAssets";
+import { glbProblem, hdrProblem, sniffAsset, sniffImage } from "../src/lib/toolAssets";
 import { TOOL_FILES_MAX, TOOL_FILE_BYTES_MAX, TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, type ToolFiles, type ToolImages } from "../lp-site/src/lp/content";
 
 export function parseArgs(argv: string[]): { positional: string[]; images: ToolImages | undefined; files: ToolFiles | undefined } {
@@ -19,7 +19,7 @@ export function parseArgs(argv: string[]): { positional: string[]; images: ToolI
       if (bytes.length > TOOL_FILE_BYTES_MAX) throw new Error(`${file} が大きすぎます（${TOOL_FILE_BYTES_MAX / 1024 / 1024}MB まで。本番でも入れられません）`);
       const type = sniffAsset(bytes);
       if (type !== "model/gltf-binary" && type !== "image/vnd.radiance") throw new Error(`${file} は 3Dモデル（.glb）・HDR（.hdr）ではありません`);
-      const why = type === "model/gltf-binary" ? glbProblem(bytes) : null;
+      const why = type === "model/gltf-binary" ? glbProblem(bytes) : hdrProblem(bytes);
       if (why) throw new Error(`${file}: ${why}`);
       files[name] = `data:application/octet-stream;base64,${bytes.toString("base64")}`;
       continue;

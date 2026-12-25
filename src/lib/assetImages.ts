@@ -4,7 +4,7 @@ import { gemini } from "./gemini";
 import { MODELS, pickModel, type ImageModel } from "./illustration";
 import { getProject, logEvent } from "./loop";
 import { publishingConfigured } from "./publish";
-import { AssetGuardError, addToolAsset, toolAssetBody, toolAssets } from "./toolAssets";
+import { AssetGuardError, addToolAsset, assetVersionId, toolAssetBody, toolAssets } from "./toolAssets";
 import { spawn } from "node:child_process";
 import { wellFormed } from "./wellFormed";
 import { TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGE_NAME, type ToolAssetKind } from "../../lp-site/src/lp/content";
@@ -37,7 +37,7 @@ images（要る画像。なければ空の配列）: 写真のような質感・
 - size: "square" / "portrait"（縦長 2:3）/ "landscape"（横長 3:2）
 - transparent: 背景を透明にするか（重ねて動かす部品・キャラクターは true）
 - prompt: 画像AIへの指示（英語。1枚に1つの主役。構図・目線・光・質感・画風をはっきり書く。画像どうしで光と画風をそろえる）
-- base: 元にする画像の name（表情違い・同じ物の別の状態など、そろえたいとき。同じ設計書で先に書いた画像か、人が用意した画像。なければ空の文字）
+- base: 元にする画像の name（表情違い・同じ物の別の状態など、そろえたいとき。同じ設計書で先に書いた画像か、人が用意した画像。自分と同じ name を書くと、今ある画像を元にした作り直し。なければ空の文字）
 実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない`;
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
@@ -55,9 +55,11 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
     const prompt = str(o.prompt, PROMPT_MAX);
     // 種類は asset か ref だけ。ない・ほかの値は外す（見本のつもりの画像を、公開の素材として作らないように。PR #534 の ai-review の指摘）
     if (!TOOL_IMAGE_NAME.test(name) || !prompt || out.some((w) => w.name === name) || (o.kind !== "asset" && o.kind !== "ref")) continue;
+    // 元にする画像: 書かない（なし・null・空の文字）か、名前の文字だけ。文字以外の値は外す（元なしで作らない）
+    if (o.base !== undefined && o.base !== null && typeof o.base !== "string") continue;
     const base = str(o.base, 100);
-    // 元にする画像を書いたのに、名前の決まりに合わないものは外す（元なしで作らない）
-    if (base && (!TOOL_IMAGE_NAME.test(base) || base === name)) continue;
+    // 名前の決まりに合わないものは外す。同じ名前を書いたときは、今ある画像を元にした作り直しとして受け付ける（作るときに、今の画像を読めなければ作らない）
+    if (base && !TOOL_IMAGE_NAME.test(base)) continue;
     out.push({
       name,
       kind: o.kind,
@@ -100,8 +102,9 @@ function routineWantsNow(projectId: number, approvalId: number, raw: unknown): (
 
 // 開発待ちの、頼んだ画像の様子（ルーティンが ?file=status で待つ）
 // id: 頼んだ番号（同じ名前を前にも頼んでいたとき、今回の分を見分けるため。PR #534 の ai-review の指摘）
-export function approvalWants(approvalId: number): { id: number; name: string; status: string; error: string | null }[] {
-  return db().prepare("SELECT id, name, status, error FROM asset_wants WHERE approval_id = ? ORDER BY id").all(approvalId) as { id: number; name: string; status: string; error: string | null }[];
+// result: できた画像の版の印（?file=assets の id と同じ）。一覧の id と違えば、そのあと差し替わっている
+export function approvalWants(approvalId: number): { id: number; name: string; status: string; error: string | null; result: string | null }[] {
+  return db().prepare("SELECT id, name, status, error, result FROM asset_wants WHERE approval_id = ? ORDER BY id").all(approvalId) as { id: number; name: string; status: string; error: string | null; result: string | null }[];
 }
 
 // 作っている途中で止まった（30分たっても working のまま）ものは、作る前に戻す
@@ -111,10 +114,12 @@ export function wantsWaiting(approvalId: number): boolean {
   return !!db().prepare("SELECT 1 FROM asset_wants WHERE approval_id = ? AND status IN ('waiting', 'working') LIMIT 1").get(approvalId);
 }
 
-// 運営者の画面に出す、頼まれた画像の様子（新しい順に10件）
+// 運営者の画面に出す、頼まれた画像の様子（作る前・作っているものは全部、終わったものは新しい順に10件。作っている最中のものが隠れないように）
 export type WantView = { id: number; name: string; kind: ToolAssetKind; status: string; error: string | null; at: string };
 export function wantViews(projectId: number): WantView[] {
-  return db().prepare("SELECT id, name, kind, status, error, at FROM asset_wants WHERE project_id = ? ORDER BY id DESC LIMIT 10").all(projectId) as WantView[];
+  const open = db().prepare("SELECT id, name, kind, status, error, at FROM asset_wants WHERE project_id = ? AND status IN ('waiting', 'working') ORDER BY id DESC").all(projectId) as WantView[];
+  const done = db().prepare("SELECT id, name, kind, status, error, at FROM asset_wants WHERE project_id = ? AND status NOT IN ('waiting', 'working') ORDER BY id DESC LIMIT 10").all(projectId) as WantView[];
+  return [...open, ...done];
 }
 
 // 運営者が、画像AIで作った画像を、ひとこと添えて作り直させる（その画像を元にして作る）
@@ -216,7 +221,8 @@ export function generateWantedAssets(o: { draw?: Draw; max?: number; alphaCheck?
 async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean> }): Promise<number> {
   if (getSettings().killSwitch) return 0;
   // 作らずに終えられるもの（上限・設定・終わった開発待ち）まで届くよう、多めに読む。画像AIを呼ぶのは1回に max 枚まで
-  const rows = db().prepare(`SELECT * FROM asset_wants WHERE ${STALE_SQL} ORDER BY id LIMIT 30`).all() as WantRow[];
+  // 予算で待っている依頼が先頭にたまっても、後ろの費用なしで終えられる依頼（上限・設定・終わった開発待ち）まで届くよう、待っている依頼を全部見る（500件まで）
+  const rows = db().prepare(`SELECT * FROM asset_wants WHERE ${STALE_SQL} ORDER BY id LIMIT 500`).all() as WantRow[];
   let made = 0;
   let drawCount = 0;
   for (const w of rows) {
@@ -233,7 +239,9 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
     // 開発待ちにひも付く画像は、その開発待ちが終わっていれば作らない（見送った・先にツールを入れた。PR #534 の ai-review の指摘）
     const open = () => w.approval_id === null || !!db().prepare("SELECT 1 FROM approvals WHERE id = ? AND status = 'pending'").get(w.approval_id);
     if (!open()) { end("skipped", "開発待ちが終わりました"); continue; }
-    // 見本（公開しない画像）を元にして、公開する素材は作らない（見本の中身が公開の置き場に出ないように。PR #534 の ai-review の指摘）
+    // 元にする画像: 同じ案件で、先に頼んだ同じ名前の画像がまだ作り終わっていなければ、後回しにする（作り終わってから、その版を元にする）
+    if (w.base && db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND id < ? AND status IN ('waiting', 'working')").get(w.project_id, w.base, w.id)) { back(); continue; }
+    // 見本（公開しない画像）を元にして、公開する素材は作らない。先に頼んだ同じ名前の画像を作り終えてから、今の種類で見る（差し替えの途中で断らないように。PR #534 の ai-review の指摘）
     if (w.base && w.kind === "asset" && toolAssets(w.project_id).find((a) => a.name === w.base)?.kind === "ref") { end("failed", `見本「${w.base}」を元にして、公開する素材は作れません`); continue; }
     const model = pickModel();
     if (!s.assetImagesAuto) { end("skipped", "設定の「要る画像を自動で作る」がオフです"); continue; }
@@ -249,8 +257,6 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
     const overBudget = () => (monthSpendUsd() + MODELS[model].costUsd) * getSettings().usdJpy > getSettings().monthlyBudgetJpy;
     // 予算に収まらないものは、作る前に戻して次へ（後ろの、費用なしで終えられる依頼まで止めない。PR #534 の ai-review の指摘）
     if (overBudget() || drawCount >= (o.max ?? 6)) { back(); continue; }
-    // 元にする画像: 同じ案件で、先に頼んだ同じ名前の画像がまだ作り終わっていなければ、後回しにする（作り終わってから、その版を元にする）
-    if (w.base && db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND id < ? AND status IN ('waiting', 'working')").get(w.project_id, w.base, w.id)) { back(); continue; }
     const base = w.base ? await toolAssetBody(w.project_id, w.base).catch(() => null) : null;
     // 元にする画像を読めないときは、元なしで作らない（関係のない画像で置き換えないように。PR #534 の ai-review の指摘）
     if (w.base && !base) { end("failed", `元にする画像「${w.base}」を読めませんでした`); continue; }
@@ -269,7 +275,9 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
       try {
         // 置き場に置く前にも、開発待ちが続いているかを見る（置いてから断ると、置いた画像が残るため）
         if (!open()) { end("skipped", "作っている間に、開発待ちが終わりました"); continue; }
-        await addToolAsset(w.project_id, w.name, img.bytes.toString("base64"), { kind: w.kind, note: w.use, source: "ai", prompt: w.prompt, guard: open });
+        const made1 = await addToolAsset(w.project_id, w.name, img.bytes.toString("base64"), { kind: w.kind, note: w.use, source: "ai", prompt: w.prompt, guard: open });
+        // できた画像の版の印を残す（同じ名前を別々に頼んだとき、どの依頼の画像かを、一覧の id と照らして見分けられるように）
+        db().prepare("UPDATE asset_wants SET result = ? WHERE id = ?").run(assetVersionId(made1), w.id);
       } catch (e) {
         if (e instanceof AssetGuardError) { end("skipped", "作っている間に、開発待ちが終わりました"); continue; }
         throw e;
