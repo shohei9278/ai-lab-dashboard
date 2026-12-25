@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings } from "../src/lib/db";
-import { CUTOUT_BUILD, devDesignPrompt, devRequestText, getProject } from "../src/lib/loop";
+import { CUTOUT_BUILD, choseCutout, devDesignPrompt, devRequestText, getProject } from "../src/lib/loop";
 import { WANT_IMAGES_RULE } from "../src/lib/assetImages";
 
 // 切り絵の人形（12/25 に運営者が決めた。docs/design-graphics-assets.md の道A）
@@ -28,6 +28,12 @@ test("作る側の依頼文: 設計書の作り方が切り絵のときだけ、
   const id = add();
   assert.ok(devRequestText(id, "## 一言で\n球を打つ\n- 作り方: 切り絵の人形（canvas 2D）", null, true).includes(CUTOUT_BUILD));
   assert.ok(!devRequestText(id, "## 一言で\n球を打つ\n- 作り方: 立体（three）", null, true).includes(CUTOUT_BUILD));
+  // 比べた中で切り絵に触れても、選んでいなければ渡さない（PR #543 の ai-review の指摘）
+  assert.ok(!devRequestText(id, "## 一言で\n球を打つ\n- 作り方: 立体（three）\n切り絵の人形も考えたが、奥行きが要るので three を選ぶ", null, true).includes(CUTOUT_BUILD));
+  assert.ok(choseCutout("**作り方**：平面の絵と切り絵の人形")); // 太字で書いても読む
+  assert.ok(choseCutout("作り方：平面の絵（canvas 2D）と切り絵の人形"));
+  assert.ok(choseCutout("## 作り方: 切り絵の人形"));
+  assert.match(devDesignPrompt(getProject(id)!).system, /選んだら、設計書に「作り方: 切り絵の人形」の1行を書く/);
   assert.match(CUTOUT_BUILD, /つなぎ目の位置は、画像の透明でない所の境目から測って決める/);
   assert.match(CUTOUT_BUILD, /重なりの順（奥の腕・脚 → 胴 → 頭 → 手前の腕・脚）/);
 });
