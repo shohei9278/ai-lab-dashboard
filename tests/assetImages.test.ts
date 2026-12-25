@@ -319,13 +319,20 @@ test("残りの直し: 同じ名前の作り直し・文字以外の元・差し
   assert.deepEqual(parseWantImages([{ name: "dome", kind: "ref", prompt: "p", base: "dome" }, { name: "x", kind: "ref", prompt: "p", base: ["dome"] }, { name: "y", kind: "ref", prompt: "p", base: null }]).map((w) => [w.name, w.base]), [["dome", "dome"], ["y", null]]);
   const id = addProject();
   const jpg = async () => ({ bytes: JPG, type: "image/jpeg" });
-  // 見本「same」を、先に素材に差し替える依頼がある間は、それを元にした素材を失敗にしない（作り終えてから、今の種類で見る）
+  // 見本「same」を、先に素材に差し替える依頼がある間は、それを元にした素材を失敗にしない（作り終えてから、今の種類で見る。PR #536 の ai-review の指摘でテストを直した）
   saveToolAsset(id, "same", "", "image/jpeg", 10, { kind: "ref", file: "same-0123456789.jpg" });
-  queueWants(id, null, [W("same", { kind: "ref" })], "design");
+  queueWants(id, null, [W("same", { kind: "asset" })], "design");
   db().prepare("UPDATE asset_wants SET status = 'working', claimed_at = datetime('now') WHERE project_id = ? AND name = 'same'").run(id);
-  queueWants(id, null, [W("from_same", { kind: "ref", base: "same" })], "design");
+  queueWants(id, null, [W("from_same", { kind: "asset", base: "same" })], "design");
   await generateWantedAssets({ draw: jpg });
   assert.equal(wantViews(id).find((w) => w.name === "from_same")!.status, "waiting");
+  // 差し替えが終わり、「same」が素材になったら、見本の決まりでは断らない（テストでは素材の置き場がないので、その理由で終わる）
+  saveToolAsset(id, "same", "https://abc.supabase.co/storage/v1/object/public/lp-images/tool-assets/p1/same-0123456789.jpg", "image/jpeg", 10, { kind: "asset" });
+  db().prepare("UPDATE asset_wants SET status = 'done' WHERE project_id = ? AND name = 'same'").run(id);
+  await generateWantedAssets({ draw: jpg });
+  const after = wantViews(id).find((w) => w.name === "from_same")!;
+  assert.doesNotMatch(after.error ?? "", /見本「same」/);
+  assert.match(after.error ?? "", /置く場所（Supabase）/);
   clearWants();
   // できた画像の版の印を残し、ルーティンの様子に出す
   const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason) VALUES (?, 'dev', '直す', 'r')").run(id).lastInsertRowid);

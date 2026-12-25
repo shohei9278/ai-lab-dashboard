@@ -135,6 +135,10 @@ test("GLB の確かめ（残りの直し）: data: で埋め込んだものは�
   assert.match(glbProblem(miniGlb({ bufferViews: [{ buffer: 0, byteOffset: 20, byteLength: 36 }] }))!, /はみ出しています/);
   assert.match(glbProblem(miniGlb({ bufferViews: [{ buffer: 3, byteLength: 4 }] }))!, /ないデータ/);
   assert.match(glbProblem(miniGlb({ images: [{ bufferView: 9, mimeType: "image/png" }] }))!, /ない区切り/);
+  // 埋め込みの base64 は、ブラウザが読める形だけ。埋め込みと区切りの両方を書いた画像は断る（PR #536 の ai-review の指摘）
+  assert.match(glbProblem(miniGlb({ buffers: [{ byteLength: 36 }, { byteLength: 3, uri: "data:application/octet-stream;base64,QU=JD" }] }))!, /読めない形/);
+  assert.match(glbProblem(miniGlb({ images: [{ uri: "data:image/png;base64,iVBORw0KGgo=AAAAAAAAAAAAAAAAAAAAAA" }] }))!, /読めない形/);
+  assert.match(glbProblem(miniGlb({ images: [{ uri: `data:image/png;base64,${PNG}`, bufferView: 0, mimeType: "image/png" }] }))!, /両方/);
 });
 
 test("HDR の確かめ（残りの直し）: 見出し・大きさの行・画素を読み切れるものだけ受け付ける", () => {
@@ -142,11 +146,22 @@ test("HDR の確かめ（残りの直し）: 見出し・大きさの行・画�
   assert.match(hdrProblem(miniHdr().subarray(0, miniHdr().length - 3))!, /途中で切れています/);
   assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\nY 1 X 2\n", "latin1"))!, /大きさの行/);
   assert.match(hdrProblem(Buffer.from("#?RADIANCE\n\n-Y 1 +X 2\n", "latin1"))!, /形式/);
+  // 形式は RGBE だけ・大きさの行は改行で終わること（PR #536 の ai-review の指摘）
+  assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 2\n12345678", "latin1"))!, /形式/);
+  assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2", "latin1"))!, /大きさの行/);
   // 行ごとの圧縮（幅8以上）: 2,2,幅 のあと、4つの色ごとに「同じ値の続き」で書いたもの
   const w = 8, rle = Buffer.from([2, 2, 0, w, 128 + w, 10, 128 + w, 20, 128 + w, 30, 128 + w, 128]);
   const ok = Buffer.concat([Buffer.from(`#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X ${w}\n`, "latin1"), rle]);
   assert.equal(hdrProblem(ok), null);
   assert.match(hdrProblem(ok.subarray(0, ok.length - 2))!, /途中で切れています|壊れています/);
+  // 読み方は最初の4バイトで1回だけ決める: 圧縮の画像の2行目の始まりが壊れていたら断る（バイトが足りていても）
+  const head2 = (h: number) => Buffer.from(`#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y ${h} +X ${w}\n`, "latin1");
+  assert.match(hdrProblem(Buffer.concat([head2(2), rle, Buffer.from([9, 9, 0, w]), Buffer.alloc(40, 1)]))!, /行の始まりが壊れています/);
+  assert.equal(hdrProblem(Buffer.concat([head2(2), rle, rle])), null);
+  // ふつうの並びの画像は、途中の行がたまたま 2,2,幅 で始まっても、ふつうの並びとして読む
+  const flatRow = Buffer.alloc(w * 4, 7);
+  const lookalike = Buffer.concat([Buffer.from([2, 2, 0, w]), Buffer.alloc(w * 4 - 4, 7)]);
+  assert.equal(hdrProblem(Buffer.concat([head2(2), flatRow, lookalike])), null);
 });
 
 test("入手先の表示（残りの直し）: 長さはダッシュボードと同じ数え方で、合わない行だけを外す", () => {

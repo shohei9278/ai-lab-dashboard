@@ -78,9 +78,13 @@ export function glbProblem(b: Buffer): string | null {
   const buffers = list("buffers"), images = list("images");
   if (!buffers || !images) return "GLB の中の buffers・images の形が違います";
   // 外のファイルを指すもの（.bin・テクスチャの画像の URL）は断る。中に data: で埋め込んだものは、1つのファイルで完結しているので受け付ける（PR #535 の ai-review の指摘）
-  const DATA_BUF = /^data:application\/(?:octet-stream|gltf-buffer);base64,([A-Za-z0-9+/=]*)$/;
-  const DATA_IMG = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
-  if (buffers.some((x) => x.uri !== undefined && !(typeof x.uri === "string" && DATA_BUF.test(x.uri))) || images.some((x) => x.uri !== undefined && !(typeof x.uri === "string" && DATA_IMG.test(x.uri)))) return "外のファイル（.bin・テクスチャの画像）を指しています。すべてを1つの .glb に入れて書き出してください";
+  // base64 は、ブラウザが読める形（4文字ずつ・= は最後の2つまで）だけを受け付ける（PR #536 の ai-review の指摘）
+  const B64 = "((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)";
+  const DATA_BUF = new RegExp(`^data:application/(?:octet-stream|gltf-buffer);base64,${B64}$`);
+  const DATA_IMG = new RegExp(`^data:image/(?:png|jpeg|webp);base64,${B64}$`);
+  if (buffers.some((x) => x.uri !== undefined && !(typeof x.uri === "string" && DATA_BUF.test(x.uri))) || images.some((x) => x.uri !== undefined && !(typeof x.uri === "string" && DATA_IMG.test(x.uri) && x.uri.length > 30))) return "外のファイル（.bin・テクスチャの画像）を指しているか、埋め込んだ中身が読めない形です。すべてを1つの .glb に入れて書き出してください";
+  // テクスチャの画像は、埋め込み（uri）か区切り（bufferView）のどちらか一方だけ（両方あると、読み込みの部品は区切りを読む。PR #536 の ai-review の指摘）
+  if (images.some((x) => x.uri !== undefined && x.bufferView !== undefined)) return "GLB の中のテクスチャの画像に、埋め込みと区切りの両方が書かれています（どちらか一方にしてください）";
   // データ（buffers）の長さ: uri のないものは BIN の区切り（GLB では最初の1つだけ）、data: のものは埋め込んだ中身に収まること
   const bin = chunks.find((c) => c.type === 0x004e4942);
   const sizes: number[] = [];
@@ -118,30 +122,33 @@ export function hdrProblem(b: Buffer): string | null {
   if (!head.startsWith("#?RADIANCE") && !head.startsWith("#?RGBE")) return "HDR（Radiance）として読めません";
   const end = head.indexOf("\n\n");
   if (end < 0) return "HDR の見出しの終わりが見つかりません";
-  if (!/^FORMAT=32-bit_rle_(?:rgbe|xyze)$/m.test(head.slice(0, end))) return "HDR の形式（FORMAT=32-bit_rle_rgbe）が書かれていません";
+  // 形式は RGBE だけ（読み込みの部品は、画素を RGBE として読むので、XYZE などは色が変わる。PR #536 の ai-review の指摘）
+  if (!/^FORMAT=32-bit_rle_rgbe$/m.test(head.slice(0, end))) return "HDR の形式が FORMAT=32-bit_rle_rgbe ではありません";
+  // 大きさの行（-Y 高さ +X 幅）は、改行で終わっていること。画素はその改行の直後から数える
   const nl = head.indexOf("\n", end + 2);
-  const m = head.slice(end + 2, nl < 0 ? undefined : nl).match(/^-Y (\d+) \+X (\d+)$/);
+  if (nl < 0) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
+  const m = head.slice(end + 2, nl).match(/^-Y (\d+) \+X (\d+)$/);
   if (!m) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
   const h = Number(m[1]), w = Number(m[2]);
   if (!h || !w || h * w > 40_000_000) return "HDR の大きさがおかしいです";
-  // 画素: 1行ずつ、ふつうの並び（1画素4バイト）か、行ごとの圧縮（2,2,幅 で始まり、4つの色ごとに続く）を読み切れるか
-  let at = end + 2 + (nl < 0 ? 0 : nl - (end + 2) + 1);
+  const px = b.subarray(nl + 1);
+  // 読み方は、読み込みの部品と同じく、最初の4バイトで1回だけ決める（幅 8〜32767 で 2,2,幅 で始まれば、全部の行が行ごとの圧縮。そうでなければ全部ふつうの並び。PR #536 の ai-review の指摘）
+  const rle = w >= 8 && w <= 0x7fff && px.length >= 4 && px[0] === 2 && px[1] === 2 && !(px[2] & 0x80);
+  if (!rle) return px.length >= w * h * 4 ? null : "HDR の画素が途中で切れています";
+  let pos = 0;
   for (let y = 0; y < h; y++) {
-    if (w >= 8 && w < 32768 && at + 4 <= b.length && b[at] === 2 && b[at + 1] === 2 && ((b[at + 2] << 8) | b[at + 3]) === w) {
-      at += 4;
-      for (let c = 0; c < 4; c++) {
-        for (let x = 0; x < w;) {
-          if (at >= b.length) return "HDR の画素が途中で切れています";
-          let n = b[at++];
-          if (n > 128) { n -= 128; at += 1; } else { at += n; }
-          if (!n || x + n > w) return "HDR の画素の並びが壊れています";
-          x += n;
-        }
-      }
-    } else {
-      at += w * 4;
+    if (pos + 4 > px.length) return "HDR の画素が途中で切れています";
+    if (px[pos] !== 2 || px[pos + 1] !== 2 || ((px[pos + 2] << 8) | px[pos + 3]) !== w) return "HDR の行の始まりが壊れています";
+    pos += 4;
+    for (let ptr = 0; ptr < w * 4;) {
+      if (pos >= px.length) return "HDR の画素が途中で切れています";
+      let n = px[pos++];
+      const run = n > 128;
+      if (run) n -= 128;
+      if (!n || ptr + n > w * 4) return "HDR の画素の並びが壊れています";
+      if (run) { if (pos >= px.length) return "HDR の画素が途中で切れています"; pos += 1; } else { if (pos + n > px.length) return "HDR の画素が途中で切れています"; pos += n; }
+      ptr += n;
     }
-    if (at > b.length) return "HDR の画素が途中で切れています";
   }
   return null;
 }
