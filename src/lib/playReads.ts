@@ -45,8 +45,10 @@ export function playView(r: ViewRow, now = Date.now()): PlayView {
     : r.play_status === "failed" ? `読めませんでした${r.play_note ? `（${r.play_note}）` : ""}` : null;
   return { state, canRead: playReadable(r) && !working, again: !!r.play_status, hasRead, old: hasRead && r.play_status !== "ok" };
 }
+// 読む順: 運営者が送った見本 → 伸びた投稿 → itch.io（12/25。itch.io はクラウドのルーティンに Cloudflare の確認画面（403）を返し、
+// 3件とも読めずに1日の枠を使ったため、最後に回す。運営者が決めた）
 export function playQueue(now = Date.now()): Row[] {
-  const rows = db().prepare(`SELECT * FROM game_refs WHERE ${CANDIDATES} AND (play_status IS NULL OR (play_status = 'waiting' AND play_tries < ?)) ORDER BY CASE source WHEN 'manual' THEN 0 WHEN 'itch' THEN 1 ELSE 2 END, id DESC`).all(PLAY_READ_TRIES) as Row[];
+  const rows = db().prepare(`SELECT * FROM game_refs WHERE ${CANDIDATES} AND (play_status IS NULL OR (play_status = 'waiting' AND play_tries < ?)) ORDER BY CASE source WHEN 'manual' THEN 0 WHEN 'viral' THEN 1 ELSE 2 END, id DESC`).all(PLAY_READ_TRIES) as Row[];
   return rows.filter((r) => !playWorking(r, now));
 }
 

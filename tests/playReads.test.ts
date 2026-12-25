@@ -30,13 +30,14 @@ const get = (id: string, key: string) => GET(new Request(`http://x/api/select-jo
 const post = (id: string, key: string, body: unknown) => POST(new Request(`http://x/api/select-jobs/${id}`, { method: "POST", headers: headers(key), body: JSON.stringify(body) }), params(id));
 const READ = { game_url: "https://example.com/kori/", rule: "氷を3回だけ切ってグラスに入れる", result: "グラスに入った割合（％）。95%以上で正解", fair: "見た目と当たり判定が同じ形。どの端末でも同じ結果", feel: "切った瞬間に一瞬止める。止まりかけたら早送り", fail: "はみ出すと氷が床で割れる", levels: "毎日形が変わる。名人・達人の段", compare: "毎日のお題・順位・1対1", look: "光る板の映り込み。ガラスは縁が光る自作の描き方", tech: "three・planck・1つの HTML", borrow: "結果を腕で変わる％にし、待ちは早送りにする" };
 
-test("読む見本: 取り込めた、運営者が送った見本・itch.io・伸びた投稿だけ。運営者が送ったものを先に", () => {
+test("読む見本: 取り込めた、運営者が送った見本・itch.io・伸びた投稿だけ。運営者が送ったもの → 伸びた投稿 → itch.io の順", () => {
   const viral = addRef("viral", "https://x.com/i/status/1");
   const own = addRef("own", null);
   const manual = addRef("manual", "https://example.com/game/");
   const itch = addRef("itch", "https://x.itch.io/g");
   addRef("manual", "https://example.com/queued/", { status: "queued" });
-  assert.deepEqual(playQueue().map((r) => r.id), [manual, itch, viral]);
+  // 伸びた投稿を itch.io より先に読む（itch.io はクラウドから読めないことが多い。12/25）
+  assert.deepEqual(playQueue().map((r) => r.id), [manual, viral, itch]);
   assert.ok(!playQueue().some((r) => r.id === own));
 });
 
