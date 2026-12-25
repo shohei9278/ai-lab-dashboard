@@ -7,7 +7,10 @@ import {
   type ToolAssetKind,
 } from "../../lp-site/src/lp/content";
 
-export type PanelAsset = { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null };
+export type PanelAsset = { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai?: boolean };
+// 画像AIで作る・作った画像の様子（assetImages.ts の wantViews）
+export type PanelWant = { id: number; name: string; kind: ToolAssetKind; status: string; error: string | null; at: string };
+const WANT_LABEL: Record<string, string> = { waiting: "作る前", working: "作っています", done: "入れました", failed: "作れませんでした", skipped: "作りませんでした" };
 
 // じっくり案件のツールに付ける画像（開発のカードと案件の画面の両方に置く。12/24。docs/design-tool-assets-2.md）
 // - 素材: ツールの中で使う画像。公開する。ツールでは window.labAssets.images.名前 で読む
@@ -22,7 +25,7 @@ const KIND_NOTE: Record<ToolAssetKind, string> = {
 };
 
 // frame: 囲みの見た目（開発のカードの中では細い枠、案件の画面では1枚のカード）
-export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border border-line p-3" }: { projectId: number; assets: PanelAsset[]; frame?: string }) {
+export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounded-lg border border-line p-3" }: { projectId: number; assets: PanelAsset[]; wants?: PanelWant[]; frame?: string }) {
   const { run, busy, error } = useLoopAction();
   const [name, setName] = useState("");
   // 選んだ種類と、選んだときの名前。名前が入っている画像とちょうど同じで、その名前のまま選び直していなければ、その画像の種類を使う
@@ -32,6 +35,9 @@ export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border 
   const [msg, setMsg] = useState<string | null>(null);
   // 種類の選択肢の組の名前（同じ画面に欄が2つあっても、選択が混ざらないように）
   const group = useId();
+  // 画像AIで作った画像の作り直し（どの画像を・どう直すか）
+  const [redo, setRedo] = useState<string | null>(null);
+  const [hint, setHint] = useState("");
   const valid = TOOL_IMAGE_NAME.test(name);
   const same = assets.find((a) => a.name === name);
   const kind: ToolAssetKind = same && chosen.at !== name ? same.kind : chosen.kind;
@@ -61,9 +67,15 @@ export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border 
                   </a>
                   <span className="min-w-0 leading-tight">
                     <code className="text-xs">{a.name}</code>
+                    {a.ai && <span className="ml-1 rounded border border-line px-1 text-[10px] text-muted" title="画像AIで作った画像">AI</span>}
                     <span className="text-xs text-muted">・{Math.round(a.bytes / 1024)}KB</span>
                     {a.note && <><br /><span className="break-words text-xs text-ink-2">{a.note}</span></>}
                   </span>
+                  {a.ai && (
+                    <button type="button" disabled={!!busy} onClick={() => { setRedo(redo === a.name ? null : a.name); setHint(""); }} className="ml-1 shrink-0 rounded border border-line px-2 py-0.5 text-xs">
+                      作り直す
+                    </button>
+                  )}
                   <button type="button" disabled={!!busy} onClick={() => run("外しています…", { action: "tool-asset-remove", projectId, name: a.name })} className="ml-1 shrink-0 rounded border border-line px-2 py-0.5 text-xs">
                     外す
                   </button>
@@ -73,6 +85,27 @@ export function ToolAssetsPanel({ projectId, assets, frame = "rounded-lg border 
           )}
         </div>
       ))}
+      {redo && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 p-2">
+          <span className="text-xs text-ink-2">「{redo}」を、この画像を元に画像AIで作り直す（約25円）:</span>
+          <input value={hint} onChange={(e) => setHint(e.target.value)} maxLength={200} placeholder="どう直すか（例: 手をもっとしわしわに）" aria-label="作り直しの指示" className="min-w-0 flex-1 basis-48 rounded-lg border border-line bg-surface px-2 py-1.5" />
+          <button type="button" disabled={!!busy || !hint.trim()} onClick={async () => { if (await run("作り直しを頼んでいます…", { action: "tool-asset-redo", projectId, name: redo, hint })) { setRedo(null); setHint(""); } }} className="rounded-lg border border-line px-3 py-1.5 text-sm">
+            作り直す
+          </button>
+        </div>
+      )}
+      {wants.length > 0 && (
+        <div className="mt-2">
+          <p className="text-xs text-muted">画像AIで作る画像（新しい順）</p>
+          <ul className="mt-1 space-y-0.5 text-xs text-ink-2">
+            {wants.map((w) => (
+              <li key={w.id} className="break-words">
+                <code>{w.name}</code>（{TOOL_ASSET_KIND_LABEL[w.kind]}）: {WANT_LABEL[w.status] ?? w.status}{w.error ? `・${w.error}` : ""}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="mt-3 space-y-2">
         <div className="flex flex-wrap gap-3 text-sm" role="radiogroup" aria-label="入れる画像の種類">
           {KINDS.map((k) => (

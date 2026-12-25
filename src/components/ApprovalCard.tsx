@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "./LoopAction";
-import { ToolAssetsPanel, type PanelAsset } from "./ToolAssetsPanel";
+import { ToolAssetsPanel, type PanelAsset, type PanelWant } from "./ToolAssetsPanel";
 import { DecisionCard } from "./DecisionCard";
 import { jstDateTime } from "@/lib/format";
 import { plainIssue } from "@/lib/issueText";
@@ -30,7 +30,7 @@ export type ApprovalView = {
   // アイデアの採用で、案を選ぶルーティンが、3社の点では選ばれなかった案を推したもの（理由は reason）
   oshi?: true;
   // じっくり案件の開発待ち（Claude Code で作る）。設計書と依頼文は運営者にだけ入る
-  dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: PanelAsset[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
+  dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: PanelAsset[]; wants?: PanelWant[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
   // 公開の承認で、ツールに添えた決まり（運営者にだけ入る）。承認すると、今のコードとこの決まりの組み合わせを承認する（toolAi.ts）
   // ai: その場で AI の指示。shared: みんなで共有する保存の選択肢・スコアの決まり
   // digest: カードに出したコードと決まりの組み合わせの印（承認のときに送り、今のものと合うときだけ承認する）
@@ -615,7 +615,7 @@ function DevBox({ d, approvalId, projectId }: { d: NonNullable<ApprovalView["dev
       </div>
       {done && !busy && <p className="text-ink-2" role="status">入れました。裏でチェック・動作の確かめ・紹介ページづくりをして、終わると公開の判断待ちに出します（数分かかります）。</p>}
       <BusyNote busy={busy} error={error} />
-      <ToolAssetsPanel projectId={projectId} assets={d.assets} />
+      <ToolAssetsPanel projectId={projectId} assets={d.assets} wants={d.wants} />
     </div>
   );
 }

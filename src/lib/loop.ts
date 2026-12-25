@@ -32,6 +32,7 @@ import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sa
 import { GuardError, callClaude, callJson, callJsonWithImages, canSendImages, callLong, claudeModelId, isObj, isStr, lightModelId, type ClaudeContent } from "./ai";
 import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
 import { toolAssets, toolImages, toolVisionImages, visionAssetLabel, type VisionSet } from "./toolAssets";
+import { WANT_IMAGES_RULE, WANT_ROUTINE_MAX, parseWantImages, queueWants, type WantImage } from "./assetImages";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
 import { FAQ_KEEP_RULE, keepFaqText, lpFromToolPage, missingPageFields, PAGE_FIELD_LABEL, pageFieldsText, parseToolPageTexts, TOOL_PAGE_LIMITS, toolPageRules, withToolPageTexts, type ToolPageTexts } from "./toolPage";
@@ -1345,11 +1346,16 @@ export function devDesignPrompt(p: ProjectRow, comment?: string, prev?: string |
   const spread = p.aim === "spread" && p.kind === "tool";
   // 出力の形に足す、売りの瞬間（「広がる」のツールだけ）
   const momentOut = spread ? '"moment":{"what":"","real":["",""],"how":"","checks":["","",""],"missing":""},' : "";
+  // 要る画像（じっくり案件のツールだけ。ダッシュボードが画像AIで作る。12/24。docs/design-tool-assets-2.md の段2）
+  const wantImages = p.kind === "tool" && !!p.deep;
+  const imagesOut = wantImages ? '"images":[{"name":"","kind":"asset","use":"","size":"square","transparent":false,"prompt":"","base":""}],' : "";
+  const have = wantImages ? toolAssets(p.id) : [];
+  const imagesRule = wantImages ? `${WANT_IMAGES_RULE}\n人が用意したもの（今ある画像）: ${have.length ? have.map((a) => `${a.name}（${a.kind === "ref" ? "見本" : "素材"}${a.note ? `・${a.note}` : ""}）`).join("・") : "なし"}` : "";
   const titleNote = p.public_slug ? "名前（title）は公開中なので変えない" : "名前（title）は、今の名前が直した中身と食い違うとき（例: 選べなくなったのに「自分だけの」と付いている）だけ変える";
   const ideaRule = comment
     ? `\n運営者の指示で、ツールで何をするか・何ができるかが変わり、下の「アイデア」（名前・${problemLabel(p.aim)}・何ができるか・作り込む所・仮説）と食い違うようになるときは、idea に直した値を書く。食い違う項目だけを書き、食い違わない項目は書かない。食い違いがなければ idea は null。誰向けとねらいは変えない。${titleNote}。直した値は、元の文の書き方（無料・登録なしなどの決まり、長さ）に合わせる。
-出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）","idea":null または {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）}`
-    : `\n出力はJSONのみ: {${momentOut}"design":"設計書（Markdown）"}`;
+出力はJSONのみ: {${momentOut}${imagesOut}"design":"設計書（Markdown）","idea":null または {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）}`
+    : `\n出力はJSONのみ: {${momentOut}${imagesOut}"design":"設計書（Markdown）"}`;
   return {
     spread,
     system: `あなたは小さなWebツールの設計担当です。${p.deep ? "じっくり案件の" : ""}ツールの設計書を書きます。ツールは開発担当（Claude Code）が、この設計書をもとに、ブラウザで確かめながら作ります。
@@ -1364,7 +1370,7 @@ ${spread ? SPREAD_SCREEN_HEAD : "## 画面（上から順に。スマホ幅360px
 ## 作り込むところ・やらないこと（時間をかける所と、今回は入れないもの）
 ${SIMILAR_DESIGN_HEAD}
 ## できたかの確かめ（動作の確かめの項目。5〜10個）
-実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${spread ? momentRule() : ""}${ideaRule}`,
+実在の人物・既存の作品（キャラクター・作品名・決めぜりふ・絵柄・ロゴ）を使わない（誰もが知る型を、作品名もキャラも出さずに作り直すのと、権利の切れた題材（昔話・古典文学・青空文庫の作品など）はよい）。人をばかにするネタにしない。誇大な約束をしない。${spread ? momentRule() : ""}${imagesRule}${ideaRule}`,
     user: `アイデア:\nツール名: ${p.title}\n対象: ${p.target}\n${problemLabel(p.aim)}: ${p.problem}\n何ができるか: ${p.solution}${briefText(p)}${viralRefText(p)}${funPlaceDesignText(p.fun_place)}${playExamplesText(p)}\n作り込む所（じっくり案件）: ${p.deep_plan ?? "（なし）"}\n検証する仮説: ${p.hypothesis}${p.deep_need ? `\n使うデータ: ${p.deep_need}${dataFactsText(approvedDeepData(p.id))}` : ""}${needsNote(p) ? `\n人が用意したもの（人の作業待ちで「済み」にしたもの。これを使う前提で設計する）:\n${needsNote(p)}` : ""}${similarDesignText(p.id)}${p.select_notes ? `\n\n案を選ぶときに調べて分かったこと（クラウドの Claude Code。直したことは上のアイデアに入っている。作る前に確かめることは設計書で手当てする）:\n${p.select_notes}` : ""}${prev ? `\n\n前の設計書:\n${prev}` : ""}${comment ? `\n\n運営者の指示（この指示に沿って設計書を直す）: ${comment}` : ""}${p.aim === "spread" ? trendUseText("design") : ""}${spread ? gameRefsDesignText(gameRefNotes(gameRefsFor(p))) : ""}`,
   };
 }
@@ -1380,12 +1386,13 @@ export function devDesignOutOk(v: unknown, spread: boolean, comment?: string, ma
 // 答えから、設計書・直したアイデア・売りの瞬間を取り出す
 // 頼んだ長さ（6,000文字）を超えた分は切る（依頼文が長くなりすぎないように）
 // 売りの瞬間は、設計書の先頭に付ける（「広がる」のツールで、欠けている・確かめが3つない答えは、上で受け取らずに書き直させる。公開前の確かめができなくなるため。PR #357 の ai-review の指摘）
-export function devDesignResult(out: { design: string; idea?: unknown; moment?: unknown }, spread: boolean, comment?: string, mayIdea = false): { design: string; idea: IdeaRevision | null; moment: Moment | null } {
+// 要る画像（images）は、形の合うものだけを取り出す（合わないものがあっても設計書は受け取る）
+export function devDesignResult(out: { design: string; idea?: unknown; moment?: unknown; images?: unknown }, spread: boolean, comment?: string, mayIdea = false): { design: string; idea: IdeaRevision | null; moment: Moment | null; images: WantImage[] } {
   const moment = spread ? parseMoment(out.moment) : null;
-  return { design: `${moment ? `${momentText(moment)}\n\n` : ""}${out.design.trim().slice(0, DEV_DESIGN_MAX)}`, idea: comment || mayIdea ? parseIdeaRevision(out.idea) ?? null : null, moment };
+  return { design: `${moment ? `${momentText(moment)}\n\n` : ""}${out.design.trim().slice(0, DEV_DESIGN_MAX)}`, idea: comment || mayIdea ? parseIdeaRevision(out.idea) ?? null : null, moment, images: parseWantImages(out.images) };
 }
 
-export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null; moment: Moment | null }> {
+export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: string | null): Promise<{ design: string; idea: IdeaRevision | null; moment: Moment | null; images: WantImage[] }> {
   const { system, user, spread } = devDesignPrompt(p, comment, prev);
   // 切り口を借りた話題作の画像を、仕上がりの水準の参考に見せる（12/12 に運営者が決めた。読めなければ文だけで書く）
   // 切り口を借りた話題作がなければ、同じ面白さの置き場で作り込みの高い話題作の画像を、水準の参考に見せる
@@ -1394,7 +1401,7 @@ export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: str
   const refs: RefSet = shelf.length || !canSendImages() ? { kind: "level", images: [] } : await refImagesFor(p).catch((): RefSet => ({ kind: "level", images: [] }));
   // 運営者がこの案件に入れた画像（素材と見本）も見せる（12/24。見本の写真が、作る側にも設計書にも伝わっていなかった）
   const own: VisionSet = canSendImages() && p.deep ? await toolVisionImages(p.id).catch((): VisionSet => ({ images: [], skipped: [] })) : { images: [], skipped: [] };
-  const out = await callJsonWithImages<{ design: string; idea?: unknown; moment?: unknown }>({
+  const out = await callJsonWithImages<{ design: string; idea?: unknown; moment?: unknown; images?: unknown }>({
     images: [...ownAssetContent(own), ...(shelf.length ? [{ type: "text" as const, text: GAME_REF_DESIGN_NOTE }, ...gameRefContent(shelf)] : refs.images.length ? [{ type: "text" as const, text: refs.kind === "borrowed" ? REF_DESIGN_NOTE : LEVEL_DESIGN_NOTE }, ...refImageContent(refs.images)] : [])],
     purpose: p.deep ? "じっくり案件の設計" : "ツールの設計",
     projectId: p.id,
@@ -1409,7 +1416,8 @@ export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: str
 // 案件の書き換え・経過・開発待ちの保存は、1つのトランザクションにする。途中で失敗すると、案件の中身だけ変わって、
 // 設計書は前のまま（失敗したら元の開発待ちに戻す）という食い違いが残るため（PR #109 の ai-review の指摘）
 // prototype: 設計書のルーティンが、売りの瞬間を確かめた試作の HTML（ツールを作るルーティンが ?file=prototype で読む。designRoutine.ts）
-export function saveDevRequest(projectId: number, design: string, idea: IdeaRevision | null, instruction?: string, comment?: string, moment?: Moment | null, prototype?: string | null) {
+// wants: 設計書が書いた「要る画像」（画像AIで作る。作り終わってから、ツールのルーティンに頼む。assetImages.ts）
+export function saveDevRequest(projectId: number, design: string, idea: IdeaRevision | null, instruction?: string, comment?: string, moment?: Moment | null, prototype?: string | null, wants: WantImage[] = []) {
   db().transaction(() => {
     applyIdeaRevision(projectId, idea, comment ? undefined : "設計書を書く前の下調べで分かったことに合わせて");
     // 設計書を書いた（書き直した）ときは、売りの瞬間も入れ替える（公開前の確かめに使う。lookCheck.ts）。前の設計書を使うときは、そのまま
@@ -1418,7 +1426,7 @@ export function saveDevRequest(projectId: number, design: string, idea: IdeaRevi
     // 名前を直したときは、カードにも新しい名前を出す
     const p = getProject(projectId)!;
     const first = !p.lp;
-    addApproval(
+    const approvalId = addApproval(
       projectId, "dev",
       first ? `「${p.title}」のツールを Claude Code で作る` : `「${p.title}」のツールを Claude Code で直す`,
       first
@@ -1426,6 +1434,7 @@ export function saveDevRequest(projectId: number, design: string, idea: IdeaRevi
         : `次の指示で直します: ${instruction ?? comment ?? "（指示なし）"}。依頼文を Claude Code に貼って直し、できたHTMLをここから入れてください。入れるまでは、今の版のままです。`,
       { design, instruction: instruction ?? null, ...(prototype ? { prototype } : {}) },
     );
+    if (p.deep && p.kind === "tool") queueWants(projectId, approvalId, wants, "design");
     const kindLabel = p.deep ? "じっくり案件の" : "";
     logEvent(projectId, "ai", "dev-design", first || comment ? `${kindLabel}ツールの設計書を書き、開発待ちにしました（Claude Code で作ります）${comment ? "・指示を反映" : ""}` : `${kindLabel}ツールを直すため、開発待ちにしました（Claude Code で直します）: ${(instruction ?? "").slice(0, 120)}`);
   })();
@@ -1460,7 +1469,8 @@ function imagesNote(projectId: number, routine = false): string {
   const refs = all.filter((x) => x.kind === "ref");
   const line = (x: (typeof all)[number]) => `- ${x.name}: ${x.type}・${(x.bytes / 1024).toFixed(0)}KB${x.kind === "asset" ? ` → window.labAssets.images.${x.name}` : ""}${x.note ? `（使い道: ${x.note}）` : ""}`;
   const none = `なし。画像が要るときは、運営者が開発のカードか案件の画面の「画像を入れる」から、名前を付けて入れる（素材は${TOOL_IMAGES_MAX}枚まで・1枚${TOOL_IMAGE_BYTES_MAX / 1024 / 1024}MBまで・合計${TOOL_IMAGES_TOTAL_MAX / 1024 / 1024}MBまで・PNG・JPEG・WebP）`;
-  if (!all.length) return none;
+  const want = routine ? `\n足りない画像（写真のような質感・キャラクターの表情違い・入れる物の絵など）は、開発待ちに \`POST {"want_images": [...]}\` で頼めます（画像AIで作り、素材・見本に入ります。1つの開発待ちで${WANT_ROUTINE_MAX}枚まで・1枚 約25円。形は設計書の images と同じ: name・kind・use・size・transparent・prompt・base）。返事の wantImages の id の画像が、\`?file=status\` の wants で done になったら、\`?file=assets\` から取ります（同じ名前を前にも頼んでいたら、id で今回の分を見分ける）。作れなかった（failed・skipped）ときは、画像なしで作ります` : "";
+  if (!all.length) return `${none}${want}`;
   // 作る側が画像を見ずに作らないように（#116 で、見本の写真を入れたのに、作る側は名前しか知らず、描き方が変わらなかった。12/24）
   const how = routine
     ? "画像そのものは、開発待ちの `?file=assets`（一覧）と `?file=asset&name=名前&id=一覧のid`（画像。取る間に差し替わっていたら 409 になるので、一覧を取り直す）で取れます"
@@ -1469,7 +1479,7 @@ function imagesNote(projectId: number, routine = false): string {
 ${how}。名前と使い道だけで作らず、取った画像を開いて、構図・光・質感・色を確かめてから作ります。${refs.length ? `
 見本があるので、作ったあと、遊んでいる画面（始まり・途中・山場・結果）を撮り、見本と並べて見比べます。光・影・素材感・形が見本にはっきり届いていない所は、描き方そのもの（材質・光の当て方・形の作り・描く手段）から変えて、届くまで直してから入れます。入れる前に、見本と比べて直したことと、届かなかった所を、作業の記録に短く書きます` : ""}`;
   return `${assets.length ? `### 素材（ツールの中で使う。公開する）\n${assets.map(line).join("\n")}` : "### 素材（ツールの中で使う。公開する）\nなし"}
-${refs.length ? `### 見本（作る側が見て寄せる目標。公開しない。ツールからは読めない・画面に貼らない）\n${refs.map(line).join("\n")}\n` : ""}${look}
+${refs.length ? `### 見本（作る側が見て寄せる目標。公開しない。ツールからは読めない・画面に貼らない）\n${refs.map(line).join("\n")}\n` : ""}${look}${want}
 素材を使うときの決まり（入れた画像があるときだけ、外部の画像を使わない決まりの例外になる）:
 - 画像の URL は window.labAssets.images.名前（公開する版にも、そのときの画像が付く）。fetch では読めない（通信は止めている）ので、<img> か Image で読む
 - canvas・WebGL に描くときは、src より先に crossOrigin = "anonymous" を付けて読む（例: var img = new Image(); img.crossOrigin = "anonymous"; img.src = window.labAssets.images.名前;）。付けないと、描いたあと画像を保存できず、WebGL でも使えない

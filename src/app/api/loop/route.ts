@@ -12,6 +12,7 @@ import { signupEmails } from "@/lib/publish";
 import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
 import { makePlayVideo } from "@/lib/playVideo";
 import { addToolAsset, removeToolAsset } from "@/lib/toolAssets";
+import { generateWantedAssets, redoAsset } from "@/lib/assetImages";
 import { startToolRoutine } from "@/lib/toolRoutine";
 import { setGuestHidden } from "@/lib/guestHidden";
 import { HIT_CORE_MAX, coreEditBlock, setHitCore } from "@/lib/hitSeries";
@@ -164,6 +165,13 @@ export async function POST(req: Request) {
         const p = requireProject(body);
         const asset = await addToolAsset(p.id, typeof body.name === "string" ? body.name : "", typeof body.data === "string" ? body.data : "", { kind: body.kind, note: body.note });
         return NextResponse.json({ ok: true, asset });
+      }
+      case "tool-asset-redo": {
+        // 画像AIで作った画像を、運営者のひとことを添えて作り直す（その画像を元にして作る。assetImages.ts）
+        const p = requireProject(body);
+        redoAsset(p.id, typeof body.name === "string" ? body.name : "", body.hint);
+        background(p.id, "画像を作り直す", generateWantedAssets().then(() => undefined));
+        return NextResponse.json({ ok: true });
       }
       case "tool-asset-remove":
         removeToolAsset(requireProject(body).id, typeof body.name === "string" ? body.name : "");

@@ -6,6 +6,7 @@ import { CONV, approvedDeepData, debateFor, devRequestText, projectTotals, shado
 import { modelInfo } from "./models";
 import { problemLabel } from "./aims";
 import { panelAssets } from "./toolAssets";
+import { wantViews } from "./assetImages";
 import { sampleRows, type DeepSpec } from "./deep";
 import { dataAutoWork, dataWait, dataWorking, specOf } from "./dataRoutine";
 import { autoWork, toolRoutineView } from "./toolRoutine";
@@ -45,6 +46,7 @@ function devView(projectId: number, payload: string | null, owner: boolean, a: P
     owner: true, design, instruction: p.instruction ?? null, request: devRequestText(projectId, design, p.instruction ?? null),
     hasData: !!approvedDeepData(projectId), hasTool: !!proj?.lp && !!(JSON.parse(proj.lp) as Lp).tool,
     assets: panelAssets(projectId),
+    wants: wantViews(projectId),
     routine,
   };
 }
