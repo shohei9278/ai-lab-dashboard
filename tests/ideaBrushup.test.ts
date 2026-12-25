@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { PLAY_CORE_DESIGN, type Candidate, type Idea } from "../src/lib/loop";
-import { BRUSH_MAX, OPERATOR_BRUSH_EXAMPLE, WORK_MS, parseSelectResult, queueSelectJob, selectJob, selectNotes, selectRequestText, type SelectCtx } from "../src/lib/selectRoutine";
+import { BRUSH_MAX, WORK_MS, parseSelectResult, queueSelectJob, selectJob, selectNotes, selectRequestText, type SelectCtx } from "../src/lib/selectRoutine";
 
 // 案の磨き込み（12/25 に運営者が決めた。docs/design-play-shelf-and-brushup.md の 2）
 
@@ -13,7 +13,7 @@ const ctx = (): SelectCtx => ({ origin: "manual", theme: "", daily: false, candi
 const idea = (label: string, extra: Record<string, unknown> = {}) => ({ label, score: 7, reason: "理由", findings: "調べたこと", fix: null, check: null, missing: null, ...extra });
 const BRUSH = { before: "コップに1円玉を入れていくだけ", after: "順番に1円玉を入れ、水をあふれさせた人の負け。入れた枚数が少なすぎると「チキン！」と出る", borrowed: "見本 #1 の、腕で変わる％の結果", why: "腕と度胸で結果が変わり、負けた瞬間が見せたくなる" };
 
-test("依頼文: 点の高い3案まで磨き、守るのは誰向け・ねらい・芯の気持ちだけ。遊びの芯・棚・運営者の手本を渡す", () => {
+test("依頼文: 点の高い3案まで磨き、守るのは誰向け・ねらい・芯の気持ちだけ。遊びの芯と棚を渡す", () => {
   db().prepare("DELETE FROM game_refs").run();
   db().prepare("INSERT INTO game_refs (source, url, status, title, tags, note, play_status, play, play_at) VALUES ('manual', 'https://example.com/', 'ok', '氷', '{}', '', 'ok', ?, datetime('now'))").run(JSON.stringify({ rule: "氷を3回だけ切る", result: "入った％", fair: "当たり判定を見た目と同じに", feel: "止め", fail: "割れる", levels: "毎日", compare: "順位", look: "光る板", tech: "three", borrow: "腕で変わる％ <x>" }));
   const id = queueSelectJob(ctx(), { system: "採点の決まり", user: "案" });
@@ -22,7 +22,8 @@ test("依頼文: 点の高い3案まで磨き、守るのは誰向け・ねら�
   assert.match(text, /遊び方・ルール・世界観は大きく変えてよい。守るのは「誰向け」「ねらい」と、案の芯の気持ち/);
   assert.doesNotMatch(text, /直すと別の案になるなら直さない/);
   assert.ok(text.includes(PLAY_CORE_DESIGN));
-  assert.ok(text.includes(OPERATOR_BRUSH_EXAMPLE));
+  // #116 の磨き込みは、結局面白くならなかったので手本にしない（12/25 に運営者が決めた）
+  assert.doesNotMatch(text, /運営者の磨き込みの手本|満杯のコップに1円玉」の磨き込み/);
   assert.match(text, /<play_reads>\n- 見本 #\d+: 一言のルール 氷を3回だけ切る[\s\S]*借りたい作り 腕で変わる％ ＜x＞\n<\/play_reads>/);
   assert.match(text, /"brush":null（磨かない）または \{"before"/);
   assert.match(text, /磨いて前提が変わった項目は、点を付ける前に、手順2の確かめをやり直す/);
