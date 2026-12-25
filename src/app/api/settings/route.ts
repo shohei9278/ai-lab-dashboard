@@ -139,6 +139,7 @@ export async function POST(req: Request) {
     ["assetImagesPerProject", 0, 100],
     ["assetImagesPerDay", 0, 200],
     ["practicePerDay", 0, 5],
+    ["playReadsPerDay", 0, 10],
     ["needsWaitMax", 0, 20],
     ["aimSpread", 0, 10],
     ["aimUseful", 0, 10],

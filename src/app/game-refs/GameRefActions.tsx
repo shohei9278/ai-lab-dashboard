@@ -21,6 +21,35 @@ export function DeleteGameRef({ id }: { id: number }) {
   );
 }
 
+// 遊びの作りを、いまルーティン「案を選ぶ」に読んでもらう（playReads.ts）
+export function ReadPlay({ id, again }: { id: number; again: boolean }) {
+  const { refresh } = useRouterRefresh();
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button type="button" className="underline disabled:opacity-50" disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            const res = await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-read", id }) });
+            const d = (await res.json().catch(() => ({}))) as { error?: string };
+            setMsg(res.ok ? "頼みました（10分ほどで入ります）" : d.error ?? "頼めませんでした");
+            if (res.ok) refresh();
+          } catch {
+            // 通信が切れたときも、ボタンを押せないまま残さない（PR #541 の ai-review の指摘）
+            setMsg("通信に失敗しました。もう一度押してください");
+          } finally {
+            setBusy(false);
+          }
+        }}>
+        {again ? "遊びの作りを読み直す" : "遊びの作りを読む"}
+      </button>
+      {msg && <span role="status">{msg}</span>}
+    </span>
+  );
+}
+
 // 見本を送る: URL をまとめて貼るか、画像（JPEG・PNG を4枚まで）を送る
 export function AddGameRefs() {
   const { refresh } = useRouterRefresh();

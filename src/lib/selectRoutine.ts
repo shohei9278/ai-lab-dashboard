@@ -11,6 +11,7 @@ import { publicUrl } from "./publish";
 import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 import { TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX } from "../../lp-site/src/lp/content";
 import { TOOL_LIBS, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
+import { playsWorking } from "./playReads";
 
 // アイデア出しで3社が採点した案を、クラウドの Claude Code（ルーティン「案を選ぶ」）に調べてもらい、付け直して、案件にする案を決める（12/13 に運営者が決めた）
 // 3社の採点は案の文を読むだけなので、#95（だれが開けても結果がほぼ同じ）・#97（スロットと名乗るが、中身は文が1つずつ出るだけ）・#98（罠が一目で分かる）を見落とし、
@@ -21,9 +22,9 @@ import { TOOL_LIBS, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
 // - 2回頼んでも入らない・つながっていない・使わない設定のときは、これまでどおり3社の点で選ぶ（止まったままにしない）
 // - 起動の URL とトークン: CLAUDE_SELECT_ROUTINE_FIRE_URL・CLAUDE_SELECT_ROUTINE_TOKEN（Railway の変数）。ルーティンがダッシュボードに入る合言葉は、データ・設計書のルーティンと同じ LAB_DATA_TOKEN
 
-const URL_VAR = "CLAUDE_SELECT_ROUTINE_FIRE_URL";
-const TOKEN_VAR = "CLAUDE_SELECT_ROUTINE_TOKEN";
-const WORK_MS = 60 * 60 * 1000; // 頼んでから入れるまでの、作業中とみなす時間（手元の試しでは1回7〜8分）
+export const URL_VAR = "CLAUDE_SELECT_ROUTINE_FIRE_URL";
+export const TOKEN_VAR = "CLAUDE_SELECT_ROUTINE_TOKEN";
+export const WORK_MS = 60 * 60 * 1000; // 頼んでから入れるまでの、作業中とみなす時間（手元の試しでは1回7〜8分）
 const AUTO_TRIES = 2; // 最初の1回と、入らなかったときの頼み直し1回。使い切ったら3社の点で選ぶ
 export const SELECT_ROUTINE_PER_DAY = 6; // 24時間に頼む数（頼み直しも数える）。超えた分は3社の点で選ぶ
 const FIRE_TRIES = 3;
@@ -444,6 +445,9 @@ async function startSelectRoutine(j: SelectJob, now: number, fetchImpl?: Fetch):
 }
 
 const jobsIn = (status: SelectJob["status"]) => db().prepare("SELECT * FROM select_jobs WHERE status = ? ORDER BY id").all(status) as SelectJob[];
+// 選考が待っている・作業中か（棚を読む仕事 playReads.ts は、選考を先にするため、このときは頼まない）
+// 終わった選考（選び終えた・3社の点で選んだ）は数えない（選考の起動の間隔を守る routineBusy とは分ける。PR #541 の ai-review の指摘）
+export const selectBusy = (): boolean => jobsIn("waiting").length > 0;
 const routineBusy = (now: number) => (db().prepare("SELECT routine_at FROM select_jobs WHERE routine_at IS NOT NULL").all() as { routine_at: string }[]).some((r) => now - atMs(r.routine_at) < WORK_MS);
 
 // 見回りから呼ぶ: 選び終えたものを案件にし、同時に1件・1日 SELECT_ROUTINE_PER_DAY 件まで頼む
@@ -456,7 +460,8 @@ export async function autoSelectRoutine(opts: { fetchImpl?: Fetch; now?: number 
   if (!selectRoutineOn()) for (const j of jobsIn("waiting")) toFallback(j, "クラウドの Claude Code を使わない設定になっています");
   for (const j of jobsIn("waiting").filter((x) => x.routine_tries >= AUTO_TRIES && !working(x, clock()))) toFallback(j, `クラウドの Claude Code に${j.routine_tries}回頼みましたが、選考が入りませんでした`);
   await finishSelectJobs();
-  if (!selectRoutineOn() || routineBusy(clock())) return 0;
+  // 同じルーティンで、見本のゲームを読んでいる途中なら、終わるまで待つ（仕事を重ねない。読み終えたら、待っている選考を先に頼む。PR #541 の ai-review の指摘）
+  if (!selectRoutineOn() || routineBusy(clock()) || playsWorking(clock()).length > 0) return 0;
   const at = clock();
   const next = jobsIn("waiting").find((j) => j.routine_tries < AUTO_TRIES && j.fire_retry_at <= at);
   if (!next) return 0;

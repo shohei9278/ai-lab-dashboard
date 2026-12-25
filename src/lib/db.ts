@@ -1237,6 +1237,17 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "hit_core_by", "TEXT"], // 芯を書いたのは誰か（ai / human）
   // 芯を書いた日時（UTC）。列を足すとき、#101 の芯を運営者の言葉で入れる（seedHitCore。projects のほかの列を足したあとに動かすため、いちばん最後に置く）
   ["projects", "hit_core_at", "TEXT"],
+  // 遊びの作り（playReads.ts。12/25 に運営者が決めた。docs/design-play-shelf-and-brushup.md）: ルーティン「案を選ぶ」が、見本のゲームのページを読んで残す
+  // play_status: NULL = まだ / waiting = 頼んだ / ok = 読めた / skip = ブラウザで遊べない（Steam・アプリ・動画だけ など） / failed = 頼み直しても入らなかった
+  ["game_refs", "play", "TEXT"], // JSON: 遊びの作り（PlayRead）
+  ["game_refs", "play_status", "TEXT"],
+  ["game_refs", "play_url", "TEXT"], // 読んだゲームのページの URL
+  ["game_refs", "play_note", "TEXT"], // 遊べない理由・失敗の理由
+  ["game_refs", "play_at", "TEXT"], // 読み終えた日時
+  ["game_refs", "play_key", "TEXT"], // 頼んだときの合い札（sha256）
+  ["game_refs", "play_routine_at", "TEXT"],
+  ["game_refs", "play_routine_url", "TEXT"],
+  ["game_refs", "play_tries", "INTEGER NOT NULL DEFAULT 0"],
   ["game_refs", "video_frames", "INTEGER"], // X の投稿の見本: 1 = 動画のコマを入れた / 0 = 動画がない・取れなかった（表紙・写真のまま） / 空 = 動画のコマを取る前に入った（gameRefs.ts が見回りで入れ直す）
 ];
 
@@ -1416,6 +1427,8 @@ export type Settings = {
   assetImagesPerDay: number;
   // 見た目の練習を、ツールを作るルーティンに1日（24時間）に頼む数（practice.ts。初めは1。開発待ちを先に頼む）
   practicePerDay: number;
+  // 遊びの作りの棚: ルーティン「案を選ぶ」に、見本のゲームを読んでもらう数（1日・24時間。playReads.ts。初めは2）
+  playReadsPerDay: number;
   toolRoutineNormal: boolean; // 通常案件のツールもじっくり案件として作り、朝の計画・判断からのツールの自動の改善をルーティンに頼むか。オフでも、ツールのコードは AI に書かせず開発待ちにする（12/15 に運営者が決めた。loop.ts の prepareLp・improveFromJudge） // 公開の前のチェックで止まったツールを、ルーティンに直してもらうか（toolRoutine.ts の heldToRoutine）
   // アイデア出しのねらいの配分（重み。0〜10）。広がる・役に立つ・また来てもらう・需要を確かめる
   aimSpread: number;
@@ -1580,6 +1593,7 @@ const DEFAULTS: Settings = {
   assetImagesPerProject: 20,
   assetImagesPerDay: 40,
   practicePerDay: 1,
+  playReadsPerDay: 2,
   toolRoutineNormal: true,
   needsWaitMax: 5,
   aimSpread: 4,
