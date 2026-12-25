@@ -31,11 +31,17 @@ export function ReadPlay({ id, again }: { id: number; again: boolean }) {
       <button type="button" className="underline disabled:opacity-50" disabled={busy}
         onClick={async () => {
           setBusy(true);
-          const res = await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-read", id }) });
-          const d = (await res.json().catch(() => ({}))) as { error?: string };
-          setBusy(false);
-          setMsg(res.ok ? "頼みました（10分ほどで入ります）" : d.error ?? "頼めませんでした");
-          if (res.ok) refresh();
+          try {
+            const res = await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-read", id }) });
+            const d = (await res.json().catch(() => ({}))) as { error?: string };
+            setMsg(res.ok ? "頼みました（10分ほどで入ります）" : d.error ?? "頼めませんでした");
+            if (res.ok) refresh();
+          } catch {
+            // 通信が切れたときも、ボタンを押せないまま残さない（PR #541 の ai-review の指摘）
+            setMsg("通信に失敗しました。もう一度押してください");
+          } finally {
+            setBusy(false);
+          }
         }}>
         {again ? "遊びの作りを読み直す" : "遊びの作りを読む"}
       </button>

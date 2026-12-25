@@ -11,6 +11,7 @@ import { publicUrl } from "./publish";
 import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 import { TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX } from "../../lp-site/src/lp/content";
 import { TOOL_LIBS, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
+import { playsWorking } from "./playReads";
 
 // アイデア出しで3社が採点した案を、クラウドの Claude Code（ルーティン「案を選ぶ」）に調べてもらい、付け直して、案件にする案を決める（12/13 に運営者が決めた）
 // 3社の採点は案の文を読むだけなので、#95（だれが開けても結果がほぼ同じ）・#97（スロットと名乗るが、中身は文が1つずつ出るだけ）・#98（罠が一目で分かる）を見落とし、
@@ -458,7 +459,8 @@ export async function autoSelectRoutine(opts: { fetchImpl?: Fetch; now?: number 
   if (!selectRoutineOn()) for (const j of jobsIn("waiting")) toFallback(j, "クラウドの Claude Code を使わない設定になっています");
   for (const j of jobsIn("waiting").filter((x) => x.routine_tries >= AUTO_TRIES && !working(x, clock()))) toFallback(j, `クラウドの Claude Code に${j.routine_tries}回頼みましたが、選考が入りませんでした`);
   await finishSelectJobs();
-  if (!selectRoutineOn() || routineBusy(clock())) return 0;
+  // 同じルーティンで、見本のゲームを読んでいる途中なら、終わるまで待つ（仕事を重ねない。読み終えたら、待っている選考を先に頼む。PR #541 の ai-review の指摘）
+  if (!selectRoutineOn() || routineBusy(clock()) || playsWorking(clock()).length > 0) return 0;
   const at = clock();
   const next = jobsIn("waiting").find((j) => j.routine_tries < AUTO_TRIES && j.fire_retry_at <= at);
   if (!next) return 0;

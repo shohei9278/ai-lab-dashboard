@@ -6,7 +6,7 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { PLAY_READ_TRIES, autoPlayRead, playQueue, playView, playsWorking, startPlayRead } from "../src/lib/playReads";
 import { playReadOf } from "../src/lib/playReadText";
 import { gameRefNotes, gameRefsDesignText } from "../src/lib/gameRefs";
-import { queueSelectJob } from "../src/lib/selectRoutine";
+import { autoSelectRoutine, queueSelectJob } from "../src/lib/selectRoutine";
 
 // 遊びの作りの棚（12/25 に運営者が決めた。docs/design-play-shelf-and-brushup.md）
 
@@ -163,7 +163,7 @@ test("画面の様子: 今の依頼の様子と、前に読めた作りを分け
   assert.equal(late.canRead, true);
   const skipAfterRead = playView({ ...base, play: "{}", play_status: "skip", play_note: "Steam のゲーム（https://store/）" }, now);
   assert.equal(skipAfterRead.old, true);
-  assert.match(skipAfterRead.state!, /ブラウザで遊べないので読みませんでした（Steam のゲーム/);
+  assert.match(skipAfterRead.state!, /^読みませんでした（Steam のゲーム/);
 });
 
 test("遊べない見本を読み直したら、前に読めた作りの「読んだページ」は書き換えない", async () => {
@@ -177,4 +177,38 @@ test("遊べない見本を読み直したら、前に読めた作りの「読�
   assert.equal(row.play_url, "https://example.com/game/");
   assert.match(row.play_note, /ページが消えていた（https:\/\/other.example\/）/);
   assert.ok(playReadOf(row.play));
+});
+
+test("同じルーティン: 見本を読んでいる途中に選考が入っても、選考は読み終わるまで待つ（重ねない）", async () => {
+  const id = addRef("manual", "https://example.com/a/");
+  const calls: string[] = [];
+  await startPlayRead(id, { manual: true, fetchImpl: fire(calls) });
+  queueSelectJob({ origin: "manual", theme: "", daily: false, candidates: [], kept: [] }, { system: "s", user: "u" });
+  assert.equal(await autoSelectRoutine({ fetchImpl: fire(calls) }), 0);
+  assert.equal(calls.length, 1);
+  db().prepare("UPDATE game_refs SET play_status = 'ok' WHERE id = ?").run(id);
+  db().prepare("DELETE FROM select_jobs").run();
+});
+
+test("頼み直しを使い切った依頼を手で頼むと、新しい依頼として1回目から数える（上限を超えて同じ依頼を数えない）", async () => {
+  const id = addRef("manual", "https://example.com/a/");
+  db().prepare("UPDATE game_refs SET play_status = 'waiting', play_tries = ?, play_routine_at = datetime('now', '-3 hours') WHERE id = ?").run(PLAY_READ_TRIES, id);
+  const calls: string[] = [];
+  await startPlayRead(id, { manual: true, fetchImpl: fire(calls) });
+  assert.equal((db().prepare("SELECT play_tries FROM game_refs WHERE id = ?").get(id) as { play_tries: number }).play_tries, 1);
+  db().prepare("UPDATE game_refs SET play_status = 'ok' WHERE id = ?").run(id);
+});
+
+test("URL は切らずに依頼文に入れ、長すぎる game_url は切らずに断る", async () => {
+  const long = `https://example.com/game/?q=${"a".repeat(400)}&end=1`;
+  const id = addRef("manual", long);
+  const calls: string[] = [];
+  await startPlayRead(id, { manual: true, fetchImpl: fire(calls) });
+  const key = keyOf(calls[0]);
+  assert.ok((await (await get(`r${id}`, key)).text()).includes(`見本の URL: ${long}`));
+  const res = await post(`r${id}`, key, { ...READ, game_url: `https://example.com/${"b".repeat(2100)}` });
+  assert.equal(res.status, 400);
+  assert.match(((await res.json()) as { error: string }).error, /2000文字まで/);
+  assert.equal((await post(`r${id}`, key, { ...READ, game_url: long })).status, 202);
+  assert.equal((db().prepare("SELECT play_url FROM game_refs WHERE id = ?").get(id) as { play_url: string }).play_url, long);
 });

@@ -41,7 +41,7 @@ export function playView(r: ViewRow, now = Date.now()): PlayView {
   const hasRead = !!r.play;
   const state = working ? "遊びの作りを読んでいます"
     : r.play_status === "waiting" ? ((r.play_tries ?? 0) < PLAY_READ_TRIES ? "入らなかったので、頼み直しを待っています" : "入らなかったので、読めなかったことにします")
-    : r.play_status === "skip" ? `ブラウザで遊べないので読みませんでした${r.play_note ? `（${r.play_note}）` : ""}`
+    : r.play_status === "skip" ? `読みませんでした${r.play_note ? `（${r.play_note}）` : ""}`
     : r.play_status === "failed" ? `読めませんでした${r.play_note ? `（${r.play_note}）` : ""}` : null;
   return { state, canRead: playReadable(r) && !working, again: !!r.play_status, hasRead, old: hasRead && r.play_status !== "ok" };
 }
@@ -58,8 +58,9 @@ export function playRequestText(r: Row): string {
   // 外から来た値（URL・題名・メモ・投稿の本文）は、すべて1つの囲みに入れ、値で囲みを閉じられないようにする（PR #541 の ai-review の指摘）
   const v = (s: string | null | undefined, max: number) => (s ?? "").replace(/</g, "＜").replace(/>/g, "＞").replace(/\s+/g, " ").trim().slice(0, max);
   const data = [
-    r.url ? `見本の URL: ${v(r.url, 300)}` : "",
-    post ? `投稿: ${v(post.url, 300)}${post.author ? `（${v(post.author, 60)}）` : ""}` : "",
+    // URL は切らずに渡す（切ると別のページを指すため。PR #541 の ai-review の指摘）
+    r.url ? `見本の URL: ${v(r.url, 100_000)}` : "",
+    post ? `投稿: ${v(post.url, 100_000)}${post.author ? `（${v(post.author, 60)}）` : ""}` : "",
     post ? `投稿の本文: ${v(post.text, 600)}` : "",
     r.title ? `名前: ${v(r.title, 120)}` : "",
     r.note ? `見た目の良い点（前に AI が付けたメモ）: ${v(r.note, 300)}` : "",
@@ -103,8 +104,9 @@ export async function startPlayRead(refId: number, opts: { manual?: boolean; fet
   const key = crypto.randomBytes(24).toString("hex");
   const stamp = Math.floor(now / 1000);
   // 先に「頼んだ」を記録し、記録できた呼び出しだけが起動する（2回起動しないように）
-  // 頼み直し（まだ入っていない同じ依頼）だけ回数を足す。読み終えた・遊べない・失敗した見本を頼み直すときは、新しい依頼として1回目から数える（PR #541 の ai-review の指摘）
-  const claimed = db().prepare(`UPDATE game_refs SET play_status = 'waiting', play_key = ?, play_routine_at = datetime(?, 'unixepoch'), play_routine_url = NULL, play_tries = CASE WHEN play_status = 'waiting' THEN play_tries + 1 ELSE 1 END, play_note = NULL
+  // 頼み直し（まだ入っていない同じ依頼で、頼み直しが残っているもの）だけ回数を足す。読み終えた・読まなかった・失敗した見本と、頼み直しを使い切った依頼は、
+  // 新しい依頼として1回目から数える（頼み直しの上限を超えて同じ依頼を数えない。PR #541 の ai-review の指摘）
+  const claimed = db().prepare(`UPDATE game_refs SET play_status = 'waiting', play_key = ?, play_routine_at = datetime(?, 'unixepoch'), play_routine_url = NULL, play_tries = CASE WHEN play_status = 'waiting' AND play_tries < ${PLAY_READ_TRIES} THEN play_tries + 1 ELSE 1 END, play_note = NULL
     WHERE id = ? AND (play_routine_at IS NULL OR play_routine_at <= datetime(?, 'unixepoch') OR play_status IS NOT 'waiting')`).run(hash(key), stamp, refId, stamp - RETRY_MS / 1000).changes;
   if (!claimed) throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
   let url: string | null;
@@ -163,9 +165,12 @@ export function playJob(id: string, key: string | null): Row | null {
 }
 
 const oneLine = (v: unknown, max: number) => (typeof v === "string" ? [...v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim()].slice(0, max).join("") : "");
+// 読んだページの URL。長すぎるものは切らずに断る（切ると別のページを指すため。PR #541 の ai-review の指摘）
+export const GAME_URL_MAX = 2000;
 const gameUrl = (v: unknown): string | null => {
-  const u = oneLine(v, 500);
+  const u = typeof v === "string" ? v.trim() : "";
   if (!u) return null;
+  if (u.length > GAME_URL_MAX) throw new Error(`game_url は${GAME_URL_MAX}文字までにしてください`);
   try {
     const x = new URL(u);
     return x.protocol === "https:" || x.protocol === "http:" ? x.toString() : null;
@@ -186,7 +191,7 @@ export function submitPlayRead(r: Row, body: unknown): { status: "ok" | "skip" }
     const note = url ? `${why}（${url}）` : why;
     const done = db().prepare("UPDATE game_refs SET play_status = 'skip', play_note = ?, play_key = NULL WHERE id = ? AND play_status = 'waiting' AND play_key = ?").run(note.slice(0, 600), r.id, r.play_key).changes;
     if (!done) throw new PlayReadGone();
-    logEvent(null, "ai", "play-read", `ゲームの見本 #${r.id} は、ブラウザで遊べないので読みませんでした: ${why.slice(0, 120)}`);
+    logEvent(null, "ai", "play-read", `ゲームの見本 #${r.id} の遊びの作りは、読みませんでした: ${why.slice(0, 120)}`);
     return { status: "skip" };
   }
   if (!url) throw new Error("game_url に、読んだゲームのページの URL を書いてください");
