@@ -6,7 +6,7 @@ import { toolHtmlForFix } from "@/lib/toolAi";
 import { toolPageOf } from "@/lib/toolPage";
 import { toolHashOf } from "@/lib/routineVideo";
 import { assetsResponse } from "@/lib/toolAssets";
-import { approvalWants, generateWantedAssets, routineWants } from "@/lib/assetImages";
+import { WantClosedError, approvalWants, generateWantedAssets, routineWants } from "@/lib/assetImages";
 
 // 案件のツールを作るルーティン（クラウドの Claude Code）専用の入口（toolRoutine.ts・docs/routine-tool-build.md）
 // 合言葉（LAB_TOOL_TOKEN）を Authorization: Bearer で送ったときだけ使える。[id] は開発待ちの番号
@@ -92,7 +92,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     try {
       names = routineWants(a.project_id, a.id, body.want_images).map((w) => ({ id: w.id, name: w.name }));
     } catch (e) {
-      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: e instanceof WantClosedError ? 404 : 400 });
     }
     const made = generateWantedAssets().catch((e) => logEvent(a.project_id, "system", "asset-want", `頼まれた画像を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
     try { after(() => made); } catch { void made; }

@@ -270,7 +270,8 @@ test("作るとき: 置き場に置いている間に開発待ちが終わった
   try {
     queueWants(id, null, [W("pricey")], "design");
     let n = 0;
-    await assert.rejects(generateWantedAssets({ draw: async () => { n++; return { bytes: JPG, type: "image/jpeg" }; } }), /予算の上限/);
+    // 予算に収まらないものは、作る前に戻して次へ（止めずに、後ろの依頼も見る）
+    assert.equal(await generateWantedAssets({ draw: async () => { n++; return { bytes: JPG, type: "image/jpeg" }; } }), 0);
     assert.equal(n, 0);
     assert.equal(wantViews(id)[0].status, "waiting");
   } finally {
@@ -294,3 +295,20 @@ test("透明の確かめ: 本物の ffmpeg で、半透明の画像は透明あ�
   assert.equal(await hasClearPixels(make("red@1.0")), false);
   assert.equal(await hasClearPixels(Buffer.from("not an image")), false);
 });
+
+test("見本を元に素材は作らない・元の名前が決まりに合わなければ外す・終わった開発待ちには頼めない", () => withKeys(async () => {
+  clearWants();
+  const id = addProject();
+  queueWants(id, null, [W("secret")], "design");
+  await generateWantedAssets({ draw: async () => ({ bytes: JPG, type: "image/jpeg" }) });
+  let n = 0;
+  queueWants(id, null, [W("leak", { kind: "asset", base: "secret" })], "design");
+  await generateWantedAssets({ draw: async () => { n++; return { bytes: JPG, type: "image/jpeg" }; } });
+  assert.equal(n, 0);
+  assert.match(wantViews(id)[0].error!, /見本「secret」を元にして、公開する素材は作れません/);
+  // 元にする画像の名前が決まりに合わない（長すぎる・形が違う）ものは外す（切り詰めて別の画像を指さない）
+  assert.deepEqual(parseWantImages([{ name: "a", kind: "ref", prompt: "p", base: "x".repeat(30) }, { name: "b", kind: "ref", prompt: "p", base: "Bad" }, { name: "c", kind: "ref", prompt: "p", base: "a" }]).map((w) => [w.name, w.base]), [["c", "a"]]);
+  // 終わった開発待ちには、ルーティンから画像を頼めない
+  const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status) VALUES (?, 'dev', '直す', 'r', 'approved')").run(id).lastInsertRowid);
+  assert.throws(() => routineWants(id, dev, [{ name: "z", kind: "ref", prompt: "p" }]), /開発待ちが終わっています/);
+}));

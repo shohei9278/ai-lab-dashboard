@@ -1,5 +1,4 @@
 import OpenAI, { toFile } from "openai";
-import { GuardError } from "./ai";
 import { db, getSettings, monthSpendUsd } from "./db";
 import { gemini } from "./gemini";
 import { MODELS, pickModel, type ImageModel } from "./illustration";
@@ -51,11 +50,14 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
     if (out.length >= max) break;
     if (!x || typeof x !== "object") continue;
     const o = x as Record<string, unknown>;
-    const name = str(o.name, 24);
+    // 名前と元にする画像の名前は、切り詰めずに決まりを確かめる（長すぎる名前を切って、別の画像を指さないように。PR #534 の ai-review の指摘）
+    const name = str(o.name, 100);
     const prompt = str(o.prompt, PROMPT_MAX);
     // 種類は asset か ref だけ。ない・ほかの値は外す（見本のつもりの画像を、公開の素材として作らないように。PR #534 の ai-review の指摘）
     if (!TOOL_IMAGE_NAME.test(name) || !prompt || out.some((w) => w.name === name) || (o.kind !== "asset" && o.kind !== "ref")) continue;
-    const base = str(o.base, 24);
+    const base = str(o.base, 100);
+    // 元にする画像を書いたのに、名前の決まりに合わないものは外す（元なしで作らない）
+    if (base && (!TOOL_IMAGE_NAME.test(base) || base === name)) continue;
     out.push({
       name,
       kind: o.kind,
@@ -63,7 +65,7 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
       size: o.size === "portrait" || o.size === "landscape" ? o.size : "square",
       transparent: o.transparent === true,
       prompt,
-      base: TOOL_IMAGE_NAME.test(base) && base !== name ? base : null,
+      base: base || null,
     });
   }
   return out;
@@ -78,7 +80,13 @@ export function queueWants(projectId: number, approvalId: number | null, wants: 
 }
 
 // ツールのルーティンが、作る途中で足りない画像を頼む（1つの開発待ちで WANT_ROUTINE_MAX 枚まで）。頼めた画像を返す。1枚も頼めなければ理由を投げる
+export class WantClosedError extends Error {}
 export function routineWants(projectId: number, approvalId: number, raw: unknown): (WantImage & { id: number })[] {
+  return db().transaction(() => routineWantsNow(projectId, approvalId, raw)).immediate();
+}
+function routineWantsNow(projectId: number, approvalId: number, raw: unknown): (WantImage & { id: number })[] {
+  // 本文を読んでいる間に開発待ちが終わっていたら、受け付けない（PR #534 の ai-review の指摘）
+  if (!db().prepare("SELECT 1 FROM approvals WHERE id = ? AND project_id = ? AND status = 'pending'").get(approvalId, projectId)) throw new WantClosedError("開発待ちが終わっています");
   const used = (db().prepare("SELECT COUNT(*) AS n FROM asset_wants WHERE approval_id = ? AND source = 'routine'").get(approvalId) as { n: number }).n;
   const left = WANT_ROUTINE_MAX - used;
   if (left <= 0) throw new Error(`この開発待ちで頼める画像は${WANT_ROUTINE_MAX}枚までです（もう頼み終えています）`);
@@ -207,8 +215,10 @@ export function generateWantedAssets(o: { draw?: Draw; max?: number; alphaCheck?
 
 async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean> }): Promise<number> {
   if (getSettings().killSwitch) return 0;
-  const rows = db().prepare(`SELECT * FROM asset_wants WHERE ${STALE_SQL} ORDER BY id LIMIT ?`).all(o.max ?? 6) as WantRow[];
+  // 作らずに終えられるもの（上限・設定・終わった開発待ち）まで届くよう、多めに読む。画像AIを呼ぶのは1回に max 枚まで
+  const rows = db().prepare(`SELECT * FROM asset_wants WHERE ${STALE_SQL} ORDER BY id LIMIT 30`).all() as WantRow[];
   let made = 0;
+  let drawCount = 0;
   for (const w of rows) {
     const s = getSettings();
     // 緊急停止は、1枚ごとに見直す（作っている途中で止めたら、残りは作る前のまま待つ）
@@ -223,6 +233,8 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
     // 開発待ちにひも付く画像は、その開発待ちが終わっていれば作らない（見送った・先にツールを入れた。PR #534 の ai-review の指摘）
     const open = () => w.approval_id === null || !!db().prepare("SELECT 1 FROM approvals WHERE id = ? AND status = 'pending'").get(w.approval_id);
     if (!open()) { end("skipped", "開発待ちが終わりました"); continue; }
+    // 見本（公開しない画像）を元にして、公開する素材は作らない（見本の中身が公開の置き場に出ないように。PR #534 の ai-review の指摘）
+    if (w.base && w.kind === "asset" && toolAssets(w.project_id).find((a) => a.name === w.base)?.kind === "ref") { end("failed", `見本「${w.base}」を元にして、公開する素材は作れません`); continue; }
     const model = pickModel();
     if (!s.assetImagesAuto) { end("skipped", "設定の「要る画像を自動で作る」がオフです"); continue; }
     if (!model) { end("skipped", "画像を描けるAIのキーがありません"); continue; }
@@ -235,7 +247,8 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
     if (w.transparent && MODELS[model].provider !== "openai") { end("skipped", "背景が透明の画像は、OpenAI の画像AIでしか作れません（キーがありません）"); continue; }
     // 予算: これから作る1枚分の目安を足しても、月の上限に収まるときだけ作る（PR #534 の ai-review の指摘）
     const overBudget = () => (monthSpendUsd() + MODELS[model].costUsd) * getSettings().usdJpy > getSettings().monthlyBudgetJpy;
-    if (overBudget()) { back(); throw new GuardError("今月のAI予算の上限に達しています"); }
+    // 予算に収まらないものは、作る前に戻して次へ（後ろの、費用なしで終えられる依頼まで止めない。PR #534 の ai-review の指摘）
+    if (overBudget() || drawCount >= (o.max ?? 6)) { back(); continue; }
     // 元にする画像: 同じ案件で、先に頼んだ同じ名前の画像がまだ作り終わっていなければ、後回しにする（作り終わってから、その版を元にする）
     if (w.base && db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND id < ? AND status IN ('waiting', 'working')").get(w.project_id, w.base, w.id)) { back(); continue; }
     const base = w.base ? await toolAssetBody(w.project_id, w.base).catch(() => null) : null;
@@ -243,16 +256,19 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
     if (w.base && !base) { end("failed", `元にする画像「${w.base}」を読めませんでした`); continue; }
     // 元の画像を読んでいる間に変わったかもしれないので、画像AIを呼ぶ直前に、緊急停止・予算・開発待ちを見直す
     if (getSettings().killSwitch) { back(); break; }
-    if (overBudget()) { back(); throw new GuardError("今月のAI予算の上限に達しています"); }
+    if (overBudget()) { back(); continue; }
     if (!open()) { end("skipped", "開発待ちが終わりました"); continue; }
     let drawn = false;
     let error: string | null = null;
     try {
+      drawCount++;
       const img = await (o.draw ?? drawImage)({ model, prompt: wantPrompt({ prompt: w.prompt, transparent: !!w.transparent }, !!base), size: w.size, transparent: !!w.transparent, base });
       drawn = true;
       if (w.transparent && !(webpHasAlpha(img.bytes) && (await (o.alphaCheck ?? hasClearPixels)(img.bytes)))) throw new Error("背景が透明になっていませんでした");
       // 開発待ちがまだ続いているかは、一覧に書くのと同じトランザクションの中で確かめる（置き場に置いている間に終わったら、入れない）
       try {
+        // 置き場に置く前にも、開発待ちが続いているかを見る（置いてから断ると、置いた画像が残るため）
+        if (!open()) { end("skipped", "作っている間に、開発待ちが終わりました"); continue; }
         await addToolAsset(w.project_id, w.name, img.bytes.toString("base64"), { kind: w.kind, note: w.use, source: "ai", prompt: w.prompt, guard: open });
       } catch (e) {
         if (e instanceof AssetGuardError) { end("skipped", "作っている間に、開発待ちが終わりました"); continue; }
