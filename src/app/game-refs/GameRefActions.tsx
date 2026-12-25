@@ -50,6 +50,45 @@ export function ReadPlay({ id, again }: { id: number; again: boolean }) {
   );
 }
 
+// 手元で読んだ遊びの作りを入れる（JSON。形はルーティンの結果と同じ。playReads.ts の savePlayReadByHand）
+export function SavePlayByHand({ id, keys }: { id: number; keys: string[] }) {
+  const { refresh } = useRouterRefresh();
+  const [text, setText] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const field = `play-hand-${id}`;
+  return (
+    <details className="text-xs">
+      <summary className="cursor-pointer text-ink-2">手元で読んだ作りを入れる</summary>
+      <div className="mt-1 space-y-1">
+        <label htmlFor={field} className="block text-muted [overflow-wrap:anywhere]">JSON で入れる（game_url と {keys.join("・")}）</label>
+        <textarea id={field} value={text} onChange={(e) => setText(e.target.value)} rows={4} className="block w-full rounded-lg border border-line bg-surface px-2 py-1 font-mono text-xs" placeholder='{"game_url":"https://…","rule":"…"}' />
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <button type="button" disabled={!text.trim() || busy} className="rounded-lg border border-line px-3 py-1 disabled:opacity-50"
+            onClick={async () => {
+              let read: unknown;
+              try { read = JSON.parse(text); } catch { setMsg("JSON として読めません"); return; }
+              setBusy(true);
+              try {
+                const res = await fetch("/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-save", id, read }) });
+                const d = (await res.json().catch(() => ({}))) as { error?: string };
+                setMsg(res.ok ? "入れました" : d.error ?? "入れられませんでした");
+                if (res.ok) { setText(""); refresh(); }
+              } catch {
+                setMsg("通信に失敗しました。もう一度押してください");
+              } finally {
+                setBusy(false);
+              }
+            }}>
+            入れる
+          </button>
+          {msg && <span role="status" className="[overflow-wrap:anywhere]">{msg}</span>}
+        </span>
+      </div>
+    </details>
+  );
+}
+
 // 見本を送る: URL をまとめて貼るか、画像（JPEG・PNG を4枚まで）を送る
 export function AddGameRefs() {
   const { refresh } = useRouterRefresh();

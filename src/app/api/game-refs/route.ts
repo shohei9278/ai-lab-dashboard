@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { GAME_REF_IMAGE_BYTES_MAX, GAME_REF_SHOTS_MAX, addGameRefImages, deleteGameRef, queueGameRefUrls, readItchGames } from "@/lib/gameRefs";
-import { startPlayRead } from "@/lib/playReads";
+import { savePlayReadByHand, startPlayRead } from "@/lib/playReads";
 
 // ゲームの見本の棚: URL・画像を受け付ける・消す（運営者だけ。来た人の GET 以外は proxy.ts で断る）
 // 画像は multipart（files に JPEG・PNG を GAME_REF_SHOTS_MAX 枚まで、title に名前）。それ以外は JSON（urls か deleteId）
@@ -28,6 +28,15 @@ export async function POST(req: Request) {
   if (body.action === "play-read") {
     try {
       return NextResponse.json({ ok: true, sessionUrl: await startPlayRead(Number((body as { id?: unknown }).id), { manual: true }) });
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+    }
+  }
+  // 手元で読んだ遊びの作りを入れる（運営者だけ。playReads.ts の savePlayReadByHand）
+  if (body.action === "play-save") {
+    try {
+      savePlayReadByHand(Number((body as { id?: unknown }).id), (body as { read?: unknown }).read);
+      return NextResponse.json({ ok: true });
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
     }

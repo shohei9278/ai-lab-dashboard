@@ -3,9 +3,9 @@ import { PageIntro } from "@/components/PageIntro";
 import { FUN_PLACES } from "@/lib/funTraits";
 import { LOOK_SCORES } from "@/lib/lookScores";
 import { gameRefShots, listGameRefs, type GameRefScores, type GameRefSource, type GameRefTags } from "@/lib/gameRefs";
-import { AddGameRefs, DeleteGameRef, ReadItchNow, ReadPlay } from "./GameRefActions";
+import { AddGameRefs, DeleteGameRef, ReadItchNow, ReadPlay, SavePlayByHand } from "./GameRefActions";
 import { PLAY_READ_LABELS, playReadOf, type PlayRead } from "@/lib/playReadText";
-import { playView } from "@/lib/playReads";
+import { playReadable, playView } from "@/lib/playReads";
 import { getSettings } from "@/lib/db";
 import { jstDateTime } from "@/lib/format";
 import { ITCH_EVERY_DAYS, ITCH_PER_FEED } from "@/lib/itchGames";
@@ -108,6 +108,7 @@ export default async function GameRefsPage() {
                     {owner && playView(r).canRead && <ReadPlay id={r.id} again={playView(r).again} />}
                     {owner && <DeleteGameRef id={r.id} />}
                   </div>
+                  {owner && playReadable(r) && <SavePlayByHand id={r.id} keys={Object.keys(PLAY_READ_LABELS)} />}
                 </li>
               );
             })}
