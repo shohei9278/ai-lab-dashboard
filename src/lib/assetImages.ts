@@ -337,14 +337,15 @@ async function takeStock(w: WantRow, c: { open: () => boolean; fetchImpl?: typeo
   if (!publishingConfigured()) return fail("skipped", "素材を置く場所（Supabase）の設定がありません");
   try {
     const got = await fetchStock(stock, { fetchImpl: c.fetchImpl, cache: c.cache });
-    // 取っている間に開発待ちが終わっていたら、入れない
-    if (!c.open()) return fail("skipped", "取っている間に、開発待ちが終わりました");
-    const made1 = await addToolAsset(w.project_id, w.name, got.bytes.toString("base64"), { kind: "asset", note: w.use, credit: `Poly Haven・CC0（${got.id}）`, source: "stock", prompt: null, guard: c.open });
+    // 取っている間に、開発待ちが終わった・設定を切った・緊急停止に入ったときは、入れない（一覧に書く直前にも見直す。PR #545 の ai-review の指摘）
+    const still = () => c.open() && getSettings().assetImagesAuto && !getSettings().killSwitch;
+    if (!still()) return fail("skipped", "取っている間に、開発待ちが終わったか、設定で止めました");
+    const made1 = await addToolAsset(w.project_id, w.name, got.bytes.toString("base64"), { kind: "asset", note: w.use, credit: `Poly Haven・CC0（${got.id}）`, source: "stock", prompt: null, guard: still });
     db().prepare("UPDATE asset_wants SET result = ? WHERE id = ?").run(assetVersionId(made1), w.id);
     finish(w.id, "done", null);
     return true;
   } catch (e) {
-    if (e instanceof AssetGuardError) return fail("skipped", "取っている間に、開発待ちが終わりました");
+    if (e instanceof AssetGuardError) return fail("skipped", "取っている間に、開発待ちが終わったか、設定で止めました");
     return fail("failed", (e instanceof Error ? e.message : String(e)).slice(0, 300));
   }
 }

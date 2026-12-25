@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { WANT_IMAGES_RULE, generateWantedAssets, parseWantImages, queueWants, routineWants } from "../src/lib/assetImages";
-import { fetchStock, pickStock } from "../src/lib/stockAssets";
+import { fetchStock, pickStock, readCapped } from "../src/lib/stockAssets";
 import { toolAssets, toolCredits, toolFiles } from "../src/lib/toolAssets";
 
 // Poly Haven（CC0）から、景色（HDR）と写真の質感を取る（12/25。docs/design-graphics-assets.md の道B）
@@ -174,4 +174,36 @@ test("ルーティン: 作る途中でも Poly Haven の素材を頼める", () 
   assert.deepEqual(got.map((w) => [w.name, w.stock?.map]), [["floor", "diff"]]);
   assert.equal((db().prepare("SELECT stock FROM asset_wants WHERE id = ?").get(got[0].id) as { stock: string }).stock, JSON.stringify({ type: "texture", query: "wood floor", map: "diff" }));
   assert.throws(() => routineWants(id, ap, [{ name: "x", stock: "polyhaven", type: "texture", query: "wood" }]), /stock: "polyhaven"・type・query（texture は map も）/);
+});
+
+test("取り方: 転送には付いていかず、上限を超えるファイルは読み切る前にやめる（PR #545 の ai-review の指摘）", async () => {
+  const opts: (RequestInit | undefined)[] = [];
+  const { f } = fakeHaven();
+  const spy = (async (u: string, o?: RequestInit) => { opts.push(o); return f(u, o); }) as unknown as typeof fetch;
+  await fetchStock({ type: "hdri", query: "studio", map: null }, { fetchImpl: spy });
+  assert.ok(opts.length >= 3 && opts.every((o) => o?.redirect === "error"));
+  // 大きさを先に名乗った返事は、読まずに断る
+  await assert.rejects(readCapped(new Response("x", { headers: { "content-length": "999" } }), 10), /大きすぎます/);
+  // 名乗らない返事も、読みながら上限で止める
+  let pulled = 0;
+  const stream = new ReadableStream<Uint8Array>({ pull(c) { pulled++; if (pulled > 100) c.close(); else c.enqueue(new Uint8Array(4)); } });
+  await assert.rejects(readCapped(new Response(stream), 10), /大きすぎます/);
+  assert.ok(pulled < 10);
+  assert.equal((await readCapped(new Response(new Uint8Array(8)), 10)).length, 8);
+});
+
+test("見回り: 取っている間に設定を切ったら、入れない（PR #545 の ai-review の指摘）", async () => {
+  clearWants();
+  const id = addProject();
+  const { f } = fakeHaven();
+  const slow = (async (u: string, o?: RequestInit) => { if (u.endsWith(".hdr")) saveSettings({ assetImagesAuto: false }); return f(u, o); }) as unknown as typeof fetch;
+  await withStore(async (uploaded) => {
+    queueWants(id, null, parseWantImages([{ name: "sky", stock: "polyhaven", type: "hdri", query: "studio" }]), "design");
+    assert.equal(await generateWantedAssets({ fetchImpl: slow }), 0);
+    assert.equal(uploaded.length, 0);
+  });
+  const w = db().prepare("SELECT status, error FROM asset_wants WHERE project_id = ?").get(id) as { status: string; error: string };
+  assert.equal(w.status, "skipped");
+  assert.match(w.error, /設定で止めました/);
+  assert.equal(toolAssets(id).length, 0);
 });
