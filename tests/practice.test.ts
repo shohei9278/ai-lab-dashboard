@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import {
   PRACTICE_REFS_MAX, addTopicRef, autoPracticeRoutine, copyRefsFromProject, createTopic, seedFirstTopics, decidePractice, getTopic, judgePractice, practiceFile, practiceFireText, practiceRequestText,
-  practiceDeps, practicesWorking, removeTopicRef, setPracticeReady, reopenPractice, startPracticeRoutine, stopPractice, submitPractice, topicRefs, topicResults,
+  practiceDeps, practicesWorking, rejudgeStale, removeTopicRef, setPracticeReady, reopenPractice, startPracticeRoutine, stopPractice, submitPractice, topicRefs, topicResults,
 } from "../src/lib/practice";
 import { getPart, listParts, partsHint, partsIndexText } from "../src/lib/parts";
 import { devDesignPrompt, devRequestText, getProject } from "../src/lib/loop";
@@ -15,6 +15,7 @@ import { lookInstruction } from "../src/lib/toolRoutine";
 import { addToolAsset } from "../src/lib/toolAssets";
 import { GET, POST } from "../src/app/api/practice-jobs/[id]/route";
 import { GET as toolJobGet } from "../src/app/api/tool-jobs/[id]/route";
+import { GET as fileGet } from "../src/app/api/practice/[topic]/[file]/route";
 
 // 見た目の練習と部品集（docs/design-practice-routine.md）
 
@@ -583,5 +584,57 @@ test("判定: 読めない見本・撮った画面が1枚でもあれば、点�
   const r = topicResults(id)[0];
   assert.equal(r.judge, null);
   assert.match(r.judge_error!, /読めない画像があったので、比べませんでした: 見本「dome」・撮った画面 2/);
+  finishAll();
+});
+
+test("案件の見本を写すときは、写し始める前に準備の印を外す", async () => {
+  const id = topic();
+  setPracticeReady(id, true);
+  await assert.rejects(copyRefsFromProject(id, addProject()), /写せる見本の画像がありません/);
+  assert.equal(getTopic(id)!.ready, 0);
+  finishAll();
+});
+
+test("結果を入れ始めたら、作業中の時間を数え直す（確かめの間に頼み直しで番号が変わらない。断られても同じ回で入れ直せる）", async () => {
+  finishAll();
+  closeDevs();
+  const id = readyTopic();
+  fired(id);
+  db().prepare("UPDATE practice_topics SET routine_at = datetime('now', '-4 hours') WHERE id = ?").run(id);
+  await assert.rejects(submitPractice(id, result({ shots: [PNG.toString("base64")] })), /2〜3枚/);
+  assert.equal(practicesWorking().length, 1);
+  const calls: Call[] = [];
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 0);
+  assert.equal(getTopic(id)!.run, "testrun");
+  await submitPractice(id, result());
+  assert.equal(getTopic(id)!.status, "judging");
+  // ほかの回の番号では、作業中の時間を延ばさない
+  const id2 = readyTopic();
+  fired(id2);
+  db().prepare("UPDATE practice_topics SET routine_at = datetime('now', '-4 hours') WHERE id = ?").run(id2);
+  await assert.rejects(submitPractice(id2, result({ run: "other" })), /見つかりません/);
+  assert.equal(practicesWorking().length, 0);
+  finishAll();
+});
+
+test("判定が入らないまま止まった結果は、見回りで判定し直す（1回だけ）", async () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  fired(id);
+  const rid = await submitPractice(id, result());
+  assert.equal(await rejudgeStale(judgeOk('{"own":1,"note":"x"}')), 0); // 入れたばかり
+  db().prepare("UPDATE practice_results SET at = datetime('now', '-20 minutes') WHERE id = ?").run(rid);
+  assert.equal(await rejudgeStale(judgeOk('{"own":1,"note":"縁が弱い"}')), 1);
+  assert.equal(topicResults(id)[0].judge, 1);
+  assert.equal(await rejudgeStale(judgeOk('{"own":2,"note":"x"}')), 0);
+  finishAll();
+});
+
+test("練習の画像は、ブラウザにも残さない", async () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  const res = await fileGet(new Request("http://x"), { params: Promise.resolve({ topic: String(id), file: topicRefs(id)[0].file }) });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
   finishAll();
 });

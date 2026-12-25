@@ -54,6 +54,13 @@ export default async function PartsPage() {
                   <summary className="cursor-pointer text-ink-2">作り方の要点</summary>
                   <p className="mt-1 whitespace-pre-wrap text-ink-2">{p.recipe}</p>
                 </details>
+                {/* 手元の Claude Code で作るときに、中身（HTML）を写して使えるように（PR #537 の ai-review の指摘） */}
+                {owner && (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-ink-2">見本のページの HTML（{p.html.length.toLocaleString("en-US")}文字）</summary>
+                    <textarea readOnly value={p.html} rows={12} aria-label={`${p.name} の HTML`} className="mt-1 block w-full rounded-lg border border-line bg-surface p-2 font-mono text-[11px]" />
+                  </details>
+                )}
                 <p className="text-xs text-muted">設計書の作り方で選ばれた案件: {used.length ? used.map((id, i) => <span key={id}>{i ? "・" : ""}<Link href={`/projects/${id}`} className="underline">#{id}</Link></span>) : "まだない"}</p>
               </li>
             );

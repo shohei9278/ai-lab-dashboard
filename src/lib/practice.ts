@@ -158,6 +158,8 @@ export function removeTopicRef(topicId: number, name: string): void {
 // 入れられたものの名前と、入れられなかったもの（理由つき）を返す
 export async function copyRefsFromProject(topicId: number, projectId: number, fetchImpl?: typeof fetch): Promise<{ copied: string[]; skipped: string[] }> {
   openTopic(topicId);
+  // 写し始める前に準備の印を外す（画像を取っている間に、見回りが古い見本のまま頼まないように。PR #537 の ai-review の指摘）
+  db().prepare("UPDATE practice_topics SET ready = 0 WHERE id = ?").run(topicId);
   const refs = toolAssets(projectId, "ref").filter((a) => sniffable(a.type));
   if (!refs.length) throw new Error(`案件 #${projectId} には、写せる見本の画像がありません`);
   const copied: string[] = [], skipped: string[] = [];
@@ -292,6 +294,16 @@ export async function autoPracticeRoutine(opts: { fetchImpl?: Fetch; now?: numbe
   }
 }
 
+// 判定が入らないまま止まった結果（結果を入れた直後にダッシュボードが入れ替わった など）を、見回りで判定し直す（PR #537 の ai-review の指摘）
+// 判定は、点か理由のどちらかを必ず残すので、同じ結果を何度も判定し直さない
+const JUDGE_STALE_MIN = 15;
+export async function rejudgeStale(deps: Partial<JudgeDeps> = {}): Promise<number> {
+  const rows = db().prepare(`SELECT r.id FROM practice_results r JOIN practice_topics t ON t.id = r.topic_id
+    WHERE t.status = 'judging' AND r.judge IS NULL AND r.judge_error IS NULL AND r.decision IS NULL AND r.at < datetime('now', ?) ORDER BY r.id`).all(`-${JUDGE_STALE_MIN} minutes`) as { id: number }[];
+  for (const r of rows) await judgePractice(r.id, deps);
+  return rows.length;
+}
+
 // いま作業中の練習（本番の「作業中」に出す。結果を入れている途中に本番が入れ替わらないように）
 export function practicesWorking(now = Date.now()): { name: string; since: number }[] {
   return (db().prepare("SELECT * FROM practice_topics WHERE status = 'waiting' AND routine_at IS NOT NULL").all() as PracticeTopic[])
@@ -311,6 +323,9 @@ export async function submitPractice(topicId: number, body: unknown, opts: { dec
   const b = body as { html?: unknown; shots?: unknown; recipe?: unknown; rounds?: unknown; run?: unknown };
   // ほかの回（頼み直す前・やり直す前）の結果は受け取らない
   if (typeof b.run !== "string" || b.run !== t.run) throw new PracticeGone();
+  // 今の回の作業が結果を入れ始めたので、作業中の時間を今から数え直す（画像を確かめている間に3時間を過ぎ、頼み直しで番号が変わって、入れ始めた結果が断られないように。
+  // 確かめで断っても、同じ回のまま入れ直せる。PR #537 の ai-review の指摘）
+  db().prepare("UPDATE practice_topics SET routine_at = datetime('now') WHERE id = ? AND status = 'waiting' AND run = ?").run(topicId, b.run);
   const html = typeof b.html === "string" ? b.html.trim() : "";
   if (!html) throw new Error("html（見本のページ）を入れてください");
   if (html.length > PRACTICE_HTML_MAX) throw new Error(`html は${PRACTICE_HTML_MAX.toLocaleString("en-US")}文字以内にしてください（今は${html.length.toLocaleString("en-US")}文字）`);
