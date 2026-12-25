@@ -81,6 +81,13 @@ test("決まりのチェック: 行のコメント（//）の後ろに文が続�
   assert.deepEqual(msg("<script>\n// 渦が欠けないようにする\nswirl.frustumCulled = false; // 高い段でも欠けないように\n</script>"), []);
   assert.deepEqual(msg("<script>\n// ctx.fillText(...) で結果を描く\n// 例: x.y == 1 のとき;\n</script>"), []);
   assert.deepEqual(msg('<script>\nconst u = "https://example.com/説明 a.b(1);";\n// fill.position.set(0, 1, 2);\n</script>'), []);
+  // テンプレートリテラル・文字列・正規表現・HTML の本文の同じ文字は、行のコメントではないので出さない（PR #553 の ai-review の指摘）
+  assert.deepEqual(msg("<p>// 説明 a.b(1);</p>\n<script>\nconst help = `使い方\n// 説明 a.b(1);\n`;\n</script>"), []);
+  assert.deepEqual(msg("<script>\nconst t = `${x ? \"// 説明 a.b(1);\" : \"\"}\n// 説明 c.d(1);\n`;\nconst r = /\\/\\/ 説明 a.b(1);/;\n</script>"), []);
+  // テンプレートリテラルの ${ … } の中の本当のコメントは見る
+  assert.equal(msg("<script>\nconst t = `${(() => {\n  // 説明 a.b(1);\n  return 1;\n})()}`;\n</script>").length, 1);
+  // 最初の候補の前に日本語がなくても、日本語の説明に続く後ろの候補があれば出す（PR #553 の ai-review の指摘）
+  assert.equal(msg("<script>\n// ctx.save() のあとに状態を戻す ctx.restore();\n</script>").length, 1);
 });
 test("じっくり案件のデータ: 項目がそろった行だけを残し、同じ行を除き、例は等間隔に取る", () => {
   const rows = cleanRows([{ name: "札幌市", mood: "にぎやか" }, { name: "小樽市" }, { name: "函館市", mood: 3 }, "x", { name: "札幌市", mood: "にぎやか" }], FIELDS);
