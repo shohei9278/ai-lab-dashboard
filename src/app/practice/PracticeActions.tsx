@@ -48,12 +48,13 @@ export function SeedTopics() {
           const d = (await res.json().catch(() => ({}))) as { copied?: string[]; skipped?: string[]; error?: string };
           setBusy(false);
           // 写せなかった見本があれば、そのお題は準備中のまま（見本を入れてから「準備できた」を押す）
-          setMsg(res.ok ? `入れました。#116 から写した見本: ${d.copied?.join("・") || "なし"}${d.skipped?.length ? `（写せなかったもの: ${d.skipped.join(" / ")}。そのお題は準備中のままです）` : ""}` : d.error ?? "入れられませんでした");
-          if (res.ok) refresh();
+          // 写した結果を読んでから、運営者が画面を読み直す（すぐ読み直すと、この欄ごと消えて知らせが読めない。PR #537 の ai-review の指摘。写せなかったものは経過にも残る）
+          setMsg(res.ok ? `入れました（どれも準備中です。見本を見てから「準備できた」を押してください）。#116 から写した見本: ${d.copied?.join("・") || "なし"}${d.skipped?.length ? `。写せなかったもの: ${d.skipped.join(" / ")}` : ""}` : d.error ?? "入れられませんでした");
         }}>
         {busy ? "入れています…" : "最初のお題（3つ）を入れる"}
       </button>
       {msg && <p className="text-xs text-ink-2" role="status">{msg}</p>}
+      {msg?.startsWith("入れました") && <button type="button" className={button} onClick={() => refresh()}>お題を見る</button>}
     </div>
   );
 }

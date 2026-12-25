@@ -36,7 +36,7 @@ export default async function PracticePage() {
           <h2 className="font-bold">お題を立てる</h2>
           {topics.length === 0 && (
             <div className="space-y-1 border-b border-line pb-3">
-              <p className="text-xs text-ink-2">最初のお題（縁で盛り上がった水とガラスのコップ・水面に浮かぶ小さな物と水面のへこみ・透明なガラスの割れと破片）をまとめて入れられます。水とガラスのコップには、#116 の見本を写します。</p>
+              <p className="text-xs text-ink-2">最初のお題（縁で盛り上がった水とガラスのコップ・水面に浮かぶ小さな物と水面のへこみ・透明なガラスの割れと破片）をまとめて入れられます。水とガラスのコップには、#116 の見本を写します。どれも準備中で入るので、見本を見てから「準備できた」を押してください。</p>
               <SeedTopics />
             </div>
           )}

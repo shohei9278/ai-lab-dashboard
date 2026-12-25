@@ -132,6 +132,8 @@ export function addTopicRef(topicId: number, name: string, body: Buffer, noteIn?
       if (!old && rows.length >= PRACTICE_REFS_MAX) throw new Error(`見本は${PRACTICE_REFS_MAX}枚までです（いらないものを外してから入れてください）`);
       db().prepare("INSERT INTO practice_refs (topic_id, name, type, bytes, file, note) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(topic_id, name) DO UPDATE SET type = excluded.type, bytes = excluded.bytes, file = excluded.file, note = excluded.note, at = datetime('now')")
         .run(topicId, name, type, body.length, file, note);
+      // 見本を変えたら、準備の印を外す（入れ替えている途中に、見回りが頼まないように。そろえ終えたら、運営者がまた「準備できた」を押す。PR #537 の ai-review の指摘）
+      db().prepare("UPDATE practice_topics SET ready = 0 WHERE id = ?").run(topicId);
       oldFile = old && old.file !== file ? old.file : null;
     }).immediate();
   } catch (e) {
@@ -145,7 +147,10 @@ export function removeTopicRef(topicId: number, name: string): void {
   openTopic(topicId);
   const r = topicRefs(topicId).find((x) => x.name === name);
   if (!r) return;
-  db().prepare("DELETE FROM practice_refs WHERE topic_id = ? AND name = ?").run(topicId, name);
+  db().transaction(() => {
+    db().prepare("DELETE FROM practice_refs WHERE topic_id = ? AND name = ?").run(topicId, name);
+    db().prepare("UPDATE practice_topics SET ready = 0 WHERE id = ?").run(topicId);
+  }).immediate();
   if (!fileInUse(topicId, r.file)) fs.rmSync(path.join(dirOf(topicId), r.file), { force: true });
 }
 
@@ -383,20 +388,22 @@ export async function judgePractice(resultId: number, deps: Partial<JudgeDeps> =
   const save = (judge: number | null, note: string | null, error: string | null) => db().prepare("UPDATE practice_results SET judge = ?, judge_note = ?, judge_error = ? WHERE id = ?").run(judge, note, error, resultId);
   const img = (b: Buffer) => ({ type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b.toString("base64") } });
   try {
+    if (!r.refs.length) { save(null, null, "見本の画像がないので、比べられませんでした"); notifyResult(t, null); return; }
     const refs: { name: string; jpg: Buffer }[] = [];
+    const missed: string[] = [];
     for (const ref of r.refs) {
       const raw = readRef(t.id, ref);
       const jpg = raw ? await shrink(raw).catch(() => null) : null;
-      if (jpg) refs.push({ name: ref.name, jpg });
+      if (jpg) refs.push({ name: ref.name, jpg }); else missed.push(`見本「${ref.name}」`);
     }
-    if (!refs.length) { save(null, null, "見本の画像がない（読めない）ので、比べられませんでした"); notifyResult(t, null); return; }
     const shots: Buffer[] = [];
-    for (const f of r.shots) {
+    for (const [i, f] of r.shots.entries()) {
       const p = practiceFile(t.id, f);
       const jpg = p ? await shrink(fs.readFileSync(p.path)).catch(() => null) : null;
-      if (jpg) shots.push(jpg);
+      if (jpg) shots.push(jpg); else missed.push(`撮った画面 ${i + 1}`);
     }
-    if (!shots.length) { save(null, null, "撮った画面を読めなかったので、比べられませんでした"); notifyResult(t, null); return; }
+    // 読めない画像が1枚でもあれば、残りだけで点を付けず、比べなかったとして名前を残す（どれが外れたか分からないまま判断しないように。PR #537 の ai-review の指摘）
+    if (missed.length || !shots.length) { save(null, null, `読めない画像があったので、比べませんでした: ${missed.join("・") || "撮った画面"}`); notifyResult(t, null); return; }
     const content: ClaudeContent = [
       { type: "text", text: `お題「${t.name}」\n目標: ${fence("practice_goal", t.goal)}` },
       ...refs.flatMap((x) => [{ type: "text" as const, text: `見本「${x.name}」` }, img(x.jpg)]),
@@ -504,7 +511,7 @@ export function practiceAutoState(now = Date.now()): { off: string | null; fired
   return { off, fired: firedSince(now), perDay: s.practicePerDay, devFirst: devFirst(now) };
 }
 
-// 最初のお題（12/25 に運営者が決めた3つ）。お題がまだ1つもないときだけ、運営者のボタンで入れる
+// 最初のお題（12/25 に運営者が決めた3つ）。お題がまだ1つもないときだけ、運営者のボタンで入れる。どれも準備中で入る
 // 水とガラスのコップには、#116（満杯のコップに1円玉）の見本を写す（写せなかったときは、画面から入れる）
 export const FIRST_TOPICS = [
   { name: "縁で盛り上がった水とガラスのコップ", part: "water_dome_glass", goal: "満杯のガラスのコップの水が、縁より少し高く盛り上がっている（表面張力）。ガラスの厚み・縁に沿った光の線・水面の映り込みと屈折・コップの影が、写真のように見える。", refsFrom: 116 },
@@ -522,10 +529,11 @@ export async function seedFirstTopics(fetchImpl?: typeof fetch): Promise<{ creat
       } catch (e) {
         skipped = [e instanceof Error ? e.message : String(e)];
       }
-      // 見本を写し終えてから、自動で頼む順に入れる（写せなかったら準備中のまま。ほかのお題も、見本を入れてから運営者が準備できたにする）
-      // 全部を写せたときだけ（一部しか写せなかったら準備中のままにし、写せなかったものを運営者に返す。PR #537 の ai-review の指摘）
-      if (copied.length && !skipped.length) db().prepare("UPDATE practice_topics SET ready = 1 WHERE id = ?").run(id);
+      // 写せなかった見本は経過にも残す（画面の知らせが消えても、あとから分かるように）
+      if (skipped.length) logEvent(null, "system", "practice", `練習のお題 #${id} に、案件 #${f.refsFrom} の見本を写せなかったものがあります: ${skipped.join(" / ").slice(0, 300)}`);
     }
+    // 最初のお題は、どれも準備中で入れる（写せた見本がそろっているかは、運営者が画面で見てから「準備できた」を押す。
+    // 予定の枚数をコードで決めず、足りない見本に運営者が必ず気づけるようにする。PR #537 の ai-review の指摘）
   }
   return { created: FIRST_TOPICS.length, copied, skipped };
 }

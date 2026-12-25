@@ -538,25 +538,50 @@ test("撮った画面: 1枚2MBまで（3枚を base64 にしても、proxy の�
   finishAll();
 });
 
-test("最初のお題: #116 の見本を全部写せたときだけ準備できたにする（一部だけなら準備中のまま）", async () => {
+test("最初のお題: どれも準備中で入れ、写せなかった見本は返して経過にも残す", async () => {
   // お題を片付けて、1つもない状態にする
   for (const t of ["practice_refs", "practice_results", "practice_topics"]) db().prepare(`DELETE FROM ${t}`).run();
   db().prepare("INSERT INTO projects (id, title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep, aim) VALUES (116, 'コップ', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', 1, 'spread')").run();
   await addToolAsset(116, "full", PNG.toString("base64"), { kind: "ref" });
   await addToolAsset(116, "dome", JPG.toString("base64"), { kind: "ref" });
   // 1枚のファイルが読めない
-  const dome = db().prepare("SELECT file FROM tool_assets WHERE project_id = 116 AND name = 'dome'").get() as { file: string };
-  db().prepare("UPDATE tool_assets SET file = ? WHERE project_id = 116 AND name = 'dome'").run(dome.file.replace(/-[0-9a-f]{10}\./, "-ffffffffff."));
+  db().prepare("UPDATE tool_assets SET file = replace(file, substr(file, length(file) - 13, 10), 'ffffffffff') WHERE project_id = 116 AND name = 'dome'").run();
   const got = await seedFirstTopics();
   assert.equal(got.created, 3);
   assert.deepEqual(got.copied, ["full"]);
   assert.match(got.skipped.join(), /dome（読めませんでした）/);
-  const topics = db().prepare("SELECT name, ready FROM practice_topics ORDER BY id").all() as { name: string; ready: number }[];
-  assert.deepEqual(topics.map((t) => t.ready), [0, 0, 0]);
-  // 全部写せたら、水とガラスのコップだけ準備できたにする
-  for (const t of ["practice_refs", "practice_topics"]) db().prepare(`DELETE FROM ${t}`).run();
-  db().prepare("UPDATE tool_assets SET file = ? WHERE project_id = 116 AND name = 'dome'").run(dome.file);
-  const all = await seedFirstTopics();
-  assert.deepEqual(all.skipped, []);
-  assert.deepEqual((db().prepare("SELECT ready FROM practice_topics ORDER BY id").all() as { ready: number }[]).map((t) => t.ready), [1, 0, 0]);
+  assert.ok(db().prepare("SELECT 1 FROM events WHERE kind = 'practice' AND message LIKE '%写せなかったもの%dome%'").get());
+  // 全部写せても、運営者が見てから「準備できた」を押す（自動では頼まない）
+  assert.deepEqual((db().prepare("SELECT ready FROM practice_topics ORDER BY id").all() as { ready: number }[]).map((t) => t.ready), [0, 0, 0]);
+});
+
+test("準備の印: 見本を足す・差し替える・外すと、印が外れる", () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  setPracticeReady(id, true);
+  addTopicRef(id, "full", JPG);
+  assert.equal(getTopic(id)!.ready, 0);
+  setPracticeReady(id, true);
+  addTopicRef(id, "dome", PNG);
+  assert.equal(getTopic(id)!.ready, 0);
+  setPracticeReady(id, true);
+  removeTopicRef(id, "dome");
+  assert.equal(getTopic(id)!.ready, 0);
+  finishAll();
+});
+
+test("判定: 読めない見本・撮った画面が1枚でもあれば、点を付けずに名前を残す", async () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  addTopicRef(id, "dome", JPG);
+  fired(id);
+  const rid = await submitPractice(id, result());
+  let called = false;
+  // 見本の JPG だけ読めない
+  await judgePractice(rid, { call: (async () => { called = true; return '{"own":2,"note":"x"}'; }) as never, shrink: async (b: Buffer) => (b.equals(JPG) ? Promise.reject(new Error("x")) : JPG) });
+  assert.equal(called, false);
+  const r = topicResults(id)[0];
+  assert.equal(r.judge, null);
+  assert.match(r.judge_error!, /読めない画像があったので、比べませんでした: 見本「dome」・撮った画面 2/);
+  finishAll();
 });
