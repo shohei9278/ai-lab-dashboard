@@ -52,6 +52,19 @@ export function playQueue(now = Date.now()): Row[] {
 
 // ---- 依頼 ----
 
+// 投稿の本文のリンク。URL の中の対になった括弧は残し、文として URL を囲んだ閉じ括弧と、終わりの句読点だけを外す（PR #544 の ai-review の指摘）
+export function postLinks(text: string): string[] {
+  const out = (text.match(/https?:\/\/[^\s<>"'）」。、]+/g) ?? []).map((u) => {
+    let s = u;
+    for (;;) {
+      if (/[.,;:!?。、]$/.test(s)) { s = s.slice(0, -1); continue; }
+      if (s.endsWith(")") && (s.match(/\(/g) ?? []).length < (s.match(/\)/g) ?? []).length) { s = s.slice(0, -1); continue; }
+      return s;
+    }
+  });
+  return [...new Set(out)];
+}
+
 // 依頼文（ルーティンは、保存してある指示どおり、最初にこれを丸ごと読む）
 export function playRequestText(r: Row): string {
   const post = r.viral_post_id ? (db().prepare("SELECT url, author, text FROM viral_posts WHERE id = ?").get(r.viral_post_id) as { url: string; author: string | null; text: string | null } | undefined) : undefined;
@@ -63,7 +76,7 @@ export function playRequestText(r: Row): string {
     post ? `投稿: ${v(post.url, 100_000)}${post.author ? `（${v(post.author, 60)}）` : ""}` : "",
     post ? `投稿の本文: ${v(post.text, 600)}` : "",
     // 本文のリンクは、本文を切る前に全文から取り出し、切らずに渡す（長い投稿の終わりのゲームのリンクが落ちないように。PR #541 の「あとで直す」）
-    post ? (() => { const links = [...new Set((post.text ?? "").match(/https?:\/\/[^\s<>"'）」]+/g) ?? [])]; return links.length ? `投稿のリンク: ${links.map((l) => v(l, 100_000)).join(" ")}` : ""; })() : "",
+    post ? (() => { const links = postLinks(post.text ?? ""); return links.length ? `投稿のリンク: ${links.map((l) => v(l, 100_000)).join(" ")}` : ""; })() : "",
     r.title ? `名前: ${v(r.title, 120)}` : "",
     r.note ? `見た目の良い点（前に AI が付けたメモ）: ${v(r.note, 300)}` : "",
   ].filter(Boolean).join("\n");
@@ -193,7 +206,8 @@ export function submitPlayRead(r: Row, body: unknown): { status: "ok" | "skip" }
   if (getSettings().killSwitch) throw new PlayReadPaused();
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("JSON のオブジェクトで送ってください");
   const b = body as Record<string, unknown>;
-  if (b.game_url !== undefined && b.game_url !== null && typeof b.game_url !== "string") throw new Error("game_url は文字で書いてください");
+  // 書かない（省く）のはよい。書いたなら文字だけ（null も断る。合い札は残る。PR #544 の ai-review の指摘）
+  if (b.game_url !== undefined && typeof b.game_url !== "string") throw new Error("game_url は文字で書いてください（なければ空の文字か、書かない）");
   const url = gameUrl(b.game_url);
   if (b.skip !== undefined) {
     const why = oneLine(b.skip, 300);

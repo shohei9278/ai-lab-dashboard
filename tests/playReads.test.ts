@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { GET, POST } from "../src/app/api/select-jobs/[id]/route";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { PLAY_READ_TRIES, PlayReadPaused, autoPlayRead, submitPlayRead, playJob, playQueue, playView, playsWorking, startPlayRead } from "../src/lib/playReads";
+import { postLinks, PLAY_READ_TRIES, PlayReadPaused, autoPlayRead, submitPlayRead, playJob, playQueue, playView, playsWorking, startPlayRead } from "../src/lib/playReads";
 import { playReadOf } from "../src/lib/playReadText";
 import { gameRefNotes, gameRefsDesignText } from "../src/lib/gameRefs";
 import { autoSelectRoutine, queueSelectJob } from "../src/lib/selectRoutine";
@@ -232,14 +232,20 @@ test("終わった選考は、棚を読むのを止めない。緊急停止の�
 });
 
 test("あとで直した分: 長い投稿のリンクを切らずに渡す・期限の切れた合い札は使えない・不正な game_url は skip でも断る", async () => {
-  const long = `${"前置き".repeat(150)} 遊んでね https://example.com/game/end`;
+  // リンクを、本文の切る所（600文字）より後ろに置く
+  const long = `${"前置き".repeat(250)} 遊んでね https://example.com/game/end`;
   const vp = Number(db().prepare("INSERT INTO viral_posts (tweet_id, url, status, author, text) VALUES ('77', 'https://x.com/a/status/77', 'ok', 'a', ?)").run(long).lastInsertRowid);
   const id = addRef("viral", "https://x.com/i/status/77", { viral: vp });
   const calls: string[] = [];
   await startPlayRead(id, { manual: true, fetchImpl: fire(calls) });
   const key = keyOf(calls[0]);
   const text = await (await get(`r${id}`, key)).text();
-  assert.match(text, /投稿のリンク: https:\/\/example.com\/game\/end/);
+  assert.match(text, /投稿のリンク: https:\/\/example.com\/game\/end$/m);
+  assert.doesNotMatch(text.match(/^投稿の本文: .*$/m)![0], /example\.com/);
+  // URL の中の括弧は残し、文の閉じ括弧・句読点は外す（PR #544 の ai-review の指摘）
+  assert.deepEqual(postLinks("遊べる https://example.com/game/demo(v2)/play と (https://a.example/x)。https://b.example/y."), ["https://example.com/game/demo(v2)/play", "https://a.example/x", "https://b.example/y"]);
+  // null の game_url は断り、合い札を残す
+  assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す
   const bad = await post(`r${id}`, key, { skip: "読めない", game_url: "javascript:alert(1)" });
   assert.equal(bad.status, 400);
