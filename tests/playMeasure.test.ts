@@ -206,12 +206,28 @@ test("本物の Chromium: 画面の応えは、スクロールや自動で動く
   assert.equal(st.result, null);
 });
 
-test("ブラウザを閉じ終えるのが期限を過ぎたら、その回は「時間内に終わらなかった」（PR #552 の ai-review の指摘）", async () => {
+test("ブラウザを閉じ終えるのが期限を過ぎたら、その回は「時間内に終わらなかった」。集めた数は残す（PR #552・#554 の ai-review の指摘）", async (t) => {
   const fake = { newContext: async () => { throw new Error("試しの失敗"); }, close: () => new Promise(() => undefined) };
   const t0 = Date.now();
   const r = await playOnce("<p>x</p>", { fonts: false }, [click("押す") as never], 1, { index: 0, name: "閉じない", realMs: 400, launch: (async () => fake) as never });
   assert.match(r.error ?? "", /時間内に終わらなかった（実時間0秒。ブラウザを閉じ終えなかった）/);
   assert.ok(Date.now() - t0 < 2000);
+  // 本物のブラウザで遊び終えて数を集めたあと、閉じるのだけが遅い
+  const probe = await launch();
+  if (typeof probe === "string") return t.skip(probe);
+  await probe.close();
+  const slowClose = async () => {
+    const b = await launch();
+    if (typeof b === "string") return b;
+    const real = b.close.bind(b);
+    b.close = () => { setTimeout(() => void real().catch(() => undefined), 3000); return new Promise<void>(() => undefined); };
+    return b;
+  };
+  const tool = `<button>押す</button><script>document.querySelector("button").onclick=function(){window.labScore(5)}</script>`;
+  const late = await playOnce(tool, { fonts: false }, [click("押す") as never], 1, { index: 0, name: "閉じが遅い", realMs: 15_000, launch: slowClose as never });
+  assert.match(late.error ?? "", /ブラウザを閉じ終えなかった/);
+  assert.deepEqual(late.scores.map((x) => x.v), [5]);
+  assert.equal(late.result, null);
 });
 
 const addSpread = (html: string) => {

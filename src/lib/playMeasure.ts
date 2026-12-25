@@ -136,7 +136,8 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
   // ふだんは、同じ期限の中でブラウザを閉じ終えるまで待つ（次の回と重ならないように）。閉じ終える前に期限を過ぎたら、待たずに「時間内に終わらなかった」として返す（PR #552 の ai-review の指摘）
   const left = ms - (Date.now() - start);
   const closed = left > 0 && (await Promise.race([b.close().then(() => true, () => true), new Promise<boolean>((ok) => setTimeout(() => ok(false), left))]));
-  if (!closed) { void b.close().catch(() => undefined); return { ...out, error: `時間内に終わらなかった（実時間${Math.round(ms / 1000)}秒。ブラウザを閉じ終えなかった）` }; }
+  // 集めた数は残し、結果にはしない（PR #554 の ai-review の指摘）
+  if (!closed) { void b.close().catch(() => undefined); return { ...res, result: null, waitMs: null, shared: false, error: `時間内に終わらなかった（実時間${Math.round(ms / 1000)}秒。ブラウザを閉じ終えなかった）` }; }
   return res;
 }
 
@@ -179,9 +180,16 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
     const frame = pg.frames().find((f) => f.parentFrame());
     if (!frame) return { ...out, error: "ツールの枠を開けませんでした" };
     await frame.waitForLoadState("load").catch(() => undefined);
-    await pg.clock.runFor(900);
     const tick = (ms: number) => pg.clock.runFor(ms);
     const shot = () => pg.locator("#f").screenshot({ type: "png" });
+    // 画面の応えを見るときは、遊び始める前の待ち（900ms）の間に3枚撮り、操作しなくても変わる所（自動で動く所）を控える。
+    // 操作の前後の変化から、その所を除いて数える（ゲームの時計を、比べるためだけに進めない。PR #552・#554 の ai-review の指摘）
+    const autoShots: Buffer[] = [];
+    if (o.watchResponse) {
+      await tick(400);
+      autoShots.push(await shot());
+      for (let k = 0; k < 2; k++) { await tick(250); autoShots.push(await shot()); }
+    } else await tick(900);
     let inputStart = 0;
     const now = () => pg.evaluate(() => Date.now());
     const mark = async () => { lastPos = await pg.evaluate(() => (window as unknown as { __m: unknown[] }).__m.length); return now(); };
@@ -190,15 +198,11 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
       const el = await find(frame, s, 1500, tick);
       // 台本を最後まで遊べなかった回は、それまでの数を記録に残すが、結果にはしない（PR #552 の ai-review の指摘）
       if (!el) return { ...out, ...(await collect(pg, out, lastInput, lastPos)), result: null, waitMs: null, shared: false, error: `「${s.target}」が見つかりませんでした` };
-      // 画面の応えを見るときは、操作する所を先に画面に入れてから撮る（スクロールだけの変化を応えに数えない）。
-      // 操作しないで同じ時間だけ進めたときの変化（自動で動く分）を撮っておき、操作のあとの変化から引く（PR #552 の ai-review の指摘）
-      let before: Buffer | null = null, idle = 0;
+      // 画面の応えを見るときは、操作する所を先に画面に入れてから撮る（スクロールだけの変化を応えに数えない。PR #552 の ai-review の指摘）
+      let before: Buffer | null = null;
       if (o.watchResponse) {
         await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => undefined);
-        const still = await shot();
-        await tick(250);
         before = await shot();
-        idle = await diffRatio(pg, still, before);
       }
       // 待ち時間の起点は、操作を入れた時刻（画面の変化を見るための待ちは含めない。PR #552 の ai-review の指摘）
       if (s.do === "fill") { lastInput = inputStart = await mark(); await el.fill(s.value ?? "", { timeout: 2000 }); }
@@ -210,7 +214,7 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
         lastInput = await drag(pg, frame, el, s, tick);
       }
       await tick(250);
-      if (before) out.responds.push(Math.max(0, (await diffRatio(pg, before, await shot())) - idle));
+      if (before) out.responds.push(await diffRatio(pg, before, await shot(), autoShots));
     }
     // 最後の操作のあと、結果が来るまで（来たあとは少しだけ）時計を進める
     // 診断は、結果の数のあとに結果の一文が届くまで待つ（台本の終わりの wait の長さで合否が変わらないように。PR #552 の ai-review の指摘）
@@ -265,16 +269,24 @@ async function drag(page: Page, frame: Frame, el: Awaited<ReturnType<typeof find
   return at;
 }
 
-// 2枚の画面の、はっきり色が変わった点の割合（0〜1）
-async function diffRatio(page: Page, a: Buffer, b: Buffer): Promise<number> {
-  return page.evaluate(async ([a, b]) => {
-    const [ia, ib] = await Promise.all([a, b].map((src) => new Promise<HTMLImageElement>((ok, ng) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ng; i.src = src; })));
-    const w = Math.min(ia.width, ib.width), h = Math.min(ia.height, ib.height);
-    const [da, dbb] = [ia, ib].map((img) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d")!; x.drawImage(img, 0, 0); return x.getImageData(0, 0, w, h).data; });
+// 2枚の画面の、はっきり色が変わった点の割合（0〜1）。auto を渡すと、その画面どうしで変わっていた所（操作しなくても動く所）は数えない
+async function diffRatio(page: Page, a: Buffer, b: Buffer, auto: Buffer[] = []): Promise<number> {
+  return page.evaluate(async (srcs) => {
+    const imgs = await Promise.all(srcs.map((src) => new Promise<HTMLImageElement>((ok, ng) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ng; i.src = src; })));
+    const w = Math.min(...imgs.map((i) => i.width)), h = Math.min(...imgs.map((i) => i.height));
+    const ds = imgs.map((img) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d")!; x.drawImage(img, 0, 0); return x.getImageData(0, 0, w, h).data; });
+    const [da, dbb, ...am] = ds;
+    // 名前の付いた関数は、ページの中で動かすときに使えないことがある（変換で補助の関数が付く）ので、ここでは書き下す
     let changed = 0, n = 0;
-    for (let i = 0; i < da.length; i += 8) { n++; if (Math.max(Math.abs(da[i] - dbb[i]), Math.abs(da[i + 1] - dbb[i + 1]), Math.abs(da[i + 2] - dbb[i + 2])) > 32) changed++; }
+    for (let i = 0; i < da.length; i += 8) {
+      n++;
+      if (Math.max(Math.abs(da[i] - dbb[i]), Math.abs(da[i + 1] - dbb[i + 1]), Math.abs(da[i + 2] - dbb[i + 2])) <= 32) continue;
+      let moving = false;
+      for (let k = 1; k < am.length && !moving; k++) moving = Math.max(Math.abs(am[k - 1][i] - am[k][i]), Math.abs(am[k - 1][i + 1] - am[k][i + 1]), Math.abs(am[k - 1][i + 2] - am[k][i + 2])) > 32;
+      if (!moving) changed++;
+    }
     return n ? changed / n : 0;
-  }, [`data:image/png;base64,${a.toString("base64")}`, `data:image/png;base64,${b.toString("base64")}`]).catch(() => 0);
+  }, [a, b, ...auto].map((x) => `data:image/png;base64,${x.toString("base64")}`)).catch(() => 0);
 }
 
 // ---- どう遊ばせるか（型ごと） ----
