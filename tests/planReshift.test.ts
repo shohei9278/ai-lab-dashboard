@@ -1,8 +1,8 @@
 import "./setup";
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { db } from "../src/lib/db";
-import { reshiftTodayTasks } from "../src/lib/plan";
+import { reshiftBeforeRun, reshiftTodayTasks, type TaskRow } from "../src/lib/plan";
 import { schedulePublish } from "../src/lib/loop";
 
 // 計画を作ったあとに入った公開の予約の前後60分から、今日の計画の投稿の予定を外す（提案箱 #290）
@@ -20,6 +20,9 @@ const addPlan = () => Number(db().prepare("INSERT INTO daily_plans (day, model_i
 const addTask = (plan: number, at: string, o: { kind?: string; status?: string; project?: number | null } = {}) =>
   Number(db().prepare("INSERT INTO plan_tasks (plan_id, at_time, kind, platform, project_id, angle, reason, status) VALUES (?, ?, ?, 'x', ?, 'a', '動画を見せる', ?)")
     .run(plan, at, o.kind ?? "promo", o.project ?? null, o.status ?? "pending").lastInsertRowid);
+// 予約したとき（schedulePublish の中）の見直しは実際の時計を使うので、時計を計画の日に止める（PR #551 のレビューの指摘）
+const at = (hm: string) => mock.timers.enable({ apis: ["Date"], now: jst(hm) });
+const row = (id: number) => db().prepare("SELECT * FROM plan_tasks WHERE id = ?").get(id) as TaskRow;
 const task = (id: number) => db().prepare("SELECT at_time, status, reason, result FROM plan_tasks WHERE id = ?").get(id) as { at_time: string; status: string; reason: string; result: string | null };
 
 test("計画のあとに19:00の公開を予約すると、19:45の投稿の予定は20:00にずれ、理由と記録が残る", () => {
@@ -31,8 +34,13 @@ test("計画のあとに19:00の公開を予約すると、19:45の投稿の予�
   const done = addTask(plan, "19:30", { status: "done" });
   const improve = addTask(plan, "19:15", { kind: "improve", project: live });
   const pub = addProject();
-  schedulePublish(pub, jst("19:00"), "human", null);
-  assert.equal(reshiftTodayTasks(jst("16:00")), 1);
+  at("16:00");
+  try {
+    schedulePublish(pub, jst("19:00"), "human", null);
+  } finally {
+    mock.timers.reset();
+  }
+  // 予約しただけで、投稿の予定がずれ、記録が残る
   const t = task(promo);
   assert.equal(t.at_time, "20:00");
   assert.equal(t.status, "pending");
@@ -52,9 +60,13 @@ test("ずらすと投稿してよい時間を過ぎる予定は見送りにし�
   const plan = addPlan();
   const late = addTask(plan, "21:15");
   const past = addTask(plan, "15:30");
-  schedulePublish(addProject(), jst("21:30"), "human", null);
-  schedulePublish(addProject(), jst("15:00"), "human", null);
-  assert.equal(reshiftTodayTasks(jst("16:00")), 1);
+  at("16:00");
+  try {
+    schedulePublish(addProject(), jst("21:30"), "human", null);
+    schedulePublish(addProject(), jst("15:00"), "human", null);
+  } finally {
+    mock.timers.reset();
+  }
   const t = task(late);
   assert.equal(t.status, "skipped");
   assert.match(t.result ?? "", /前後60分と重なり、ずらすと投稿してよい時間を過ぎるため見送り/);
@@ -69,4 +81,35 @@ test("今日の計画がない・公開の予約がない日は何もしない",
   const t = addTask(plan, "19:45");
   assert.equal(reshiftTodayTasks(jst("16:00")), 0);
   assert.equal(task(t).at_time, "19:45");
+});
+
+test("投稿の予定と同じ分に公開を予約しても、その場でずらす", () => {
+  reset();
+  const plan = addPlan();
+  const promo = addTask(plan, "19:45");
+  at("19:45");
+  try {
+    schedulePublish(addProject(), jst("20:00"), "human", null);
+  } finally {
+    mock.timers.reset();
+  }
+  assert.equal(task(promo).at_time, "21:00");
+  assert.equal(task(promo).status, "pending");
+});
+
+test("実行する直前に、いまの時刻で公開の予約と重なる投稿はずらし、重ならなければそのまま実行させる", () => {
+  reset();
+  const plan = addPlan();
+  // 予定の時刻を過ぎて、公開の30分前に実行しようとした投稿
+  const late = addTask(plan, "19:00");
+  const ok = addTask(plan, "12:00", { kind: "plain" });
+  const improve = addTask(plan, "19:15", { kind: "improve" });
+  db().prepare("UPDATE projects SET publish_at = ? WHERE id = ?").run(new Date(jst("20:00")).toISOString().replace("T", " ").slice(0, 19), addProject());
+  assert.equal(reshiftBeforeRun(row(late), day, "19:30"), true);
+  assert.equal(task(late).at_time, "21:00");
+  assert.match(task(late).reason, /19:00から21:00にずらした/);
+  assert.equal(reshiftBeforeRun(row(ok), day, "12:00"), false);
+  assert.equal(task(ok).at_time, "12:00");
+  assert.equal(reshiftBeforeRun(row(improve), day, "19:15"), false);
+  assert.equal(task(improve).at_time, "19:15");
 });

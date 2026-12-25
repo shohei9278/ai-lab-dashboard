@@ -4,7 +4,7 @@ import { markSeen } from "./materials";
 import { limitTags } from "./hashtags";
 import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
-import { CERTAINTY_LABEL, CONV, IMPROVE_APPROVAL_WAITING, KIND_LABEL, activeLessons, expectedPublishes, improveApprovalWaiting, spreadStockLine, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
+import { CERTAINTY_LABEL, CONV, IMPROVE_APPROVAL_WAITING, KIND_LABEL, activeLessons, expectedPublishes, type ExpectedPublish, improveApprovalWaiting, spreadStockLine, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
 import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
 import { promoObserveLeft, promoStops, promoStopsText } from "./promoStop";
@@ -209,26 +209,38 @@ export function reshiftTodayTasks(nowMs = Date.now()): number {
   // scheduledPublishesOn と同じ数え方（2日に1件の枠を当てた、実際に出る見込みの時刻）
   const pubs = expectedPublishes().filter((x) => jstDayOfMs(x.at) === day);
   if (!pubs.length) return 0;
-  const gapMs = PUBLISH_POST_GAP_MIN * 60_000;
-  const tasks = db().prepare("SELECT * FROM plan_tasks WHERE plan_id = ? AND status = 'pending' AND kind IN ('promo', 'plain') AND at_time > ? ORDER BY at_time, id").all(plan.id, hm) as TaskRow[];
+  // いまと同じ分の予定も見る（19:45の待ちの投稿があるときに19:45に予約しても、ずらせるように。PR #551 のレビューの指摘）。過ぎた時刻の予定は一括では変えない（実行する直前に runPlanTasks が見る）
+  const tasks = db().prepare("SELECT * FROM plan_tasks WHERE plan_id = ? AND status = 'pending' AND kind IN ('promo', 'plain') AND at_time >= ? ORDER BY at_time, id").all(plan.id, hm) as TaskRow[];
   let n = 0;
-  for (const t of tasks) {
-    const r = shiftPostAroundPublishes(day, t.at_time, pubs.map((x) => x.at), gapMs);
-    if (!r.moved) continue;
-    const at = parseJstTime(`${day} ${t.at_time}`);
-    const hit = at === null ? undefined : pubs.filter((x) => Math.abs(at - x.at) < gapMs).sort((a, b) => a.at - b.at)[0];
-    const pub = hit ? `#${hit.id} ${jstLabel(hit.at).split(" ")[1]}` : "";
-    const note = `公開の予約（${pub}）と重ならないよう、${t.at_time}から${r.hm ?? "今日の予定の外"}にずらした`;
-    // 見ている間に実行が始まった予定は変えない（status と時刻が読んだときのままのときだけ）
-    const changed = r.hm
-      ? db().prepare("UPDATE plan_tasks SET at_time = ?, reason = ? WHERE id = ? AND status = 'pending' AND at_time = ?").run(r.hm, `${t.reason ?? ""}（${note}）`, t.id, t.at_time).changes
-      : db().prepare("UPDATE plan_tasks SET status = 'skipped', reason = ?, result = ?, done_at = datetime('now') WHERE id = ? AND status = 'pending' AND at_time = ?")
-        .run(`${t.reason ?? ""}（${note}）`, `公開の予約（${pub}）の前後${PUBLISH_POST_GAP_MIN}分と重なり、ずらすと投稿してよい時間を過ぎるため見送り`, t.id, t.at_time).changes;
-    if (!changed) continue;
-    n++;
-    logEvent(t.project_id, "system", "plan-reshift", `今日の計画の${TASK_KIND_LABEL[t.kind]}（${t.platform ?? "—"}）: ${note}`);
-  }
+  for (const t of tasks) if (reshiftTask(day, t, t.at_time, pubs)) n++;
   return n;
+}
+
+// 1件の待ちの投稿の予定を、from（予定の時刻か、実行する時刻）から見て公開の前後 PUBLISH_POST_GAP_MIN 分に入るなら、公開の60分あとにずらす（その日の投稿してよい時間を過ぎるなら見送り）。変えたら true
+function reshiftTask(day: string, t: TaskRow, from: string, pubs: ExpectedPublish[]): boolean {
+  const gapMs = PUBLISH_POST_GAP_MIN * 60_000;
+  const r = shiftPostAroundPublishes(day, from, pubs.map((x) => x.at), gapMs);
+  if (!r.moved) return false;
+  const at = parseJstTime(`${day} ${from}`);
+  const hit = at === null ? undefined : pubs.filter((x) => Math.abs(at - x.at) < gapMs).sort((a, b) => a.at - b.at)[0];
+  const pub = hit ? `#${hit.id} ${jstLabel(hit.at).split(" ")[1]}` : "";
+  const note = `公開の予約（${pub}）と重ならないよう、${t.at_time}から${r.hm ?? "今日の予定の外"}にずらした`;
+  // 見ている間に実行が始まった予定は変えない（status と時刻が読んだときのままのときだけ）
+  const changed = r.hm
+    ? db().prepare("UPDATE plan_tasks SET at_time = ?, reason = ? WHERE id = ? AND status = 'pending' AND at_time = ?").run(r.hm, `${t.reason ?? ""}（${note}）`, t.id, t.at_time).changes
+    : db().prepare("UPDATE plan_tasks SET status = 'skipped', reason = ?, result = ?, done_at = datetime('now') WHERE id = ? AND status = 'pending' AND at_time = ?")
+      .run(`${t.reason ?? ""}（${note}）`, `公開の予約（${pub}）の前後${PUBLISH_POST_GAP_MIN}分と重なり、ずらすと投稿してよい時間を過ぎるため見送り`, t.id, t.at_time).changes;
+  if (!changed) return false;
+  logEvent(t.project_id, "system", "plan-reshift", `今日の計画の${TASK_KIND_LABEL[t.kind]}（${t.platform ?? "—"}）: ${note}`);
+  return true;
+}
+
+// 実行する直前に、いまの時刻で公開の予約と重ならないかを見る（予定の時刻を過ぎてから実行する投稿も、予約の直後の見回りより先に動く投稿も、ここで止める。PR #551 のレビューの指摘）。ずらした・見送ったら true
+export function reshiftBeforeRun(t: TaskRow, day: string, hm: string): boolean {
+  if (t.kind !== "promo" && t.kind !== "plain") return false;
+  const pubs = expectedPublishes().filter((x) => jstDayOfMs(x.at) === day);
+  if (!pubs.length) return false;
+  return reshiftTask(day, t, t.at_time > hm ? t.at_time : hm, pubs);
 }
 
 function jstNow(): { day: string; hm: string; hour: number } {
@@ -1250,6 +1262,8 @@ export async function runPlanTasks(): Promise<void> {
   db().prepare("UPDATE plan_tasks SET status = 'failed', result = '実行中にサーバーが止まった', done_at = datetime('now') WHERE status = 'running' AND done_at < datetime('now', '-30 minutes')").run();
   const t = db().prepare("SELECT * FROM plan_tasks WHERE plan_id = ? AND status = 'pending' AND at_time <= ? ORDER BY at_time, id LIMIT 1").get(plan.id, now.hm) as TaskRow | undefined;
   if (!t) return;
+  // 計画のあとに入った公開の予約と重なる投稿は、実行せずにずらすか見送る（ずらした予定は、その時刻の見回りで実行する）
+  if (reshiftBeforeRun(t, now.day, now.hm)) return;
   // 実行中に次の見回りで二重に実行しないよう、先に印を付ける
   db().prepare("UPDATE plan_tasks SET status = 'running', done_at = datetime('now') WHERE id = ? AND status = 'pending'").run(t.id);
   let r: TaskResult;
