@@ -107,7 +107,8 @@ export function measureAllowed(url: string, method: string, assetUrls: Set<strin
 export type Score = { v: number | null; fail: boolean; item?: string; rare?: number; better?: "low"; round?: string; at: number };
 // rounds: 続けて遊ばせた回（くり返しの変化を見る回だけ）。各回の結果と、回の始まりの画面が前の回からどれだけ変わったか
 export type Rounds = { results: (Score | null)[]; changes: number[] };
-export type RunResult = { index: number; run: string; seed: number; scores: Score[]; result: Score | null; waitMs: number | null; responds: number[]; shared: boolean; rounds?: Rounds; error?: string; skipped?: boolean };
+// repeat: 続けて遊ぶ回として遊ばせた（遊ばせ方の印。途中で止まって rounds がなくても、ほかの項目には混ぜない。PR #556 の ai-review の指摘）
+export type RunResult = { index: number; run: string; seed: number; scores: Score[]; result: Score | null; waitMs: number | null; responds: number[]; shared: boolean; rounds?: Rounds; repeat?: boolean; error?: string; skipped?: boolean };
 export type ToolEnv = { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles };
 
 const HOST = `<!doctype html><meta charset="utf-8"><style>*{margin:0}html,body{width:375px;height:812px;overflow:hidden}iframe{width:375px;height:812px;border:0}</style><iframe id="f" sandbox="allow-scripts allow-downloads"></iframe><script>
@@ -118,7 +119,7 @@ if((d.__lab==="ai-ask"||d.__lab==="shared"||d.__lab==="api")&&e.ports[0]){e.port
 </script>`;
 
 export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], seed: number, o: { index: number; name: string; watchResponse?: boolean; realMs?: number; kind?: MeasureKind; launch?: typeof launch; rounds?: { again: PlayStep[]; n: number } }): Promise<RunResult> {
-  const out: RunResult = { index: o.index, run: o.name, seed, scores: [], result: null, waitMs: null, responds: [], shared: false };
+  const out: RunResult = { index: o.index, run: o.name, seed, scores: [], result: null, waitMs: null, responds: [], shared: false, ...(o.rounds ? { repeat: true } : {}) };
   // 実時間の期限は、ブラウザを開く前から閉じるまでにかける。期限を過ぎたら、ブラウザの後始末は待たずに返す（公開前の流れを止めない。PR #552 の ai-review の指摘）
   const ms = o.realMs ?? RUN_REAL_MS;
   let browser: Browser | null = null;
@@ -368,8 +369,9 @@ const near = (a: number, b: number) => Math.abs(a - b) <= SAME_TOLERANCE * Math.
 
 export function judgeMeasure(s: MeasureScript, all: RunResult[]): Check[] {
   // 続けて遊ばせた回は、くり返しの変化だけに使う（ほかの項目は、ふつうの回で見る）
-  const repeat = all.find((r) => r.rounds);
-  const runs = all.filter((r) => !r.rounds);
+  const isRepeat = (r: RunResult) => !!r.repeat || !!r.rounds;
+  const repeat = all.find(isRepeat);
+  const runs = all.filter((r) => !isRepeat(r));
   const base = runs.filter((r) => r.seed === 1);
   const seeded = runs.filter((r) => r.index === 0);
   const checks: Check[] = [];
@@ -429,11 +431,14 @@ export function judgeMeasure(s: MeasureScript, all: RunResult[]): Check[] {
 function repeatCheck(s: MeasureScript, r: RunResult | undefined): Check {
   const label = "回ごとに変わる";
   if (!s.again) return { key: "repeat", label, ok: false, detail: "lab-measure に again（結果のあと、もう一回始める手順）がなく、続けて遊んだときに回ごとに変わるものがあるかを測れなかった" };
-  if (!r?.rounds) return { key: "repeat", label, ok: null, detail: "続けて遊ばせる回を遊ばせられなかった" };
+  if (!r) return { key: "repeat", label, ok: null, detail: "続けて遊ばせる回を遊ばせられなかった" };
+  // 途中で止まった（押せない「もう一回」など）回は、続けて遊べなかったとして×（PR #556 の ai-review の指摘）
+  if (!r.rounds) return { key: "repeat", label, ok: false, detail: `同じ画面のまま続けて${REPEAT_ROUNDS}回遊べなかった${r.error ? `（${r.error}）` : ""}` };
   const { results, changes } = r.rounds;
   const got = results.filter(Boolean).length;
   if (got < REPEAT_ROUNDS) return { key: "repeat", label, ok: false, detail: `同じ画面のまま続けて${REPEAT_ROUNDS}回遊べなかった（結果が来たのは${got}回${r.error ? `。${r.error}` : ""}）` };
-  const changed = changes.map((d, k) => d >= ROUND_DIFF || (!!results[k + 1]?.round && results[k + 1]?.round !== results[k]?.round));
+  // 条件（round）での変化は、前の回と今回の両方に条件があって、違うときだけ数える（片方が書かれていなければ、画面の変化だけで見る。PR #556 の ai-review の指摘）
+  const changed = changes.map((d, k) => { const a = results[k]?.round, b = results[k + 1]?.round; return d >= ROUND_DIFF || (!!a && !!b && a !== b); });
   const n = changed.filter(Boolean).length;
   const conds = results.map((x) => x?.round).filter(Boolean);
   return { key: "repeat", label, ok: n === changed.length, detail: `同じ遊び方（${s.runs[0].name}）で続けて${REPEAT_ROUNDS}回遊んだ。前の回から、その回の条件（labScore の round）か始まりの画面がはっきり変わったのは${changed.length}回のうち${n}回${conds.length ? `（条件: ${conds.join(" → ")}）` : ""}（2回目からも同じ手順・同じ見た目の繰り返しにしない）` };

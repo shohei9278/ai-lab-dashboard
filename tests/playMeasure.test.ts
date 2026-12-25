@@ -68,6 +68,12 @@ test("合否（腕を競う）: 遊び方で分かれる・乱数で変わらな
   assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([0.001, 0.001], ["風: 弱い", "風: 強い", "風: 逆"])])).repeat, true);
   assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([0.05, 0.05], [], 2)])).repeat, false);
   assert.equal(byKey(judgeMeasure(SKILL_AGAIN, fourOk)).repeat, null, "続けて遊ぶ回がなければ測れなかった");
+  // 前の回の条件が書かれていなければ、条件では変化に数えない（無風 → 無風 → 強風 の最初だけ書かない。PR #556 の ai-review の指摘）
+  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([0.001, 0.001], [undefined, "無風", "強風"])])).repeat, false);
+  // 続けて遊ぶ回が途中で止まって rounds がなくても、ほかの項目に混ぜず、「回ごとに変わる」を×にする（PR #556 の ai-review の指摘）
+  const stopped = judgeMeasure(SKILL_AGAIN, [...fourOk, run(0, 1, null, { repeat: true, error: "押せなかった" })]);
+  assert.deepEqual([byKey(stopped).result, byKey(stopped).repeat], [true, false]);
+  assert.match(stopped.find((c) => c.key === "repeat")!.detail, /続けて3回遊べなかった（押せなかった）/);
   // 乱数で結果が変わる（運で決まる）・全部同じ（腕で変わらない）・失敗が起きない
   const luck = judgeMeasure(SKILL, [run(0, 1, sc(90)), run(1, 1, sc(90)), run(2, 1, sc(89)), run(0, 2, sc(40))]);
   assert.deepEqual([byKey(luck).skill, byKey(luck)["luck-free"], byKey(luck).fail], [false, false, false]);
@@ -252,6 +258,9 @@ b[3].onclick=function(){p=0;${vary ? `k++;document.getElementById("w").style.bac
   const noAgain = await measurePlay(tool(true).replace("<button>もう一回</button>", ""), { fonts: false }, SKILL_AGAIN);
   assert.equal(byKey(noAgain.checks).repeat, false);
   assert.match(noAgain.checks.find((c) => c.key === "repeat")!.detail, /続けて3回遊べなかった（結果が来たのは1回。もう一回始める手順で、「もう一回」が見つかりませんでした）/);
+  // 「もう一回」が押せない（無効）ツールも×。ほかの項目には混ざらない（PR #556 の ai-review の指摘）
+  const disabled = await measurePlay(tool(true).replace("<button>もう一回</button>", "<button disabled>もう一回</button>"), { fonts: false }, SKILL_AGAIN);
+  assert.deepEqual([byKey(disabled.checks).result, byKey(disabled.checks).repeat], [true, false]);
 });
 
 test("ブラウザを閉じ終えるのが期限を過ぎたら、その回は「時間内に終わらなかった」。集めた数は残す（PR #552・#554 の ai-review の指摘）", async (t) => {
