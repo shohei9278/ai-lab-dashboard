@@ -237,7 +237,7 @@ test("枠の中で動く: 埋め込んだ cannon-es（window.CANNON）で、立�
   }
 });
 
-test("枠の中で動く: 埋め込んだ planck（window.planck）で、積んだ物が崩れず眠り、速い玉が薄い壁をすり抜けず、同じ操作なら同じ結果（12/25 に足した）", async (t) => {
+test("枠の中で動く: 埋め込んだ planck（window.planck）で、積んだ物が崩れず眠り、速い玉は bullet なら薄い板をすり抜けず、同じ操作なら同じ結果（12/25 に足した）", async (t) => {
   const browser = await launch();
   if (typeof browser === "string") return t.skip(browser);
   try {
@@ -245,11 +245,22 @@ test("枠の中で動く: 埋め込んだ planck（window.planck）で、積ん�
     const requests: string[] = [], errors: string[] = [];
     page.on("request", (r) => { if (!r.url().startsWith("about:") && !r.url().startsWith("data:")) requests.push(r.url()); });
     page.on("pageerror", (e) => errors.push(String(e)));
+    await page.setContent('<iframe id="f" sandbox="allow-scripts"></iframe><script>addEventListener("message", function (e) { if (e.data && e.data.result) window.__result = e.data.result; });</script>');
+    const run = async (html: string) => {
+      await page.evaluate("window.__result = null");
+      await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
+      await page.waitForFunction("!!window.__result", null, { timeout: 10000 }).catch(() => assert.fail(`結果が来ない: ${errors.join(" / ")}`));
+      return page.evaluate("window.__result") as Promise<Record<string, unknown>>;
+    };
+    // 大域の名前は、planck なしの枠と比べて、増えたのが planck だけ（PR #546 の ai-review の指摘）
+    const keys = "<script>parent.postMessage({ result: { keys: Object.keys(window) } }, '*');</script>";
+    const without = (await run(`<p>x</p>${keys}`)).keys as string[];
+    const withLib = (await run(`<p>x</p>${keys}<script>var x = window.planck;</script>${tag(["planck"])}`)).keys as string[];
+    assert.deepEqual(withLib.filter((k) => !without.includes(k)), ["planck"]);
     const html = `<p>x</p><script>
       const planck = window.planck;
       var out = {};
       try {
-        out.globals = Object.keys(window).filter(function (k) { return /^([A-Za-z_$][\\w$]?|module|exports|define)$/.test(k); });
         // 箱を5つ積む: 崩れずに止まり、眠る（止まったかを決められる）
         var world = planck.World({ gravity: planck.Vec2(0, -10) });
         world.createBody().createFixture(planck.Edge(planck.Vec2(-10, 0), planck.Vec2(10, 0)));
@@ -258,26 +269,31 @@ test("枠の中で動く: 埋め込んだ planck（window.planck）で、積ん�
         while (steps < 1200 && boxes.some(function (b) { return b.isAwake(); })) { world.step(1 / 60); steps++; }
         out.slept = steps < 1200;
         out.stacked = Math.abs(boxes[4].getPosition().x) < 0.05 && boxes[4].getPosition().y > 4.3;
-        // 速い玉（bullet）が、薄い壁をすり抜けない
-        var shoot = function () {
+        // 速い玉が、動く薄い板（厚さ4cm）に当たる。1コマに2単位（planck の1コマの上限）進む速さ
+        var shoot = function (bullet, plate) {
           var v = planck.World({ gravity: planck.Vec2(0, 0) });
-          v.createBody(planck.Vec2(5, 0)).createFixture(planck.Box(0.02, 3));
-          var ball = v.createBody({ type: "dynamic", position: planck.Vec2(0, 0), bullet: true });
-          ball.createFixture(planck.Circle(0.1), { density: 1, restitution: 0.5 });
+          var board = plate ? v.createDynamicBody(planck.Vec2(5, 0)) : null;
+          if (board) board.createFixture(planck.Box(0.02, 3), { density: 1 });
+          var ball = v.createBody({ type: "dynamic", position: planck.Vec2(0, 0), bullet: bullet });
+          ball.createFixture(planck.Circle(0.05), { density: 1 });
           ball.setLinearVelocity(planck.Vec2(600, 7));
-          for (var i = 0; i < 30; i++) v.step(1 / 60);
-          return ball.getPosition();
+          v.step(1 / 60);
+          var first = ball.getPosition().x;
+          for (var i = 0; i < 29; i++) v.step(1 / 60);
+          // 板は押されて動くので、玉が板のどちら側にいるかで見る
+          return { first: first, end: ball.getPosition(), behind: board ? ball.getPosition().x < board.getPosition().x : null };
         };
-        var first = shoot(), second = shoot();
-        out.blocked = first.x < 5;
-        out.same = first.x === second.x && first.y === second.y;
+        out.perStep = Math.round(shoot(true, false).first * 10) / 10;
+        out.tunneled = !shoot(false, true).behind;
+        var a1 = shoot(true, true), a2 = shoot(true, true);
+        out.blocked = a1.behind;
+        out.same = a1.end.x === a2.end.x && a1.end.y === a2.end.y;
       } catch (e) { out.error = String(e); }
       parent.postMessage({ result: out }, "*");
     </script>${tag(["planck"])}`;
-    await page.setContent('<iframe id="f" sandbox="allow-scripts"></iframe><script>addEventListener("message", function (e) { if (e.data && e.data.result) window.__result = e.data.result; });</script>');
-    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
-    await page.waitForFunction("!!window.__result", null, { timeout: 10000 }).catch(() => assert.fail(`結果が来ない: ${errors.join(" / ")}`));
-    assert.deepEqual(await page.evaluate("window.__result"), { globals: [], slept: true, stacked: true, blocked: true, same: true });
+    const got = await run(html);
+    // bullet なしならすり抜け、bullet ならすり抜けない（bullet の効き目を見る）
+    assert.deepEqual(got, { slept: true, stacked: true, perStep: 2, tunneled: true, blocked: true, same: true });
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, [], "外への読み込みがない");
   } finally {
@@ -291,6 +307,8 @@ test("物理を使うときの作り方を、ツールを作る決まりに渡�
   assert.match(PHYSICS_RULE, /決まった刻み（1\/60秒）/);
   assert.match(PHYSICS_RULE, /bullet: true/);
   assert.match(PHYSICS_RULE, /早送り/);
+  assert.match(PHYSICS_RULE, /ためておき、次の刻みの計算の前に、受けた順に入れる/);
+  assert.match(PHYSICS_RULE, /world\.allowSleep = true/);
   assert.match(PHYSICS_RULE, /当たりの形は、見た目の絵の輪郭に合わせる/);
   assert.match(r, /planck（planck 1\.5\.1。2D の物理（Box2D/);
 });
