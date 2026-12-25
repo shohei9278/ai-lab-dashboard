@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { wrapToolHtml } from "../../lp-site/src/lp/toolHtml";
 import { PLAY_MIN_HEIGHT } from "../../lp-site/src/lp/inApp";
-import type { ToolImages } from "../../lp-site/src/lp/content";
+import type { ToolFiles, ToolImages } from "../../lp-site/src/lp/content";
 import { dataDir } from "./db";
 import { launchBrowser } from "./browser";
 import { libsForHtml, toolLibNames } from "../../lp-site/src/lp/toolLibs";
@@ -62,8 +62,11 @@ const FIELD_VALUES_JS = `Array.prototype.filter.call(document.querySelectorAll("
 const PRESSABLE = "button, [role=button], input[type=button], input[type=submit], input[type=checkbox], input[type=radio], a[href^='#']";
 const CONTROLS = `${PRESSABLE}, input:not([type=hidden]), select, textarea`;
 
-// 3D のツールで、これより少ないと「重い」と返す1秒の画面の数（12/8 に本番で測った。重い場面は約3コマ、物150個・影ありの中くらいは約20〜25コマ。
-// 同じときに動いているほかの作業で少し遅くなっても、中くらいの場面を止めないよう、低めにしている）
+// 3D のツールで、これより少ないと記録に「重い」と残す1秒の画面の数（12/8 に本番で測った。重い場面は約3コマ、物150個・影ありの中くらいは約20〜25コマ）
+// 12/24 から、描く速さは記録だけにした（テストの合否と、直す AI への指摘には使わない。運営者が決めた）。
+// - #116 は、GPU のないテストのブラウザで1秒に4.9コマだったため、物・影・粒を減らす直しが入り、ほかの作品より見た目が劣って見えた
+// - 前は「宣伝の動画も同じブラウザで撮るので、カクカクになる」ことを理由にしていたが、12/22（PR #513）から動画は1コマずつ止めて録るので、重くてもなめらかに撮れる
+// - スマホには GPU があり、テストのブラウザより速く描ける。テストに合わせて見た目を落とす直しはしない
 export const TOOL_MIN_FPS = 10;
 const FPS_LIMIT_MS = 10_000;
 // 3D（WebGL）を使うツールか。three.js は、使うツールが必ず書く宣言（lab-libs）で見分ける（window.THREE・別名など、書き方に左右されないように）
@@ -99,7 +102,7 @@ async function launch(): Promise<Browser | string> {
 
 // opts: じっくり案件のデータ・人が入れた画像と、Google Fonts を使ってよいか（公開サイトの枠と同じ形で入れて動かす）
 // short: 遊びの短いページで出すツール（決まった高さの画面で動かし、押す所が画面の中にあるかを見る）
-export async function testTool(html: string, name: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; short?: boolean } = {}): Promise<ToolTest> {
+export async function testTool(html: string, name: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles; short?: boolean } = {}): Promise<ToolTest> {
   const at = new Date().toISOString();
   const browser = await launch();
   if (typeof browser === "string") return { ok: true, skipped: browser, errors: [], clicked: 0, changed: false, overflow: false, at };
@@ -113,7 +116,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     page.on("pageerror", (e) => errors.push(`エラー: ${e.message}`));
     page.on("console", (m) => { if (m.type() === "error") errors.push(`コンソール: ${m.text()}`); });
     // lab-libs で書いたライブラリも、公開サイトと同じく枠の中に埋め込む（toolLibs.ts）
-    await page.setContent(wrapToolHtml(html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
+    await page.setContent(wrapToolHtml(html, { data: opts.data, fonts: opts.fonts, images: opts.images, files: opts.files, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
     // 一覧のカードとシェア画像に使う、何も押す前の1画面（撮れなくてもテストは続ける）
     const firstShot = `${name.replace(/[^a-z0-9-]/gi, "_")}-first.png`;
@@ -190,7 +193,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     const keys = opts.short && toolKeys(html).length ? await keysCheck(browser, html, opts) : undefined;
     const noWebgl = fps ? await noWebglCheck(ctx, html, opts) : undefined;
     return {
-      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && (keys?.ok ?? true) && off.length === 0 && (fps?.ok ?? true) && (noWebgl?.ok ?? true),
+      ok: uniq.length === 0 && changed && !overflow && leaked.length === 0 && used && (motion?.ok ?? true) && (keys?.ok ?? true) && off.length === 0 && (noWebgl?.ok ?? true),
       errors: uniq, clicked, changed, overflow, leaked, used, ...(motion ? { motion } : {}), ...(keys ? { keys } : {}), ...(fps ? { fps } : {}), ...(noWebgl ? { noWebgl } : {}), ...(opts.short ? { offscreen: off } : {}), screenshot: file, ...shot, at,
     };
   } catch (e) {
@@ -253,12 +256,12 @@ const MOTION_SPY = `<script>(function(){var v;Object.defineProperty(window,"labM
 // 開き直して、ツールが動きのセンサーを頼むまで進め（押せるボタンのうち、センサー・振る・傾けるなどの名前のものを先に、なければ並び順に押す。8回まで）、振る動きを流す
 // 枠に入れないので、動きのセンサーの許可は「許可された」として答え、頼まれたかを覚える
 // 最後まで頼まれなければ、確かめない（undefined）
-async function motionCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages }): Promise<ToolTest["motion"]> {
+async function motionCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles }): Promise<ToolTest["motion"]> {
   const page = await ctx.newPage();
   try {
     // ツールより前に仕掛けを入れ、枠の仕組みが window.labMotion を置いた時点で、頼まれたかを覚えるものに替える
     // （読み込みのあとで替えると、読み込み中に頼むツールや、labMotion を変数に取っておくツールを見逃す。PR #125 の ai-review の指摘）
-    await page.setContent(wrapToolHtml(MOTION_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
+    await page.setContent(wrapToolHtml(MOTION_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, files: opts.files, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
     const asked = () => page.evaluate("!!window.__labMotionAsked") as Promise<boolean>;
     // 押したものは、そのときの画面の中身と組で覚える。画面の中身が変わったら、同じ名前のボタン（「次へ」など）もまた押せる（PR #125 の ai-review の指摘）
@@ -339,12 +342,12 @@ const NO_WEBGL = `<script>(function(){var g=HTMLCanvasElement.prototype.getConte
 
 // WebGL を使えないつもりで開き直し、見えているボタンなどを並び順に押していく（8回まで）。止まらずに、遊べないことを伝えられるかを見る
 // three は、描けないときに console.error も出すので、コンソールの文は数えない（備えて try で囲んだツールでも出るため）。止まったエラーだけを数える
-export async function noWebglCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages }): Promise<NonNullable<ToolTest["noWebgl"]>> {
+export async function noWebglCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles }): Promise<NonNullable<ToolTest["noWebgl"]>> {
   const page = await ctx.newPage();
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(`エラー: ${e.message}`));
   try {
-    await page.setContent(wrapToolHtml(NO_WEBGL + html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
+    await page.setContent(wrapToolHtml(NO_WEBGL + html, { data: opts.data, fonts: opts.fonts, images: opts.images, files: opts.files, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
     // 押すたびに一覧を取り直し、いま見えていて、まだ押していないものの先頭を押す（押すとボタンが入れ替わるツールで、次のボタンを飛ばさないように。
     // 隠れたボタンは数えない（隠れたメニューのボタンが先に並んでいても、そのあとの「はじめる」まで届くように）。PR #511 の ai-review の指摘）
@@ -385,7 +388,7 @@ const KEYS_JS = `({ global: !!(window.__labKeys.global || window.onkeydown || do
 // ページに埋め込んだ形（PC の大きさ。上下に長いページの途中に枠を置く）で開き、枠を押してからキーを押す
 // まだ受け取らなければ（始める前の画面など）、押せるボタンを並び順に押しながら、8回までくり返す
 // キーを画面全体で受け取るツールでなければ、確かめない（undefined）
-async function keysCheck(browser: Browser, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages }): Promise<ToolTest["keys"]> {
+async function keysCheck(browser: Browser, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles }): Promise<ToolTest["keys"]> {
   const keys = toolKeys(html);
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   try {
@@ -395,7 +398,7 @@ async function keysCheck(browser: Browser, html: string, opts: { data?: unknown[
 addEventListener("message",function(e){var f=document.getElementById("f");if(e.source!==f.contentWindow||!e.data)return;if(e.data.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}if(e.ports[0]){e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()}});
 </script>`);
     const el = page.locator("#f");
-    const doc = wrapToolHtml(KEY_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, fill: true, libs: await libsForHtml(html) });
+    const doc = wrapToolHtml(KEY_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, files: opts.files, fill: true, libs: await libsForHtml(html) });
     await el.evaluate((f, d) => { (f as HTMLIFrameElement).srcdoc = d; }, doc);
     const frame = await (await el.elementHandle())!.contentFrame();
     if (!frame) return undefined;
@@ -472,8 +475,6 @@ export function testIssues(t: ToolTest): string[] {
     ...(t.motion && !t.motion.ok ? [`スマホを振る動き（labmotion）を流しても、画面がほとんど変わらない（振らずに待ったときに変わった画面 ${pct(t.motion.idle)}・振ったとき ${pct(t.motion.shake)}）。振りの強さは、1つ前に届いた値との差で測らず、重力をならした値からのずれで測る`] : []),
     ...keyIssues(t.keys).map((x) => `${x}（キーは window の keydown で受け取り、遊びに使うキーでは必ず event.preventDefault() を呼ぶ。画面を押したあとに、枠からキーの入力先を外さない（blur() を呼ばない・押した知らせを stopImmediatePropagation で止めない））`),
     ...(t.offscreen?.length ? [`高さ${PLAY_MIN_HEIGHT}pxの画面で、押す所（${t.offscreen.map((x) => `「${x}」`).join("・")}）が画面の下に出ていて、スクロールしないと押せない。遊びの場面は画面いっぱいのまま、ボタンを場面の上に重ねるなどして、遊ぶのに要るものを1画面に入れる`] : []),
-    ...(t.fps?.error !== undefined ? [`3D の描く速さを測れなかった（${t.fps.error}）。操作の途中で、ページを移る・読み込み直すことをしない`] : []),
-    ...(t.fps && t.fps.value !== null && t.fps.value < TOOL_MIN_FPS ? [`3D の描画が重く、GPU のないテストのブラウザで1秒に${t.fps.value}コマしか描けない（${TOOL_MIN_FPS}コマ未満）。宣伝の動画も同じブラウザで撮るので、カクカクになる。見せたい物と遊びは残したまま、物の数・影（shadowMap）・粒（Points）の数・細かい形（球などの分割数）を減らし、setPixelRatio は Math.min(devicePixelRatio, 2) までにして軽くする`] : []),
     ...(t.noWebgl && !t.noWebgl.ok ? [`WebGL を使えない端末・ブラウザ（古いスマホ・アプリの中のブラウザなど）で開くと、止まって遊べない（${t.noWebgl.errors.join(" / ")}）。new THREE.WebGLRenderer は try で囲み（WebGL を自分で使うなら getContext の答えが null かを確かめ）、失敗したら「この端末・ブラウザでは3Dの画面を表示できません」と画面に出す。そのときは3Dを使うボタンを隠すか、押しても描こうとしないようにして、どのボタンを押しても止まらないようにする`] : []),
     ...(t.clicked > 0 && t.used === false ? ["操作しても「使った」と数えられない（画面全体のクリック・入力の知らせを止めない（stopPropagation などを window や document に付けない）。押す所は button 要素にする）"] : []),
   ];

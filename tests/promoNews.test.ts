@@ -1,9 +1,13 @@
 import "./setup";
+import { saveSettings as setPromoSettings } from "../src/lib/db";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { promoNews, surgeOf } from "../src/lib/promoNews";
+
+// このファイルは、公開のあとの宣伝（計画・新しい話・眠っている作品の枠・更新のお知らせ）の決まりを確かめる。宣伝を公開したときだけにする設定（12/24 から初めはオン）は外して確かめる
+setPromoSettings({ promoLaunchOnly: false });
 
 // 宣伝は、新作を公開した日と、新しい話（大きめの更新・人が急に増えた）があるときだけ
 

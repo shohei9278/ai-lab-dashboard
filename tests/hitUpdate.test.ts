@@ -1,4 +1,5 @@
 import "./setup";
+import { saveSettings as setPromoSettings } from "../src/lib/db";
 import { atNight } from "./nightClock";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -6,6 +7,9 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { HIT_UPDATE_GAP_DAYS, announceHint, finishHitUpdates, hitUpdateDue, hitUpdateInstruction, trimHitUpdate, HIT_UPDATE_TITLE_MAX } from "../src/lib/hitUpdate";
 import { jstToday, makeHitUpdateNow } from "../src/lib/loop";
+
+// このファイルは、公開のあとの宣伝（計画・新しい話・眠っている作品の枠・更新のお知らせ）の決まりを確かめる。宣伝を公開したときだけにする設定（12/24 から初めはオン）は外して確かめる
+setPromoSettings({ promoLaunchOnly: false });
 
 // 当たった作品の大きめの更新（12/19 に運営者が決めた）
 // - 落ち始めたか、遊んだ人の声が届いた当たりに、AI が足す遊び方を1つ決めてルーティンに頼む（全体で1日1件・同じ作品は7日あける）

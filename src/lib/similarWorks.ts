@@ -16,7 +16,7 @@ export const SIMILAR_NOTICE_LIKES = 1000; // これより少ない話題作で�
 const OUR_MAX = 20;
 
 type Ours = { id: number; title: string; solution: string };
-const ours = (): Ours[] => db().prepare("SELECT id, title, solution FROM projects WHERE kind = 'tool' AND demo = 0 AND stage IN ('live', 'hold') ORDER BY id DESC LIMIT ?").all(OUR_MAX) as Ours[];
+const ours = (): Ours[] => db().prepare("SELECT id, title, solution FROM projects WHERE kind = 'tool' AND demo = 0 AND stage IN ('live', 'hold', 'hall') ORDER BY id DESC LIMIT ?").all(OUR_MAX) as Ours[];
 
 // まとめの AI に渡す決まり（私たちの作品の一覧つき。作品がなければ空）
 export function similarRule(): string {

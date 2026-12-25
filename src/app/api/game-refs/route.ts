@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GAME_REF_IMAGE_BYTES_MAX, GAME_REF_SHOTS_MAX, addGameRefImages, deleteGameRef, queueGameRefUrls, readItchGames } from "@/lib/gameRefs";
+import { savePlayReadByHand, startPlayRead } from "@/lib/playReads";
 
 // ゲームの見本の棚: URL・画像を受け付ける・消す（運営者だけ。来た人の GET 以外は proxy.ts で断る）
 // 画像は multipart（files に JPEG・PNG を GAME_REF_SHOTS_MAX 枚まで、title に名前）。それ以外は JSON（urls か deleteId）
@@ -23,6 +24,26 @@ export async function POST(req: Request) {
   const body = raw as { urls?: unknown; deleteId?: unknown; action?: unknown };
   // itch.io の人気・高評価のブラウザゲームを、今すぐ読む（ふだんは週1回の見回り。運営者が試すとき）
   if (body.action === "itch") return NextResponse.json(await readItchGames());
+  // 遊びの作りを、いまルーティン「案を選ぶ」に読んでもらう（運営者が押したとき。1日の数は見ない。playReads.ts）
+  if (body.action === "play-read") {
+    try {
+      return NextResponse.json({ ok: true, sessionUrl: await startPlayRead(Number((body as { id?: unknown }).id), { manual: true }) });
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+    }
+  }
+  // 手元で読んだ遊びの作りを入れる（運営者だけ。playReads.ts の savePlayReadByHand）
+  if (body.action === "play-save") {
+    try {
+      // 見本の番号は、正の整数だけ受け付ける（"12abc"・1.5 などを数に直して別の見本に入れない。PR #549 の ai-review の指摘）
+      const id = (body as { id?: unknown }).id;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return NextResponse.json({ error: "見本の番号（id）を整数で送ってください" }, { status: 400 });
+      savePlayReadByHand(id, (body as { read?: unknown }).read);
+      return NextResponse.json({ ok: true });
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
+    }
+  }
   if (typeof body.deleteId === "number") {
     deleteGameRef(body.deleteId);
     return NextResponse.json({ ok: true });

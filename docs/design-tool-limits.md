@@ -17,7 +17,7 @@
 | 通信 | CSP で外への通信をすべて止める。開けているのは Google Fonts と、決めた画像の置き場所だけ | `lp-site/src/lp/toolHtml.ts` の `csp()` |
 | 機械のチェック | `fetch`・`XMLHttpRequest`・外部のファイル・保存領域・Cookie・`alert`・`window.open`・送信するフォームがあれば入れない | `src/lib/loop.ts` の `staticToolIssues()` |
 | 保存 | `window.labStore` で、そのツール専用の記録を、使う人のブラウザの中にだけ残せる（8,000文字まで）。ほかの人とは共有できない | `lp-site/src/lp/toolStore.ts` |
-| データ・素材 | じっくり案件は、人が確かめたデータを `window.labData`、人が入れた画像を `window.labAssets.images` で読める | `toolHtml.ts`・`loop.ts` |
+| データ・素材 | じっくり案件は、人が確かめたデータを `window.labData`、人が入れた画像（素材）を `window.labAssets.images` で読める（12/24 から、見た目の目標にする見本も入れられる。見本は公開せず、作る側だけが見る。`docs/design-tool-assets-2.md`） | `toolHtml.ts`・`loop.ts` |
 | 大きさ | HTML の断片1つ。長さの上限あり（ふつうの tool とじっくり案件で別） | `TOOL_HTML_MAX`・`TOOL_DEEP_CODE_MAX` |
 | ページとのやり取り | 枠の中の小さなスクリプト（`BRIDGE`）が `postMessage` でページに知らせる（高さ・使った・シェア・結果・記録・端末の傾き） | `toolHtml.ts` |
 

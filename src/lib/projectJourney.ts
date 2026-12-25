@@ -3,7 +3,7 @@
 // - AI は呼ばない。今ある記録（案件・版・試し・数字・投稿・教訓）を並べ直すだけ
 // - 来訪者にも見せる。並べるのは、案件の画面・計画の画面・教訓の画面で、もともと来訪者に見せているものだけ
 //   （投稿は投稿済みの数だけ。直しは版のメモと答え合わせの結果の名前だけで、AI の予想や数字の書き方は出さない）
-import { db, type LpVersionRow, type ProjectRow } from "./db";
+import { db, type LpVersionRow, type ProjectRow, type Stage } from "./db";
 import { isOwnerIdea } from "./models";
 import { AIMS, isAim } from "./aims";
 import { END_REASON_LABEL, projectTotals } from "./loop";
@@ -43,7 +43,7 @@ export type JourneyInput = {
   lessons: { id: number; at: string; text: string }[];
 };
 
-const RESULT_TITLE: Record<string, string> = {
+const RESULT_TITLE: Record<Stage, string> = {
   idea: "まだ（アイデアの段階）",
   lp: "まだ（作っている途中）",
   live: "まだ（集客しながら、判断に要る数字を待っている）",
@@ -52,6 +52,7 @@ const RESULT_TITLE: Record<string, string> = {
   continued: "続ける（育てる段階へ）",
   killed: "撤退",
   rejected: "見送り",
+  hall: "殿堂入り（当たったあと訪問が落ちた。ページは公開したまま）",
 };
 const ENDED = new Set(["continued", "killed", "rejected"]);
 // 版のメモの頭の言葉（loop.ts の prepareLp・自動改善が付ける）を、括弧の短い印に置き換える

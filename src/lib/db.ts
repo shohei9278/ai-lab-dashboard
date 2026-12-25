@@ -421,7 +421,8 @@ CREATE TABLE IF NOT EXISTS play_videos (
 );
 
 -- Claude Code がツールと一緒に書いた、遊ぶ様子の動画の台本（手順と一言）。入れたツールの HTML のハッシュと結び付ける
--- じっくり案件のツールに付ける画像（素材）。人が開発のカードから入れる。画像は公開用の保存領域に置き、ここには名前と URL を残す
+-- じっくり案件のツールに付ける画像。人が開発のカードか案件の画面から入れる。素材（kind = asset）は公開用の保存領域に置き、ここには名前と URL を残す
+-- 見本（kind = ref）は公開せず、ダッシュボードのデータの場所に置く（url は空。file にファイル名）
 -- 同じ名前で入れ直すと差し替える（公開済みの版は、前の URL の画像を使い続ける）
 CREATE TABLE IF NOT EXISTS tool_assets (
   project_id INTEGER NOT NULL REFERENCES projects(id),
@@ -431,6 +432,28 @@ CREATE TABLE IF NOT EXISTS tool_assets (
   bytes INTEGER NOT NULL,
   at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (project_id, name)
+);
+
+-- 作る側（設計書・ツールのルーティン）や運営者が頼んだ、画像AIで作る画像（assetImages.ts。12/24。docs/design-tool-assets-2.md の段2）
+-- waiting = 作る前 / working = 作っている / done = 入れた / failed = 作れなかった / skipped = 上限・設定で作らなかった
+-- approval_id: 頼んだ開発待ち（ルーティンは、その開発待ちの画像が作り終わってから頼む）。運営者の作り直しは null
+CREATE TABLE IF NOT EXISTS asset_wants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  approval_id INTEGER,
+  source TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  use TEXT,
+  size TEXT NOT NULL,
+  transparent INTEGER NOT NULL DEFAULT 0,
+  prompt TEXT NOT NULL,
+  base TEXT,
+  status TEXT NOT NULL DEFAULT 'waiting',
+  error TEXT,
+  done_at TEXT,
+  claimed_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS play_scripts (
@@ -873,6 +896,67 @@ CREATE TABLE IF NOT EXISTS material_seen (
   n INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (kind, item_id, scene)
 );
+-- 見た目の練習（practice.ts。docs/design-practice-routine.md）。苦手な質感を、本番の外で練習する
+-- status: waiting（練習待ち。comment があればやり直し）/ judging（結果が入り、運営者の判断待ち）/ passed（合格）/ stopped（やめた）
+-- run: いまの起動の実行の番号（起動ごとに変える。結果は、この番号を添えたものだけ受け取る）
+-- ready: 運営者が見本をそろえ終えた（自動で頼むのは、これが 1 のお題だけ）
+CREATE TABLE IF NOT EXISTS practice_topics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  name TEXT NOT NULL,
+  goal TEXT NOT NULL,
+  part TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'waiting',
+  comment TEXT,
+  stop_reason TEXT,
+  routine_at TEXT,
+  routine_url TEXT,
+  routine_tries INTEGER NOT NULL DEFAULT 0,
+  run TEXT,
+  ready INTEGER NOT NULL DEFAULT 0
+);
+-- お題の見本の画像（公開しない。dataDir("practice", "t<番号>") に置く）
+CREATE TABLE IF NOT EXISTS practice_refs (
+  topic_id INTEGER NOT NULL REFERENCES practice_topics(id),
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  file TEXT NOT NULL,
+  note TEXT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (topic_id, name)
+);
+-- 練習の結果（作る側が入れた見本のページ・撮った画面・作り方の要点・回ごとの気づき、AI の判定と運営者の判断）
+-- refs: この練習で使った見本（頼んでから決めるまで見本は変えられないので、作る側が見た見本と同じ。AI の判定と画面の比べに使う）
+CREATE TABLE IF NOT EXISTS practice_results (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  topic_id INTEGER NOT NULL REFERENCES practice_topics(id),
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  html TEXT NOT NULL,
+  shots TEXT NOT NULL,
+  recipe TEXT NOT NULL,
+  rounds TEXT NOT NULL,
+  refs TEXT NOT NULL DEFAULT '[]',
+  judge INTEGER,
+  judge_note TEXT,
+  judge_error TEXT,
+  decision TEXT,
+  comment TEXT,
+  decided_at TEXT
+);
+-- 部品集（運営者が合格にした練習の作り方）。同じ名前を上書きしても、前の版は残す
+CREATE TABLE IF NOT EXISTS parts (
+  name TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  use TEXT NOT NULL,
+  recipe TEXT NOT NULL,
+  html TEXT NOT NULL,
+  shots TEXT NOT NULL,
+  topic_id INTEGER NOT NULL,
+  result_id INTEGER NOT NULL,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (name, version)
+);
 `;
 
 const g = globalThis as unknown as { __aiLabDb?: Database.Database; __aiLabSchema?: string };
@@ -934,6 +1018,17 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "public_slug", "TEXT"], // 公開用LPサイトでのURLの一部（実際に公開したものだけ）
   ["approvals", "routine_at", "TEXT"], // 開発待ちを、クラウドの Claude Code（ルーティン）に頼んだ日時と、作業の画面の URL（toolRoutine.ts）
   ["approvals", "routine_url", "TEXT"],
+  ["tool_assets", "kind", "TEXT NOT NULL DEFAULT 'asset'"], // asset = 素材（公開用の置き場・ツールで読む） / ref = 見本（データの場所に置く・公開しない。docs/design-tool-assets-2.md）
+  ["tool_assets", "note", "TEXT"], // 使い道（運営者が入れるときに書く1行。依頼文に入る）
+  ["tool_assets", "file", "TEXT"], // 見本のファイル名（dataDir("tool-refs", "p<案件>") の中）。素材は null
+  ["tool_assets", "source", "TEXT NOT NULL DEFAULT 'human'"], // human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts） / stock = Poly Haven から取った（stockAssets.ts）
+  ["tool_assets", "prompt", "TEXT"], // 画像AIで作ったときの指示文（作り直すときに使う）
+  // 見た目の練習（practice.ts）: 結果を確かめている途中・案件の見本を写している途中の印（短い期限つき。止まっても期限で外れる）
+  ["practice_topics", "submitting_at", "TEXT"],
+  ["practice_topics", "copying_at", "TEXT"],
+  ["asset_wants", "stock", "TEXT"], // Poly Haven（CC0）から取るもの（{type, query, map} の JSON。stockAssets.ts）。空 = 画像AIで作る
+  ["asset_wants", "result", "TEXT"], // できた画像の版の印（?file=assets の id と同じ。同じ名前を別々に頼んだとき、どの依頼の画像かを見分ける）
+  ["tool_assets", "credit", "TEXT"], // 入手先と権利の表示（例: Poly Haven・CC0）。紹介ページに出す（docs/design-tool-assets-3.md）
   ["approvals", "initial_choice", "TEXT"], // 判断: AIの意見を見る前に人が選んだもの
   ["approvals", "final_choice", "TEXT"], // 判断: AIの意見と議論を見たあとに人が確定したもの
   ["approvals", "routine_tries", "INTEGER NOT NULL DEFAULT 0"], // 開発待ちをルーティンに頼んだ回数（入らなかったら、自動で1回だけ頼み直す。toolRoutine.ts）
@@ -1069,6 +1164,9 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "tool_errors_seen", "TEXT"], // 本番のツールのエラーを、どの版で何人まで知らせたか（{"v":版,"n":人数} の JSON。増えたときだけ知らせる）
   ["projects", "spread_hit", "INTEGER"], // 「広がる」の判定の結果（1 当たり / 0 当たらず。判定前は空）
   ["projects", "collect_count", "INTEGER NOT NULL DEFAULT 0"], // 続けると決める前に、AIが「様子を見る（collect）」を選んだ回数（loop.ts の MAX_COLLECT）
+  ["play_videos", "source", "TEXT"], // 誰が撮ったか（routine = ツールを作ったルーティンが手元で録って編集した動画 / 空 = サーバーの自動の録画）。新作の初投稿は routine を先に使う（docs/design-routine-video.md）
+  ["play_videos", "tool_hash", "TEXT"], // ルーティンの動画を録ったツールの HTML のハッシュ（受け取るときに、その版のツールと同じか確かめる）
+  ["projects", "hall_at", "TEXT"], // 殿堂入りにした日時（UTC）。落ちた当たりを、公開は残して判断・改善・更新を止めた（hallOfFame.ts。12/24 に運営者が決めた）。集客に戻したら空にする
   ["projects", "public_kept", "INTEGER NOT NULL DEFAULT 0"], // 撤退したが、ツールなので公開のまま残した（1。外部の API・記録を使うものは閉じる）。loop.ts の keepsPublicAfterEnd
   ["projects", "spread_extended", "TEXT"], // 「広がる」の判定を、訪問が少ないので延ばしたときの、判定の起点（UTC の日時）。起点が変われば（判断・再開）また1回延ばせる（提案箱 #106）
   ["projects", "needs", "TEXT"], // じっくり案件で、作るのに要るもの（保存の場所・外部のAPI・AIなど。needs.ts の Need の JSON）。なければ空
@@ -1140,6 +1238,17 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "hit_core_by", "TEXT"], // 芯を書いたのは誰か（ai / human）
   // 芯を書いた日時（UTC）。列を足すとき、#101 の芯を運営者の言葉で入れる（seedHitCore。projects のほかの列を足したあとに動かすため、いちばん最後に置く）
   ["projects", "hit_core_at", "TEXT"],
+  // 遊びの作り（playReads.ts。12/25 に運営者が決めた。docs/design-play-shelf-and-brushup.md）: ルーティン「案を選ぶ」が、見本のゲームのページを読んで残す
+  // play_status: NULL = まだ / waiting = 頼んだ / ok = 読めた / skip = ブラウザで遊べない（Steam・アプリ・動画だけ など） / failed = 頼み直しても入らなかった
+  ["game_refs", "play", "TEXT"], // JSON: 遊びの作り（PlayRead）
+  ["game_refs", "play_status", "TEXT"],
+  ["game_refs", "play_url", "TEXT"], // 読んだゲームのページの URL
+  ["game_refs", "play_note", "TEXT"], // 遊べない理由・失敗の理由
+  ["game_refs", "play_at", "TEXT"], // 読み終えた日時
+  ["game_refs", "play_key", "TEXT"], // 頼んだときの合い札（sha256）
+  ["game_refs", "play_routine_at", "TEXT"],
+  ["game_refs", "play_routine_url", "TEXT"],
+  ["game_refs", "play_tries", "INTEGER NOT NULL DEFAULT 0"],
   ["game_refs", "video_frames", "INTEGER"], // X の投稿の見本: 1 = 動画のコマを入れた / 0 = 動画がない・取れなかった（表紙・写真のまま） / 空 = 動画のコマを取る前に入った（gameRefs.ts が見回りで入れ直す）
 ];
 
@@ -1313,6 +1422,14 @@ export type Settings = {
   toolRoutineConcurrent: number;
   toolRoutinePerDay: number;
   toolRoutineFixHeld: boolean;
+  // 設計書・ツールのルーティンが「要る画像」を書いたとき、ダッシュボードが画像AIで作るか・1つの案件で作る枚数の上限・1日（24時間）の上限（12/24 に運営者が決めた。docs/design-tool-assets-2.md の段2）
+  assetImagesAuto: boolean;
+  assetImagesPerProject: number;
+  assetImagesPerDay: number;
+  // 見た目の練習を、ツールを作るルーティンに1日（24時間）に頼む数（practice.ts。初めは1。開発待ちを先に頼む）
+  practicePerDay: number;
+  // 遊びの作りの棚: ルーティン「案を選ぶ」に、見本のゲームを読んでもらう数（1日・24時間。playReads.ts。初めは2）
+  playReadsPerDay: number;
   toolRoutineNormal: boolean; // 通常案件のツールもじっくり案件として作り、朝の計画・判断からのツールの自動の改善をルーティンに頼むか。オフでも、ツールのコードは AI に書かせず開発待ちにする（12/15 に運営者が決めた。loop.ts の prepareLp・improveFromJudge） // 公開の前のチェックで止まったツールを、ルーティンに直してもらうか（toolRoutine.ts の heldToRoutine）
   // アイデア出しのねらいの配分（重み。0〜10）。広がる・役に立つ・また来てもらう・需要を確かめる
   aimSpread: number;
@@ -1365,6 +1482,7 @@ export type Settings = {
   viralLagDays: number; // 話題の投稿を、生まれてから何日たったものから読むか（0〜5。伸びる前に読むと拾えないので遅らせる。xPost.ts の lagWindow）
   lastViralSearch: string; // 最後に検索した日時（ISO）。次の検索は、このあとの投稿だけを読む
   viralGameOnly: boolean; // 定期の検索で、ゲームの公開の投稿だけを読む（「欲しい」の声も読まない）。外の読み取りサービスがなくなり、X の公式は1件ごとに費用がかかるため（12/23 に運営者が決めた）
+  promoLaunchOnly: boolean; // 宣伝の投稿は、作品を公開したときの1回だけにする（計画の宣伝・決まった間隔の宣伝・眠っている作品の枠・大きめの更新のお知らせを出さない。タイムラインを作品の一覧のように見せるため。12/24 に運営者が決めた。promoNews.ts）
   itchRead: boolean; // itch.io の人気・高評価のブラウザゲームを、週1回ゲームの見本の棚に入れる（gameRefs.ts の maybeReadItch。12/23 に運営者が決めた）
   lastItchRead: string; // 最後に itch.io を読んだ日時（ISO）
   viralCursor: string; // 話題の投稿で、前回読み終えた所（読んだ範囲の終わり。ISO）。次はここから読む（遅らせて読むので、検索の日時とは別に覚える）
@@ -1437,6 +1555,7 @@ const DEFAULTS: Settings = {
   viralLagDays: 2,
   lastViralSearch: "",
   viralGameOnly: true,
+  promoLaunchOnly: true,
   itchRead: true,
   lastItchRead: "",
   viralCursor: "",
@@ -1471,6 +1590,11 @@ const DEFAULTS: Settings = {
   toolRoutineConcurrent: 1,
   toolRoutinePerDay: 6, // 11/28 に3から6にした（通常案件の新しいツールも全部ルーティンが作り、ルーティンが作ったツールの直しも頼むようにしたため。運営者が決めた）
   toolRoutineFixHeld: true,
+  assetImagesAuto: true,
+  assetImagesPerProject: 30, // 12/25 に20から30にした（切り絵の人形の部品の絵の分。運営者が決めた。docs/design-graphics-assets.md）
+  assetImagesPerDay: 40,
+  practicePerDay: 1,
+  playReadsPerDay: 2,
   toolRoutineNormal: true,
   needsWaitMax: 5,
   aimSpread: 4,
@@ -1486,7 +1610,7 @@ const DEFAULTS: Settings = {
 };
 
 const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "lastItchRead", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
-const BOOL_KEYS = new Set(["viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
+const BOOL_KEYS = new Set(["assetImagesAuto", "promoLaunchOnly", "viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {
   const rows = db().prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
@@ -1637,6 +1761,7 @@ export type ProjectRow = {
   spread_base_at: string | null; // 上の累計を覚えた日時（UTC）
   spread_hit: number | null; // 「広がる」の判定の結果（1 当たり / 0 当たらず）
   public_kept: number; // 撤退したが、公開のまま残した（1）
+  hall_at: string | null; // 殿堂入りにした日時（UTC。hallOfFame.ts）
   collect_count: number; // 続けると決める前に、AIが「様子を見る」を選んだ回数
   spread_extended: string | null; // 「広がる」の判定を延ばしたときの、判定の起点（UTC の日時）
   tool_errors_seen: string | null;
@@ -1686,5 +1811,5 @@ export type MetricRow = { id: number; project_id: number; day: string; visits: n
 export type LessonRow = { id: number; at: string; project_id: number | null; text: string; active: number; fact: string | null; interpretation: string | null; unknown: string | null; certainty: "low" | "mid" | "high" | null; hold_reason: string | null; held_at: string | null; reviewed_at: string | null; revised_from: number | null; replaced_by: number | null; restored_at: string | null; review_note: string | null; reviewed_decided: number | null };
 
 // 案件の段階: アイデア → LP作成 → 集客中 → 判断待ち → 継続 / 撤退（却下はアイデア段階で止めたもの）
-export type Stage = "idea" | "lp" | "live" | "hold" | "deciding" | "continued" | "killed" | "rejected"; // hold = 公開は続けるが、宣伝・判断・改善を止めている
+export type Stage = "idea" | "lp" | "live" | "hold" | "deciding" | "continued" | "killed" | "rejected" | "hall"; // hold = 公開は続けるが、宣伝・判断・改善を止めている / hall = 殿堂入り（落ちた当たり。公開は残し、判断・改善・更新を止める。hallOfFame.ts）
 export type ApprovalKind = "idea" | "publish" | "decision" | "data" | "dev" | "core"; // data = じっくり案件のデータの確認 / dev = じっくり案件のツールを Claude Code で作る（開発待ち） / core = AI が書いた当たりの芯の確認（loop.ts の askHitCore）

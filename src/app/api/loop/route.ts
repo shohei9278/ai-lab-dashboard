@@ -2,7 +2,7 @@ import { NextResponse, after } from "next/server";
 import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
 import { GuardError } from "@/lib/ai";
 import {
-  holdProject, ideaRunning, logEvent, resumeProject, reviveProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, reattachGates, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
+  holdProject, ideaRunning, leaveHall, logEvent, resumeProject, reviveProject, startDevUpload, markNeedsDone, addMetrics, autoFixPublish, changeIllustration, reattachGates, redesignPage, removePage, switchPageCandidate, reviewAutoPublished, decide, finalizeDecision, finishNotify, requestRevision, retestTool, retryDeepData, abandonStuck, approveToolApis, isIdeaMechanism, checkToolApiKeys, rejectToolApis, resumeStuck, setSiteCategory, uploadDeepData, generateIdeas, getProject, judge, runDaily, setInitialChoice, simulatedDays, switchLpCandidate, syncAndJudge,
   type ApprovalAction,
 } from "@/lib/loop";
 import { markMissingWorkDone } from "@/lib/missingWait";
@@ -12,10 +12,12 @@ import { signupEmails } from "@/lib/publish";
 import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
 import { makePlayVideo } from "@/lib/playVideo";
 import { addToolAsset, removeToolAsset } from "@/lib/toolAssets";
+import { generateWantedAssets, redoAsset } from "@/lib/assetImages";
 import { startToolRoutine } from "@/lib/toolRoutine";
 import { setGuestHidden } from "@/lib/guestHidden";
 import { HIT_CORE_MAX, coreEditBlock, setHitCore } from "@/lib/hitSeries";
 import { isHitProject } from "@/lib/loop";
+import { addTopicRef, copyRefsFromProject, createTopic, decidePractice, judgePractice, rejudgeTarget, removeTopicRef, reopenPractice, seedFirstTopics, setPracticeReady, startPracticeRoutine, stopPractice } from "@/lib/practice";
 
 // 長くかかる操作（アイデア会議・毎日の自動実行・遊ぶ様子の動画）は、受け付けたらすぐ返し、裏で進める
 // 会議の前にXの検索も入るので、1回の通信で終わるまで待つと途中で切れ、画面に「通信に失敗しました」と出るため。進み具合はライブと経過で見る
@@ -45,6 +47,9 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       case "resume":
         resumeProject(Number(body.projectId));
+        return NextResponse.json({ ok: true });
+      case "unhall":
+        leaveHall(Number(body.projectId));
         return NextResponse.json({ ok: true });
       case "revive":
         reviveProject(Number(body.projectId));
@@ -157,11 +162,51 @@ export async function POST(req: Request) {
         return NextResponse.json({ accepted: true });
       }
       case "tool-asset": {
-        // じっくり案件のツールに付ける画像（素材）。data は画像の中身（base64）
+        // じっくり案件のツールに付ける画像。data は画像の中身（base64）。kind は asset（素材）か ref（見本）。note は使い道の1行
         const p = requireProject(body);
-        const asset = await addToolAsset(p.id, typeof body.name === "string" ? body.name : "", typeof body.data === "string" ? body.data : "");
+        const asset = await addToolAsset(p.id, typeof body.name === "string" ? body.name : "", typeof body.data === "string" ? body.data : "", { kind: body.kind, note: body.note, credit: body.credit });
         return NextResponse.json({ ok: true, asset });
       }
+      case "tool-asset-redo": {
+        // 画像AIで作った画像を、運営者のひとことを添えて作り直す（その画像を元にして作る。assetImages.ts）
+        const p = requireProject(body);
+        redoAsset(p.id, typeof body.name === "string" ? body.name : "", body.hint);
+        background(p.id, "画像を作り直す", generateWantedAssets().then(() => undefined));
+        return NextResponse.json({ ok: true });
+      }
+      // 見た目の練習（practice.ts）: お題を立てる・見本を入れる/外す/案件から写す・いま頼む・合格/やり直し/やめた・もう一度練習する
+      case "practice-create":
+        return NextResponse.json({ ok: true, id: createTopic(body) });
+      case "practice-seed":
+        return NextResponse.json({ ok: true, ...(await seedFirstTopics()) });
+      case "practice-ref":
+        addTopicRef(Number(body.topicId), typeof body.name === "string" ? body.name : "", Buffer.from(typeof body.data === "string" ? body.data : "", "base64"), body.note);
+        return NextResponse.json({ ok: true });
+      case "practice-ref-remove":
+        removeTopicRef(Number(body.topicId), typeof body.name === "string" ? body.name : "");
+        return NextResponse.json({ ok: true });
+      case "practice-copy-refs":
+        return NextResponse.json({ ok: true, ...(await copyRefsFromProject(Number(body.topicId), Number(body.projectId))) });
+      case "practice-start":
+        return NextResponse.json({ ok: true, sessionUrl: await startPracticeRoutine(Number(body.topicId), { manual: true }) });
+      case "practice-decide":
+        decidePractice(Number(body.resultId), { decision: body.decision, comment: body.comment, use: body.use });
+        return NextResponse.json({ ok: true });
+      case "practice-ready":
+        setPracticeReady(Number(body.topicId), body.ready === true);
+        return NextResponse.json({ ok: true });
+      case "practice-rejudge": {
+        // 判定に失敗した練習の結果を、判定し直す（AI を呼ぶ。数十秒かかるので裏で動かす）
+        const r = rejudgeTarget(Number(body.resultId));
+        background(null, "見た目の練習の判定のやり直し", judgePractice(r.id, {}, r.attempt));
+        return NextResponse.json({ accepted: true });
+      }
+      case "practice-stop":
+        stopPractice(Number(body.topicId), body.reason);
+        return NextResponse.json({ ok: true });
+      case "practice-reopen":
+        reopenPractice(Number(body.topicId), body.comment);
+        return NextResponse.json({ ok: true });
       case "tool-asset-remove":
         removeToolAsset(requireProject(body).id, typeof body.name === "string" ? body.name : "");
         return NextResponse.json({ ok: true });

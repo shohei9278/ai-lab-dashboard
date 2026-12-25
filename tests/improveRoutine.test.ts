@@ -342,3 +342,32 @@ test("ルーティンの直し: 人の承認に回っても、承認されて公
   assert.equal(c.task().status, "done");
   assert.ok(c.check(2));
 });
+
+// 当たった芯の確認（core）は、シリーズ・学んだ新作・大きめの更新の案だけを止める判断待ちなので、当たった作品のページの直しは止めない（提案箱 #272）
+test("朝の計画の直し: 当たった芯の確認だけがある集客中の案件は直す。公開の承認待ちがあれば今どおり見送る", async () => {
+  const { improveApprovalWaiting, NON_BLOCKING_KINDS } = await import("../src/lib/loop");
+  const keep = getSettings();
+  configure();
+  saveSettings({ toolRoutineNormal: true, killSwitch: false, fullAuto: true });
+  try {
+    assert.deepEqual(NON_BLOCKING_KINDS, ["core"]);
+    const pid = addLiveTool();
+    db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status) VALUES (?, 'core', '当たった芯を「x」にする', 'r', 'pending')").run(pid);
+    assert.equal(improveApprovalWaiting(pid), false);
+    const r = await planImprove(pid, "結果の画面に、もう一回のボタンを足す");
+    assert.equal(r.kind, "held");
+    assert.equal(devs(pid).length, 1);
+
+    const other = addLiveTool();
+    db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status) VALUES (?, 'core', '当たった芯を「x」にする', 'r', 'pending')").run(other);
+    db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status) VALUES (?, 'publish', '公開する', 'r', 'pending')").run(other);
+    assert.equal(improveApprovalWaiting(other), true);
+    const r2 = await planImprove(other, "結果の画面に、もう一回のボタンを足す");
+    assert.equal(r2.kind, "blocked");
+    assert.equal(r2.detail, "この案件には承認待ちがあるため");
+    assert.deepEqual(devs(other), []);
+  } finally {
+    unconfigure();
+    saveSettings({ toolRoutineNormal: keep.toolRoutineNormal, killSwitch: keep.killSwitch, fullAuto: keep.fullAuto });
+  }
+});

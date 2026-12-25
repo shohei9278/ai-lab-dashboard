@@ -223,6 +223,21 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <Field label="同時に頼む数" note="頼んでから3時間以内で、まだツールが入っていないものを、作業中として数えます。0 で自動では頼みません。"><input type="number" min={0} max={5} {...num("toolRoutineConcurrent")} className={input} /></Field>
             <Field label="1日（24時間）に頼む数" note="手で頼んだ分も数えます。0 で自動では頼みません。"><input type="number" min={0} max={20} {...num("toolRoutinePerDay")} className={input} /></Field>
           </div>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={v.assetImagesAuto} onChange={(e) => set("assetImagesAuto", e.target.checked)} />
+            <span>
+              作る側が頼んだ画像を、画像AIで自動で作る
+              <span className="block text-xs text-muted">設計書やツールのルーティンが「要る画像」（写真のような質感・キャラクター・入れる物の絵など）を書くと、ダッシュボードが画像AIで作り、素材・見本に入れてから、ツールのルーティンに頼みます。1枚 約25円（$0.17）で、AIの月の予算に含めて数えます。オフのときや上限に達したときは作らず、作る側は画像なしで作ります。</span>
+            </span>
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="1つの案件で作る画像の上限" note="作り直しも数えます。0 で作りません。"><input type="number" min={0} max={100} {...num("assetImagesPerProject")} className={input} /></Field>
+            <Field label="1日（24時間）に作る画像の上限" note="全部の案件で数えます。0 で作りません。"><input type="number" min={0} max={200} {...num("assetImagesPerDay")} className={input} /></Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="見本のゲームを1日に読む数" note="ゲームの見本の棚の、ブラウザで遊べるゲームを、ルーティン「案を選ぶ」に読んでもらい、遊びの作り（ルール・結果の形・公平さ・手ごたえ）を残します。アイデア会議の選考を先にします。0 で自動では読みません。"><input type="number" min={0} max={10} {...num("playReadsPerDay")} className={input} /></Field>
+            <Field label="練習を1日に頼む数" note="見た目の練習（苦手な質感の練習）を、ツールを作るルーティンに頼む数です。本番の開発待ちがあるときは、そちらを先に頼みます。手で頼んだ分も数えます。0 で自動では頼みません。"><input type="number" min={0} max={5} {...num("practicePerDay")} className={input} /></Field>
+          </div>
         </div>
         <div className="space-y-2 border-t border-line pt-3">
           <h3 className="text-sm font-bold">ねらいの配分</h3>
@@ -468,6 +483,15 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
                 </span>
               </span>
             </label>
+            {v.autoPost && (
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={v.promoLaunchOnly} onChange={(e) => set("promoLaunchOnly", e.target.checked)} />
+                <span>
+                  宣伝は、作品を公開したときだけにする
+                  <span className="block text-xs text-muted">公開したときの1件（X は遊ぶ様子の動画付き）だけを出し、そのあとの宣伝（毎日の計画の宣伝・決まった間隔の宣伝・眠っている作品の枠・大きめの更新のお知らせ）は出しません。タイムラインが作品の一覧のように見えます。運営者が手で頼む宣伝は止めません。</span>
+                </span>
+              </label>
+            )}
             {v.autoPost && (
               <div className="space-y-1 rounded-lg bg-surface-2 p-3">
                 <div className="text-sm font-medium">場所ごとに投稿する種類</div>

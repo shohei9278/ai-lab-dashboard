@@ -1,4 +1,4 @@
-import { toolImagesOf, type ToolImages } from "./content";
+import { toolFilesOf, toolImagesOf, type ToolFiles, type ToolImages } from "./content";
 import { TOOL_STORE_MAX } from "./toolStore";
 import { TOOL_AI_INPUT_MAX, TOOL_AI_WAIT_MS } from "./toolAi";
 import { TOOL_SHARED_POLL_QUESTIONS_MAX, TOOL_SHARED_WAIT_MS } from "./toolShared";
@@ -39,7 +39,8 @@ import { libScripts, type ToolLibName } from "./toolLibs";
 //   答えは { ok: true, data } か { ok: false, reason }。頼みごとに専用の通り道（MessageChannel）を使う。ページが答えないときは TOOL_API_WAIT_MS で failed
 // fonts: Google Fonts を使ってよいとき、読み込めるのはその2か所の CSS と文字の形だけ
 // imgOrigins: このツールの紹介イラストと、人が入れた画像（素材）を置いている場所（https のときだけ。画像の読み込みだけを許す）。ほかへの通信は止めたまま
-function csp(fonts: boolean, imgOrigins: string[]): string {
+// fileUrls: 3Dモデル・HDR のファイルそのものの URL。そのファイルだけを読める（ほかへの通信は止めたまま。docs/design-tool-assets-3.md）
+function csp(fonts: boolean, imgOrigins: string[], fileUrls: string[] = []): string {
   return [
     "default-src 'none'",
     "script-src 'unsafe-inline'",
@@ -47,6 +48,7 @@ function csp(fonts: boolean, imgOrigins: string[]): string {
     `img-src data: blob:${imgOrigins.map((o) => ` ${o}`).join("")}`,
     `font-src data:${fonts ? " https://fonts.gstatic.com" : ""}`,
     "media-src data: blob:",
+    ...(fileUrls.length ? [`connect-src${fileUrls.map((u) => ` ${u}`).join("")}`] : []),
   ].join("; ");
 }
 // https の URL から、場所（https://host）だけを取り出す。おかしな URL は使わない
@@ -130,15 +132,23 @@ var K=["labStore","labAi","labShared","labRecord","labApi"],W={};K.forEach(funct
 //   中身を画面の高さ（100dvh）にしたツールが枠より16px高くなり、枠の中が上下にスクロールした（#73。運営者が原因を見つけた）
 // libs: ツールが lab-libs で書いた、使ってよいライブラリの中身（toolLibs.ts の loadToolLibs で読み込んだもの）。ツールより前に埋め込む（外から読み込まないので CSP は変えない）
 //   中身は1行なので、ツールの行の番号はずれない
-export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; fill?: boolean; libs?: Partial<Record<ToolLibName, string>> } = {}): string {
+// files: じっくり案件で人が入れた3Dモデル（.glb）と HDR の景色（.hdr）。window.labAssets.file(名前) で中身（ArrayBuffer）を読める（12/25。docs/design-tool-assets-3.md）
+//   通信は、そのファイルそのものの URL だけを開ける（CSP の connect-src に、ファイルの URL をそのまま書く。ほかの場所・ほかのファイルには通信できない）
+//   手元で確かめるときは、中身そのもの（data: の URL）を渡す（そのときは data: を読めるようにする）
+export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; files?: ToolFiles; fill?: boolean; libs?: Partial<Record<ToolLibName, string>> } = {}): string {
   const imgOrigin = originOf(opts.illustration);
   const images = toolImagesOf(opts.images, true);
+  const files = toolFilesOf(opts.files, true);
+  // blob: と data: も読めるようにする（GLTFLoader は、GLB の中のテクスチャを blob: の URL にしてから fetch で読むため。どちらも枠の中だけのもので、外へは通信しない。PR #535 の ai-review の指摘）
+  const fileUrls = files ? [...new Set(["blob:", "data:", ...Object.values(files).filter((u) => !u.startsWith("data:"))])] : [];
   const imgOrigins = [...new Set([imgOrigin, ...Object.values(images ?? {}).map(originOf)].filter((o): o is string => !!o))];
   // [hidden] は、クラスで display を決めた要素にも効くようにする（付けても消えず、切り替えの入力欄が出たままになっていた）
-  const head = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp(!!opts.fonts, imgOrigins)}"><style>[hidden]{display:none!important}${opts.fill ? "html,body{overscroll-behavior:none}@layer{html,body{margin:0}canvas{touch-action:none}}" : ""}</style>`;
+  const head = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp(!!opts.fonts, imgOrigins, fileUrls)}"><style>[hidden]{display:none!important}${opts.fill ? "html,body{overscroll-behavior:none}@layer{html,body{margin:0}canvas{touch-action:none}}" : ""}</style>`;
   // データの中の文字で </script> を閉じられないように、< と行区切りの文字を書き換える
   const data = opts.data ? `<script>window.labData=${JSON.stringify(opts.data).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")};</script>` : "";
-  const assets = `<script>window.labAssets=${JSON.stringify({ ...(imgOrigin ? { illustration: opts.illustration } : {}), ...(images ? { images } : {}) }).replace(/</g, "\\u003c")};</script>`;
+  // file(名前): 入れた3Dモデル・HDR の中身を ArrayBuffer で返す（ないとき・読めないときは失敗の Promise）
+  const fileFn = files ? `window.labAssets.file=function(n){var u=window.labAssets.files&&Object.prototype.hasOwnProperty.call(window.labAssets.files,n)?window.labAssets.files[n]:null;if(!u)return Promise.reject(new Error("no file: "+n));return fetch(u).then(function(r){if(!r.ok)throw new Error("file "+r.status);return r.arrayBuffer()})};` : "";
+  const assets = `<script>window.labAssets=${JSON.stringify({ ...(imgOrigin ? { illustration: opts.illustration } : {}), ...(images ? { images } : {}), ...(files ? { files } : {}) }).replace(/</g, "\\u003c")};${fileFn}</script>`;
   return `<!doctype html><html lang="ja"><head>${head}${ERROR_CATCH}${GATES}${data}${assets}${libScripts(opts.libs)}</head><body>${html}${BRIDGE}</body></html>`;
 }
 

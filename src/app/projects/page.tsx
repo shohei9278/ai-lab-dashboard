@@ -2,7 +2,7 @@ import Link from "next/link";
 import { PageIntro } from "@/components/PageIntro";
 import { ShowMore } from "@/components/ShowMore";
 import { db, getSettings, type ApprovalRow, type ProjectRow, type Stage } from "@/lib/db";
-import { pct } from "@/lib/format";
+import { jstDateTime, pct } from "@/lib/format";
 import { CONV, MODE_LABEL, NEXT_WORK_HOLD, STAGE_LABEL, allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock, projectTotals, spreadStockLine, targetRate } from "@/lib/loop";
 import { fromDbTime, jstLabel, spreadStockHowText } from "@/lib/publishSchedule";
 import { getModel } from "@/lib/models";
@@ -29,7 +29,7 @@ const GAME_COLUMNS: Column[] = [
   { title: "① アイデア", who: "3社のAIが出して採点し、上位を進める", match: inStages(["idea"]) },
   { title: "② 作成", who: "Claude Code が作ってチェック。公開の承認を通ったら、1日1件まで公開する", match: inStages(["lp"]) },
   { id: "marketing", title: "③ 公開中", who: "公開してから3日で、当たりかを見る（宣伝は新作の日と、新しい話があるときだけ）", match: (p, shown) => ["live", "deciding"].includes(shown) && !isHit(p) },
-  { title: "④ 当たり", who: "当たった作品。大きめの更新や続編で育てる", match: (p, shown) => isHit(p) && !["killed", "rejected", "hold"].includes(shown) },
+  { title: "④ 当たり", who: "当たった作品。大きめの更新や続編で育てる。訪問が落ちたら殿堂入り（下の欄）", match: (p, shown) => isHit(p) && !["killed", "rejected", "hold", "hall"].includes(shown) },
   { title: "⑤ 撤退・却下", who: "当たらなかった・見送った作品。撤退してもページは残す。AIが教訓を残す", match: inStages(["killed", "rejected"]) },
 ];
 const OTHER_COLUMNS: Column[] = [
@@ -122,6 +122,23 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
                 </div>
               );
             })}
+          </div>
+        )}
+        {/* 殿堂入り（落ちた当たり）は、当たりの列に混ぜず、ある時だけ別の欄に出す（hallOfFame.ts。12/24 に運営者が決めた） */}
+        {projects.some((p) => p.stage === "hall") && (
+          <div className="mt-3 rounded-xl bg-surface-2 p-2">
+            <div className="px-1 text-sm font-bold">殿堂入り <span className="num font-normal text-muted">{projects.filter((p) => p.stage === "hall").length}</span></div>
+            <div className="px-1 text-xs text-muted">訪問が落ちた当たり（落ち始めてから7日たち、直近3日の平均が山の5%以下）。公開と記録は残し、AI の判断・自動の改善・大きめの更新を止めている。また伸びたら自動で集客に戻る</div>
+            <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              {projects.filter((p) => p.stage === "hall").sort((a, b) => (b.hall_at ?? "").localeCompare(a.hall_at ?? "")).map((p) => (
+                <li key={p.id}>
+                  <Link href={`/projects/${p.id}`} className="card block p-3 hover:border-accent">
+                    <div className="line-clamp-2 text-sm font-medium"><span className="num mr-1 text-xs font-normal text-muted">#{p.id}</span>{p.title}</div>
+                    {p.hall_at && <div className="num mt-1 text-xs text-ink-2">{jstDateTime(p.hall_at).slice(0, 5)} から</div>}
+                  </Link>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
         {/* 集客お休み（hold）の案件は、集客中の列に混ぜず、ある時だけ別の欄に出す */}

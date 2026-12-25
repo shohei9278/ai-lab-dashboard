@@ -4,12 +4,17 @@ import { approvedDeepData, designIssueFromRoutine, devPrototype, devRequestText,
 import { labTokenOk } from "@/lib/toolRoutine";
 import { toolHtmlForFix } from "@/lib/toolAi";
 import { toolPageOf } from "@/lib/toolPage";
+import { toolHashOf } from "@/lib/routineVideo";
+import { assetsResponse } from "@/lib/toolAssets";
+import { partResponse } from "@/lib/parts";
+import { WantClosedError, approvalWants, generateWantedAssets, routineWants } from "@/lib/assetImages";
 
 // 案件のツールを作るルーティン（クラウドの Claude Code）専用の入口（toolRoutine.ts・docs/routine-tool-build.md）
 // 合言葉（LAB_TOOL_TOKEN）を Authorization: Bearer で送ったときだけ使える。[id] は開発待ちの番号
 // できるのは、開発待ちの依頼文・データ・今のツールを読むことと、作ったツールを入れることと、入れたあとの様子を見ることだけ
-// GET ?file=request（依頼文）/ data（承認したデータの JSON）/ tool（今のツールの HTML）/ lab-page（今の紹介ページの文と見た目の JSON）/ page（今のまわりのページの HTML）/ prototype（設計書のルーティンの試作の HTML）/ status（開発待ちと案件の様子）
+// GET ?file=request（依頼文）/ assets（素材と見本の一覧）/ asset&name=名前（画像そのもの）/ data（承認したデータの JSON）/ tool（今のツールの HTML）/ lab-page（今の紹介ページの文と見た目の JSON）/ page（今のまわりのページの HTML）/ prototype（設計書のルーティンの試作の HTML）/ status（開発待ちと案件の様子）
 // POST {"html": "...", "page": "..."}: ツールを入れる（page はツールのまわりのページ。依頼文で要るとした案件では必ず添える。紹介ページの文と見た目の lab-page も必ず添える。12/16 に運営者が決めた）。決まりに合わないときは 400 と理由を返す（直して入れ直せる）。入れたら、チェック・紹介ページづくりは裏で進める
+// POST {"want_images": [...]}: 作る途中で足りない画像を頼む（画像AIで作る。1つの開発待ちで8枚まで）
 // POST {"design_issue": "..."}: 設計書のとおりでは直せない穴を見つけたとき、ツールの代わりに理由を入れる。設計書のルーティンが直し、直った設計書で作り直しを頼む（1つの案件で1回だけ。loop.ts の designIssueFromRoutine）
 
 function devApproval(id: string): ApprovalRow | undefined {
@@ -25,7 +30,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (!a) return new Response("Not found", { status: 404 });
   const p = getProject(a.project_id);
   if (!p) return new Response("Not found", { status: 404 });
-  const file = new URL(req.url).searchParams.get("file");
+  const url = new URL(req.url);
+  const file = url.searchParams.get("file");
+  // 素材と見本の一覧（?file=assets）と、画像そのもの（?file=asset&name=名前）。作る側が目で見てから作る（docs/design-tool-assets-2.md）
+  const assets = await assetsResponse(p.id, url);
+  if (assets) return assets;
+  // 部品集の部品（?file=part&name=名前。見た目の練習で、運営者が合格にした作り方。parts.ts）
+  const part = partResponse(url);
+  if (part) return part;
   if (file === "request") {
     const payload = JSON.parse(a.payload ?? "{}") as { design?: string; instruction?: string | null };
     return text(devRequestText(p.id, payload.design ?? "", payload.instruction ?? null, true));
@@ -38,6 +50,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
     // 添えてある AI への指示があれば、入れるときと同じ形で付ける（toolAi.ts）
     return html ? text(toolHtmlForFix(p.id, html)) : new Response("Not found", { status: 404 });
+  }
+  // 入れたツールの HTML を、ダッシュボードが持っているそのままの形で読む（?file=status の toolHash は、この文字の SHA-256。遊ぶ様子の動画を録るときに使う。docs/routine-tool-build.md）
+  // AI への指示などは付けない（?file=tool は、直すときのために付ける）。読むための部品なので、文字として返す
+  if (file === "tool-raw") {
+    const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+    return html ? new Response(html, { headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" } }) : new Response("Not found", { status: 404 });
   }
   // 直すときに、今の紹介ページを読む（入れるときに lab-page はツールから除くため、?file=tool では読めない）
   if (file === "lab-page") {
@@ -58,7 +76,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // 入れたあと、チェック・動作の確かめ・紹介ページづくりがどこまで進んだか（案件の今の判断待ちと、新しい経過）
     const pending = db().prepare("SELECT kind, proposal FROM approvals WHERE project_id = ? AND status = 'pending' ORDER BY id").all(p.id) as { kind: string; proposal: string }[];
     const events = db().prepare("SELECT at, kind, message FROM events WHERE project_id = ? AND at >= ? ORDER BY id DESC LIMIT 15").all(p.id, a.created_at) as { at: string; kind: string; message: string }[];
-    return NextResponse.json({ approval: { id: a.id, status: a.status }, project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version }, pending, events }, { headers: { "Cache-Control": "no-store" } });
+    // toolHash: 今の版のツールの HTML のハッシュ（遊ぶ様子の動画を入れるときに、meta に添えて返す。video/route.ts）
+    const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
+    return NextResponse.json({ approval: { id: a.id, status: a.status }, wants: approvalWants(a.id), project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version, toolHash: html ? toolHashOf(html) : null }, pending, events }, { headers: { "Cache-Control": "no-store" } });
   }
   return new Response("Bad request", { status: 400 });
 }
@@ -68,7 +88,20 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const a = devApproval((await params).id);
   // もう開発待ちでない（人が先に入れた・見送った・入れ終わった）ものは 404（ルーティンは入れ直さずに終える。PR #130 の ai-review の指摘）
   if (!a || a.status !== "pending") return new Response("Not found", { status: 404 });
-  const body = (await req.json().catch(() => ({}))) as { html?: unknown; page?: unknown; design_issue?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { html?: unknown; page?: unknown; design_issue?: unknown; want_images?: unknown };
+  // 作る途中で足りない画像を頼む（画像AIで作り、素材・見本に入る。?file=status の wants と ?file=assets で、できたかを見る。docs/design-tool-assets-2.md の段2）
+  if (body.want_images !== undefined) {
+    if (body.html !== undefined || body.page !== undefined || body.design_issue !== undefined) return NextResponse.json({ error: "want_images は、ほかの項目と分けて送ってください" }, { status: 400 });
+    let names: { id: number; name: string }[];
+    try {
+      names = routineWants(a.project_id, a.id, body.want_images).map((w) => ({ id: w.id, name: w.name }));
+    } catch (e) {
+      return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: e instanceof WantClosedError ? 404 : 400 });
+    }
+    const made = generateWantedAssets().catch((e) => logEvent(a.project_id, "system", "asset-want", `頼まれた画像を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+    try { after(() => made); } catch { void made; }
+    return NextResponse.json({ accepted: true, wantImages: names }, { status: 202 });
+  }
   if (body.design_issue !== undefined) {
     if (body.html !== undefined || body.page !== undefined) return NextResponse.json({ error: "html と design_issue は、どちらか一方だけを送ってください" }, { status: 400 });
     let back: Promise<void>;
