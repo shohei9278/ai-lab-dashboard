@@ -226,6 +226,40 @@ const gameUrl = (v: unknown): string | null => {
   return x.toString();
 };
 
+// 読めた作りの項目を読む。足りない・長すぎるときは理由を投げる
+function playFields(b: Record<string, unknown>): PlayRead {
+  const read = {} as PlayRead;
+  for (const f of FIELDS) {
+    const v = oneLine(b[f.key], f.max + 1);
+    if (!v) throw new Error(`${f.key}（${f.label}）を書いてください（分からなければ「分からない」と書く）`);
+    if ([...v].length > f.max) throw new Error(`${f.key}（${f.label}）は${f.max}文字以内にしてください`);
+    read[f.key] = v;
+  }
+  return read;
+}
+
+// 手元で読んだ作りを、運営者が画面から入れる（12/25 に運営者が決めた。クラウドのルーティンは itch.io などで Cloudflare に止められ、
+// 棚が埋まらなかったため。手元の Claude Code が読んで、運営者のログインの画面から入れる）。形はルーティンの結果と同じ（game_url と10項目）
+// ルーティンが読んでいる最中の見本には入れない（あとから届いた結果と食い違わないように）。前に読めた作りは置き換える
+export function savePlayReadByHand(refId: number, body: unknown): void {
+  const r = rowOf(refId);
+  if (!r || !playReadable(r)) throw new Error("遊びの作りを入れられる見本ではありません（取り込めた、運営者が送った見本・伸びた投稿・itch.io のもの）");
+  if (playWorking(r)) throw new Error("ルーティンがこの見本を読んでいる途中です。終わってから入れてください");
+  if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("JSON のオブジェクトで入れてください");
+  const b = body as Record<string, unknown>;
+  if (typeof b.game_url !== "string") throw new Error("game_url に、読んだゲームのページの URL を書いてください");
+  const url = gameUrl(b.game_url);
+  if (!url) throw new Error("game_url に、読んだゲームのページの URL を書いてください");
+  const read = playFields(b);
+  // 入れることと経過の記録を、1つのトランザクションにする（片方だけ残らないように。PR #549 の ai-review の指摘）
+  db().transaction(() => {
+    const done = db().prepare("UPDATE game_refs SET play_status = 'ok', play = ?, play_url = ?, play_note = NULL, play_at = datetime('now'), play_key = NULL WHERE id = ? AND NOT (play_status IS 'waiting' AND COALESCE(play_routine_at > datetime('now', ?), 0))")
+      .run(JSON.stringify(read), url, r.id, `-${Math.floor(WORK_MS / 1000)} seconds`).changes;
+    if (!done) throw new Error("ルーティンがこの見本を読んでいる途中です。終わってから入れてください");
+    logEvent(null, "human", "play-read", `ゲームの見本 #${r.id} の遊びの作りを、手元で読んで入れました: ${read.rule.slice(0, 80)}`);
+  }).immediate();
+}
+
 // 結果を入れる（読めた / 遊べない）。形が違えば理由を投げる（入れ直せる）
 export class PlayReadPaused extends Error { constructor() { super("緊急停止中です。依頼は消えていません。しばらくしてから入れ直してください"); } }
 export function submitPlayRead(r: Row, body: unknown): { status: "ok" | "skip" } {
@@ -248,13 +282,7 @@ export function submitPlayRead(r: Row, body: unknown): { status: "ok" | "skip" }
     return { status: "skip" };
   }
   if (!url) throw new Error("game_url に、読んだゲームのページの URL を書いてください");
-  const read = {} as PlayRead;
-  for (const f of FIELDS) {
-    const v = oneLine(b[f.key], f.max + 1);
-    if (!v) throw new Error(`${f.key}（${f.label}）を書いてください（分からなければ「分からない」と書く）`);
-    if ([...v].length > f.max) throw new Error(`${f.key}（${f.label}）は${f.max}文字以内にしてください`);
-    read[f.key] = v;
-  }
+  const read = playFields(b);
   const done = db().prepare("UPDATE game_refs SET play_status = 'ok', play = ?, play_url = ?, play_note = NULL, play_at = datetime('now'), play_key = NULL WHERE id = ? AND play_status = 'waiting' AND play_key = ?").run(JSON.stringify(read), url, r.id, r.play_key).changes;
   if (!done) throw new PlayReadGone();
   logEvent(null, "ai", "play-read", `ゲームの見本 #${r.id} の遊びの作りを読みました: ${read.rule.slice(0, 80)}`);

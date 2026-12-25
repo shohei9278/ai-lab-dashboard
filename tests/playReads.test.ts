@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { GET, POST } from "../src/app/api/select-jobs/[id]/route";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { postLinks, PLAY_READ_TRIES, PlayReadPaused, autoPlayRead, submitPlayRead, playJob, playQueue, playView, playsWorking, startPlayRead } from "../src/lib/playReads";
+import { savePlayReadByHand, postLinks, PLAY_READ_TRIES, PlayReadPaused, autoPlayRead, submitPlayRead, playJob, playQueue, playView, playsWorking, startPlayRead } from "../src/lib/playReads";
 import { playReadOf } from "../src/lib/playReadText";
 import { gameRefNotes, gameRefsDesignText } from "../src/lib/gameRefs";
 import { autoSelectRoutine, queueSelectJob } from "../src/lib/selectRoutine";
@@ -266,4 +266,40 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   db().prepare("UPDATE game_refs SET play_routine_at = datetime('now', '-2 hours') WHERE id = ?").run(id);
   assert.equal((await get(`r${id}`, key)).status, 404);
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: "" })).status, 404);
+});
+
+test("手元で読んだ作りを入れる: 運営者の画面から、ルーティンと同じ形で入れる。読んでいる途中の見本には入れない（12/25）", async () => {
+  const id = addRef("itch", "https://y.itch.io/hand");
+  // 形が違う・足りない
+  assert.throws(() => savePlayReadByHand(id, null), /JSON のオブジェクト/);
+  assert.throws(() => savePlayReadByHand(id, { ...READ, game_url: undefined }), /game_url に/);
+  assert.throws(() => savePlayReadByHand(id, { ...READ, rule: "" }), /rule（/);
+  assert.throws(() => savePlayReadByHand(id, { ...READ, game_url: "javascript:alert(1)" }), /http か https/);
+  // 入れられない見本
+  const own = addRef("own", null);
+  assert.throws(() => savePlayReadByHand(own, READ), /入れられる見本ではありません/);
+  savePlayReadByHand(id, READ);
+  const r = db().prepare("SELECT play_status, play, play_url, play_key FROM game_refs WHERE id = ?").get(id) as { play_status: string; play: string; play_url: string; play_key: string | null };
+  assert.equal(r.play_status, "ok");
+  assert.equal(JSON.parse(r.play).rule, READ.rule);
+  assert.equal(r.play_url, READ.game_url);
+  assert.match((db().prepare("SELECT actor, message FROM events WHERE kind = 'play-read' ORDER BY id DESC LIMIT 1").get() as { message: string }).message, new RegExp(`#${id} の遊びの作りを、手元で読んで入れました`));
+  // ルーティンが読んでいる途中は断る
+  const busy = addRef("viral", "https://x.com/i/status/99");
+  db().prepare("UPDATE game_refs SET play_status = 'waiting', play_routine_at = datetime('now'), play_key = 'k' WHERE id = ?").run(busy);
+  assert.throws(() => savePlayReadByHand(busy, READ), /読んでいる途中/);
+  // 入口: 運営者の POST で入れる
+  const { POST: refsPost } = await import("../src/app/api/game-refs/route");
+  const id2 = addRef("viral", "https://x.com/i/status/98");
+  const res = await refsPost(new Request("http://localhost/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-save", id: id2, read: READ }) }));
+  assert.equal(res.status, 200);
+  const bad = await refsPost(new Request("http://localhost/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-save", id: id2, read: { game_url: "https://a.example/" } }) }));
+  assert.equal(bad.status, 400);
+  assert.match(((await bad.json()) as { error: string }).error, /を書いてください/);
+  // 番号は正の整数だけ（PR #549 の ai-review の指摘）
+  for (const badId of [`${id2}abc`, String(id2), 1.5, -1, null]) {
+    const r2 = await refsPost(new Request("http://localhost/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-save", id: badId, read: READ }) }));
+    assert.equal(r2.status, 400);
+    assert.match(((await r2.json()) as { error: string }).error, /整数で送って/);
+  }
 });
