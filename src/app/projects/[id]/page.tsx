@@ -20,6 +20,10 @@ import { ApprovalCard } from "@/components/ApprovalCard";
 import { Stat, ScrollHint } from "@/components/ui";
 import { ProjectActions } from "./ProjectActions";
 import { HoldPanel } from "./HoldPanel";
+import { HallPanel } from "./HallPanel";
+import { ToolAssetsPanel } from "@/components/ToolAssetsPanel";
+import { panelAssets } from "@/lib/toolAssets";
+import { wantViews } from "@/lib/assetImages";
 import { RevivePanel } from "./RevivePanel";
 import { RevisionForm } from "./RevisionForm";
 import { ToolTestCard } from "./ToolTestCard";
@@ -185,6 +189,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       <ProjectActions needs={p.needs && !p.needs_done ? needsOf(JSON.parse(p.needs)).map((n) => ({ label: NEED_KINDS[n.kind].label, what: n.what, why: n.why, ready: NEED_KINDS[n.kind].ready })) : null} apis={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsView(p) : []} apiDigest={p.needs && !p.needs_done && p.stage === "idea" ? apiNeedsDigest(p) : ""} apisApproved={apiNeedsApproved(p)} demo={!!p.demo} isTool={isTool} building={buildingNow(p.id)} stuck={isStuck(p)} resume={resumeNote(p)} deepNoData={!!p.deep && !!p.deep_need && !approvedDeepData(p.id)} missingWait={missingHolds(p)} id={p.id} convNoun={conv.noun} stage={p.stage} hasLp={!!lp} hasPending={approvals.length > 0} judgeMinVisits={basis.visits} publicUrl={p.public_slug ? publicUrl(p.id) ?? `(URL未設定)/${p.public_slug}` : null} />
 
       {owner && canRevive(p) && <RevivePanel id={p.id} />}
+      {owner && p.stage === "hall" && <HallPanel id={p.id} since={p.hall_at ? jstDateTime(p.hall_at).slice(0, 5) : null} />}
       {owner && !p.demo && ["live", "hold"].includes(p.stage) && (
         <HoldPanel id={p.id} held={p.stage === "hold"} reason={p.hold_reason} until={p.hold_until} today={jstToday()} blocked={approvals.length > 0 || !!buildingNow(p.id)} />
       )}
@@ -298,6 +303,13 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           <Item label={isOwnerIdea(p.idea_model) ? "ねらいに効く理由（AI が整えたもの）" : "AIがこれを選んだ理由"}>{p.ai_reason}</Item>
           <Item label={isOwnerIdea(p.idea_model) ? "見込み（AI が整えたもの）" : "AIの自信度"}>{p.ai_confidence === null ? "—" : `${Math.round(p.ai_confidence * 100)}%`}</Item>
         </dl>
+        {/* 選考のメモ（ルーティン「案を選ぶ」が調べたこと・磨き込みで変えたこと。運営者だけに出す。設計書を書く側にも渡している） */}
+        {owner && p.select_notes && (
+          <details className="rounded-lg border border-line p-2 text-sm" open={/^磨き込み: /m.test(p.select_notes)}>
+            <summary data-demo-ok className="cursor-pointer text-ink-2">選考のメモ{/^磨き込み: /m.test(p.select_notes) ? "（磨き込みで変えたこと）" : ""}</summary>
+            <p className="mt-1 whitespace-pre-wrap text-ink-2">{p.select_notes}</p>
+          </details>
+        )}
         <p className="text-xs text-muted">
           {isOwnerIdea(p.idea_model) ? "アイデア: 運営者の企画（AI の成績には入れていません）" : <>アイデアを考えたAI: {authorHidden ? "（あなたが最初の承認をするまで伏せています）" : modelInfo(p.idea_model ?? p.model_id).label}</>}
           ・LPなどを作るAI: {modelInfo(p.model_id).label}
@@ -448,6 +460,13 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
             return v?.tool_model ? { label: modelInfo(v.tool_model).label, rewrites: v.tool_rewrites } : null;
           })()}
         />
+      )}
+
+      {/* じっくり案件のツールの画像（素材と見本）。開発待ちがなくても、いつでも入れられる（12/24。#116 で、指示を送って開発のカードを出さないと入れられなかった）。開発待ちがあるときは、そのカードの中の欄を使う（同じ欄を2つ出さない） */}
+      {owner && isTool && !!p.deep && !p.demo && !approvals.some((a) => a.kind === "dev") && (
+        <section>
+          <ToolAssetsPanel projectId={p.id} assets={panelAssets(p.id)} wants={wantViews(p.id)} frame="card p-4" />
+        </section>
       )}
 
       {owner && isTool && !p.demo && lp?.tool && (

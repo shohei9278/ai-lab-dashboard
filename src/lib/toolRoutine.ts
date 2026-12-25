@@ -2,9 +2,11 @@ import crypto from "node:crypto";
 import { db, getSettings, type ApprovalRow } from "./db";
 import { getProject, lastDevDesign, logEvent, projectTitle, type Lp } from "./loop";
 import { atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
+import { wantsWaiting } from "./assetImages";
 import { dataAutoWork, dataWorking } from "./dataRoutine";
 import { designsWorking } from "./designRoutine";
 import { notifyHuman } from "./liveNotify";
+import { partsHint } from "./parts";
 
 // 案件のツールを、クラウドの Claude Code（ルーティン「案件のツールを作る」）に作ってもらう
 // じっくり案件は、AIが設計書を書いたあと、人が手元の Claude Code で作って入れるのを待っていた（開発待ちが8件たまっていた）。
@@ -14,12 +16,12 @@ import { notifyHuman } from "./liveNotify";
 // - ルーティンがダッシュボードに入る合言葉: LAB_TOOL_TOKEN（Railway と、ルーティンの環境の変数）
 // - 自動で頼むか・同時に頼む数・1日に頼む数は、設定で決める（ルーティンはサブスクの使用量で動くので、運営者が決めた）
 
-const URL_VAR = "CLAUDE_TOOL_ROUTINE_FIRE_URL";
-const TOKEN_VAR = "CLAUDE_TOOL_ROUTINE_TOKEN";
+export const URL_VAR = "CLAUDE_TOOL_ROUTINE_FIRE_URL";
+export const TOKEN_VAR = "CLAUDE_TOOL_ROUTINE_TOKEN";
 // 頼んでから入れるまでの作業中とみなす時間（これを過ぎても入っていなければ、作業は終わったとみなす）
 export const ROUTINE_WORK_MS = 3 * 60 * 60 * 1000;
 // 手で頼み直せるまでの時間
-const RETRY_MS = 60 * 60 * 1000;
+export const RETRY_MS = 60 * 60 * 1000;
 // 自動で頼む回数の上限（最初の1回と、入らなかったときの頼み直し1回。運営者が決めた）。これを使い切って入らなかったものは、人の判断待ちに出す
 export const AUTO_TRIES = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -73,6 +75,7 @@ export async function startToolRoutine(approvalId: number, opts: { manual?: bool
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a || a.kind !== "dev" || a.status !== "pending") throw new Error("ルーティンに頼める開発待ちが見つかりません");
   if (a.routine_at && now - atMs(a.routine_at) < RETRY_MS) throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
+  if (wantsWaiting(a.id)) throw new Error("頼んだ画像を、画像AIで作っています。作り終わってから頼みます");
   // 起動する前に「頼んだ」を先に記録し、記録できた呼び出しだけが起動する（見回りと運営者のボタンが同時に来ても、2回起動しない。PR #130 の ai-review の指摘）
   const stamp = Math.floor(now / 1000);
   const claimed = db().prepare(`UPDATE approvals SET routine_at = datetime(?, 'unixepoch'), routine_url = NULL, routine_tries = routine_tries + 1
@@ -100,8 +103,9 @@ function firedSince(now: number): string[] {
 
 // 頼む順番を待っている開発待ち（まだ頼んでいないものが先、頼み直しが残っているものはそのあと。作業中のものは入れない）
 // 自動で頼む処理と画面の様子で同じものを使う（PR #233 の ai-review の指摘）
-function routineQueue<T extends Pick<ApprovalRow, "status" | "routine_at" | "routine_tries">>(rows: T[], now: number): T[] {
-  const pending = rows.filter((x) => x.status === "pending");
+// 頼んだ画像（画像AIで作る）を作り終わっていない開発待ちは、まだ頼まない（作る側が画像を使えるように。assetImages.ts）
+function routineQueue<T extends Pick<ApprovalRow, "id" | "status" | "routine_at" | "routine_tries">>(rows: T[], now: number): T[] {
+  const pending = rows.filter((x) => x.status === "pending" && !wantsWaiting(x.id));
   return [...pending.filter((x) => !x.routine_at), ...pending.filter((x) => x.routine_at && x.routine_tries < AUTO_TRIES && !working(x, now))];
 }
 
@@ -215,7 +219,7 @@ export function heldToRoutine(projectId: number, issues: string[], look: string[
 }
 
 // 見た目の直しの頼み方（見た目だけのとき・チェックの指摘と一緒のときで同じ。遊びを変えない決まりは、見た目の直しにだけかける。PR #357 の ai-review の指摘）
-export const lookInstruction = (look: string[]) => `見た目と画面の使い方の直し（この直しでは、遊びの中身・ルール・操作を変えず、今の動きを壊さない。動画の台本（lab-play）も、直したツールに合わせて入れ直す）:\n${look.map((x, i) => `${i + 1}. ${x}`).join("\n")}`;
+export const lookInstruction = (look: string[]) => `見た目と画面の使い方の直し（この直しでは、遊びの中身・ルール・操作を変えず、今の動きを壊さない。動画の台本（lab-play）も、直したツールに合わせて入れ直す）:\n${look.map((x, i) => `${i + 1}. ${x}`).join("\n")}${look.some((x) => /素材感|質感/.test(x)) && partsHint() ? `\n${partsHint()}` : ""}`;
 
 // 見た目の直しを、もうルーティンに返したか（同じ案件では1回だけ。期間に関わらず）
 export const lookReturned = (projectId: number): boolean => !!db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_extract(payload, '$.lookFix') = 1").get(projectId);

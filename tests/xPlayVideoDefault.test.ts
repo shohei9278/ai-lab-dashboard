@@ -1,4 +1,5 @@
 import "./setup";
+import { saveSettings as setPromoSettings } from "../src/lib/db";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
@@ -6,6 +7,9 @@ import { VIDEO_ON_DEMAND_PER_DAY, checkTextOnly, createPlan, mediaPromoRule, par
 import { logEvent } from "../src/lib/loop";
 import { safetyQuota } from "../src/lib/sns";
 import { postStatsText, xPlayTextOnlyLine } from "../src/lib/postStats";
+
+// このファイルは、公開のあとの宣伝（計画・新しい話・眠っている作品の枠・更新のお知らせ）の決まりを確かめる。宣伝を公開したときだけにする設定（12/24 から初めはオン）は外して確かめる
+setPromoSettings({ promoLaunchOnly: false });
 
 // 遊ぶツールの X の宣伝は、動画付きを既定にする。文字だけで出すときは理由が要る（提案箱 #227）
 

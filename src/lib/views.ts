@@ -5,7 +5,8 @@ import { db, getSettings, type ApprovalRow, type ProjectRow } from "./db";
 import { CONV, approvedDeepData, debateFor, devRequestText, projectTotals, shadowModels, targetRate, type Decision, type Lp, type Review, type ShadowRow } from "./loop";
 import { modelInfo } from "./models";
 import { problemLabel } from "./aims";
-import { toolAssets } from "./toolAssets";
+import { panelAssets } from "./toolAssets";
+import { wantViews } from "./assetImages";
 import { sampleRows, type DeepSpec } from "./deep";
 import { dataAutoWork, dataWait, dataWorking, specOf } from "./dataRoutine";
 import { autoWork, toolRoutineView } from "./toolRoutine";
@@ -44,7 +45,8 @@ function devView(projectId: number, payload: string | null, owner: boolean, a: P
   return {
     owner: true, design, instruction: p.instruction ?? null, request: devRequestText(projectId, design, p.instruction ?? null),
     hasData: !!approvedDeepData(projectId), hasTool: !!proj?.lp && !!(JSON.parse(proj.lp) as Lp).tool,
-    assets: toolAssets(projectId).map((x) => ({ name: x.name, url: x.url, bytes: x.bytes })),
+    assets: panelAssets(projectId),
+    wants: wantViews(projectId),
     routine,
   };
 }

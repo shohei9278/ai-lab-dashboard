@@ -132,7 +132,7 @@ export default async function Home() {
               ideaAllDeep={allToolsDeep()}
               ideaPriority={ideaPriorityNow()}
               ideaPerModel={s.dailyIdeaCount}
-              viral={{ ready: searchConfigured(), yen: searchYen(s) }}
+              viral={{ ready: searchConfigured(), yen: searchYen(s), expect: { viralGameOnly: s.viralGameOnly, viralPerQuery: s.viralPerQuery, wantsPerQuery: s.wantsPerQuery } }}
             />
           ) : undefined}
         />

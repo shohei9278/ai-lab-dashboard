@@ -1,10 +1,13 @@
 import crypto from "node:crypto";
+import { partsIndexText } from "./parts";
 import { GuardError } from "./ai";
 import { dataTokenSet } from "./dataRoutine";
 import { db, getSettings } from "./db";
 import { notifyHuman } from "./liveNotify";
 import { DEV_DESIGN_MAX, PRECHECK_STOP_MAX, askAfterPrecheck, continueAfterReview, continuedAfterStop, devDesignOutOk, devDesignPrompt, devDesignResult, getProject, lastDevDesign, logEvent, projectTitle, saveDevRequest, writeDevDesign } from "./loop";
 import { reviewFixToRoutine } from "./toolRoutine";
+import { toolAssets } from "./toolAssets";
+import { TOOL_ASSET_KIND_LABEL } from "../../lp-site/src/lp/content";
 import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 
 // ツールの設計書を、クラウドの Claude Code（ルーティン「案件の設計書を書く」）に書いてもらう（12/13 に運営者が決めた）
@@ -90,7 +93,30 @@ ${system}
 ${user}
 
 ## クラウドで書くときに足すこと
-${designRoutineExtra(!j.comment, canStopDesign(j))}`;
+${designRoutineExtra(!j.comment, canStopDesign(j))}${ownAssetsText(j)}${partsText(j)}`;
+}
+
+// 部品集（見た目の練習で、運営者が合格にした作り方。parts.ts）。how で使う部品を選ぶとき、中身を読んで確かめられるようにする
+function partsText(j: DesignJob): string {
+  const t = partsIndexText(`\`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=part&name=名前\` で取れます`);
+  return t ? `
+
+## 部品集（見た目の練習で、写真の見本に届いた作り方）
+${t}
+- 設計書の「作り方（how）」で使う部品を選んだら、名前を書きます（作る側が中身を読んで、作品の作りに合わせて組み込みます）` : "";
+}
+
+// 運営者がこの案件に入れた画像（素材と見本）。名前と使い道だけで書かず、取って目で見てから書く（12/24。docs/design-tool-assets-2.md）
+function ownAssetsText(j: DesignJob): string {
+  const a = toolAssets(j.project_id);
+  if (!a.length) return "";
+  return `
+
+## 運営者が入れた画像（書く前に、全部を取って目で見る）
+${a.map((x) => `- ${x.name}（${TOOL_ASSET_KIND_LABEL[x.kind]}${x.note ? `・使い道: ${x.note}` : ""}）`).join("\n")}
+- 一覧は \`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=assets\`、画像そのものは \`?file=asset&name=名前&id=一覧のid\` で取れます（取る間に差し替わっていたら 409 になるので、一覧を取り直す）（ほかの呼び出しと同じく、合言葉と合い札を付ける）
+- 素材は、ツールの中で window.labAssets.images.名前 で使う画像です。見本は見た目の目標で、公開しない・画面に貼らない画像です
+- 設計書の「演出・手ざわり」に、見本と比べた見た目の目標（光・影・素材感・形をどこまで寄せるか）と、素材の使い方を書きます`;
 }
 
 // ルーティンが書いた設計書を入れ、開発待ちにする。形が合わなければ理由を投げる（直して入れ直せる）
@@ -125,7 +151,7 @@ export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: numbe
   db().transaction(() => {
     // クラウドの作業はこれで終わったので、作業中の枠（routine_at）も空ける
     if (!db().prepare("UPDATE design_jobs SET status = 'done', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(j.id, j.job_key).changes) throw new DesignJobGone();
-    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment, prototype);
+    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment, prototype, out.images);
     logEvent(j.project_id, "ai", "design-routine-done", `クラウドの Claude Code（ルーティン）が、設計書を書きました（${out.design.length.toLocaleString("en-US")}文字${prototype ? `・試作 ${prototype.length.toLocaleString("en-US")}文字` : ""}）`);
   })();
   return { chars: out.design.length };
@@ -188,7 +214,7 @@ async function runApiDesign(j: DesignJob, now: number, write: () => Promise<Desi
       return false;
     }
     if (!db().prepare("UPDATE design_jobs SET status = 'done' WHERE id = ? AND status = 'api' AND api_at = ?").run(j.id, now).changes) return false;
-    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, j.comment ?? undefined, out.moment);
+    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, j.comment ?? undefined, out.moment, undefined, out.images);
     return true;
   })();
   if (stopped && direct) throw new GuardError("緊急停止中のため、設計書を保存しませんでした");
@@ -303,13 +329,13 @@ export function reviewToDesignRoutine(projectId: number, version: number, auto: 
 }
 
 // 見直す版のツール（見直しの依頼だけ。設計書を書く依頼の合い札では読めない）。公開と同じデータ・画像・フォントも返す。なければ null
-export type ReviewTool = { html: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string>; illustration?: string };
+export type ReviewTool = { html: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string>; files?: Record<string, string>; illustration?: string };
 export function reviewTool(j: DesignJob): ReviewTool | null {
   if (j.kind !== "review" || j.version === null) return null;
   const row = db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ?").get(j.project_id, j.version) as { lp: string } | undefined;
   if (!row) return null;
-  const lp = JSON.parse(row.lp) as { tool?: { html?: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string> }; design?: { illustration?: { url?: string } } };
-  return lp.tool?.html ? { html: lp.tool.html, data: lp.tool.data, fonts: lp.tool.fonts, images: lp.tool.images, illustration: lp.design?.illustration?.url } : null;
+  const lp = JSON.parse(row.lp) as { tool?: { html?: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string>; files?: Record<string, string> }; design?: { illustration?: { url?: string } } };
+  return lp.tool?.html ? { html: lp.tool.html, data: lp.tool.data, fonts: lp.tool.fonts, images: lp.tool.images, files: lp.tool.files, illustration: lp.design?.illustration?.url } : null;
 }
 // 見直している間に新しい版ができた依頼は、もう要らない（古い版の答えで、新しい版に直しを頼まないように）
 const reviewStale = (j: DesignJob) => j.kind === "review" && getProject(j.project_id)?.lp_version !== j.version;

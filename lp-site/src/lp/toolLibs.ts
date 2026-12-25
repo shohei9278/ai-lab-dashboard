@@ -22,6 +22,17 @@ export const TOOL_LIBS = {
     bare: /(?<![.\w$])Matter\s*(?:\.|;|,|\)|\}|$)/m,
     local: /\b(?:var|let|const|function|class)\s+Matter\b/,
   },
+  // 2D の物理のもう1つ（12/25 に運営者が決めた）。Box2D を JavaScript に移したもの。matter より、積んだ物が崩れにくく、速い物がすり抜けにくく（bullet）、
+  // 止まった物が眠る（止まったかを決めやすい）。積む・重ねる・投げる・弾く遊びで、同じ操作なら同じ結果にするため。配る版は UMD（window.planck）
+  planck: {
+    npm: "planck", version: "1.5.1", file: "dist/planck.min.js", license: "MIT", global: "planck", licenseFile: "LICENSE.txt",
+    idea: "物を高く積む・ぎりぎりで重ねる・投げて当てる・弾いて入れる遊び（崩れ方とすり抜けない当たりが本物らしく、腕で結果が変わる）",
+    use: "2D の物理（Box2D。積む・重ねる・投げる・弾く）。window.planck（World・Vec2・Box・Circle・Polygon・Edge など）。matter より積んだ物が安定し、速い物は bullet: true ですり抜けない（当たって跳ねる形だけ。センサーは、前と今の位置を結んだ線で通ったかを見る）。world.step(1 / 60) を決まった刻みで呼び、止まった物は body.isAwake() が false になる。長さの単位はメートル（1単位を30〜50px で描く）。描画は自分の canvas に書く",
+    sha256: "ea51c1a2929e8d0a542056cb1a1ca8e949fa2ab2696684cb68a25354d210acf9",
+    globalRef: /\bwindow\s*\.\s*planck\b/,
+    bare: /(?<![.\w$])planck\s*(?:\.|;|,|\)|\}|$)/m,
+    local: /\b(?:var|let|const|function|class)\s+planck\b/,
+  },
   confetti: {
     npm: "canvas-confetti", version: "1.9.3", file: "dist/confetti.browser.js", license: "ISC", global: "confetti",
     idea: "当たり・クリア・結果が出た瞬間の演出",
@@ -72,6 +83,25 @@ export const TOOL_LIBS = {
     bare: /(?<![.\w$])CANNON\s*(?:\.|;|,|\)|\}|$)/m,
     local: /\b(?:var|let|const|function|class)\s+CANNON\b/,
   },
+  // three の追加の部品（12/25 に運営者が決めた。写真らしさに効く後処理・景色の映り込み・3Dモデルの読み込み・水面と鏡。docs/design-tool-assets-3.md）
+  // three の本体と同じ版の examples/jsm から、決めた部品だけを esbuild でまとめ、window.THREE_ADDONS に置く（中の three は、先に置いた window.THREE を使う。wrap: "bundle"）
+  // WebAssembly が要る圧縮の読み込み（Draco・KTX2・Meshopt）は、枠の決まりで動かないので入れない
+  three_addons: {
+    npm: "three", version: "0.170.0", file: "examples/jsm", license: "MIT", global: "THREE_ADDONS", wrap: "bundle",
+    entries: [
+      "postprocessing/EffectComposer", "postprocessing/RenderPass", "postprocessing/OutputPass", "postprocessing/UnrealBloomPass", "postprocessing/BokehPass",
+      "postprocessing/SAOPass", "postprocessing/GTAOPass", "postprocessing/SMAAPass", "postprocessing/ShaderPass",
+      "environments/RoomEnvironment", "loaders/RGBELoader", "loaders/GLTFLoader",
+      "objects/Water", "objects/Reflector", "objects/Refractor",
+      "geometries/RoundedBoxGeometry", "utils/BufferGeometryUtils", "controls/OrbitControls",
+    ],
+    idea: "写真のような質感・光のにじみ・ぼけ・映り込み・水面・3Dモデルで見せる遊び（three と一緒に使う）",
+    use: "three の追加の部品。window.THREE_ADDONS（後処理: EffectComposer・RenderPass・OutputPass・UnrealBloomPass・BokehPass・SAOPass・GTAOPass・SMAAPass・ShaderPass / 景色の映り込み: RoomEnvironment・RGBELoader / 3Dモデル: GLTFLoader / 水面と鏡: Water・Reflector・Refractor / 形と操作: RoundedBoxGeometry・BufferGeometryUtils・OrbitControls）。three と一緒に lab-libs に書く（[\"three\", \"three_addons\"]）。写真らしさが売りなら、少なくとも景色の映り込み（new THREE.PMREMGenerator(renderer).fromScene(new THREE_ADDONS.RoomEnvironment()).texture を scene.environment に。人が用意した HDR があれば RGBELoader で）と ACES のトーンマッピング（renderer.toneMapping = THREE.ACESFilmicToneMapping）を使い、必要なら光のにじみ・ぼけを足す。描く解像度は renderer.setPixelRatio(Math.min(2, devicePixelRatio)) まで。3Dモデル・HDR は通信では読めないので、await window.labAssets.file(\"名前\") で受け取った ArrayBuffer を GLTFLoader の parse・RGBELoader の parse で読む",
+    sha256: "6498029e18a80882ee88e0b5a6b1e3d6439e89c9822139a73d851ee42600ff69",
+    globalRef: /\bwindow\s*\.\s*THREE_ADDONS\b/,
+    bare: /(?<![.\w$])THREE_ADDONS\s*(?:\.|;|,|\)|\}|$)/m,
+    local: /\b(?:var|let|const|function|class)\s+THREE_ADDONS\b/,
+  },
 } as const;
 export type ToolLibName = keyof typeof TOOL_LIBS;
 export const TOOL_LIB_NAMES = Object.keys(TOOL_LIBS) as ToolLibName[];
@@ -114,10 +144,12 @@ export function toolLibNames(html: string): { names: ToolLibName[]; unknown: str
 // ライブラリの中身を読み込む（名前ごとに分けて読み込むので、使わないツールのページには入らない）
 const LOADERS: Record<ToolLibName, () => Promise<{ default: string }>> = {
   matter: () => import("./libs/matter"),
+  planck: () => import("./libs/planck"),
   confetti: () => import("./libs/confetti"),
   noise: () => import("./libs/noise"),
   three: () => import("./libs/three"),
   cannon: () => import("./libs/cannon"),
+  three_addons: () => import("./libs/three_addons"),
 };
 export async function loadToolLibs(names: readonly ToolLibName[]): Promise<Partial<Record<ToolLibName, string>>> {
   const out: Partial<Record<ToolLibName, string>> = {};

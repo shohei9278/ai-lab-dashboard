@@ -194,7 +194,7 @@ export const hitCoreLine = (id: number): string => {
 // 次の作品を作った: その当たりの「#番号 のシリーズ」（kind series）・「#番号 から学んだ」（kind learn）の案件（決めていない推しは除く）。当たり1件につき1件（シリーズが伸びなかったときだけ、続けて元にした新作を1件頼む）
 export function seriesDue(today: string): SeriesDue[] {
   const hits = db().prepare(
-    "SELECT id, title FROM projects WHERE demo = 0 AND stage IN ('live', 'continued', 'killed', 'hold') AND (spread_hit = 1 OR growth_phase = 1 OR stage = 'continued') ORDER BY id",
+    "SELECT id, title FROM projects WHERE demo = 0 AND stage IN ('live', 'continued', 'killed', 'hold', 'hall') AND (spread_hit = 1 OR growth_phase = 1 OR stage = 'continued') ORDER BY id",
   ).all() as { id: number; title: string }[];
   const out: SeriesDue[] = [];
   const decided = db().prepare(`SELECT id, ai_reason, published_at, spread_hit, ${DROPPED_UNPUBLISHED} AS dropped FROM projects WHERE demo = 0 AND ${DECIDED}`).all() as

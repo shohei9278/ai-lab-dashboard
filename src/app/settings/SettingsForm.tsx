@@ -119,7 +119,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <input type="checkbox" className="mt-1" checked={v.autoPublishTiming} onChange={(e) => set("autoPublishTiming", e.target.checked)} />
             <span>
               全自動で初めて公開するときは、公開する時刻を AI に決めさせる
-              <span className="block text-xs text-muted">チェックを通ったあと、軽い AI が、時間帯ごとの投稿の成績と対象読者から、18〜22時の間で48時間以内の時刻を決めて予約します（1回1円未満）。決めた時刻と理由は経過に残り、案件の画面で「今すぐ公開」「予約を取り消す」ができます。オフにすると、今までどおりすぐ公開します。改善した版の差し替えは、いつもすぐです。</span>
+              <span className="block text-xs text-muted">チェックを通ったあと、軽い AI が、時間帯ごとの投稿の成績と対象読者から、18〜22時の間で48時間以内の時刻を決めて予約します（1回1円未満）。決めた時刻と理由は経過に残り、案件の画面で「今すぐ公開」「予約を取り消す」ができます。オフにすると、今までどおりすぐ公開します。改善した版の差し替えは、いつもすぐです。「広がる」の初めての公開は、この設定によらず、AI に聞かずに毎日19時にそろえます（17時より前に決まったものはその日、17時以降は次の日）。</span>
             </span>
           </label>
         )}
@@ -160,12 +160,13 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
           <Field label="そのうち進める数（3社の合計から）"><input type="number" min={1} max={5} {...num("dailyKeep")} className={input} /></Field>
           <Field label="承認待ちの上限" note="これ以上たまっていたら、その日は休みます。"><input type="number" min={1} {...num("maxPending")} className={input} /></Field>
           <Field label="集客中の上限（「広がる」以外）" note="これ以上あれば、その日は「広がる」以外のねらいを出しません。"><input type="number" min={1} {...num("maxLive")} className={input} /></Field>
-          <Field label="「広がる」を1日に作る数" note="毎日の自動アイデア出しで作る上限です（手で頼んだ分は数えますが、止めません）。0 で自動では作りません。"><input type="number" min={0} max={5} {...num("spreadPerDay")} className={input} /></Field>
+          <Field label="「広がる」を1日に作る数" note="在庫を足すときに、1日に作る上限です（手で頼んだ分は数えますが、止めません）。0 で自動では作りません。"><input type="number" min={0} max={5} {...num("spreadPerDay")} className={input} /></Field>
+          <Field label="「広がる」の在庫の目安" note="まだ公開していない「広がる」（19時の予約待ち・承認待ち・作っている途中）がこれより少なければ、毎日の自動実行の時刻から14時までの見回りで足りない分を作ります（毎日の自動実行の時刻が14時以降だと、自動では足しません）。予算の日割りでは止めません（月の予算の上限・緊急停止では止めます）。0 で自動では作りません。"><input type="number" min={0} max={6} {...num("spreadStock")} className={input} /></Field>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={v.spreadOnPause} onChange={(e) => set("spreadOnPause", e.target.checked)} />
             <span>
               朝会が新しい案件を休む日も、「広がる」は作る
-              <span className="block text-xs text-muted">「広がる」はほかと別の枠で数えるので、朝会が「新しい案件づくりを休む」と決めた日も、枠が空いていれば上の数まで作ります（ほかのねらいは休みます）。当たりの兆しがある日は、その案件に集中するため作りません。</span>
+              <span className="block text-xs text-muted">「広がる」は在庫を見て別に作るので、朝会が「新しい案件づくりを休む」と決めた日も、在庫が目安より少なければ上の数まで作ります（ほかのねらいは休みます）。当たりの兆しがある日は、その案件に集中するため作りません（在庫が0のときだけは1件作ります）。</span>
             </span>
           </label>
           <Field label="「広がる」を判定するまでの日数" note="公開（または前回の判断・再開）からこの日数で、遊んだ人・シェアの数と利用率を見ます（シェアの線が1以上なら、訪問が下の数以上で利用率が目標以上でも当たり。当たらなくても利用率が目標の半分以上なら、撤退にせず AI が判断します）。"><input type="number" min={1} max={14} {...num("spreadJudgeDays")} className={input} /></Field>
@@ -221,6 +222,21 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="同時に頼む数" note="頼んでから3時間以内で、まだツールが入っていないものを、作業中として数えます。0 で自動では頼みません。"><input type="number" min={0} max={5} {...num("toolRoutineConcurrent")} className={input} /></Field>
             <Field label="1日（24時間）に頼む数" note="手で頼んだ分も数えます。0 で自動では頼みません。"><input type="number" min={0} max={20} {...num("toolRoutinePerDay")} className={input} /></Field>
+          </div>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={v.assetImagesAuto} onChange={(e) => set("assetImagesAuto", e.target.checked)} />
+            <span>
+              作る側が頼んだ画像を、画像AIで自動で作る
+              <span className="block text-xs text-muted">設計書やツールのルーティンが「要る画像」（写真のような質感・キャラクター・入れる物の絵など）を書くと、ダッシュボードが画像AIで作り、素材・見本に入れてから、ツールのルーティンに頼みます。1枚 約25円（$0.17）で、AIの月の予算に含めて数えます。オフのときや上限に達したときは作らず、作る側は画像なしで作ります。</span>
+            </span>
+          </label>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="1つの案件で作る画像の上限" note="作り直しも数えます。0 で作りません。"><input type="number" min={0} max={100} {...num("assetImagesPerProject")} className={input} /></Field>
+            <Field label="1日（24時間）に作る画像の上限" note="全部の案件で数えます。0 で作りません。"><input type="number" min={0} max={200} {...num("assetImagesPerDay")} className={input} /></Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="見本のゲームを1日に読む数" note="ゲームの見本の棚の、ブラウザで遊べるゲームを、ルーティン「案を選ぶ」に読んでもらい、遊びの作り（ルール・結果の形・公平さ・手ごたえ）を残します。アイデア会議の選考を先にします。0 で自動では読みません。"><input type="number" min={0} max={10} {...num("playReadsPerDay")} className={input} /></Field>
+            <Field label="練習を1日に頼む数" note="見た目の練習（苦手な質感の練習）を、ツールを作るルーティンに頼む数です。本番の開発待ちがあるときは、そちらを先に頼みます。手で頼んだ分も数えます。0 で自動では頼みません。"><input type="number" min={0} max={5} {...num("practicePerDay")} className={input} /></Field>
           </div>
         </div>
         <div className="space-y-2 border-t border-line pt-3">
@@ -467,6 +483,15 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
                 </span>
               </span>
             </label>
+            {v.autoPost && (
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={v.promoLaunchOnly} onChange={(e) => set("promoLaunchOnly", e.target.checked)} />
+                <span>
+                  宣伝は、作品を公開したときだけにする
+                  <span className="block text-xs text-muted">公開したときの1件（X は遊ぶ様子の動画付き）だけを出し、そのあとの宣伝（毎日の計画の宣伝・決まった間隔の宣伝・眠っている作品の枠・大きめの更新のお知らせ）は出しません。タイムラインが作品の一覧のように見えます。運営者が手で頼む宣伝は止めません。</span>
+                </span>
+              </label>
+            )}
             {v.autoPost && (
               <div className="space-y-1 rounded-lg bg-surface-2 p-3">
                 <div className="text-sm font-medium">場所ごとに投稿する種類</div>

@@ -1,4 +1,5 @@
 import "./setup";
+import { saveSettings as setPromoSettings } from "../src/lib/db";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,6 +8,9 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { askMediaPost, mediaPostHow, mediaPromoRule, runTask, xVideoAutoOn, type TaskRow } from "../src/lib/plan";
 import { playVideoPath } from "../src/lib/playVideo";
 import { claimsMedia, firstChannelMedia, wantsMedia, wantsVideo } from "../src/lib/sns";
+
+// このファイルは、公開のあとの宣伝（計画・新しい話・眠っている作品の枠・更新のお知らせ）の決まりを確かめる。宣伝を公開したときだけにする設定（12/24 から初めはオン）は外して確かめる
+setPromoSettings({ promoLaunchOnly: false });
 
 // 画像・動画を見せたい宣伝は、自動では出さず運営者に頼む。画像・動画が付いているように書いた文は出さない（12/6 に運営者が決めた。自動の投稿は文だけ）
 test("画像・動画: 見せたい宣伝の切り口と、付いているように書いた文を見分ける", () => {

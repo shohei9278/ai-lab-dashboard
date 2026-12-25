@@ -3,13 +3,14 @@
 import Link from "next/link";
 import { useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "./LoopAction";
+import { ToolAssetsPanel, type PanelAsset, type PanelWant } from "./ToolAssetsPanel";
 import { DecisionCard } from "./DecisionCard";
 import { jstDateTime } from "@/lib/format";
 import { plainIssue } from "@/lib/issueText";
 import { fixInstruction, pageOnlyIssues } from "@/lib/fixText";
 import { hasUnpublishedVersion, versionLabel } from "@/lib/versionLabel";
-import { TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME } from "../../lp-site/src/lp/content";
 import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
+import { SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR } from "@/lib/publishSchedule";
 
 export type ApprovalView = {
   id: number;
@@ -29,7 +30,7 @@ export type ApprovalView = {
   // アイデアの採用で、案を選ぶルーティンが、3社の点では選ばれなかった案を推したもの（理由は reason）
   oshi?: true;
   // じっくり案件の開発待ち（Claude Code で作る）。設計書と依頼文は運営者にだけ入る
-  dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: { name: string; url: string; bytes: number }[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
+  dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: PanelAsset[]; wants?: PanelWant[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
   // 公開の承認で、ツールに添えた決まり（運営者にだけ入る）。承認すると、今のコードとこの決まりの組み合わせを承認する（toolAi.ts）
   // ai: その場で AI の指示。shared: みんなで共有する保存の選択肢・スコアの決まり
   // digest: カードに出したコードと決まりの組み合わせの印（承認のときに送り、今のものと合うときだけ承認する）
@@ -104,7 +105,9 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
   // 公開の時刻（予約公開。初めて公開するときだけ。空ならすぐ公開。publishSchedule.ts。12/2 に運営者が決めた）
   const canSchedule = a.kind === "publish" && a.project.publicVersion === null && !a.project.demo;
   // 公開の時: now = 今すぐ / ai = 時刻を AI に任せる（全自動と同じ決め方。12/5 に運営者が決めた）/ time = 運営者が時刻を決める
-  const [when, setWhen] = useState<"now" | "ai" | "time">("now");
+  // 「広がる」の初めての公開（当たりの次の作品を除く）は、毎日19時に予約するのを初めの選択にする（12/23 に運営者が決めた。サーバーは "ai" を19時の予約にする）
+  const spreadFirst = canSchedule && a.funCheck !== undefined && a.nextWorkOf === undefined;
+  const [when, setWhen] = useState<"now" | "ai" | "time">(spreadFirst ? "ai" : "now");
   const scheduling = when === "time";
   const [publishAt, setPublishAt] = useState("");
   const publishAtJst = scheduling && publishAt ? toJst(publishAt) : undefined;
@@ -254,7 +257,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         </dl>
       )}
 
-      <p className="text-xs text-muted">{a.kind === "data" && !a.data?.id ? "修正を指示すると、データを作り直します。データを自分で入れると、承認できるようになります。" : a.nextWorkOf !== undefined ? `当たり #${a.nextWorkOf} の次の作品なので、承認しても、#${a.nextWorkOf} の訪問が落ち始めた夜（18〜22時）まで公開を待ちます（落ち始めなくても7日目の夜に公開。すぐ出すときは、承認のあと案件の画面の「今すぐ公開」）。` : k.after}</p>
+      <p className="text-xs text-muted">{a.kind === "data" && !a.data?.id ? "修正を指示すると、データを作り直します。データを自分で入れると、承認できるようになります。" : a.nextWorkOf !== undefined ? `当たり #${a.nextWorkOf} の次の作品なので、承認しても、#${a.nextWorkOf} の訪問が${a.funCheck !== undefined ? `落ち始めた日の${SPREAD_PUBLISH_HOUR}時（落ち始めたと分かったのが${SPREAD_CUTOFF_HOUR}時以降なら次の日の${SPREAD_PUBLISH_HOUR}時）` : "落ち始めた夜（18〜22時。時刻は AI が選ぶ）"}まで公開を待ちます（落ち始めなくても7日目の${a.funCheck !== undefined ? `${SPREAD_PUBLISH_HOUR}時` : "夜"}に公開。すぐ出すときは、承認のあと案件の画面の「今すぐ公開」）。` : spreadFirst && when === "ai" ? `承認すると、${SPREAD_PUBLISH_HOUR}時まで「作成」のまま待ち、${SPREAD_PUBLISH_HOUR}時に公開されて「集客中」になります。` : k.after}</p>
 
       {revising && (
         <textarea
@@ -312,7 +315,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           {a.nextWorkOf === undefined && (
             <label className="flex items-center gap-1">
               <input type="radio" name={`when-${a.id}`} checked={when === "ai"} onChange={() => setWhen("ai")} />
-              時刻を AI に任せる
+              {spreadFirst ? `${SPREAD_PUBLISH_HOUR}時に公開` : "時刻を AI に任せる"}
             </label>
           )}
           <label className="flex items-center gap-1">
@@ -330,7 +333,9 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           )}
           {scheduling && publishAt && !publishAtJst && <span className="w-full text-xs" style={{ color: "var(--critical)" }} role="alert">時刻が読めません。選び直してください</span>}
           {scheduling && <span className="w-full text-xs text-muted">時刻まで「作成」のまま待ち、時刻になったら公開して、Threads・Bluesky に宣伝を1件ずつ出します。14日以内で選べます。</span>}
-          {when === "ai" && <span className="w-full text-xs text-muted">承認すると、全自動の公開と同じように、AI が投稿の成績などを見て公開の時刻を決め（日本時間の18〜22時・今から48時間以内）、その時刻に予約します。今が良い時間なら、すぐ公開します。決めた時刻と理由は、案件の画面に出ます。</span>}
+          {when === "ai" && (spreadFirst
+            ? <span className="w-full text-xs text-muted">「広がる」の初めての公開は、毎日{SPREAD_PUBLISH_HOUR}時にそろえます。{SPREAD_CUTOFF_HOUR}時より前に承認すると今日の{SPREAD_PUBLISH_HOUR}時、{SPREAD_CUTOFF_HOUR}時以降は明日の{SPREAD_PUBLISH_HOUR}時に予約します（1日1件なので、先に待っている作品があれば、その次の日の{SPREAD_PUBLISH_HOUR}時）。</span>
+            : <span className="w-full text-xs text-muted">承認すると、全自動の公開と同じように、AI が投稿の成績などを見て公開の時刻を決め（日本時間の18〜22時・今から48時間以内）、その時刻に予約します。今が良い時間なら、すぐ公開します。決めた時刻と理由は、案件の画面に出ます。</span>)}
         </div>
       )}
 
@@ -352,8 +357,8 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         ) : (
           <>
             {!(a.kind === "data" && !a.data?.id) && a.kind !== "dev" && (
-              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
-                ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
+              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && spreadFirst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
+                ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && spreadFirst ? `承認して、${SPREAD_PUBLISH_HOUR}時に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
               </ActionButton>
             )}
             <ActionButton disabled={!!busy} onClick={() => { if (a.core && !comment) setComment(a.core.text); setRevising(true); }}>{a.core ? "芯を言い直す" : "修正を指示"}</ActionButton>
@@ -610,81 +615,7 @@ function DevBox({ d, approvalId, projectId }: { d: NonNullable<ApprovalView["dev
       </div>
       {done && !busy && <p className="text-ink-2" role="status">入れました。裏でチェック・動作の確かめ・紹介ページづくりをして、終わると公開の判断待ちに出します（数分かかります）。</p>}
       <BusyNote busy={busy} error={error} />
-      <DevAssets projectId={projectId} assets={d.assets} />
-    </div>
-  );
-}
-
-// じっくり案件のツールに付ける画像（素材）。名前を付けて入れ、ツールでは window.labAssets.images.名前 で読む
-// 入れた画像は、このあとツールを入れた版から使われる（公開済みの版は変わらない）
-function DevAssets({ projectId, assets }: { projectId: number; assets: { name: string; url: string; bytes: number }[] }) {
-  const { run, busy, error } = useLoopAction();
-  const [name, setName] = useState("");
-  const [note, setNote] = useState<string | null>(null);
-  const valid = TOOL_IMAGE_NAME.test(name);
-  const full = assets.length >= TOOL_IMAGES_MAX && !assets.some((a) => a.name === name);
-  const maxMb = TOOL_IMAGE_BYTES_MAX / 1024 / 1024;
-  return (
-    <div className="rounded-lg border border-line p-3">
-      <p className="font-medium">画像（素材）</p>
-      <p className="mt-1 text-xs text-ink-2">
-        ツールで使う画像を、名前を付けて入れます（{TOOL_IMAGES_MAX}枚まで・1枚{maxMb}MBまで・PNG・JPEG・WebP）。ツールでは window.labAssets.images.名前 で読めます。
-        入れた画像は、このあとツールを入れた版から使われます。同じ名前で入れると差し替えます。
-      </p>
-      {assets.length > 0 && (
-        <ul className="mt-2 flex flex-wrap gap-2">
-          {assets.map((a) => (
-            <li key={a.name} className="flex items-center gap-2 rounded-lg border border-line p-1.5 pr-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={a.url} alt="" className="h-12 w-12 rounded object-cover" />
-              <span className="leading-tight">
-                <code className="text-xs">{a.name}</code>
-                <br />
-                <span className="text-xs text-muted">{Math.round(a.bytes / 1024)}KB</span>
-              </span>
-              <button type="button" disabled={!!busy} onClick={() => run("外しています…", { action: "tool-asset-remove", projectId, name: a.name })} className="ml-1 rounded border border-line px-2 py-0.5 text-xs">
-                外す
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <input
-          value={name}
-          onChange={(e) => { setName(e.target.value.trim()); setNote(null); }}
-          placeholder="名前（例: night）"
-          aria-label="画像の名前"
-          className="w-44 rounded-lg border border-line bg-surface px-2 py-1.5"
-        />
-        <label className={`rounded-lg border border-line px-3 py-1.5 ${valid && !full && !busy ? "cursor-pointer" : "cursor-not-allowed opacity-50"}`}>
-          {assets.some((a) => a.name === name) ? "画像を差し替える" : "画像を入れる"}
-          <input
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            disabled={!valid || full || !!busy}
-            onChange={async (e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              if (!f) return;
-              if (f.size > TOOL_IMAGE_BYTES_MAX) { setNote(`画像が大きすぎます（${(f.size / 1024 / 1024).toFixed(1)}MB。${maxMb}MB まで）`); return; }
-              const data = await new Promise<string>((ok, ng) => {
-                const r = new FileReader();
-                r.onload = () => ok(String(r.result).replace(/^data:[^,]*,/, ""));
-                r.onerror = () => ng(r.error);
-                r.readAsDataURL(f);
-              }).catch(() => "");
-              if (!data) { setNote("画像を読めませんでした"); return; }
-              if (await run("入れています…", { action: "tool-asset", projectId, name, data })) { setName(""); setNote(null); }
-            }}
-          />
-        </label>
-      </div>
-      {name && !valid && <p className="mt-1 text-xs text-ink-2">名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください（例: night, depth）</p>}
-      {full && <p className="mt-1 text-xs text-ink-2">画像は{TOOL_IMAGES_MAX}枚までです。いらないものを外してから入れてください。</p>}
-      {note && <p className="mt-1 text-xs text-ink-2" role="status">{note}</p>}
-      <BusyNote busy={busy} error={error} />
+      <ToolAssetsPanel projectId={projectId} assets={d.assets} wants={d.wants} />
     </div>
   );
 }

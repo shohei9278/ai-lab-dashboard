@@ -48,6 +48,7 @@ export async function POST(req: Request) {
   if (typeof body.hitUpdate === "boolean") patch.hitUpdate = body.hitUpdate;
   if (typeof body.toolRoutineAuto === "boolean") patch.toolRoutineAuto = body.toolRoutineAuto;
   if (typeof body.toolRoutineFixHeld === "boolean") patch.toolRoutineFixHeld = body.toolRoutineFixHeld;
+  if (typeof body.assetImagesAuto === "boolean") patch.assetImagesAuto = body.assetImagesAuto;
   if (typeof body.toolRoutineNormal === "boolean") patch.toolRoutineNormal = body.toolRoutineNormal;
   if (typeof body.autoAskReview === "boolean") patch.autoAskReview = body.autoAskReview;
   if (typeof body.autoPost === "boolean") patch.autoPost = body.autoPost;
@@ -64,6 +65,9 @@ export async function POST(req: Request) {
     patch.xPlayPromo = body.xPlayPromo;
   }
   if (typeof body.viralSearch === "boolean") patch.viralSearch = body.viralSearch;
+  if (typeof body.viralGameOnly === "boolean") patch.viralGameOnly = body.viralGameOnly;
+  if (typeof body.promoLaunchOnly === "boolean") patch.promoLaunchOnly = body.promoLaunchOnly;
+  if (typeof body.itchRead === "boolean") patch.itchRead = body.itchRead;
   if (typeof body.showcaseEnabled === "boolean") patch.showcaseEnabled = body.showcaseEnabled;
   if (typeof body.showcaseShowLinks === "boolean") patch.showcaseShowLinks = body.showcaseShowLinks;
   if (typeof body.showcaseVoices === "boolean") patch.showcaseVoices = body.showcaseVoices;
@@ -104,6 +108,7 @@ export async function POST(req: Request) {
     ["maxPending", 1, 50],
     ["maxLive", 1, 20],
     ["spreadPerDay", 0, 5],
+    ["spreadStock", 0, 6],
     ["spreadJudgeDays", 1, 14],
     ["spreadHitPlays", 1, 100_000],
     ["spreadHitShares", 0, 100_000], // 0 ならシェアは当たりの線に使わない（12/17 に運営者が決めた）
@@ -131,6 +136,10 @@ export async function POST(req: Request) {
     ["deepDevWaitMax", 1, 10],
     ["toolRoutineConcurrent", 0, 5],
     ["toolRoutinePerDay", 0, 20],
+    ["assetImagesPerProject", 0, 100],
+    ["assetImagesPerDay", 0, 200],
+    ["practicePerDay", 0, 5],
+    ["playReadsPerDay", 0, 10],
     ["needsWaitMax", 0, 20],
     ["aimSpread", 0, 10],
     ["aimUseful", 0, 10],

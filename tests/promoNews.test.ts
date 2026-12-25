@@ -1,9 +1,13 @@
 import "./setup";
+import { saveSettings as setPromoSettings } from "../src/lib/db";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { promoNews, surgeOf } from "../src/lib/promoNews";
+
+// このファイルは、公開のあとの宣伝（計画・新しい話・眠っている作品の枠・更新のお知らせ）の決まりを確かめる。宣伝を公開したときだけにする設定（12/24 から初めはオン）は外して確かめる
+setPromoSettings({ promoLaunchOnly: false });
 
 // 宣伝は、新作を公開した日と、新しい話（大きめの更新・人が急に増えた）があるときだけ
 
@@ -49,6 +53,14 @@ test("宣伝の新しい話: 今日か昨日の訪問が、その前の3日の�
   for (const [d, n] of Object.entries({ ...before(15), [y]: 120 })) db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, 0, 0, 0, 'real', 1)").run(id, d, n);
   assert.equal(promoNews(id, NOW)?.kind, "surge");
   assert.match(promoNews(id, NOW)!.why, /人が急に増えた（12-21 に訪問120人/);
+  // 比べる3日に、公開した日かその前の日が入るときは、急に増えたとしない（公開の前は0で、公開した日は数時間しかないため。12/23 の #107）
+  assert.equal(surgeOf(v({ [addDays(y, -1)]: 60, [y]: 63 }), today, addDays(y, -1)), null, "公開2日目");
+  assert.equal(surgeOf(v({ [addDays(y, -1)]: 60, [y]: 63 }), today)?.day, y, "公開した日を渡さなければ、前のとおり急に増えたとする");
+  assert.equal(surgeOf(v({ ...before(15), [y]: 120 }), today, addDays(y, -3))?.day, undefined, "3日前が公開した日");
+  assert.equal(surgeOf(v({ ...before(15), [y]: 120 }), today, addDays(y, -4))?.day, y, "公開した日の次の日から3日たてば見る");
+  const fresh = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at) VALUES ('遊び', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'auto', 'spread', ?)").run(utc(NOW - 40 * 3_600_000)).lastInsertRowid);
+  for (const [d, n] of Object.entries({ [addDays(y, -1)]: 60, [y]: 63 })) db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, ?, 0, 0, 0, 'real', 1)").run(fresh, d, n);
+  assert.equal(promoNews(fresh, NOW), null, "公開から40時間・2日目の63人は、急に増えたとしない");
   // 試しの数字（simulated）は数えない
   const sim = add(24 * 10);
   db().prepare("INSERT INTO metrics (project_id, day, visits, signups, shares, ad_spend_jpy, source, lp_version) VALUES (?, ?, 500, 0, 0, 0, 'simulated', 1)").run(sim, y);

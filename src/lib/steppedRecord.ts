@@ -59,9 +59,11 @@ export function shotTimeline() {
 }
 
 // deadline: この時刻（Date.now() の値）までに、撮って動画にし終える。過ぎたら SteppedTimeout（ffmpeg も止める）
-export async function recordStepped(page: Page, run: (clock: RecClock) => Promise<void>, out: string, release?: () => Promise<void>, opts: { maxSeconds?: number; deadline?: number } = {}): Promise<void> {
+// 返す fastFrames: 早送りの間に撮ったコマの番号（動きの連続8コマで、早送りの区間を選ばないように。motionStrip.ts。12/23）
+export async function recordStepped(page: Page, run: (clock: RecClock) => Promise<void>, out: string, release?: () => Promise<void>, opts: { maxSeconds?: number; deadline?: number } = {}): Promise<{ fastFrames: number[] }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stepped-"));
   const late = (what: string) => new SteppedTimeout(`1コマずつ録る時間の上限を超えました（${what}）`);
+  const fastFrames: number[] = [];
   try {
     let n = 0;
     const maxFrames = opts.maxSeconds ? Math.ceil(opts.maxSeconds * RECORD_FPS) : Infinity;
@@ -86,6 +88,7 @@ export async function recordStepped(page: Page, run: (clock: RecClock) => Promis
         const base = tool;
         for (const t of line.plan(ms, fast)) {
           await advanceTo(base + t);
+          if (fast > 1) fastFrames.push(n);
           await shoot();
         }
         // ツールの中の時間は ms ちょうど進める（早送りでも、結果の出る時刻を台本どおりにする）
@@ -110,6 +113,7 @@ export async function recordStepped(page: Page, run: (clock: RecClock) => Promis
     if (r.error) throw new Error(`動画に変換できませんでした: ${r.error.message}`);
     if (r.signal) throw new Error(`動画への変換が途中で止められました（${r.signal}。サーバーのメモリ不足の可能性があります）`);
     if (r.status !== 0) throw new Error(`動画に変換できませんでした: ${(r.stderr || "").trim().slice(0, 300)}`);
+    return { fastFrames };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -1,9 +1,10 @@
+import { generateWantedAssets } from "./assetImages";
 import { getSettings } from "./db";
 import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
 import { finishHitUpdates } from "./hitUpdate";
 import { reviewUndecidedHolds } from "./holdReview";
-import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
+import { checkHitCores, logEvent, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, runSpreadStock, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -15,7 +16,7 @@ import { maybeAutoPost } from "./sns";
 import { syncComments } from "./snsComments";
 import { maybeDailyBackup, maybeOffsiteBackup } from "./backup";
 import { resumeRefQueue } from "./designRefs";
-import { sweepGameRefs } from "./gameRefs";
+import { maybeReadItch, sweepGameRefs } from "./gameRefs";
 import { backfillViralApps, backfillViralReactions, backfillViralShots, backfillViralTags, maybeScheduledSearch, resumeViralQueue } from "./viralPosts";
 import { maybeRecordFollowersSafe } from "./hits";
 import { maybeCreatePlan, runPlanTasks } from "./plan";
@@ -34,7 +35,10 @@ import { autoDataRoutine } from "./dataRoutine";
 import { autoDesignRoutine } from "./designRoutine";
 import { autoSelectRoutine } from "./selectRoutine";
 import { autoToolRoutine } from "./toolRoutine";
+import { autoPracticeRoutine, rejudgeStale } from "./practice";
+import { autoPlayRead } from "./playReads";
 import { notifyLongWaits } from "./waits";
+import { runHallOfFame } from "./hallOfFame";
 
 // アプリ（サーバー）が起動している間だけ動く。PCを閉じている間は動かず、次に起動したときに追いつく
 const CHECK_EVERY_MS = 5 * 60 * 1000;
@@ -100,8 +104,13 @@ async function tickNow() {
   // 公開中のLPの本物の数字は、毎回取り込む
   // 取り込みは毎回、公開からの全部の記録を読み直すので、1回失敗しても数字は消えない。
   // PCのスリープ明けなどの一時的な失敗でエラーを積まないよう、3回続けて失敗したときだけ記録する（その後は1時間ごと）
+  // 取り込みが通ったか（殿堂入りの見回りは、通ったときだけ。古い数字で、訪問が0人に見えないように。PR #530 の ai-review の指摘）
+  let synced = false;
   try {
-    if (publishingConfigured()) await syncAndJudge();
+    if (publishingConfigured()) {
+      await syncAndJudge();
+      synced = true;
+    }
     g.__aiLabSyncFails = 0;
   } catch (e) {
     const n = (g.__aiLabSyncFails = (g.__aiLabSyncFails ?? 0) + 1);
@@ -114,6 +123,12 @@ async function tickNow() {
     reviveSurging();
   } catch (e) {
     logEvent(null, "system", "revive-error", `伸びた作品を集客に戻す見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 落ちた当たりを殿堂入りにする（取り込んだ数字で見る。AI は使わない。hallOfFame.ts。12/24 に運営者が決めた）
+  try {
+    if (synced) runHallOfFame();
+  } catch (e) {
+    logEvent(null, "system", "hall-error", `落ちた当たりを殿堂入りにする見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 公開・受付終了に失敗したままの案件を、1時間に1回やり直す（提案箱 #84。失敗はそれぞれの案件に publish-error で残る）
   if (publishingConfigured()) {
@@ -164,6 +179,12 @@ async function tickNow() {
     sweepGameRefs();
   } catch (e) {
     logEvent(null, "system", "game-ref-error", `ゲームの見本の棚でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // itch.io の人気・高評価のブラウザゲームを、週1回棚に入れる（止めるかどうかは maybeReadItch の中で決める。12/23 に運営者が決めた）
+  try {
+    maybeReadItch();
+  } catch (e) {
+    logEvent(null, "system", "game-ref-error", `itch.io を読む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   resumeViralQueue();
   // 決まった日の朝の、X の話題の投稿と「欲しい」の声の検索（取り込んだ投稿のまとめを待つので、見回りは待たせない）
@@ -223,13 +244,22 @@ async function tickNow() {
   } catch {
     // まとめの失敗で、ほかの処理を止めない
   }
+  // 作る側が頼んだ画像を、画像AIで作る（作り終わった開発待ちから、ルーティンに頼む。assetImages.ts）
+  // 待たずに裏で作る（画像AIの応答が遅くても、ほかの見回りを遅らせない。作り終わっていない開発待ちは、wantsWaiting でルーティンに頼まない。PR #534 の ai-review の指摘）
+  void generateWantedAssets().catch((e) => logEvent(null, "system", "asset-want", `頼まれた画像を作る処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 開発待ちのツールを、設定の数の範囲でルーティンに頼む
   await autoToolRoutine().catch((e) => logEvent(null, "system", "tool-routine-error", `ツールを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // 見た目の練習も、本番の開発待ちがないときに、ツールを作るルーティンに頼む（practice.ts。1日に頼む数は設定で決める）
+  await autoPracticeRoutine().catch((e) => logEvent(null, "system", "practice-routine-error", `見た目の練習をルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // じっくり案件のデータも、クラウドの Claude Code に頼む（dataRoutine.ts）
   await autoDataRoutine().catch((e) => logEvent(null, "system", "data-routine-error", `データを作るルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   await autoDesignRoutine().catch((e) => logEvent(null, "system", "design-routine-error", `設計書を書くルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // アイデア会議の案を、クラウドの Claude Code に調べて選んでもらう。選び終えたもの・3社の点で選ぶものは、ここで案件にする（selectRoutine.ts）
   await autoSelectRoutine().catch((e) => logEvent(null, "system", "select-routine-error", `案を選ぶルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // 遊びの作りの棚: 選考が待っていない・作業中でないときに、見本のゲームを読んでもらう（playReads.ts。選考を先にする）
+  await autoPlayRead().catch((e) => logEvent(null, "system", "play-read-error", `遊びの作りを読む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // 止まった練習の判定のやり直しは、本番の依頼のあとに、待たずに裏で動かす（AI の応答が遅くても、見回りを遅らせない。practice.ts。PR #538）
+  void rejudgeStale().catch((e) => logEvent(null, "system", "practice-judge", `止まった練習の判定をやり直せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   await syncAiFixPrs().catch((e) => logEvent(null, "system", "ai-fix-sync-error", `Claude Code に頼んだ改善の PR の状態を読めませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 仕組み待ち: 足りない仕組みができた案件を人の作業待ちに移し、14日できなかった案件を見送る（1時間に1回。PR の状態を読んだあと。missingWait.ts）
   await advanceMissing().catch((e) => logEvent(null, "system", "missing-advance-error", `仕組み待ちの案件を進める処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
@@ -310,5 +340,11 @@ async function tickNow() {
     await runDaily();
   } catch (e) {
     logEvent(null, "system", "daily-error", `毎日の自動実行でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
+  }
+  // 「広がる」の在庫を足す（毎朝の実行のあと〜14時。止めるかどうかは runSpreadStock の中で決める。12/23 に運営者が決めた）
+  try {
+    await runSpreadStock();
+  } catch (e) {
+    logEvent(null, "system", "spread-stock-error", `「広がる」の在庫を足す処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
   }
 }

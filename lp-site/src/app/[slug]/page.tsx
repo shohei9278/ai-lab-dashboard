@@ -129,13 +129,15 @@ export default async function LpPage({ params }: { params: Promise<{ slug: strin
                     <Link href="/?s=related" className="underline">{SITE_NAME} のほかのツールを見る</Link>
                     {" ・ "}
                     <Link href="/privacy" className="underline">プライバシーポリシー</Link>
+                    {/* 素材の入手先と権利（CC-BY の作者名など。docs/design-tool-assets-3.md） */}
+                    {tool.credits?.length ? <span className="mt-1 block text-xs opacity-80">素材: {tool.credits.join(" / ")}</span> : null}
                   </>
                 ),
                 feedback: <FeedbackWidget slug={lp.slug} version={lp.version} kind="play" inline />,
               }}
             />
           }
-          tool={<ToolSection slug={lp.slug} version={lp.version} html={tool.html} title={lp.title} data={tool.data} fonts={tool.fonts} illustration={lp.content.design?.illustration?.url} images={tool.images} ai={!!tool.ai} shared={!!tool.shared} api={!!tool.api} record={!!tool.record} fill fit={!toolFluid(tool.html)} />}
+          tool={<ToolSection slug={lp.slug} version={lp.version} html={tool.html} title={lp.title} data={tool.data} fonts={tool.fonts} illustration={lp.content.design?.illustration?.url} images={tool.images} files={tool.files} ai={!!tool.ai} shared={!!tool.shared} api={!!tool.api} record={!!tool.record} fill fit={!toolFluid(tool.html)} />}
         />
       </main>
     );
@@ -153,13 +155,14 @@ export default async function LpPage({ params }: { params: Promise<{ slug: strin
           title={lp.title}
           imgOrigins={imgOriginsOf(lp.content.design?.illustration?.url, lp.content.page.html)}
           operator={`運営: ${SITE_NAME}`}
-          tool={<ToolSection slug={lp.slug} version={lp.version} html={tool.html} title={lp.title} data={tool.data} fonts={tool.fonts} illustration={lp.content.design?.illustration?.url} images={tool.images} ai={!!tool.ai} shared={!!tool.shared} api={!!tool.api} record={!!tool.record} />}
+          tool={<ToolSection slug={lp.slug} version={lp.version} html={tool.html} title={lp.title} data={tool.data} fonts={tool.fonts} illustration={lp.content.design?.illustration?.url} images={tool.images} files={tool.files} ai={!!tool.ai} shared={!!tool.shared} api={!!tool.api} record={!!tool.record} />}
           after={
             <section data-section="share" className="px-6 py-12">
               <div className="mx-auto max-w-md space-y-4 text-center">
                 <h2 className="text-xl font-bold">役に立ったら、シェアしてもらえるとうれしいです</h2>
                 <ShareButtons slug={lp.slug} version={lp.version} text={tool.shareText} results={tool.results} />
                 <AddToHome title={lp.title} />
+                {tool.credits?.length ? <p className="text-xs opacity-70">素材: {tool.credits.join(" / ")}</p> : null}
               </div>
             </section>
           }
@@ -180,10 +183,10 @@ export default async function LpPage({ params }: { params: Promise<{ slug: strin
         topCta={<CtaLink slug={lp.slug} version={lp.version} href={lp.content.tool ? "#tool" : "#signup"}>{lp.content.cta}</CtaLink>}
         signup={
           lp.content.tool
-            ? <><ShareButtons slug={lp.slug} version={lp.version} text={lp.content.tool.shareText} results={lp.content.tool.results} />{lp.status === "published" && <AddToHome title={lp.title} />}</>
+            ? <><ShareButtons slug={lp.slug} version={lp.version} text={lp.content.tool.shareText} results={lp.content.tool.results} />{lp.status === "published" && <AddToHome title={lp.title} />}{lp.content.tool.credits?.length ? <p className="mt-3 text-xs opacity-70">素材: {lp.content.tool.credits.join(" / ")}</p> : null}</>
             : <SignupForm slug={lp.slug} version={lp.version} cta={lp.content.cta} />
         }
-        tool={lp.content.tool ? <ToolSection slug={lp.slug} version={lp.version} html={lp.content.tool.html} title={lp.title} data={lp.content.tool.data} fonts={lp.content.tool.fonts} illustration={lp.content.design?.illustration?.url} images={lp.content.tool.images} ai={!!lp.content.tool.ai} shared={!!lp.content.tool.shared} api={!!lp.content.tool.api} record={!!lp.content.tool.record} /> : undefined}
+        tool={lp.content.tool ? <ToolSection slug={lp.slug} version={lp.version} html={lp.content.tool.html} title={lp.title} data={lp.content.tool.data} fonts={lp.content.tool.fonts} illustration={lp.content.design?.illustration?.url} images={lp.content.tool.images} files={lp.content.tool.files} ai={!!lp.content.tool.ai} shared={!!lp.content.tool.shared} api={!!lp.content.tool.api} record={!!lp.content.tool.record} /> : undefined}
       />
       <RelatedPages slug={lp.slug} />
       <FeedbackWidget slug={lp.slug} version={lp.version} kind={lp.content.tool ? "tool" : "lp"} />
