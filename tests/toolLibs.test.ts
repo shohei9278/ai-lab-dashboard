@@ -253,7 +253,8 @@ test("枠の中で動く: 埋め込んだ planck（window.planck）で、積ん�
       return page.evaluate("window.__result") as Promise<Record<string, unknown>>;
     };
     // 大域の名前は、planck なしの枠と比べて、増えたのが planck だけ（PR #546 の ai-review の指摘）
-    const keys = "<script>parent.postMessage({ result: { keys: Object.keys(window) } }, '*');</script>";
+    // 列挙されない名前も含めて見る（PR #546 の「あとで直す」）
+    const keys = "<script>parent.postMessage({ result: { keys: Object.getOwnPropertyNames(window) } }, '*');</script>";
     const without = (await run(`<p>x</p>${keys}`)).keys as string[];
     const withLib = (await run(`<p>x</p>${keys}<script>var x = window.planck;</script>${tag(["planck"])}`)).keys as string[];
     assert.deepEqual(withLib.filter((k) => !without.includes(k)), ["planck"]);
@@ -307,8 +308,9 @@ test("物理を使うときの作り方を、ツールを作る決まりに渡�
   assert.match(PHYSICS_RULE, /決まった刻み（1\/60秒）/);
   assert.match(PHYSICS_RULE, /bullet: true/);
   assert.match(PHYSICS_RULE, /早送り/);
-  assert.match(PHYSICS_RULE, /ためておき、次の刻みの計算の前に、受けた順に入れる/);
   assert.match(PHYSICS_RULE, /world\.allowSleep = true/);
+  assert.match(PHYSICS_RULE, /入れる刻みの番号を決めて/);
+  assert.match(PHYSICS_RULE, /前の刻みと今の刻みの位置を結んだ線が、その所と交わるか/);
   assert.match(PHYSICS_RULE, /当たりの形は、見た目の絵の輪郭に合わせる/);
   assert.match(r, /planck（planck 1\.5\.1。2D の物理（Box2D/);
 });

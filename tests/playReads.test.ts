@@ -244,6 +244,8 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.doesNotMatch(text.match(/^投稿の本文: .*$/m)![0], /example\.com/);
   // URL の中の括弧は残し、文の閉じ括弧・句読点は外す（PR #544 の ai-review の指摘）
   assert.deepEqual(postLinks("遊べる https://example.com/game/demo(v2)/play と (https://a.example/x)。https://b.example/y."), ["https://example.com/game/demo(v2)/play", "https://a.example/x", "https://b.example/y"]);
+  // アポストロフィと、対になった全角の括弧も残す。外から囲んだ全角の括弧・引用符は外す（PR #544 の「あとで直す」）
+  assert.deepEqual(postLinks("https://example.com/game/O'Brien/play と https://example.com/game/体験版（無料）/play（https://c.example/z）'https://d.example/w'"), ["https://example.com/game/O'Brien/play", "https://example.com/game/体験版（無料）/play", "https://c.example/z", "https://d.example/w"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す

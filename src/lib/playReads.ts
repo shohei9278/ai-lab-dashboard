@@ -52,13 +52,16 @@ export function playQueue(now = Date.now()): Row[] {
 
 // ---- 依頼 ----
 
-// 投稿の本文のリンク。URL の中の対になった括弧は残し、文として URL を囲んだ閉じ括弧と、終わりの句読点だけを外す（PR #544 の ai-review の指摘）
+// 投稿の本文のリンク。URL の中の対になった括弧（半角・全角）とアポストロフィは残し、文として URL を囲んだ閉じ括弧・引用符と、終わりの句読点だけを外す
+// （PR #544 の ai-review の指摘と「あとで直す」。例: https://example.com/game/O'Brien/play ・ https://example.com/game/体験版（無料）/play）
+const unpaired = (s: string, open: string, close: string) => s.endsWith(close) && s.split(open).length < s.split(close).length;
 export function postLinks(text: string): string[] {
-  const out = (text.match(/https?:\/\/[^\s<>"'）」。、]+/g) ?? []).map((u) => {
+  // 間を空けずに続いた次の URL で区切る（例: 「…/play（https://…）」）
+  const out = (text.replace(/(?=https?:\/\/)/g, " ").match(/https?:\/\/[^\s<>"「」『』。、]+/g) ?? []).map((u) => {
     let s = u;
     for (;;) {
-      if (/[.,;:!?。、]$/.test(s)) { s = s.slice(0, -1); continue; }
-      if (s.endsWith(")") && (s.match(/\(/g) ?? []).length < (s.match(/\)/g) ?? []).length) { s = s.slice(0, -1); continue; }
+      if (/[.,;:!?'’(（]$/.test(s)) { s = s.slice(0, -1); continue; }
+      if (unpaired(s, "(", ")") || unpaired(s, "（", "）")) { s = s.slice(0, -1); continue; }
       return s;
     }
   });
