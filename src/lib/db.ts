@@ -962,6 +962,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["tool_assets", "file", "TEXT"], // 見本のファイル名（dataDir("tool-refs", "p<案件>") の中）。素材は null
   ["tool_assets", "source", "TEXT NOT NULL DEFAULT 'human'"], // human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）
   ["tool_assets", "prompt", "TEXT"], // 画像AIで作ったときの指示文（作り直すときに使う）
+  ["tool_assets", "credit", "TEXT"], // 入手先と権利の表示（例: Poly Haven・CC0）。紹介ページに出す（docs/design-tool-assets-3.md）
   ["approvals", "initial_choice", "TEXT"], // 判断: AIの意見を見る前に人が選んだもの
   ["approvals", "final_choice", "TEXT"], // 判断: AIの意見と議論を見たあとに人が確定したもの
   ["approvals", "routine_tries", "INTEGER NOT NULL DEFAULT 0"], // 開発待ちをルーティンに頼んだ回数（入らなかったら、自動で1回だけ頼み直す。toolRoutine.ts）

@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { wrapToolHtml } from "../../lp-site/src/lp/toolHtml";
 import { PLAY_MIN_HEIGHT } from "../../lp-site/src/lp/inApp";
-import type { ToolImages } from "../../lp-site/src/lp/content";
+import type { ToolFiles, ToolImages } from "../../lp-site/src/lp/content";
 import { dataDir } from "./db";
 import { launchBrowser } from "./browser";
 import { libsForHtml, toolLibNames } from "../../lp-site/src/lp/toolLibs";
@@ -102,7 +102,7 @@ async function launch(): Promise<Browser | string> {
 
 // opts: じっくり案件のデータ・人が入れた画像と、Google Fonts を使ってよいか（公開サイトの枠と同じ形で入れて動かす）
 // short: 遊びの短いページで出すツール（決まった高さの画面で動かし、押す所が画面の中にあるかを見る）
-export async function testTool(html: string, name: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; short?: boolean } = {}): Promise<ToolTest> {
+export async function testTool(html: string, name: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles; short?: boolean } = {}): Promise<ToolTest> {
   const at = new Date().toISOString();
   const browser = await launch();
   if (typeof browser === "string") return { ok: true, skipped: browser, errors: [], clicked: 0, changed: false, overflow: false, at };
@@ -116,7 +116,7 @@ export async function testTool(html: string, name: string, opts: { data?: unknow
     page.on("pageerror", (e) => errors.push(`エラー: ${e.message}`));
     page.on("console", (m) => { if (m.type() === "error") errors.push(`コンソール: ${m.text()}`); });
     // lab-libs で書いたライブラリも、公開サイトと同じく枠の中に埋め込む（toolLibs.ts）
-    await page.setContent(wrapToolHtml(html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
+    await page.setContent(wrapToolHtml(html, { data: opts.data, fonts: opts.fonts, images: opts.images, files: opts.files, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
     // 一覧のカードとシェア画像に使う、何も押す前の1画面（撮れなくてもテストは続ける）
     const firstShot = `${name.replace(/[^a-z0-9-]/gi, "_")}-first.png`;
@@ -256,12 +256,12 @@ const MOTION_SPY = `<script>(function(){var v;Object.defineProperty(window,"labM
 // 開き直して、ツールが動きのセンサーを頼むまで進め（押せるボタンのうち、センサー・振る・傾けるなどの名前のものを先に、なければ並び順に押す。8回まで）、振る動きを流す
 // 枠に入れないので、動きのセンサーの許可は「許可された」として答え、頼まれたかを覚える
 // 最後まで頼まれなければ、確かめない（undefined）
-async function motionCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages }): Promise<ToolTest["motion"]> {
+async function motionCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles }): Promise<ToolTest["motion"]> {
   const page = await ctx.newPage();
   try {
     // ツールより前に仕掛けを入れ、枠の仕組みが window.labMotion を置いた時点で、頼まれたかを覚えるものに替える
     // （読み込みのあとで替えると、読み込み中に頼むツールや、labMotion を変数に取っておくツールを見逃す。PR #125 の ai-review の指摘）
-    await page.setContent(wrapToolHtml(MOTION_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
+    await page.setContent(wrapToolHtml(MOTION_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, files: opts.files, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
     const asked = () => page.evaluate("!!window.__labMotionAsked") as Promise<boolean>;
     // 押したものは、そのときの画面の中身と組で覚える。画面の中身が変わったら、同じ名前のボタン（「次へ」など）もまた押せる（PR #125 の ai-review の指摘）
@@ -342,12 +342,12 @@ const NO_WEBGL = `<script>(function(){var g=HTMLCanvasElement.prototype.getConte
 
 // WebGL を使えないつもりで開き直し、見えているボタンなどを並び順に押していく（8回まで）。止まらずに、遊べないことを伝えられるかを見る
 // three は、描けないときに console.error も出すので、コンソールの文は数えない（備えて try で囲んだツールでも出るため）。止まったエラーだけを数える
-export async function noWebglCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages }): Promise<NonNullable<ToolTest["noWebgl"]>> {
+export async function noWebglCheck(ctx: BrowserContext, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles }): Promise<NonNullable<ToolTest["noWebgl"]>> {
   const page = await ctx.newPage();
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(`エラー: ${e.message}`));
   try {
-    await page.setContent(wrapToolHtml(NO_WEBGL + html, { data: opts.data, fonts: opts.fonts, images: opts.images, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
+    await page.setContent(wrapToolHtml(NO_WEBGL + html, { data: opts.data, fonts: opts.fonts, images: opts.images, files: opts.files, libs: await libsForHtml(html) }), { waitUntil: "load", timeout: 10_000 });
     await page.waitForTimeout(500);
     // 押すたびに一覧を取り直し、いま見えていて、まだ押していないものの先頭を押す（押すとボタンが入れ替わるツールで、次のボタンを飛ばさないように。
     // 隠れたボタンは数えない（隠れたメニューのボタンが先に並んでいても、そのあとの「はじめる」まで届くように）。PR #511 の ai-review の指摘）
@@ -388,7 +388,7 @@ const KEYS_JS = `({ global: !!(window.__labKeys.global || window.onkeydown || do
 // ページに埋め込んだ形（PC の大きさ。上下に長いページの途中に枠を置く）で開き、枠を押してからキーを押す
 // まだ受け取らなければ（始める前の画面など）、押せるボタンを並び順に押しながら、8回までくり返す
 // キーを画面全体で受け取るツールでなければ、確かめない（undefined）
-async function keysCheck(browser: Browser, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages }): Promise<ToolTest["keys"]> {
+async function keysCheck(browser: Browser, html: string, opts: { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles }): Promise<ToolTest["keys"]> {
   const keys = toolKeys(html);
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   try {
@@ -398,7 +398,7 @@ async function keysCheck(browser: Browser, html: string, opts: { data?: unknown[
 addEventListener("message",function(e){var f=document.getElementById("f");if(e.source!==f.contentWindow||!e.data)return;if(e.data.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}if(e.ports[0]){e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()}});
 </script>`);
     const el = page.locator("#f");
-    const doc = wrapToolHtml(KEY_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, fill: true, libs: await libsForHtml(html) });
+    const doc = wrapToolHtml(KEY_SPY + html, { data: opts.data, fonts: opts.fonts, images: opts.images, files: opts.files, fill: true, libs: await libsForHtml(html) });
     await el.evaluate((f, d) => { (f as HTMLIFrameElement).srcdoc = d; }, doc);
     const frame = await (await el.elementHandle())!.contentFrame();
     if (!frame) return undefined;

@@ -6,8 +6,8 @@ import { dataDir, db } from "./db";
 import { getProject, logEvent } from "./loop";
 import { uploadImage } from "./publish";
 import {
-  TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, TOOL_REFS_MAX, TOOL_REF_BYTES_MAX,
-  type ToolAssetKind, type ToolImages,
+  TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_CREDIT_MAX, TOOL_FILES_MAX, TOOL_FILE_BYTES_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, TOOL_REFS_MAX, TOOL_REF_BYTES_MAX,
+  type ToolAssetKind, type ToolFiles, type ToolImages,
 } from "../../lp-site/src/lp/content";
 
 // じっくり案件のツールに付ける画像（運営者の依頼。#72 のスノードームを、AIで作った景色の画像で作るため）
@@ -19,10 +19,15 @@ import {
 // - 作る側（ツールと設計書のルーティン）は、入口（/api/tool-jobs・/api/design-jobs）から、素材も見本も画像そのものを取れる
 
 // source: human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）。prompt: 画像AIで作ったときの指示文
-export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null; source: "human" | "ai"; prompt: string | null };
+// credit: 入手先と権利の表示（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）。紹介ページに出す
+export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null; source: "human" | "ai"; prompt: string | null; credit: string | null };
 
-const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
-type ImageType = keyof typeof EXT;
+const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "model/gltf-binary": "glb", "image/vnd.radiance": "hdr" } as const;
+type ImageType = "image/png" | "image/jpeg" | "image/webp";
+// 3Dモデル（.glb）と HDR の景色（.hdr）。素材としてだけ入れられる（12/25。docs/design-tool-assets-3.md）
+type FileType = "model/gltf-binary" | "image/vnd.radiance";
+export const isFileType = (t: string): t is FileType => t === "model/gltf-binary" || t === "image/vnd.radiance";
+export type AssetType = ImageType | FileType;
 
 // 中身の先頭のバイトから、画像の種類を決める（名前や申告された種類は信じない）
 export function sniffImage(b: Buffer): ImageType | null {
@@ -32,16 +37,87 @@ export function sniffImage(b: Buffer): ImageType | null {
   return null;
 }
 
+// 中身の先頭から、画像・3Dモデル・HDR のどれかを決める
+export function sniffAsset(b: Buffer): AssetType | null {
+  const img = sniffImage(b);
+  if (img) return img;
+  if (b.length >= 20 && b.subarray(0, 4).toString("latin1") === "glTF") return "model/gltf-binary";
+  const head = b.subarray(0, 12).toString("latin1");
+  if (head.startsWith("#?RADIANCE") || head.startsWith("#?RGBE")) return "image/vnd.radiance";
+  return null;
+}
+
+// GLB の中身が、ツールで読めるか（版2・1つのファイルの中に全部が入っている）。読めなければ理由
+// 外のファイル（.bin・テクスチャの画像）を指す GLB は、枠の中から取りに行けないので断る。WebAssembly が要る圧縮（Draco・Meshopt・KTX2）も断る
+export function glbProblem(b: Buffer): string | null {
+  if (b.length < 20 || b.subarray(0, 4).toString("latin1") !== "glTF") return "GLB（glTF のバイナリ）として読めません";
+  if (b.readUInt32LE(4) !== 2) return "glTF の版2の GLB にしてください";
+  if (b.readUInt32LE(8) !== b.length) return "GLB の長さが中身と合いません（途中で切れているかもしれません）";
+  // 中の区切り（JSON と BIN）を順に読み、それぞれが全体の中に収まっているかを確かめる（PR #535 の ai-review の指摘）
+  const chunks: { type: number; start: number; len: number }[] = [];
+  for (let at = 12; at < b.length;) {
+    if (at + 8 > b.length) return "GLB の区切りが途中で切れています";
+    const len = b.readUInt32LE(at), type = b.readUInt32LE(at + 4);
+    if (at + 8 + len > b.length) return "GLB の区切りの長さが中身と合いません";
+    chunks.push({ type, start: at + 8, len });
+    at += 8 + len;
+  }
+  const json = chunks[0];
+  if (!json || json.type !== 0x4e4f534a) return "GLB の最初の部分（JSON）が読めません";
+  let v: unknown;
+  try { v = JSON.parse(b.subarray(json.start, json.start + json.len).toString("utf8")); } catch { return "GLB の最初の部分（JSON）が読めません"; }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return "GLB の最初の部分（JSON）の形が違います";
+  const j = v as Record<string, unknown>;
+  const asset = j.asset as Record<string, unknown> | undefined;
+  if (!asset || typeof asset !== "object" || typeof asset.version !== "string" || !asset.version.startsWith("2.")) return "glTF の版2の GLB にしてください";
+  const list = (k: string): Record<string, unknown>[] | null => {
+    const x = j[k];
+    if (x === undefined) return [];
+    return Array.isArray(x) && x.every((y) => y && typeof y === "object" && !Array.isArray(y)) ? (x as Record<string, unknown>[]) : null;
+  };
+  const buffers = list("buffers"), images = list("images");
+  if (!buffers || !images) return "GLB の中の buffers・images の形が違います";
+  if (buffers.some((x) => x.uri !== undefined) || images.some((x) => x.uri !== undefined)) return "外のファイル（.bin・テクスチャの画像）を指しています。すべてを1つの .glb に入れて書き出してください";
+  // 中に入っている前提のデータ（buffers）は、BIN の区切りに収まっていること
+  const bin = chunks.find((c) => c.type === 0x004e4942);
+  if (buffers.length > 1) return "GLB の中のデータ（buffers）は1つにしてください";
+  if (buffers.length === 1) {
+    const need = buffers[0].byteLength;
+    if (typeof need !== "number" || !Number.isInteger(need) || need < 0) return "GLB の中のデータ（buffers）の長さが読めません";
+    if (!bin || need > bin.len) return "GLB の中のデータ（BIN）が足りません（書き出しのときに欠けたかもしれません）";
+  }
+  const names = [...(Array.isArray(j.extensionsRequired) ? j.extensionsRequired : []), ...(Array.isArray(j.extensionsUsed) ? j.extensionsUsed : [])].filter((x): x is string => typeof x === "string");
+  const bad = names.filter((x) => /draco|meshopt|ktx|basisu/i.test(x));
+  if (bad.length) return `圧縮（${[...new Set(bad)].join("・")}）は使えません（枠の中で WebAssembly を動かせないため）。圧縮なしで書き出してください`;
+  return null;
+}
+
 // 素材と見本の全部（名前の順）。kind を渡すと、その種類だけ
 export function toolAssets(projectId: number, kind?: ToolAssetKind): ToolAsset[] {
-  const rows = db().prepare("SELECT name, url, type, bytes, at, kind, note, file, source, prompt FROM tool_assets WHERE project_id = ? ORDER BY name").all(projectId) as ToolAsset[];
+  const rows = db().prepare("SELECT name, url, type, bytes, at, kind, note, file, source, prompt, credit FROM tool_assets WHERE project_id = ? ORDER BY name").all(projectId) as ToolAsset[];
   return kind ? rows.filter((r) => r.kind === kind) : rows;
 }
 
 // ツールに渡す形（名前 → URL）。素材だけ（見本は渡さない）。なければ undefined
 export function toolImages(projectId: number): ToolImages | undefined {
-  const a = toolAssets(projectId, "asset");
+  const a = toolAssets(projectId, "asset").filter((x) => !isFileType(x.type));
   return a.length ? Object.fromEntries(a.map((x) => [x.name, x.url])) : undefined;
+}
+// ツールに渡す3Dモデル・HDR（名前 → URL）。なければ undefined
+export function toolFiles(projectId: number): ToolFiles | undefined {
+  const a = toolAssets(projectId, "asset").filter((x) => isFileType(x.type));
+  return a.length ? Object.fromEntries(a.map((x) => [x.name, x.url])) : undefined;
+}
+// 紹介ページに出す、素材の入手先と権利（素材だけ。書いたものだけ）
+export function toolCredits(projectId: number): string[] | undefined {
+  const a = toolAssets(projectId, "asset").filter((x) => x.credit);
+  return a.length ? a.map((x) => `${x.name}: ${x.credit}`) : undefined;
+}
+// 入手先と権利の1行（改行・制御文字を空白にし、長さで切る。空なら null）
+export function assetCreditOf(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  return t ? [...t].slice(0, TOOL_CREDIT_MAX).join("") : null;
 }
 
 const MB = (n: number) => `${(n / 1024 / 1024).toFixed(1)}MB`;
@@ -57,8 +133,9 @@ export function assetNoteOf(v: unknown): string | null {
 }
 
 // 入れられるかを、今の一覧で確かめる（入れられなければ理由。同じ名前は差し替えなので、数に入れない）
-function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes">[], name: string, kind: ToolAssetKind, bytes: number): string | null {
+function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes" | "type">[], name: string, kind: ToolAssetKind, bytes: number, type?: string): string | null {
   const others = rows.filter((r) => r.name !== name && r.kind === kind);
+  if (type && isFileType(type) && others.filter((r) => isFileType(r.type)).length >= TOOL_FILES_MAX) return `3Dモデル・HDR は${TOOL_FILES_MAX}つまでです（いらないものを外してから入れてください）`;
   if (kind === "ref") return others.length >= TOOL_REFS_MAX ? `見本は${TOOL_REFS_MAX}枚までです（いらないものを外してから入れてください）` : null;
   if (others.length >= TOOL_IMAGES_MAX) return `素材は${TOOL_IMAGES_MAX}枚までです（いらないものを外してから入れてください）`;
   const total = others.reduce((s, r) => s + r.bytes, 0) + bytes;
@@ -70,33 +147,42 @@ function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes">[], name:
 // source・prompt: 画像AIで作った画像を入れるとき（assetImages.ts）。経過の書き手も AI にする
 // guard: 一覧に書く直前（トランザクションの中）に確かめること。false なら書かずに AssetGuardError を投げる（画像AIで作った画像を、終わった開発待ちに入れないため）
 export class AssetGuardError extends Error {}
-export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown; source?: "human" | "ai"; prompt?: string | null; guard?: () => boolean } = {}): Promise<ToolAsset> {
+// credit: 入手先と権利の1行。3Dモデル・HDR は必ず書く（外の素材の場所から持ってくるので。docs/design-tool-assets-3.md）
+export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown; credit?: unknown; source?: "human" | "ai"; prompt?: string | null; guard?: () => boolean } = {}): Promise<ToolAsset> {
   if (opts.kind !== undefined && opts.kind !== "asset" && opts.kind !== "ref") throw new Error("画像の種類は、素材（asset）か見本（ref）にしてください");
   const kind: ToolAssetKind = opts.kind === "ref" ? "ref" : "asset";
   const note = assetNoteOf(opts.note);
+  const credit = assetCreditOf(opts.credit);
   const p = getProject(projectId);
   if (!p || p.kind !== "tool" || !p.deep) throw new Error("画像を入れられるのは、じっくり案件のツールだけです");
   if (!TOOL_IMAGE_NAME.test(name)) throw new Error("名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください（例: night, depth）");
   const bytes = Buffer.from(base64, "base64");
   if (!bytes.length) throw new Error("画像が空です");
-  const max = kind === "ref" ? TOOL_REF_BYTES_MAX : TOOL_IMAGE_BYTES_MAX;
-  if (bytes.length > max) throw new Error(`画像が大きすぎます（${MB(bytes.length)}。${TOOL_ASSET_KIND_LABEL[kind]}は${max / 1024 / 1024}MB まで）`);
-  const type = sniffImage(bytes);
-  if (!type) throw new Error("PNG・JPEG・WebP の画像だけ入れられます");
-  const full = capacityError(toolAssets(projectId), name, kind, bytes.length);
+  const type = sniffAsset(bytes);
+  // 形式が分からないものは、画像の大きさの上限を超えていれば、大きすぎるとして断る（前と同じ理由を返す）
+  const imgMax = kind === "ref" ? TOOL_REF_BYTES_MAX : TOOL_IMAGE_BYTES_MAX;
+  if (!type && bytes.length > imgMax) throw new Error(`大きすぎます（${MB(bytes.length)}。${TOOL_ASSET_KIND_LABEL[kind]}は${imgMax / 1024 / 1024}MB まで）`);
+  if (!type) throw new Error("PNG・JPEG・WebP の画像か、3Dモデル（.glb）・HDR の景色（.hdr）だけ入れられます");
+  const file3d = isFileType(type);
+  if (file3d && kind === "ref") throw new Error("3Dモデル・HDR は、素材として入れてください（見本にはできません）");
+  if (file3d && !credit) throw new Error("3Dモデル・HDR は、入手先と権利を書いてください（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）");
+  const max = file3d ? TOOL_FILE_BYTES_MAX : kind === "ref" ? TOOL_REF_BYTES_MAX : TOOL_IMAGE_BYTES_MAX;
+  if (bytes.length > max) throw new Error(`大きすぎます（${MB(bytes.length)}。${file3d ? "3Dモデル・HDR" : TOOL_ASSET_KIND_LABEL[kind]}は${max / 1024 / 1024}MB まで）`);
+  if (type === "model/gltf-binary") { const why = glbProblem(bytes); if (why) throw new Error(why); }
+  const full = capacityError(toolAssets(projectId), name, kind, bytes.length, type);
   if (full) throw new Error(full);
   // 中身ごとに別の名前で置く（素材は、差し替えても公開済みの版が前の画像を読めるように）
   const hash = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 10);
   let replaced: boolean;
   if (kind === "asset") {
     const url = await uploadImage(`tool-assets/p${projectId}/${name}-${hash}.${EXT[type]}`, bytes, type);
-    replaced = saveToolAsset(projectId, name, url, type, bytes.length, { kind, note, source: opts.source, prompt: opts.prompt, guard: opts.guard });
+    replaced = saveToolAsset(projectId, name, url, type, bytes.length, { kind, note, credit, source: opts.source, prompt: opts.prompt, guard: opts.guard });
   } else {
     const file = `${name}-${hash}.${EXT[type]}`;
     const where = path.join(refDir(projectId), file);
     fs.writeFileSync(where, bytes);
     try {
-      replaced = saveToolAsset(projectId, name, "", type, bytes.length, { kind, note, file, source: opts.source, prompt: opts.prompt, guard: opts.guard });
+      replaced = saveToolAsset(projectId, name, "", type, bytes.length, { kind, note, credit, file, source: opts.source, prompt: opts.prompt, guard: opts.guard });
     } catch (e) {
       // 一覧に入らなかった見本のファイルは残さない（同じ中身がもう入っていれば、そのファイルは使われているので消さない）
       if (!toolAssets(projectId).some((a) => a.file === file)) fs.rmSync(where, { force: true });
@@ -110,16 +196,16 @@ export async function addToolAsset(projectId: number, name: string, base64: stri
 // 一覧に書き込む。枚数・合計の上限は、書き込む直前にトランザクションの中で数え直す
 // （保存領域に置いている間に別の画像が入ると、最初の確かめだけでは上限を超える。超えると版の一覧ごと使われなくなる。PR #110 の ai-review の指摘）
 // 差し替えたときは true。前の見本のファイルは、差し替えたあとに消す（公開していないので、ほかに読む所がない）
-export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; file?: string | null; source?: "human" | "ai"; prompt?: string | null; guard?: () => boolean } = {}): boolean {
+export function saveToolAsset(projectId: number, name: string, url: string, type: string, bytes: number, opts: { kind?: ToolAssetKind; note?: string | null; credit?: string | null; file?: string | null; source?: "human" | "ai"; prompt?: string | null; guard?: () => boolean } = {}): boolean {
   const kind: ToolAssetKind = opts.kind ?? "asset";
   const { replaced, oldFile } = db().transaction(() => {
     if (opts.guard && !opts.guard()) throw new AssetGuardError("書く前の確かめが通りませんでした");
     const rows = toolAssets(projectId);
     const old = rows.find((r) => r.name === name);
-    const full = capacityError(rows, name, kind, bytes);
+    const full = capacityError(rows, name, kind, bytes, type);
     if (full) throw new Error(full);
-    db().prepare("INSERT INTO tool_assets (project_id, name, url, type, bytes, kind, note, file, source, prompt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, name) DO UPDATE SET url = excluded.url, type = excluded.type, bytes = excluded.bytes, kind = excluded.kind, note = excluded.note, file = excluded.file, source = excluded.source, prompt = excluded.prompt, at = datetime('now')")
-      .run(projectId, name, url, type, bytes, kind, opts.note ?? null, opts.file ?? null, opts.source ?? "human", opts.prompt ?? null);
+    db().prepare("INSERT INTO tool_assets (project_id, name, url, type, bytes, kind, note, file, source, prompt, credit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, name) DO UPDATE SET url = excluded.url, type = excluded.type, bytes = excluded.bytes, kind = excluded.kind, note = excluded.note, file = excluded.file, source = excluded.source, prompt = excluded.prompt, credit = excluded.credit, at = datetime('now')")
+      .run(projectId, name, url, type, bytes, kind, opts.note ?? null, opts.file ?? null, opts.source ?? "human", opts.prompt ?? null, opts.credit ?? null);
     return { replaced: !!old, oldFile: old?.file && old.file !== (opts.file ?? null) ? old.file : null };
   }).immediate();
   if (oldFile && !toolAssets(projectId).some((a) => a.file === oldFile)) {
@@ -142,13 +228,13 @@ export function removeToolAsset(projectId: number, name: string): void {
 }
 
 // 運営者の画面（開発のカード・案件の画面）に渡す一覧
-export function panelAssets(projectId: number): { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai: boolean }[] {
-  return toolAssets(projectId).map((a) => ({ name: a.name, url: a.url, bytes: a.bytes, kind: a.kind, note: a.note, ai: a.source === "ai" }));
+export function panelAssets(projectId: number): { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai: boolean; credit: string | null; file3d: boolean }[] {
+  return toolAssets(projectId).map((a) => ({ name: a.name, url: a.url, bytes: a.bytes, kind: a.kind, note: a.note, ai: a.source === "ai", credit: a.credit, file3d: isFileType(a.type) }));
 }
 
 // 版の印（中身の SHA-256 の先頭10文字に、種類と使い道を合わせた印。同じ中身のまま種類・使い道だけを変えても変わる。PR #533 の ai-review の指摘）
 const hashOf = (a: Pick<ToolAsset, "file" | "url" | "kind" | "note">): string | null => {
-  const content = (a.file ?? a.url).match(/-([0-9a-f]{10})\.(png|jpg|webp)$/)?.[1];
+  const content = (a.file ?? a.url).match(/-([0-9a-f]{10})\.(png|jpg|webp|glb|hdr)$/)?.[1];
   return content ? `${content}-${crypto.createHash("sha256").update(`${a.kind}\n${a.note ?? ""}`).digest("hex").slice(0, 6)}` : null;
 };
 
@@ -158,7 +244,7 @@ export function toolAssetList(projectId: number): { name: string; kind: ToolAsse
 }
 
 // 画像そのもの（素材は公開用の置き場から取り、見本はデータの場所から読む）。ない・読めない・画像でないときは null
-export type AssetBody = { type: ImageType; body: Buffer };
+export type AssetBody = { type: AssetType; body: Buffer };
 export async function toolAssetBody(projectId: number, name: string, fetchImpl: typeof fetch = fetch): Promise<AssetBody | null> {
   const a = toolAssets(projectId).find((x) => x.name === name);
   return a ? bodyOfRow(projectId, a, fetchImpl) : null;
@@ -175,9 +261,10 @@ async function bodyOfRow(projectId: number, a: ToolAsset, fetchImpl: typeof fetc
     const r = await fetchImpl(a.url, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
     if (!r?.ok) return null;
     body = Buffer.from(await r.arrayBuffer());
-    if (body.length > TOOL_IMAGE_BYTES_MAX * 2) return null;
+    // 3Dモデル・HDR は 6MB まで入れられるので、取るときの上限も種類に合わせる（PR #535 の ai-review の指摘）
+    if (body.length > (isFileType(a.type) ? TOOL_FILE_BYTES_MAX : TOOL_IMAGE_BYTES_MAX * 2)) return null;
   }
-  const type = sniffImage(body);
+  const type = sniffAsset(body);
   return type ? { type, body } : null;
 }
 
@@ -216,7 +303,8 @@ export type VisionAsset = { name: string; kind: ToolAssetKind; note: string | nu
 export type VisionSet = { images: VisionAsset[]; skipped: string[] };
 export async function toolVisionImages(projectId: number, o: { kinds?: ToolAssetKind[]; fetchImpl?: typeof fetch; shrink?: (b: Buffer) => Promise<Buffer>; budget?: number } = {}): Promise<VisionSet> {
   const kinds = o.kinds ?? ["ref", "asset"];
-  const rows = toolAssets(projectId).filter((a) => kinds.includes(a.kind)).sort((x, y) => (x.kind === y.kind ? 0 : x.kind === "ref" ? -1 : 1));
+  // AI に見せるのは画像だけ（3Dモデル・HDR は見せない）
+  const rows = toolAssets(projectId).filter((a) => kinds.includes(a.kind) && !isFileType(a.type)).sort((x, y) => (x.kind === y.kind ? 0 : x.kind === "ref" ? -1 : 1));
   const images: VisionAsset[] = [], skipped: string[] = [];
   let used = 0;
   for (const a of rows) {

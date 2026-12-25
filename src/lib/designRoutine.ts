@@ -318,13 +318,13 @@ export function reviewToDesignRoutine(projectId: number, version: number, auto: 
 }
 
 // 見直す版のツール（見直しの依頼だけ。設計書を書く依頼の合い札では読めない）。公開と同じデータ・画像・フォントも返す。なければ null
-export type ReviewTool = { html: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string>; illustration?: string };
+export type ReviewTool = { html: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string>; files?: Record<string, string>; illustration?: string };
 export function reviewTool(j: DesignJob): ReviewTool | null {
   if (j.kind !== "review" || j.version === null) return null;
   const row = db().prepare("SELECT lp FROM lp_versions WHERE project_id = ? AND version = ?").get(j.project_id, j.version) as { lp: string } | undefined;
   if (!row) return null;
-  const lp = JSON.parse(row.lp) as { tool?: { html?: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string> }; design?: { illustration?: { url?: string } } };
-  return lp.tool?.html ? { html: lp.tool.html, data: lp.tool.data, fonts: lp.tool.fonts, images: lp.tool.images, illustration: lp.design?.illustration?.url } : null;
+  const lp = JSON.parse(row.lp) as { tool?: { html?: string; data?: unknown[]; fonts?: boolean; images?: Record<string, string>; files?: Record<string, string> }; design?: { illustration?: { url?: string } } };
+  return lp.tool?.html ? { html: lp.tool.html, data: lp.tool.data, fonts: lp.tool.fonts, images: lp.tool.images, files: lp.tool.files, illustration: lp.design?.illustration?.url } : null;
 }
 // 見直している間に新しい版ができた依頼は、もう要らない（古い版の答えで、新しい版に直しを頼まないように）
 const reviewStale = (j: DesignJob) => j.kind === "review" && getProject(j.project_id)?.lp_version !== j.version;

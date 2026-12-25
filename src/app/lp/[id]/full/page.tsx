@@ -39,7 +39,7 @@ export default async function FullPreview({ params, searchParams }: { params: Pr
         {lp.short ? (
           // 公開ページと同じく、PC の幅ではツールの幅を max-w-3xl にして、左右に線を引く（ShortToolView の play）
           <div className="absolute inset-0 mx-auto max-w-3xl overflow-hidden border-line sm:border-x">
-            <ToolFrame html={lp.tool.html} title={p.title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} fill />
+            <ToolFrame html={lp.tool.html} title={p.title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} fill />
             <PreviewShareCheck shareText={lp.tool.shareText} url={publicUrl(p.id)} live={!!p.public_slug} results={lp.tool.results} />
           </div>
         ) : (

@@ -80,7 +80,9 @@ export type Lp = {
   // ai: その場で AI を呼べるツールの、長さの上限（人が承認したものだけ。指示の本文はここには入れない。toolAi.ts）
   // shared: みんなで共有する保存の決まり（選択肢・スコアの決まり。人が承認したものだけ。見せてよい中身なので、そのまま画面に渡す。toolShared.ts）
   // api: そのツールで人が承認した外部の API の名前（決まりの中身は公開サイトのサーバーが Supabase の tool_api_specs から読む。toolApi.ts）
-  tool?: { html: string; shareText: string; data?: unknown[]; fonts?: boolean; results?: string[]; images?: ToolImages; ai?: ToolAiLimits; shared?: ToolSharedSpec; api?: string[]; record?: true };
+  // files: じっくり案件で人が入れた3Dモデル（.glb）と HDR の景色（.hdr）。名前 → URL。枠の中で window.labAssets.file(名前) で中身を読める
+  // credits: 素材の入手先と権利の表示（CC-BY の作者名など）。紹介ページのツールの下に出す
+  tool?: { html: string; shareText: string; data?: unknown[]; fonts?: boolean; results?: string[]; images?: ToolImages; files?: ToolFiles; credits?: string[]; ai?: ToolAiLimits; shared?: ToolSharedSpec; api?: string[]; record?: true };
   // AIが丸ごと自由に書いたページ（1つのHTML）。あれば部品の表示の代わりにこれを出す。上の文言はシェア画像・検索結果・予備に使う
   page?: { html: string };
   // 動くツールの案件だけ: 紹介ページを作らず、名前と一行 → ツール → シェア の短い形で出す（ねらいが「広がる」「また来てもらう」のツール。ShortToolView）
@@ -107,8 +109,30 @@ export type ToolImages = Record<string, string>;
 // 12/24 に運営者が枠を広げると決めた（4枚では、背景・キャラの表情・入れる物を入れられなかった。docs/design-tool-assets-2.md）
 export const TOOL_IMAGES_MAX = 16;
 export const TOOL_IMAGE_BYTES_MAX = 2 * 1024 * 1024;
-// 素材の合計（遊ぶ人が開いたときの読み込みを重くしないため。ダッシュボードが入れるときに確かめる）
-export const TOOL_IMAGES_TOTAL_MAX = 8 * 1024 * 1024;
+// 素材の合計（遊ぶ人が開いたときの読み込みを重くしないため。ダッシュボードが入れるときに確かめる）。12/25 に3Dモデル・HDR を足すので 8MB から 16MB にした（docs/design-tool-assets-3.md）
+export const TOOL_IMAGES_TOTAL_MAX = 16 * 1024 * 1024;
+// 3Dモデル（.glb）と HDR の景色（.hdr）。1つ 6MB まで。数は素材の枠（TOOL_IMAGES_MAX）に入れて数える
+export const TOOL_FILE_BYTES_MAX = 6 * 1024 * 1024;
+export const TOOL_FILES_MAX = 8;
+// 入手先と権利の表示（1つの素材に1行。紹介ページに出す）
+export const TOOL_CREDIT_MAX = 120;
+export type ToolFiles = Record<string, string>;
+// 3Dモデル・HDR の一覧として正しいものだけを返す（名前の形・https の URL で .glb か .hdr で終わる・数の上限）
+// allowData: 中身そのもの（data: の URL）も受け付ける（手元で確かめるときだけ）
+export function toolFilesOf(v: unknown, allowData = false): ToolFiles | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const e = Object.entries(v as Record<string, unknown>);
+  if (!e.length || e.length > TOOL_FILES_MAX) return undefined;
+  const okUrl = (u: unknown) => typeof u === "string" && (/^https:\/\/[^\s"'<>?#]+\.(glb|hdr)$/.test(u) || (allowData && /^data:application\/octet-stream;base64,[A-Za-z0-9+/=]+$/.test(u)));
+  if (!e.every(([k, u]) => TOOL_IMAGE_NAME.test(k) && okUrl(u))) return undefined;
+  return Object.fromEntries(e) as ToolFiles;
+}
+// 入手先と権利の表示の一覧（文字だけ・1行・長さと数の上限）
+export function toolCreditsOf(v: unknown): string[] | undefined {
+  if (!Array.isArray(v) || !v.length || v.length > TOOL_IMAGES_MAX + TOOL_FILES_MAX) return undefined;
+  if (!v.every((x) => typeof x === "string" && x.trim().length > 0 && x.length <= TOOL_CREDIT_MAX * 2 && !/[\u0000-\u001f]/.test(x))) return undefined;
+  return v.map((x) => (x as string).trim());
+}
 // 見本（作る側が見て寄せる目標にするだけの画像。公開しない。ツールからは読めない）
 export const TOOL_REFS_MAX = 8;
 export const TOOL_REF_BYTES_MAX = 5 * 1024 * 1024;
@@ -241,6 +265,10 @@ export function normalizeLp(raw: unknown): Lp {
     if (isToolResults(v.tool.results)) lp.tool.results = v.tool.results;
     const images = toolImagesOf(v.tool.images);
     if (images) lp.tool.images = images;
+    const files = toolFilesOf(v.tool.files);
+    if (files) lp.tool.files = files;
+    const credits = toolCreditsOf(v.tool.credits);
+    if (credits) lp.tool.credits = credits;
     // AIへの指示の本文は読まない（長さの上限だけ）。指示を読むのは公開サイトのサーバーだけにする（toolAi.ts）
     const ai = toolAiLimitsOf(v.tool.ai);
     if (ai) lp.tool.ai = ai;

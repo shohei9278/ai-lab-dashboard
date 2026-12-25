@@ -3,11 +3,12 @@
 import { useId, useState } from "react";
 import { BusyNote, useLoopAction } from "./LoopAction";
 import {
-  TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, TOOL_REFS_MAX, TOOL_REF_BYTES_MAX,
+  TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_CREDIT_MAX, TOOL_FILE_BYTES_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, TOOL_REFS_MAX, TOOL_REF_BYTES_MAX,
   type ToolAssetKind,
 } from "../../lp-site/src/lp/content";
 
-export type PanelAsset = { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai?: boolean };
+// file3d: 3Dモデル（.glb）か HDR の景色（.hdr）。credit: 入手先と権利の表示
+export type PanelAsset = { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai?: boolean; credit?: string | null; file3d?: boolean };
 // 画像AIで作る・作った画像の様子（assetImages.ts の wantViews）
 export type PanelWant = { id: number; name: string; kind: ToolAssetKind; status: string; error: string | null; at: string };
 const WANT_LABEL: Record<string, string> = { waiting: "作る前", working: "作っています", done: "入れました", failed: "作れませんでした", skipped: "作りませんでした" };
@@ -20,7 +21,7 @@ const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)}MB`;
 const KINDS: ToolAssetKind[] = ["asset", "ref"];
 const MAX: Record<ToolAssetKind, { count: number; bytes: number }> = { asset: { count: TOOL_IMAGES_MAX, bytes: TOOL_IMAGE_BYTES_MAX }, ref: { count: TOOL_REFS_MAX, bytes: TOOL_REF_BYTES_MAX } };
 const KIND_NOTE: Record<ToolAssetKind, string> = {
-  asset: "ツールの中で使う画像（公開します）。ツールでは window.labAssets.images.名前 で読めます",
+  asset: "ツールの中で使う画像・3Dモデル（.glb）・HDR の景色（.hdr）（公開します）。画像は window.labAssets.images.名前、3Dモデル・HDR は await window.labAssets.file(\"名前\") で読めます",
   ref: "見た目の目標にする画像（公開しません）。作る側が見て、遊んでいる画面と見比べて寄せます",
 };
 
@@ -32,6 +33,7 @@ export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounde
   // （入力の途中で別の画像の名前を通っても、選んだ種類を書き換えない。PR #533 の ai-review の指摘）
   const [chosen, setChosen] = useState<{ kind: ToolAssetKind; at: string | null }>({ kind: "asset", at: null });
   const [note, setNote] = useState("");
+  const [credit, setCredit] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   // 種類の選択肢の組の名前（同じ画面に欄が2つあっても、選択が混ざらないように）
   const group = useId();
@@ -62,14 +64,19 @@ export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounde
               {ofKind(k).map((a) => (
                 <li key={a.name} className="flex max-w-full items-center gap-2 rounded-lg border border-line p-1.5 pr-2">
                   <a href={src(a)} target="_blank" rel="noreferrer" className="shrink-0">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={src(a)} alt="" className="h-12 w-12 rounded object-cover" />
+                    {a.file3d
+                      ? <span className="flex h-12 w-12 items-center justify-center rounded bg-surface-2 text-[10px] text-muted">{/\.hdr$/.test(a.url) ? "HDR" : "3D"}</span>
+                      : (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={src(a)} alt="" className="h-12 w-12 rounded object-cover" />
+                      )}
                   </a>
                   <span className="min-w-0 leading-tight">
                     <code className="text-xs">{a.name}</code>
                     {a.ai && <span className="ml-1 rounded border border-line px-1 text-[10px] text-muted" title="画像AIで作った画像">AI</span>}
                     <span className="text-xs text-muted">・{Math.round(a.bytes / 1024)}KB</span>
                     {a.note && <><br /><span className="break-words text-xs text-ink-2">{a.note}</span></>}
+                    {a.credit && <><br /><span className="break-words text-xs text-muted">入手先: {a.credit}</span></>}
                   </span>
                   {a.ai && (
                     <button type="button" disabled={!!busy} onClick={() => { setRedo(redo === a.name ? null : a.name); setHint(""); }} className="ml-1 shrink-0 rounded border border-line px-2 py-0.5 text-xs">
@@ -132,18 +139,29 @@ export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounde
             aria-label="画像の使い道"
             className="min-w-0 flex-1 basis-48 rounded-lg border border-line bg-surface px-2 py-1.5"
           />
+          <input
+            value={credit}
+            onChange={(e) => setCredit(e.target.value)}
+            maxLength={TOOL_CREDIT_MAX}
+            placeholder="入手先と権利（3Dモデル・HDR は必須。例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）"
+            aria-label="入手先と権利"
+            className="min-w-0 flex-1 basis-full rounded-lg border border-line bg-surface px-2 py-1.5"
+          />
           <label className={`rounded-lg border border-line px-3 py-1.5 ${valid && !full && !busy ? "cursor-pointer" : "cursor-not-allowed opacity-50"}`}>
             {same ? "差し替える" : "画像を入れる"}
             <input
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept={kind === "asset" ? "image/png,image/jpeg,image/webp,.glb,.hdr" : "image/png,image/jpeg,image/webp"}
               className="hidden"
               disabled={!valid || full || !!busy}
               onChange={async (e) => {
                 const f = e.target.files?.[0];
                 e.target.value = "";
                 if (!f) return;
-                if (f.size > MAX[kind].bytes) { setMsg(`画像が大きすぎます（${mb(f.size)}。${TOOL_ASSET_KIND_LABEL[kind]}は${MAX[kind].bytes / 1024 / 1024}MB まで）`); return; }
+                const is3d = /\.(glb|hdr)$/i.test(f.name);
+                const limit = is3d ? TOOL_FILE_BYTES_MAX : MAX[kind].bytes;
+                if (f.size > limit) { setMsg(`大きすぎます（${mb(f.size)}。${is3d ? "3Dモデル・HDR" : TOOL_ASSET_KIND_LABEL[kind]}は${limit / 1024 / 1024}MB まで）`); return; }
+                if (is3d && !credit.trim()) { setMsg("3Dモデル・HDR は、入手先と権利を書いてから入れてください"); return; }
                 const data = await new Promise<string>((ok, ng) => {
                   const r = new FileReader();
                   r.onload = () => ok(String(r.result).replace(/^data:[^,]*,/, ""));
@@ -151,7 +169,7 @@ export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounde
                   r.readAsDataURL(f);
                 }).catch(() => "");
                 if (!data) { setMsg("画像を読めませんでした"); return; }
-                if (await run("入れています…", { action: "tool-asset", projectId, name, data, kind, note })) { setName(""); setNote(""); setMsg(null); }
+                if (await run("入れています…", { action: "tool-asset", projectId, name, data, kind, note, credit })) { setName(""); setNote(""); setCredit(""); setMsg(null); }
               }}
             />
           </label>
