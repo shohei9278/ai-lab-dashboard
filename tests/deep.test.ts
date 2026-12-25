@@ -65,6 +65,23 @@ test("じっくり案件のコードの決まり: Google Fonts の読み込み�
   assert.ok(staticToolIssues(`<script>${"x".repeat(TOOL_HTML_MAX)}</script>`, false).some((x) => x.includes("長すぎる")));
 });
 
+
+test("決まりのチェック: 行のコメント（//）の後ろに文が続いてコメントにされている形を見つける（提案箱 #273。#108 の第3版の2つの行）", () => {
+  const msg = (h: string) => staticToolIssues(h).filter((x) => x.includes("行のコメント"));
+  // #108 の第3版の形
+  const v3 = "<script>\nconst fill = new THREE.PointLight(0xffffff, 0.6); // 横からの補助の光 fill.position.set(-4, 6, 2); scene.add(fill);\nswirl.renderOrder = 2; // 高い段でも渦が欠けないように swirl.frustumCulled = false;\n</script>";
+  const found = msg(v3);
+  assert.equal(found.length, 1);
+  assert.match(found[0], /コメントと文を別の行に分ける/);
+  assert.match(found[0], /fill\.position\.set/);
+  assert.match(found[0], /swirl\.frustumCulled/);
+  assert.equal(msg("<script>\n// 説明 a.b.c(1);\n</script>").length, 1);
+  assert.equal(msg("<script>\n// 説明 x.y = false;\n</script>").length, 1);
+  // ふつうのコメント・コードを書いた例のコメント・URL では出さない
+  assert.deepEqual(msg("<script>\n// 渦が欠けないようにする\nswirl.frustumCulled = false; // 高い段でも欠けないように\n</script>"), []);
+  assert.deepEqual(msg("<script>\n// ctx.fillText(...) で結果を描く\n// 例: x.y == 1 のとき;\n</script>"), []);
+  assert.deepEqual(msg('<script>\nconst u = "https://example.com/説明 a.b(1);";\n// fill.position.set(0, 1, 2);\n</script>'), []);
+});
 test("じっくり案件のデータ: 項目がそろった行だけを残し、同じ行を除き、例は等間隔に取る", () => {
   const rows = cleanRows([{ name: "札幌市", mood: "にぎやか" }, { name: "小樽市" }, { name: "函館市", mood: 3 }, "x", { name: "札幌市", mood: "にぎやか" }], FIELDS);
   assert.deepEqual(rows, [{ name: "札幌市", mood: "にぎやか" }, { name: "函館市", mood: 3 }, { name: "札幌市", mood: "にぎやか" }]);

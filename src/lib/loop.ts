@@ -2075,6 +2075,25 @@ export function stripBlockComments(s: string): string {
 // その案件で、人が「済み」にして許した仕組み（staticToolIssues の opts）。作ったツールのチェックで使う
 export const toolGates = (p: Pick<ProjectRow, "id" | "needs" | "needs_done">) =>
   ({ ai: aiAllowed(p), shared: sharedAllowed(p), api: apiAllowedSpecs(p)?.map((s) => s.name), record: recordAllowed(p) });
+// 行のコメント（//）の後ろに文が続いて、文までコメントにされている行（提案箱 #273。#108 の第3版で、// 説明 fill.position.set(...); scene.add(fill); が動かなかった）
+// 日本語の説明のあとに「識別子.識別子」と ( か = が続き、; で行が終わるものだけを拾う（ふつうのコメント・URL の // は拾わない）。最初の2つを返す
+const JP_CHAR = /[\u3040-\u30ff\u3400-\u9fff]/;
+const COMMENTED_STMT = /(?:^|[\s、。）)])[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+\s*(?:\(|=(?!=))/;
+export function commentedStatements(html: string): string[] {
+  const found: string[] = [];
+  for (const line of stripBlockComments(html).split("\n")) {
+    const at = line.search(/(?<![:\\/])\/\/(?!\/)/);
+    if (at < 0) continue;
+    const rest = line.slice(at + 2);
+    if (!/;\s*$/.test(rest)) continue;
+    const m = COMMENTED_STMT.exec(rest);
+    if (!m || !JP_CHAR.test(rest.slice(0, m.index + 1))) continue;
+    found.push(line.trim().slice(0, 80));
+    if (found.length >= 2) break;
+  }
+  return found;
+}
+
 // opts.byAi: AIが1回で書いたツールか（長さの上限を TOOL_DEEP_CODE_MAX にする。Claude Code で作ったものは TOOL_HTML_MAX。12/21 に分けた）
 export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[]; record?: boolean; byAi?: boolean } = {}): string[] {
   const src = html.replace(/<link[^>]*\bhref\s*=\s*["']https:\/\/fonts\.googleapis\.com\/[^"']*["'][^>]*>/gi, "").replace(/@import\s+url\(\s*["']?https:\/\/fonts\.googleapis\.com\/[^)]*\)\s*;?/gi, "");
@@ -2114,6 +2133,8 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
   if (!libs.error && missingLibs.length) issues.push(`ライブラリ（${missingLibs.join("・")}）を使っているのに、lab-libs に書いていない（書かないと読み込まれない）`);
   // three の追加の部品は、three の本体の上で動く（three なしで書くと、読み込んだときに止まる。docs/design-tool-assets-3.md）
   if (libs.names.includes("three_addons") && !libs.names.includes("three")) issues.push("three_addons は three と一緒に lab-libs に書く（[\"three\", \"three_addons\"]）");
+  const commented = commentedStatements(src);
+  if (commented.length) issues.push(`行のコメント（//）の後ろに文が続いて、文までコメントになっている（コメントと文を別の行に分ける）: ${commented.join(" / ")}`);
   const max = deep || opts.byAi ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
   if (html.length > max) issues.push(`長すぎる（${html.length}文字。${max}文字以内${deep ? "。データは window.labData のまま使い、コードに書き写さない" : ""}）`);
   if (!/<script[\s>]/i.test(html)) issues.push("スクリプトがなく、ツールとして動かない");
