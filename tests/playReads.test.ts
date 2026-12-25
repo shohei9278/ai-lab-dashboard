@@ -262,6 +262,10 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.deepEqual(postLinks("https://a.example/play?mode=demo#top（https://b.example/game）"), ["https://a.example/play?mode=demo#top", "https://b.example/game"]);
   assert.deepEqual(postLinks("https://a.example/play?next=(https://b.example/game)#top"), ["https://a.example/play?next=(https://b.example/game)#top"]);
   assert.deepEqual(postLinks("リンクは https:// と https://c.example/z"), ["https://c.example/z"]);
+  // ai-review の指摘: # のあとの ? は問い合わせではない・囲んでいない URL の中の曲がった二重引用符は残す・ポートだけでホストのないものは返さない（PR #555）
+  assert.deepEqual(postLinks("https://a.example/play#top?mode=demo（https://b.example/game）"), ["https://a.example/play#top?mode=demo", "https://b.example/game"]);
+  assert.deepEqual(postLinks("https://example.com/game/“無料”/play で遊べる"), ["https://example.com/game/“無料”/play"]);
+  assert.deepEqual(postLinks("https://:443/play と https://d.example/w"), ["https://d.example/w"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す
