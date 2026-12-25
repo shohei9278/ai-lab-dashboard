@@ -230,7 +230,8 @@ const finish = (id: number, status: "done" | "failed" | "skipped", error: string
 // - 緊急停止・月の予算の上限: そのまま待つ（止めたのを解けば作る）。1枚ごとに、画像AIを呼ぶ直前に見直す
 // - 作る処理は、同時に1つだけ動かす（ダッシュボードは1つのサーバーで動く。見回りと、ルーティンが頼んだすぐあとが重なっても、数の上限と予算を一緒に超えないように。PR #534 の ai-review の指摘）
 let running: Promise<number> | null = null;
-type GenOpts = { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean>; fetchImpl?: typeof fetch };
+type GenOpts = { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean>; fetchImpl?: typeof fetch; stockMax?: number };
+export const STOCK_PER_RUN = 12;
 export function generateWantedAssets(o: GenOpts = {}): Promise<number> {
   const go = async () => {
     if (running) await running.catch(() => 0);
@@ -252,6 +253,8 @@ async function generateNow(o: GenOpts): Promise<number> {
   let drawCount = 0;
   // Poly Haven の一覧は、1回の見回りで1度だけ読む
   const stockCache: StockCache = new Map();
+  // 1回の見回りで Poly Haven から取る数（残りは次の見回りで取る。見回りが長くなりすぎないように。PR #545 の「あとで直す」）
+  let stockCount = 0;
   for (const w of rows) {
     const s = getSettings();
     // 緊急停止は、1枚ごとに見直す（作っている途中で止めたら、残りは作る前のまま待つ）
@@ -268,6 +271,8 @@ async function generateNow(o: GenOpts): Promise<number> {
     if (!open()) { end("skipped", "開発待ちが終わりました"); continue; }
     // Poly Haven から取るもの（画像AIは呼ばない。費用・枚数の上限・予算には数えない）
     if (w.stock) {
+      if (stockCount >= (o.stockMax ?? STOCK_PER_RUN)) { back(); continue; }
+      stockCount++;
       if (await takeStock(w, { open, fetchImpl: o.fetchImpl, cache: stockCache })) made++;
       continue;
     }

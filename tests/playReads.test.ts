@@ -244,6 +244,17 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.doesNotMatch(text.match(/^投稿の本文: .*$/m)![0], /example\.com/);
   // URL の中の括弧は残し、文の閉じ括弧・句読点は外す（PR #544 の ai-review の指摘）
   assert.deepEqual(postLinks("遊べる https://example.com/game/demo(v2)/play と (https://a.example/x)。https://b.example/y."), ["https://example.com/game/demo(v2)/play", "https://a.example/x", "https://b.example/y"]);
+  // アポストロフィと、対になった全角の括弧も残す。外から囲んだ全角の括弧・引用符は外す（PR #544 の「あとで直す」）
+  assert.deepEqual(postLinks("https://example.com/game/O'Brien/play と https://example.com/game/体験版（無料）/play（https://c.example/z）'https://d.example/w'"), ["https://example.com/game/O'Brien/play", "https://example.com/game/体験版（無料）/play", "https://c.example/z", "https://d.example/w"]);
+  // 囲んだ全角の括弧のすぐ後ろに文が続く・問い合わせの値の中の URL・引用符で囲んでいない末尾のアポストロフィ（PR #547 の ai-review の指摘）
+  assert.deepEqual(postLinks("（https://example.com/game/play）から遊べます"), ["https://example.com/game/play"]);
+  assert.deepEqual(postLinks("https://example.com/play?next=https://example.org/game"), ["https://example.com/play?next=https://example.org/game"]);
+  assert.deepEqual(postLinks("https://example.com/game/O'Brien'"), ["https://example.com/game/O'Brien'"]);
+  // 2回目の指摘: 引用符のすぐ後ろの文・括弧付きの問い合わせの値・空白のない「URL:」
+  assert.deepEqual(postLinks("'https://example.com/game/play'から遊べます"), ["https://example.com/game/play"]);
+  assert.deepEqual(postLinks("'https://example.com/game/O'Brien/play'"), ["https://example.com/game/O'Brien/play"]);
+  assert.deepEqual(postLinks("https://example.com/play?next=(https://example.org/game)"), ["https://example.com/play?next=(https://example.org/game)"]);
+  assert.deepEqual(postLinks("URL:https://example.com/game/play"), ["https://example.com/game/play"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す

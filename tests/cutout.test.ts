@@ -30,10 +30,18 @@ test("作る側の依頼文: 設計書の作り方が切り絵のときだけ、
   assert.ok(!devRequestText(id, "## 一言で\n球を打つ\n- 作り方: 立体（three）", null, true).includes(CUTOUT_BUILD));
   // 比べた中で切り絵に触れても、選んでいなければ渡さない（PR #543 の ai-review の指摘）
   assert.ok(!devRequestText(id, "## 一言で\n球を打つ\n- 作り方: 立体（three）\n切り絵の人形も考えたが、奥行きが要るので three を選ぶ", null, true).includes(CUTOUT_BUILD));
-  assert.ok(choseCutout("**作り方**：平面の絵と切り絵の人形")); // 太字で書いても読む
-  assert.ok(choseCutout("作り方：平面の絵（canvas 2D）と切り絵の人形"));
+  assert.ok(choseCutout("**作り方**：切り絵の人形")); // 太字で書いても読む
   assert.ok(choseCutout("## 作り方: 切り絵の人形"));
-  assert.match(devDesignPrompt(getProject(id)!).system, /選んだら、設計書に「作り方: 切り絵の人形」の1行を書く/);
+  assert.ok(choseCutout("- 作り方: 切り絵の人形（canvas 2D）  "));
+  // 同じ行で、使わない・ほかと並べたと書いたものは、選んだと読まない（PR #543 の「あとで直す」）
+  assert.ok(!choseCutout("作り方: 立体（three）。切り絵の人形は使わない"));
+  assert.ok(!choseCutout("作り方：平面の絵（canvas 2D）と切り絵の人形"));
+  assert.ok(!choseCutout("作り方: 切り絵の人形は使わない"));
+  // 括弧の中で使わないと書いた・値が次の行にある（PR #547 の ai-review の指摘）
+  assert.ok(!choseCutout("作り方: 切り絵の人形（使わない）"));
+  assert.ok(!choseCutout("作り方:\n切り絵の人形"));
+  assert.ok(choseCutout("作り方: 切り絵の人形\r\n選んだ理由: 人物を動かす")); // 改行が CRLF でも読む
+  assert.match(devDesignPrompt(getProject(id)!).system, /選んだら、設計書に「作り方: 切り絵の人形」とだけ書いた1行を足す（ほかの作り方・選んだ理由は別の行に書く）/);
   assert.match(CUTOUT_BUILD, /つなぎ目の位置は、画像の透明でない所の境目から測って決める/);
   assert.match(CUTOUT_BUILD, /重なりの順（奥の腕・脚 → 胴 → 頭 → 手前の腕・脚）/);
 });

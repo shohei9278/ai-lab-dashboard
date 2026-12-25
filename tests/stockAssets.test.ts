@@ -207,3 +207,22 @@ test("見回り: 取っている間に設定を切ったら、入れない（PR 
   assert.match(w.error, /設定で止めました/);
   assert.equal(toolAssets(id).length, 0);
 });
+
+test("取り方: 頼んだ形でないファイル・大きすぎる API の返事は断り、1回の見回りで取る数に上限がある（PR #545 の「あとで直す」）", async () => {
+  // HDR を頼んだのに JPEG が来た
+  const { f } = fakeHaven();
+  const wrong = (async (u: string, o?: RequestInit) => (u.endsWith(".hdr") ? new Response(new Uint8Array(JPG)) : f(u, o))) as unknown as typeof fetch;
+  await assert.rejects(fetchStock({ type: "hdri", query: "studio", map: null }, { fetchImpl: wrong }), /頼んだ形（HDR）ではありませんでした/);
+  // 一覧の返事が上限（8MB）を超える
+  const huge = (async (u: string, o?: RequestInit) => (u.includes("assets?type=") ? new Response("x", { headers: { "content-length": String(9 * 1024 * 1024) } }) : f(u, o))) as unknown as typeof fetch;
+  await assert.rejects(fetchStock({ type: "hdri", query: "studio", map: null }, { fetchImpl: huge }), /大きすぎます/);
+  // 1回の見回りで取るのは上限まで。残りは作る前のまま次へ
+  clearWants();
+  const id = addProject();
+  await withStore(async () => {
+    queueWants(id, null, parseWantImages(["a1", "a2", "a3"].map((name) => ({ name, stock: "polyhaven", type: "hdri", query: "studio" }))), "design");
+    assert.equal(await generateWantedAssets({ fetchImpl: f, stockMax: 2 }), 2);
+  });
+  assert.deepEqual((db().prepare("SELECT name, status FROM asset_wants WHERE project_id = ? ORDER BY id").all(id) as { name: string; status: string }[]).map((w) => [w.name, w.status]), [["a1", "done"], ["a2", "done"], ["a3", "waiting"]]);
+  clearWants();
+});

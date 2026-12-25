@@ -27,7 +27,7 @@ export const TOOL_LIBS = {
   planck: {
     npm: "planck", version: "1.5.1", file: "dist/planck.min.js", license: "MIT", global: "planck", licenseFile: "LICENSE.txt",
     idea: "物を高く積む・ぎりぎりで重ねる・投げて当てる・弾いて入れる遊び（崩れ方とすり抜けない当たりが本物らしく、腕で結果が変わる）",
-    use: "2D の物理（Box2D。積む・重ねる・投げる・弾く）。window.planck（World・Vec2・Box・Circle・Polygon・Edge など）。matter より積んだ物が安定し、速い物は bullet: true ですり抜けない。world.step(1 / 60) を決まった刻みで呼び、止まった物は body.isAwake() が false になる。長さの単位はメートル（1単位を30〜50px で描く）。描画は自分の canvas に書く",
+    use: "2D の物理（Box2D。積む・重ねる・投げる・弾く）。window.planck（World・Vec2・Box・Circle・Polygon・Edge など）。matter より積んだ物が安定し、速い物は bullet: true ですり抜けない（当たって跳ねる形だけ。センサーは、前と今の位置を結んだ線で通ったかを見る）。world.step(1 / 60) を決まった刻みで呼び、止まった物は body.isAwake() が false になる。長さの単位はメートル（1単位を30〜50px で描く）。描画は自分の canvas に書く",
     sha256: "ea51c1a2929e8d0a542056cb1a1ca8e949fa2ab2696684cb68a25354d210acf9",
     globalRef: /\bwindow\s*\.\s*planck\b/,
     bare: /(?<![.\w$])planck\s*(?:\.|;|,|\)|\}|$)/m,

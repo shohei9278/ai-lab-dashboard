@@ -52,16 +52,41 @@ export function playQueue(now = Date.now()): Row[] {
 
 // ---- 依頼 ----
 
-// 投稿の本文のリンク。URL の中の対になった括弧は残し、文として URL を囲んだ閉じ括弧と、終わりの句読点だけを外す（PR #544 の ai-review の指摘）
+// 投稿の本文のリンク。左から読み、URL の中の対になった括弧（半角・全角）とアポストロフィは残し、外から囲んだ閉じ括弧・引用符と、終わりの句読点で止める
+// （PR #544 の ai-review の指摘と「あとで直す」、PR #547 の ai-review の指摘。例: https://example.com/game/O'Brien/play ・ https://example.com/game/体験版（無料）/play
+//  ・（https://example.com/game/play）から遊べます ・ https://example.com/play?next=https://example.org/game は1つの URL）
+const STOP = /[\s<>"「」『』。、]/;
+const scheme = (t: string, i: number) => /^https?:\/\//i.test(t.slice(i, i + 8));
 export function postLinks(text: string): string[] {
-  const out = (text.match(/https?:\/\/[^\s<>"'）」。、]+/g) ?? []).map((u) => {
-    let s = u;
-    for (;;) {
-      if (/[.,;:!?。、]$/.test(s)) { s = s.slice(0, -1); continue; }
-      if (s.endsWith(")") && (s.match(/\(/g) ?? []).length < (s.match(/\)/g) ?? []).length) { s = s.slice(0, -1); continue; }
-      return s;
+  const out: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    // 本文の中の URL の始まりは、前の文字を問わない（「URL:https://…」も拾う。PR #547 の ai-review の指摘）
+    if (!scheme(text, i)) continue;
+    const quoted = i > 0 && /['’]/.test(text[i - 1]);
+    const depth: string[] = [];
+    let j = i;
+    for (; j < text.length; j++) {
+      const c = text[j];
+      if (STOP.test(c)) break;
+      // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく、前が括弧・引用符なら、そこで区切る
+      if (j > i && scheme(text, j) && !text.slice(i, j).includes("?") && /['’(（]/.test(text[j - 1])) break;
+      // 引用符で囲んだ URL は、閉じ引用符のあとが英数字でなければ（文が続く・終わり）、そこで止める（O'Brien は残す）
+      if (quoted && /['’]/.test(c) && !/[A-Za-z0-9]/.test(text[j + 1] ?? "")) break;
+      if (c === "(" || c === "（") depth.push(c);
+      else if (c === ")" || c === "）") {
+        // 対になる開き括弧がない閉じ括弧は、外から囲んだもの（そこで止める）
+        if (depth.at(-1) !== (c === ")" ? "(" : "（")) break;
+        depth.pop();
+      }
     }
-  });
+    let u = text.slice(i, j);
+    for (;;) {
+      if (/[.,;:!?]$/.test(u) || /[(（]$/.test(u) || (quoted && /['’]$/.test(u))) { u = u.slice(0, -1); continue; }
+      break;
+    }
+    out.push(u);
+    i = j - 1;
+  }
   return [...new Set(out)];
 }
 

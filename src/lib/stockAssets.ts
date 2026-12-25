@@ -5,6 +5,7 @@
 // - 3Dモデルは、Poly Haven では1つのファイル（.glb）でなく、何枚にも分かれた形（glTF）なので、まだ取らない
 
 import { TOOL_FILE_BYTES_MAX, TOOL_IMAGE_BYTES_MAX } from "../../lp-site/src/lp/content";
+import { sniffAsset } from "./toolAssets";
 
 export type StockType = "hdri" | "texture";
 // 質感の写真の、地図の種類（作る側に書かせる名前 → Poly Haven のファイルの名前）
@@ -52,10 +53,14 @@ export const stockLabel = (s: StockWant): string => `Poly Haven の${s.type === 
 type AssetInfo = { name?: unknown; tags?: unknown; categories?: unknown; download_count?: unknown };
 export type StockCache = Map<StockType, Record<string, AssetInfo>>;
 
-async function getJson(url: string, fetchImpl: typeof fetch): Promise<unknown> {
+// API の返事を読む量の上限（12/25 に測った: 一覧は 0.9〜1.1MB、1つのファイル情報は 13〜30KB。PR #545 の「あとで直す」）
+const LIST_MAX = 8 * 1024 * 1024;
+const FILES_MAX = 1024 * 1024;
+async function getJson(url: string, fetchImpl: typeof fetch, max: number): Promise<unknown> {
   const r = await fetchImpl(url, { ...REQ, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!r.ok) throw new Error(`Poly Haven が ${r.status} を返しました`);
-  return r.json();
+  const body = await readCapped(r, max);
+  try { return JSON.parse(body.toString("utf8")); } catch { throw new Error("Poly Haven の返事を JSON として読めませんでした"); }
 }
 
 const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -85,21 +90,25 @@ export async function fetchStock(s: StockWant, o: { fetchImpl?: typeof fetch; ca
   const f = o.fetchImpl ?? fetch;
   let list = o.cache?.get(s.type);
   if (!list) {
-    const got = await getJson(`${API}/assets?type=${s.type === "hdri" ? "hdris" : "textures"}`, f);
+    const got = await getJson(`${API}/assets?type=${s.type === "hdri" ? "hdris" : "textures"}`, f, LIST_MAX);
     if (!got || typeof got !== "object" || Array.isArray(got)) throw new Error("Poly Haven の一覧を読めませんでした");
     list = got as Record<string, AssetInfo>;
     o.cache?.set(s.type, list);
   }
   const id = pickStock(list, s.query);
   if (!id) throw new Error(`Poly Haven で「${s.query}」に合う${s.type === "hdri" ? "景色" : "質感"}が見つかりませんでした`);
-  const files = (await getJson(`${API}/files/${encodeURIComponent(id)}`, f)) as Record<string, Record<string, Record<string, { url?: unknown }>>> | null;
+  const files = (await getJson(`${API}/files/${encodeURIComponent(id)}`, f, FILES_MAX)) as Record<string, Record<string, Record<string, { url?: unknown }>>> | null;
   const url = s.type === "hdri" ? files?.hdri?.["1k"]?.hdr?.url : files?.[STOCK_MAPS[s.map ?? "diff"]]?.["1k"]?.jpg?.url;
   if (typeof url !== "string" || !url.startsWith(FILE_HOST)) throw new Error(`Poly Haven の「${id}」に 1k の${s.type === "hdri" ? " HDR が" : ` ${s.map} の写真が`}ありません`);
   const r = await f(url, { ...REQ, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!r.ok) throw new Error(`Poly Haven のファイルが ${r.status} を返しました`);
   // 素材の大きさの上限を、取る途中でも効かせる（上限を超えたら、読み切る前にやめる。PR #545 の ai-review の指摘）
   const max = s.type === "hdri" ? TOOL_FILE_BYTES_MAX : TOOL_IMAGE_BYTES_MAX;
-  return { id, bytes: await readCapped(r, max) };
+  const bytes = await readCapped(r, max);
+  // 頼んだ形か（HDR は Radiance、質感の写真は JPEG）を、入れる前に見る（別の形を、HDR として読ませないように。PR #545 の「あとで直す」）
+  const want = s.type === "hdri" ? "image/vnd.radiance" : "image/jpeg";
+  if (sniffAsset(bytes) !== want) throw new Error(`Poly Haven のファイルが、頼んだ形（${s.type === "hdri" ? "HDR" : "JPEG"}）ではありませんでした`);
+  return { id, bytes };
 }
 
 export async function readCapped(r: Response, max: number): Promise<Buffer> {
