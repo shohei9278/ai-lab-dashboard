@@ -22,6 +22,17 @@ export const TOOL_LIBS = {
     bare: /(?<![.\w$])Matter\s*(?:\.|;|,|\)|\}|$)/m,
     local: /\b(?:var|let|const|function|class)\s+Matter\b/,
   },
+  // 2D の物理のもう1つ（12/25 に運営者が決めた）。Box2D を JavaScript に移したもの。matter より、積んだ物が崩れにくく、速い物がすり抜けにくく（bullet）、
+  // 止まった物が眠る（止まったかを決めやすい）。積む・重ねる・投げる・弾く遊びで、同じ操作なら同じ結果にするため。配る版は UMD（window.planck）
+  planck: {
+    npm: "planck", version: "1.5.1", file: "dist/planck.min.js", license: "MIT", global: "planck", licenseFile: "LICENSE.txt",
+    idea: "物を高く積む・ぎりぎりで重ねる・投げて当てる・弾いて入れる遊び（崩れ方とすり抜けない当たりが本物らしく、腕で結果が変わる）",
+    use: "2D の物理（Box2D。積む・重ねる・投げる・弾く）。window.planck（World・Vec2・Box・Circle・Polygon・Edge など）。matter より積んだ物が安定し、速い物は bullet: true ですり抜けない。world.step(1 / 60) を決まった刻みで呼び、止まった物は body.isAwake() が false になる。長さの単位はメートル（1単位を30〜50px で描く）。描画は自分の canvas に書く",
+    sha256: "ea51c1a2929e8d0a542056cb1a1ca8e949fa2ab2696684cb68a25354d210acf9",
+    globalRef: /\bwindow\s*\.\s*planck\b/,
+    bare: /(?<![.\w$])planck\s*(?:\.|;|,|\)|\}|$)/m,
+    local: /\b(?:var|let|const|function|class)\s+planck\b/,
+  },
   confetti: {
     npm: "canvas-confetti", version: "1.9.3", file: "dist/confetti.browser.js", license: "ISC", global: "confetti",
     idea: "当たり・クリア・結果が出た瞬間の演出",
@@ -133,6 +144,7 @@ export function toolLibNames(html: string): { names: ToolLibName[]; unknown: str
 // ライブラリの中身を読み込む（名前ごとに分けて読み込むので、使わないツールのページには入らない）
 const LOADERS: Record<ToolLibName, () => Promise<{ default: string }>> = {
   matter: () => import("./libs/matter"),
+  planck: () => import("./libs/planck"),
   confetti: () => import("./libs/confetti"),
   noise: () => import("./libs/noise"),
   three: () => import("./libs/three"),

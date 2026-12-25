@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { IDEA_LIBS_RULE, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
+import { IDEA_LIBS_RULE, PHYSICS_RULE, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
 import { libWishSummary, recordToolLibWishes, toolLibWishes } from "../src/lib/libWishes";
 import { launch } from "../src/lib/freePage";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -84,6 +84,8 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   assert.equal(missing(`<script>var w = new CANNON.World();</script>${tag(["three"])}`).length, 1, "CANNON（12/8 に足した）");
   assert.equal(missing("<script>const { World, Body } = CANNON;</script>").length, 1, "CANNON の分割代入");
   assert.deepEqual(missing(`<script>var w = new CANNON.World(), s = new THREE.Scene();</script>${tag(["three", "cannon"])}`), [], "three と cannon を書けば止めない");
+  assert.equal(missing("<script>var w = planck.World();</script>").length, 1, "planck（12/25 に足した）");
+  assert.deepEqual(missing(`<script>var w = window.planck.World();</script>${tag(["planck"])}`), [], "planck を書けば止めない");
   assert.deepEqual(missing("<script>const effects = { confetti() {} }; effects.confetti();</script>"), [], "別のものの同じ名前のメソッド");
   assert.deepEqual(missing("<h1>Dark Matter ガチャ</h1><script>var a = 1;</script>"), [], "画面の文の中の言葉");
   assert.deepEqual(missing("<script>const Matter = { Engine: 1 }; Matter.Engine;</script>"), [], "自分で作った同じ名前");
@@ -233,6 +235,64 @@ test("枠の中で動く: 埋め込んだ cannon-es（window.CANNON）で、立�
   } finally {
     await browser.close();
   }
+});
+
+test("枠の中で動く: 埋め込んだ planck（window.planck）で、積んだ物が崩れず眠り、速い玉が薄い壁をすり抜けず、同じ操作なら同じ結果（12/25 に足した）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    const requests: string[] = [], errors: string[] = [];
+    page.on("request", (r) => { if (!r.url().startsWith("about:") && !r.url().startsWith("data:")) requests.push(r.url()); });
+    page.on("pageerror", (e) => errors.push(String(e)));
+    const html = `<p>x</p><script>
+      const planck = window.planck;
+      var out = {};
+      try {
+        out.globals = Object.keys(window).filter(function (k) { return /^([A-Za-z_$][\\w$]?|module|exports|define)$/.test(k); });
+        // 箱を5つ積む: 崩れずに止まり、眠る（止まったかを決められる）
+        var world = planck.World({ gravity: planck.Vec2(0, -10) });
+        world.createBody().createFixture(planck.Edge(planck.Vec2(-10, 0), planck.Vec2(10, 0)));
+        var boxes = [0, 1, 2, 3, 4].map(function (i) { var b = world.createDynamicBody(planck.Vec2(0, 0.5 + i * 1.0)); b.createFixture(planck.Box(0.5, 0.5), { density: 1, friction: 0.6 }); return b; });
+        var steps = 0;
+        while (steps < 1200 && boxes.some(function (b) { return b.isAwake(); })) { world.step(1 / 60); steps++; }
+        out.slept = steps < 1200;
+        out.stacked = Math.abs(boxes[4].getPosition().x) < 0.05 && boxes[4].getPosition().y > 4.3;
+        // 速い玉（bullet）が、薄い壁をすり抜けない
+        var shoot = function () {
+          var v = planck.World({ gravity: planck.Vec2(0, 0) });
+          v.createBody(planck.Vec2(5, 0)).createFixture(planck.Box(0.02, 3));
+          var ball = v.createBody({ type: "dynamic", position: planck.Vec2(0, 0), bullet: true });
+          ball.createFixture(planck.Circle(0.1), { density: 1, restitution: 0.5 });
+          ball.setLinearVelocity(planck.Vec2(600, 7));
+          for (var i = 0; i < 30; i++) v.step(1 / 60);
+          return ball.getPosition();
+        };
+        var first = shoot(), second = shoot();
+        out.blocked = first.x < 5;
+        out.same = first.x === second.x && first.y === second.y;
+      } catch (e) { out.error = String(e); }
+      parent.postMessage({ result: out }, "*");
+    </script>${tag(["planck"])}`;
+    await page.setContent('<iframe id="f" sandbox="allow-scripts"></iframe><script>addEventListener("message", function (e) { if (e.data && e.data.result) window.__result = e.data.result; });</script>');
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
+    await page.waitForFunction("!!window.__result", null, { timeout: 10000 }).catch(() => assert.fail(`結果が来ない: ${errors.join(" / ")}`));
+    assert.deepEqual(await page.evaluate("window.__result"), { globals: [], slept: true, stacked: true, blocked: true, same: true });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(requests, [], "外への読み込みがない");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("物理を使うときの作り方を、ツールを作る決まりに渡す（12/25）", () => {
+  const r = toolRules(null);
+  assert.ok(r.includes(PHYSICS_RULE));
+  assert.match(PHYSICS_RULE, /決まった刻み（1\/60秒）/);
+  assert.match(PHYSICS_RULE, /bullet: true/);
+  assert.match(PHYSICS_RULE, /早送り/);
+  assert.match(PHYSICS_RULE, /当たりの形は、見た目の絵の輪郭に合わせる/);
+  assert.match(r, /planck（planck 1\.5\.1。2D の物理（Box2D/);
 });
 
 test("ツールのチェックの AI に、枠が hidden を必ず効かせることを伝える（提案箱 #152・#79 で、枠を知らずに「消えない」と止めた）", () => {

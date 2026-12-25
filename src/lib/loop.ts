@@ -2196,12 +2196,22 @@ ${list}
 // shared: みんなで共有する保存を使える案件か（人が許した案件だけ。toolAi.ts の sharedAllowed。ルーティンへの依頼文だけで渡す）
 // api: 外部の API を使える案件の、承認した API の決まり（toolApiApproval.ts の apiAllowedSpecs。ルーティンへの依頼文だけで渡す）
 // record: URLで呼び出せる記録を使える案件か（人が許した案件だけ。toolAi.ts の recordAllowed。ルーティンへの依頼文だけで渡す）
+// 物理を使うときの作り方（12/25 に運営者が決めた。docs/design-graphics-assets.md の「動き」）
+// 遊びの芯（PLAY_CORE_DESIGN）の「見た目と当たり判定を合わせ、同じ操作なら同じ結果」と「結果が決まるまでの待ちは早送り」を、作る側のコードの書き方にしたもの
+export const PHYSICS_RULE = `  - 物理（matter・planck・cannon）を使うときの作り方:
+    - 計算は決まった刻み（1/60秒）で進める。描く速さ（端末・重さ）に合わせて刻みを変えない。遅れた分は、1コマで数回まで追いつく。物理の中に Math.random を混ぜず、同じ操作なら同じ結果にする（乱数が要るなら、日付などの種から作る）
+    - 速い物（投げる・撃つ・弾く）が薄い物をすり抜けないようにする（planck は bullet: true、matter・cannon は1コマを数回の細かい刻みに分ける）。積む・重ねる遊びは、崩れにくい planck を選ぶ
+    - 止まったかは、全部の物の速さが小さい状態が少し続いたか（planck・cannon は眠ったか）で決める。止まるまでの待ちは、数倍の速さで計算を進めて早送りにする（止まるのを待たせない）
+    - 止まりかけの物の小さな震えは、速さがごく小さければ0にして、結果を変えないようにする
+    - 当たりの形は、見た目の絵の輪郭に合わせる（画像の四角のままにしない。丸・多角形を絵の形に寄せる）。作ったら、当たりの形を線で重ねて描いて、ずれていないかを確かめる`;
+
 // ツールで使える決まったライブラリ（toolLibs.ts。12/1 に運営者が決めた）。ページが枠の中に埋め込むので、外から読み込まない
 // 一覧にないものが使いたかったときは lab-lib-wish に書かせ、多いものから運営者が足すかを決める（libWishes.ts）
 export const TOOL_LIBS_RULE = `- 決まったライブラリだけを使える（外から読み込まない。ページが枠の中のツールより前に埋め込む）。使うときは、ツールの HTML の最後に <script type="application/json" id="lab-libs">["名前", …]</script> を1つ添える（${TOOL_LIBS_MAX}つまで）。使えるもの: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version}。${TOOL_LIBS[n].use}）`).join(" / ")}
   - lab-libs に書いていないライブラリは読み込まれない。一覧にないライブラリを <script src> で読み込んだり、コードに書き写したりしない
   - 一覧にないライブラリがあれば明らかに良くなったときは、ツールの HTML の最後に <script type="application/json" id="lab-lib-wish">[{"name":"ライブラリの名前","purpose":"何に使いたかったか"}]</script> を添える（3つまで。使えるようにするかは運営者が決める）。そのツールは、一覧のライブラリか、ライブラリなしで作る
-  - ライブラリなしで十分に作れるものに、無理に使わない`;
+  - ライブラリなしで十分に作れるものに、無理に使わない
+${PHYSICS_RULE}`;
 
 export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false, shared = false, api: ToolApiSpec[] | null = null, record = false): string {
   return `守ること:
