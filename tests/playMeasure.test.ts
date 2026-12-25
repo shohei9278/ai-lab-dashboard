@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
 import { PLAY_CORE_DESIGN, devRequestText } from "../src/lib/loop";
-import { MEASURE_RULE, judgeMeasure, measurePlan, measurePlay, measureScriptOf, measureVersion, parseMeasureScript, saveMeasureScript, versionMeasure, type MeasureScript, type RunResult, type Score } from "../src/lib/playMeasure";
+import { MEASURE_RULE, judgeMeasure, playOnce, measurePlan, measurePlay, measureScriptOf, measureVersion, parseMeasureScript, saveMeasureScript, versionMeasure, type MeasureScript, type RunResult, type Score } from "../src/lib/playMeasure";
 import { lookToRoutine } from "../src/lib/toolRoutine";
 import { takeMeasureScript } from "../lp-site/src/lp/htmlDom";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -46,6 +46,9 @@ test("合否（腕を競う）: 遊び方で分かれる・乱数で変わらな
   assert.equal(byKey(none).result, false);
   assert.match(none[0].detail, /2回、結果の数（labScore）が来なかった（r0: 「投げる」が見つかりませんでした）/);
   assert.equal(byKey(none).wait, false);
+  // 数のない結果（labScore(null)）は、腕を競う型では足りない（測れなかったにしない。PR #552 の ai-review の指摘）
+  const noNum = judgeMeasure(SKILL, [run(0, 1, sc(null, { item: "x" })), run(1, 1, sc(null)), run(2, 1, sc(null)), run(0, 2, sc(null))]);
+  assert.deepEqual([byKey(noNum).skill, byKey(noNum)["luck-free"]], [false, false]);
 });
 
 test("合否（運試し・まったり・診断）: 型ごとの楽しさで見る。運で変わるのは良いこと", () => {
@@ -60,9 +63,14 @@ test("合否（運試し・まったり・診断）: 型ごとの楽しさで見
   const chill = judgeMeasure(C, [run(0, 1, sc(null, { item: "ルビー" }), { responds: [0.2, 0.1] }), run(0, 2, sc(null, { item: "真珠" })), run(0, 3, sc(null, { item: "ルビー" }))]);
   assert.deepEqual(byKey(chill), { result: true, wait: true, vary: true, respond: true });
   assert.equal(byKey(judgeMeasure(C, [run(0, 1, sc(null, { item: "a" }), { responds: [0, 0.001, 0.2] })])).respond, false);
+  // まったりは出た物の種類で見る。数だけ変わっても、出る物が同じなら×。出た物がなければ×（PR #552 の ai-review の指摘）
+  assert.equal(byKey(judgeMeasure(C, [run(0, 1, sc(1, { item: "石" })), run(0, 2, sc(2, { item: "石" })), run(0, 3, sc(3, { item: "石" }))])).vary, false);
+  assert.equal(byKey(judgeMeasure(C, [run(0, 1, sc(1)), run(0, 2, sc(2)), run(0, 3, sc(3))])).vary, false);
   const G: MeasureScript = { ...SKILL, kind: "guess" };
-  const guess = judgeMeasure(G, [run(0, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(1, 1, sc(null, { item: "犬タイプ" })), run(2, 1, sc(null, { item: "猫タイプ" })), run(0, 2, sc(null, { item: "猫タイプ" }))]);
+  const guess = judgeMeasure(G, [run(0, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(1, 1, sc(null, { item: "犬タイプ" }), { shared: true }), run(2, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(0, 2, sc(null, { item: "猫タイプ" }))]);
   assert.deepEqual(byKey(guess), { result: true, wait: true, vary: true, share: true });
+  // 一部の結果でしか一文が出ないものは×
+  assert.equal(byKey(judgeMeasure(G, [run(0, 1, sc(null, { item: "a" }), { shared: true }), run(1, 1, sc(null, { item: "b" })), run(2, 1, sc(null, { item: "a" }), { shared: true })])).share, false);
 });
 
 // 本物の Chromium で遊ばせる（試しのツール3つ）
@@ -90,6 +98,17 @@ test("本物の Chromium: 腕で決まるツールは通り、乱数で決まる
   assert.equal(byKey(luck.checks).wait, true);
   const silent = await measurePlay(`<button>押す</button>`, { fonts: false }, { kind: "luck", mix: [], runs: [{ name: "押す", steps: [click("押す") as never] }] });
   assert.equal(byKey(silent.checks).result, false);
+  // ツールは囲い（sandbox）の中で動き、測る側の記録に触れない・外へ通信できない（PR #552 の ai-review の指摘）
+  const sneaky = `<button>押す</button><p id="o"></p><script>document.querySelector("button").onclick=function(){var o=document.getElementById("o");
+try{parent.__m.push({k:"score",d:{v:999},at:Date.now()});o.textContent+="入れた"}catch(e){o.textContent+="触れない"}
+fetch("https://example.com/").then(function(){o.textContent+="通信できた"},function(){o.textContent+="通信できない"})}</script>`;
+  const r = await playOnce(sneaky, { fonts: false }, [click("押す") as never], 1, { index: 0, name: "押す" });
+  assert.equal(r.result, null, "測る側の記録に偽の数を入れられない");
+  // 実時間で打ち切る（止めた時計を待ち続けるツールでも返る）
+  // 押したあとのタイマーで固まる（時計を進める呼び出しが返らない）
+  const hang = `<button>押す</button><script>document.querySelector("button").onclick=function(){setTimeout(function(){for(;;){}},100)}</script>`;
+  const h = await playOnce(hang, { fonts: false }, [click("押す") as never], 1, { index: 0, name: "押す", realMs: 8000 });
+  assert.match(h.error ?? "", /時間内に終わらなかった（実時間8秒）/);
 });
 
 const addSpread = (html: string) => {
@@ -144,6 +163,11 @@ test("直し: 物差しで足りない所は、見た目の直しと一緒に1�
     const ins = (JSON.parse(row.payload) as { instruction: string }).instruction;
     assert.match(ins, /遊びの物差しの直し（.*遊びの中身・ルール・結果の出し方を直してよい/);
     assert.doesNotMatch(ins, /遊びの中身・ルール・操作を変えず/);
+    // 見た目と遊びの両方を返すときは、物差しの直しに要る変更だけを例外として認めると書く（PR #552 の ai-review の指摘）
+    const id2 = addSpread(SKILL_TOOL);
+    assert.equal(lookToRoutine(id2, ["場面が小さい"], ["遊びの物差し（腕を競う）の「失敗が起きる」が足りない: …"]), true);
+    const ins2 = (JSON.parse((db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev'").get(id2) as { payload: string }).payload) as { instruction: string }).instruction;
+    assert.match(ins2, /1\. 場面が小さい[\s\S]*遊びの物差しの直し[\s\S]*遊びの物差しの直しに要る変更だけは、遊びの中身・ルールを変えてかまいません/);
   } finally {
     names.forEach((n, i) => { if (keep[i] === undefined) delete process.env[n]; else process.env[n] = keep[i]; });
     saveSettings({ toolRoutineFixHeld: s.toolRoutineFixHeld, killSwitch: s.killSwitch });

@@ -32,6 +32,9 @@ export const LUCK_WAIT_MIN_MS = 500;
 export const SAME_TOLERANCE = 0.01;
 export const SKILL_DISTINCT = 3;
 const RESPOND_DIFF = 0.004;
+// 実時間の上限（ツールが止めた時計を待ち続けるなどで返らないときも、公開前の流れを止めない。PR #552 の ai-review の指摘）
+export const RUN_REAL_MS = 90_000;
+export const MEASURE_REAL_MS = 10 * 60_000;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isKind = (v: unknown): v is MeasureKind => typeof v === "string" && (MEASURE_KINDS as string[]).includes(v);
@@ -78,19 +81,31 @@ export type Score = { v: number | null; fail: boolean; item?: string; rare?: num
 export type RunResult = { index: number; run: string; seed: number; scores: Score[]; result: Score | null; waitMs: number | null; responds: number[]; shared: boolean; error?: string; skipped?: boolean };
 export type ToolEnv = { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles };
 
-const HOST = `<!doctype html><meta charset="utf-8"><style>*{margin:0}html,body{width:375px;height:812px;overflow:hidden}iframe{width:375px;height:812px;border:0}</style><iframe id="f"></iframe><script>
+const HOST = `<!doctype html><meta charset="utf-8"><style>*{margin:0}html,body{width:375px;height:812px;overflow:hidden}iframe{width:375px;height:812px;border:0}</style><iframe id="f" sandbox="allow-scripts allow-downloads"></iframe><script>
 window.__m=[];addEventListener("message",function(e){var f=document.getElementById("f");if(!f||e.source!==f.contentWindow||!e.data)return;var d=e.data;
 if(d.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}
-if(d.__lab==="score"||d.__lab==="share-text"){window.__m.push({k:d.__lab,d:{v:d.v,fail:d.fail,item:d.item,rare:d.rare,better:d.better},at:Date.now()});return}
+if(d.__lab==="score"||d.__lab==="share-text"){window.__m.push({k:d.__lab,d:{v:d.v,fail:d.fail,item:d.item,rare:d.rare,better:d.better,text:d.text},at:Date.now()});return}
 if((d.__lab==="ai-ask"||d.__lab==="shared"||d.__lab==="api")&&e.ports[0]){e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()}});
 </script>`;
 
-export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], seed: number, o: { index: number; name: string; watchResponse?: boolean }): Promise<RunResult> {
+export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], seed: number, o: { index: number; name: string; watchResponse?: boolean; realMs?: number }): Promise<RunResult> {
   const out: RunResult = { index: o.index, run: o.name, seed, scores: [], result: null, waitMs: null, responds: [], shared: false };
   const browser = await launch();
   if (typeof browser === "string") return { ...out, error: browser, skipped: true };
+  // 実時間で打ち切る（止めた時計を進める呼び出しが返らないときも、ブラウザを閉じて先へ進む）
+  let timedOut = false;
+  const watchdog = setTimeout(() => { timedOut = true; void browser.close().catch(() => undefined); }, o.realMs ?? RUN_REAL_MS);
   try {
     const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "ja-JP", hasTouch: true });
+    // 外への通信は止める（素材の置き場と、文字の形の読み込みだけ通す。公開サイトの枠の決まりと同じく、ツールは外とつながない。PR #552 の ai-review の指摘）
+    const allowed = new Set([...Object.values(env.images ?? {}), ...Object.values(env.files ?? {})].flatMap((u) => { try { return [new URL(u).origin]; } catch { return []; } }));
+    await ctx.route("**/*", (route) => {
+      const u = route.request().url();
+      if (u.startsWith("data:") || u.startsWith("blob:") || u.startsWith("about:")) return route.continue();
+      let origin = "";
+      try { origin = new URL(u).origin; } catch {}
+      return allowed.has(origin) || origin === "https://fonts.googleapis.com" || origin === "https://fonts.gstatic.com" ? route.continue() : route.abort();
+    });
     const page = await ctx.newPage();
     // 時計は止めて、こちらで進める（端末の速さに左右されない・同じ操作なら同じ時間）
     const t0 = Date.parse(`${new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)}T12:00:00+09:00`);
@@ -107,28 +122,30 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
     const tick = (ms: number) => page.clock.runFor(ms);
     const shot = () => page.locator("#f").screenshot({ type: "png" });
     let lastInput = 0;
+    const now = () => page.evaluate(() => Date.now());
     for (const s of steps) {
       if (s.do === "wait") { await tick(s.ms ?? 800); continue; }
       const el = await find(frame, s, 1500, tick);
       if (!el) return { ...out, ...(await collect(page, out, lastInput)), error: `「${s.target}」が見つかりませんでした` };
       const before = o.watchResponse ? await shot() : null;
-      if (s.do === "fill") await el.fill(s.value ?? "", { timeout: 2000 });
-      else if (s.do === "click") await el.click({ timeout: 2000 });
-      else await drag(page, frame, el, s, tick);
+      // 待ち時間の起点は、操作を入れた時刻（画面の変化を見るための待ちは含めない。PR #552 の ai-review の指摘）
+      if (s.do === "fill") { lastInput = await now(); await el.fill(s.value ?? "", { timeout: 2000 }); }
+      else if (s.do === "click") { lastInput = await now(); await el.click({ timeout: 2000 }); }
+      else lastInput = await drag(page, frame, el, s, tick);
       await tick(250);
-      lastInput = await page.evaluate(() => Date.now());
       if (before) out.responds.push(await diffRatio(page, before, await shot()));
     }
     // 最後の操作のあと、結果が来るまで（来たあとは少しだけ）時計を進める
-    for (let waited = 0; waited < RESULT_WAIT_MS; waited += 100) {
+    for (let waited = (await now()) - lastInput; waited < RESULT_WAIT_MS; waited += 100) {
       await tick(100);
       const got = await page.evaluate((t) => (window as unknown as { __m: { k: string; at: number }[] }).__m.some((m) => m.k === "score" && m.at >= t), lastInput);
       if (got) { await tick(300); break; }
     }
     return { ...out, ...(await collect(page, out, lastInput)) };
   } catch (e) {
-    return { ...out, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) };
+    return { ...out, error: timedOut ? `時間内に終わらなかった（実時間${Math.round((o.realMs ?? RUN_REAL_MS) / 1000)}秒）` : (e instanceof Error ? e.message : String(e)).slice(0, 200) };
   } finally {
+    clearTimeout(watchdog);
     await browser.close().catch(() => undefined);
   }
 }
@@ -139,13 +156,14 @@ async function collect(page: Page, out: RunResult, lastInput: number): Promise<P
     v: typeof x.d.v === "number" ? x.d.v : null, fail: x.d.fail === true, at: x.at,
     ...(typeof x.d.item === "string" ? { item: x.d.item } : {}), ...(typeof x.d.rare === "number" ? { rare: x.d.rare } : {}), ...(x.d.better === "low" ? { better: "low" as const } : {}),
   }));
-  const after = scores.filter((s) => s.at >= lastInput);
-  // その回の結果は、最後に知らせた数（途中の数を何度も知らせるゲームもあるため）
-  const result = scores.at(-1) ?? null;
-  return { scores, result, waitMs: after.length ? after[0].at - lastInput : null, shared: out.shared || m.some((x) => x.k === "share-text") };
+  // その回の結果は、最後の操作から RESULT_WAIT_MS 以内に来た最初の数。待ち時間も同じ数から測る（途中経過の数・遅れて来た数を結果にしない。PR #552 の ai-review の指摘）
+  const result = scores.find((s) => s.at >= lastInput && s.at - lastInput <= RESULT_WAIT_MS) ?? null;
+  // 結果の一文は、結果が出たあと（最後の操作のあと）に、空でない文が出たときだけ数える（始めの画面の紹介文などは数えない）
+  const shared = !!result && m.some((x) => x.k === "share-text" && x.at >= lastInput && typeof x.d.text === "string" && x.d.text.trim().length > 0);
+  return { scores, result, waitMs: result ? result.at - lastInput : null, shared: out.shared || shared };
 }
 
-async function drag(page: Page, frame: Frame, el: Awaited<ReturnType<typeof find>>, s: PlayStep, tick: (ms: number) => Promise<void>) {
+async function drag(page: Page, frame: Frame, el: Awaited<ReturnType<typeof find>>, s: PlayStep, tick: (ms: number) => Promise<void>): Promise<number> {
   void frame;
   await el!.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => undefined);
   const box = await el!.boundingBox();
@@ -161,7 +179,9 @@ async function drag(page: Page, frame: Frame, el: Awaited<ReturnType<typeof find
     await page.mouse.move(sx + (ex - sx) * t, sy + (ey - sy) * t);
     await tick(900 / n);
   }
+  const at = await page.evaluate(() => Date.now());
   await page.mouse.up();
+  return at;
 }
 
 // 2枚の画面の、はっきり色が変わった点の割合（0〜1）
@@ -215,16 +235,22 @@ export function judgeMeasure(s: MeasureScript, runs: RunResult[]): Check[] {
     const vals = base.map((r) => r.result?.v).filter((v): v is number => typeof v === "number");
     const distinct = new Set(vals.map((v) => Math.round(v * 1000) / 1000)).size;
     const need = Math.min(SKILL_DISTINCT, s.runs.length);
-    checks.push({ key: "skill", label: "腕で変わる", ok: vals.length < 2 ? null : distinct >= need, detail: `遊び方を変えた${base.length}回の結果: ${base.map((r) => `${r.run} ${fmt(r.result)}`).join("・")}（${need}通り以上に分かれるか）` });
+    // 結果は来たのに数がない（labScore(null)）ときは、測れなかったではなく足りないとする（腕を競う型は数が要る。PR #552 の ai-review の指摘）
+    const noNumber = base.some((r) => r.result && typeof r.result.v !== "number");
+    checks.push({ key: "skill", label: "腕で変わる", ok: noNumber ? false : vals.length < 2 ? null : distinct >= need, detail: `遊び方を変えた${base.length}回の結果: ${base.map((r) => `${r.run} ${fmt(r.result)}`).join("・")}（${need}通り以上に分かれるか）` });
     const [a, b] = [seeded.find((r) => r.seed === 1)?.result?.v, seeded.find((r) => r.seed !== 1)?.result?.v];
-    checks.push({ key: "luck-free", label: "運で決まらない", ok: typeof a === "number" && typeof b === "number" ? near(a, b) : null, detail: `同じ遊び方（${s.runs[0].name}）で乱数だけ変えた2回: ${fmt(seeded.find((r) => r.seed === 1)?.result ?? null)} と ${fmt(seeded.find((r) => r.seed !== 1)?.result ?? null)}（ずれ${SAME_TOLERANCE * 100}％まで）` });
+    const seededNoNumber = seeded.some((r) => r.result && typeof r.result.v !== "number");
+    checks.push({ key: "luck-free", label: "運で決まらない", ok: seededNoNumber ? false : typeof a === "number" && typeof b === "number" ? near(a, b) : null, detail: `同じ遊び方（${s.runs[0].name}）で乱数だけ変えた2回: ${fmt(seeded.find((r) => r.seed === 1)?.result ?? null)} と ${fmt(seeded.find((r) => r.seed !== 1)?.result ?? null)}（ずれ${SAME_TOLERANCE * 100}％まで）` });
     const low = base.some((r) => r.result?.better === "low");
     const fail = base.some((r) => r.result?.fail) || (vals.length >= 2 && (low ? Math.max(...vals) >= 2 * Math.min(...vals) : Math.min(...vals) <= Math.max(...vals) / 2));
     checks.push({ key: "fail", label: "失敗が起きる", ok: vals.length < 2 && !base.some((r) => r.result?.fail) ? null : fail, detail: fail ? "失敗の回か、いちばん良い回の半分以下の回があった" : "どの遊び方でも、失敗も大きな差も出なかった（下手に遊んでも結果が良すぎる）" });
   }
   if (s.kind === "luck" || s.kind === "chill") {
-    const outs = new Set(seeded.map((r) => outcome(r.result)).filter(Boolean));
-    checks.push({ key: "vary", label: s.kind === "luck" ? "引くたびに結果が変わる" : "何が出るかが変わる", ok: seeded.filter((r) => r.result).length < 2 ? null : outs.size >= 2, detail: `同じ遊び方で乱数を変えた${seeded.length}回: ${seeded.map((r) => fmt(r.result)).join("・")}` });
+    // まったりは、出た物（item）の種類だけで見る（数だけ変わっても、出る物が同じなら変わっていない。PR #552 の ai-review の指摘）
+    const key = (r: RunResult) => (s.kind === "chill" ? (r.result?.item ?? "").trim() : outcome(r.result));
+    const outs = new Set(seeded.map(key).filter(Boolean));
+    const noItem = s.kind === "chill" && seeded.some((r) => r.result && !(r.result.item ?? "").trim());
+    checks.push({ key: "vary", label: s.kind === "luck" ? "引くたびに結果が変わる" : "何が出るかが変わる", ok: noItem ? false : seeded.filter((r) => r.result).length < 2 ? null : outs.size >= 2, detail: `${noItem ? "出た物（labScore の item）が書かれていない回があった。" : ""}同じ遊び方で乱数を変えた${seeded.length}回: ${seeded.map((r) => fmt(r.result)).join("・")}` });
   }
   if (s.kind === "chill") {
     const rs = runs.flatMap((r) => r.responds);
@@ -234,8 +260,10 @@ export function judgeMeasure(s: MeasureScript, runs: RunResult[]): Check[] {
   if (s.kind === "guess") {
     const outs = new Set(base.map((r) => outcome(r.result)).filter(Boolean));
     checks.push({ key: "vary", label: "答えで結果が変わる", ok: base.filter((r) => r.result).length < 2 ? null : outs.size >= 2, detail: `答え方を変えた${base.length}回の結果: ${base.map((r) => `${r.run} ${fmt(r.result)}`).join("・")}` });
-    const shared = runs.some((r) => r.shared);
-    checks.push({ key: "share", label: "結果を人に見せられる", ok: shared, detail: shared ? "結果の一文（labShare）が出た" : "結果の一文（labShare）が出なかった" });
+    // 結果が出た回のどれでも、結果のあとに空でない一文（labShare）が出ていること（一部の結果でしか出ないものは足りない）
+    const withResult = base.filter((r) => r.result);
+    const sharedN = withResult.filter((r) => r.shared).length;
+    checks.push({ key: "share", label: "結果を人に見せられる", ok: withResult.length ? sharedN === withResult.length : null, detail: `結果が出た${withResult.length}回のうち${sharedN}回で、結果のあとに結果の一文（labShare）が出た` });
   }
   return checks;
 }
@@ -245,10 +273,13 @@ export function measureIssues(r: Pick<MeasureResult, "kind" | "checks">): string
 }
 
 // 1つの版を測る。測る用の台本がなければ null（「広がる」のゲームでは、測れなかったことを指摘にする）
-export async function measurePlay(html: string, env: ToolEnv, s: MeasureScript, o: { play?: typeof playOnce } = {}): Promise<MeasureResult> {
+export async function measurePlay(html: string, env: ToolEnv, s: MeasureScript, o: { play?: typeof playOnce; realMs?: number } = {}): Promise<MeasureResult> {
   const play = o.play ?? playOnce;
   const runs: RunResult[] = [];
+  const deadline = Date.now() + (o.realMs ?? MEASURE_REAL_MS);
   for (const p of measurePlan(s)) {
+    // 全体の実時間の上限を過ぎたら、残りは遊ばせない（測れた分で見る）
+    if (Date.now() > deadline) break;
     const r = s.runs[p.run];
     runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse }));
   }

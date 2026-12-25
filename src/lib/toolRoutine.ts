@@ -236,7 +236,9 @@ export function lookToRoutine(projectId: number, look: string[], measure: string
   if (!p || p.kind !== "tool" || (!look.length && !measure.length) || !s.toolRoutineFixHeld || s.killSwitch || !toolRoutineConfigured() || lookReturned(projectId)) return false;
   if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind = 'dev'").get(projectId)) return false;
   const what = [look.length ? "見た目" : "", measure.length ? "遊び" : ""].filter(Boolean).join("と");
-  const instruction = `チェックは通りました。公開の前に、次だけを直してください。\n\n${[look.length ? lookInstruction(look) : "", measure.length ? measureInstruction(measure) : ""].filter(Boolean).join("\n\n")}`;
+  // 両方あるときは、見た目の直しでは遊びの中身を変えないが、物差しの直しに要る変更だけは例外として変えてよい、と書く（PR #552 の ai-review の指摘）
+  const both = look.length && measure.length ? "\n\n（見た目の直しでは遊びの中身を変えません。ただし、遊びの物差しの直しに要る変更だけは、遊びの中身・ルールを変えてかまいません）" : "";
+  const instruction = `チェックは通りました。公開の前に、次だけを直してください。\n\n${[look.length ? lookInstruction(look) : "", measure.length ? measureInstruction(measure) : ""].filter(Boolean).join("\n\n")}${both}`;
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, lp_version) VALUES (?, 'dev', ?, ?, ?, (SELECT lp_version FROM projects WHERE id = ?))").run(
     projectId, `「${p.title}」のツールの${what}を、公開の前によくする`,
     `チェックは通りましたが、${look.length ? "遊んでいる画面の見た目が目安に" : ""}${look.length && measure.length ? "、" : ""}${measure.length ? "遊びの物差しの線に" : ""}足りなかったので、クラウドの Claude Code（ルーティン）に1回だけ直してもらいます。直したら、見た目では止めずに公開に進みます。`,
