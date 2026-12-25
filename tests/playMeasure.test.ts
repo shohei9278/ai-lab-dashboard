@@ -153,6 +153,15 @@ fetch("https://example.com/").then(function(){o.textContent+="通信できた"},
   // 前の操作の数が、最後の操作と同じ時刻に届いても、結果にしない（PR #552 の ai-review の指摘）
   const prev = `<button>準備</button><button>本番</button><script>document.querySelectorAll("button")[0].onclick=function(){setTimeout(function(){window.labScore(1)},250)}</script>`;
   assert.equal((await playOnce(prev, { fonts: false }, [click("準備") as never, click("本番") as never], 1, { index: 0, name: "前の数" })).result, null);
+  // WebRTC は測る間は使えない（PR #552 の ai-review の指摘）
+  const rtc = `<button>押す</button><script>document.querySelector("button").onclick=function(){window.labScore(null,{item:typeof RTCPeerConnection})}</script>`;
+  assert.equal((await playOnce(rtc, { fonts: false }, [click("押す") as never], 1, { index: 0, name: "rtc" })).result?.item, "undefined");
+  // なぞっている途中で決まった結果も、結果にする（ドラッグは押してから離すまでで1つの操作。PR #552 の ai-review の指摘）
+  const swipe = `<div id="pad" style="width:300px;height:300px;background:#eee;touch-action:none"></div><script>var done=false;var p=document.getElementById("pad");
+p.onpointermove=function(e){if(!done&&e.buttons&&e.offsetX>200){done=true;window.labScore(42)}}</script>`;
+  const sw = await playOnce(swipe, { fonts: false }, [{ do: "drag", target: "#pad", dx: 0.8, dy: 0, from: [0.1, 0.5] } as never], 1, { index: 0, name: "なぞる" });
+  assert.equal(sw.result?.v, 42);
+  assert.equal(sw.waitMs, 0);
   // 実時間の期限は、ブラウザを開くところからかかる（ごく短い期限なら、すぐに返る）
   const t0 = Date.now();
   const quick = await playOnce(SKILL_TOOL, { fonts: false }, [click("投げる") as never], 1, { index: 0, name: "短い期限", realMs: 50 });

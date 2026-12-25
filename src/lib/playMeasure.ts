@@ -107,6 +107,7 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
   let browser: Browser | null = null;
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const start = Date.now();
   const late = new Promise<RunResult>((ok) => { timer = setTimeout(() => { timedOut = true; if (browser) void browser.close().catch(() => undefined); ok({ ...out, error: `時間内に終わらなかった（実時間${Math.round(ms / 1000)}秒）` }); }, ms); });
   const work = (async (): Promise<RunResult> => {
     const b = await launch();
@@ -119,8 +120,11 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
     return await Promise.race([work, late]);
   } finally {
     clearTimeout(timer);
+    // ふだんは、同じ期限の中でブラウザを閉じ終えるまで待つ（次の回と重ならないように）。期限を過ぎたときだけ、待たずに返す（PR #552 の ai-review の指摘）
     const b = browser as Browser | null;
-    if (b) void b.close().catch(() => undefined);
+    const left = ms - (Date.now() - start);
+    if (b && !timedOut && left > 0) await Promise.race([b.close().catch(() => undefined), new Promise((ok) => setTimeout(ok, left))]);
+    else if (b) void b.close().catch(() => undefined);
   }
 }
 
@@ -140,6 +144,12 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
       return route.fulfill({ response: res });
     });
     await ctx.routeWebSocket(/.*/, (ws) => ws.close());
+    // WebRTC は、上の通信の止め方では捕まえられないので、測る間は枠の中から消す（PR #552 の ai-review の指摘）
+    await ctx.addInitScript(() => {
+      for (const k of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCSessionDescription", "RTCIceCandidate"]) {
+        try { Object.defineProperty(window, k, { value: undefined, configurable: false, writable: false }); } catch { /* 消せなければそのまま */ }
+      }
+    });
     const page = await ctx.newPage();
     // 時計は止めて、こちらで進める（端末の速さに左右されない・同じ操作なら同じ時間）
     const t0 = Date.parse(`${new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)}T12:00:00+09:00`);
@@ -158,6 +168,7 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
     let lastInput = 0;
     // 最後の操作の前に受け取っていた記録の数（同じ時刻に届いた前の操作の数を、結果にしない。PR #552 の ai-review の指摘）
     let lastPos = 0;
+    let inputStart = 0;
     const now = () => page.evaluate(() => Date.now());
     const mark = async () => { lastPos = await page.evaluate(() => (window as unknown as { __m: unknown[] }).__m.length); return now(); };
     for (const s of steps) {
@@ -167,9 +178,14 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
       if (!el) return { ...out, ...(await collect(page, out, lastInput, lastPos)), result: null, waitMs: null, shared: false, error: `「${s.target}」が見つかりませんでした` };
       const before = o.watchResponse ? await shot() : null;
       // 待ち時間の起点は、操作を入れた時刻（画面の変化を見るための待ちは含めない。PR #552 の ai-review の指摘）
-      if (s.do === "fill") { lastInput = await mark(); await el.fill(s.value ?? "", { timeout: 2000 }); }
-      else if (s.do === "click") { lastInput = await mark(); await el.click({ timeout: 2000 }); }
-      else { lastPos = await page.evaluate(() => (window as unknown as { __m: unknown[] }).__m.length); lastInput = await drag(page, frame, el, s, tick); }
+      if (s.do === "fill") { lastInput = inputStart = await mark(); await el.fill(s.value ?? "", { timeout: 2000 }); }
+      else if (s.do === "click") { lastInput = inputStart = await mark(); await el.click({ timeout: 2000 }); }
+      else {
+        // ドラッグは、押してから離すまでを1つの操作として扱う（なぞっている途中で決まった結果も、結果にする。PR #552 の ai-review の指摘）
+        lastPos = await page.evaluate(() => (window as unknown as { __m: unknown[] }).__m.length);
+        inputStart = await now();
+        lastInput = await drag(page, frame, el, s, tick);
+      }
       await tick(250);
       if (before) out.responds.push(await diffRatio(page, before, await shot()));
     }
@@ -180,13 +196,13 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
       const st = await page.evaluate((pos) => { const m = (window as unknown as { __m: { k: string }[] }).__m; const i = m.findIndex((x, j) => j >= pos && x.k === "score"); return { score: i >= 0, share: i >= 0 && m.some((x, j) => j > i && x.k === "share-text") }; }, lastPos);
       if (st.score && (o.kind !== "guess" || st.share)) { await tick(300); break; }
     }
-    return { ...out, ...(await collect(page, out, lastInput, lastPos)) };
+    return { ...out, ...(await collect(page, out, lastInput, lastPos, inputStart)) };
   } catch (e) {
     return { ...out, error: timedOut() ? "時間内に終わらなかった" : (e instanceof Error ? e.message : String(e)).slice(0, 200) };
   }
 }
 
-async function collect(page: Page, out: RunResult, lastInput: number, lastPos = 0): Promise<Pick<RunResult, "scores" | "result" | "waitMs" | "shared">> {
+async function collect(page: Page, out: RunResult, lastInput: number, lastPos = 0, inputStart = lastInput): Promise<Pick<RunResult, "scores" | "result" | "waitMs" | "shared">> {
   const m = await page.evaluate(() => (window as unknown as { __m: { k: string; d: Record<string, unknown>; at: number }[] }).__m).catch(() => []);
   const idx = new Map<Score, number>();
   const scores: Score[] = m.flatMap((x, i) => (x.k === "score" ? [{ x, i }] : [])).map(({ x, i }) => { const sc: Score = {
@@ -194,11 +210,12 @@ async function collect(page: Page, out: RunResult, lastInput: number, lastPos = 
     ...(typeof x.d.item === "string" ? { item: x.d.item } : {}), ...(typeof x.d.rare === "number" ? { rare: x.d.rare } : {}), ...(x.d.better === "low" ? { better: "low" as const } : {}),
   }; idx.set(sc, i); return sc; });
   // その回の結果は、最後の操作から RESULT_WAIT_MS 以内に来た最初の数。待ち時間も同じ数から測る（途中経過の数・遅れて来た数を結果にしない。PR #552 の ai-review の指摘）
-  const result = scores.find((s) => idx.get(s)! >= lastPos && s.at >= lastInput && s.at - lastInput <= RESULT_WAIT_MS) ?? null;
+  const result = scores.find((s) => idx.get(s)! >= lastPos && s.at >= Math.min(inputStart, lastInput) && s.at - lastInput <= RESULT_WAIT_MS) ?? null;
   // 結果の一文は、採用した結果の数より後に届いた、空でない文だけを数える（受け取った順で見る。始めの画面の紹介文・結果の前の案内文は数えない。PR #552 の ai-review の指摘）
   const after = result ? idx.get(result)! : Infinity;
-  const shared = !!result && m.some((x, i) => i > after && x.k === "share-text" && typeof x.d.text === "string" && x.d.text.trim().length > 0);
-  return { scores, result, waitMs: result ? result.at - lastInput : null, shared: out.shared || shared };
+  // 一文も、結果と同じ期限（最後の操作から RESULT_WAIT_MS）の中に届いたものだけ（台本の終わりの wait の長さで合否が変わらないように。PR #552 の ai-review の指摘）
+  const shared = !!result && m.some((x, i) => i > after && x.k === "share-text" && x.at - lastInput <= RESULT_WAIT_MS && typeof x.d.text === "string" && x.d.text.trim().length > 0);
+  return { scores, result, waitMs: result ? Math.max(0, result.at - lastInput) : null, shared: out.shared || shared };
 }
 
 async function drag(page: Page, frame: Frame, el: Awaited<ReturnType<typeof find>>, s: PlayStep, tick: (ms: number) => Promise<void>): Promise<number> {
@@ -242,7 +259,8 @@ export function measurePlan(s: MeasureScript): Plan[] {
   const all: Plan[] = s.runs.map((_, i) => ({ run: i, seed: 1, watchResponse: watch }));
   // 同じ遊び方を、乱数の種だけ変えて遊ぶ（腕・診断: 運で変わらないか / 運試し・まったり: ちゃんと変わるか）
   const seeds = s.kind === "luck" ? [2, 3, 4, 5, 6] : s.kind === "chill" ? [2, 3] : [2];
-  return [...all, ...seeds.map((seed) => ({ run: 0, seed, watchResponse: false }))].slice(0, 12);
+  // まったりは、乱数を変えた回でも画面の応えを見る（PR #552 の ai-review の指摘）
+  return [...all, ...seeds.map((seed) => ({ run: 0, seed, watchResponse: watch }))].slice(0, 12);
 }
 
 // ---- 合否 ----
