@@ -87,7 +87,7 @@ export default async function GameRefsPage() {
                     const view = playView(r);
                     return (
                       <>
-                        {owner && view.state && <p className="text-[11px] text-muted">{view.state}</p>}
+                        {owner && view.state && <p className="text-[11px] text-muted [overflow-wrap:anywhere]">{view.state}</p>}
                         {play && (
                           <details className="text-xs">
                             <summary className="cursor-pointer text-ink-2">{view.old ? "前に読んだ遊びの作り" : "遊びの作り"}</summary>

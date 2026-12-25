@@ -27,6 +27,8 @@ test("依頼文: 点の高い3案まで磨き、守るのは誰向け・ねら�
   assert.match(text, /"brush":null（磨かない）または \{"before"/);
   assert.match(text, /磨いて前提が変わった項目は、点を付ける前に、手順2の確かめをやり直す/);
   assert.match(text, /磨いた版で、今ない仕組みが要るかを決め直し、missing を必ず書く/);
+  assert.match(text, /solution に磨いた遊び方を必ず書く/);
+  assert.match(text, /引き継げるのは磨かない案だけで、磨いた案は要らなくても null を書く/);
   assert.equal(WORK_MS, 90 * 60 * 1000); // 磨き込みで作業が長くなる
 });
 
@@ -38,12 +40,14 @@ test("結果: 磨いた案は fix に磨いた版を書き、problem は変え�
   // after がない
   assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: { ...BRUSH, after: "" }, fix: { title: "t" } })], picks: ["A"], oshi: [] }, ctx()), /brush.after/);
   // 磨く前の点がない・今ない仕組みを決め直していない（PR #542 の ai-review の指摘）
-  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t" } })], picks: ["A"], oshi: [] }, ctx()), /base_score に磨く前の案の点/);
-  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t" }, base_score: 5, missing: undefined })], picks: ["A"], oshi: [] }, ctx()), /missing に書いてください（要らなければ null）/);
+  // 題名だけの fix は断る（磨いた遊び方を solution に入れる）
+  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t" }, base_score: 5 })], picks: ["A"], oshi: [] }, ctx()), /磨いた遊び方を fix.solution に書いて/);
+  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t", solution: "s" } })], picks: ["A"], oshi: [] }, ctx()), /base_score に磨く前の案の点/);
+  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t", solution: "s" }, base_score: 5, missing: undefined })], picks: ["A"], oshi: [] }, ctx()), /missing に書いてください（要らなければ null）/);
   // 4案を磨いた
-  const four = ["A", "B", "C", "D"].map((l) => idea(l, { brush: BRUSH, fix: { title: `${l}2` }, base_score: 5 }));
+  const four = ["A", "B", "C", "D"].map((l) => idea(l, { brush: BRUSH, fix: { title: `${l}2`, solution: "s" }, base_score: 5 }));
   assert.throws(() => parseSelectResult({ ideas: four, picks: ["A"], oshi: [] }, ctx()), new RegExp(`${BRUSH_MAX}案まで`));
-  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t" }, base_score: 11 })], picks: ["A"], oshi: [] }, ctx()), /base_score は 1〜10/);
+  assert.throws(() => parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "t", solution: "s" }, base_score: 11 })], picks: ["A"], oshi: [] }, ctx()), /base_score は 1〜10/);
   const r = parseSelectResult({ ideas: [idea("A", { brush: BRUSH, fix: { title: "チキン1円玉", solution: "順番に入れて、あふれさせた人の負け" }, score: 8.4, base_score: 6.2 }), idea("B")], picks: ["A", "B"], oshi: [] }, ctx());
   const a = r.ideas.find((x) => x.label === "A")!;
   assert.deepEqual(a.brush, BRUSH);

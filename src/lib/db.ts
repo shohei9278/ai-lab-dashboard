@@ -1591,7 +1591,7 @@ const DEFAULTS: Settings = {
   toolRoutinePerDay: 6, // 11/28 に3から6にした（通常案件の新しいツールも全部ルーティンが作り、ルーティンが作ったツールの直しも頼むようにしたため。運営者が決めた）
   toolRoutineFixHeld: true,
   assetImagesAuto: true,
-  assetImagesPerProject: 20,
+  assetImagesPerProject: 30, // 12/25 に20から30にした（切り絵の人形の部品の絵の分。運営者が決めた。docs/design-graphics-assets.md）
   assetImagesPerDay: 40,
   practicePerDay: 1,
   playReadsPerDay: 2,

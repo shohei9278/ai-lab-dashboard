@@ -242,7 +242,7 @@ export function selectRequestText(j: SelectJob): string {
    - 材料6の「遊びの作りの棚」から、似た遊びで効いている作りを借りる（題材・絵・文・キャラクターは借りない。作りの考え方だけ）
    - 世界観・オチ・人に見せたくなる瞬間を足す。材料6の「運営者の磨き込みの手本」の進め方を参考にする
    - 遊び方・ルール・世界観は大きく変えてよい。守るのは「誰向け」「ねらい」と、案の芯の気持ち（problem に書いた、その人のどんな気持ちに刺さるか）だけ。problem は変えない
-   - 磨いた版は fix に書き（title・solution・deep_plan・hypothesis のうち変える項目）、brush に、元 → 後・借りた作り・なぜ面白くなるかを書く。base_score に元の案の点（必ず書く）、score に磨いた版の点を書く
+   - 磨いた版は fix に書き（solution に磨いた遊び方を必ず書く。title・deep_plan・hypothesis は変えるものだけ）、brush に、元 → 後・借りた作り・なぜ面白くなるかを書く。base_score に元の案の点（必ず書く）、score に磨いた版の点を書く
    - 磨いて前提が変わった項目は、点を付ける前に、手順2の確かめをやり直す（例: 遊び方を変えたなら似た作品・既にある案件との重なり、売りを変えたなら試作で出せるか）。やり直した結果を findings に書く
    - 磨いた版で、今ない仕組みが要るかを決め直し、missing を必ず書く（要らなければ null。磨いた案では、元の案の指定を引き継がない）
    - 磨いても良くならない案は、磨かずにそのまま（brush は null）。磨かない案でも、穴を直せば良くなるなら、今までどおり fix に直した値を書いてよい
@@ -280,7 +280,7 @@ ${brushText()}
 
 ## 出力
 次の形の JSON を、本文として POST する（調べた案だけ ideas に書く。picks と oshi の案は、必ず ideas にも書く）:
-{"ideas":[{"label":"A","score":1〜10の数,"reason":"付け直した点の理由（1〜2文）","findings":"調べて分かったこと（出典・計算の結果・試作で分かったこと）","fix":null または {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（直す項目だけ）,"check":"作る前に確かめること（なければ null）","brush":null（磨かない）または {"before":"元の遊び（1文）","after":"磨いた遊び（2〜3文）","borrowed":"借りた作り（棚の見本の番号と作り。なければ「なし」）","why":"なぜ面白くなるか"},"base_score":null または 元の案の点（磨いたとき）,"missing":null（要らない）または [{"what":"今ない仕組みで何が要るか","why":"ねらいにどう効くか","how":"どう作れば足りるか","human":"人の作業（なければ「なし」）"}]（書かなければ、元の案の指定のまま）}],"picks":["A"],"oshi":[{"label":"D","why":"運営者に見てほしい理由"}]}`;
+{"ideas":[{"label":"A","score":1〜10の数,"reason":"付け直した点の理由（1〜2文）","findings":"調べて分かったこと（出典・計算の結果・試作で分かったこと）","fix":null または {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（直す項目だけ）,"check":"作る前に確かめること（なければ null）","brush":null（磨かない）または {"before":"元の遊び（1文）","after":"磨いた遊び（2〜3文）","borrowed":"借りた作り（棚の見本の番号と作り。なければ「なし」）","why":"なぜ面白くなるか"},"base_score":null または 元の案の点（磨いたとき）,"missing":null（要らない）または [{"what":"今ない仕組みで何が要るか","why":"ねらいにどう効くか","how":"どう作れば足りるか","human":"人の作業（なければ「なし」）"}]（書かなければ、元の案の指定のまま。引き継げるのは磨かない案だけで、磨いた案は要らなくても null を書く）}],"picks":["A"],"oshi":[{"label":"D","why":"運営者に見てほしい理由"}]}`;
 }
 
 // ---- 受け取る ----
@@ -322,6 +322,8 @@ export function parseSelectResult(body: unknown, ctx: SelectCtx): SelectResult {
       brush = { before: str(b.before, TEXT_MAX.brush, `「${label}」の brush.before`), after: str(b.after, TEXT_MAX.brush, `「${label}」の brush.after`), borrowed: str(b.borrowed, TEXT_MAX.brush, `「${label}」の brush.borrowed`, false) || "なし", why: str(b.why, TEXT_MAX.brush, `「${label}」の brush.why`) };
       if (!fix || !Object.keys(fix).length) throw new Error(`「${label}」は brush を書いたので、磨いた版を fix に書いてください（title・solution・deep_plan・hypothesis のうち変える項目）`);
       if (fix.problem !== undefined) throw new Error(`「${label}」の磨き込みでは problem（芯の気持ち）を変えないでください`);
+      // 磨いた遊び方を、案の本文（solution）に必ず入れる（題名だけを変えると、磨いた遊び方が案件に入らない。PR #542 の「あとで直す」）
+      if (!fix.solution) throw new Error(`「${label}」は brush を書いたので、磨いた遊び方を fix.solution に書いてください`);
       // 磨く前の点は必ず書く（運営者が磨く前後を比べられるように。PR #542 の ai-review の指摘）
       if (typeof v.base_score !== "number") throw new Error(`「${label}」は brush を書いたので、base_score に磨く前の案の点（1〜10）を書いてください`);
       // 磨いた版で今ない仕組みを決め直す（書かないと、元の案の指定を引き継いで、要らない仕組み待ちになることがある。PR #542 の ai-review の指摘）

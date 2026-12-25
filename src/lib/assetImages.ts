@@ -40,13 +40,18 @@ images（要る画像。なければ空の配列）: 写真のような質感・
 - transparent: 背景を透明にするか（重ねて動かす部品・キャラクターは true）
 - prompt: 画像AIへの指示（英語。1枚に1つの主役。構図・目線・光・質感・画風をはっきり書く。画像どうしで光と画風をそろえる）
 - base: 元にする画像の name（表情違い・同じ物の別の状態など、そろえたいとき。同じ設計書で先に書いた画像か、人が用意した画像。自分と同じ name を書くと、今ある画像を元にした作り直し。なければ空の文字）
-実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない
+切り絵の人形にするとき（作り方を切り絵の人形にしたとき）:
+- まず全身の絵を1枚頼む（transparent: true。手足を体から少し離したポーズ。name は 人物（例: grandpa））
+- それを base にして、部品ごとの絵を transparent: true で頼む（name は 人物_部品。例: grandpa_head・grandpa_body・grandpa_arm_l・grandpa_arm_r・grandpa_leg_l・grandpa_leg_r・grandpa_hand_r）。prompt には「同じ人物・同じ絵柄の、その部品だけ」と書き、つなぎ目の側を少し長めに描かせる（重ねたとき継ぎ目が隠れる）
+- use に、部品の名前と、つなぎ目（首・肩・肘・腰・膝）が絵のどの辺にあるかを書く
+- 表情や持ち物を差し替えるなら、それも部品として頼む（例: grandpa_face_surprised）。背景は写真のような1枚絵（transparent: false）にすると、絵柄の人物が映える
 本物の景色（HDR）と、壁・床・地面・木・石・布などの写真の質感は、画像AIで作らず、Poly Haven（CC0・無料）から取れる。立体（three）の作品の写真らしさに効く。費用はかからず、画像AIの枚数の上限にも数えない（1つの設計書で頼める数には数える）
 - 書き方: prompt・size・transparent・base の代わりに stock: "polyhaven"・type・query を書く。kind は "asset"
 - type: "hdri"（景色。three の環境光と背景に使う。1k の .hdr。ツールでは window.labAssets.file("name") で中身を読む）か "texture"（質感の写真。1k の JPEG。window.labAssets.images.name で読む）
 - map（texture のときだけ。1枚に1つ）: "diff"（色）/ "nor_gl"（凹凸。three 向き）/ "rough"（ざらつき）/ "ao"（くぼみの陰）/ "arm"（陰・ざらつき・金属を1枚に）/ "disp"（高さ）。同じ質感の地図は、name を変えて同じ query で頼む
 - query: Poly Haven の素材の名前（例: brown_photostudio_02）か、英語の探す言葉（例: "night city"・"red brick wall"）
-例: {"name":"sky","kind":"asset","use":"夜の街の環境光と背景","stock":"polyhaven","type":"hdri","query":"night city"} / {"name":"wall_nor","kind":"asset","use":"れんがの壁の凹凸","stock":"polyhaven","type":"texture","map":"nor_gl","query":"red brick wall"}`;
+例: {"name":"sky","kind":"asset","use":"夜の街の環境光と背景","stock":"polyhaven","type":"hdri","query":"night city"} / {"name":"wall_nor","kind":"asset","use":"れんがの壁の凹凸","stock":"polyhaven","type":"texture","map":"nor_gl","query":"red brick wall"}
+実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない`;
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
 
