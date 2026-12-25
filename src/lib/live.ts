@@ -1,4 +1,5 @@
 import { routinesWorking } from "./toolRoutine";
+import { practicesWorking } from "./practice";
 import { SELECT_WORKING_TITLE, selectWorkingText, selectsWorking } from "./selectRoutine";
 import { HIDDEN, maskCallError, maskEventMessage, maskHandles } from "./viewer";
 import { db, getSettings, jstThisMonth } from "./db";
@@ -185,7 +186,9 @@ export function liveSnapshot({ guest = false } = {}) {
     // ダッシュボードの中で作っているものと、クラウドの Claude Code（ルーティン）が作っているもの（同じ案件が両方にあれば、中のほうを出す）
     building: [...buildingList(), ...routinesWorking().filter((r) => !buildingList().some((b) => b.id === r.id))].map((b) => ({ ...b, title: titles.get(b.id) ?? `#${b.id}` })),
     // クラウドの Claude Code（ルーティン「案を選ぶ」）が選んでいる間も出す（案件になる前の作業なので、building ではなくこちら）
-    activities: [...activitiesWithCalls(), ...selectsWorking().map((w) => ({ key: `select-${w.id}`, title: SELECT_WORKING_TITLE, since: w.since, steps: { "Claude Code（ルーティン）": selectWorkingText(w.count) }, models: ["claude-code"], room: "meeting" as const, doing: "アイデア会議の案を選ぶ", projectId: null }))],
+    activities: [...activitiesWithCalls(), ...selectsWorking().map((w) => ({ key: `select-${w.id}`, title: SELECT_WORKING_TITLE, since: w.since, steps: { "Claude Code（ルーティン）": selectWorkingText(w.count) }, models: ["claude-code"], room: "meeting" as const, doing: "アイデア会議の案を選ぶ", projectId: null })),
+      // 見た目の練習（練習の結果を入れている途中に本番が入れ替わらないよう、作業中として出す。practice.ts）
+      ...practicesWorking().map((w, i) => ({ key: `practice-${i}`, title: `見た目の練習「${w.name}」`, since: w.since, steps: { "Claude Code（ルーティン）": "お題の見本のページを作って、見本と見比べています" }, models: ["claude-code"], room: "dev" as const, doing: "見た目の練習", projectId: null }))],
     ideaBusy: ideaRunning(),
     numbers: {
       visitsToday: today.v, convToday: today.c, visitsTotal: total.v, convTotal: total.c,

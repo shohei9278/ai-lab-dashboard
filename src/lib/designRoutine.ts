@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { partsIndexText } from "./parts";
 import { GuardError } from "./ai";
 import { dataTokenSet } from "./dataRoutine";
 import { db, getSettings } from "./db";
@@ -92,7 +93,17 @@ ${system}
 ${user}
 
 ## クラウドで書くときに足すこと
-${designRoutineExtra(!j.comment, canStopDesign(j))}${ownAssetsText(j)}`;
+${designRoutineExtra(!j.comment, canStopDesign(j))}${ownAssetsText(j)}${partsText(j)}`;
+}
+
+// 部品集（見た目の練習で、運営者が合格にした作り方。parts.ts）。how で使う部品を選ぶとき、中身を読んで確かめられるようにする
+function partsText(j: DesignJob): string {
+  const t = partsIndexText(`\`GET $LAB_DASHBOARD_URL/api/design-jobs/${j.id}?file=part&name=名前\` で取れます`);
+  return t ? `
+
+## 部品集（見た目の練習で、写真の見本に届いた作り方）
+${t}
+- 設計書の「作り方（how）」で使う部品を選んだら、名前を書きます（作る側が中身を読んで、作品の作りに合わせて組み込みます）` : "";
 }
 
 // 運営者がこの案件に入れた画像（素材と見本）。名前と使い道だけで書かず、取って目で見てから書く（12/24。docs/design-tool-assets-2.md）
