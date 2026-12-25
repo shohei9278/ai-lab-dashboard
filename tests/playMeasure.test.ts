@@ -88,6 +88,9 @@ test("合否（運試し・まったり・診断）: 型ごとの楽しさで見
   // まったりは出た物の種類で見る。数だけ変わっても、出る物が同じなら×。出た物がなければ×（PR #552 の ai-review の指摘）
   assert.equal(byKey(judgeMeasure(C, [run(0, 1, sc(1, { item: "石" })), run(0, 2, sc(2, { item: "石" })), run(0, 3, sc(3, { item: "石" }))])).vary, false);
   assert.equal(byKey(judgeMeasure(C, [run(0, 1, sc(1)), run(0, 2, sc(2)), run(0, 3, sc(3))])).vary, false);
+  // 最初の遊び方以外の回でも、出た物がなければ×（PR #552 の ai-review の指摘）
+  const C2: MeasureScript = { ...C, runs: [SKILL.runs[0], SKILL.runs[1]] };
+  assert.equal(byKey(judgeMeasure(C2, [run(0, 1, sc(null, { item: "ルビー" })), run(1, 1, sc(null)), run(0, 2, sc(null, { item: "真珠" })), run(0, 3, sc(null, { item: "ルビー" }))])).vary, false);
   const G: MeasureScript = { ...SKILL, kind: "guess" };
   const guess = judgeMeasure(G, [run(0, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(1, 1, sc(null, { item: "犬タイプ" }), { shared: true }), run(2, 1, sc(null, { item: "猫タイプ" }), { shared: true }), run(0, 2, sc(null, { item: "猫タイプ" }), { shared: true })]);
   assert.deepEqual(byKey(guess), { result: true, wait: true, vary: true, share: true });
@@ -144,6 +147,17 @@ fetch("https://example.com/").then(function(){o.textContent+="通信できた"},
   const after = before.replace(`window.labShare("答えてね");window.labScore(null,{item:"猫"})`, `window.labScore(null,{item:"猫"});window.labShare("あなたは猫タイプ")`);
   assert.equal((await playOnce(before, { fonts: false }, [click("答える") as never], 1, { index: 0, name: "前" })).shared, false);
   assert.equal((await playOnce(after, { fonts: false }, [click("答える") as never], 1, { index: 0, name: "後" })).shared, true);
+  // 診断は、結果のあと少し遅れて出る一文も待つ（台本の終わりに wait がなくても。PR #552 の ai-review の指摘）
+  const later = `<button>答える</button><script>document.querySelector("button").onclick=function(){window.labScore(null,{item:"猫"});setTimeout(function(){window.labShare("あなたは猫タイプ")},1200)}</script>`;
+  assert.equal((await playOnce(later, { fonts: false }, [click("答える") as never], 1, { index: 0, name: "遅れて", kind: "guess" })).shared, true);
+  // 前の操作の数が、最後の操作と同じ時刻に届いても、結果にしない（PR #552 の ai-review の指摘）
+  const prev = `<button>準備</button><button>本番</button><script>document.querySelectorAll("button")[0].onclick=function(){setTimeout(function(){window.labScore(1)},250)}</script>`;
+  assert.equal((await playOnce(prev, { fonts: false }, [click("準備") as never, click("本番") as never], 1, { index: 0, name: "前の数" })).result, null);
+  // 実時間の期限は、ブラウザを開くところからかかる（ごく短い期限なら、すぐに返る）
+  const t0 = Date.now();
+  const quick = await playOnce(SKILL_TOOL, { fonts: false }, [click("投げる") as never], 1, { index: 0, name: "短い期限", realMs: 50 });
+  assert.match(quick.error ?? "", /時間内に終わらなかった/);
+  assert.ok(Date.now() - t0 < 3000);
 });
 
 const addSpread = (html: string) => {

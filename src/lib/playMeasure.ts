@@ -1,4 +1,4 @@
-import type { Frame, Page } from "playwright-core";
+import type { Browser, Frame, Page } from "playwright-core";
 import { db } from "./db";
 import { launch } from "./freePage";
 import { find, htmlHash, parsePlayScript, type PlayStep } from "./playVideo";
@@ -96,17 +96,35 @@ export type ToolEnv = { data?: unknown[]; fonts?: boolean; images?: ToolImages; 
 const HOST = `<!doctype html><meta charset="utf-8"><style>*{margin:0}html,body{width:375px;height:812px;overflow:hidden}iframe{width:375px;height:812px;border:0}</style><iframe id="f" sandbox="allow-scripts allow-downloads"></iframe><script>
 window.__m=[];addEventListener("message",function(e){var f=document.getElementById("f");if(!f||e.source!==f.contentWindow||!e.data)return;var d=e.data;
 if(d.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}
-if(d.__lab==="score"||d.__lab==="share-text"){window.__m.push({k:d.__lab,d:{v:d.v,fail:d.fail,item:d.item,rare:d.rare,better:d.better,text:d.text},at:Date.now()});return}
+if(d.__lab==="score"||d.__lab==="share-text"){if(window.__m.length>=200)return;var n=function(x){return typeof x==="number"&&isFinite(x)?x:null},t=function(x,m){return typeof x==="string"?x.slice(0,m):undefined};window.__m.push({k:d.__lab,d:{v:n(d.v),fail:d.fail===true,item:t(d.item,40),rare:n(d.rare),better:d.better==="low"?"low":undefined,text:t(d.text,200)},at:Date.now()});return}
 if((d.__lab==="ai-ask"||d.__lab==="shared"||d.__lab==="api")&&e.ports[0]){e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()}});
 </script>`;
 
-export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], seed: number, o: { index: number; name: string; watchResponse?: boolean; realMs?: number }): Promise<RunResult> {
+export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], seed: number, o: { index: number; name: string; watchResponse?: boolean; realMs?: number; kind?: MeasureKind }): Promise<RunResult> {
   const out: RunResult = { index: o.index, run: o.name, seed, scores: [], result: null, waitMs: null, responds: [], shared: false };
-  const browser = await launch();
-  if (typeof browser === "string") return { ...out, error: browser, skipped: true };
-  // 実時間で打ち切る（止めた時計を進める呼び出しが返らないときも、ブラウザを閉じて先へ進む）
+  // 実時間の期限は、ブラウザを開く前から閉じるまでにかける。期限を過ぎたら、ブラウザの後始末は待たずに返す（公開前の流れを止めない。PR #552 の ai-review の指摘）
+  const ms = o.realMs ?? RUN_REAL_MS;
+  let browser: Browser | null = null;
   let timedOut = false;
-  const watchdog = setTimeout(() => { timedOut = true; void browser.close().catch(() => undefined); }, o.realMs ?? RUN_REAL_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<RunResult>((ok) => { timer = setTimeout(() => { timedOut = true; if (browser) void browser.close().catch(() => undefined); ok({ ...out, error: `時間内に終わらなかった（実時間${Math.round(ms / 1000)}秒）` }); }, ms); });
+  const work = (async (): Promise<RunResult> => {
+    const b = await launch();
+    if (typeof b === "string") return { ...out, error: b, skipped: true };
+    browser = b;
+    if (timedOut) { void b.close().catch(() => undefined); return out; }
+    return playIn(b, html, env, steps, seed, o, out, () => timedOut);
+  })();
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+    const b = browser as Browser | null;
+    if (b) void b.close().catch(() => undefined);
+  }
+}
+
+async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayStep[], seed: number, o: { watchResponse?: boolean; kind?: MeasureKind }, out: RunResult, timedOut: () => boolean): Promise<RunResult> {
   try {
     const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, deviceScaleFactor: 1, locale: "ja-JP", hasTouch: true });
     // 外への通信は止める。通すのは、登録した素材の URL そのものと、文字の形の読み込み（Google Fonts）の読み取り（GET）だけ。転送（リダイレクト）は通さない
@@ -138,36 +156,37 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
     const tick = (ms: number) => page.clock.runFor(ms);
     const shot = () => page.locator("#f").screenshot({ type: "png" });
     let lastInput = 0;
+    // 最後の操作の前に受け取っていた記録の数（同じ時刻に届いた前の操作の数を、結果にしない。PR #552 の ai-review の指摘）
+    let lastPos = 0;
     const now = () => page.evaluate(() => Date.now());
+    const mark = async () => { lastPos = await page.evaluate(() => (window as unknown as { __m: unknown[] }).__m.length); return now(); };
     for (const s of steps) {
       if (s.do === "wait") { await tick(s.ms ?? 800); continue; }
       const el = await find(frame, s, 1500, tick);
       // 台本を最後まで遊べなかった回は、それまでの数を記録に残すが、結果にはしない（PR #552 の ai-review の指摘）
-      if (!el) return { ...out, ...(await collect(page, out, lastInput)), result: null, waitMs: null, shared: false, error: `「${s.target}」が見つかりませんでした` };
+      if (!el) return { ...out, ...(await collect(page, out, lastInput, lastPos)), result: null, waitMs: null, shared: false, error: `「${s.target}」が見つかりませんでした` };
       const before = o.watchResponse ? await shot() : null;
       // 待ち時間の起点は、操作を入れた時刻（画面の変化を見るための待ちは含めない。PR #552 の ai-review の指摘）
-      if (s.do === "fill") { lastInput = await now(); await el.fill(s.value ?? "", { timeout: 2000 }); }
-      else if (s.do === "click") { lastInput = await now(); await el.click({ timeout: 2000 }); }
-      else lastInput = await drag(page, frame, el, s, tick);
+      if (s.do === "fill") { lastInput = await mark(); await el.fill(s.value ?? "", { timeout: 2000 }); }
+      else if (s.do === "click") { lastInput = await mark(); await el.click({ timeout: 2000 }); }
+      else { lastPos = await page.evaluate(() => (window as unknown as { __m: unknown[] }).__m.length); lastInput = await drag(page, frame, el, s, tick); }
       await tick(250);
       if (before) out.responds.push(await diffRatio(page, before, await shot()));
     }
     // 最後の操作のあと、結果が来るまで（来たあとは少しだけ）時計を進める
+    // 診断は、結果の数のあとに結果の一文が届くまで待つ（台本の終わりの wait の長さで合否が変わらないように。PR #552 の ai-review の指摘）
     for (let waited = (await now()) - lastInput; waited < RESULT_WAIT_MS; waited += 100) {
       await tick(100);
-      const got = await page.evaluate((t) => (window as unknown as { __m: { k: string; at: number }[] }).__m.some((m) => m.k === "score" && m.at >= t), lastInput);
-      if (got) { await tick(300); break; }
+      const st = await page.evaluate((pos) => { const m = (window as unknown as { __m: { k: string }[] }).__m; const i = m.findIndex((x, j) => j >= pos && x.k === "score"); return { score: i >= 0, share: i >= 0 && m.some((x, j) => j > i && x.k === "share-text") }; }, lastPos);
+      if (st.score && (o.kind !== "guess" || st.share)) { await tick(300); break; }
     }
-    return { ...out, ...(await collect(page, out, lastInput)) };
+    return { ...out, ...(await collect(page, out, lastInput, lastPos)) };
   } catch (e) {
-    return { ...out, error: timedOut ? `時間内に終わらなかった（実時間${Math.round((o.realMs ?? RUN_REAL_MS) / 1000)}秒）` : (e instanceof Error ? e.message : String(e)).slice(0, 200) };
-  } finally {
-    clearTimeout(watchdog);
-    await browser.close().catch(() => undefined);
+    return { ...out, error: timedOut() ? "時間内に終わらなかった" : (e instanceof Error ? e.message : String(e)).slice(0, 200) };
   }
 }
 
-async function collect(page: Page, out: RunResult, lastInput: number): Promise<Pick<RunResult, "scores" | "result" | "waitMs" | "shared">> {
+async function collect(page: Page, out: RunResult, lastInput: number, lastPos = 0): Promise<Pick<RunResult, "scores" | "result" | "waitMs" | "shared">> {
   const m = await page.evaluate(() => (window as unknown as { __m: { k: string; d: Record<string, unknown>; at: number }[] }).__m).catch(() => []);
   const idx = new Map<Score, number>();
   const scores: Score[] = m.flatMap((x, i) => (x.k === "score" ? [{ x, i }] : [])).map(({ x, i }) => { const sc: Score = {
@@ -175,7 +194,7 @@ async function collect(page: Page, out: RunResult, lastInput: number): Promise<P
     ...(typeof x.d.item === "string" ? { item: x.d.item } : {}), ...(typeof x.d.rare === "number" ? { rare: x.d.rare } : {}), ...(x.d.better === "low" ? { better: "low" as const } : {}),
   }; idx.set(sc, i); return sc; });
   // その回の結果は、最後の操作から RESULT_WAIT_MS 以内に来た最初の数。待ち時間も同じ数から測る（途中経過の数・遅れて来た数を結果にしない。PR #552 の ai-review の指摘）
-  const result = scores.find((s) => s.at >= lastInput && s.at - lastInput <= RESULT_WAIT_MS) ?? null;
+  const result = scores.find((s) => idx.get(s)! >= lastPos && s.at >= lastInput && s.at - lastInput <= RESULT_WAIT_MS) ?? null;
   // 結果の一文は、採用した結果の数より後に届いた、空でない文だけを数える（受け取った順で見る。始めの画面の紹介文・結果の前の案内文は数えない。PR #552 の ai-review の指摘）
   const after = result ? idx.get(result)! : Infinity;
   const shared = !!result && m.some((x, i) => i > after && x.k === "share-text" && typeof x.d.text === "string" && x.d.text.trim().length > 0);
@@ -269,7 +288,8 @@ export function judgeMeasure(s: MeasureScript, runs: RunResult[]): Check[] {
     // まったりは、出た物（item）の種類だけで見る（数だけ変わっても、出る物が同じなら変わっていない。PR #552 の ai-review の指摘）
     const key = (r: RunResult) => (s.kind === "chill" ? (r.result?.item ?? "").trim() : outcome(r.result));
     const outs = new Set(seeded.map(key).filter(Boolean));
-    const noItem = s.kind === "chill" && seeded.some((r) => r.result && !(r.result.item ?? "").trim());
+    // 出た物（item）が空でないことは、結果が出た全部の回で見る（比べるのは同じ遊び方の回だけ。PR #552 の ai-review の指摘）
+    const noItem = s.kind === "chill" && runs.some((r) => r.result && !(r.result.item ?? "").trim());
     checks.push({ key: "vary", label: s.kind === "luck" ? "引くたびに結果が変わる" : "何が出るかが変わる", ok: noItem ? false : seeded.filter((r) => r.result).length < 2 ? null : outs.size >= 2, detail: `${noItem ? "出た物（labScore の item）が書かれていない回があった。" : ""}同じ遊び方で乱数を変えた${seeded.length}回: ${seeded.map((r) => fmt(r.result)).join("・")}` });
   }
   if (s.kind === "chill") {
@@ -303,7 +323,7 @@ export async function measurePlay(html: string, env: ToolEnv, s: MeasureScript, 
     const left = deadline - Date.now();
     if (left < 5_000) break;
     const r = s.runs[p.run];
-    runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse, realMs: Math.min(RUN_REAL_MS, left) }));
+    runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse, realMs: Math.min(RUN_REAL_MS, left), kind: s.kind }));
   }
   // ブラウザを開けなかった（テストの環境など）ときは、合否を付けない
   if (runs.every((r) => r.skipped)) return { kind: s.kind, mix: s.mix, checks: [], runs, issues: [], at: new Date().toISOString() };
