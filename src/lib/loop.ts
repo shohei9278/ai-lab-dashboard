@@ -56,7 +56,7 @@ import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineF
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
-import { BOTTLENECK_LABEL, finishRoutineImprove, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
+import { BOTTLENECK_LABEL, finishRoutineImprove, reshiftTodayTasks, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing, type MissingNeed } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
 import { EXTRAS_RULE, addProposal, takeExtras } from "./voices";
@@ -4593,6 +4593,12 @@ async function recordFall(parent: number, next: number) {
 
 export function schedulePublish(projectId: number, at: number, by: "human" | "human-ai" | "ai", reason: string | null) {
   db().prepare("UPDATE projects SET publish_at = ?, publish_at_by = ?, publish_at_reason = ? WHERE id = ?").run(toDbTime(at), by, reason, projectId);
+  // 計画を作ったあとに入った予約の前後60分から、今日の計画の投稿の予定を外す（plan.ts の reshiftTodayTasks。提案箱 #290）。見直せなくても予約は止めない（5分ごとの見回りでもう一度見る）
+  try {
+    reshiftTodayTasks();
+  } catch (e) {
+    logEvent(projectId, "system", "plan-reshift-error", `今日の計画の投稿の予定を見直せませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+  }
 }
 const clearSchedule = (projectId: number) => db().prepare("UPDATE projects SET publish_at = NULL, publish_at_by = NULL, publish_at_reason = NULL WHERE id = ?").run(projectId);
 
