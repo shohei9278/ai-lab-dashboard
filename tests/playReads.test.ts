@@ -296,4 +296,10 @@ test("手元で読んだ作りを入れる: 運営者の画面から、ルーテ
   const bad = await refsPost(new Request("http://localhost/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-save", id: id2, read: { game_url: "https://a.example/" } }) }));
   assert.equal(bad.status, 400);
   assert.match(((await bad.json()) as { error: string }).error, /を書いてください/);
+  // 番号は正の整数だけ（PR #549 の ai-review の指摘）
+  for (const badId of [`${id2}abc`, String(id2), 1.5, -1, null]) {
+    const r2 = await refsPost(new Request("http://localhost/api/game-refs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "play-save", id: badId, read: READ }) }));
+    assert.equal(r2.status, 400);
+    assert.match(((await r2.json()) as { error: string }).error, /整数で送って/);
+  }
 });

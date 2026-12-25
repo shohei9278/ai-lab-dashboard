@@ -251,10 +251,13 @@ export function savePlayReadByHand(refId: number, body: unknown): void {
   const url = gameUrl(b.game_url);
   if (!url) throw new Error("game_url に、読んだゲームのページの URL を書いてください");
   const read = playFields(b);
-  const done = db().prepare("UPDATE game_refs SET play_status = 'ok', play = ?, play_url = ?, play_note = NULL, play_at = datetime('now'), play_key = NULL WHERE id = ? AND NOT (play_status IS 'waiting' AND COALESCE(play_routine_at > datetime('now', ?), 0))")
-    .run(JSON.stringify(read), url, r.id, `-${Math.floor(WORK_MS / 1000)} seconds`).changes;
-  if (!done) throw new Error("ルーティンがこの見本を読んでいる途中です。終わってから入れてください");
-  logEvent(null, "human", "play-read", `ゲームの見本 #${r.id} の遊びの作りを、手元で読んで入れました: ${read.rule.slice(0, 80)}`);
+  // 入れることと経過の記録を、1つのトランザクションにする（片方だけ残らないように。PR #549 の ai-review の指摘）
+  db().transaction(() => {
+    const done = db().prepare("UPDATE game_refs SET play_status = 'ok', play = ?, play_url = ?, play_note = NULL, play_at = datetime('now'), play_key = NULL WHERE id = ? AND NOT (play_status IS 'waiting' AND COALESCE(play_routine_at > datetime('now', ?), 0))")
+      .run(JSON.stringify(read), url, r.id, `-${Math.floor(WORK_MS / 1000)} seconds`).changes;
+    if (!done) throw new Error("ルーティンがこの見本を読んでいる途中です。終わってから入れてください");
+    logEvent(null, "human", "play-read", `ゲームの見本 #${r.id} の遊びの作りを、手元で読んで入れました: ${read.rule.slice(0, 80)}`);
+  }).immediate();
 }
 
 // 結果を入れる（読めた / 遊べない）。形が違えば理由を投げる（入れ直せる）

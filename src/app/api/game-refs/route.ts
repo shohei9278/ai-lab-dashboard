@@ -35,7 +35,10 @@ export async function POST(req: Request) {
   // 手元で読んだ遊びの作りを入れる（運営者だけ。playReads.ts の savePlayReadByHand）
   if (body.action === "play-save") {
     try {
-      savePlayReadByHand(Number((body as { id?: unknown }).id), (body as { read?: unknown }).read);
+      // 見本の番号は、正の整数だけ受け付ける（"12abc"・1.5 などを数に直して別の見本に入れない。PR #549 の ai-review の指摘）
+      const id = (body as { id?: unknown }).id;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return NextResponse.json({ error: "見本の番号（id）を整数で送ってください" }, { status: 400 });
+      savePlayReadByHand(id, (body as { read?: unknown }).read);
       return NextResponse.json({ ok: true });
     } catch (e) {
       return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 400 });
