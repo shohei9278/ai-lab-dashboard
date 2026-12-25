@@ -83,6 +83,12 @@ export function glbProblem(b: Buffer): string | null {
   const DATA_BUF = new RegExp(`^data:application/(?:octet-stream|gltf-buffer);base64,${B64}$`);
   const DATA_IMG = new RegExp(`^data:image/(?:png|jpeg|webp);base64,${B64}$`);
   if (buffers.some((x) => x.uri !== undefined && !(typeof x.uri === "string" && DATA_BUF.test(x.uri))) || images.some((x) => x.uri !== undefined && !(typeof x.uri === "string" && DATA_IMG.test(x.uri) && x.uri.length > 30))) return "外のファイル（.bin・テクスチャの画像）を指しているか、埋め込んだ中身が読めない形です。すべてを1つの .glb に入れて書き出してください";
+  // 埋め込んだテクスチャの画像は、中身の形式が書かれた形式（PNG・JPEG・WebP）と同じこと（PR #536 の ai-review の指摘）
+  for (const x of images) {
+    if (typeof x.uri !== "string") continue;
+    const mm = x.uri.match(/^data:(image\/(?:png|jpeg|webp));base64,(.*)$/);
+    if (!mm || sniffImage(Buffer.from(mm[2], "base64")) !== mm[1]) return "GLB の中に埋め込んだテクスチャの画像の中身が、書かれた形式（PNG・JPEG・WebP）と違います";
+  }
   // テクスチャの画像は、埋め込み（uri）か区切り（bufferView）のどちらか一方だけ（両方あると、読み込みの部品は区切りを読む。PR #536 の ai-review の指摘）
   if (images.some((x) => x.uri !== undefined && x.bufferView !== undefined)) return "GLB の中のテクスチャの画像に、埋め込みと区切りの両方が書かれています（どちらか一方にしてください）";
   // データ（buffers）の長さ: uri のないものは BIN の区切り（GLB では最初の1つだけ）、data: のものは埋め込んだ中身に収まること
@@ -123,11 +129,12 @@ export function hdrProblem(b: Buffer): string | null {
   const end = head.indexOf("\n\n");
   if (end < 0) return "HDR の見出しの終わりが見つかりません";
   // 形式は RGBE だけ（読み込みの部品は、画素を RGBE として読むので、XYZE などは色が変わる。PR #536 の ai-review の指摘）
-  if (!/^FORMAT=32-bit_rle_rgbe$/m.test(head.slice(0, end))) return "HDR の形式が FORMAT=32-bit_rle_rgbe ではありません";
+  if (!/^\s*FORMAT=32-bit_rle_rgbe\s*$/m.test(head.slice(0, end))) return "HDR の形式が FORMAT=32-bit_rle_rgbe ではありません";
   // 大きさの行（-Y 高さ +X 幅）は、改行で終わっていること。画素はその改行の直後から数える
   const nl = head.indexOf("\n", end + 2);
   if (nl < 0) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
-  const m = head.slice(end + 2, nl).match(/^-Y (\d+) \+X (\d+)$/);
+  // 区切りの空白は、読み込みの部品（RGBELoader）と同じく、いくつでもよい（PR #536 の ai-review の指摘）
+  const m = head.slice(end + 2, nl).match(/^\s*-Y\s+(\d+)\s+\+X\s+(\d+)\s*$/);
   if (!m) return "HDR の大きさの行（-Y 高さ +X 幅）が読めません";
   const h = Number(m[1]), w = Number(m[2]);
   if (!h || !w || h * w > 40_000_000) return "HDR の大きさがおかしいです";

@@ -260,6 +260,8 @@ async function generateNow(o: { draw?: Draw; max?: number; alphaCheck?: (b: Buff
     const base = w.base ? await toolAssetBody(w.project_id, w.base).catch(() => null) : null;
     // 元にする画像を読めないときは、元なしで作らない（関係のない画像で置き換えないように。PR #534 の ai-review の指摘）
     if (w.base && !base) { end("failed", `元にする画像「${w.base}」を読めませんでした`); continue; }
+    // 元にするものが画像でない（同じ名前の3Dモデル・HDR）ときも、画像AIを呼ばない（PR #536 の ai-review の指摘）
+    if (base && !base.type.startsWith("image/")) { end("failed", `「${w.base}」は画像ではない（3Dモデル・HDR）ので、元にできません`); continue; }
     // 元の画像を読んでいる間に変わったかもしれないので、画像AIを呼ぶ直前に、緊急停止・予算・開発待ちを見直す
     if (getSettings().killSwitch) { back(); break; }
     if (overBudget()) { back(); continue; }

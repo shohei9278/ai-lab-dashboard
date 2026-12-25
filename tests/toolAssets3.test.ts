@@ -139,6 +139,9 @@ test("GLB の確かめ（残りの直し）: data: で埋め込んだものは�
   assert.match(glbProblem(miniGlb({ buffers: [{ byteLength: 36 }, { byteLength: 3, uri: "data:application/octet-stream;base64,QU=JD" }] }))!, /読めない形/);
   assert.match(glbProblem(miniGlb({ images: [{ uri: "data:image/png;base64,iVBORw0KGgo=AAAAAAAAAAAAAAAAAAAAAA" }] }))!, /読めない形/);
   assert.match(glbProblem(miniGlb({ images: [{ uri: `data:image/png;base64,${PNG}`, bufferView: 0, mimeType: "image/png" }] }))!, /両方/);
+  // 埋め込んだ画像の中身が、書かれた形式と違えば断る（PR #536 の ai-review の指摘）
+  assert.match(glbProblem(miniGlb({ images: [{ uri: `data:image/jpeg;base64,${PNG}` }] }))!, /中身が、書かれた形式/);
+  assert.match(glbProblem(miniGlb({ images: [{ uri: `data:image/png;base64,${Buffer.from("not an image at all!!").toString("base64")}` }] }))!, /中身が、書かれた形式/);
 });
 
 test("HDR の確かめ（残りの直し）: 見出し・大きさの行・画素を読み切れるものだけ受け付ける", () => {
@@ -149,6 +152,8 @@ test("HDR の確かめ（残りの直し）: 見出し・大きさの行・画�
   // 形式は RGBE だけ・大きさの行は改行で終わること（PR #536 の ai-review の指摘）
   assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 2\n12345678", "latin1"))!, /形式/);
   assert.match(hdrProblem(Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2", "latin1"))!, /大きさの行/);
+  // 区切りの空白は、読み込みの部品と同じく、いくつでもよい（PR #536 の ai-review の指摘）
+  assert.equal(hdrProblem(Buffer.concat([Buffer.from("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y  1\t+X   2\n", "latin1"), Buffer.alloc(8, 1)])), null);
   // 行ごとの圧縮（幅8以上）: 2,2,幅 のあと、4つの色ごとに「同じ値の続き」で書いたもの
   const w = 8, rle = Buffer.from([2, 2, 0, w, 128 + w, 10, 128 + w, 20, 128 + w, 30, 128 + w, 128]);
   const ok = Buffer.concat([Buffer.from(`#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X ${w}\n`, "latin1"), rle]);
