@@ -46,7 +46,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   if (file === "tool" || file === "page") {
     const t = reviewTool(j);
     if (!t) return new Response("Not found", { status: 404 });
-    const body = file === "tool" ? t.html : wrapToolHtml(t.html, { data: t.data, fonts: t.fonts, illustration: t.illustration, images: t.images, libs: await libsForHtml(t.html) });
+    const body = file === "tool" ? t.html : wrapToolHtml(t.html, { data: t.data, fonts: t.fonts, illustration: t.illustration, images: t.images, files: t.files, libs: await libsForHtml(t.html) });
     return new Response(body, { headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Content-Disposition": `attachment; filename="review-${j.id}.${file === "tool" ? "txt" : "html"}"`, "Cache-Control": "no-store" } });
   }
   return new Response(designRequestText(j), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });

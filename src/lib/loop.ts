@@ -30,8 +30,8 @@ import { X_HAND_NOTE, firstChannelAuto, firstChannelMedia } from "./snsApi";
 import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
 import { GuardError, callClaude, callJson, callJsonWithImages, canSendImages, callLong, claudeModelId, isObj, isStr, lightModelId, type ClaudeContent } from "./ai";
-import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
-import { toolAssets, toolImages, toolVisionImages, visionAssetLabel, type VisionSet } from "./toolAssets";
+import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolFiles, type ToolImages } from "../../lp-site/src/lp/content";
+import { toolAssets, toolCredits, toolFiles, toolImages, toolVisionImages, visionAssetLabel, type VisionSet } from "./toolAssets";
 import { WANT_IMAGES_RULE, WANT_ROUTINE_MAX, parseWantImages, queueWants, type WantImage } from "./assetImages";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
@@ -1321,7 +1321,7 @@ const momentRule = () => `
 設計書（design）を書く前に、売りの瞬間（moment）を決める。設計書は、この瞬間がいちばんよくなるように書く（moment の中身は設計書の先頭に付くので、design には書かない）。
 - what: この作品でいちばん気持ちいい・人に見せたい瞬間を1つだけ。何をした直後に、何が起きるか（1文）
 - real: 現実なら（現実にないものなら、よくできた映像なら）、その瞬間に、だれの目線で、どのくらいの近さから、何が見え、何が聞こえるか。1つ目に目線と近さ（売りの瞬間がいちばんよく見える所）を書き、全部で具体的に3〜5つ。作りやすさは考えずに書く。画面の構図は、この目線と近さに合わせる
-- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 立体の物理（three と cannon） / 人が用意した画像を動かす（下に画像があるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データだけが売りで、立体や物理が売りの瞬間に要らないなら、使わずにその分を中身にかける（文と見た目の両方を売りにしてもよい。そのときは、見た目に要る作り方を、文を理由に下げない）
+- how: real を出すのに要る作り方を、文字と部品 / 平面の絵（canvas 2D） / 平面の物理（matter） / 立体（three） / 立体の写真らしさ（three と three_addons。景色の映り込み・光のにじみ・ぼけ・水面と鏡） / 立体の物理（three と cannon） / 人が用意した画像を動かす（下に画像があるときだけ） / 人が用意した3Dモデル・HDR の景色（下にあるときだけ） から選ぶ（組み合わせてよい）。アイデアの文に作り方やライブラリの名前があっても縛られず、売りの瞬間から選び直す。平面で作ると real のどれが失われるか、立体で作ると何が足されるかを書いてから、選んだ理由を書く。重さ・奥行き・崩れ方・割れ方・光の当たり方・素材の質感が売りなら、手間を理由に平らな絵に下げない。文・当たった驚き・データだけが売りで、立体や物理が売りの瞬間に要らないなら、使わずにその分を中身にかける（文と見た目の両方を売りにしてもよい。そのときは、見た目に要る作り方を、文を理由に下げない）
 - checks: できたかどうかが、遊んでいる画面を見れば分かる項目をちょうど3つ（「気持ちよい」ではなく「破片が1つずつ違う向きに飛ぶ」のように、見えるもので書く）。${MOMENT_TEXT_CHECK}
 ${BIG_THING_RULE}
 - missing: 使える作り方では出せない real と、出すのに要るもの（例: 毛並みの写真・本物の音の録音）。なければ空の文字
@@ -1467,7 +1467,9 @@ function imagesNote(projectId: number, routine = false): string {
   const all = toolAssets(projectId);
   const assets = all.filter((x) => x.kind === "asset");
   const refs = all.filter((x) => x.kind === "ref");
-  const line = (x: (typeof all)[number]) => `- ${x.name}: ${x.type}・${(x.bytes / 1024).toFixed(0)}KB${x.kind === "asset" ? ` → window.labAssets.images.${x.name}` : ""}${x.note ? `（使い道: ${x.note}）` : ""}`;
+  // 3Dモデル（.glb）・HDR の景色（.hdr）は、await window.labAssets.file("名前") で中身を受け取り、parse で読む（docs/design-tool-assets-3.md）
+  const howToRead = (x: (typeof all)[number]) => (x.kind !== "asset" ? "" : x.type === "model/gltf-binary" ? ` → await window.labAssets.file("${x.name}") を THREE_ADDONS.GLTFLoader の parse で読む` : x.type === "image/vnd.radiance" ? ` → await window.labAssets.file("${x.name}") を THREE_ADDONS.RGBELoader の parse で読み、PMREMGenerator で景色の映り込み（scene.environment）にする` : ` → window.labAssets.images.${x.name}`);
+  const line = (x: (typeof all)[number]) => `- ${x.name}: ${x.type}・${(x.bytes / 1024).toFixed(0)}KB${howToRead(x)}${x.note ? `（使い道: ${x.note}）` : ""}${x.credit ? `（入手先: ${x.credit}）` : ""}`;
   const none = `なし。画像が要るときは、運営者が開発のカードか案件の画面の「画像を入れる」から、名前を付けて入れる（素材は${TOOL_IMAGES_MAX}枚まで・1枚${TOOL_IMAGE_BYTES_MAX / 1024 / 1024}MBまで・合計${TOOL_IMAGES_TOTAL_MAX / 1024 / 1024}MBまで・PNG・JPEG・WebP）`;
   const want = routine ? `\n足りない画像（写真のような質感・キャラクターの表情違い・入れる物の絵など）は、開発待ちに \`POST {"want_images": [...]}\` で頼めます（画像AIで作り、素材・見本に入ります。1つの開発待ちで${WANT_ROUTINE_MAX}枚まで・1枚 約25円。形は設計書の images と同じ: name・kind・use・size・transparent・prompt・base）。返事の wantImages の id の画像が、\`?file=status\` の wants で done になったら、\`?file=assets\` から取ります（同じ名前を前にも頼んでいたら、id で今回の分を見分ける）。作れなかった（failed・skipped）ときは、画像なしで作ります` : "";
   if (!all.length) return `${none}${want}`;
@@ -2052,6 +2054,8 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
     return !libs.names.includes(n) && (lib.globalRef.test(code) || (lib.bare.test(code) && !lib.local?.test(code)));
   });
   if (!libs.error && missingLibs.length) issues.push(`ライブラリ（${missingLibs.join("・")}）を使っているのに、lab-libs に書いていない（書かないと読み込まれない）`);
+  // three の追加の部品は、three の本体の上で動く（three なしで書くと、読み込んだときに止まる。docs/design-tool-assets-3.md）
+  if (libs.names.includes("three_addons") && !libs.names.includes("three")) issues.push("three_addons は three と一緒に lab-libs に書く（[\"three\", \"three_addons\"]）");
   const max = deep || opts.byAi ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
   if (html.length > max) issues.push(`長すぎる（${html.length}文字。${max}文字以内${deep ? "。データは window.labData のまま使い、コードに書き写さない" : ""}）`);
   if (!/<script[\s>]/i.test(html)) issues.push("スクリプトがなく、ツールとして動かない");
@@ -2390,13 +2394,13 @@ ${toolRules(deep, shortToolPage(p.aim))}
 
 // given: ここ（Claude Code）で作ったツールのHTML。あれば、AIは書かずに、チェックと動作の確かめだけをする（書き直し・見た目を磨く段は通さない）
 // images: じっくり案件で人が入れた画像（素材）。動作の確かめでも、公開と同じく window.labAssets.images として渡す
-async function buildTool(p: ProjectRow, shotName: string, instruction?: string, prevHtml?: string, given?: string, images?: ToolImages, solutionDraft?: string): Promise<{ html: string; review: Review; test: ToolTest; model: string; rewrites: number; deep: { data?: DeepRow[]; fonts: true } | null }> {
+async function buildTool(p: ProjectRow, shotName: string, instruction?: string, prevHtml?: string, given?: string, images?: ToolImages, solutionDraft?: string, files?: ToolFiles): Promise<{ html: string; review: Review; test: ToolTest; model: string; rewrites: number; deep: { data?: DeepRow[]; fonts: true } | null }> {
   // ツールのコードは、ルーティン（Claude Code）だけが書く（12/15 に運営者が決めた。prepareLp・improveFromJudge）。ここで API に書かせる道は、もう通らないはずだが、
   // 新しく呼ぶ所ができても書かないように、ルーティンのツールがないときは止める（下の AI が書く道は、前の作りの名残）
   if (given === undefined) throw new Error("ツールのコードは、クラウドの Claude Code（ルーティン）が作ります（API の AI には書かせません）");
   let model = given !== undefined ? CLAUDE_CODE : toolModelFor(p);
   const deep = deepContext(p);
-  const frame = deep ? { data: deep.data?.rows, fonts: true as const, images } : { fonts: true as const };
+  const frame = deep ? { data: deep.data?.rows, fonts: true as const, images, files } : { fonts: true as const };
   // 長すぎて最後まで書けなかったら、別の会社のAIに規模を絞って書き直してもらう（同じAIで繰り返すと、同じ所で切れやすい）
   // 直すときに変えた所だけが返ってきたら、全体を書き直してもらう（1回まで）。それでも全体でなければ止める（一部だけをチェックに回したり、次の直しの元にしたりしない）
   const write = async (note?: string, base?: string): Promise<string> => {
@@ -2497,7 +2501,7 @@ export async function retestTool(projectId: number): Promise<ToolTest> {
   const p = getProject(projectId);
   const tool = p?.lp ? (JSON.parse(p.lp) as Lp).tool : undefined;
   if (!p || !tool) throw new Error("動くツールの案件ではありません");
-  const test = await testTool(tool.html, `p${p.id}-v${p.lp_version}`, { data: tool.data, fonts: tool.fonts, images: tool.images, short: shortToolPage(p.aim) });
+  const test = await testTool(tool.html, `p${p.id}-v${p.lp_version}`, { data: tool.data, fonts: tool.fonts, images: tool.images, files: tool.files, short: shortToolPage(p.aim) });
   db().prepare("UPDATE lp_versions SET test = ? WHERE project_id = ? AND version = ?").run(JSON.stringify(test), p.id, p.lp_version);
   const issues = testIssues(test);
   logEvent(p.id, "system", "tool-test", test.skipped ? test.skipped : issues.length ? `自動テストで問題: ${issues.join(" / ")}` : `自動テストで問題なし（${test.clicked}か所を操作）`);
@@ -2790,9 +2794,12 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   // ツールを今のまま使うとき（紹介ページの指摘だけを直す）は、ツールのチェックに紹介ページへの指示を渡さない（ツールで直していないと誤って指摘しないように）
   // 人が入れた画像（素材）: ツールを今のまま使うときは前の版の一覧、入れ直したツールは今の一覧（じっくり案件だけ）
   const images = opts.keepTool ? before?.tool?.images : p.deep ? toolImages(p.id) : undefined;
+  // 3Dモデル・HDR と、素材の入手先と権利の表示も、画像と同じく版に残す（docs/design-tool-assets-3.md）
+  const files = opts.keepTool ? before?.tool?.files : p.deep ? toolFiles(p.id) : undefined;
+  const credits = opts.keepTool ? before?.tool?.credits : p.deep ? toolCredits(p.id) : undefined;
   // 作った側が案件の説明を書き直したら、ツールのチェックには、書き直す前の説明（目的）と運営者の修正指示に加えて、書き直した説明を別に見せる（PR #469 の ai-review の指摘）
   // 目的は書き直す前の説明のまま見て、今回の修正指示で変えた所はずれとみなさず、指示の範囲を超えて目的が変わっている・説明がツールと食い違っていれば止める
-  const tool = await buildTool(p, `p${p.id}-v${version}`, opts.keepTool ? undefined : opts.instruction, before?.tool?.html, opts.toolHtml, images, opts.keepTool ? undefined : opts.solution);
+  const tool = await buildTool(p, `p${p.id}-v${version}`, opts.keepTool ? undefined : opts.instruction, before?.tool?.html, opts.toolHtml, images, opts.keepTool ? undefined : opts.solution, files);
   // 書き直した説明を保存するのは、ツールのチェックに指摘が残らなかったときだけ（指摘があれば、目的のずれか説明の食い違いかを分けられないので、前の説明のまま）
   // 指摘が残ったときは、版に下書きとして残し、運営者が公開を承認してこの版が公開されたら説明にする（12/20 に運営者が決めた。applySolutionDraft。
   // #107 は説明が2つ前の操作のまま止まり、毎回、紹介ページが古い説明と食い違うと指摘され、公開の判断待ちに回り続けていた）
@@ -2817,7 +2824,7 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   const pageReview = await reviewLp(p, toolPageForReview(page, shareText), opts.keepCore ? before : undefined, tool.html, opts.page);
   // 紹介ページの文の指摘には「紹介ページ: 」を付けて、ツールの指摘と分ける（じっくり案件で、紹介ページだけを直せるように）
   let review: Review = { ok: tool.review.ok && pageReview.ok, issues: [...tool.review.issues, ...pageReview.issues.map((x) => `紹介ページ: ${x}`)] };
-  let lp: Lp = normalizeLp({ ...page, preview: undefined, tool: { html: tool.html, shareText, fonts: true, results: toolResultsOf(tool.html), ...(tool.deep ?? {}), ...(images ? { images } : {}) } });
+  let lp: Lp = normalizeLp({ ...page, preview: undefined, tool: { html: tool.html, shareText, fonts: true, results: toolResultsOf(tool.html), ...(tool.deep ?? {}), ...(images ? { images } : {}), ...(files ? { files } : {}), ...(credits ? { credits } : {}) } });
   // 理由を分けて出す（文字数は normalizeLp の判定と同じ数え方。PR #180 の ai-review の指摘）
   if (!lp.tool) throw new Error(!tool.html.trim() ? "ツールが空のため保存できませんでした" : `ツールが大きすぎるため保存できませんでした（${tool.html.length.toLocaleString("en-US")}文字。${TOOL_HTML_MAX.toLocaleString("en-US")}文字まで）`);
   if (tool.deep?.data && !lp.tool.data) throw new Error("じっくり案件のデータが大きすぎるため保存できませんでした");

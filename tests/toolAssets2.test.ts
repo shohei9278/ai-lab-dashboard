@@ -45,12 +45,13 @@ test("見本: 公開せずデータの場所に置き、ツールには渡さな
   for (const n of ["b", "c", "d", "e", "f", "g", "h"]) saveToolAsset(id, n, "", "image/png", 10, { kind: "ref", file: `${n}-0123456789.png` });
   await assert.rejects(addToolAsset(id, "i", PNG.toString("base64"), { kind: "ref" }), /見本は8枚まで/);
   assert.throws(() => saveToolAsset(id, "i", "", "image/png", 10, { kind: "ref" }), /見本は8枚まで/);
-  // 素材の合計は8MBまで（見本は数えない）
-  for (const n of ["s1", "s2", "s3"]) saveToolAsset(id, n, URL1, "image/jpeg", 2 * 1024 * 1024);
-  assert.throws(() => saveToolAsset(id, "s4", URL1, "image/jpeg", 2 * 1024 * 1024 + 1), /素材の合計が大きすぎます/);
-  assert.equal(saveToolAsset(id, "s4", URL1, "image/jpeg", TOOL_IMAGES_TOTAL_MAX - 6 * 1024 * 1024), false);
+  // 素材の合計は上限まで（見本は数えない。12/25 に 8MB から 16MB にした）
+  const third = Math.floor(TOOL_IMAGES_TOTAL_MAX / 4);
+  for (const n of ["s1", "s2", "s3"]) saveToolAsset(id, n, URL1, "image/jpeg", third);
+  assert.throws(() => saveToolAsset(id, "s4", URL1, "image/jpeg", TOOL_IMAGES_TOTAL_MAX - 3 * third + 1), /素材の合計が大きすぎます/);
+  assert.equal(saveToolAsset(id, "s4", URL1, "image/jpeg", TOOL_IMAGES_TOTAL_MAX - 3 * third), false);
   // 同じ名前の差し替えは、前の大きさを数えない
-  assert.equal(saveToolAsset(id, "s1", URL1, "image/jpeg", 2 * 1024 * 1024), true);
+  assert.equal(saveToolAsset(id, "s1", URL1, "image/jpeg", third), true);
   assert.deepEqual(Object.keys(toolImages(id)!), ["s1", "s2", "s3", "s4"]);
 });
 
@@ -70,7 +71,7 @@ test("見本: 差し替えと外すときに前のファイルを消し、素材
   assert.equal(panelAssets(id)[0].kind, "ref");
   // 一覧に書けば、素材に変わり、見本のファイルは消える
   saveToolAsset(id, "bg", URL1, "image/png", 12, { kind: "asset", note: "背景" });
-  assert.deepEqual(panelAssets(id), [{ name: "bg", url: URL1, bytes: 12, kind: "asset", note: "背景", ai: false }]);
+  assert.deepEqual(panelAssets(id), [{ name: "bg", url: URL1, bytes: 12, kind: "asset", note: "背景", ai: false, credit: null, file3d: false }]);
   assert.deepEqual(refFiles(id), []);
 });
 

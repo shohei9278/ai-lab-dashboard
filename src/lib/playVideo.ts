@@ -16,7 +16,7 @@ import { recordToMp4 } from "./videoRender";
 import { SteppedTimeout, isPlaySeed, recordStepped, seededRandomScript, type RecClock } from "./steppedRecord";
 import { dropMakerTags, limitTags, tagHints, tagRule } from "./hashtags";
 import { wrapToolHtml } from "../../lp-site/src/lp/toolHtml";
-import { TOOL_HTML_MAX, type Lp, type ToolImages } from "../../lp-site/src/lp/content";
+import { TOOL_HTML_MAX, type Lp, type ToolFiles, ToolImages } from "../../lp-site/src/lp/content";
 import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 
 // 動くツールを遊ぶ様子の、縦長の短い動画（SNSに投稿するため）
@@ -369,7 +369,7 @@ export const STEPPED_BUDGET_MS = 6 * 60_000;
 // realtime: 1コマずつではなく、ふつうの録り方で録る（時間の流れのまま画面を受け取る。前の録り方）
 // stepBudgetMs: 1コマずつ録るときの時間の上限（テストで短くする。書かなければ STEPPED_BUDGET_MS）
 // maxSeconds: 録る長さの上限（書かなければ PLAY_SECONDS_MAX）
-export type RenderOpts = { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; seed?: number; realtime?: boolean; stepBudgetMs?: number; maxSeconds?: number };
+export type RenderOpts = { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; files?: ToolFiles; seed?: number; realtime?: boolean; stepBudgetMs?: number; maxSeconds?: number };
 // stepped: 1コマずつ録れたか。fallback: 1コマずつ録れず、ふつうの録り方にしたときの理由
 // fastFrames: 1コマずつ録ったときの、早送りの間のコマの番号（ふつうの録り方では分からないので空）
 // trimmed: 長さに収めるため、終わりの待ちを縮めた・省いた手順（ふつうの録画では失敗にしない。ルーティンの録画では、台本どおりに録れていないので失敗にする。scripts/play-record.mts）
@@ -707,7 +707,7 @@ export async function makeOnce(projectId: number, step: (status: string) => void
   let saved = false;
   try {
     const tool = lp.tool;
-    const opts = { data: tool.data, fonts: tool.fonts, illustration: lp.design?.illustration?.url, images: tool.images };
+    const opts = { data: tool.data, fonts: tool.fonts, illustration: lp.design?.illustration?.url, images: tool.images, files: tool.files };
     // Claude Code がツールと一緒に書いた台本があれば、その手順で録画する（AIは一言と投稿文の案だけを書く）
     const given = givenPlayScript(p.id, tool.html);
     if (given) logEvent(p.id, "system", "play-video", "ツールを作った人（Claude Code）が書いた台本の手順で録画します");
@@ -807,7 +807,7 @@ export function playLook(p: ProjectRow, lp: Lp): Promise<{ frames: Buffer[]; mot
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "look-"));
     try {
       const mp4 = path.join(dir, "play.mp4");
-      const r = await renderPlay({ hook: given.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: given.steps, caption: "" }, tool.html, { data: tool.data, fonts: tool.fonts, illustration: lp.design?.illustration?.url, images: tool.images, seed: given.seed ?? 1 }, p.title, mp4);
+      const r = await renderPlay({ hook: given.hook ?? bandTitle(p.title).slice(0, PLAY_HOOK_MAX), steps: given.steps, caption: "" }, tool.html, { data: tool.data, fonts: tool.fonts, illustration: lp.design?.illustration?.url, images: tool.images, files: tool.files, seed: given.seed ?? 1 }, p.title, mp4);
       if (!r.done) return null;
       await ffmpeg(["-i", mp4, "-vf", `fps=1,crop=1080:${1920 - TOP - BOTTOM}:0:${TOP},scale=${PHONE_W}:-2`, "-q:v", "3", path.join(dir, "f%02d.jpg")]);
       const frames = fs.readdirSync(dir).filter((f) => f.endsWith(".jpg")).sort().slice(0, PLAY_SECONDS_MAX + 1).map((f) => fs.readFileSync(path.join(dir, f)));
