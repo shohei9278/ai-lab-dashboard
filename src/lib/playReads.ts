@@ -62,6 +62,8 @@ export function playRequestText(r: Row): string {
     r.url ? `見本の URL: ${v(r.url, 100_000)}` : "",
     post ? `投稿: ${v(post.url, 100_000)}${post.author ? `（${v(post.author, 60)}）` : ""}` : "",
     post ? `投稿の本文: ${v(post.text, 600)}` : "",
+    // 本文のリンクは、本文を切る前に全文から取り出し、切らずに渡す（長い投稿の終わりのゲームのリンクが落ちないように。PR #541 の「あとで直す」）
+    post ? (() => { const links = [...new Set((post.text ?? "").match(/https?:\/\/[^\s<>"'）」]+/g) ?? [])]; return links.length ? `投稿のリンク: ${links.map((l) => v(l, 100_000)).join(" ")}` : ""; })() : "",
     r.title ? `名前: ${v(r.title, 120)}` : "",
     r.note ? `見た目の良い点（前に AI が付けたメモ）: ${v(r.note, 300)}` : "",
   ].filter(Boolean).join("\n");
@@ -160,6 +162,8 @@ export function playJob(id: string, key: string | null): Row | null {
   if (!m || !key) return null;
   const r = rowOf(Number(m[1]));
   if (!r?.play_key || r.play_status !== "waiting") return null;
+  // 作業の枠を空けた（頼んでから60分を過ぎた）依頼は、依頼文も結果も受け付けない（枠の期限とそろえる。遅れて動き出した作業が、次の仕事と重ならないように。PR #541 の「あとで直す」）
+  if (!playWorking(r)) return null;
   const a = Buffer.from(hash(key)), b = Buffer.from(r.play_key);
   return a.length === b.length && crypto.timingSafeEqual(a, b) ? r : null;
 }
@@ -171,12 +175,15 @@ const gameUrl = (v: unknown): string | null => {
   const u = typeof v === "string" ? v.trim() : "";
   if (!u) return null;
   if (u.length > GAME_URL_MAX) throw new Error(`game_url は${GAME_URL_MAX}文字までにしてください`);
+  // 書いたのに URL でない・http(s) でないものは、空と分けて断る（合い札を残して、入れ直してもらう。PR #541 の「あとで直す」）
+  let x: URL;
   try {
-    const x = new URL(u);
-    return x.protocol === "https:" || x.protocol === "http:" ? x.toString() : null;
+    x = new URL(u);
   } catch {
-    return null;
+    throw new Error("game_url が URL として読めません（なければ空の文字にしてください）");
   }
+  if (x.protocol !== "https:" && x.protocol !== "http:") throw new Error("game_url は http か https の URL にしてください");
+  return x.toString();
 };
 
 // 結果を入れる（読めた / 遊べない）。形が違えば理由を投げる（入れ直せる）
@@ -186,6 +193,7 @@ export function submitPlayRead(r: Row, body: unknown): { status: "ok" | "skip" }
   if (getSettings().killSwitch) throw new PlayReadPaused();
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Error("JSON のオブジェクトで送ってください");
   const b = body as Record<string, unknown>;
+  if (b.game_url !== undefined && b.game_url !== null && typeof b.game_url !== "string") throw new Error("game_url は文字で書いてください");
   const url = gameUrl(b.game_url);
   if (b.skip !== undefined) {
     const why = oneLine(b.skip, 300);

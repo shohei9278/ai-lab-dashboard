@@ -230,3 +230,22 @@ test("終わった選考は、棚を読むのを止めない。緊急停止の�
   assert.ok((db().prepare("SELECT play_note FROM game_refs WHERE id = ?").get(id) as { play_note: string }).play_note.endsWith(`${"c".repeat(800)}）`));
   db().prepare("DELETE FROM select_jobs").run();
 });
+
+test("あとで直した分: 長い投稿のリンクを切らずに渡す・期限の切れた合い札は使えない・不正な game_url は skip でも断る", async () => {
+  const long = `${"前置き".repeat(150)} 遊んでね https://example.com/game/end`;
+  const vp = Number(db().prepare("INSERT INTO viral_posts (tweet_id, url, status, author, text) VALUES ('77', 'https://x.com/a/status/77', 'ok', 'a', ?)").run(long).lastInsertRowid);
+  const id = addRef("viral", "https://x.com/i/status/77", { viral: vp });
+  const calls: string[] = [];
+  await startPlayRead(id, { manual: true, fetchImpl: fire(calls) });
+  const key = keyOf(calls[0]);
+  const text = await (await get(`r${id}`, key)).text();
+  assert.match(text, /投稿のリンク: https:\/\/example.com\/game\/end/);
+  // 不正な URL は、skip でも断り、合い札を残す
+  const bad = await post(`r${id}`, key, { skip: "読めない", game_url: "javascript:alert(1)" });
+  assert.equal(bad.status, 400);
+  assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: "ふつうの文" })).status, 400);
+  // 作業の枠を空ける期限（60分）を過ぎた合い札は、依頼文も結果も受け付けない
+  db().prepare("UPDATE game_refs SET play_routine_at = datetime('now', '-2 hours') WHERE id = ?").run(id);
+  assert.equal((await get(`r${id}`, key)).status, 404);
+  assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: "" })).status, 404);
+});
