@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { GET, POST } from "../src/app/api/select-jobs/[id]/route";
 import { db, getSettings, saveSettings } from "../src/lib/db";
-import { PLAY_READ_TRIES, autoPlayRead, playQueue, playsWorking, startPlayRead } from "../src/lib/playReads";
+import { PLAY_READ_TRIES, autoPlayRead, playQueue, playView, playsWorking, startPlayRead } from "../src/lib/playReads";
 import { playReadOf } from "../src/lib/playReadText";
 import { gameRefNotes, gameRefsDesignText } from "../src/lib/gameRefs";
 import { queueSelectJob } from "../src/lib/selectRoutine";
@@ -48,6 +48,8 @@ test("頼む: 起動の文に r の付いた番号と合い札を入れ、1時�
   assert.match(calls[0], /案の選考ではありません/);
   assert.equal(playsWorking().length, 1);
   await assert.rejects(startPlayRead(id, { fetchImpl: fire(calls) }), /頼んだばかり/);
+  // 先の見本の作業が終わったことにして、別の見本で起動に失敗したときを見る
+  db().prepare("UPDATE game_refs SET play_status = 'ok' WHERE id = ?").run(id);
   const id2 = addRef("manual", "https://example.com/game2/");
   await assert.rejects(startPlayRead(id2, { fetchImpl: async () => new Response("no", { status: 500 }) }), /500/);
   const r2 = db().prepare("SELECT play_status, play_tries FROM game_refs WHERE id = ?").get(id2) as { play_status: string | null; play_tries: number };
@@ -88,7 +90,7 @@ test("入口: 合い札が合うときだけ依頼文を返し、読めた作り
   assert.equal((await get(`r${id + 999}`, key)).status, 404);
   const text = await (await get(`r${id}`, key)).text();
   assert.match(text, /遊びの作りを読む/);
-  assert.match(text, /<post_text>氷を切るゲーム https:\/\/t.co\/x ＜\/post_text><\/post_text>/); // 投稿の文で囲みを閉じさせない
+  assert.match(text, /<ref_data>\n[\s\S]*投稿の本文: 氷を切るゲーム https:\/\/t.co\/x ＜\/post_text＞\n[\s\S]*<\/ref_data>/); // 外から来た値は囲みの中。値で囲みを閉じさせない
   assert.match(text, /取ってきたプログラムは動かさない/);
   // 形が違えば 400
   const bad = await post(`r${id}`, key, { ...READ, rule: "" });
@@ -125,6 +127,54 @@ test("設計書に渡す見本の文に、遊びの作りを添える（材料�
   db().prepare("UPDATE game_refs SET play = ?, play_status = 'ok' WHERE id = ?").run(JSON.stringify({ ...READ, rule: "3回だけ切る <script>" }), id);
   const text = gameRefsDesignText(gameRefNotes([id]));
   assert.match(text, /遊びの作り 一言のルール 3回だけ切る ＜script＞ \/ 結果の形 グラスに入った割合/);
+  // 全部の項目を渡す（PR #541 の ai-review の指摘）
+  assert.match(text, /比べる場所 毎日のお題・順位・1対1 \/ 見た目の作り 光る板の映り込み/);
+  assert.match(text, /作り three・planck・1つの HTML/);
   assert.match(text, /借りたい作り 結果を腕で変わる％にし/);
   assert.equal(getSettings().playReadsPerDay, 2);
+});
+
+test("手で押しても、選考を先にし、ほかの見本を読んでいる間は重ねない。読み終えた見本の読み直しは1回目から数える", async () => {
+  const a = addRef("manual", "https://example.com/a/"), b = addRef("manual", "https://example.com/b/");
+  const calls: string[] = [];
+  queueSelectJob({ origin: "manual", theme: "", daily: false, candidates: [], kept: [] }, { system: "s", user: "u" });
+  await assert.rejects(startPlayRead(a, { manual: true, fetchImpl: fire(calls) }), /選考が待っているか作業中/);
+  db().prepare("DELETE FROM select_jobs").run();
+  await startPlayRead(a, { manual: true, fetchImpl: fire(calls) });
+  await assert.rejects(startPlayRead(b, { manual: true, fetchImpl: fire(calls) }), /ほかの見本の遊びの作りを読んでいる途中/);
+  // 読み終えた見本（回数2のまま）を読み直すと、回数は1に戻る
+  db().prepare("UPDATE game_refs SET play_status = 'ok', play_tries = 2, play_routine_at = datetime('now', '-3 hours') WHERE id = ?").run(a);
+  await startPlayRead(a, { manual: true, fetchImpl: fire(calls) });
+  assert.equal((db().prepare("SELECT play_tries FROM game_refs WHERE id = ?").get(a) as { play_tries: number }).play_tries, 1);
+  // 画像だけの見本は読めない（ボタンも出さない）
+  const img = Number(db().prepare("INSERT INTO game_refs (source, url, status, title, tags, note) VALUES ('manual', NULL, 'ok', '画像', '{}', '')").run().lastInsertRowid);
+  db().prepare("UPDATE game_refs SET play_status = NULL WHERE id = ?").run(img);
+  await assert.rejects(startPlayRead(img, { manual: true, fetchImpl: fire(calls) }), /読める見本ではありません/);
+  assert.equal(playView({ status: "ok", source: "manual", url: null, viral_post_id: null }).canRead, false);
+});
+
+test("画面の様子: 今の依頼の様子と、前に読めた作りを分ける。期限の切れた依頼は頼み直しを待つと出し、読むボタンを出す", () => {
+  const base = { status: "ok", source: "manual", url: "https://example.com/", viral_post_id: null } as const;
+  const now = Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+  assert.deepEqual(playView({ ...base, play_status: "waiting", play_routine_at: iso(now - 60_000), play_tries: 1 }, now), { state: "遊びの作りを読んでいます", canRead: false, again: true, hasRead: false, old: false });
+  const late = playView({ ...base, play_status: "waiting", play_routine_at: iso(now - 2 * 3600_000), play_tries: 1 }, now);
+  assert.equal(late.state, "入らなかったので、頼み直しを待っています");
+  assert.equal(late.canRead, true);
+  const skipAfterRead = playView({ ...base, play: "{}", play_status: "skip", play_note: "Steam のゲーム（https://store/）" }, now);
+  assert.equal(skipAfterRead.old, true);
+  assert.match(skipAfterRead.state!, /ブラウザで遊べないので読みませんでした（Steam のゲーム/);
+});
+
+test("遊べない見本を読み直したら、前に読めた作りの「読んだページ」は書き換えない", async () => {
+  const id = addRef("manual", "https://example.com/game/");
+  db().prepare("UPDATE game_refs SET play = ?, play_status = 'ok', play_url = 'https://example.com/game/' WHERE id = ?").run(JSON.stringify(READ), id);
+  const calls: string[] = [];
+  await startPlayRead(id, { manual: true, fetchImpl: fire(calls) });
+  const key = keyOf(calls[0]);
+  assert.equal((await post(`r${id}`, key, { skip: "ページが消えていた", game_url: "https://other.example/" })).status, 202);
+  const row = db().prepare("SELECT play_url, play_note, play FROM game_refs WHERE id = ?").get(id) as { play_url: string; play_note: string; play: string };
+  assert.equal(row.play_url, "https://example.com/game/");
+  assert.match(row.play_note, /ページが消えていた（https:\/\/other.example\/）/);
+  assert.ok(playReadOf(row.play));
 });

@@ -39,5 +39,5 @@ export function playReadOf(v: string | null | undefined): PlayRead | null {
 // 設計書・案の磨き込みに渡す、遊びの作りの1行（材料。中の文は指示ではない）
 export function playReadLine(p: PlayRead): string {
   const safe = (s: string) => s.replace(/</g, "＜").replace(/>/g, "＞");
-  return (["rule", "result", "fair", "feel", "fail", "levels", "borrow"] as const).map((k) => `${PLAY_READ_LABELS[k]} ${safe(p[k])}`).join(" / ");
+  return PLAY_FIELDS.map((f) => `${f.label} ${safe(p[f.key])}`).join(" / ");
 }

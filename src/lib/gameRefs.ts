@@ -36,7 +36,7 @@ export type GameRef = {
   video_frames: number | null;
   motion?: string | null;
   // 遊びの作り（playReads.ts）
-  play?: string | null; play_status?: string | null; play_url?: string | null; play_note?: string | null;
+  play?: string | null; play_status?: string | null; play_url?: string | null; play_note?: string | null; play_routine_at?: string | null; play_tries?: number;
 };
 export type GameRefTags = { fun: FunPlace | null; subject: string; camera: string; light: string; color: string; text: string; effect: string };
 export type GameRefScores = Partial<Record<keyof typeof LOOK_SCORES, number>>;

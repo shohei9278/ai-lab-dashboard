@@ -5,6 +5,7 @@ import { LOOK_SCORES } from "@/lib/lookScores";
 import { gameRefShots, listGameRefs, type GameRefScores, type GameRefSource, type GameRefTags } from "@/lib/gameRefs";
 import { AddGameRefs, DeleteGameRef, ReadItchNow, ReadPlay } from "./GameRefActions";
 import { PLAY_READ_LABELS, playReadOf, type PlayRead } from "@/lib/playReadText";
+import { playView } from "@/lib/playReads";
 import { getSettings } from "@/lib/db";
 import { jstDateTime } from "@/lib/format";
 import { ITCH_EVERY_DAYS, ITCH_PER_FEED } from "@/lib/itchGames";
@@ -81,26 +82,30 @@ export default async function GameRefsPage() {
                   )}
                   {r.note && <p className="text-xs">{r.note}</p>}
                   {(() => {
-                    // 遊びの作り（ルーティン「案を選ぶ」が読んだもの。playReads.ts）
+                    // 遊びの作り（ルーティン「案を選ぶ」が読んだもの。playReads.ts）。今の依頼の様子と、前に読めた作りを分けて出す
                     const play = playReadOf(r.play);
-                    if (play) return (
-                      <details className="text-xs">
-                        <summary className="cursor-pointer text-ink-2">遊びの作り</summary>
-                        <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
-                          {(Object.keys(PLAY_READ_LABELS) as (keyof PlayRead)[]).map((k) => <div key={k} className="contents"><dt className="text-muted">{PLAY_READ_LABELS[k]}</dt><dd className="text-ink-2">{play[k]}</dd></div>)}
-                        </dl>
-                        {owner && r.play_url && <a href={r.play_url} target="_blank" rel="noreferrer" className="mt-1 inline-block underline">読んだページ ↗</a>}
-                      </details>
+                    const view = playView(r);
+                    return (
+                      <>
+                        {owner && view.state && <p className="text-[11px] text-muted">{view.state}</p>}
+                        {play && (
+                          <details className="text-xs">
+                            <summary className="cursor-pointer text-ink-2">{view.old ? "前に読んだ遊びの作り" : "遊びの作り"}</summary>
+                            <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
+                              {(Object.keys(PLAY_READ_LABELS) as (keyof PlayRead)[]).map((k) => <div key={k} className="contents"><dt className="text-muted">{PLAY_READ_LABELS[k]}</dt><dd className="text-ink-2">{play[k]}</dd></div>)}
+                            </dl>
+                            {owner && r.play_url && <a href={r.play_url} target="_blank" rel="noreferrer" className="mt-1 inline-block underline">読んだページ ↗</a>}
+                          </details>
+                        )}
+                      </>
                     );
-                    const state = r.play_status === "waiting" ? "遊びの作りを読んでいます" : r.play_status === "skip" ? `ブラウザで遊べないので読みませんでした${r.play_note ? `（${r.play_note}）` : ""}` : r.play_status === "failed" ? `読めませんでした${r.play_note ? `（${r.play_note}）` : ""}` : null;
-                    return state && owner ? <p className="text-[11px] text-muted">{state}</p> : null;
                   })()}
                   {sc && Object.keys(sc).length > 0 && (
                     <p className="num text-[11px] text-muted">{(Object.keys(SCORE_LABEL) as (keyof typeof SCORE_LABEL)[]).filter((k) => sc[k] !== undefined).map((k) => `${SCORE_LABEL[k]} ${sc[k]}`).join("・")}</p>
                   )}
                   <div className="flex flex-wrap gap-3 text-xs text-ink-2">
                     {owner && r.url && <a href={r.url} target="_blank" rel="noreferrer" className="underline">元を開く ↗</a>}
-                    {owner && r.status === "ok" && r.source !== "own" && r.play_status !== "waiting" && <ReadPlay id={r.id} again={!!r.play_status} />}
+                    {owner && playView(r).canRead && <ReadPlay id={r.id} again={playView(r).again} />}
                     {owner && <DeleteGameRef id={r.id} />}
                   </div>
                 </li>
