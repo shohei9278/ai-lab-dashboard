@@ -37,7 +37,7 @@ import { projectType } from "./aims";
 import { dayContextText, tokyoWeather, type DayWeather } from "./dayContext";
 import { hotPauseReason, hotScan, hotText, recordHot, type HotProject, type RoamingProject } from "./hot";
 import { scoreProvisional } from "./provisionalScore";
-import { PUBLISH_POST_GAP_MIN, fromDbTime, jstLabel, parseJstTime, shiftPostAroundPublishes, spreadStockHours } from "./publishSchedule";
+import { PUBLISH_POST_GAP_MIN, fromDbTime, jstLabel, parseJstTime, shiftPostAroundPublishes, spreadStockHours, toDbTime } from "./publishSchedule";
 
 // 毎日の計画: 毎朝AIが全案件を振り返り、今のネック（届かない・使われない など）を1つ決めて、今日やることを決める
 // - やること: 案件の宣伝の投稿 / 宣伝ではない普通の投稿 / ページを直す / 新しい案件づくりを休む / 次のアイデア出しに課題を伝える
@@ -237,12 +237,20 @@ function reshiftTask(day: string, t: TaskRow, from: string, pubs: ExpectedPublis
 
 // 実行する直前に、いまの時刻で公開の予約と重ならないかを見る（予定の時刻を過ぎてから実行する投稿も、予約の直後の見回りより先に動く投稿も、ここで止める。PR #551 のレビューの指摘）。ずらした・見送ったら true
 // earlier は、同じ見回りで公開する前に読んだ公開の見込み（公開できて予約が消えたあとも、その公開と重ならないかを見る。PR #551 のレビューの指摘）
-export function reshiftBeforeRun(t: TaskRow, day: string, hm: string, earlier: ExpectedPublish[] = []): boolean {
+// 直近 PUBLISH_POST_GAP_MIN 分に実際に公開した案件も見る（前の見回りで公開して予約も見込みも残っていない公開と、残りの期限を過ぎた投稿が重ならないように。PR #551 のレビューの指摘）
+export function reshiftBeforeRun(t: TaskRow, day: string, hm: string, earlier: ExpectedPublish[] = [], nowMs = Date.now()): boolean {
   if (t.kind !== "promo" && t.kind !== "plain") return false;
   const seen = new Set<string>();
-  const pubs = [...earlier, ...expectedPublishes()].filter((x) => jstDayOfMs(x.at) === day && !seen.has(`${x.id}:${x.at}`) && !!seen.add(`${x.id}:${x.at}`));
+  const pubs = [...earlier, ...recentPublishes(nowMs), ...expectedPublishes()].filter((x) => jstDayOfMs(x.at) === day && !seen.has(`${x.id}:${x.at}`) && !!seen.add(`${x.id}:${x.at}`));
   if (!pubs.length) return false;
   return reshiftTask(day, t, t.at_time > hm ? t.at_time : hm, pubs);
+}
+
+// 直近 PUBLISH_POST_GAP_MIN 分に実際に公開した案件（published_at。公開の見込みと同じ形にする）
+function recentPublishes(nowMs: number): ExpectedPublish[] {
+  const rows = db().prepare("SELECT id, title, published_at FROM projects WHERE demo = 0 AND published_at IS NOT NULL AND published_at >= ? AND published_at <= ?")
+    .all(toDbTime(nowMs - PUBLISH_POST_GAP_MIN * 60_000), toDbTime(nowMs)) as { id: number; title: string; published_at: string }[];
+  return rows.map((r) => ({ id: r.id, title: r.title, at: fromDbTime(r.published_at), booked: fromDbTime(r.published_at), why: null }));
 }
 
 function jstNow(): { day: string; hm: string; hour: number } {

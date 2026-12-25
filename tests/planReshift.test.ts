@@ -151,3 +151,33 @@ test("同じ見回りで公開が済んで予約が消えたあとも、遅れ�
   assert.equal(t.at_time, "20:00");
   assert.match(t.reason, new RegExp(`公開の予約（#${pub} 19:00）と重ならないよう、18:00から20:00にずらした`));
 });
+
+test("期限を過ぎた投稿が2件残ったまま公開を迎えても、公開のあとの次の見回りで残りの1件は実行しない", async () => {
+  reset();
+  const plan = addPlan();
+  // 18:00と18:05の投稿が実行されないまま、19:00の公開を迎えた
+  const first = addTask(plan, "18:00");
+  const second = addTask(plan, "18:05");
+  const pub = addProject();
+  const dbt = (ms: number) => new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+  db().prepare("UPDATE projects SET publish_at = ? WHERE id = ?").run(dbt(jst("19:00")), pub);
+  try {
+    // 19:00の見回り: 公開する前に見込みを読み、公開して予約が消え、先頭の1件だけを延期する
+    at("19:00");
+    const before = expectedPublishes();
+    db().prepare("UPDATE projects SET publish_at = NULL, stage = 'live', published_at = ? WHERE id = ?").run(dbt(jst("19:00")), pub);
+    await runPlanTasks(before);
+    assert.equal(task(first).at_time, "20:00");
+    assert.equal(task(second).at_time, "18:05");
+    // 19:05の次の見回り: 予約も前回の見込みも残っていないが、実際の公開時刻を見て、残りの1件も実行しない
+    at("19:05");
+    assert.equal(expectedPublishes().length, 0);
+    await runPlanTasks([]);
+  } finally {
+    mock.timers.reset();
+  }
+  const t = task(second);
+  assert.equal(t.status, "pending");
+  assert.equal(t.at_time, "20:00");
+  assert.match(t.reason, new RegExp(`公開の予約（#${pub} 19:00）と重ならないよう、18:05から20:00にずらした`));
+});
