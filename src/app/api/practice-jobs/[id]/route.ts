@@ -49,7 +49,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const body = (await req.json().catch(() => null)) as unknown;
   let resultId: number;
   try {
-    resultId = submitPractice(id, body);
+    resultId = await submitPractice(id, body);
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: e instanceof PracticeGone ? 404 : 400 });
   }

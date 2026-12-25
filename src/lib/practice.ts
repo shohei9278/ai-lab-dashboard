@@ -23,7 +23,7 @@ import { TOOL_LIBS, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
 export type PracticeStatus = "waiting" | "judging" | "passed" | "stopped";
 export type PracticeTopic = {
   id: number; at: string; name: string; goal: string; part: string; status: PracticeStatus; comment: string | null; stop_reason: string | null;
-  routine_at: string | null; routine_url: string | null; routine_tries: number; run: string | null;
+  routine_at: string | null; routine_url: string | null; routine_tries: number; run: string | null; ready: number;
 };
 export type PracticeRef = { topic_id: number; name: string; type: string; bytes: number; file: string; note: string | null; at: string };
 // 結果に控えた、その練習で使った見本（AI の判定と画面の比べは、これを使う）
@@ -236,10 +236,11 @@ export async function startPracticeRoutine(topicId: number, opts: { manual?: boo
   try {
     url = await fireRoutine(URL_VAR, TOKEN_VAR, practiceFireText(t, run), opts.fetchImpl);
   } catch (e) {
-    db().prepare("UPDATE practice_topics SET routine_at = ?, routine_url = ?, routine_tries = ?, run = ? WHERE id = ?").run(t.routine_at, t.routine_url, t.routine_tries, t.run, topicId);
+    // 元に戻すのは、この呼び出しで取った実行の番号のままのときだけ（起動を待つ間に、運営者がやめた・開き直したお題を、古い番号で作業中に戻さない。PR #537 の ai-review の指摘）
+    db().prepare("UPDATE practice_topics SET routine_at = ?, routine_url = ?, routine_tries = ?, run = ? WHERE id = ? AND run = ? AND status = 'waiting'").run(t.routine_at, t.routine_url, t.routine_tries, t.run, topicId, run);
     throw e;
   }
-  db().prepare("UPDATE practice_topics SET routine_url = ? WHERE id = ?").run(url, topicId);
+  db().prepare("UPDATE practice_topics SET routine_url = ? WHERE id = ? AND run = ? AND status = 'waiting'").run(url, topicId, run);
   // 1日に頼んだ数は、この経過の数で数える（ツールづくりの数 tool-routine とは別に数える。自動の頼み直しは practice-routine-retry で、数えない）
   logEvent(null, opts.manual ? "human" : "system", opts.retry ? "practice-routine-retry" : "practice-routine", `見た目の練習「${t.name}」を、クラウドの Claude Code（ルーティン「案件のツールを作る」）に${opts.retry ? "頼み直しました（入らなかったため）" : "頼みました"}${opts.manual ? "（運営者が押した）" : ""}（練習の番号 ${t.id}）`);
   return url;
@@ -260,6 +261,7 @@ export async function autoPracticeRoutine(opts: { fetchImpl?: Fetch; now?: numbe
   const s = getSettings();
   const now = opts.now ?? Date.now();
   const waiting = db().prepare("SELECT * FROM practice_topics WHERE status = 'waiting' ORDER BY id").all() as PracticeTopic[];
+  const ready = waiting.filter((t) => t.ready);
   for (const t of waiting.filter((x) => x.routine_at && x.routine_tries >= AUTO_TRIES && !practiceWorking(x, now))) {
     const tag = `（練習 #${t.id}・${t.routine_at}）`;
     if (db().prepare("SELECT 1 FROM events WHERE kind = 'practice-gave-up' AND message LIKE ?").get(`%${tag}`)) continue;
@@ -270,7 +272,7 @@ export async function autoPracticeRoutine(opts: { fetchImpl?: Fetch; now?: numbe
   if (waiting.some((t) => practiceWorking(t, now)) || devFirst(now)) return 0;
   // 入らなかったものの頼み直しを、新しいお題より先に頼む。頼み直しは1日の数に数えない（初めの1回で1日の数を使い切っても、3時間後に頼み直せるように。PR #537 の ai-review の指摘）
   const retry = waiting.find((t) => t.routine_at && t.routine_tries < AUTO_TRIES && !practiceWorking(t, now));
-  const next = retry ?? (firedSince(now) < s.practicePerDay ? waiting.find((t) => !t.routine_at) : undefined);
+  const next = retry ?? (firedSince(now) < s.practicePerDay ? ready.find((t) => !t.routine_at) : undefined);
   if (!next) return 0;
   try {
     await startPracticeRoutine(next.id, { fetchImpl: opts.fetchImpl, now, retry: !!retry });
@@ -290,7 +292,10 @@ export function practicesWorking(now = Date.now()): { name: string; since: numbe
 // ---- 結果を入れる ----
 
 // 作る側が結果を入れる。入れられたら結果の番号を返す（判定は呼ぶ側が裏で動かす）
-export function submitPractice(topicId: number, body: unknown): number {
+// decode: 撮った画面を実際に読めるかを確かめる（先頭だけ正しく壊れた画像を、判断待ちに進める前に断る。PR #537 の ai-review の指摘）
+// 画像を読む部品（テストでは、ffmpeg のない所でも動くよう差し替える）
+export const practiceDeps = { decode: (b: Buffer): Promise<Buffer> => visionJpeg(b) };
+export async function submitPractice(topicId: number, body: unknown, opts: { decode?: (b: Buffer) => Promise<Buffer> } = {}): Promise<number> {
   const t = getTopic(topicId);
   if (!t || t.status !== "waiting" || !t.routine_at) throw new PracticeGone();
   if (!isObj(body)) throw new Error("JSON のオブジェクトで送ってください");
@@ -316,10 +321,16 @@ export function submitPractice(topicId: number, body: unknown): number {
   if (!recipe) throw new Error("recipe（作り方の要点）を書いてください");
   if (!rounds) throw new Error("rounds（見比べて直した回数と、回ごとの気づき）を書いてください");
   if ([...recipe].length > PRACTICE_TEXT_MAX || [...rounds].length > PRACTICE_TEXT_MAX) throw new Error(`recipe と rounds は、それぞれ${PRACTICE_TEXT_MAX.toLocaleString("en-US")}文字以内にしてください`);
+  const decode = opts.decode ?? practiceDeps.decode;
+  for (const [i, s] of shots.entries()) {
+    const ok = await decode(s.buf).then((j) => sniffImage(j) === "image/jpeg").catch(() => false);
+    if (!ok) throw new Error(`shots の${i + 1}枚目を画像として読めませんでした（壊れていないか確かめて、撮り直して入れ直してください）`);
+  }
   const dir = dirOf(topicId);
   const written: string[] = [];
+  let id: number;
   try {
-    const id = db().transaction(() => {
+    id = db().transaction(() => {
       // 運営者が先にやめた・ほかの呼び出しが先に入れたときは入れない
       const moved = db().prepare("UPDATE practice_topics SET status = 'judging', comment = NULL WHERE id = ? AND status = 'waiting' AND routine_at IS NOT NULL AND run = ?").run(topicId, b.run).changes;
       if (!moved) throw new PracticeGone();
@@ -335,12 +346,17 @@ export function submitPractice(topicId: number, body: unknown): number {
       db().prepare("UPDATE practice_results SET shots = ? WHERE id = ?").run(JSON.stringify(files), rid);
       return rid;
     }).immediate();
-    logEvent(null, "ai", "practice-result", `見た目の練習「${t.name}」の結果が入りました（撮った画面 ${shots.length}枚）。AI が見本と見比べます`);
-    return id;
   } catch (e) {
+    // 書けなかったときだけ、置いたファイルを片付ける（書いたあとの経過の記録の失敗では消さない。PR #537 の ai-review の指摘）
     for (const f of written) fs.rmSync(path.join(dir, f), { force: true });
     throw e;
   }
+  try {
+    logEvent(null, "ai", "practice-result", `見た目の練習「${t.name}」の結果が入りました（撮った画面 ${shots.length}枚）。AI が見本と見比べます`);
+  } catch {
+    // 経過の記録に失敗しても、結果は入っている
+  }
+  return id;
 }
 
 // ---- 判定（AI） ----
@@ -394,7 +410,8 @@ export async function judgePractice(resultId: number, deps: Partial<JudgeDeps> =
     }
     if (!Number.isInteger(v.own) || (v.own as number) < 0 || (v.own as number) > 2) throw new Error("判定の数が 0〜2 の整数ではありませんでした");
     const own = v.own as number;
-    save(own, note, null);
+    // 所見がないときは、点数は残し、所見がない旨も残す（運営者が、所見のない判定だと分かるように。PR #537 の ai-review の指摘）
+    save(own, note, note ? null : "AI が所見を書きませんでした（点数だけ）");
     logEvent(null, "ai", "practice-judge", `見た目の練習「${t.name}」を見本と見比べました: ${own}/2`);
     notifyResult(t, own);
   } catch (e) {
@@ -434,15 +451,24 @@ export function decidePractice(resultId: number, input: { decision?: unknown; co
     logEvent(null, "human", "practice-decide", `見た目の練習「${t.name}」を合格にし、部品集に「${t.part}」として入れました`);
   } else if (input.decision === "redo") {
     if (!comment) throw new Error("やり直すときは、ひとこと（どこをどう直すか）を書いてください");
-    decide("redo", "status = 'waiting', comment = ?, routine_at = NULL, routine_url = NULL, routine_tries = 0", [comment]);
+    decide("redo", "status = 'waiting', comment = ?, routine_at = NULL, routine_url = NULL, routine_tries = 0, run = NULL", [comment]);
     logEvent(null, "human", "practice-decide", `見た目の練習「${t.name}」をやり直しにしました: ${comment.slice(0, 200)}`);
   } else if (input.decision === "stop") {
     if (!comment) throw new Error("やめるときは、理由（今の道具では何が届かないか）を書いてください");
-    decide("stop", "status = 'stopped', stop_reason = ?", [comment]);
+    decide("stop", "status = 'stopped', stop_reason = ?, run = NULL", [comment]);
     logEvent(null, "human", "practice-decide", `見た目の練習「${t.name}」をやめました: ${comment.slice(0, 200)}`);
   } else {
     throw new Error("決め方は、合格（pass）・やり直し（redo）・やめた（stop）のどれかにしてください");
   }
+}
+
+// 見本をそろえ終えたか（自動で頼むのは、そろえ終えたお題だけ。見本を選んでいる途中・写している途中に、見回りが頼まないように。PR #537 の ai-review の指摘）
+// 運営者が「いま頼む」を押したときは、見本がそろっていなくても頼む（見本なしで進めるのも、運営者が選べる）
+export function setPracticeReady(topicId: number, ready: boolean): void {
+  const t = getTopic(topicId);
+  if (!t || t.status !== "waiting") throw new Error("準備の印を変えられるのは、練習待ちのお題だけです");
+  db().prepare("UPDATE practice_topics SET ready = ? WHERE id = ?").run(ready ? 1 : 0, topicId);
+  logEvent(null, "human", "practice", `見た目の練習「${t.name}」を${ready ? "準備できたにしました（自動で頼む順に入ります）" : "準備中に戻しました（自動では頼みません）"}`);
 }
 
 // 結果のないお題をやめる（頼み直しても入らなかったときなど。理由を残す。このあとに届いた結果は受け取らない）
@@ -462,7 +488,7 @@ export function reopenPractice(topicId: number, commentIn: unknown): void {
   if (!t || (t.status !== "passed" && t.status !== "stopped")) throw new Error("もう一度練習できるのは、合格・やめたお題だけです");
   const comment = multiLine(commentIn, PRACTICE_COMMENT_MAX);
   if (!comment) throw new Error("ひとこと（今度は何を良くするか）を書いてください");
-  const moved = db().prepare("UPDATE practice_topics SET status = 'waiting', comment = ?, stop_reason = NULL, routine_at = NULL, routine_url = NULL, routine_tries = 0 WHERE id = ? AND status IN ('passed', 'stopped')").run(comment, topicId).changes;
+  const moved = db().prepare("UPDATE practice_topics SET status = 'waiting', comment = ?, stop_reason = NULL, routine_at = NULL, routine_url = NULL, routine_tries = 0, run = NULL WHERE id = ? AND status IN ('passed', 'stopped')").run(comment, topicId).changes;
   if (!moved) throw new Error("もう一度練習できるのは、合格・やめたお題だけです");
   logEvent(null, "human", "practice", `見た目の練習「${t.name}」を、もう一度練習することにしました: ${comment.slice(0, 200)}`);
 }
@@ -492,18 +518,20 @@ export async function seedFirstTopics(fetchImpl?: typeof fetch): Promise<{ creat
       } catch (e) {
         skipped = [e instanceof Error ? e.message : String(e)];
       }
+      // 見本を写し終えてから、自動で頼む順に入れる（写せなかったら準備中のまま。ほかのお題も、見本を入れてから運営者が準備できたにする）
+      if (copied.length) db().prepare("UPDATE practice_topics SET ready = 1 WHERE id = ?").run(id);
     }
   }
   return { created: FIRST_TOPICS.length, copied, skipped };
 }
 
 // 練習の画面に出す一覧（今の時刻で決まる「練習中」「頼み直せるか」も、ここで決める）
-export type PracticeTopicView = PracticeTopic & { label: string; working: boolean; startable: boolean; editable: boolean; refs: PracticeRef[]; results: PracticeResult[] };
+export type PracticeTopicView = Omit<PracticeTopic, "ready"> & { ready: boolean; label: string; working: boolean; startable: boolean; editable: boolean; refs: PracticeRef[]; results: PracticeResult[] };
 export function practiceTopicViews(now = Date.now()): PracticeTopicView[] {
   const configured = toolRoutineConfigured();
   return listTopics().map((t) => {
     const working = practiceWorking(t, now);
     const label = t.status === "waiting" ? (working ? "練習中" : t.comment ? "やり直し待ち" : "練習待ち") : t.status === "judging" ? "あなたの判断待ち" : t.status === "passed" ? "合格" : "やめた";
-    return { ...t, label, working, editable: refsEditable(t), startable: t.status === "waiting" && configured && (!t.routine_at || now - atMs(t.routine_at) >= RETRY_MS), refs: topicRefs(t.id), results: topicResults(t.id) };
+    return { ...t, ready: !!t.ready, label, working, editable: refsEditable(t), startable: t.status === "waiting" && configured && (!t.routine_at || now - atMs(t.routine_at) >= RETRY_MS), refs: topicRefs(t.id), results: topicResults(t.id) };
   });
 }

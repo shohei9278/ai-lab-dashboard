@@ -4,7 +4,7 @@ import { PageIntro } from "@/components/PageIntro";
 import { jstDateTime } from "@/lib/format";
 import { toolRoutineConfigured } from "@/lib/toolRoutine";
 import { PRACTICE_REFS_MAX, practiceAutoState, practiceTopicViews, type PracticeResult } from "@/lib/practice";
-import { AddRefs, CreateTopic, DecidePractice, PagePreview, RemoveRef, ReopenPractice, SeedTopics, StartPractice, StopTopic } from "./PracticeActions";
+import { AddRefs, CreateTopic, DecidePractice, PagePreview, ReadyToggle, RemoveRef, ReopenPractice, SeedTopics, StartPractice, StopTopic } from "./PracticeActions";
 
 export const dynamic = "force-dynamic";
 
@@ -84,6 +84,7 @@ export default async function PracticePage() {
               {t.status === "waiting" && (
                 <div className="space-y-1 border-t border-line pt-3 text-xs text-ink-2">
                   {t.routine_at && <p>ルーティンに頼んだ日時: {jstDateTime(t.routine_at)}（{t.routine_tries}回目）{working ? "・作業中" : ""}{owner && t.routine_url ? <> ・<a href={t.routine_url} target="_blank" rel="noreferrer" className="underline">作業の様子 ↗</a></> : null}</p>}
+                  {owner && !t.routine_at && <ReadyToggle topicId={t.id} ready={t.ready} />}
                   {canStart && <StartPractice topicId={t.id} label={t.routine_at ? "もう一度頼む" : "いま頼む"} />}
                   {owner && !toolRoutineConfigured() && <p>ツールを作るルーティンにつながっていないので、頼めません。</p>}
                   {owner && <StopTopic topicId={t.id} />}

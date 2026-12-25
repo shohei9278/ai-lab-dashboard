@@ -156,6 +156,19 @@ export function DecidePractice({ resultId, defaultUse }: { resultId: number; def
   );
 }
 
+// 見本をそろえ終えた印（自動で頼むのは、そろえ終えたお題だけ）
+export function ReadyToggle({ topicId, ready }: { topicId: number; ready: boolean }) {
+  const { run, busy, error } = useLoopAction();
+  return (
+    <div className="space-y-1">
+      {ready
+        ? <p>準備できています（自動で頼む順に入っています）。<button type="button" className="underline disabled:opacity-50" disabled={!!busy} onClick={() => run("戻しています…", { action: "practice-ready", topicId, ready: false })}>準備中に戻す</button></p>
+        : <div className="space-y-1"><p>準備中です（自動では頼みません）。見本をそろえ終えたら押してください。</p><button type="button" className={button} disabled={!!busy} onClick={() => run("変えています…", { action: "practice-ready", topicId, ready: true })}>準備できた</button></div>}
+      <BusyNote busy={busy} error={error} />
+    </div>
+  );
+}
+
 // 結果のないお題をやめる（頼み直しても入らなかったときなど）
 export function StopTopic({ topicId }: { topicId: number }) {
   const { run, busy, error } = useLoopAction();

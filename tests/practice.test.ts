@@ -2,11 +2,12 @@ import "./setup";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import {
   PRACTICE_REFS_MAX, addTopicRef, autoPracticeRoutine, copyRefsFromProject, createTopic, seedFirstTopics, decidePractice, getTopic, judgePractice, practiceFile, practiceFireText, practiceRequestText,
-  practicesWorking, removeTopicRef, reopenPractice, startPracticeRoutine, stopPractice, submitPractice, topicRefs, topicResults,
+  practiceDeps, practicesWorking, removeTopicRef, setPracticeReady, reopenPractice, startPracticeRoutine, stopPractice, submitPractice, topicRefs, topicResults,
 } from "../src/lib/practice";
 import { getPart, listParts, partsHint, partsIndexText } from "../src/lib/parts";
 import { devDesignPrompt, devRequestText, getProject } from "../src/lib/loop";
@@ -25,6 +26,8 @@ process.env.CLAUDE_TOOL_ROUTINE_FIRE_URL = FIRE;
 process.env.CLAUDE_TOOL_ROUTINE_TOKEN = "routine-secret";
 process.env.LAB_TOOL_TOKEN = LAB;
 saveSettings({ killSwitch: false, toolRoutineAuto: true, practicePerDay: 5 });
+// 撮った画面を読む部品は、ffmpeg のない所でも動くよう差し替える（本物の ffmpeg で読むテストは下に別にある）
+practiceDeps.decode = async (b) => (b.includes("bad") ? Promise.reject(new Error("broken")) : JPG);
 
 type Call = { url: string; body: { text: string } };
 const okFire = (calls: Call[]) => async (url: string, init: RequestInit) => {
@@ -32,6 +35,7 @@ const okFire = (calls: Call[]) => async (url: string, init: RequestInit) => {
   return new Response(JSON.stringify({ claude_code_session_url: "https://claude.ai/code/session_PRACTICE" }), { status: 200 });
 };
 const topic = (part = `part_${Math.random().toString(36).slice(2, 8)}`) => createTopic({ name: "水とガラスのコップ", goal: "縁で水が盛り上がる。\nガラスの縁に光の線。", part });
+const readyTopic = () => { const id = topic(); setPracticeReady(id, true); return id; };
 // 頼んだことにする（ルーティンを起動せずに、結果を入れられる状態にする）
 const fired = (id: number) => db().prepare("UPDATE practice_topics SET routine_at = datetime('now'), routine_tries = routine_tries + 1, run = 'testrun' WHERE id = ?").run(id);
 const HTML = "<div id=app></div><script>document.getElementById('app').textContent = 'x';</script>";
@@ -105,7 +109,7 @@ test("頼む: 起動の文に練習の番号と手順書を入れ、1時間は�
 test("自動で頼む: 本番の開発待ち・作業中の練習・1日の数があれば頼まない。空いたら1件だけ頼む", async () => {
   finishAll();
   closeDevs();
-  const a = topic(), b = topic();
+  const a = readyTopic(), b = readyTopic();
   const calls: Call[] = [];
   // 本番の開発待ちがあれば、そちらを先にする
   const dev = addDev(addProject());
@@ -180,13 +184,13 @@ test("結果を入れる: 頼んだお題だけ、形を確かめて入れ、判
     assert.match(((await res.json()) as { error: string }).error, why);
   }
   assert.equal(getTopic(id)!.status, "waiting");
-  const rid = submitPractice(id, result());
+  const rid = await submitPractice(id, result());
   assert.equal(getTopic(id)!.status, "judging");
   const r = topicResults(id)[0];
   assert.equal(r.id, rid);
   assert.equal(r.shots.length, 2);
   for (const f of r.shots) assert.ok(practiceFile(id, f));
-  assert.throws(() => submitPractice(id, result()), /見つかりません/);
+  await assert.rejects(submitPractice(id, result()), /見つかりません/);
   assert.equal((await post(id, result())).status, 404);
   // 前のページは ?file=last で読める
   assert.equal(await (await req(id, "file=last")).text(), HTML);
@@ -197,7 +201,7 @@ test("判定: 見本を先に・撮った画面をあとに並べて見比べ、
   const id = topic();
   addTopicRef(id, "full", PNG);
   fired(id);
-  const rid = submitPractice(id, result());
+  const rid = await submitPractice(id, result());
   let seen: { content: { type: string; text?: string }[] } | null = null;
   await judgePractice(rid, { call: (async (o: { content: { type: string; text?: string }[] }) => { seen = o; return '{"own":1,"note":"縁の光の線が弱い"}'; }) as never, shrink: judgeOk("").shrink });
   const labels = seen!.content.filter((c) => c.type === "text").map((c) => c.text);
@@ -214,7 +218,7 @@ test("判定: 見本を先に・撮った画面をあとに並べて見比べ、
   // 見本がなければ、AI を呼ばずに理由を残す
   const id2 = topic();
   fired(id2);
-  const rid2 = submitPractice(id2, result());
+  const rid2 = await submitPractice(id2, result());
   let called = false;
   await judgePractice(rid2, { call: (async () => { called = true; return "{}"; }) as never, shrink: judgeOk("").shrink });
   assert.equal(called, false);
@@ -222,11 +226,11 @@ test("判定: 見本を先に・撮った画面をあとに並べて見比べ、
   finishAll();
 });
 
-test("判断: 合格だけが部品集に入る。やり直し・やめたは理由が要り、決められるのは新しい結果に1回だけ", () => {
+test("判断: 合格だけが部品集に入る。やり直し・やめたは理由が要り、決められるのは新しい結果に1回だけ", async () => {
   const part = "water_dome_test";
   const id = topic(part);
   fired(id);
-  const r1 = submitPractice(id, result({ recipe: "第1版の作り方" }));
+  const r1 = await submitPractice(id, result({ recipe: "第1版の作り方" }));
   // やり直し: ひとことが要る。頼んだ記録を消して、自動で頼めるようにする
   assert.throws(() => decidePractice(r1, { decision: "redo", comment: " " }), /ひとこと/);
   decidePractice(r1, { decision: "redo", comment: "縁の光を強く" });
@@ -239,7 +243,7 @@ test("判断: 合格だけが部品集に入る。やり直し・やめたは理
   assert.equal(getPart(part), null);
   // 合格: 使いどころが要る。部品集に入れる
   fired(id);
-  const r2 = submitPractice(id, result({ recipe: "第2版の作り方" }));
+  const r2 = await submitPractice(id, result({ recipe: "第2版の作り方" }));
   assert.equal(getTopic(id)!.comment, null); // 結果が入ったら、やり直しの指示は消す
   assert.throws(() => decidePractice(r2, { decision: "pass", use: "" }), /使いどころ/);
   assert.equal(getTopic(id)!.status, "judging"); // 失敗したら何も変えない
@@ -254,7 +258,7 @@ test("判断: 合格だけが部品集に入る。やり直し・やめたは理
   reopenPractice(id, "泡も足す");
   assert.equal(getTopic(id)!.status, "waiting");
   fired(id);
-  const r3 = submitPractice(id, result({ recipe: "第3版" }));
+  const r3 = await submitPractice(id, result({ recipe: "第3版" }));
   decidePractice(r3, { decision: "pass", use: "泡のある水面" });
   assert.equal(getPart(part)!.version, 2);
   assert.equal(getPart(part, 1)!.recipe, "第2版の作り方");
@@ -262,7 +266,7 @@ test("判断: 合格だけが部品集に入る。やり直し・やめたは理
   // やめた: 理由が要る
   const id2 = topic();
   fired(id2);
-  const r4 = submitPractice(id2, result());
+  const r4 = await submitPractice(id2, result());
   assert.throws(() => decidePractice(r4, { decision: "stop" }), /理由/);
   assert.throws(() => decidePractice(r4, { decision: "maybe", comment: "x" }), /pass/);
   decidePractice(r4, { decision: "stop", comment: "今の道具では泡が出せない" });
@@ -342,7 +346,7 @@ test("実行の番号: ほかの回（頼み直す前・やり直す前）の結
 test("頼み直し: 1日の数を初めの1回で使い切っても、3時間たてば新しいお題より先に頼み直す（数には数えない）", async () => {
   finishAll();
   closeDevs();
-  const a = topic(), b = topic();
+  const a = readyTopic(), b = readyTopic();
   const calls: Call[] = [];
   const count = () => (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'practice-routine' AND at > datetime('now', '-1 day')").get() as { n: number }).n;
   saveSettings({ practicePerDay: count() + 1 });
@@ -365,7 +369,7 @@ test("見本: 頼んでから決めるまでは変えられず、結果に控え
   fired(id);
   assert.throws(() => addTopicRef(id, "dome", PNG), /頼んでから決めるまで/);
   assert.throws(() => removeTopicRef(id, "full"), /頼んでから決めるまで/);
-  const rid = submitPractice(id, result());
+  const rid = await submitPractice(id, result());
   assert.throws(() => addTopicRef(id, "dome", PNG), /頼んでから決めるまで/);
   const snap = topicResults(id)[0].refs;
   assert.deepEqual(snap.map((r) => r.name), ["full"]);
@@ -385,7 +389,7 @@ test("判定: AI が比べられないと答えたら、その旨を残す（見
   const id = topic();
   addTopicRef(id, "full", PNG);
   fired(id);
-  const rid = submitPractice(id, result());
+  const rid = await submitPractice(id, result());
   await judgePractice(rid, judgeOk('{"own":null,"note":"撮った画面が真っ黒"}'));
   const r = topicResults(id)[0];
   assert.equal(r.judge, null);
@@ -407,4 +411,90 @@ test("やめる: 結果のないお題は理由を添えてやめられ、その
   assert.throws(() => stopPractice(id, "x"), /練習待ちのお題だけ/);
   // 質感（「素材感」と書いていない指摘）にも、部品の名前を添える
   assert.match(lookInstruction(["ガラスの質感が写真に届いていない"]), /部品集/);
+});
+
+test("準備の印: 自動で頼むのは、見本をそろえ終えたお題だけ。いま頼むは印がなくても頼める", async () => {
+  finishAll();
+  closeDevs();
+  const id = topic();
+  const calls: Call[] = [];
+  saveSettings({ practicePerDay: 50 });
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 0);
+  setPracticeReady(id, true);
+  assert.equal(await autoPracticeRoutine({ fetchImpl: okFire(calls) }), 1);
+  const other = topic();
+  await startPracticeRoutine(other, { manual: true, fetchImpl: okFire(calls) });
+  assert.equal(calls.length, 2);
+  saveSettings({ practicePerDay: 5 });
+  finishAll();
+  assert.throws(() => setPracticeReady(other, true), /練習待ちのお題だけ/);
+});
+
+test("起動の競合: 起動を待つ間にやめて開き直したお題は、起動に失敗しても古い番号に戻さない", async () => {
+  const id = topic();
+  let release: (r: Response) => void = () => {};
+  const pending = startPracticeRoutine(id, { manual: true, fetchImpl: () => new Promise<Response>((ok) => { release = ok; }) });
+  await new Promise((r) => setTimeout(r, 10));
+  const run = getTopic(id)!.run;
+  assert.ok(run);
+  stopPractice(id, "やっぱりやめる");
+  reopenPractice(id, "やり直す");
+  release(new Response("no", { status: 500 }));
+  await assert.rejects(pending, /500/);
+  const t = getTopic(id)!;
+  assert.equal(t.status, "waiting");
+  assert.equal(t.routine_at, null);
+  assert.equal(t.run, null);
+  // 起動が通っても、もう無効な回の作業の URL は書かない
+  const id2 = topic();
+  let release2: (r: Response) => void = () => {};
+  const pending2 = startPracticeRoutine(id2, { manual: true, fetchImpl: () => new Promise<Response>((ok) => { release2 = ok; }) });
+  await new Promise((r) => setTimeout(r, 10));
+  stopPractice(id2, "やめる");
+  release2(new Response(JSON.stringify({ claude_code_session_url: "https://claude.ai/code/session_OLD" }), { status: 200 }));
+  await pending2;
+  assert.equal(getTopic(id2)!.routine_url, null);
+  finishAll();
+});
+
+test("撮った画面: 読めない画像は、何枚目かを示して断り、同じ回で入れ直せる", async () => {
+  const id = topic();
+  fired(id);
+  const bad = Buffer.concat([PNG.subarray(0, 8), Buffer.from("bad")]);
+  await assert.rejects(submitPractice(id, result({ shots: [PNG.toString("base64"), bad.toString("base64")] })), /2枚目を画像として読めません/);
+  assert.equal(getTopic(id)!.status, "waiting");
+  assert.equal(topicResults(id).length, 0);
+  await submitPractice(id, result());
+  assert.equal(getTopic(id)!.status, "judging");
+  finishAll();
+});
+
+const noFfmpeg = spawnSync("ffmpeg", ["-version"]).status !== 0;
+test("撮った画面: 本物の ffmpeg で、先頭だけ正しく壊れた PNG を断る", { skip: noFfmpeg }, async () => {
+  const keep = practiceDeps.decode;
+  practiceDeps.decode = (await import("../src/lib/toolAssets")).visionJpeg;
+  try {
+    const id = topic();
+    fired(id);
+    const real = spawnSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=32x32", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"]).stdout;
+    const broken = Buffer.concat([real.subarray(0, 40), Buffer.alloc(30, 7)]);
+    await assert.rejects(submitPractice(id, result({ shots: [real.toString("base64"), broken.toString("base64")] })), /2枚目を画像として読めません/);
+    await submitPractice(id, result({ shots: [real.toString("base64"), real.toString("base64")] }));
+    assert.equal(getTopic(id)!.status, "judging");
+  } finally {
+    practiceDeps.decode = keep;
+    finishAll();
+  }
+});
+
+test("判定: 所見のない点数は、点数を残して所見がない旨も残す", async () => {
+  const id = topic();
+  addTopicRef(id, "full", PNG);
+  fired(id);
+  const rid = await submitPractice(id, result());
+  await judgePractice(rid, judgeOk('{"own":1}'));
+  const r = topicResults(id)[0];
+  assert.equal(r.judge, 1);
+  assert.match(r.judge_error!, /所見を書きませんでした/);
+  finishAll();
 });

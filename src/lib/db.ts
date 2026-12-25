@@ -899,6 +899,7 @@ CREATE TABLE IF NOT EXISTS material_seen (
 -- 見た目の練習（practice.ts。docs/design-practice-routine.md）。苦手な質感を、本番の外で練習する
 -- status: waiting（練習待ち。comment があればやり直し）/ judging（結果が入り、運営者の判断待ち）/ passed（合格）/ stopped（やめた）
 -- run: いまの起動の実行の番号（起動ごとに変える。結果は、この番号を添えたものだけ受け取る）
+-- ready: 運営者が見本をそろえ終えた（自動で頼むのは、これが 1 のお題だけ）
 CREATE TABLE IF NOT EXISTS practice_topics (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -911,7 +912,8 @@ CREATE TABLE IF NOT EXISTS practice_topics (
   routine_at TEXT,
   routine_url TEXT,
   routine_tries INTEGER NOT NULL DEFAULT 0,
-  run TEXT
+  run TEXT,
+  ready INTEGER NOT NULL DEFAULT 0
 );
 -- お題の見本の画像（公開しない。dataDir("practice", "t<番号>") に置く）
 CREATE TABLE IF NOT EXISTS practice_refs (

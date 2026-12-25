@@ -9,9 +9,13 @@ import { PagePreview } from "../practice/PracticeActions";
 
 export const dynamic = "force-dynamic";
 
-// 部品名が設計書に出た案件（作り方で選ばれた作品。作る側が実際に使ったかまでは分からない）
-const usedIn = (name: string): number[] =>
-  (db().prepare("SELECT DISTINCT project_id FROM approvals WHERE kind = 'dev' AND payload LIKE ? ORDER BY project_id DESC LIMIT 20").all(`%${name}%`) as { project_id: number }[]).map((r) => r.project_id);
+// 部品の名前が設計書に出た案件（作り方で選ばれた作品。作る側が実際に使ったかまでは分からない）
+// 設計書の文だけを見て、名前を1つの語として照らし合わせる（ほかの名前の一部や、依頼の別の欄に出たものは数えない。PR #537 の ai-review の指摘）
+function usedIn(name: string): number[] {
+  const rows = db().prepare("SELECT project_id, json_extract(payload, '$.design') AS design FROM approvals WHERE kind = 'dev' AND json_valid(payload) AND instr(json_extract(payload, '$.design'), ?) > 0 ORDER BY project_id DESC").all(name) as { project_id: number; design: string | null }[];
+  const word = new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`);
+  return [...new Set(rows.filter((r) => r.design && word.test(r.design)).map((r) => r.project_id))].slice(0, 20);
+}
 
 // 部品集（parts.ts・docs/design-practice-routine.md）
 export default async function PartsPage() {
