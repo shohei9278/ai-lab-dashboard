@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { devRequestText, staticToolIssues } from "../src/lib/loop";
-import { addToolAsset, glbProblem, panelAssets, saveToolAsset, sniffAsset, toolCredits, toolFiles, toolImages, toolVisionImages } from "../src/lib/toolAssets";
+import { addToolAsset, glbProblem, panelAssets, saveToolAsset, sniffAsset, toolAssetBody, toolCredits, toolFiles, toolImages, toolVisionImages } from "../src/lib/toolAssets";
 import { launchBrowser } from "../src/lib/browser";
-import { TOOL_FILES_MAX, normalizeLp, toolCreditsOf, toolFilesOf } from "../lp-site/src/lp/content";
+import { TOOL_FILES_MAX, TOOL_FILE_BYTES_MAX, normalizeLp, toolCreditsOf, toolFilesOf } from "../lp-site/src/lp/content";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
 import { loadToolLibs } from "../lp-site/src/lp/toolLibs";
-import { miniGlb, miniHdr } from "./fixtures/miniAssets";
+import { glbWithoutBin, miniGlb, miniHdr, texturedGlb } from "./fixtures/miniAssets";
 
 // 写真らしさのための道具を足す 段3（12/25 に運営者が決めた。docs/design-tool-assets-3.md）
 // three の追加の部品（three_addons）と、素材の3Dモデル（.glb）・HDR の景色（.hdr）・入手先と権利の表示
@@ -40,6 +40,11 @@ test("素材の形: 3Dモデル・HDR を先頭で見分け、外のファイル
   const v1 = miniGlb(); v1.writeUInt32LE(1, 4);
   assert.match(glbProblem(v1)!, /版2/);
   assert.match(glbProblem(miniGlb().subarray(0, 40))!, /長さ/);
+  // BIN が欠けた GLB・形の違う JSON は、読み込みで止まる前に断る（PR #535 の ai-review の指摘）
+  assert.match(glbProblem(glbWithoutBin())!, /BIN.*足りません/);
+  assert.match(glbProblem(miniGlb({ buffers: "x" }))!, /形が違います/);
+  assert.match(glbProblem(miniGlb({ asset: { version: "1.0" } }))!, /版2/);
+  assert.equal(glbProblem(texturedGlb()), null);
 });
 
 test("3Dモデル・HDR を入れる: 素材だけ・入手先と権利が必須・6MB まで。画像とは別の一覧でツールに渡す", async () => {
@@ -78,7 +83,7 @@ test("公開する中身: 3Dモデル・HDR は https の .glb・.hdr だけ、�
 
 test("枠: 3Dモデル・HDR のファイルの URL だけを読め、labAssets.file で中身を返す。素材がなければ通信の欄を足さない", () => {
   const h = wrapToolHtml("<p>t</p>", { files: { tri: GLB_URL, sky: HDR_URL } });
-  assert.match(h, new RegExp(`connect-src ${GLB_URL.replace(/[./]/g, "\\$&")} ${HDR_URL.replace(/[./]/g, "\\$&")}"`));
+  assert.match(h, new RegExp(`connect-src blob: data: ${GLB_URL.replace(/[./]/g, "\\$&")} ${HDR_URL.replace(/[./]/g, "\\$&")}"`));
   assert.match(h, /window\.labAssets\.file=function\(n\)/);
   assert.match(h, /"files":\{"tri":"https:\/\/abc/);
   assert.doesNotMatch(wrapToolHtml("<p>t</p>"), /connect-src/);
@@ -97,7 +102,21 @@ test("本物のブラウザ: three_addons で3Dモデルと HDR を読め、ほ�
     await page.setContent(wrapToolHtml(html, { files: { tri: d(miniGlb()), sky: d(miniHdr()) }, libs: await loadToolLibs(["three", "three_addons"]) }), { waitUntil: "load" });
     await page.waitForFunction(() => document.title.length > 0, null, { timeout: 15_000 });
     assert.equal(await page.title(), "m1 h2x1 blocked k8");
+    // テクスチャを中に入れた GLB も、公開と同じ枠の決まりで読める（GLTFLoader は blob: の URL で読む）
+    const tex = `<script>(async function(){const A=window.THREE_ADDONS;try{const g=await window.labAssets.file("tex");const gl=await new Promise((ok,ng)=>new A.GLTFLoader().parse(g,"",ok,ng));let w=0;gl.scene.traverse(o=>{if(o.isMesh&&o.material.map&&o.material.map.image)w=o.material.map.image.width});document.title="tex"+w}catch(e){document.title="err:"+e.message}})();</script>`;
+    await page.setContent(wrapToolHtml(tex, { files: { tex: d(texturedGlb()) }, libs: await loadToolLibs(["three", "three_addons"]) }), { waitUntil: "load" });
+    await page.waitForFunction(() => document.title.startsWith("tex") || document.title.startsWith("err"), null, { timeout: 15_000 });
+    assert.equal(await page.title(), "tex1");
   } finally {
     await b.close();
   }
+});
+
+test("取るときの大きさ: 3Dモデル・HDR は 6MB まで取れ、それを超えるものは取らない", async () => {
+  const id = addProject();
+  saveToolAsset(id, "big", GLB_URL, "model/gltf-binary", 5_000_000, { kind: "asset", credit: "自作" });
+  const body = (n: number) => { const b = Buffer.alloc(n); b.write("glTF", 0, "latin1"); return b; };
+  const at = (n: number) => (async () => new Response(new Uint8Array(body(n)))) as unknown as typeof fetch;
+  assert.equal((await toolAssetBody(id, "big", at(5_000_000)))?.type, "model/gltf-binary");
+  assert.equal(await toolAssetBody(id, "big", at(TOOL_FILE_BYTES_MAX + 1)), null);
 });

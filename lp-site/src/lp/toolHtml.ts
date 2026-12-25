@@ -139,7 +139,8 @@ export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boo
   const imgOrigin = originOf(opts.illustration);
   const images = toolImagesOf(opts.images, true);
   const files = toolFilesOf(opts.files, true);
-  const fileUrls = [...new Set(Object.values(files ?? {}).map((u) => (u.startsWith("data:") ? "data:" : u)))];
+  // blob: と data: も読めるようにする（GLTFLoader は、GLB の中のテクスチャを blob: の URL にしてから fetch で読むため。どちらも枠の中だけのもので、外へは通信しない。PR #535 の ai-review の指摘）
+  const fileUrls = files ? [...new Set(["blob:", "data:", ...Object.values(files).filter((u) => !u.startsWith("data:"))])] : [];
   const imgOrigins = [...new Set([imgOrigin, ...Object.values(images ?? {}).map(originOf)].filter((o): o is string => !!o))];
   // [hidden] は、クラスで display を決めた要素にも効くようにする（付けても消えず、切り替えの入力欄が出たままになっていた）
   const head = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp(!!opts.fonts, imgOrigins, fileUrls)}"><style>[hidden]{display:none!important}${opts.fill ? "html,body{overscroll-behavior:none}@layer{html,body{margin:0}canvas{touch-action:none}}" : ""}</style>`;

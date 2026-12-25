@@ -53,12 +53,41 @@ export function glbProblem(b: Buffer): string | null {
   if (b.length < 20 || b.subarray(0, 4).toString("latin1") !== "glTF") return "GLB（glTF のバイナリ）として読めません";
   if (b.readUInt32LE(4) !== 2) return "glTF の版2の GLB にしてください";
   if (b.readUInt32LE(8) !== b.length) return "GLB の長さが中身と合いません（途中で切れているかもしれません）";
-  const jsonLen = b.readUInt32LE(12);
-  if (b.readUInt32LE(16) !== 0x4e4f534a || 20 + jsonLen > b.length) return "GLB の最初の部分（JSON）が読めません";
-  let j: { buffers?: { uri?: string }[]; images?: { uri?: string }[]; extensionsRequired?: string[]; extensionsUsed?: string[] };
-  try { j = JSON.parse(b.subarray(20, 20 + jsonLen).toString("utf8")); } catch { return "GLB の最初の部分（JSON）が読めません"; }
-  if ((j.buffers ?? []).some((x) => typeof x.uri === "string") || (j.images ?? []).some((x) => typeof x.uri === "string")) return "外のファイル（.bin・テクスチャの画像）を指しています。すべてを1つの .glb に入れて書き出してください";
-  const bad = [...(j.extensionsRequired ?? []), ...(j.extensionsUsed ?? [])].filter((x) => /draco|meshopt|ktx|basisu/i.test(x));
+  // 中の区切り（JSON と BIN）を順に読み、それぞれが全体の中に収まっているかを確かめる（PR #535 の ai-review の指摘）
+  const chunks: { type: number; start: number; len: number }[] = [];
+  for (let at = 12; at < b.length;) {
+    if (at + 8 > b.length) return "GLB の区切りが途中で切れています";
+    const len = b.readUInt32LE(at), type = b.readUInt32LE(at + 4);
+    if (at + 8 + len > b.length) return "GLB の区切りの長さが中身と合いません";
+    chunks.push({ type, start: at + 8, len });
+    at += 8 + len;
+  }
+  const json = chunks[0];
+  if (!json || json.type !== 0x4e4f534a) return "GLB の最初の部分（JSON）が読めません";
+  let v: unknown;
+  try { v = JSON.parse(b.subarray(json.start, json.start + json.len).toString("utf8")); } catch { return "GLB の最初の部分（JSON）が読めません"; }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return "GLB の最初の部分（JSON）の形が違います";
+  const j = v as Record<string, unknown>;
+  const asset = j.asset as Record<string, unknown> | undefined;
+  if (!asset || typeof asset !== "object" || typeof asset.version !== "string" || !asset.version.startsWith("2.")) return "glTF の版2の GLB にしてください";
+  const list = (k: string): Record<string, unknown>[] | null => {
+    const x = j[k];
+    if (x === undefined) return [];
+    return Array.isArray(x) && x.every((y) => y && typeof y === "object" && !Array.isArray(y)) ? (x as Record<string, unknown>[]) : null;
+  };
+  const buffers = list("buffers"), images = list("images");
+  if (!buffers || !images) return "GLB の中の buffers・images の形が違います";
+  if (buffers.some((x) => x.uri !== undefined) || images.some((x) => x.uri !== undefined)) return "外のファイル（.bin・テクスチャの画像）を指しています。すべてを1つの .glb に入れて書き出してください";
+  // 中に入っている前提のデータ（buffers）は、BIN の区切りに収まっていること
+  const bin = chunks.find((c) => c.type === 0x004e4942);
+  if (buffers.length > 1) return "GLB の中のデータ（buffers）は1つにしてください";
+  if (buffers.length === 1) {
+    const need = buffers[0].byteLength;
+    if (typeof need !== "number" || !Number.isInteger(need) || need < 0) return "GLB の中のデータ（buffers）の長さが読めません";
+    if (!bin || need > bin.len) return "GLB の中のデータ（BIN）が足りません（書き出しのときに欠けたかもしれません）";
+  }
+  const names = [...(Array.isArray(j.extensionsRequired) ? j.extensionsRequired : []), ...(Array.isArray(j.extensionsUsed) ? j.extensionsUsed : [])].filter((x): x is string => typeof x === "string");
+  const bad = names.filter((x) => /draco|meshopt|ktx|basisu/i.test(x));
   if (bad.length) return `圧縮（${[...new Set(bad)].join("・")}）は使えません（枠の中で WebAssembly を動かせないため）。圧縮なしで書き出してください`;
   return null;
 }
@@ -232,7 +261,8 @@ async function bodyOfRow(projectId: number, a: ToolAsset, fetchImpl: typeof fetc
     const r = await fetchImpl(a.url, { signal: AbortSignal.timeout(20_000) }).catch(() => null);
     if (!r?.ok) return null;
     body = Buffer.from(await r.arrayBuffer());
-    if (body.length > TOOL_IMAGE_BYTES_MAX * 2) return null;
+    // 3Dモデル・HDR は 6MB まで入れられるので、取るときの上限も種類に合わせる（PR #535 の ai-review の指摘）
+    if (body.length > (isFileType(a.type) ? TOOL_FILE_BYTES_MAX : TOOL_IMAGE_BYTES_MAX * 2)) return null;
   }
   const type = sniffAsset(body);
   return type ? { type, body } : null;
