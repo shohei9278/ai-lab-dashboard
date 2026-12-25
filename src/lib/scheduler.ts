@@ -36,6 +36,7 @@ import { autoDesignRoutine } from "./designRoutine";
 import { autoSelectRoutine } from "./selectRoutine";
 import { autoToolRoutine } from "./toolRoutine";
 import { autoPracticeRoutine, rejudgeStale } from "./practice";
+import { autoPlayRead } from "./playReads";
 import { notifyLongWaits } from "./waits";
 import { runHallOfFame } from "./hallOfFame";
 
@@ -255,6 +256,8 @@ async function tickNow() {
   await autoDesignRoutine().catch((e) => logEvent(null, "system", "design-routine-error", `設計書を書くルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // アイデア会議の案を、クラウドの Claude Code に調べて選んでもらう。選び終えたもの・3社の点で選ぶものは、ここで案件にする（selectRoutine.ts）
   await autoSelectRoutine().catch((e) => logEvent(null, "system", "select-routine-error", `案を選ぶルーティンに頼む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // 遊びの作りの棚: 選考が待っていない・作業中でないときに、見本のゲームを読んでもらう（playReads.ts。選考を先にする）
+  await autoPlayRead().catch((e) => logEvent(null, "system", "play-read-error", `遊びの作りを読む処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   // 止まった練習の判定のやり直しは、本番の依頼のあとに、待たずに裏で動かす（AI の応答が遅くても、見回りを遅らせない。practice.ts。PR #538）
   void rejudgeStale().catch((e) => logEvent(null, "system", "practice-judge", `止まった練習の判定をやり直せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
   await syncAiFixPrs().catch((e) => logEvent(null, "system", "ai-fix-sync-error", `Claude Code に頼んだ改善の PR の状態を読めませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));

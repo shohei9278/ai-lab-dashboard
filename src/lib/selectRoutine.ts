@@ -21,9 +21,9 @@ import { TOOL_LIBS, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
 // - 2回頼んでも入らない・つながっていない・使わない設定のときは、これまでどおり3社の点で選ぶ（止まったままにしない）
 // - 起動の URL とトークン: CLAUDE_SELECT_ROUTINE_FIRE_URL・CLAUDE_SELECT_ROUTINE_TOKEN（Railway の変数）。ルーティンがダッシュボードに入る合言葉は、データ・設計書のルーティンと同じ LAB_DATA_TOKEN
 
-const URL_VAR = "CLAUDE_SELECT_ROUTINE_FIRE_URL";
-const TOKEN_VAR = "CLAUDE_SELECT_ROUTINE_TOKEN";
-const WORK_MS = 60 * 60 * 1000; // 頼んでから入れるまでの、作業中とみなす時間（手元の試しでは1回7〜8分）
+export const URL_VAR = "CLAUDE_SELECT_ROUTINE_FIRE_URL";
+export const TOKEN_VAR = "CLAUDE_SELECT_ROUTINE_TOKEN";
+export const WORK_MS = 60 * 60 * 1000; // 頼んでから入れるまでの、作業中とみなす時間（手元の試しでは1回7〜8分）
 const AUTO_TRIES = 2; // 最初の1回と、入らなかったときの頼み直し1回。使い切ったら3社の点で選ぶ
 export const SELECT_ROUTINE_PER_DAY = 6; // 24時間に頼む数（頼み直しも数える）。超えた分は3社の点で選ぶ
 const FIRE_TRIES = 3;
@@ -444,6 +444,8 @@ async function startSelectRoutine(j: SelectJob, now: number, fetchImpl?: Fetch):
 }
 
 const jobsIn = (status: SelectJob["status"]) => db().prepare("SELECT * FROM select_jobs WHERE status = ? ORDER BY id").all(status) as SelectJob[];
+// 選考が待っている・作業中か（棚を読む仕事 playReads.ts は、選考を先にするため、このときは頼まない）
+export const selectBusy = (now = Date.now()): boolean => jobsIn("waiting").length > 0 || routineBusy(now);
 const routineBusy = (now: number) => (db().prepare("SELECT routine_at FROM select_jobs WHERE routine_at IS NOT NULL").all() as { routine_at: string }[]).some((r) => now - atMs(r.routine_at) < WORK_MS);
 
 // 見回りから呼ぶ: 選び終えたものを案件にし、同時に1件・1日 SELECT_ROUTINE_PER_DAY 件まで頼む
