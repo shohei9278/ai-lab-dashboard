@@ -64,7 +64,8 @@ const withTripo = async (fn: (uploaded: string[]) => Promise<void>, patch: Param
     uploaded.push(url);
     return Response.json({ Key: "lp-images/x", Id: "1" });
   }) as typeof fetch;
-  saveSettings({ killSwitch: false, assetImagesAuto: true, model3dPerProject: 6, model3dPerDay: 20, ...patch });
+  // 1日の上限は、ほかの試しで作った分に当たらないよう大きくしておく（上限の試しは、案件の上限で見る）
+  saveSettings({ killSwitch: false, assetImagesAuto: true, model3dPerProject: 6, model3dPerDay: 1000, ...patch });
   try { await fn(uploaded); } finally {
     globalThis.fetch = keep.fetch;
     for (const [k, v] of [["SUPABASE_URL", keep.url], ["SUPABASE_SERVICE_ROLE_KEY", keep.sk], ["TRIPO_API_KEY", keep.tk]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -370,6 +371,44 @@ test("予算で待っている間に開発待ちが終わったら、待たせ�
   }, { monthlyBudgetJpy: 0 });
   saveSettings({ monthlyBudgetJpy: keep });
   assert.equal(callsOf(id).length, 0);
+});
+
+test("レビューの指摘（PR #560 の4回目）: 変換は残りが足りなければ次へ・知らない様子の打ち切りは額を残す・キーが外れたら作らない", async () => {
+  clearWants();
+  const id = addProject();
+  await withTripo(async () => {
+    // 生成ができたとき、締め切りまで30秒もなければ、変換は次の見回りで頼む
+    let clock = Date.now();
+    const t1 = fakeTripo({ gen: [...Array(8).fill("running"), "success"] });
+    queueWants(id, null, parseWantImages([PATTY]), "design");
+    await generateWantedAssets({ fetchImpl: t1.f, sleep: async (ms) => { clock += ms; }, now: () => clock, model3dWaitMs: 60_000 });
+    assert.equal(wantOf(id).status, "waiting");
+    assert.deepEqual(t1.created(), ["generation/text-to-model"]);
+    await generateWantedAssets({ fetchImpl: t1.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "done");
+    assert.deepEqual(t1.created(), ["generation/text-to-model", "models/convert"]);
+    // 知らない様子のまま30分たったら、額を残して終える
+    const later = Date.now() + MODEL3D_GIVE_UP_MS + 60_000;
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "bun" }]), "design");
+    await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["mystery"] }).f, sleep: noWait, model3dWaitMs: 0 });
+    await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["mystery"] }).f, sleep: noWait, now: () => later });
+    assert.equal(wantOf(id).status, "failed");
+    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.5);
+  }, { model3dPerProject: 30, model3dPerDay: 100 });
+  // 頼んだあとにキーが外れたら、Tripo を呼ばずに作らなかったとする（変換の前なので、生成の分だけ）
+  const t2 = fakeTripo({ gen: ["running"] });
+  await withTripo(async () => {
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "cheese" }]), "design");
+    await generateWantedAssets({ fetchImpl: t2.f, sleep: noWait, model3dWaitMs: 0 });
+  }, { model3dPerProject: 30, model3dPerDay: 100 });
+  await withTripo(async () => {
+    const calls = t2.calls.length;
+    await generateWantedAssets({ fetchImpl: t2.f, sleep: noWait });
+    assert.equal(t2.calls.length, calls);
+  }, { model3dPerProject: 30, model3dPerDay: 100 }, null);
+  assert.equal(wantOf(id).status, "skipped");
+  assert.match(wantOf(id).error!, /キー（TRIPO_API_KEY）がなくなりました/);
+  assert.equal(callsOf(id).at(-1)!.cost_usd, 0.4);
 });
 
 test("ルーティンからも頼める。GLB は Tripo の置き場からだけ取り、GLB でないものは入れない", async () => {

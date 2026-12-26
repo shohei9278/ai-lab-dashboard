@@ -137,6 +137,7 @@ export async function tripoConvert(f: typeof fetch, genTaskId: string): Promise<
 
 // 終わった様子のうち、Tripo 側で引かれないもの（公式の文書: 失敗・取り消しは引かれない）。それ以外の終わり（banned・expired）は、引かれたものとして額を残す
 export const TRIPO_FREE_END = new Set(["failed", "cancelled"]);
+export const TRIPO_RUNNING = new Set(["queued", "running"]);
 export const TRIPO_PAID_END = new Set(["banned", "expired"]);
 export async function tripoTask(f: typeof fetch, id: string, timeoutMs = TIMEOUT_MS): Promise<{ status: string; modelUrl: string | null }> {
   const d = await tripoCall(f, `/tasks/${encodeURIComponent(id)}`, undefined, timeoutMs);
@@ -207,9 +208,10 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     if (!c.open()) return fail("skipped", "開発待ちが終わりました");
     // 予算: 1体分を足しても月の上限に収まるときだけ頼む。収まらなければ、作る前に戻して待つ（画像と同じ）
     if ((monthSpendUsd() + MODEL3D_USD) * s.usdJpy > s.monthlyBudgetJpy) return back();
-    // この見回りで3Dモデルを待つ締め切りの残りが、様子を1回見る分もなければ、新しく頼まずに次の見回りへ回す（前の3Dモデルが使い切ったとき。PR #560 の ai-review の指摘）
+    // この見回りで3Dモデルを待つ締め切りの残りが、頼む通信を待ち切る分（30秒）もなければ、新しく頼まずに次の見回りへ回す（前の3Dモデルが使い切ったとき。PR #560 の ai-review の指摘）
+    // 頼む通信の待ち時間は、残りに合わせて短くしない（途中で切ると、受け付けたかが分からなくなり、二重に払うか費用に数え損ねるため）
     // その見回りで最初の3Dモデルは、締め切りを決めたばかりなので、いつも頼む
-    if (!c.first && now() + POLL_MS > deadline) return back();
+    if (!c.first && now() + TIMEOUT_MS > deadline) return back();
     try {
       job.gen = await tripoGenerate(f, w.prompt);
     } catch (e) {
@@ -246,6 +248,8 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
   for (;;) {
     const stop = gate();
     if (stop) return stop;
+    // 頼んだあとにキーが外されたら、Tripo を呼ばずに「作らなかった」で終える（変換の前なら、生成の分だけ数える。PR #560 の ai-review の指摘）
+    if (!tripoConfigured()) { setCost(job.conv ? MODEL3D_USD : MODEL3D_GEN_USD); return fail("skipped", "Tripo のキー（TRIPO_API_KEY）がなくなりました"); }
     if (now() >= deadline) return back();
     let t: { status: string; modelUrl: string | null };
     try {
@@ -259,6 +263,8 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
       const stop2 = gate();
       if (stop2) return stop2;
       if (now() > deadline) return back();
+      // 変換を頼む通信を待ち切る残りがなければ、次の見回りで頼む（生成の番号は残っているので、次は様子を1回見てすぐ頼む）
+      if (!job.conv && now() + TIMEOUT_MS > deadline) return back();
       if (!job.conv) {
         // 30分を過ぎてから生成ができていても、変換は頼む（生成の分はもう払っているので、捨てるより変換して使う）
         try {
@@ -304,8 +310,8 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     }
     // queued・running と、知らない様子（unknown など）は、もう少し待つ（額は残したまま。30分で打ち切る）
     if (tooOld()) {
-      // 生成のまま打ち切るときは、変換を頼んでいないので、生成の分だけにする（PR #560 の ai-review の指摘）
-      if (!job.conv) setCost(MODEL3D_GEN_USD);
+      // 生成が queued・running のまま打ち切るときは、変換を頼んでいないので、生成の分だけにする。知らない様子のときは額を残す（PR #560 の ai-review の指摘）
+      if (!job.conv && TRIPO_RUNNING.has(t.status)) setCost(MODEL3D_GEN_USD);
       return fail("failed", `${MODEL3D_GIVE_UP_MS / 60_000}分たっても、Tripo で作り終わりませんでした`);
     }
     if (now() + POLL_MS > deadline) return back();
