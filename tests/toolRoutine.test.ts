@@ -252,6 +252,36 @@ test("チェックで止まったツール: 公開の判断待ちにせず、指
   configure();
 });
 
+test("見直しの直しのあと: reviewFix で入った版のチェックに指摘が残ったら、heldFix が7日以内でも、もう1回だけルーティンに返す（提案箱 #273）", async () => {
+  const { heldToRoutine } = await import("../src/lib/toolRoutine");
+  configure();
+  saveSettings({ toolRoutineFixHeld: true });
+  db().exec("DELETE FROM approvals; DELETE FROM events");
+  const tool = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind) VALUES ('見直したツール', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool')").run().lastInsertRowid);
+  const issues = ["行のコメントの後ろに文が続いている"];
+  const dev = (payload: object) => db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, status) VALUES (?, 'dev', '作る', '理由', ?, 'approved')").run(tool, JSON.stringify(payload));
+  // 第1版で heldFix を使った（7日以内）。そのあとふつうの直しが済んだだけなら返さない
+  dev({ design: "d", instruction: "i", heldFix: true });
+  dev({ design: "d", instruction: "i" });
+  assert.equal(heldToRoutine(tool, issues), false);
+  // いちばん新しい済みの開発待ちが reviewFix なら、7日以内でも返す。指示の頭に「前の直しで新しく入った問題」と書く
+  dev({ design: "d", instruction: "i", reviewFix: true });
+  assert.equal(heldToRoutine(tool, issues), true);
+  const held = db().prepare("SELECT * FROM approvals WHERE project_id = ? AND kind = 'dev' ORDER BY id DESC").get(tool) as ApprovalRow;
+  const payload = JSON.parse(held.payload ?? "{}") as { instruction: string; heldFix: boolean };
+  assert.equal(payload.heldFix, true);
+  assert.match(payload.instruction, /^前の直しで新しく入った問題/);
+  assert.match(payload.instruction, /1\. 行のコメントの後ろに文が続いている/);
+  // 返すのは1回だけ（reviewFix より後に heldFix を作ったら、また7日の制限に戻る）
+  db().prepare("UPDATE approvals SET status = 'approved' WHERE id = ?").run(held.id);
+  assert.equal(heldToRoutine(tool, issues), false);
+  // 7日を過ぎていれば、ふつうの返し方（頭の一文なし）
+  db().prepare("UPDATE approvals SET created_at = datetime('now', '-8 days') WHERE project_id = ?").run(tool);
+  assert.equal(heldToRoutine(tool, issues), true);
+  const later = db().prepare("SELECT payload FROM approvals WHERE project_id = ? AND kind = 'dev' ORDER BY id DESC").get(tool) as { payload: string };
+  assert.match((JSON.parse(later.payload) as { instruction: string }).instruction, /^公開の前のチェックで/);
+});
+
 test("本番の作業中: ルーティンが作業中の開発待ちも、/api/live の building に出す（3時間たったもの・入れ終わったものは出さない）", async () => {
   const { routinesWorking } = await import("../src/lib/toolRoutine");
   const { liveSnapshot } = await import("../src/lib/live");

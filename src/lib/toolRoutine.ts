@@ -195,19 +195,30 @@ export function toolRoutineView(a: Pick<ApprovalRow, "status" | "routine_at" | "
 
 // チェックで止まったツールを、ルーティンに直してもらう（運営者が決めた。設定「チェックで止まったツールを、ルーティンに直してもらう」）
 // 公開の判断待ちを作る代わりに、指摘を「直す指示」にした開発待ちを作る（運営者への判断待ちの知らせは出さない。ルーティンが直すため）
-// 同じ案件では7日に1回だけ（ルーティンが直しても問題が残ったら、これまでどおり運営者の判断待ちに出す）。動くツールの案件だけ
+// 同じ案件では7日に1回だけ（ルーティンが直しても問題が残ったら、これまでどおり運営者の判断待ちに出す。見直しの直しのあとだけ、もう1回。afterReviewFix）。動くツールの案件だけ
 // 直したツールを入れると、いつもどおりチェック・紹介ページづくりに進む（紹介ページの指摘は、紹介ページを作り直すときに直る）
 export const HELD_FIX_DAYS = 7;
+// 設計書の側の見直しの直し（reviewFix）で入った版のチェックに指摘が残ったときは、7日の制限に関わらず、もう1回だけ返す（提案箱 #273。#108 の第3版で、見直しの直しで入った不具合が、第1版の heldFix のせいで返らなかった）
+// いちばん新しい済みの開発待ちが reviewFix で、それより後に作った heldFix がないとき
+export function afterReviewFix(projectId: number): boolean {
+  const last = db().prepare("SELECT id, payload FROM approvals WHERE project_id = ? AND kind = 'dev' AND status = 'approved' ORDER BY id DESC LIMIT 1").get(projectId) as { id: number; payload: string | null } | undefined;
+  if (!last || !last.payload) return false;
+  let review = false;
+  try { review = (JSON.parse(last.payload) as { reviewFix?: boolean }).reviewFix === true; } catch { return false; }
+  if (!review) return false;
+  return !db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'dev' AND id > ? AND json_valid(payload) AND json_extract(payload, '$.heldFix') = 1").get(projectId, last.id);
+}
 // look: 見た目の確かめで足りなかった所（lookCheck.ts）。止まった指摘と一緒に、1回で直してもらう
 export function heldToRoutine(projectId: number, issues: string[], look: string[] = []): boolean {
   const s = getSettings();
   const p = getProject(projectId);
   if (!p || p.kind !== "tool" || !s.toolRoutineFixHeld || s.killSwitch || !toolRoutineConfigured() || !issues.length) return false;
+  const afterReview = afterReviewFix(projectId);
   const recent = db().prepare(`SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_extract(payload, '$.heldFix') = 1 AND created_at >= datetime('now', ?)`).get(projectId, `-${HELD_FIX_DAYS} days`);
-  if (recent) return false;
+  if (recent && !afterReview) return false;
   if (db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending' AND kind = 'dev'").get(projectId)) return false;
   const withLook = look.length && !lookReturned(projectId) ? look : [];
-  const instruction = `公開の前のチェックで、次の問題が残りました。ツールを直してください（「紹介ページ:」で始まるものは、ツールを入れたあとに紹介ページを作り直すときに直るので、ツールでは直さない）。\n${issues.map((x, i) => `${i + 1}. ${x}`).join("\n")}${withLook.length ? `\n\n${lookInstruction(withLook)}` : ""}`; // 切らずに全文を残す（後ろの指摘が抜けると、直せずにまた止まる。PR #132 の ai-review の指摘）
+  const instruction = `${afterReview ? "前の直しで新しく入った問題です（設計書の側の見直しの直しで作った版で、チェックに指摘が残りました。見直しで直した所は残したまま、次を直してください）。\n" : ""}公開の前のチェックで、次の問題が残りました。ツールを直してください（「紹介ページ:」で始まるものは、ツールを入れたあとに紹介ページを作り直すときに直るので、ツールでは直さない）。\n${issues.map((x, i) => `${i + 1}. ${x}`).join("\n")}${withLook.length ? `\n\n${lookInstruction(withLook)}` : ""}`; // 切らずに全文を残す（後ろの指摘が抜けると、直せずにまた止まる。PR #132 の ai-review の指摘）
   const design = lastDevDesign(projectId) ?? "（設計書はありません。今のツールを読み、直す指示に沿って直してください。ツールの目的は、案件の名前と、依頼文の作るときの決まりから読み取ります）";
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload, lp_version) VALUES (?, 'dev', ?, ?, ?, (SELECT lp_version FROM projects WHERE id = ?))").run(
     projectId, `「${p.title}」のツールを、チェックの指摘に沿って直す`,

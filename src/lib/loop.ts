@@ -5,6 +5,8 @@ import { sliceText } from "./wellFormed";
 import { markSeen } from "./materials";
 import { SPREAD_STOCK_UNTIL_HOUR, aiPublishTimeOnDay, jstHourAt, spreadPublishAt, spreadPublishWhy, spreadTimeOnDay, SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, avoidPlannedPosts, nearestFreePublishTime, checkHumanPublishAt, fitAiPublishAt, inAiPublishHours, nextAiPublishWindow, tonight, AI_PUBLISH_HOURS, fromDbTime, jstLabel, parseJstTime, toDbTime, AI_PUBLISH_MAX_HOURS, PUBLISH_POST_GAP_MIN } from "./publishSchedule";
 import fs from "node:fs";
+import { parse as acornParse } from "acorn";
+import { parseFragment, type DefaultTreeAdapterTypes as P5 } from "parse5";
 import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
 import { formsUsedOf, latestForms, spreadingForms, viralFormsText, type CountedForm } from "./viralForms";
@@ -2079,6 +2081,71 @@ export function stripBlockComments(s: string): string {
 // その案件で、人が「済み」にして許した仕組み（staticToolIssues の opts）。作ったツールのチェックで使う
 export const toolGates = (p: Pick<ProjectRow, "id" | "needs" | "needs_done">) =>
   ({ ai: aiAllowed(p), shared: sharedAllowed(p), api: apiAllowedSpecs(p)?.map((s) => s.name), record: recordAllowed(p) });
+// 行のコメント（//）の後ろに文が続いて、文までコメントにされている行（提案箱 #273。#108 の第3版で、// 説明 fill.position.set(...); scene.add(fill); が動かなかった）
+// 日本語の説明のあとに「識別子.識別子」と ( か = が続き、; で行が終わるものだけを拾う（ふつうのコメント・URL の // は拾わない）。最初の2つを返す
+// HTML は parse5 で、JavaScript は acorn で読み、ブラウザで実行されるスクリプトの本当の行のコメントだけを見る（文字列・テンプレートリテラル・正規表現・textarea などの本文の // は見ない。PR #553 の ai-review の指摘）
+const JP_CHAR = /[\u3040-\u30ff\u3400-\u9fff]/;
+const COMMENTED_STMT = /(?:^|[\s、。）)])[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+\s*(?:\(|=(?!=))/g;
+// ブラウザが JavaScript として実行する type（なし・空・JavaScript の MIME の型・module）
+const JS_TYPES = /^(?:|module|(?:text|application)\/(?:x-)?(?:javascript|ecmascript)|text\/(?:jscript|livescript|javascript1\.[0-5]))$/;
+
+// 実行されるスクリプトの中身を、HTML の標準の読み方で取り出す（template の中身は、差し込まれると動くので入れる）
+function executableScripts(html: string): { code: string; module: boolean }[] {
+  const out: { code: string; module: boolean }[] = [];
+  const walk = (p: P5.ParentNode) => {
+    for (const n of p.childNodes) {
+      if (!("tagName" in n)) continue;
+      if (n.tagName === "script") {
+        const type = (n.attrs.find((a) => a.name === "type" && !a.namespace)?.value ?? "").trim().toLowerCase();
+        // src のあるスクリプトは、本文を実行しない（PR #553 の3回目の ai-review の指摘）
+        const hasSrc = n.attrs.some((a) => a.name === "src" && !a.namespace);
+        if (JS_TYPES.test(type) && !hasSrc) out.push({ code: n.childNodes.map((c) => ("value" in c ? c.value : "")).join(""), module: type === "module" });
+      }
+      walk(n);
+      if (n.tagName === "template" && "content" in n) walk(n.content as P5.ParentNode);
+    }
+  };
+  walk(parseFragment(html));
+  return out;
+}
+
+// スクリプトの中の行のコメントを、その行（コメントの終わりまで）と一緒に取り出す
+// 文法の誤りがあるときは、その手前までのコメントだけを返す（誤りのあるスクリプトは、ほかの所で動かないと分かる）
+function scriptLineComments(js: string, module: boolean): { line: string; text: string }[] {
+  const out: { line: string; text: string }[] = [];
+  try {
+    acornParse(js, {
+      ecmaVersion: "latest",
+      sourceType: module ? "module" : "script",
+      allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true,
+      allowHashBang: true,
+      onComment: (block, text, start, end) => {
+        // // で始まるものだけ（HTML 形式のコメント <!-- と先頭の #! も block = false で来る。PR #553 の3回目の ai-review の指摘）
+        if (!block && js.startsWith("//", start)) out.push({ line: js.slice(js.lastIndexOf("\n", start) + 1, end), text });
+      },
+    });
+  } catch {
+    // 誤りの手前までのコメントは out に入っている
+  }
+  return out;
+}
+
+export function commentedStatements(html: string): string[] {
+  const found: string[] = [];
+  for (const s of executableScripts(html)) {
+    for (const { line, text } of scriptLineComments(s.code, s.module)) {
+      if (!/;\s*$/.test(text)) continue;
+      // 候補を順に見て、日本語の説明に続くものが1つでもあれば拾う（最初の候補が条件に合わなくても、後ろの候補を見る。PR #553 の ai-review の指摘）
+      const hit = [...text.matchAll(COMMENTED_STMT)].some((m) => JP_CHAR.test(text.slice(0, m.index + 1)));
+      if (!hit) continue;
+      found.push(line.trim().slice(0, 80));
+      if (found.length >= 2) return found;
+    }
+  }
+  return found;
+}
+
 // opts.byAi: AIが1回で書いたツールか（長さの上限を TOOL_DEEP_CODE_MAX にする。Claude Code で作ったものは TOOL_HTML_MAX。12/21 に分けた）
 export function staticToolIssues(html: string, deep = false, opts: { ai?: boolean; shared?: boolean; api?: string[]; record?: boolean; byAi?: boolean } = {}): string[] {
   const src = html.replace(/<link[^>]*\bhref\s*=\s*["']https:\/\/fonts\.googleapis\.com\/[^"']*["'][^>]*>/gi, "").replace(/@import\s+url\(\s*["']?https:\/\/fonts\.googleapis\.com\/[^)]*\)\s*;?/gi, "");
@@ -2118,6 +2185,8 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
   if (!libs.error && missingLibs.length) issues.push(`ライブラリ（${missingLibs.join("・")}）を使っているのに、lab-libs に書いていない（書かないと読み込まれない）`);
   // three の追加の部品は、three の本体の上で動く（three なしで書くと、読み込んだときに止まる。docs/design-tool-assets-3.md）
   if (libs.names.includes("three_addons") && !libs.names.includes("three")) issues.push("three_addons は three と一緒に lab-libs に書く（[\"three\", \"three_addons\"]）");
+  const commented = commentedStatements(src);
+  if (commented.length) issues.push(`行のコメント（//）の後ろに文が続いて、文までコメントになっている（コメントと文を別の行に分ける）: ${commented.join(" / ")}`);
   const max = deep || opts.byAi ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
   if (html.length > max) issues.push(`長すぎる（${html.length}文字。${max}文字以内${deep ? "。データは window.labData のまま使い、コードに書き写さない" : ""}）`);
   if (!/<script[\s>]/i.test(html)) issues.push("スクリプトがなく、ツールとして動かない");
