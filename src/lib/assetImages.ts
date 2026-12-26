@@ -8,7 +8,7 @@ import { AssetGuardError, addToolAsset, assetVersionId, toolAssetBody, toolAsset
 import { spawn } from "node:child_process";
 import { wellFormed } from "./wellFormed";
 import { fetchStock, parseStock, stockLabel, stockOf, stockText, type StockCache, type StockWant } from "./stockAssets";
-import { MODEL3D_PER_RUN, MODEL3D_PROMPT_MAX, model3dText, parseModel3d, stepModel3d, type Model3dJob } from "./model3dAssets";
+import { MODEL3D_PER_RUN, MODEL3D_PROMPT_MAX, MODEL3D_WAIT_MS, model3dText, parseModel3d, stepModel3d, type Model3dJob } from "./model3dAssets";
 import { TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGE_NAME, type ToolAssetKind } from "../../lp-site/src/lp/content";
 
 // 作る側が要る画像を書き、ダッシュボードが画像AIで作る（段2。12/24 に運営者が決めた。docs/design-tool-assets-2.md）
@@ -276,6 +276,8 @@ async function generateNow(o: GenOpts): Promise<number> {
   let stockCount = 0;
   // 1回の見回りで扱う3Dモデルの数（Tripo で作り終わるのを少し待つので、画像を作るのが後ろにずれすぎないように）
   let model3dCount = 0;
+  // 3Dモデルを待つ締め切りは、見回りで1つ決めて分け合う（3体が順に4分ずつ待って、画像を作るのが遅れすぎないように）
+  const model3dUntil = (o.now ?? Date.now)() + (o.model3dWaitMs ?? MODEL3D_WAIT_MS);
   for (const w of rows) {
     const s = getSettings();
     // 緊急停止は、1枚ごとに見直す（作っている途中で止めたら、残りは作る前のまま待つ）
@@ -295,7 +297,7 @@ async function generateNow(o: GenOpts): Promise<number> {
     if (w.model3d) {
       if (model3dCount >= (o.model3dMax ?? MODEL3D_PER_RUN)) { back(); continue; }
       model3dCount++;
-      if ((await stepModel3d(w, { open, fetchImpl: o.fetchImpl, sleep: o.sleep, waitMs: o.model3dWaitMs, now: o.now })) === "done") made++;
+      if ((await stepModel3d(w, { open, fetchImpl: o.fetchImpl, sleep: o.sleep, until: model3dUntil, now: o.now })) === "done") made++;
       continue;
     }
     // Poly Haven から取るもの（画像AIは呼ばない。費用・枚数の上限・予算には数えない）

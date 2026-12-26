@@ -40,7 +40,8 @@ const SIZE_CM_MAX = 1000;
 // 頼まれた3Dモデルの、今の様子（asset_wants.model3d に JSON で残す）
 // gen: 生成を頼んだ番号 / conv: 変換を頼んだ番号 / call: 費用の記録（ai_calls）の番号 / at: 生成を頼んだ日時
 // tries: 混み合い（429・5xx）で頼めなかった回数（次の見回りで頼み直す。MODEL3D_CREATE_TRIES 回で諦める）
-export type Model3dJob = { sizeCm: number | null; gen?: string; conv?: string; call?: number; at?: string; tries?: number };
+// convAt: 変換を頼んだ日時（30分を過ぎてから変換を頼んだときも、変換を待てるように、打ち切りは最後に頼んだときから数える）
+export type Model3dJob = { sizeCm: number | null; gen?: string; conv?: string; call?: number; at?: string; convAt?: string; tries?: number };
 
 // 「要る画像」の1件から、3Dモデルの頼みを読む。model3d: true でなければ null
 export function parseModel3d(o: Record<string, unknown>): Model3dJob | null {
@@ -60,7 +61,7 @@ export function model3dOf(v: string | null): Model3dJob | null {
     const sizeCm = typeof o.sizeCm === "number" && Number.isFinite(o.sizeCm) ? o.sizeCm : null;
     const call = typeof o.call === "number" && Number.isInteger(o.call) ? o.call : undefined;
     const tries = typeof o.tries === "number" && Number.isInteger(o.tries) && o.tries > 0 ? o.tries : undefined;
-    return { sizeCm, gen: optStr(o.gen), conv: optStr(o.conv), call, at: optStr(o.at), ...(tries ? { tries } : {}) };
+    return { sizeCm, gen: optStr(o.gen), conv: optStr(o.conv), call, at: optStr(o.at), ...(optStr(o.convAt) ? { convAt: optStr(o.convAt) } : {}), ...(tries ? { tries } : {}) };
   } catch {
     return null;
   }
@@ -80,7 +81,17 @@ export class TripoTransient extends Error {
   constructor(message: string, readonly unsure = false) { super(message); }
 }
 
-async function tripoCall(f: typeof fetch, path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+// 本文を読んでいる途中で切れた・時間切れのときも、一時的なつまずきにする（大きすぎるのは、つまずきでなく断る）
+async function readBody(r: Response, max: number, what: string, unsure: boolean): Promise<Buffer> {
+  try {
+    return await readCapped(r, max, what);
+  } catch (e) {
+    if (e instanceof Error && /大きすぎます/.test(e.message)) throw e;
+    throw new TripoTransient(`${what}を読んでいる途中で切れました（${e instanceof Error ? e.message : String(e)}）`.slice(0, 200), unsure);
+  }
+}
+
+async function tripoCall(f: typeof fetch, path: string, body?: Record<string, unknown>, timeoutMs = TIMEOUT_MS): Promise<Record<string, unknown>> {
   const key = process.env.TRIPO_API_KEY;
   if (!key) throw new Error("Tripo のキー（TRIPO_API_KEY）がありません");
   let r: Response;
@@ -90,13 +101,14 @@ async function tripoCall(f: typeof fetch, path: string, body?: Record<string, un
       headers: { Authorization: `Bearer ${key}`, ...(body ? { "Content-Type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       redirect: "error",
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     throw new TripoTransient(`Tripo につながりませんでした（${e instanceof Error ? e.message : String(e)}）`.slice(0, 200), true);
   }
-  if (r.status >= 500 || r.status === 429) { await r.body?.cancel().catch(() => {}); throw new TripoTransient(`Tripo が ${r.status} を返しました`); }
-  const text = (await readCapped(r, 1024 * 1024, "Tripo の返事")).toString("utf8");
+  // 429 は受け付けていないと分かる。頼んだときの 5xx は、Tripo が受け付けたあとに途中で返ったこともありうるので、受け付けたかが分からないとする（頼み直して二重に払わない。PR #560 の ai-review の指摘）
+  if (r.status >= 500 || r.status === 429) { await r.body?.cancel().catch(() => {}); throw new TripoTransient(`Tripo が ${r.status} を返しました`, !!body && r.status !== 429); }
+  const text = (await readBody(r, 1024 * 1024, "Tripo の返事", !!body)).toString("utf8");
   type Reply = { code?: unknown; message?: unknown; data?: unknown };
   const j = ((): Reply | null => { try { const v: unknown = JSON.parse(text); return v && typeof v === "object" ? (v as Reply) : null; } catch { return null; } })();
   if (!r.ok || !j || j.code !== 0) {
@@ -126,32 +138,33 @@ export async function tripoConvert(f: typeof fetch, genTaskId: string): Promise<
 // 終わった様子のうち、Tripo 側で引かれないもの（公式の文書: 失敗・取り消しは引かれない）。それ以外の終わり（banned・expired）は、引かれたものとして額を残す
 export const TRIPO_FREE_END = new Set(["failed", "cancelled"]);
 export const TRIPO_PAID_END = new Set(["banned", "expired"]);
-export async function tripoTask(f: typeof fetch, id: string): Promise<{ status: string; modelUrl: string | null }> {
-  const d = await tripoCall(f, `/tasks/${encodeURIComponent(id)}`);
+export async function tripoTask(f: typeof fetch, id: string, timeoutMs = TIMEOUT_MS): Promise<{ status: string; modelUrl: string | null }> {
+  const d = await tripoCall(f, `/tasks/${encodeURIComponent(id)}`, undefined, timeoutMs);
   const out = d.output && typeof d.output === "object" ? (d.output as Record<string, unknown>) : {};
   return { status: typeof d.status === "string" ? d.status : "unknown", modelUrl: typeof out.model_url === "string" ? out.model_url : null };
 }
 
 // GLB を取る（Tripo の置き場からだけ。転送には付いていかない・上限を超えたら読み切る前にやめる）
-export async function tripoDownload(f: typeof fetch, url: string): Promise<Buffer> {
+export async function tripoDownload(f: typeof fetch, url: string, timeoutMs = 60_000): Promise<Buffer> {
   let u: URL;
   try { u = new URL(url); } catch { throw new Error("Tripo の返した GLB の場所を読めませんでした"); }
   if (u.protocol !== "https:" || u.hostname !== FILE_HOST) throw new Error(`Tripo の返した GLB が、決めた置き場（${FILE_HOST}）にありません`);
   let r: Response;
   try {
-    r = await f(u.toString(), { redirect: "error", signal: AbortSignal.timeout(60_000) });
+    r = await f(u.toString(), { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
     throw new TripoTransient(`Tripo の置き場につながりませんでした（${e instanceof Error ? e.message : String(e)}）`.slice(0, 200));
   }
   // 期限付きの場所なので、取れないときは次の見回りで、もう一度様子を見て新しい場所から取る
   if (!r.ok) { await r.body?.cancel().catch(() => {}); throw new TripoTransient(`Tripo の置き場が ${r.status} を返しました`); }
-  const bytes = await readCapped(r, TOOL_FILE_BYTES_MAX, "Tripo の3Dモデル");
+  const bytes = await readBody(r, TOOL_FILE_BYTES_MAX, "Tripo の3Dモデル", false);
   if (sniffAsset(bytes) !== "model/gltf-binary") throw new Error("Tripo から取ったファイルが、GLB ではありませんでした");
   return bytes;
 }
 
 type Row = { id: number; project_id: number; approval_id: number | null; name: string; use: string | null; prompt: string; model3d: string | null };
-export type Model3dOpts = { open: () => boolean; fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; waitMs?: number; now?: () => number };
+// until: 1回の見回りで3Dモデルを待つ締め切り（見回りで1つ決めて、全部の3Dモデルで分け合う。PR #560 の ai-review の指摘）
+export type Model3dOpts = { open: () => boolean; fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; waitMs?: number; until?: number; now?: () => number };
 export type Model3dStep = "done" | "wait" | "end";
 
 // 1つの3Dモデルを進める（頼む・様子を見る・変換を頼む・取って素材に入れる）。
@@ -210,22 +223,28 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     logEvent(w.project_id, "ai", "asset-want", `Tripo に${label}を頼みました（約${Math.round(MODEL3D_USD * s.usdJpy)}円。でき上がるまで数分）`);
   }
 
-  const deadline = now() + (c.waitMs ?? MODEL3D_WAIT_MS);
-  const tooOld = () => !!job.at && now() - Date.parse(job.at) > MODEL3D_GIVE_UP_MS;
+  const deadline = c.until ?? now() + (c.waitMs ?? MODEL3D_WAIT_MS);
+  // 通信の待ち時間も、締め切りまでの残りに収める（短すぎると何もできないので、5秒は待つ）
+  const left = (max: number) => Math.max(5_000, Math.min(max, deadline - now()));
+  const since = () => job.convAt ?? job.at;
+  const tooOld = () => !!since() && now() - Date.parse(since()!) > MODEL3D_GIVE_UP_MS;
   // 開発待ちが終わった・緊急停止に入ったかを、有料の処理や素材に入れる前に見直す
   // - 開発待ちが終わった: 続きをやめる（変換の前なら、変換の分は払わない）
   // - 緊急停止: 頼んだ番号を残して戻す（止めたのを解けば、払った分を捨てずに続きから入れる）
   const gate = (): Model3dStep | null => {
     if (!c.open()) { setCost(job.conv ? MODEL3D_USD : MODEL3D_GEN_USD); return fail("skipped", "作っている間に、開発待ちが終わりました"); }
     if (getSettings().killSwitch) return back();
+    // 「要る画像を自動で作る」を切ったら、変換を頼まずにやめる（もう頼んだ変換は、追加で払わないので取って入れる。ツールづくりを待たせ続けないよう、戻さずに終える）
+    if (!job.conv && !getSettings().assetImagesAuto) { setCost(MODEL3D_GEN_USD); return fail("skipped", "設定の「要る画像を自動で作る」がオフになったので、変換を頼まずにやめました"); }
     return null;
   };
   for (;;) {
     const stop = gate();
     if (stop) return stop;
+    if (now() >= deadline) return back();
     let t: { status: string; modelUrl: string | null };
     try {
-      t = await tripoTask(f, job.conv ?? job.gen!);
+      t = await tripoTask(f, job.conv ?? job.gen!, left(TIMEOUT_MS));
     } catch (e) {
       if (e instanceof TripoTransient && !tooOld()) return back();
       return fail("failed", msg(e));
@@ -240,10 +259,13 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
         try {
           job.conv = await tripoConvert(f, job.gen!);
         } catch (e) {
-          if (e instanceof TripoTransient && !e.unsure && !tooOld()) return back();
+          // 混み合いで受け付けられなかったときは、生成と同じく、次の見回りで頼み直す（MODEL3D_CREATE_TRIES 回まで）
+          if (e instanceof TripoTransient && !e.unsure && (job.tries ?? 0) + 1 < MODEL3D_CREATE_TRIES) { job.tries = (job.tries ?? 0) + 1; return back(); }
           setCost(MODEL3D_GEN_USD);
           return fail("failed", `小さくする変換を頼めませんでした: ${msg(e)}`);
         }
+        job.convAt = new Date(now()).toISOString();
+        job.tries = undefined;
         save();
         continue;
       }
@@ -251,7 +273,7 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
       // 素材に入れる直前の見直し（開発待ちが続いていて、緊急停止でない）
       const still = () => c.open() && !getSettings().killSwitch;
       try {
-        const bytes = await tripoDownload(f, t.modelUrl);
+        const bytes = await tripoDownload(f, t.modelUrl, left(60_000));
         const stop3 = gate();
         if (stop3) return stop3;
         const note = job.sizeCm ? (w.use ? `${w.use}（実物で約${job.sizeCm}cm）` : `実物で約${job.sizeCm}cm`) : w.use;

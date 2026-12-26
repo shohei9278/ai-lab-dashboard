@@ -13,7 +13,7 @@ import { miniGlb } from "./fixtures/miniAssets";
 const DL = "https://openapi-dl.data.tripo3d.com/tcli_x/20261226";
 type Call = { url: string; body: Record<string, unknown> | null; auth: string | null };
 // Tripo の API と置き場のまね。tasks の様子は、呼ばれるたびに states から1つずつ進む（最後の様子のまま止まる）
-const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?: string; createStatus?: number[]; taskStatus?: number; onTask?: (id: string, status: string) => void; onDownload?: () => void } = {}) => {
+const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?: string; createStatus?: number[]; convStatus?: number[]; taskStatus?: number; cutTask?: boolean; onTask?: (id: string, status: string) => void; onDownload?: () => void } = {}) => {
   const calls: Call[] = [];
   const seen: Record<string, number> = {};
   const next = (id: string, states: string[]) => { const i = seen[id] ?? 0; seen[id] = i + 1; return states[Math.min(i, states.length - 1)]; };
@@ -22,7 +22,7 @@ const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
     calls.push({ url: u, body, auth: new Headers(init?.headers).get("authorization") });
     if (u === "https://openapi.tripo3d.ai/v3/generation/text-to-model" || u === "https://openapi.tripo3d.ai/v3/models/convert") {
-      const st = o.createStatus?.shift();
+      const st = u.endsWith("convert") ? o.convStatus?.shift() : o.createStatus?.shift();
       if (st === 429) return new Response("busy", { status: 429 });
       if (st) return Response.json({ code: 2010, message: "not enough balance" }, { status: st });
       n++;
@@ -31,6 +31,8 @@ const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?
     const id = u.match(/\/v3\/tasks\/(\w+)$/)?.[1];
     if (id) {
       if (o.taskStatus) return new Response("busy", { status: o.taskStatus });
+      // 本文を読んでいる途中で切れる
+      if (o.cutTask) return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"code":0,')); c.error(new Error("socket hang up")); } }));
       const status = next(id, id.startsWith("c") ? (o.conv ?? ["success"]) : (o.gen ?? ["success"]));
       o.onTask?.(id, status);
       const output = status === "success" ? { model_url: id.startsWith("c") ? (o.modelUrl ?? `${DL}/${id}/tripo_convert_${id}.glb?Policy=x`) : `${DL}/${id}/raw.glb` } : {};
@@ -111,7 +113,9 @@ test("見回り: Tripo で作り、変換してから素材に入れる。入手
   const w = wantOf(id);
   assert.equal(w.status, "done");
   assert.ok(w.result);
-  assert.deepEqual(model3dOf(w.model3d), { sizeCm: 10, gen: "g1", conv: "c2", call: model3dOf(w.model3d)!.call, at: model3dOf(w.model3d)!.at });
+  const job = model3dOf(w.model3d)!;
+  assert.deepEqual(job, { sizeCm: 10, gen: "g1", conv: "c2", call: job.call, at: job.at, convAt: job.convAt });
+  assert.ok(job.call && job.at && job.convAt);
   const a = toolAssets(id);
   assert.deepEqual(a.map((x) => [x.name, x.type, x.source, x.credit, x.note]), [["patty", "model/gltf-binary", "model3d", MODEL3D_CREDIT, "主役の具材（実物で約10cm）"]]);
   assert.deepEqual(Object.keys(toolFiles(id) ?? {}), ["patty"]);
@@ -285,6 +289,62 @@ test("レビューの指摘（PR #560）: 様子を見ている間の変化・�
     for (let i = 0; i < 6; i++) await generateWantedAssets({ fetchImpl: t5.f, sleep: noWait });
     assert.equal(wantOf(id).status, "failed");
     assert.match(wantOf(id).error!, /429/);
+  }, { model3dPerProject: 30, model3dPerDay: 100 });
+});
+
+test("レビューの指摘（PR #560 の2回目）: 5xx は頼み直さない・締め切りを分け合う・遅い変換を待つ・設定オフ・変換の頼み直し・途中で切れた本文", async () => {
+  clearWants();
+  const id = addProject();
+  await withTripo(async () => {
+    // 頼んだときの 5xx は、受け付けたかが分からないので頼み直さない（費用にも記録しない）
+    const t1 = fakeTripo({ createStatus: [502] });
+    queueWants(id, null, parseWantImages([PATTY]), "design");
+    await generateWantedAssets({ fetchImpl: t1.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "failed");
+    assert.match(wantOf(id).error!, /502/);
+    assert.equal(t1.created().length, 1);
+    // 締め切りは見回りで1つ: 先の3Dモデルが使い切ったら、後の3Dモデルは様子を見ずに次の見回りへ回す
+    let clock = Date.now();
+    const t2 = fakeTripo({ gen: ["running"] });
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "bun" }, { ...PATTY, name: "lettuce" }]), "design");
+    await generateWantedAssets({ fetchImpl: t2.f, sleep: async (ms) => { clock += ms; }, now: () => clock, model3dWaitMs: 60_000 });
+    const polled = (tid: string) => t2.calls.filter((c) => c.url.endsWith(`/tasks/${tid}`)).length;
+    assert.ok(polled("g1") >= 10);
+    assert.equal(polled("g2"), 0);
+    clearWants();
+    // 30分を過ぎてから生成ができていて変換を頼んだときは、変換を頼んだときから数えて待つ
+    const later = Date.now() + MODEL3D_GIVE_UP_MS + 60_000;
+    const t3 = fakeTripo({ gen: ["success"], conv: ["queued", "running", "success"] });
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "cheese" }]), "design");
+    await generateWantedAssets({ fetchImpl: t3.f, sleep: noWait, model3dWaitMs: 0 });
+    assert.equal(wantOf(id).status, "waiting");
+    await generateWantedAssets({ fetchImpl: t3.f, sleep: noWait, now: () => later });
+    assert.equal(wantOf(id).status, "done");
+    // 生成を頼んだあとで設定を切ったら、変換を頼まずにやめる
+    const t4 = fakeTripo({ gen: ["running"] });
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "onion" }]), "design");
+    await generateWantedAssets({ fetchImpl: t4.f, sleep: noWait, model3dWaitMs: 0 });
+    saveSettings({ assetImagesAuto: false });
+    await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: noWait });
+    saveSettings({ assetImagesAuto: true });
+    assert.equal(wantOf(id).status, "skipped");
+    assert.match(wantOf(id).error!, /変換を頼まずにやめました/);
+    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.4);
+    // 変換の混み合い（429）も頼み直し、続いたら諦める
+    const t5 = fakeTripo({ convStatus: Array(10).fill(429) });
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "pickle" }]), "design");
+    await generateWantedAssets({ fetchImpl: t5.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "waiting");
+    assert.equal(model3dOf(wantOf(id).model3d)!.tries, 1);
+    for (let i = 0; i < 6; i++) await generateWantedAssets({ fetchImpl: t5.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "failed");
+    assert.match(wantOf(id).error!, /変換を頼めませんでした.*429/);
+    assert.equal(t5.created().filter((x) => x === "models/convert").length, 6);
+    // 様子の返事を読んでいる途中で切れたら、番号を残して戻す
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "sauce" }]), "design");
+    await generateWantedAssets({ fetchImpl: fakeTripo({ cutTask: true }).f, sleep: noWait });
+    assert.equal(wantOf(id).status, "waiting");
+    assert.ok(model3dOf(wantOf(id).model3d)!.gen);
   }, { model3dPerProject: 30, model3dPerDay: 100 });
 });
 
