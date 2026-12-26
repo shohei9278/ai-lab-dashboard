@@ -164,7 +164,8 @@ export async function tripoDownload(f: typeof fetch, url: string, timeoutMs = 60
 
 type Row = { id: number; project_id: number; approval_id: number | null; name: string; use: string | null; prompt: string; model3d: string | null };
 // until: 1回の見回りで3Dモデルを待つ締め切り（見回りで1つ決めて、全部の3Dモデルで分け合う。PR #560 の ai-review の指摘）
-export type Model3dOpts = { open: () => boolean; fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; waitMs?: number; until?: number; now?: () => number };
+// first: その見回りで最初に扱う3Dモデルか
+export type Model3dOpts = { open: () => boolean; fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; waitMs?: number; until?: number; first?: boolean; now?: () => number };
 export type Model3dStep = "done" | "wait" | "end";
 
 // 1つの3Dモデルを進める（頼む・様子を見る・変換を頼む・取って素材に入れる）。
@@ -189,6 +190,7 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
   const setCost = (usd: number) => { if (job.call) db().prepare("UPDATE ai_calls SET cost_usd = ? WHERE id = ?").run(usd, job.call); };
   const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
 
+  const deadline = c.until ?? now() + (c.waitMs ?? MODEL3D_WAIT_MS);
   if (!job.gen) {
     // まだ頼んでいない: 設定・キー・置き場・上限・予算を見てから頼む
     const s = getSettings();
@@ -201,9 +203,13 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     if (perProject >= s.model3dPerProject) return fail("skipped", `1つの案件で作る3Dモデルの上限（${s.model3dPerProject}体）に達しました`);
     const perDay = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE purpose = ? AND cost_usd > 0 AND at >= datetime('now', '-1 day')").get(MODEL3D_PURPOSE) as { n: number }).n;
     if (perDay >= s.model3dPerDay) return fail("skipped", `1日に作る3Dモデルの上限（${s.model3dPerDay}体）に達しました`);
+    // 開発待ちが終わったものは、予算や締め切りで待たせずに終える（PR #560 の ai-review の指摘）
+    if (!c.open()) return fail("skipped", "開発待ちが終わりました");
     // 予算: 1体分を足しても月の上限に収まるときだけ頼む。収まらなければ、作る前に戻して待つ（画像と同じ）
     if ((monthSpendUsd() + MODEL3D_USD) * s.usdJpy > s.monthlyBudgetJpy) return back();
-    if (!c.open()) return fail("skipped", "開発待ちが終わりました");
+    // この見回りで3Dモデルを待つ締め切りの残りが、様子を1回見る分もなければ、新しく頼まずに次の見回りへ回す（前の3Dモデルが使い切ったとき。PR #560 の ai-review の指摘）
+    // その見回りで最初の3Dモデルは、締め切りを決めたばかりなので、いつも頼む
+    if (!c.first && now() + POLL_MS > deadline) return back();
     try {
       job.gen = await tripoGenerate(f, w.prompt);
     } catch (e) {
@@ -223,7 +229,6 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     logEvent(w.project_id, "ai", "asset-want", `Tripo に${label}を頼みました（約${Math.round(MODEL3D_USD * s.usdJpy)}円。でき上がるまで数分）`);
   }
 
-  const deadline = c.until ?? now() + (c.waitMs ?? MODEL3D_WAIT_MS);
   // 通信の待ち時間も、締め切りまでの残りに収める（短すぎると何もできないので、5秒は待つ）
   const left = (max: number) => Math.max(5_000, Math.min(max, deadline - now()));
   const since = () => job.convAt ?? job.at;
@@ -298,7 +303,11 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
       return fail("failed", `Tripo で作れませんでした（${job.conv ? "変換" : "生成"}: ${t.status}）`);
     }
     // queued・running と、知らない様子（unknown など）は、もう少し待つ（額は残したまま。30分で打ち切る）
-    if (tooOld()) return fail("failed", `${MODEL3D_GIVE_UP_MS / 60_000}分たっても、Tripo で作り終わりませんでした`);
+    if (tooOld()) {
+      // 生成のまま打ち切るときは、変換を頼んでいないので、生成の分だけにする（PR #560 の ai-review の指摘）
+      if (!job.conv) setCost(MODEL3D_GEN_USD);
+      return fail("failed", `${MODEL3D_GIVE_UP_MS / 60_000}分たっても、Tripo で作り終わりませんでした`);
+    }
     if (now() + POLL_MS > deadline) return back();
     await sleep(POLL_MS);
   }

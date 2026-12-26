@@ -169,6 +169,8 @@ test("見回り: Tripo 側の失敗は引かれないので 0 にし、上限に
     await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["running"] }).f, sleep: noWait, now: () => later });
     assert.equal(wantOf(id).status, "failed");
     assert.match(wantOf(id).error!, /作り終わりませんでした/);
+    // 生成のまま打ち切ったので、変換の分は数えない
+    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.4);
     // 頼むのを断られた（残高が足りないなど）ときは、引かれていないので記録しない
     const before = callsOf(id).length;
     queueWants(id, null, parseWantImages([{ ...PATTY, name: "tomato" }]), "design");
@@ -310,7 +312,11 @@ test("レビューの指摘（PR #560 の2回目）: 5xx は頼み直さない�
     await generateWantedAssets({ fetchImpl: t2.f, sleep: async (ms) => { clock += ms; }, now: () => clock, model3dWaitMs: 60_000 });
     const polled = (tid: string) => t2.calls.filter((c) => c.url.endsWith(`/tasks/${tid}`)).length;
     assert.ok(polled("g1") >= 10);
+    // 締め切りを過ぎたあとは、後ろの3Dモデルを新しく頼まない（次の見回りで頼む。PR #560 の3回目の指摘）
     assert.equal(polled("g2"), 0);
+    assert.deepEqual(t2.created(), ["generation/text-to-model"]);
+    assert.equal(wantOf(id).status, "waiting");
+    assert.equal(model3dOf(wantOf(id).model3d)!.gen, undefined);
     clearWants();
     // 30分を過ぎてから生成ができていて変換を頼んだときは、変換を頼んだときから数えて待つ
     const later = Date.now() + MODEL3D_GIVE_UP_MS + 60_000;
@@ -346,6 +352,24 @@ test("レビューの指摘（PR #560 の2回目）: 5xx は頼み直さない�
     assert.equal(wantOf(id).status, "waiting");
     assert.ok(model3dOf(wantOf(id).model3d)!.gen);
   }, { model3dPerProject: 30, model3dPerDay: 100 });
+});
+
+test("予算で待っている間に開発待ちが終わったら、待たせずに終える（PR #560 の3回目の指摘）", async () => {
+  clearWants();
+  const id = addProject();
+  const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason) VALUES (?, 'dev', '作る', 'r')").run(id).lastInsertRowid);
+  const keep = getSettings().monthlyBudgetJpy;
+  await withTripo(async () => {
+    queueWants(id, dev, parseWantImages([PATTY]), "design");
+    await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: noWait });
+    assert.equal(wantOf(id).status, "waiting");
+    db().prepare("UPDATE approvals SET status = 'rejected' WHERE id = ?").run(dev);
+    await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: noWait });
+    assert.equal(wantOf(id).status, "skipped");
+    assert.match(wantOf(id).error!, /開発待ちが終わりました/);
+  }, { monthlyBudgetJpy: 0 });
+  saveSettings({ monthlyBudgetJpy: keep });
+  assert.equal(callsOf(id).length, 0);
 });
 
 test("ルーティンからも頼める。GLB は Tripo の置き場からだけ取り、GLB でないものは入れない", async () => {
