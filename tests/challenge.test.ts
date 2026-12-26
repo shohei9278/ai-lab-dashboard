@@ -1,7 +1,7 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askIdeas, jstToday, logEvent, runSpreadStock } from "../src/lib/loop";
+import { askIdeas, challengeWanted, jstToday, logEvent, runSpreadStock } from "../src/lib/loop";
 import { CHALLENGE_MOODS, challengeOf, challengeRounds, challengeText, pickChallenge } from "../src/lib/challenge";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { readFileSync } from "node:fs";
@@ -27,7 +27,7 @@ test("挑戦枠: 空気に「ありえない前提」がある（作品名・キ
   assert.match(m.how, /作品名・キャラクターは出さない/);
   assert.match(challengeText(m), /空気「ありえない前提」/);
   const loop = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
-  assert.match(loop, /\(!opts\.aim \|\| opts\.aim === "spread"\) && !opts\.deepOnly \? challengeOf\(authors, challengeRounds\(\)\)/);
+  assert.match(loop, /const ch = challengeWanted\(opts, firstAim, allowed\) \? challengeOf\(authors, challengeRounds\(\)\)/);
   assert.match(loop, /const challengeAsk = ch \? ch\.asks\.map/);
   // 採点の候補一覧（選考のルーティンにも渡る）に、空気を書く
   assert.match(loop, /・挑戦枠の空気: \$\{challengeLabel\(c\.idea\.challenge\)/);
@@ -114,6 +114,53 @@ test("挑戦枠: 「広がる」の在庫づくりを実際に通すと、挑戦
   } finally {
     globalThis.fetch = keep.fetch;
     for (const [k, v] of [["OPENAI_API_KEY", keep.openai], ["ANTHROPIC_API_KEY", keep.anthropic], ["GEMINI_API_KEY", keep.gemini], ["GOOGLE_API_KEY", keep.google]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    saveSettings({ spreadStock: s.spreadStock, spreadPerDay: s.spreadPerDay, killSwitch: s.killSwitch, dailyEnabled: s.dailyEnabled, dailyHour: s.dailyHour, lastDailyRun: s.lastDailyRun });
+  }
+});
+
+test("挑戦枠を頼む条件: 毎日・在庫づくり（ねらいが「広がる」）では頼み、テーマ・ジャンル・仕組み・ほかのねらい・じっくりだけを選んだ回では頼まない（PR #562 の「あとで直す」）", () => {
+  const all = ["spread", "useful", "return", "demand"] as const;
+  assert.equal(challengeWanted({ challenge: true }, undefined, all), true, "毎日のアイデア出し");
+  assert.equal(challengeWanted({ challenge: true, aim: "spread" }, undefined, all), true, "「広がる」の在庫づくり");
+  assert.equal(challengeWanted({ challenge: true, aim: "spread" }, "spread", all), true);
+  assert.equal(challengeWanted({}, undefined, all), false, "挑戦枠を使わない入口（手で出す・シリーズだけ）");
+  assert.equal(challengeWanted({ challenge: true, theme: "冬" }, undefined, all), false);
+  assert.equal(challengeWanted({ challenge: true, genre: "クイズ" }, undefined, all), false);
+  assert.equal(challengeWanted({ challenge: true, mechanism: "ai" }, undefined, all), false);
+  assert.equal(challengeWanted({ challenge: true, aim: "useful" }, undefined, all), false);
+  assert.equal(challengeWanted({ challenge: true, deepOnly: true }, undefined, all), false);
+  assert.equal(challengeWanted({ challenge: true }, "useful", all), false, "朝会が「広がる」以外に絞った回");
+  assert.equal(challengeWanted({ challenge: true }, undefined, ["useful"]), false, "「広がる」を作れない回");
+});
+
+test("挑戦枠: 3社のキーがあると、在庫づくりの1回で、3社それぞれに別の空気で頼みが届く（頼んだ回の印は1件。PR #562 の「あとで直す」）", async () => {
+  const s = getSettings();
+  const keys = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"] as const;
+  const keep = { fetch: globalThis.fetch, env: Object.fromEntries(keys.map((k) => [k, process.env[k]])) };
+  for (const k of keys) process.env[k] = "test";
+  db().pragma("foreign_keys = OFF");
+  try { for (const t of ["events", "approvals", "projects", "select_jobs"]) db().prepare(`DELETE FROM ${t}`).run(); } finally { db().pragma("foreign_keys = ON"); }
+  const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  saveSettings({ spreadStock: 3, spreadPerDay: 2, killSwitch: false, dailyEnabled: true, dailyHour: 9, lastDailyRun: localToday() });
+  const sent: { host: string; body: string }[] = [];
+  globalThis.fetch = (async (u: string | URL | Request, init?: RequestInit) => {
+    const url = String(u instanceof Request ? u.url : u);
+    const body = typeof init?.body === "string" ? init.body : u instanceof Request ? await u.clone().text() : "";
+    sent.push({ host: new URL(url).hostname, body });
+    // 中身は読めない返事でよい（ここでは、頼みが届いたかだけを見る。読めない返事は、その社の失敗として記録される）
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    await runSpreadStock(Date.parse(`${jstToday()}T10:00:00+09:00`));
+    assert.equal(db().prepare("SELECT COUNT(*) FROM events WHERE kind = 'idea-challenge-ask'").pluck().get(), 1);
+    const moodOf = (b: string) => b.match(/この回は挑戦枠: 「広がる」の案を1件だけ、空気「([^」]+)」/)?.[1] ?? null;
+    const byHost = new Map<string, string>();
+    for (const x of sent) { const m = moodOf(x.body); if (m) byHost.set(x.host, m); }
+    assert.equal(byHost.size, 3, `3社に届く（届いた先: ${[...byHost.keys()].join("・")}）`);
+    assert.equal(new Set(byHost.values()).size, 3, "空気は社ごとに別");
+  } finally {
+    globalThis.fetch = keep.fetch;
+    for (const k of keys) { const v = keep.env[k]; if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     saveSettings({ spreadStock: s.spreadStock, spreadPerDay: s.spreadPerDay, killSwitch: s.killSwitch, dailyEnabled: s.dailyEnabled, dailyHour: s.dailyHour, lastDailyRun: s.lastDailyRun });
   }
 });

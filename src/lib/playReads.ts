@@ -63,6 +63,8 @@ const scheme = (t: string, i: number) => /^https?:\/\//i.test(t.slice(i, i + 8))
 const inQuery = (u: string) => u.includes("?") && !u.includes("#");
 // ホストのある URL か（「https://」だけ・「https://:443/」などはリンクにしない。PR #555 の ai-review の指摘）
 const hasHost = (u: string) => { try { return !!new URL(u).hostname; } catch { return false; } };
+// i から始まる文字列が、ホストのある URL として成り立つか（次の URL との境目として区切るのは、そのときだけ。PR #557 の「あとで直す」）
+const linkAt = (t: string, i: number) => { let k = i; while (k < t.length && !STOP.test(t[k])) k++; return hasHost(t.slice(i, k).replace(/[.,;:!?)）’”]+$/, "")); };
 export function postLinks(text: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < text.length; i++) {
@@ -81,7 +83,7 @@ export function postLinks(text: string): string[] {
       const c = text[j];
       if (STOP.test(c)) break;
       // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく（フラグメント # に移ったあとも含む）、前が括弧・引用符なら、そこで区切る（PR #547 の「あとで直す」）
-      if (j > i && scheme(text, j) && !inQuery(text.slice(i, j)) && /['’‘“(（]/.test(text[j - 1])) { atNext = true; break; }
+      if (j > i && scheme(text, j) && !inQuery(text.slice(i, j)) && /['’‘“(（]/.test(text[j - 1]) && linkAt(text, j)) { atNext = true; break; }
       // 引用符で囲んだ URL は、閉じ引用符のあとが英数字でなければ（文が続く・終わり）、そこで止める（O'Brien は残す）
       if (quoted && closer.test(c) && !/[A-Za-z0-9]/.test(text[j + 1] ?? "")) break;
       if (dquoted && c === "”") break;

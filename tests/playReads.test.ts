@@ -272,6 +272,9 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.deepEqual(postLinks("https://a.example/x‘https://b.example/y’"), ["https://a.example/x", "https://b.example/y"]);
   // 3回目の「あとで直す」: 次の URL との境目でなければ、URL の終わりの開き引用符は残す
   assert.deepEqual(postLinks("https://example.com/a“ と書いた"), ["https://example.com/a“"]);
+  // PR #557 の「あとで直す」: 後ろが、ホストのある URL として成り立たないなら、境目にせず、引用符も削らない
+  assert.deepEqual(postLinks("https://example.com/a‘https://"), ["https://example.com/a‘https://"]);
+  assert.deepEqual(postLinks("https://example.com/a‘https://b.example/c"), ["https://example.com/a", "https://b.example/c"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す

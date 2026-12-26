@@ -429,6 +429,42 @@ test("レビューの指摘（PR #560 の4回目）: 変換は残りが足りな
   assert.equal(callsOf(id).at(-1)!.cost_usd, 0.4);
 });
 
+test("あとで直す（PR #560）: 緊急停止で失敗にしない・成功なのに読めない返事は聞き直す・締め切りで頼まないものは枠を使わない", async () => {
+  clearWants();
+  const id = addProject();
+  const setJob = (name: string, gen: string, atMs = Date.now()) =>
+    db().prepare("UPDATE asset_wants SET model3d = ? WHERE project_id = ? AND name = ?").run(JSON.stringify({ sizeCm: 10, gen, at: new Date(atMs).toISOString() }), id, name);
+  await withTripo(async () => {
+    // 様子を見ている間に緊急停止に入り、30分も過ぎていたら、失敗にせず戻す
+    const old = Date.now() - MODEL3D_GIVE_UP_MS - 60_000;
+    queueWants(id, null, parseWantImages([PATTY]), "design");
+    setJob("patty", "g1", old);
+    await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["running"], onTask: () => saveSettings({ killSwitch: true }) }).f, sleep: noWait });
+    assert.equal(wantOf(id).status, "waiting");
+    saveSettings({ killSwitch: false });
+    clearWants();
+    // 様子の問い合わせで、成功（200）なのに読めない返事は、番号を残して聞き直す
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "bun" }]), "design");
+    setJob("bun", "g2");
+    const broken = (async (u: string) => (u.includes("/v3/tasks/") ? new Response("<html>oops</html>", { status: 200 }) : new Response("no", { status: 404 }))) as unknown as typeof fetch;
+    await generateWantedAssets({ fetchImpl: broken, sleep: noWait });
+    assert.equal(wantOf(id).status, "waiting");
+    assert.equal(model3dOf(wantOf(id).model3d)!.gen, "g2");
+    clearWants();
+    // 締め切りの残りが足りずに頼まなかった3Dモデルは、枠を使わない（後ろの頼み済みの3Dモデルは、残りで様子を見に行ける）
+    queueWants(id, null, parseWantImages(["first", "fresh", "later"].map((n) => ({ ...PATTY, name: n }))), "design");
+    setJob("first", "g10");
+    setJob("later", "g30");
+    let clock = Date.now();
+    const t = fakeTripo({ gen: ["running"] });
+    await generateWantedAssets({ fetchImpl: t.f, sleep: async () => { clock += 7_000; }, now: () => clock, model3dWaitMs: 60_000, model3dMax: 2 });
+    const polled = (gid: string) => t.calls.filter((c) => c.url.endsWith(`/tasks/${gid}`)).length;
+    assert.ok(polled("g10") >= 5);
+    assert.equal(t.created().length, 0, "残りが30秒ないので、新しく頼まない");
+    assert.ok(polled("g30") >= 1, "頼まなかった分は枠を使わないので、後ろの頼み済みの3Dモデルを見に行ける");
+  }, { model3dPerProject: 30 });
+});
+
 test("ルーティンからも頼める。GLB は Tripo の置き場からだけ取り、GLB でないものは入れない", async () => {
   clearWants();
   const id = addProject();
