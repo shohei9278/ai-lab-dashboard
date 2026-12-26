@@ -111,8 +111,9 @@ async function tripoCall(f: typeof fetch, path: string, body?: Record<string, un
   const text = (await readBody(r, 1024 * 1024, "Tripo の返事", !!body)).toString("utf8");
   type Reply = { code?: unknown; message?: unknown; data?: unknown };
   const j = ((): Reply | null => { try { const v: unknown = JSON.parse(text); return v && typeof v === "object" ? (v as Reply) : null; } catch { return null; } })();
-  // 様子の問い合わせ（GET）で、成功の返事なのに中身を読めないときは、一時的なつまずきとして聞き直す（頼んだとき（POST）は、受け付けたかが分からないので頼み直さない。PR #560 の「あとで直す」）
-  if (r.ok && !j) throw new TripoTransient(`Tripo の返事を読めませんでした（${r.status}）`, !!body);
+  // 成功（200）の返事なのに、Tripo の返事の形（数の code）になっていない（読めない・{}・[] など）ときは、状態が分からないので一時的なつまずきにする
+  // 様子の問い合わせ（GET）なら、番号を残して聞き直す。頼んだとき（POST）は、受け付けたかが分からないので頼み直さない（unsure）。Tripo がはっきり断った返事（code が 0 以外の数）とは分ける（PR #560 の「あとで直す」と PR #563 の ai-review の指摘）
+  if (r.ok && (!j || Array.isArray(j) || typeof j.code !== "number")) throw new TripoTransient(`Tripo の返事の形が分かりませんでした（${r.status}）`, !!body);
   if (!r.ok || !j || j.code !== 0) {
     const msg = j && typeof j.message === "string" ? `: ${j.message.slice(0, 120)}` : "";
     throw new Error(`Tripo が断りました（${r.status}${j && j.code !== undefined ? `・${String(j.code)}` : ""}${msg}）`);

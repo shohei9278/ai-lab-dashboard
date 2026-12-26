@@ -450,6 +450,12 @@ test("あとで直す（PR #560）: 緊急停止で失敗にしない・成功�
     await generateWantedAssets({ fetchImpl: broken, sleep: noWait });
     assert.equal(wantOf(id).status, "waiting");
     assert.equal(model3dOf(wantOf(id).model3d)!.gen, "g2");
+    // JSON として読めても、Tripo の返事の形でない（{}・[]）ときも、聞き直す（PR #563 の ai-review の指摘）
+    for (const odd of ["{}", "[]"]) {
+      const f2 = (async (u: string) => (u.includes("/v3/tasks/") ? new Response(odd, { status: 200 }) : new Response("no", { status: 404 }))) as unknown as typeof fetch;
+      await generateWantedAssets({ fetchImpl: f2, sleep: noWait });
+      assert.equal(wantOf(id).status, "waiting", odd);
+    }
     clearWants();
     // 締め切りの残りが足りずに頼まなかった3Dモデルは、枠を使わない（後ろの頼み済みの3Dモデルは、残りで様子を見に行ける）
     queueWants(id, null, parseWantImages(["first", "fresh", "later"].map((n) => ({ ...PATTY, name: n }))), "design");

@@ -63,47 +63,51 @@ const scheme = (t: string, i: number) => /^https?:\/\//i.test(t.slice(i, i + 8))
 const inQuery = (u: string) => u.includes("?") && !u.includes("#");
 // ホストのある URL か（「https://」だけ・「https://:443/」などはリンクにしない。PR #555 の ai-review の指摘）
 const hasHost = (u: string) => { try { return !!new URL(u).hostname; } catch { return false; } };
-// i から始まる文字列が、ホストのある URL として成り立つか（次の URL との境目として区切るのは、そのときだけ。PR #557 の「あとで直す」）
-const linkAt = (t: string, i: number) => { let k = i; while (k < t.length && !STOP.test(t[k])) k++; return hasHost(t.slice(i, k).replace(/[.,;:!?)）’”]+$/, "")); };
+// i（URL の始まり）から1つの URL を切り出す。url: 切り出した URL（末尾の記号・引用符を除いたあと）/ end: 次に読む位置
+// 次の URL との境目かを先読みするときも、この同じ規則で後ろの URL を切り出し、ホストがあるかを見る（PR #557 の「あとで直す」と、PR #563 の ai-review の指摘）
+function urlAt(text: string, i: number): { url: string; end: number } {
+  // 引用符（' ’ ‘ ）で囲んだ URL（‘…’ の閉じは ’）と、曲がった二重引用符（“…”）で囲んだ URL（閉じの ” で止める。囲んでいない URL の中の “ ” は残す）（PR #547 の「あとで直す」・PR #555 の ai-review の指摘）
+  const quoted = i > 0 && /['’‘]/.test(text[i - 1]);
+  // ‘ で始まったら、閉じは ’ だけ（URL の中の ' では止めない。PR #555 の ai-review の指摘）
+  const closer = text[i - 1] === "‘" ? /’/ : /['’]/;
+  const dquoted = i > 0 && text[i - 1] === "“";
+  const depth: string[] = [];
+  let j = i;
+  // 次の URL の始まりで区切ったか（そのときだけ、次の URL の開き引用符を前の URL から外す）
+  let atNext = false;
+  for (; j < text.length; j++) {
+    const c = text[j];
+    if (STOP.test(c)) break;
+    // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく（フラグメント # に移ったあとも含む）、前が括弧・引用符なら、そこで区切る（PR #547 の「あとで直す」）
+    if (j > i && scheme(text, j) && !inQuery(text.slice(i, j)) && /['’‘“(（]/.test(text[j - 1]) && hasHost(urlAt(text, j).url)) { atNext = true; break; }
+    // 引用符で囲んだ URL は、閉じ引用符のあとが英数字でなければ（文が続く・終わり）、そこで止める（O'Brien は残す）
+    if (quoted && closer.test(c) && !/[A-Za-z0-9]/.test(text[j + 1] ?? "")) break;
+    if (dquoted && c === "”") break;
+    if (c === "(" || c === "（") depth.push(c);
+    else if (c === ")" || c === "）") {
+      // 対になる開き括弧がない閉じ括弧は、外から囲んだもの（そこで止める）
+      if (depth.at(-1) !== (c === ")" ? "(" : "（")) break;
+      depth.pop();
+    }
+  }
+  let u = text.slice(i, j);
+  // 次の URL の開き引用符（“ ‘）は、前の URL に残さない。次の URL との境目でなければ、URL の終わりの引用符は残す（PR #555 の ai-review の指摘と「あとで直す」）
+  if (atNext && /[“‘]$/.test(u)) u = u.slice(0, -1);
+  for (;;) {
+    if (/[.,;:!?]$/.test(u) || /[(（]$/.test(u) || (quoted && closer.test(u.slice(-1)))) { u = u.slice(0, -1); continue; }
+    break;
+  }
+  return { url: u, end: j };
+}
 export function postLinks(text: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < text.length; i++) {
     // 本文の中の URL の始まりは、前の文字を問わない（「URL:https://…」も拾う。PR #547 の ai-review の指摘）
     if (!scheme(text, i)) continue;
-    // 引用符（' ’ ‘ ）で囲んだ URL（‘…’ の閉じは ’）と、曲がった二重引用符（“…”）で囲んだ URL（閉じの ” で止める。囲んでいない URL の中の “ ” は残す）（PR #547 の「あとで直す」・PR #555 の ai-review の指摘）
-    const quoted = i > 0 && /['’‘]/.test(text[i - 1]);
-    // ‘ で始まったら、閉じは ’ だけ（URL の中の ' では止めない。PR #555 の ai-review の指摘）
-    const closer = text[i - 1] === "‘" ? /’/ : /['’]/;
-    const dquoted = i > 0 && text[i - 1] === "“";
-    const depth: string[] = [];
-    let j = i;
-    // 次の URL の始まりで区切ったか（そのときだけ、次の URL の開き引用符を前の URL から外す）
-    let atNext = false;
-    for (; j < text.length; j++) {
-      const c = text[j];
-      if (STOP.test(c)) break;
-      // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく（フラグメント # に移ったあとも含む）、前が括弧・引用符なら、そこで区切る（PR #547 の「あとで直す」）
-      if (j > i && scheme(text, j) && !inQuery(text.slice(i, j)) && /['’‘“(（]/.test(text[j - 1]) && linkAt(text, j)) { atNext = true; break; }
-      // 引用符で囲んだ URL は、閉じ引用符のあとが英数字でなければ（文が続く・終わり）、そこで止める（O'Brien は残す）
-      if (quoted && closer.test(c) && !/[A-Za-z0-9]/.test(text[j + 1] ?? "")) break;
-      if (dquoted && c === "”") break;
-      if (c === "(" || c === "（") depth.push(c);
-      else if (c === ")" || c === "）") {
-        // 対になる開き括弧がない閉じ括弧は、外から囲んだもの（そこで止める）
-        if (depth.at(-1) !== (c === ")" ? "(" : "（")) break;
-        depth.pop();
-      }
-    }
-    let u = text.slice(i, j);
-    // 次の URL の開き引用符（“ ‘）は、前の URL に残さない。次の URL との境目でなければ、URL の終わりの引用符は残す（PR #555 の ai-review の指摘と「あとで直す」）
-    if (atNext && /[“‘]$/.test(u)) u = u.slice(0, -1);
-    for (;;) {
-      if (/[.,;:!?]$/.test(u) || /[(（]$/.test(u) || (quoted && closer.test(u.slice(-1)))) { u = u.slice(0, -1); continue; }
-      break;
-    }
+    const { url, end } = urlAt(text, i);
     // ホストのない「https://」だけのものは、リンクにしない（PR #547 の「あとで直す」）
-    if (hasHost(u)) out.push(u);
-    i = j - 1;
+    if (hasHost(url)) out.push(url);
+    i = end - 1;
   }
   return [...new Set(out)];
 }
