@@ -4,16 +4,39 @@ import { test } from "node:test";
 import { askIdeas, logEvent } from "../src/lib/loop";
 import { CHALLENGE_MOODS, challengeOf, challengeRounds, challengeText, pickChallenge } from "../src/lib/challenge";
 import { db } from "../src/lib/db";
+import { readFileSync } from "node:fs";
 
-// 挑戦枠（12/12 に運営者が決めた）: 回ごとに順に、1社に空気を決めて「広がる」の案を1つ多く出させ、2回に1回は1件目に選ぶ
+// 挑戦枠（12/12 に運営者が決めた）: 「広がる」の案を空気を決めて1つ多く出させ、2回に1回は1件目に選ぶ。12/27 から3社すべてに頼む
 
-test("挑戦枠: 頼む社・空気・選ぶ回は、挑戦枠を頼んだ回数で順に入れ替わる（日付で回すと、休んだ日の分が飛ばされる。運営者が気づいた）", () => {
+test("挑戦枠: 3社すべてに、社ごとに別の空気で頼む。空気は回と社の順で回り、選ぶ回は1回おき（12/27 に運営者が決めた）", () => {
   const authors = ["a", "b", "c"];
   const rounds = [0, 1, 2, 3].map((n) => challengeOf(authors, n)!);
-  assert.deepEqual(rounds.map((r) => r.author), ["a", "b", "c", "a"]);
+  assert.deepEqual(rounds[0].asks.map((x) => x.author), ["a", "b", "c"]);
   assert.deepEqual(rounds.map((r) => r.pickRound), [true, false, true, false], "最初の回は選ぶ回。そのあと1回おき");
-  assert.equal(new Set(Array.from({ length: 7 }, (_, n) => challengeOf(authors, n)!.mood.key)).size, CHALLENGE_MOODS.length, "7回で全部の空気を回る");
+  for (const r of rounds) assert.equal(new Set(r.asks.map((x) => x.mood.key)).size, 3, "1回の中で空気は重ならない");
+  // 続けて頼めば、全部の空気を回る（8つの空気と3社で、3回で9件 → 全部出る）
+  const seen = new Set(rounds.slice(0, 3).flatMap((r) => r.asks.map((x) => x.mood.key)));
+  assert.equal(seen.size, CHALLENGE_MOODS.length);
   assert.equal(challengeOf([], 0), null);
+});
+
+test("挑戦枠: 空気に「ありえない前提」がある（作品名・キャラクターは出さない）。「広がる」の在庫づくりでも頼む", () => {
+  const m = CHALLENGE_MOODS.find((x) => x.key === "absurd")!;
+  assert.equal(m.label, "ありえない前提");
+  assert.match(m.how, /見た目と手ざわりは本物らしく、本気で作る/);
+  assert.match(m.how, /作品名・キャラクターは出さない/);
+  assert.match(challengeText(m), /空気「ありえない前提」/);
+  const loop = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  assert.match(loop, /\(!opts\.aim \|\| opts\.aim === "spread"\) && !opts\.deepOnly \? challengeOf\(authors, challengeRounds\(\)\)/);
+  assert.match(loop, /const challengeAsk = ch \? ch\.asks\.map/);
+  // 採点の候補一覧（選考のルーティンにも渡る）に、空気を書く
+  assert.match(loop, /・挑戦枠の空気: \$\{challengeLabel\(c\.idea\.challenge\)/);
+});
+
+test("選考のルーティン: 在庫の空きであふれた良い案は、遠慮せず全部推しに出す（12/27 に運営者が決めた）", () => {
+  const sel = readFileSync(new URL("../src/lib/selectRoutine.ts", import.meta.url), "utf8");
+  assert.match(sel, /作る価値があると見た案は、遠慮せず全部 oshi に入れる（数の上限なし。picks の件数は在庫の空きで決まるだけなので、あふれた良い案を捨てない/);
+  assert.match(sel, /挑戦枠の案（空気の付いた案）は、尖っていて点が割れやすいので、作る価値があれば特に oshi に入れる/);
 });
 
 test("挑戦枠: 回数は、挑戦枠を頼んだ回を数える（案が出なかった回も数える。PR #398 の ai-review の指摘）", () => {
