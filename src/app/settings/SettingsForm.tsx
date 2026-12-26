@@ -235,6 +235,10 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             <Field label="1日（24時間）に作る画像の上限" note="全部の案件で数えます。0 で作りません。"><input type="number" min={0} max={200} {...num("assetImagesPerDay")} className={input} /></Field>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="1つの案件で作る3Dモデルの上限" note="作る側が頼んだ物の3Dモデル（主役の具材・道具など）を、Tripo で作ります。1体 約78円（$0.50）で、AIの月の予算に含めて数えます。オン・オフは上の「自動で作る」と一緒です。0 で作りません。"><input type="number" min={0} max={30} {...num("model3dPerProject")} className={input} /></Field>
+            <Field label="1日（24時間）に作る3Dモデルの上限" note="全部の案件で数えます。0 で作りません。"><input type="number" min={0} max={100} {...num("model3dPerDay")} className={input} /></Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
             <Field label="見本のゲームを1日に読む数" note="ゲームの見本の棚の、ブラウザで遊べるゲームを、ルーティン「案を選ぶ」に読んでもらい、遊びの作り（ルール・結果の形・公平さ・手ごたえ）を残します。アイデア会議の選考を先にします。0 で自動では読みません。"><input type="number" min={0} max={10} {...num("playReadsPerDay")} className={input} /></Field>
             <Field label="練習を1日に頼む数" note="見た目の練習（苦手な質感の練習）を、ツールを作るルーティンに頼む数です。本番の開発待ちがあるときは、そちらを先に頼みます。手で頼んだ分も数えます。0 で自動では頼みません。"><input type="number" min={0} max={5} {...num("practicePerDay")} className={input} /></Field>
           </div>

@@ -91,6 +91,7 @@ export function modelInfo(id: string): Pick<ModelDef, "id" | "label" | "provider
   if (old) return { id, label: `${old.label}（旧）`, provider: old.provider, tier: "top" };
   if (id === "gpt-image-2") return { id, label: "GPT Image 2（画像）", provider: "openai", tier: "top" };
   if (id === "gemini-3.1-flash-image") return { id, label: "Gemini（画像）", provider: "google", tier: "light" };
+  if (id === "tripo-3d") return { id, label: "Tripo（3Dモデル）", provider: "openai", tier: "top" };
   if (id === "claude-code") return { id, label: "Claude Code（開発）", provider: "anthropic", tier: "top" };
   if (id === "x-api") return { id, label: "X API（投稿・検索）", provider: "openai", tier: "light" };
   // 伸びた投稿への反応を読む、外の読み取りサービス（xReactions.ts。12/7 に運営者が決めた）

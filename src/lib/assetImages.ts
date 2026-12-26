@@ -8,6 +8,7 @@ import { AssetGuardError, addToolAsset, assetVersionId, toolAssetBody, toolAsset
 import { spawn } from "node:child_process";
 import { wellFormed } from "./wellFormed";
 import { fetchStock, parseStock, stockLabel, stockOf, stockText, type StockCache, type StockWant } from "./stockAssets";
+import { MODEL3D_PER_RUN, MODEL3D_PROMPT_MAX, MODEL3D_WAIT_MS, model3dText, parseModel3d, stepModel3d, type Model3dJob } from "./model3dAssets";
 import { TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGE_NAME, type ToolAssetKind } from "../../lp-site/src/lp/content";
 
 // 作る側が要る画像を書き、ダッシュボードが画像AIで作る（段2。12/24 に運営者が決めた。docs/design-tool-assets-2.md）
@@ -28,7 +29,8 @@ const SIZES: Record<WantSize, { openai: "1024x1024" | "1024x1536" | "1536x1024";
   landscape: { openai: "1536x1024", gemini: "3:2", label: "横長" },
 };
 // stock: 画像AIで作らず、Poly Haven（CC0）から取るもの（stockAssets.ts。12/25）。そのときの prompt は、画面と経過に出す1行
-export type WantImage = { name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: boolean; prompt: string; base: string | null; stock?: StockWant | null };
+// model3d: 画像でなく、Tripo で物の3Dモデル（.glb）を作るもの（model3dAssets.ts。12/26）。prompt は Tripo への文
+export type WantImage = { name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: boolean; prompt: string; base: string | null; stock?: StockWant | null; model3d?: Model3dJob | null };
 
 // 設計書に書かせる「要る画像」の決まり（devDesignPrompt の出力の形に足す。じっくり案件のツールだけ）
 export const WANT_IMAGES_RULE = `
@@ -51,6 +53,13 @@ images（要る画像。なければ空の配列）: 写真のような質感・
 - map（texture のときだけ。1枚に1つ）: "diff"（色）/ "nor_gl"（凹凸。three 向き）/ "rough"（ざらつき）/ "ao"（くぼみの陰）/ "arm"（陰・ざらつき・金属を1枚に）/ "disp"（高さ）。同じ質感の地図は、name を変えて同じ query で頼む
 - query: Poly Haven の素材の名前（例: brown_photostudio_02）か、英語の探す言葉（例: "night city"・"red brick wall"）
 例: {"name":"sky","kind":"asset","use":"夜の街の環境光と背景","stock":"polyhaven","type":"hdri","query":"night city"} / {"name":"wall_nor","kind":"asset","use":"れんがの壁の凹凸","stock":"polyhaven","type":"texture","map":"nor_gl","query":"red brick wall"}
+物の3Dモデル（立体（three）の作品で、画面の主役になる物・本物らしさが要る物。例: 積む具材・手に持つ道具・磨く石）は、Tripo（有料。1体 約78円）で作れる。コードで組んだ形より、ずっと本物らしくなる。背景・床・小物・たくさん並ぶ同じ形は、今までどおりコードで組むか画像で済ませる
+- 書き方: size・transparent・base の代わりに model3d: true と size_cm（実物のだいたいの大きさ。いちばん長い辺の cm）を書く。kind は "asset"
+- prompt: 英語で、その物1つだけを書く（形・素材・色・質感・状態。例: "thick grilled beef burger patty with char marks"）。人・動物・キャラクター（骨と動きの要るもの）は頼まない
+- 1つの物を1つのモデルにする（同じ物を何個も並べるときも、頼むのは1体で、ツールの中で複製する）
+- ツールでは await window.labAssets.file("name") を THREE_ADDONS.GLTFLoader の parse で読む。大きさと向き（Tripo の出す向きは +X が前）は、読み込んだあとにツールの中でそろえる（Box3 で測って、決めた大きさに縮める・中心を合わせる）
+- 作れなかった・読めなかったときの代わり（コードで組んだ簡単な形）を必ず用意する
+例: {"name":"patty","kind":"asset","use":"主役の具材。焼き目のあるパティ","model3d":true,"size_cm":10,"prompt":"thick grilled beef burger patty with char marks, juicy, realistic"}
 実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない`;
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
@@ -65,6 +74,14 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
     const o = x as Record<string, unknown>;
     // 名前と元にする画像の名前は、切り詰めずに決まりを確かめる（長すぎる名前を切って、別の画像を指さないように。PR #534 の ai-review の指摘）
     const name = str(o.name, 100);
+    // Tripo で作る3Dモデル: 素材だけ（見本にしない）。元にする画像・透明・Poly Haven とは一緒に使わない
+    if (o.model3d !== undefined) {
+      const m = parseModel3d(o);
+      const prompt = str(o.prompt, MODEL3D_PROMPT_MAX);
+      if (!m || !prompt || o.stock !== undefined || !TOOL_IMAGE_NAME.test(name) || out.some((w) => w.name === name) || (o.kind !== undefined && o.kind !== "asset")) continue;
+      out.push({ name, kind: "asset", use: str(o.use, TOOL_ASSET_NOTE_MAX) || null, size: "square", transparent: false, prompt, base: null, model3d: m });
+      continue;
+    }
     // Poly Haven から取るもの: 景色・質感の写真は素材だけ（見本にしない）。元にする画像・透明は使わない
     if (o.stock !== undefined) {
       const stock = parseStock(o);
@@ -95,13 +112,15 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
 
 // 頼まれた画像として残す（開発待ちと結び付ける。運営者の作り直しは null）
 export function queueWants(projectId: number, approvalId: number | null, wants: WantImage[], source: "design" | "routine" | "redo"): number {
-  const ins = db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, use, size, transparent, prompt, base, stock) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-  for (const w of wants) ins.run(projectId, approvalId, source, w.name, w.kind, w.use, w.size, w.transparent ? 1 : 0, w.prompt, w.base, w.stock ? stockText(w.stock) : null);
+  const ins = db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, use, size, transparent, prompt, base, stock, model3d) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const w of wants) ins.run(projectId, approvalId, source, w.name, w.kind, w.use, w.size, w.transparent ? 1 : 0, w.prompt, w.base, w.stock ? stockText(w.stock) : null, w.model3d ? model3dText({ sizeCm: w.model3d.sizeCm }) : null);
   const by = source === "design" ? "設計書" : source === "routine" ? "ツールを作るルーティン" : "運営者の作り直し";
-  const drawn = wants.filter((w) => !w.stock);
+  const drawn = wants.filter((w) => !w.stock && !w.model3d);
   const stocks = wants.filter((w) => w.stock);
+  const models = wants.filter((w) => w.model3d);
   if (drawn.length) logEvent(projectId, source === "redo" ? "human" : "ai", "asset-want", `画像AIで作る画像を頼みました（${by}）: ${drawn.map((w) => `${w.name}（${TOOL_ASSET_KIND_LABEL[w.kind]}）`).join("・")}`);
   if (stocks.length) logEvent(projectId, "ai", "asset-want", `Poly Haven（CC0）から取る素材を頼みました（${by}）: ${stocks.map((w) => `${w.name}（${stockLabel(w.stock!)}）`).join("・")}`);
+  if (models.length) logEvent(projectId, "ai", "asset-want", `Tripo で作る物の3Dモデルを頼みました（${by}）: ${models.map((w) => w.name).join("・")}`);
   return wants.length;
 }
 
@@ -117,7 +136,7 @@ function routineWantsNow(projectId: number, approvalId: number, raw: unknown): (
   const left = WANT_ROUTINE_MAX - used;
   if (left <= 0) throw new Error(`この開発待ちで頼める画像は${WANT_ROUTINE_MAX}枚までです（もう頼み終えています）`);
   const wants = parseWantImages(raw, left);
-  if (!wants.length) throw new Error("want_images は、name（英小文字で始まる24文字まで）と prompt のある画像か、stock: \"polyhaven\"・type・query（texture は map も）のある素材の配列で送ってください");
+  if (!wants.length) throw new Error("want_images は、name（英小文字で始まる24文字まで）と prompt のある画像か、stock: \"polyhaven\"・type・query（texture は map も）のある素材か、model3d: true と prompt のある3Dモデルの配列で送ってください");
   const from = (db().prepare("SELECT COALESCE(MAX(id), 0) AS m FROM asset_wants").get() as { m: number }).m;
   queueWants(projectId, approvalId, wants, "routine");
   const ids = db().prepare("SELECT id, name FROM asset_wants WHERE approval_id = ? AND id > ? ORDER BY id").all(approvalId, from) as { id: number; name: string }[];
@@ -220,7 +239,7 @@ export function hasClearPixels(b: Buffer): Promise<boolean> {
   });
 }
 
-type WantRow = { id: number; project_id: number; approval_id: number | null; source: string; name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: number; prompt: string; base: string | null; stock: string | null };
+type WantRow = { id: number; project_id: number; approval_id: number | null; source: string; name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: number; prompt: string; base: string | null; stock: string | null; model3d: string | null };
 const PURPOSE = "ツールの画像";
 const finish = (id: number, status: "done" | "failed" | "skipped", error: string | null) =>
   db().prepare("UPDATE asset_wants SET status = ?, error = ?, done_at = datetime('now') WHERE id = ?").run(status, error, id);
@@ -230,7 +249,7 @@ const finish = (id: number, status: "done" | "failed" | "skipped", error: string
 // - 緊急停止・月の予算の上限: そのまま待つ（止めたのを解けば作る）。1枚ごとに、画像AIを呼ぶ直前に見直す
 // - 作る処理は、同時に1つだけ動かす（ダッシュボードは1つのサーバーで動く。見回りと、ルーティンが頼んだすぐあとが重なっても、数の上限と予算を一緒に超えないように。PR #534 の ai-review の指摘）
 let running: Promise<number> | null = null;
-type GenOpts = { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean>; fetchImpl?: typeof fetch; stockMax?: number };
+type GenOpts = { draw?: Draw; max?: number; alphaCheck?: (b: Buffer) => Promise<boolean>; fetchImpl?: typeof fetch; stockMax?: number; model3dMax?: number; sleep?: (ms: number) => Promise<void>; model3dWaitMs?: number; now?: () => number };
 export const STOCK_PER_RUN = 12;
 export function generateWantedAssets(o: GenOpts = {}): Promise<number> {
   const go = async () => {
@@ -255,6 +274,10 @@ async function generateNow(o: GenOpts): Promise<number> {
   const stockCache: StockCache = new Map();
   // 1回の見回りで Poly Haven から取る数（残りは次の見回りで取る。見回りが長くなりすぎないように。PR #545 の「あとで直す」）
   let stockCount = 0;
+  // 1回の見回りで扱う3Dモデルの数（Tripo で作り終わるのを少し待つので、画像を作るのが後ろにずれすぎないように）
+  let model3dCount = 0;
+  // 3Dモデルを待つ締め切りは、見回りで1つ決めて分け合う（3体が順に4分ずつ待って、画像を作るのが遅れすぎないように）
+  const model3dUntil = (o.now ?? Date.now)() + (o.model3dWaitMs ?? MODEL3D_WAIT_MS);
   for (const w of rows) {
     const s = getSettings();
     // 緊急停止は、1枚ごとに見直す（作っている途中で止めたら、残りは作る前のまま待つ）
@@ -268,7 +291,14 @@ async function generateNow(o: GenOpts): Promise<number> {
     if (!p) { finish(w.id, "skipped", "案件がありません"); continue; }
     // 開発待ちにひも付く画像は、その開発待ちが終わっていれば作らない（見送った・先にツールを入れた。PR #534 の ai-review の指摘）
     const open = () => w.approval_id === null || !!db().prepare("SELECT 1 FROM approvals WHERE id = ? AND status = 'pending'").get(w.approval_id);
-    if (!open()) { end("skipped", "開発待ちが終わりました"); continue; }
+    // 3Dモデルは、頼んだあとなら費用を直してから終えるので、stepModel3d の中で見る
+    if (!w.model3d && !open()) { end("skipped", "開発待ちが終わりました"); continue; }
+    // Tripo で作る3Dモデル（画像AIは呼ばない。3Dモデルの数の上限と、月の予算で止まる。途中なら作る前に戻し、次の見回りで続きを見る）
+    if (w.model3d) {
+      const take = () => (model3dCount >= (o.model3dMax ?? MODEL3D_PER_RUN) ? 0 : ++model3dCount);
+      if ((await stepModel3d(w, { open, fetchImpl: o.fetchImpl, sleep: o.sleep, until: model3dUntil, take, now: o.now })) === "done") made++;
+      continue;
+    }
     // Poly Haven から取るもの（画像AIは呼ばない。費用・枚数の上限・予算には数えない）
     if (w.stock) {
       if (stockCount >= (o.stockMax ?? STOCK_PER_RUN)) { back(); continue; }

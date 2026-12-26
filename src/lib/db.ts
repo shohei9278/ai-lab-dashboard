@@ -1035,6 +1035,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["practice_topics", "submitting_at", "TEXT"],
   ["practice_topics", "copying_at", "TEXT"],
   ["asset_wants", "stock", "TEXT"], // Poly Haven（CC0）から取るもの（{type, query, map} の JSON。stockAssets.ts）。空 = 画像AIで作る
+  ["asset_wants", "model3d", "TEXT"], // Tripo で作る3Dモデル（{sizeCm, gen, conv, call, at} の JSON。model3dAssets.ts）。空 = 3Dモデルでない
   ["asset_wants", "result", "TEXT"], // できた画像の版の印（?file=assets の id と同じ。同じ名前を別々に頼んだとき、どの依頼の画像かを見分ける）
   ["tool_assets", "credit", "TEXT"], // 入手先と権利の表示（例: Poly Haven・CC0）。紹介ページに出す（docs/design-tool-assets-3.md）
   ["approvals", "initial_choice", "TEXT"], // 判断: AIの意見を見る前に人が選んだもの
@@ -1435,6 +1436,9 @@ export type Settings = {
   assetImagesAuto: boolean;
   assetImagesPerProject: number;
   assetImagesPerDay: number;
+  // 作る側が頼んだ物の3Dモデルを、Tripo で作る数の上限（1つの案件・1日（24時間））。オン・オフは assetImagesAuto と一緒（12/26 に運営者が決めた。docs/design-tool-assets-model3d.md）
+  model3dPerProject: number;
+  model3dPerDay: number;
   // 見た目の練習を、ツールを作るルーティンに1日（24時間）に頼む数（practice.ts。初めは1。開発待ちを先に頼む）
   practicePerDay: number;
   // 遊びの作りの棚: ルーティン「案を選ぶ」に、見本のゲームを読んでもらう数（1日・24時間。playReads.ts。初めは2）
@@ -1602,6 +1606,8 @@ const DEFAULTS: Settings = {
   assetImagesAuto: true,
   assetImagesPerProject: 30, // 12/25 に20から30にした（切り絵の人形の部品の絵の分。運営者が決めた。docs/design-graphics-assets.md）
   assetImagesPerDay: 40,
+  model3dPerProject: 6,
+  model3dPerDay: 20,
   practicePerDay: 1,
   playReadsPerDay: 2,
   toolRoutineNormal: true,
