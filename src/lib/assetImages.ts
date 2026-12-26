@@ -296,7 +296,7 @@ async function generateNow(o: GenOpts): Promise<number> {
     // Tripo で作る3Dモデル（画像AIは呼ばない。3Dモデルの数の上限と、月の予算で止まる。途中なら作る前に戻し、次の見回りで続きを見る）
     if (w.model3d) {
       const take = () => (model3dCount >= (o.model3dMax ?? MODEL3D_PER_RUN) ? 0 : ++model3dCount);
-      if ((await stepModel3d(w, { open, fetchImpl: o.fetchImpl, sleep: o.sleep, until: model3dUntil, take, now: o.now })) === "done") made++;
+      if ((await stepModel3d(w, { open, fetchImpl: o.fetchImpl, sleep: o.sleep, until: model3dUntil, take, taken: () => model3dCount, now: o.now })) === "done") made++;
       continue;
     }
     // Poly Haven から取るもの（画像AIは呼ばない。費用・枚数の上限・予算には数えない）
