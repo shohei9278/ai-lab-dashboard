@@ -59,16 +59,12 @@ export function playQueue(now = Date.now()): Row[] {
 //  ・（https://example.com/game/play）から遊べます ・ https://example.com/play?next=https://example.org/game は1つの URL）
 const STOP = /[\s<>"「」『』。、]/;
 const scheme = (t: string, i: number) => /^https?:\/\//i.test(t.slice(i, i + 8));
-// 問い合わせ（?）の値の中か。# が来たら、そこから先はフラグメント（# のあとの ? も問い合わせではない。PR #555 の ai-review の指摘）
-const inQuery = (u: string) => u.includes("?") && !u.includes("#");
 // ホストのある URL か（「https://」だけ・「https://:443/」などはリンクにしない。PR #555 の ai-review の指摘）
 const hasHost = (u: string) => { try { return !!new URL(u).hostname; } catch { return false; } };
 // i（URL の始まり）から1つの URL を切り出す。url: 切り出した URL（末尾の記号・引用符を除いたあと）/ end: 次に読む位置
 // 次の URL との境目かを先読みするときも、この同じ規則で後ろの URL を切り出し、ホストがあるかを見る（PR #557 の「あとで直す」と、PR #563 の ai-review の指摘）
-// memo: 始まりの位置ごとの切り出しの結果（先読みで同じ位置を何度も読み直さない。引用符・括弧のあとにホストのない URL が続くと、覚えないと候補の数に対して指数的に遅くなる。PR #563 の ai-review の指摘）
-function urlAt(text: string, i: number, memo: Map<number, { url: string; end: number }> = new Map()): { url: string; end: number } {
-  const known = memo.get(i);
-  if (known) return known;
+// limit: ここより先は読まない（先読みで、ホストが決まる所まで読めば足りるとき）。hosts: 先読みの結果（下の hostAt）
+function urlAt(text: string, i: number, hosts: Map<number, boolean>, limit = text.length): { url: string; end: number } {
   // 引用符（' ’ ‘ ）で囲んだ URL（‘…’ の閉じは ’）と、曲がった二重引用符（“…”）で囲んだ URL（閉じの ” で止める。囲んでいない URL の中の “ ” は残す）（PR #547 の「あとで直す」・PR #555 の ai-review の指摘）
   const quoted = i > 0 && /['’‘]/.test(text[i - 1]);
   // ‘ で始まったら、閉じは ’ だけ（URL の中の ' では止めない。PR #555 の ai-review の指摘）
@@ -78,11 +74,14 @@ function urlAt(text: string, i: number, memo: Map<number, { url: string; end: nu
   let j = i;
   // 次の URL の始まりで区切ったか（そのときだけ、次の URL の開き引用符を前の URL から外す）
   let atNext = false;
-  for (; j < text.length; j++) {
+  // ここまでに ? と # が出たか。? が出て # がまだなら、問い合わせ（?）の値の中。# が来たら、そこから先はフラグメント（# のあとの ? も問い合わせではない。PR #555 の ai-review の指摘）
+  // 読みながら覚え、候補ごとに切り出して調べ直さない（PR #563 の ai-review の指摘（3回目））
+  let sawQuery = false, sawHash = false;
+  for (; j < limit; j++) {
     const c = text[j];
     if (STOP.test(c)) break;
-    // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく（フラグメント # に移ったあとも含む）、前が括弧・引用符なら、そこで区切る（PR #547 の「あとで直す」）
-    if (j > i && scheme(text, j) && !inQuery(text.slice(i, j)) && /['’‘“(（]/.test(text[j - 1]) && hasHost(urlAt(text, j, memo).url)) { atNext = true; break; }
+    // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく（フラグメント # に移ったあとも含む）、前が括弧・引用符で、後ろがホストのある URL なら、そこで区切る（PR #547 の「あとで直す」）
+    if (j > i && !(sawQuery && !sawHash) && /['’‘“(（]/.test(text[j - 1]) && scheme(text, j) && hostAt(text, j, hosts)) { atNext = true; break; }
     // 引用符で囲んだ URL は、閉じ引用符のあとが英数字でなければ（文が続く・終わり）、そこで止める（O'Brien は残す）
     if (quoted && closer.test(c) && !/[A-Za-z0-9]/.test(text[j + 1] ?? "")) break;
     if (dquoted && c === "”") break;
@@ -92,6 +91,8 @@ function urlAt(text: string, i: number, memo: Map<number, { url: string; end: nu
       if (depth.at(-1) !== (c === ")" ? "(" : "（")) break;
       depth.pop();
     }
+    if (c === "?") sawQuery = true;
+    else if (c === "#") sawHash = true;
   }
   let u = text.slice(i, j);
   // 次の URL の開き引用符（“ ‘）は、前の URL に残さない。次の URL との境目でなければ、URL の終わりの引用符は残す（PR #555 の ai-review の指摘と「あとで直す」）
@@ -100,17 +101,32 @@ function urlAt(text: string, i: number, memo: Map<number, { url: string; end: nu
     if (/[.,;:!?]$/.test(u) || /[(（]$/.test(u) || (quoted && closer.test(u.slice(-1)))) { u = u.slice(0, -1); continue; }
     break;
   }
-  const r = { url: u, end: j };
-  memo.set(i, r);
-  return r;
+  return { url: u, end: j };
+}
+// j から始まる URL を、上と同じ規則で切り出したとき、ホストがあるか（先読み）。
+// ホストは「//」のあとから、最初の / \ ? # までで決まるので、そこまで読めば足りる（そこまで止まらずに読めたら、その区切りまでを見る）。
+// 結果は hosts に覚える。PR #563 の ai-review の指摘（2回目・3回目）: 先読みのたびに後ろを全部切り出し直すと、引用符・括弧のあとにホストのない URL が
+// 続いたとき、候補の数に対して指数的（覚えても長さの2乗）に遅くなり、呼び出しも深くなって例外で終わっていた
+function hostAt(text: string, j: number, hosts: Map<number, boolean>): boolean {
+  const known = hosts.get(j);
+  if (known !== undefined) return known;
+  let a = text.indexOf("//", j) + 2;
+  while (a < text.length && !/[/\\?#]/.test(text[a])) a++;
+  const { url, end } = urlAt(text, j, hosts, a);
+  const host = hasHost(a < text.length && end === a ? text.slice(j, a + 1) : url);
+  hosts.set(j, host);
+  return host;
 }
 export function postLinks(text: string): string[] {
   const out: string[] = [];
-  const memo = new Map<number, { url: string; end: number }>();
+  const hosts = new Map<number, boolean>();
+  // 先読みされうる位置（前が括弧・引用符の URL の始まり）を、後ろから先に調べておく。先読みは自分より後ろしか見ないので、
+  // 後ろから埋めれば、先読みは覚えた結果を引くだけになり、候補がいくら続いても呼び出しが深くならない（PR #563 の ai-review の指摘（3回目））
+  for (let k = text.length - 1; k > 0; k--) if (/['’‘“(（]/.test(text[k - 1]) && scheme(text, k)) hostAt(text, k, hosts);
   for (let i = 0; i < text.length; i++) {
     // 本文の中の URL の始まりは、前の文字を問わない（「URL:https://…」も拾う。PR #547 の ai-review の指摘）
     if (!scheme(text, i)) continue;
-    const { url, end } = urlAt(text, i, memo);
+    const { url, end } = urlAt(text, i, hosts);
     // ホストのない「https://」だけのものは、リンクにしない（PR #547 の「あとで直す」）
     if (hasHost(url)) out.push(url);
     i = end - 1;

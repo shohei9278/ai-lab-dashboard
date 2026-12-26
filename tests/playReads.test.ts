@@ -277,13 +277,15 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.deepEqual(postLinks("https://example.com/a‘https://b.example/c"), ["https://example.com/a", "https://b.example/c"]);
   // 先読みも本体と同じ規則で切り出す: 閉じ引用符のすぐ後ろに本文が続いても、後ろの URL を見落とさない（PR #563 の ai-review の指摘）
   assert.deepEqual(postLinks("https://a.example/x“https://b.example”:note"), ["https://a.example/x", "https://b.example"]);
-  // 先読みは位置ごとの結果を覚え、同じ所を読み直さない: 括弧・引用符のあとにホストのない URL がたくさん続いても、すぐ終わる（前は候補が2つ増えるごとに約2倍かかり、40個ほどで数十秒止まった。PR #563 の ai-review の指摘）
-  for (const sep of ["(", "‘", "“"]) {
+  // 先読みは結果を覚え、ホストが決まる所までだけ読む: 括弧・引用符のあとにホストのない URL が区切りなしで1万個（約10万字）続いても、
+  // 例外にならず、すぐ終わる（前は候補が2つ増えるごとに約2倍かかり、覚えたあとも長さの2乗で遅く、約4万字で呼び出しが深すぎて例外になった。PR #563 の ai-review の指摘）
+  for (const sep of ["(", "‘", "“"]) for (const tail of ["", ":", ":?"]) {
     const started = Date.now();
-    const links = postLinks("https://" + `${sep}https://`.repeat(200));
-    assert.ok(Date.now() - started < 2000, `${sep} の連なりに ${Date.now() - started}ms かかった`);
+    const links = postLinks("https://" + `${sep}https://${tail}`.repeat(10000));
+    assert.ok(Date.now() - started < 3000, `${sep}${tail} の連なりに ${Date.now() - started}ms かかった`);
+    assert.ok(links.length <= 1);
     // 切り出し方は直す前と同じ（12個のときの結果を、直す前のコードと比べて確かめた）
-    assert.deepEqual(links, [`https://${sep}https://`]);
+    if (!tail) assert.deepEqual(links, [`https://${sep}https://`]);
   }
   // 覚えた結果を使っても、切り出し方は変わらない
   assert.deepEqual(postLinks("(https://a.example/x(https://(https://b.example/y)"), ["https://a.example/x(https://", "https://b.example/y"]);
