@@ -92,6 +92,7 @@ test("見本を見せる形: 動画のコマが4枚なら途中の2枚。外の�
   const t = gameRefsDesignText(refs);
   assert.match(t, /<game_refs>\n- 見本1（Xで伸びた投稿）: 構図 正面 \/ 光と質感 柔らかい光/);
   assert.match(t, /見た目と動きの目標/);
+  assert.match(t, /遊び方（ルール・操作・結果の形）も、見本と同じにしない/);
   assert.doesNotMatch(t, /外の作品の題名/);
   assert.equal(gameRefsDesignText([]), "");
 });
