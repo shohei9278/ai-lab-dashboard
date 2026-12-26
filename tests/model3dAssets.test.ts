@@ -373,6 +373,24 @@ test("予算で待っている間に開発待ちが終わったら、待たせ�
   assert.equal(callsOf(id).length, 0);
 });
 
+test("予算待ちの頼みは見回りの枠を使わず、後ろの終わった開発待ちの頼みまで届く（PR #560 の5回目の指摘）", async () => {
+  clearWants();
+  const id = addProject();
+  const dev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason) VALUES (?, 'dev', '作る', 'r')").run(id).lastInsertRowid);
+  const keep = getSettings().monthlyBudgetJpy;
+  const t = fakeTripo();
+  await withTripo(async () => {
+    queueWants(id, null, parseWantImages(["a", "b", "c", "d"].map((n) => ({ ...PATTY, name: n }))), "design");
+    queueWants(id, dev, parseWantImages([{ ...PATTY, name: "late" }]), "design");
+    db().prepare("UPDATE approvals SET status = 'rejected' WHERE id = ?").run(dev);
+    await generateWantedAssets({ fetchImpl: t.f, sleep: noWait });
+  }, { monthlyBudgetJpy: 0 });
+  saveSettings({ monthlyBudgetJpy: keep });
+  const rows = db().prepare("SELECT name, status FROM asset_wants WHERE project_id = ? ORDER BY id").all(id) as { name: string; status: string }[];
+  assert.deepEqual(rows.map((r) => [r.name, r.status]), [["a", "waiting"], ["b", "waiting"], ["c", "waiting"], ["d", "waiting"], ["late", "skipped"]]);
+  assert.equal(t.calls.length, 0);
+});
+
 test("レビューの指摘（PR #560 の4回目）: 変換は残りが足りなければ次へ・知らない様子の打ち切りは額を残す・キーが外れたら作らない", async () => {
   clearWants();
   const id = addProject();

@@ -165,8 +165,9 @@ export async function tripoDownload(f: typeof fetch, url: string, timeoutMs = 60
 
 type Row = { id: number; project_id: number; approval_id: number | null; name: string; use: string | null; prompt: string; model3d: string | null };
 // until: 1回の見回りで3Dモデルを待つ締め切り（見回りで1つ決めて、全部の3Dモデルで分け合う。PR #560 の ai-review の指摘）
-// first: その見回りで最初に扱う3Dモデルか
-export type Model3dOpts = { open: () => boolean; fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; waitMs?: number; until?: number; first?: boolean; now?: () => number };
+// take: Tripo を呼ぶ前に、見回りの枠（MODEL3D_PER_RUN 体）を1つ取る。取れた枠の番号（1から）か、空きがなければ 0 を返す
+// （予算待ち・終わった開発待ちなど、Tripo を呼ばずに済むものは枠を使わない。先頭の予算待ちが、後ろの頼みをふさがないように。PR #560 の ai-review の指摘）
+export type Model3dOpts = { open: () => boolean; fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; waitMs?: number; until?: number; take?: () => number; now?: () => number };
 export type Model3dStep = "done" | "wait" | "end";
 
 // 1つの3Dモデルを進める（頼む・様子を見る・変換を頼む・取って素材に入れる）。
@@ -192,6 +193,7 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
   const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
 
   const deadline = c.until ?? now() + (c.waitMs ?? MODEL3D_WAIT_MS);
+  let slot = 0;
   if (!job.gen) {
     // まだ頼んでいない: 設定・キー・置き場・上限・予算を見てから頼む
     const s = getSettings();
@@ -211,7 +213,9 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     // この見回りで3Dモデルを待つ締め切りの残りが、頼む通信を待ち切る分（30秒）もなければ、新しく頼まずに次の見回りへ回す（前の3Dモデルが使い切ったとき。PR #560 の ai-review の指摘）
     // 頼む通信の待ち時間は、残りに合わせて短くしない（途中で切ると、受け付けたかが分からなくなり、二重に払うか費用に数え損ねるため）
     // その見回りで最初の3Dモデルは、締め切りを決めたばかりなので、いつも頼む
-    if (!c.first && now() + TIMEOUT_MS > deadline) return back();
+    slot = c.take ? c.take() : 1;
+    if (!slot) return back();
+    if (slot > 1 && now() + TIMEOUT_MS > deadline) return back();
     try {
       job.gen = await tripoGenerate(f, w.prompt);
     } catch (e) {
@@ -245,6 +249,15 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     if (!job.conv && !getSettings().assetImagesAuto) { setCost(MODEL3D_GEN_USD); return fail("skipped", "設定の「要る画像を自動で作る」がオフになったので、変換を頼まずにやめました"); }
     return null;
   };
+  // もう頼んであるもの: 開発待ち・緊急停止・設定・キーを見てから（Tripo を呼ばずに終えられるものは枠を使わない）、枠を取る
+  if (!slot) {
+    const stop0 = gate();
+    if (stop0) return stop0;
+    if (tripoConfigured()) {
+      slot = c.take ? c.take() : 1;
+      if (!slot) return back();
+    }
+  }
   for (;;) {
     const stop = gate();
     if (stop) return stop;
