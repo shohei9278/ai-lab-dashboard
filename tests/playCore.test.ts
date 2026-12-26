@@ -20,7 +20,9 @@ test("遊びの芯: 必ず書くのは型ごとの楽しさ・失敗のオチ・
   assert.match(must, /必ず書く:/);
   assert.match(must, /運で選ばれた1つではなく、腕で変わる数（％・距離・残り・枚数）/);
   assert.match(must, /見た目の形と当たり判定の形を合わせ、同じ操作なら同じ結果になるようにする/);
-  assert.match(must, /失敗も、見ていて笑えるオチにする/);
+  assert.match(must, /失敗がある遊びなら、失敗も見ていて笑えるオチにする/);
+  // 失敗を作らない遊び（まったり・集める）は「なし」でよい。失敗を足して重くしない（PR #561 の ai-review の指摘）
+  assert.match(must, /失敗を作らない遊びなら「失敗のオチ: なし（失敗を作らない）」と書けばよい（失敗を足して重くしない）/);
   assert.match(must, /くり返しの変化:/);
   // 道具（全部入れなくてよい）
   assert.match(tools, /全部入れなくてよい。題材の面白さを曲げてまで入れない/);
@@ -41,7 +43,7 @@ test("くり返しの変化: 設計書に回ごとに変わるものを書かせ
   assert.match(REPEAT_SCORE, /一発勝負そのものが売りで、そう作る理由が立っている案は減点しない/);
   const loop = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   assert.match(loop, /- \$\{SPOT_SCORE\}\n- \$\{REPEAT_SCORE\}\n/);
-  assert.match(readFileSync(new URL("../src/lib/selectRoutine.ts", import.meta.url), "utf8"), /「必ず書く」（型ごとの楽しさ・失敗のオチ・回ごとに変わるもの）が足りなければ足す。道具（一言の数の決まり・予告・手ごたえ・段・日付のお題）は、題材に合うときだけ借りる/);
+  assert.match(readFileSync(new URL("../src/lib/selectRoutine.ts", import.meta.url), "utf8"), /「必ず書く」（型ごとの楽しさ・失敗の扱い・回ごとに変わるもの）が足りなければ足す（失敗を作らない遊びに、失敗を足さない。まったり・集めるなどは「失敗のオチ: なし」でよい）。道具（一言の数の決まり・予告・手ごたえ・段・日付のお題）は、題材に合うときだけ借りる/);
   assert.match(readFileSync(new URL("../src/lib/designRoutine.ts", import.meta.url), "utf8"), /続けて遊んで、回ごとに変わるもの（条件・お題・注文・出てくる物）があるか/);
 });
 
