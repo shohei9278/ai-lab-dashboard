@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { PLAY_CORE_DESIGN, type Candidate, type Idea } from "../src/lib/loop";
-import { BRUSH_MAX, WORK_MS, parseSelectResult, queueSelectJob, selectJob, selectNotes, selectRequestText, type SelectCtx } from "../src/lib/selectRoutine";
+import { BRUSH_MAX, SHELF_BORROW_RULE, WORK_MS, parseSelectResult, queueSelectJob, selectJob, selectNotes, selectRequestText, type SelectCtx } from "../src/lib/selectRoutine";
 
 // 案の磨き込み（12/25 に運営者が決めた。docs/design-play-shelf-and-brushup.md の 2）
 
@@ -31,6 +31,11 @@ test("依頼文: 点の高い3案まで磨き、守るのは誰向け・ねら�
   assert.match(text, /solution に磨いた遊び方を必ず書く/);
   assert.match(text, /引き継げるのは磨かない案だけで、磨いた案は要らなくても null を書く/);
   assert.equal(WORK_MS, 90 * 60 * 1000); // 磨き込みで作業が長くなる
+  // 棚の見本から借りすぎない: 確かめで棚の見本とも比べ、磨きではルール・操作・結果の形の2つ以上が同じになる借り方をしない（12/26 に運営者が決めた。#119）
+  assert.match(text, /材料6の「遊びの作りの棚」の見本とも比べ、ルール・操作・結果の形のうち2つ以上が同じなら、似すぎとして減点する/);
+  assert.ok(text.includes(`作りの考え方だけ）。${SHELF_BORROW_RULE}`));
+  assert.match(SHELF_BORROW_RULE, /「氷を3回だけ切る」見本から「ノミ3発で氷を切る」を作るのは、題材を変えても同じ遊び/);
+  assert.match(text, /借りた作り（どの見本 #番号 から何を借り、見本とどこが違うか）/);
 });
 
 test("結果: 磨いた案は fix に磨いた版を書き、problem は変えない。磨くのは3案まで。点は1〜10", () => {
