@@ -75,11 +75,13 @@ export function postLinks(text: string): string[] {
     const dquoted = i > 0 && text[i - 1] === "“";
     const depth: string[] = [];
     let j = i;
+    // 次の URL の始まりで区切ったか（そのときだけ、次の URL の開き引用符を前の URL から外す）
+    let atNext = false;
     for (; j < text.length; j++) {
       const c = text[j];
       if (STOP.test(c)) break;
       // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく（フラグメント # に移ったあとも含む）、前が括弧・引用符なら、そこで区切る（PR #547 の「あとで直す」）
-      if (j > i && scheme(text, j) && !inQuery(text.slice(i, j)) && /['’‘“(（]/.test(text[j - 1])) break;
+      if (j > i && scheme(text, j) && !inQuery(text.slice(i, j)) && /['’‘“(（]/.test(text[j - 1])) { atNext = true; break; }
       // 引用符で囲んだ URL は、閉じ引用符のあとが英数字でなければ（文が続く・終わり）、そこで止める（O'Brien は残す）
       if (quoted && closer.test(c) && !/[A-Za-z0-9]/.test(text[j + 1] ?? "")) break;
       if (dquoted && c === "”") break;
@@ -91,9 +93,10 @@ export function postLinks(text: string): string[] {
       }
     }
     let u = text.slice(i, j);
+    // 次の URL の開き引用符（“ ‘）は、前の URL に残さない。次の URL との境目でなければ、URL の終わりの引用符は残す（PR #555 の ai-review の指摘と「あとで直す」）
+    if (atNext && /[“‘]$/.test(u)) u = u.slice(0, -1);
     for (;;) {
-      // 次の URL の開き括弧・開き引用符（“ ‘）は、前の URL に残さない（PR #555 の ai-review の指摘）
-      if (/[.,;:!?]$/.test(u) || /[(（“‘]$/.test(u) || (quoted && closer.test(u.slice(-1)))) { u = u.slice(0, -1); continue; }
+      if (/[.,;:!?]$/.test(u) || /[(（]$/.test(u) || (quoted && closer.test(u.slice(-1)))) { u = u.slice(0, -1); continue; }
       break;
     }
     // ホストのない「https://」だけのものは、リンクにしない（PR #547 の「あとで直す」）
