@@ -19,7 +19,7 @@ import {
 // - 作る側（ツールと設計書のルーティン）は、入口（/api/tool-jobs・/api/design-jobs）から、素材も見本も画像そのものを取れる
 
 // source: human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）/ stock = Poly Haven から取った（stockAssets.ts）。prompt: 画像AIで作ったときの指示文
-export type AssetSource = "human" | "ai" | "stock";
+export type AssetSource = "human" | "ai" | "stock" | "model3d";
 // credit: 入手先と権利の表示（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）。紹介ページに出す
 export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null; source: AssetSource; prompt: string | null; credit: string | null };
 
@@ -271,7 +271,7 @@ export async function addToolAsset(projectId: number, name: string, base64: stri
       throw e;
     }
   }
-  logEvent(projectId, opts.source === "ai" || opts.source === "stock" ? "ai" : "human", "tool-asset", `${opts.source === "ai" ? "画像AIで作った" : opts.source === "stock" ? "Poly Haven から取った" : ""}ツールの${TOOL_ASSET_KIND_LABEL[kind]}「${name}」（${(bytes.length / 1024).toFixed(0)}KB${note ? `・${note}` : ""}）を${replaced ? "差し替えました" : "入れました"}。${kind === "asset" ? "次にツールを入れた版から使えます" : "作る側が見て寄せる目標にします（公開しません）"}`);
+  logEvent(projectId, opts.source === "ai" || opts.source === "stock" || opts.source === "model3d" ? "ai" : "human", "tool-asset", `${opts.source === "ai" ? "画像AIで作った" : opts.source === "stock" ? "Poly Haven から取った" : opts.source === "model3d" ? "Tripo で作った" : ""}ツールの${TOOL_ASSET_KIND_LABEL[kind]}「${name}」（${(bytes.length / 1024).toFixed(0)}KB${note ? `・${note}` : ""}）を${replaced ? "差し替えました" : "入れました"}。${kind === "asset" ? "次にツールを入れた版から使えます" : "作る側が見て寄せる目標にします（公開しません）"}`);
   return toolAssets(projectId).find((a) => a.name === name)!;
 }
 

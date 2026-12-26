@@ -138,6 +138,8 @@ export async function POST(req: Request) {
     ["toolRoutinePerDay", 0, 20],
     ["assetImagesPerProject", 0, 100],
     ["assetImagesPerDay", 0, 200],
+    ["model3dPerProject", 0, 30],
+    ["model3dPerDay", 0, 100],
     ["practicePerDay", 0, 5],
     ["playReadsPerDay", 0, 10],
     ["needsWaitMax", 0, 20],

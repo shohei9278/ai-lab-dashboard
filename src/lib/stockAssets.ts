@@ -111,8 +111,8 @@ export async function fetchStock(s: StockWant, o: { fetchImpl?: typeof fetch; ca
   return { id, bytes };
 }
 
-export async function readCapped(r: Response, max: number): Promise<Buffer> {
-  const big = () => new Error(`Poly Haven のファイルが大きすぎます（${max / 1024 / 1024}MB まで）`);
+export async function readCapped(r: Response, max: number, what = "Poly Haven のファイル"): Promise<Buffer> {
+  const big = () => new Error(`${what}が大きすぎます（${max / 1024 / 1024}MB まで）`);
   if (Number(r.headers.get("content-length") ?? 0) > max) { await r.body?.cancel().catch(() => {}); throw big(); }
   if (!r.body) return Buffer.alloc(0);
   const reader = r.body.getReader();
