@@ -109,6 +109,20 @@ test("全体の時間: 時間内に全部を遊ばせられなければ「測り
   assert.match(r.checks[0].detail, /4回のうち[1-2]回しか遊ばせられなかった/);
 });
 
+test("全体の時間: 続けて遊ぶ回をいちばん初めに遊ばせ、ふつうの回で時間を使い切っても遊ばれる（PR #556・#557 の ai-review の指摘）", async () => {
+  const order: string[] = [];
+  const slow = async (_h: string, _e: unknown, _st: unknown, seed: number, o: { index: number; name: string; rounds?: unknown }) => {
+    order.push(o.rounds ? "repeat" : `${o.index}-${seed}`);
+    await new Promise((ok) => setTimeout(ok, 3000));
+    return run(o.index, seed, sc(30 - o.index * 10), o.rounds ? { repeat: true, rounds: { results: ["弱", "強", "逆"].map((w) => sc(30, { round: `風: ${w}` })) } } : {});
+  };
+  const r = await measurePlay("<p>x</p>", { fonts: false }, SKILL_AGAIN, { play: slow as never, realMs: 12_000 });
+  assert.equal(order[0], "repeat", "続けて遊ぶ回がいちばん初め");
+  assert.equal(r.checks.find((c) => c.key === "repeat")?.ok, true);
+  assert.equal(r.checks[0].key, "complete", "遊べなかったふつうの回は「測り終えた」で×");
+  assert.equal(r.checks[0].ok, false);
+});
+
 test("合否（運試し・まったり・診断）: 型ごとの楽しさで見る。運で変わるのは良いこと", () => {
   const L: MeasureScript = { kind: "luck", mix: [], runs: [SKILL.runs[0]] };
   const items = ["金", "銀", "銀", "銅", "金", "銅"];
@@ -178,6 +192,14 @@ fetch("https://example.com/").then(function(){o.textContent+="通信できた"},
   const hang = `<button>押す</button><script>document.querySelector("button").onclick=function(){setTimeout(function(){for(;;){}},100)}</script>`;
   const h = await playOnce(hang, { fonts: false }, [click("押す") as never], 1, { index: 0, name: "押す", realMs: 8000 });
   assert.match(h.error ?? "", /時間内に終わらなかった（実時間8秒）/);
+  // 操作の途中で1回の期限が来ても、それまでに受け取った数は残す。ツールの枠から測る側の控えを偽っても入らない（PR #554 の ai-review の「あとで直す」）
+  const partial = `<button>準備</button><button>本番</button><script>var b=document.querySelectorAll("button");
+b[0].onclick=function(){try{window.__labRec&&window.__labRec({k:"score",d:{v:999},at:0})}catch(e){};window.labScore(1)};
+b[1].onclick=function(){setTimeout(function(){for(;;){}},100)}</script>`;
+  const pt = await playOnce(partial, { fonts: false }, [click("準備") as never, click("本番") as never], 1, { index: 0, name: "途中で固まる", realMs: 8000 });
+  assert.match(pt.error ?? "", /時間内に終わらなかった/);
+  assert.deepEqual(pt.scores.map((x) => x.v), [1]);
+  assert.equal(pt.result, null);
   // 台本を最後まで遊べなかった回は、途中の数を結果にしない（PR #552 の ai-review の指摘）
   const early = `<button>押す</button><script>document.querySelector("button").onclick=function(){window.labScore(5)}</script>`;
   const e = await playOnce(early, { fonts: false }, [click("押す") as never, click("ない") as never], 1, { index: 0, name: "途中まで" });
@@ -285,6 +307,21 @@ test("ブラウザを閉じ終えるのが期限を過ぎたら、その回は�
   assert.match(late.error ?? "", /ブラウザを閉じ終えなかった/);
   assert.deepEqual(late.scores.map((x) => x.v), [5]);
   assert.equal(late.result, null);
+  // 閉じるのに失敗した回も、閉じたことを確かめられないので結果にしない（数は残す。PR #554 の ai-review の「あとで直す」）
+  // 1回目の close は閉じずに失敗する。実装が閉じ直す（2回目の close）ことも確かめる（PR #557 の ai-review の指摘）
+  let closeCalls = 0;
+  const failClose = async () => {
+    const b = await launch();
+    if (typeof b === "string") return b;
+    const real = b.close.bind(b);
+    b.close = () => { closeCalls++; return closeCalls === 1 ? Promise.reject(new Error("閉じられない")) : real(); };
+    return b;
+  };
+  const failed = await playOnce(tool, { fonts: false }, [click("押す") as never], 1, { index: 0, name: "閉じられない", realMs: 15_000, launch: failClose as never });
+  assert.match(failed.error ?? "", /ブラウザを閉じられなかった/);
+  assert.ok(closeCalls >= 2, `閉じ直している: ${closeCalls}`);
+  assert.deepEqual(failed.scores.map((x) => x.v), [5]);
+  assert.equal(failed.result, null);
 });
 
 const addSpread = (html: string) => {

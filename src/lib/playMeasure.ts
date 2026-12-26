@@ -40,10 +40,14 @@ export const SKILL_DISTINCT = 3;
 // くり返しの変化（12/26 に運営者が決めた。#117 は、毎回同じ手順・同じ見た目の繰り返しで単調だった）: 腕を競う型を、同じ画面のまま続けて何回遊ばせるか
 // 変わったかは、その回の条件（labScore の round）だけで見る（画面の比べ方は、回と関係なく動く演出や、1回目だけの画面を取り違えるため。PR #556 の ai-review の指摘）
 export const REPEAT_ROUNDS = 3;
+// その回の条件（round）の長さの上限（ツールの枠と測る側のページで切る長さ）
+export const ROUND_MAX = 60;
 const RESPOND_DIFF = 0.004;
 // 実時間の上限（ツールが止めた時計を待ち続けるなどで返らないときも、公開前の流れを止めない。PR #552 の ai-review の指摘）
 export const RUN_REAL_MS = 90_000;
 export const MEASURE_REAL_MS = 10 * 60_000;
+// 1回を始めるのに要る最低の実時間（残りがこれより短ければ、その回は遊ばせない）
+export const RUN_MIN_MS = 5_000;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isKind = (v: unknown): v is MeasureKind => typeof v === "string" && (MEASURE_KINDS as string[]).includes(v);
@@ -114,7 +118,7 @@ export type ToolEnv = { data?: unknown[]; fonts?: boolean; images?: ToolImages; 
 const HOST = `<!doctype html><meta charset="utf-8"><style>*{margin:0}html,body{width:375px;height:812px;overflow:hidden}iframe{width:375px;height:812px;border:0}</style><iframe id="f" sandbox="allow-scripts allow-downloads"></iframe><script>
 window.__m=[];addEventListener("message",function(e){var f=document.getElementById("f");if(!f||e.source!==f.contentWindow||!e.data)return;var d=e.data;
 if(d.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}
-if(d.__lab==="score"||d.__lab==="share-text"){if(window.__m.length>=200)return;var n=function(x){return typeof x==="number"&&isFinite(x)?x:null},t=function(x,m){return typeof x==="string"?x.slice(0,m):undefined};window.__m.push({k:d.__lab,d:{v:n(d.v),fail:d.fail===true,item:t(d.item,40),rare:n(d.rare),better:d.better==="low"?"low":undefined,round:t(d.round,60),text:t(d.text,200)},at:Date.now()});return}
+if(d.__lab==="score"||d.__lab==="share-text"){if(window.__m.length>=200)return;var n=function(x){return typeof x==="number"&&isFinite(x)?x:null},t=function(x,m){return typeof x==="string"?x.slice(0,m):undefined};window.__m.push({k:d.__lab,d:{v:n(d.v),fail:d.fail===true,item:t(d.item,40),rare:n(d.rare),better:d.better==="low"?"low":undefined,round:t(d.round,${ROUND_MAX}),text:t(d.text,200)},at:Date.now()});if(window.__labRec)try{window.__labRec(window.__m[window.__m.length-1])}catch(x){}return}
 if((d.__lab==="ai-ask"||d.__lab==="shared"||d.__lab==="api")&&e.ports[0]){e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()}});
 </script>`;
 
@@ -147,10 +151,21 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
   if (!b) return res;
   if (timedOut) { void b.close().catch(() => undefined); return res; }
   // ふだんは、同じ期限の中でブラウザを閉じ終えるまで待つ（次の回と重ならないように）。閉じ終える前に期限を過ぎたら、待たずに「時間内に終わらなかった」として返す（PR #552 の ai-review の指摘）
+  // 閉じ終えた・閉じるのに失敗した・期限を過ぎたを分け、終わりを見張るタイマーは決まったら解除する（PR #554 の ai-review の「あとで直す」）
   const left = ms - (Date.now() - start);
-  const closed = left > 0 && (await Promise.race([b.close().then(() => true, () => true), new Promise<boolean>((ok) => setTimeout(() => ok(false), left))]));
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  const closed: "ok" | "fail" | "late" = left > 0
+    ? await Promise.race([b.close().then(() => "ok" as const, () => "fail" as const), new Promise<"late">((ok) => { closeTimer = setTimeout(() => ok("late"), left); })])
+    : "late";
+  clearTimeout(closeTimer);
   // 集めた数は残し、結果にはしない（PR #554 の ai-review の指摘）
-  if (!closed) { void b.close().catch(() => undefined); return { ...res, result: null, waitMs: null, shared: false, error: `時間内に終わらなかった（実時間${Math.round(ms / 1000)}秒。ブラウザを閉じ終えなかった）` }; }
+  if (closed === "late") { void b.close().catch(() => undefined); return { ...res, result: null, waitMs: null, shared: false, error: `時間内に終わらなかった（実時間${Math.round(ms / 1000)}秒。ブラウザを閉じ終えなかった）` }; }
+  // 閉じるのに失敗した回は、待たずにもう一度閉じる（次の回と重ならないように。PR #557 の ai-review の指摘）
+  // 今の起動（launch）では、ブラウザの子のプロセスを直接止める手立てがないので、閉じ直すところまで
+  if (closed === "fail") {
+    void b.close().catch(() => undefined);
+    return { ...res, result: null, waitMs: null, shared: false, error: "ブラウザを閉じられなかった（閉じたことを確かめられないので、結果にしない）" };
+  }
   return res;
 }
 
@@ -182,6 +197,12 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
     });
     page = await ctx.newPage();
     const pg = page;
+    // 受け取った数は、そのつど Node 側にも控える（操作の途中で1回の期限が来ても、それまでの数を残す。測る側のページからの呼び出しだけを受ける。PR #554 の ai-review の「あとで直す」）
+    await pg.exposeBinding("__labRec", (src, x: unknown) => {
+      if (src.frame !== pg.mainFrame() || out.scores.length >= 200) return;
+      const m = x as { k?: string; d?: Record<string, unknown>; at?: number } | null;
+      if (m?.k === "score" && m.d && typeof m.at === "number") out.scores.push(scoreOf(m.d, m.at));
+    });
     // 時計は止めて、こちらで進める（端末の速さに左右されない・同じ操作なら同じ時間）
     const t0 = Date.parse(`${new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)}T12:00:00+09:00`);
     await pg.clock.install({ time: t0 });
@@ -265,17 +286,24 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
     if (timedOut()) return { ...out, error: "時間内に終わらなかった" };
     // 操作の途中で止まった回（押せないボタンなど）も、それまでに受け取った数は記録に残す。結果にはしない（PR #552 の ai-review の指摘）
     const part = page ? await collect(page, out, lastInput, lastPos).catch(() => null) : null;
-    return { ...out, scores: part?.scores ?? [], result: null, waitMs: null, shared: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) };
+    return { ...out, scores: part?.scores ?? [...out.scores], result: null, waitMs: null, shared: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) };
   }
 }
 
+// 測る側のページが受け取った1件を、結果の数の形にする
+function scoreOf(d: Record<string, unknown>, at: number): Score {
+  return {
+    v: typeof d.v === "number" ? d.v : null, fail: d.fail === true, at, ...(typeof d.round === "string" && d.round.trim() ? { round: d.round.trim() } : {}),
+    ...(typeof d.item === "string" ? { item: d.item } : {}), ...(typeof d.rare === "number" ? { rare: d.rare } : {}), ...(d.better === "low" ? { better: "low" as const } : {}),
+  };
+}
+
 async function collect(page: Page, out: RunResult, lastInput: number, lastPos = 0, inputStart = lastInput): Promise<Pick<RunResult, "scores" | "result" | "waitMs" | "shared">> {
-  const m = await page.evaluate(() => (window as unknown as { __m: { k: string; d: Record<string, unknown>; at: number }[] }).__m).catch(() => []);
+  const m = await page.evaluate(() => (window as unknown as { __m: { k: string; d: Record<string, unknown>; at: number }[] }).__m).catch(() => null);
+  // ページから回収できなかった（ブラウザが落ちた など）ときは、結果にせず、Node 側に控えた数を返す（0件だったときと分ける。PR #557 の ai-review の指摘）
+  if (!m) return { scores: [...out.scores], result: null, waitMs: null, shared: out.shared };
   const idx = new Map<Score, number>();
-  const scores: Score[] = m.flatMap((x, i) => (x.k === "score" ? [{ x, i }] : [])).map(({ x, i }) => { const sc: Score = {
-    v: typeof x.d.v === "number" ? x.d.v : null, fail: x.d.fail === true, at: x.at, ...(typeof x.d.round === "string" && x.d.round.trim() ? { round: x.d.round.trim() } : {}),
-    ...(typeof x.d.item === "string" ? { item: x.d.item } : {}), ...(typeof x.d.rare === "number" ? { rare: x.d.rare } : {}), ...(x.d.better === "low" ? { better: "low" as const } : {}),
-  }; idx.set(sc, i); return sc; });
+  const scores: Score[] = m.flatMap((x, i) => (x.k === "score" ? [{ x, i }] : [])).map(({ x, i }) => { const sc = scoreOf(x.d, x.at); idx.set(sc, i); return sc; });
   // その回の結果は、最後の操作から RESULT_WAIT_MS 以内に来た最初の数。待ち時間も同じ数から測る（途中経過の数・遅れて来た数を結果にしない。PR #552 の ai-review の指摘）
   const result = scores.find((s) => idx.get(s)! >= lastPos && s.at >= Math.min(inputStart, lastInput) && s.at - lastInput <= RESULT_WAIT_MS) ?? null;
   // 結果の一文は、採用した結果の数より後に届いた、空でない文だけを数える（受け取った順で見る。始めの画面の紹介文・結果の前の案内文は数えない。PR #552 の ai-review の指摘）
@@ -442,10 +470,13 @@ export async function measurePlay(html: string, env: ToolEnv, s: MeasureScript, 
   const runs: RunResult[] = [];
   const deadline = Date.now() + (o.realMs ?? MEASURE_REAL_MS);
   const plan = measurePlan(s);
-  for (const p of plan) {
+  const repeatPlan = plan.find((p) => p.rounds);
+  // 続けて遊ぶ回は、いちばん初めに遊ばせる（ふつうの回で時間を使い切って、続けて遊ぶ回が遊ばれないことがないように。時間を取っておくやり方では、回の切り替えで削れて足りなくなることがあった。PR #556・#557 の ai-review の指摘）
+  const order = repeatPlan ? [repeatPlan, ...plan.filter((p) => p !== repeatPlan)] : plan;
+  for (const p of order) {
     // 全体の実時間の上限: 各回には、残り時間と1回の上限の短い方を割り当てる（ブラウザを開く所から閉じるまで。PR #552 の ai-review の指摘）
     const left = deadline - Date.now();
-    if (left < 5_000) break;
+    if (left < RUN_MIN_MS) continue;
     const r = s.runs[p.run];
     runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse, realMs: Math.min(RUN_REAL_MS * (p.rounds ?? 1), left), kind: s.kind, ...(p.rounds && s.again ? { rounds: { again: s.again, n: p.rounds } } : {}) }));
   }
@@ -484,7 +515,7 @@ export function versionMeasure(projectId: number, version: number): (MeasureResu
 export const MEASURE_RULE = `公開の前に、ダッシュボードが本物のブラウザ（スマホの幅 375×812）でツールを何回も遊ばせ、遊びの型ごとの楽しさが成り立っているかを測ります（遊びの物差し）。足りなければ、見た目の直しと一緒に1回だけ直しを頼みます
 - 1回の挑戦の結果が出たら、必ず window.labScore(数, { fail, unit, item, rare, better, round }) を呼ぶ（公開サイトでは何もしない窓口）
   - 数: 腕で変わる結果の数（％・cm・枚数・点）。数のない結果（運試し・まったり・診断）は null でよい
-  - fail: その回が失敗なら true / unit: 単位 / item: 出た物・結果の名前（運試し・まったり・診断は必ず）/ rare: 珍しさ（数）/ better: 小さいほど良いなら "low" / round: その回の条件・お題（例: "鉄板: 熱い・注文: 30cm"。回の番号や記録は入れない。skill は必ず）
+  - fail: その回が失敗なら true / unit: 単位 / item: 出た物・結果の名前（運試し・まったり・診断は必ず）/ rare: 珍しさ（数）/ better: 小さいほど良いなら "low" / round: その回の条件・お題（例: "鉄板: 熱い・注文: 30cm"。回の番号や記録は入れない。${ROUND_MAX}文字までしか比べないので、回ごとに変わる所は前の方に書く。skill は必ず）
 - ツールの HTML の最後に、測る用の台本を1つ添える（公開するツールからは除かれる）:
   <script type="application/json" id="lab-measure">{"kind":"skill","mix":[],"runs":[{"name":"上手","steps":[...]},{"name":"雑","steps":[...]},{"name":"失敗","steps":[...]}],"again":[...]}</script>
   - kind: 主な遊びの型。skill（腕を競う）/ luck（運試し）/ chill（まったり・集める）/ guess（診断・当てる）。mix: 混ざっている型（記録だけ）

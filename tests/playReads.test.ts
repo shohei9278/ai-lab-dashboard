@@ -270,6 +270,8 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.deepEqual(postLinks("‘https://example.com/game/O'/play’"), ["https://example.com/game/O'/play"]);
   assert.deepEqual(postLinks("https://a.example/play#top“https://b.example/game”"), ["https://a.example/play#top", "https://b.example/game"]);
   assert.deepEqual(postLinks("https://a.example/x‘https://b.example/y’"), ["https://a.example/x", "https://b.example/y"]);
+  // 3回目の「あとで直す」: 次の URL との境目でなければ、URL の終わりの開き引用符は残す
+  assert.deepEqual(postLinks("https://example.com/a“ と書いた"), ["https://example.com/a“"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す
