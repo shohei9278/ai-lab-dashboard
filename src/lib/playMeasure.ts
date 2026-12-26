@@ -160,10 +160,10 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
   clearTimeout(closeTimer);
   // 集めた数は残し、結果にはしない（PR #554 の ai-review の指摘）
   if (closed === "late") { void b.close().catch(() => undefined); return { ...res, result: null, waitMs: null, shared: false, error: `時間内に終わらなかった（実時間${Math.round(ms / 1000)}秒。ブラウザを閉じ終えなかった）` }; }
-  // 閉じるのに失敗した回は、待たずにもう一度閉じ、それでも残るときのために、ブラウザの中身（子のプロセス）も止める（次の回と重ならないように。PR #557 の ai-review の指摘）
+  // 閉じるのに失敗した回は、待たずにもう一度閉じる（次の回と重ならないように。PR #557 の ai-review の指摘）
+  // 今の起動（launch）では、ブラウザの子のプロセスを直接止める手立てがないので、閉じ直すところまで
   if (closed === "fail") {
     void b.close().catch(() => undefined);
-    try { (b as unknown as { process?: () => { kill: (s?: string) => boolean } | null }).process?.()?.kill("SIGKILL"); } catch { /* 止められなければそのまま */ }
     return { ...res, result: null, waitMs: null, shared: false, error: "ブラウザを閉じられなかった（閉じたことを確かめられないので、結果にしない）" };
   }
   return res;
@@ -470,14 +470,12 @@ export async function measurePlay(html: string, env: ToolEnv, s: MeasureScript, 
   const runs: RunResult[] = [];
   const deadline = Date.now() + (o.realMs ?? MEASURE_REAL_MS);
   const plan = measurePlan(s);
-  // 続けて遊ぶ回の時間を、先に取っておく（全体の3分の1か、その回の上限の短い方。ふつうの回で使い切って、続けて遊ぶ回が遊ばれないことがないように。PR #556 の ai-review の「あとで直す」）
   const repeatPlan = plan.find((p) => p.rounds);
-  // 取っておく時間は、1回を始めるのに要る最低の時間（RUN_MIN_MS）を下回らないようにする（全体が短いときも。PR #557 の ai-review の指摘）
-  const total = o.realMs ?? MEASURE_REAL_MS;
-  const reserve = repeatPlan ? Math.min(RUN_REAL_MS * (repeatPlan.rounds ?? 1), Math.max(RUN_MIN_MS, total / 3), total) : 0;
-  for (const p of plan) {
+  // 続けて遊ぶ回は、いちばん初めに遊ばせる（ふつうの回で時間を使い切って、続けて遊ぶ回が遊ばれないことがないように。時間を取っておくやり方では、回の切り替えで削れて足りなくなることがあった。PR #556・#557 の ai-review の指摘）
+  const order = repeatPlan ? [repeatPlan, ...plan.filter((p) => p !== repeatPlan)] : plan;
+  for (const p of order) {
     // 全体の実時間の上限: 各回には、残り時間と1回の上限の短い方を割り当てる（ブラウザを開く所から閉じるまで。PR #552 の ai-review の指摘）
-    const left = deadline - Date.now() - (p.rounds ? 0 : reserve);
+    const left = deadline - Date.now();
     if (left < RUN_MIN_MS) continue;
     const r = s.runs[p.run];
     runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse, realMs: Math.min(RUN_REAL_MS * (p.rounds ?? 1), left), kind: s.kind, ...(p.rounds && s.again ? { rounds: { again: s.again, n: p.rounds } } : {}) }));

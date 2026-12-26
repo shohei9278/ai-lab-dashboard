@@ -109,19 +109,18 @@ test("全体の時間: 時間内に全部を遊ばせられなければ「測り
   assert.match(r.checks[0].detail, /4回のうち[1-2]回しか遊ばせられなかった/);
 });
 
-test("全体の時間: 続けて遊ぶ回の時間を先に取っておき、ふつうの回で使い切らない（PR #556 の ai-review の「あとで直す」）", async () => {
+test("全体の時間: 続けて遊ぶ回をいちばん初めに遊ばせ、ふつうの回で時間を使い切っても遊ばれる（PR #556・#557 の ai-review の指摘）", async () => {
+  const order: string[] = [];
   const slow = async (_h: string, _e: unknown, _st: unknown, seed: number, o: { index: number; name: string; rounds?: unknown }) => {
+    order.push(o.rounds ? "repeat" : `${o.index}-${seed}`);
     await new Promise((ok) => setTimeout(ok, 3000));
     return run(o.index, seed, sc(30 - o.index * 10), o.rounds ? { repeat: true, rounds: { results: ["弱", "強", "逆"].map((w) => sc(30, { round: `風: ${w}` })) } } : {});
   };
-  const r = await measurePlay("<p>x</p>", { fonts: false }, SKILL_AGAIN, { play: slow as never, realMs: 20_000 });
-  assert.ok(r.runs.some((x) => x.repeat), "続けて遊ぶ回は遊ばれる");
+  const r = await measurePlay("<p>x</p>", { fonts: false }, SKILL_AGAIN, { play: slow as never, realMs: 12_000 });
+  assert.equal(order[0], "repeat", "続けて遊ぶ回がいちばん初め");
   assert.equal(r.checks.find((c) => c.key === "repeat")?.ok, true);
   assert.equal(r.checks[0].key, "complete", "遊べなかったふつうの回は「測り終えた」で×");
   assert.equal(r.checks[0].ok, false);
-  // 全体が短く（12秒）、3分の1が1回の最低の時間（5秒）より短くても、続けて遊ぶ回は遊ばれる（PR #557 の ai-review の指摘）
-  const short = await measurePlay("<p>x</p>", { fonts: false }, SKILL_AGAIN, { play: slow as never, realMs: 12_000 });
-  assert.ok(short.runs.some((x) => x.repeat), "全体が短くても、続けて遊ぶ回は遊ばれる");
 });
 
 test("合否（運試し・まったり・診断）: 型ごとの楽しさで見る。運で変わるのは良いこと", () => {
