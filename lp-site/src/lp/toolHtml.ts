@@ -78,14 +78,15 @@ const ERROR_CATCH = `<script>(function(){var ec=0,es={},q=[];function er(n,l){n=
 //   - x: 枠からは別のページを開けない（sandbox）ので、ページに頼む（ページが X の投稿画面を開く）
 //   - share: 枠の中で OS の共有の画面を開く（預けた画像があれば付ける。枠には allow="web-share"）。開けない・断られたら、ページに頼む（ページが開くか、シェアの欄を出す）
 // - 文とリンクは、ページが組み立てて {__lab:"share-info"} で渡す（ページのメニューのシェアと同じ文・同じリンクにする。shareCompose.ts）
-// 結果の数（12/26。遊びの物差し。ダッシュボードの playMeasure.ts）: labScore(数, { unit, fail, item, rare, better })
+// 結果の数（12/26。遊びの物差し。ダッシュボードの playMeasure.ts）: labScore(数, { unit, fail, item, rare, better, round })
 // - ゲームが1回の挑戦の結果を出したときに呼ぶ。数は腕で変わる結果（％・cm・枚数・点）、item は出た物（運試し・まったり・診断の結果の名前）、rare は珍しさ
+// - round は、その回の条件・お題（例: 鉄板: 熱い・注文: 30cm）。回ごとに変わるものがあるかを、続けて遊ばせて見る
 // - ページは {__lab:"score"} を受け取っても何もしない（公開サイトでは外に出さない）。公開前の物差しだけが読む
 const BRIDGE = `<script>(function(){var u=false;function h(){parent.postMessage({__lab:"height",h:Math.ceil(document.documentElement.scrollHeight)},"*")}
 function use(){if(u)return;u=true;parent.postMessage({__lab:"use"},"*")}
 var si={text:"",url:"",n:-1},sim=null,sn=0;
 window.labShare=function(t,o){if(typeof t==="string"&&t.trim()){sn++;sim=null;parent.postMessage({__lab:"share-text",text:t.trim().slice(0,200),n:sn,quiet:!!(o&&o.quiet)},"*")}return sn};
-window.labResult=function(i,o){if(typeof i==="number"&&i>=0&&i<100&&Math.floor(i)===i)parent.postMessage({__lab:"result",i:i,quiet:!!(o&&o.quiet)},"*")};window.labScore=function(v,o){o=o||{};var m={__lab:"score",v:typeof v==="number"&&isFinite(v)?v:null,fail:!!o.fail};if(typeof o.unit==="string")m.unit=o.unit.slice(0,12);if(typeof o.item==="string")m.item=o.item.slice(0,40);if(typeof o.rare==="number"&&isFinite(o.rare))m.rare=o.rare;if(o.better==="low")m.better="low";parent.postMessage(m,"*")};
+window.labResult=function(i,o){if(typeof i==="number"&&i>=0&&i<100&&Math.floor(i)===i)parent.postMessage({__lab:"result",i:i,quiet:!!(o&&o.quiet)},"*")};window.labScore=function(v,o){o=o||{};var m={__lab:"score",v:typeof v==="number"&&isFinite(v)?v:null,fail:!!o.fail};if(typeof o.unit==="string")m.unit=o.unit.slice(0,12);if(typeof o.item==="string")m.item=o.item.slice(0,40);if(typeof o.rare==="number"&&isFinite(o.rare))m.rare=o.rare;if(o.better==="low")m.better="low";if(typeof o.round==="string")m.round=o.round.slice(0,60);parent.postMessage(m,"*")};
 addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.__lab==="share-info")si={text:String(d.text||"").slice(0,400),url:String(d.url||"").slice(0,300),n:typeof d.n==="number"?d.n:-1}});
 window.labShareImage=function(b,n){if(typeof n==="number"&&n!==sn)return false;if(b&&typeof b==="object"&&typeof b.size==="number"&&typeof b.type==="string"&&(b.type==="image/png"||b.type==="image/jpeg")&&b.size>0&&b.size<8e6){sim=b;parent.postMessage({__lab:"share-image",image:b,n:sn},"*");return true}return false};
 window.labShareTo=function(k){if(k==="x"){parent.postMessage({__lab:"share-to",kind:"x"},"*");return}if(k!=="share")return;var up=function(){parent.postMessage({__lab:"share-to",kind:"share"},"*")};var d={text:si.text,url:si.url},f=null;try{if(sim)f=new File([sim],"result."+(sim.type==="image/jpeg"?"jpg":"png"),{type:sim.type})}catch(x){}try{if(f&&navigator.canShare&&navigator.canShare({files:[f]}))d.files=[f]}catch(x){}if(!navigator.share||!d.url||si.n!==sn){up();return}try{navigator.share(d).then(function(){parent.postMessage({__lab:"shared",image:!!d.files},"*")},function(x){if(!x||x.name!=="AbortError")up()})}catch(x){up()}};
