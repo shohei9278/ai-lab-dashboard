@@ -256,6 +256,20 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.deepEqual(postLinks("'https://example.com/game/O'Brien/play'"), ["https://example.com/game/O'Brien/play"]);
   assert.deepEqual(postLinks("https://example.com/play?next=(https://example.org/game)"), ["https://example.com/play?next=(https://example.org/game)"]);
   assert.deepEqual(postLinks("URL:https://example.com/game/play"), ["https://example.com/game/play"]);
+  // 3回目の「あとで直す」: 曲がった引用符で囲んだリンク・フラグメントのあとの括弧の次のリンク・ホストのない https://（PR #547）
+  assert.deepEqual(postLinks("‘https://example.com/game/play’から遊べます “https://b.example/x”です"), ["https://example.com/game/play", "https://b.example/x"]);
+  assert.deepEqual(postLinks("‘https://example.com/game/O’Brien/play’"), ["https://example.com/game/O’Brien/play"]);
+  assert.deepEqual(postLinks("https://a.example/play?mode=demo#top（https://b.example/game）"), ["https://a.example/play?mode=demo#top", "https://b.example/game"]);
+  assert.deepEqual(postLinks("https://a.example/play?next=(https://b.example/game)#top"), ["https://a.example/play?next=(https://b.example/game)#top"]);
+  assert.deepEqual(postLinks("リンクは https:// と https://c.example/z"), ["https://c.example/z"]);
+  // ai-review の指摘: # のあとの ? は問い合わせではない・囲んでいない URL の中の曲がった二重引用符は残す・ポートだけでホストのないものは返さない（PR #555）
+  assert.deepEqual(postLinks("https://a.example/play#top?mode=demo（https://b.example/game）"), ["https://a.example/play#top?mode=demo", "https://b.example/game"]);
+  assert.deepEqual(postLinks("https://example.com/game/“無料”/play で遊べる"), ["https://example.com/game/“無料”/play"]);
+  assert.deepEqual(postLinks("https://:443/play と https://d.example/w"), ["https://d.example/w"]);
+  // 2回目の指摘: ‘ で囲んだ URL の中の ' では止めない・次の URL の開き引用符は前の URL に残さない
+  assert.deepEqual(postLinks("‘https://example.com/game/O'/play’"), ["https://example.com/game/O'/play"]);
+  assert.deepEqual(postLinks("https://a.example/play#top“https://b.example/game”"), ["https://a.example/play#top", "https://b.example/game"]);
+  assert.deepEqual(postLinks("https://a.example/x‘https://b.example/y’"), ["https://a.example/x", "https://b.example/y"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す

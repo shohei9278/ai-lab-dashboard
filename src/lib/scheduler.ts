@@ -68,6 +68,26 @@ async function tick() {
   }
 }
 
+// 予約した公開を時刻どおりに出す前後の、今日の計画の投稿の見直し（tickNow から呼ぶ。処理の順をテストで確かめられるよう、ひとまとまりにした。PR #551 のレビューの「あとで直す」）
+// 1. 計画を作ったあとに入った・回った公開の予約の前後60分から、今日の計画の投稿の予定を外す（plan.ts の reshiftTodayTasks。提案箱 #290）
+// 2. 公開する前の公開の見込みを取っておく（公開できて予約が消えたあとも、遅れて実行する投稿がその公開と重ならないように。PR #551 のレビューの指摘）
+// 3. 公開を予約した案件を、時刻になったら公開する（publishSchedule.ts。12/2 に運営者が決めた）
+export async function publishDueWithPlanGuard(publish: () => Promise<unknown> = publishScheduledDue): Promise<ExpectedPublish[]> {
+  try {
+    reshiftTodayTasks();
+  } catch (e) {
+    logEvent(null, "system", "plan-reshift-error", `今日の計画の投稿の予定を見直せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  let pubsBefore: ExpectedPublish[] = [];
+  try {
+    pubsBefore = expectedPublishes();
+  } catch (e) {
+    logEvent(null, "system", "plan-reshift-error", `公開の見込みを読めませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  await publish().catch((e) => logEvent(null, "system", "publish-scheduled-error", `予約した公開でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  return pubsBefore;
+}
+
 async function tickNow() {
   resumeDueHolds(); // 再開日が来た保留の案件を、集客に戻す
   // 公開サイトのツールがその場で AI を呼ぶときの、止めるスイッチと予算を伝える（toolAiSync.ts）
@@ -158,21 +178,8 @@ async function tickNow() {
   } catch (e) {
     logEvent(null, "system", "stuck-error", `止まったままの案件の見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
-  // 計画を作ったあとに入った・回った公開の予約の前後60分から、今日の計画の投稿の予定を外す（plan.ts の reshiftTodayTasks。提案箱 #290）
-  try {
-    reshiftTodayTasks();
-  } catch (e) {
-    logEvent(null, "system", "plan-reshift-error", `今日の計画の投稿の予定を見直せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
-  }
-  // 公開する前の公開の見込みを取っておき、同じ見回りの実行する直前のチェックに渡す（公開できて予約が消えたあとも、遅れて実行する投稿がその公開と重ならないように。PR #551 のレビューの指摘）
-  let pubsBefore: ExpectedPublish[] = [];
-  try {
-    pubsBefore = expectedPublishes();
-  } catch (e) {
-    logEvent(null, "system", "plan-reshift-error", `公開の見込みを読めませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
-  }
-  // 公開を予約した案件を、時刻になったら公開する（publishSchedule.ts。12/2 に運営者が決めた）
-  await publishScheduledDue().catch((e) => logEvent(null, "system", "publish-scheduled-error", `予約した公開でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300)));
+  // 公開を予約した案件を、時刻になったら公開する。その前に、計画の投稿の予定を見直し、公開する前の見込みを取っておく（同じ見回りの runPlanTasks に渡す）
+  const pubsBefore = await publishDueWithPlanGuard();
   // 世の中の話題は、アイデア出しより先に取っておく
   try {
     await maybeRefreshTrends();

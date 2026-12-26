@@ -4,6 +4,7 @@ import { mock, test } from "node:test";
 import { db } from "../src/lib/db";
 import { reshiftBeforeRun, reshiftTodayTasks, runPlanTasks, type TaskRow } from "../src/lib/plan";
 import { expectedPublishes, schedulePublish } from "../src/lib/loop";
+import { publishDueWithPlanGuard } from "../src/lib/scheduler";
 
 // 計画を作ったあとに入った公開の予約の前後60分から、今日の計画の投稿の予定を外す（提案箱 #290）
 // 12/23: 8時の計画で19:45に置いた投稿が、16時に19:00へ予約し直した公開のあとにそのまま出た
@@ -134,13 +135,17 @@ test("同じ見回りで公開が済んで予約が消えたあとも、遅れ�
   db().prepare("UPDATE projects SET publish_at = ? WHERE id = ?").run(new Date(jst("19:00")).toISOString().replace("T", " ").slice(0, 19), pub);
   at("19:05");
   try {
-    // 見回り（scheduler.ts の tickNow）と同じく、公開する前に見込みを読む
-    const before = expectedPublishes();
-    assert.equal(before.length, 1);
+    // 見回り（scheduler.ts の tickNow）と同じ処理（publishDueWithPlanGuard）を通す。公開の外への処理だけ差し替え、公開できて予約が消えた形にする
+    // 公開する前の見込みだけで延期されることを見るため、実際の公開時刻（published_at）は入れない（PR #551 のレビューの「あとで直す」）
+    let seen = -1;
+    const before = await publishDueWithPlanGuard(async () => {
+      seen = expectedPublishes().length;
+      db().prepare("UPDATE projects SET publish_at = NULL, stage = 'live' WHERE id = ?").run(pub);
+    });
+    assert.equal(seen, 1, "公開する前は予約がある");
+    assert.equal(before.length, 1, "公開する前の見込みを返す");
     // 一括の見直しは、過ぎた時刻の予定を変えない
-    assert.equal(reshiftTodayTasks(jst("19:05")), 0);
-    // 公開できて、予約が消えた
-    db().prepare("UPDATE projects SET publish_at = NULL, stage = 'live', published_at = datetime('now') WHERE id = ?").run(pub);
+    assert.equal(task(late).at_time, "18:00");
     assert.equal(expectedPublishes().length, 0);
     await runPlanTasks(before);
   } finally {
