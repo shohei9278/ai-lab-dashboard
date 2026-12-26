@@ -6,7 +6,7 @@ import { db, getSettings, monthSpendUsd, type ProjectRow } from "./db";
 import { addTrials, applyTrialResults, settleDueTrials, startTrials, trialsText, type TrialRow } from "./trials";
 import { CERTAINTY_LABEL, CONV, IMPROVE_APPROVAL_WAITING, KIND_LABEL, activeLessons, expectedPublishes, type ExpectedPublish, improveApprovalWaiting, spreadStockLine, improveBlocked, lessonLine, liveEnd, liveSay, liveStep, logEvent, planImprove, projectTotals, rateOf, rateVerdict, spreadJudgeAtMs, spreadResult, targetRate, trafficCapacity, UNDECIDED_HOLD_DAYS, withActivity } from "./loop";
 import { endReasons, headline } from "./experiment";
-import { SPIKE_RATIO, channelDaysText, funnelText } from "./funnel";
+import { SPIKE_RATIO, channelCompareLine, channelDayLine, channelDaysText, funnelText } from "./funnel";
 import { promoObserveLeft, promoStops, promoStopsText } from "./promoStop";
 import { AUTO_PLATFORMS, X_PLAY_PROMO_PER_WEEK, autoPlatforms, postAllowed, xPlayPromoLeft, xPlayPromoOn, type AutoPlatform } from "./snsApi";
 import { unsupportedNumbers } from "./numberCheck";
@@ -938,11 +938,19 @@ export async function maybeCreatePlan() {
 // ---- 予定を実行する ----
 
 // 普通の投稿の材料で、数字を照らすときの本物の材料にもなるもの（実験の累計・公開中の案件・直近7日の数字・宣伝の投稿の成績・最近の出来事。numberCheck.ts）
-// 普通の投稿の材料のうち、時間で変わる数字（直近7日の日ごとの数字・宣伝の投稿の成績）。基準の時刻は1回だけ取る（途中で日付をまたいでも、7日がずれないように。PR #197 の ai-review の指摘）
+// 普通の投稿の材料のうち、時間で変わる数字（直近7日の日ごとの数字・昨日と一昨日の流入元・宣伝の投稿の成績）。基準の時刻は1回だけ取る（途中で日付をまたいでも、7日がずれないように。PR #197 の ai-review の指摘）
 export function plainNumbersText(now = Date.now()): string {
   const days = Array.from({ length: 7 }, (_, i) => jstDay(new Date(now - (i + 1) * 86_400_000))).reverse();
   const daily = days.map((d) => { const a = dayActuals(d); return `${d.slice(5)} 訪問${a.visits}人・登録/利用${a.conversions}人${dayTopText(d)}`; }).join(" / ");
-  return `直近7日の全案件の数字（日ごと）: ${daily}\n\n${postStatsText() || "宣伝の投稿の成績: まだ投稿がない"}`;
+  return `直近7日の全案件の数字（日ごと）: ${daily}\n\n${plainChannelText(now)}\n\n${postStatsText() || "宣伝の投稿の成績: まだ投稿がない"}`;
+}
+
+// 朝会に渡している流入元の内訳（channelDaysText）と同じ数字。振り返りへの指示は除き、数字だけを入れる
+// 朝会が話題に「Xの動画から来てくれた1179人のうち1115人」と書いても、材料にない数字として投稿を止めないため（提案箱 #285）
+export function plainChannelText(now = Date.now()): string {
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const compare = channelCompareLine(now);
+  return `昨日と一昨日の流入元（全案件の合計。1日ごとに、その日に最初に来た元で1人と数える。利用・登録は、その日に来て同じ日に利用・登録した人）: 昨日（${day(1)}）: ${channelDayLine(day(1))} / 一昨日（${day(2)}）: ${channelDayLine(day(2))}${compare ? `\n昨日と、その前の7日の流入元ごとの1日平均との差: ${compare}` : ""}`;
 }
 
 // atPlan: 朝会が見た数字（plan_tasks.plain_facts）。今の数字と一緒に材料にする

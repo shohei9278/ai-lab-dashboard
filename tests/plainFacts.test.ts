@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { plainFacts } from "../src/lib/plan";
+import { plainFacts, plainNumbersText } from "../src/lib/plan";
 import { unsupportedNumbers } from "../src/lib/numberCheck";
 import { jstDay } from "../src/lib/sns";
 
@@ -34,4 +34,21 @@ test("普通の投稿の材料: 朝会が見た数字も入れる（投稿まで
   const atPlan = "朝会が見た数字（2026-11-26 08:00 の時点）:\n直近7日の全案件の数字（日ごと）: 11-25 訪問53人・登録/利用0人";
   assert.deepEqual(unsupportedNumbers("昨日は訪問53人でした", plainFacts(atPlan)), []);
   assert.deepEqual(unsupportedNumbers("昨日は訪問53人でした", plainFacts()), ["53人"]);
+});
+
+test("普通の投稿の材料: 朝会が見た流入元の人数（channelDayLine の「X 1179人（利用・登録1115）」）も入り、それを書いた投稿は止まらない（提案箱 #285）", () => {
+  db().exec("DELETE FROM sns_posts; DELETE FROM metrics; DELETE FROM lp_channel_days");
+  const pid = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('流入', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 'spread')").run().lastInsertRowid);
+  const now = Date.now();
+  const yesterday = jstDay(new Date(now - 86_400_000));
+  db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, 'x', '', 1179, 1115)").run(pid, yesterday);
+  const text = "Xの動画から来てくれた1179人のうち1115人が使ってくれました";
+  // 朝会が見た数字（plan_tasks.plain_facts）を材料にすると止まらない
+  const atPlan = `朝会が見た数字（${yesterday} 08:00 の時点）:\n${plainNumbersText(now)}`;
+  assert.match(atPlan, /X 1179人（利用・登録1115）/);
+  db().exec("DELETE FROM lp_channel_days");
+  assert.deepEqual(unsupportedNumbers(text, plainFacts(atPlan)), []);
+  // 朝会の数字がなく、今の数字にもなければ、今までどおり止まる
+  assert.deepEqual(unsupportedNumbers(text, plainFacts()), ["1179人", "1115人"]);
+  db().prepare("DELETE FROM projects WHERE id = ?").run(pid);
 });
