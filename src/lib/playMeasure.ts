@@ -46,6 +46,8 @@ const RESPOND_DIFF = 0.004;
 // 実時間の上限（ツールが止めた時計を待ち続けるなどで返らないときも、公開前の流れを止めない。PR #552 の ai-review の指摘）
 export const RUN_REAL_MS = 90_000;
 export const MEASURE_REAL_MS = 10 * 60_000;
+// 1回を始めるのに要る最低の実時間（残りがこれより短ければ、その回は遊ばせない）
+export const RUN_MIN_MS = 5_000;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isKind = (v: unknown): v is MeasureKind => typeof v === "string" && (MEASURE_KINDS as string[]).includes(v);
@@ -116,7 +118,7 @@ export type ToolEnv = { data?: unknown[]; fonts?: boolean; images?: ToolImages; 
 const HOST = `<!doctype html><meta charset="utf-8"><style>*{margin:0}html,body{width:375px;height:812px;overflow:hidden}iframe{width:375px;height:812px;border:0}</style><iframe id="f" sandbox="allow-scripts allow-downloads"></iframe><script>
 window.__m=[];addEventListener("message",function(e){var f=document.getElementById("f");if(!f||e.source!==f.contentWindow||!e.data)return;var d=e.data;
 if(d.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}
-if(d.__lab==="score"||d.__lab==="share-text"){if(window.__m.length>=200)return;var n=function(x){return typeof x==="number"&&isFinite(x)?x:null},t=function(x,m){return typeof x==="string"?x.slice(0,m):undefined};window.__m.push({k:d.__lab,d:{v:n(d.v),fail:d.fail===true,item:t(d.item,40),rare:n(d.rare),better:d.better==="low"?"low":undefined,round:t(d.round,60),text:t(d.text,200)},at:Date.now()});if(window.__labRec)try{window.__labRec(window.__m[window.__m.length-1])}catch(x){}return}
+if(d.__lab==="score"||d.__lab==="share-text"){if(window.__m.length>=200)return;var n=function(x){return typeof x==="number"&&isFinite(x)?x:null},t=function(x,m){return typeof x==="string"?x.slice(0,m):undefined};window.__m.push({k:d.__lab,d:{v:n(d.v),fail:d.fail===true,item:t(d.item,40),rare:n(d.rare),better:d.better==="low"?"low":undefined,round:t(d.round,${ROUND_MAX}),text:t(d.text,200)},at:Date.now()});if(window.__labRec)try{window.__labRec(window.__m[window.__m.length-1])}catch(x){}return}
 if((d.__lab==="ai-ask"||d.__lab==="shared"||d.__lab==="api")&&e.ports[0]){e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()}});
 </script>`;
 
@@ -158,7 +160,12 @@ export async function playOnce(html: string, env: ToolEnv, steps: PlayStep[], se
   clearTimeout(closeTimer);
   // 集めた数は残し、結果にはしない（PR #554 の ai-review の指摘）
   if (closed === "late") { void b.close().catch(() => undefined); return { ...res, result: null, waitMs: null, shared: false, error: `時間内に終わらなかった（実時間${Math.round(ms / 1000)}秒。ブラウザを閉じ終えなかった）` }; }
-  if (closed === "fail") return { ...res, result: null, waitMs: null, shared: false, error: "ブラウザを閉じられなかった（閉じたことを確かめられないので、結果にしない）" };
+  // 閉じるのに失敗した回は、待たずにもう一度閉じ、それでも残るときのために、ブラウザの中身（子のプロセス）も止める（次の回と重ならないように。PR #557 の ai-review の指摘）
+  if (closed === "fail") {
+    void b.close().catch(() => undefined);
+    try { (b as unknown as { process?: () => { kill: (s?: string) => boolean } | null }).process?.()?.kill("SIGKILL"); } catch { /* 止められなければそのまま */ }
+    return { ...res, result: null, waitMs: null, shared: false, error: "ブラウザを閉じられなかった（閉じたことを確かめられないので、結果にしない）" };
+  }
   return res;
 }
 
@@ -292,7 +299,9 @@ function scoreOf(d: Record<string, unknown>, at: number): Score {
 }
 
 async function collect(page: Page, out: RunResult, lastInput: number, lastPos = 0, inputStart = lastInput): Promise<Pick<RunResult, "scores" | "result" | "waitMs" | "shared">> {
-  const m = await page.evaluate(() => (window as unknown as { __m: { k: string; d: Record<string, unknown>; at: number }[] }).__m).catch(() => []);
+  const m = await page.evaluate(() => (window as unknown as { __m: { k: string; d: Record<string, unknown>; at: number }[] }).__m).catch(() => null);
+  // ページから回収できなかった（ブラウザが落ちた など）ときは、結果にせず、Node 側に控えた数を返す（0件だったときと分ける。PR #557 の ai-review の指摘）
+  if (!m) return { scores: [...out.scores], result: null, waitMs: null, shared: out.shared };
   const idx = new Map<Score, number>();
   const scores: Score[] = m.flatMap((x, i) => (x.k === "score" ? [{ x, i }] : [])).map(({ x, i }) => { const sc = scoreOf(x.d, x.at); idx.set(sc, i); return sc; });
   // その回の結果は、最後の操作から RESULT_WAIT_MS 以内に来た最初の数。待ち時間も同じ数から測る（途中経過の数・遅れて来た数を結果にしない。PR #552 の ai-review の指摘）
@@ -463,11 +472,13 @@ export async function measurePlay(html: string, env: ToolEnv, s: MeasureScript, 
   const plan = measurePlan(s);
   // 続けて遊ぶ回の時間を、先に取っておく（全体の3分の1か、その回の上限の短い方。ふつうの回で使い切って、続けて遊ぶ回が遊ばれないことがないように。PR #556 の ai-review の「あとで直す」）
   const repeatPlan = plan.find((p) => p.rounds);
-  const reserve = repeatPlan ? Math.min(RUN_REAL_MS * (repeatPlan.rounds ?? 1), (o.realMs ?? MEASURE_REAL_MS) / 3) : 0;
+  // 取っておく時間は、1回を始めるのに要る最低の時間（RUN_MIN_MS）を下回らないようにする（全体が短いときも。PR #557 の ai-review の指摘）
+  const total = o.realMs ?? MEASURE_REAL_MS;
+  const reserve = repeatPlan ? Math.min(RUN_REAL_MS * (repeatPlan.rounds ?? 1), Math.max(RUN_MIN_MS, total / 3), total) : 0;
   for (const p of plan) {
     // 全体の実時間の上限: 各回には、残り時間と1回の上限の短い方を割り当てる（ブラウザを開く所から閉じるまで。PR #552 の ai-review の指摘）
     const left = deadline - Date.now() - (p.rounds ? 0 : reserve);
-    if (left < 5_000) continue;
+    if (left < RUN_MIN_MS) continue;
     const r = s.runs[p.run];
     runs.push(await play(html, env, r.steps, p.seed, { index: p.run, name: r.name, watchResponse: p.watchResponse, realMs: Math.min(RUN_REAL_MS * (p.rounds ?? 1), left), kind: s.kind, ...(p.rounds && s.again ? { rounds: { again: s.again, n: p.rounds } } : {}) }));
   }

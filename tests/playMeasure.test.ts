@@ -119,6 +119,9 @@ test("全体の時間: 続けて遊ぶ回の時間を先に取っておき、ふ
   assert.equal(r.checks.find((c) => c.key === "repeat")?.ok, true);
   assert.equal(r.checks[0].key, "complete", "遊べなかったふつうの回は「測り終えた」で×");
   assert.equal(r.checks[0].ok, false);
+  // 全体が短く（12秒）、3分の1が1回の最低の時間（5秒）より短くても、続けて遊ぶ回は遊ばれる（PR #557 の ai-review の指摘）
+  const short = await measurePlay("<p>x</p>", { fonts: false }, SKILL_AGAIN, { play: slow as never, realMs: 12_000 });
+  assert.ok(short.runs.some((x) => x.repeat), "全体が短くても、続けて遊ぶ回は遊ばれる");
 });
 
 test("合否（運試し・まったり・診断）: 型ごとの楽しさで見る。運で変わるのは良いこと", () => {
@@ -306,15 +309,18 @@ test("ブラウザを閉じ終えるのが期限を過ぎたら、その回は�
   assert.deepEqual(late.scores.map((x) => x.v), [5]);
   assert.equal(late.result, null);
   // 閉じるのに失敗した回も、閉じたことを確かめられないので結果にしない（数は残す。PR #554 の ai-review の「あとで直す」）
+  // 1回目の close は閉じずに失敗する。実装が閉じ直す（2回目の close）ことも確かめる（PR #557 の ai-review の指摘）
+  let closeCalls = 0;
   const failClose = async () => {
     const b = await launch();
     if (typeof b === "string") return b;
     const real = b.close.bind(b);
-    b.close = () => { setTimeout(() => void real().catch(() => undefined), 0); return Promise.reject(new Error("閉じられない")); };
+    b.close = () => { closeCalls++; return closeCalls === 1 ? Promise.reject(new Error("閉じられない")) : real(); };
     return b;
   };
   const failed = await playOnce(tool, { fonts: false }, [click("押す") as never], 1, { index: 0, name: "閉じられない", realMs: 15_000, launch: failClose as never });
   assert.match(failed.error ?? "", /ブラウザを閉じられなかった/);
+  assert.ok(closeCalls >= 2, `閉じ直している: ${closeCalls}`);
   assert.deepEqual(failed.scores.map((x) => x.v), [5]);
   assert.equal(failed.result, null);
 });
