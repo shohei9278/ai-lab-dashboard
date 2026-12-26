@@ -28,7 +28,7 @@ import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
 import { NEED_KINDS, NEEDS_REMIND_DAYS, NEEDS_WAIT_SQL, needsOf, needsProjects, needsToWait, needsWaiting, notReady, type Need } from "./needs";
 import { fixInstruction, pageOnlyIssues } from "./fixText";
-import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
+import { AIMS, AIM_KEYS, CHAMPION_MIN, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
 import { X_HAND_NOTE, firstChannelAuto, firstChannelMedia } from "./snsApi";
 import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
@@ -6314,14 +6314,17 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   const chRoom = priorityFirst ? keep >= 2 : keep >= 1;
   const chPick = ch?.pickRound && chRoom ? pickChallenge(list.map((x) => ({ ...x, challenge: !!x.c.idea.challenge })), accept) : null;
   if (ch?.pickRound && keep >= 1 && !practice) {
-    const asked = candidates.filter((c) => c.idea.challenge).sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0];
-    const moods = ch.asks.map((x) => `「${x.mood.label}」`).join("・");
+    // 社と空気ごとに、どうなったかを残す（1件目に選んだ・案はあったが選ばなかった・案が出なかった。PR #562 の ai-review の指摘）
+    const each = ch.asks.map((x) => {
+      const got = candidates.filter((c) => c.author === x.author && c.idea.challenge === x.mood.key).sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0];
+      const who = `${modelLabel(x.author)}の空気「${x.mood.label}」`;
+      if (!got) return `${who}: 案が出なかった`;
+      if (chPick && chPick.c === got) return `${who}: 「${got.idea.title}」を1件目に選んだ（作者ではない会社のAIが ${chPick.top}点 / 10点。平均は ${chPick.avg.toFixed(1)}点）`;
+      return `${who}: 「${got.idea.title}」は挑戦枠としては選ばなかった（作者ではない会社のAIの点が、いちばん高くて ${got.top ?? "—"}点）`;
+    });
     logEvent(null, "system", "idea-challenge", !chRoom
-      ? `挑戦枠: 今日の朝会が「${AIMS[firstAim!].label}」に絞ると決めていて、作るのは1件だけなので、挑戦枠としては選びませんでした`
-      : chPick
-      ? `挑戦枠: 空気「${challengeLabel(chPick.c.idea.challenge) ?? "—"}」の案「${chPick.c.idea.title}」を、1件目に選びました（作者ではない会社のAIが ${chPick.top}点 / 10点。平均は ${chPick.avg.toFixed(1)}点）`
-      : asked ? `挑戦枠: 空気${moods}の案は、挑戦枠としては選びませんでした（いちばん点の高い「${asked.idea.title}」でも、作者ではない会社のAIの点が、いちばん高くて ${asked.top ?? "—"}点で、8点に届かないか、作れる件数の上限などに当たったため。ふだんの選び方では、ほかの案と同じく点で比べます）`
-      : `挑戦枠: 空気${moods}の案を得られなかったため、ふだんどおり選びます`);
+      ? `挑戦枠: 今日の朝会が「${AIMS[firstAim!].label}」に絞ると決めていて、作るのは1件だけなので、挑戦枠としては選びませんでした（${each.join(" / ")}）`
+      : `挑戦枠: ${chPick ? "1件を1件目に選びました" : `1件目に選べる案はありませんでした（作者ではない会社のAIの点が${CHAMPION_MIN}点に届かないか、作れる件数の上限などに当たったため。ふだんの選び方では、ほかの案と同じく点で比べます）`}。${each.join(" / ")}`);
   }
   const rest = chPick ? list.filter((x) => x.c !== chPick.c) : list;
   const restKeep = chPick ? keep - 1 : keep;
