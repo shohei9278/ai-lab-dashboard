@@ -13,7 +13,7 @@ import { miniGlb } from "./fixtures/miniAssets";
 const DL = "https://openapi-dl.data.tripo3d.com/tcli_x/20261226";
 type Call = { url: string; body: Record<string, unknown> | null; auth: string | null };
 // Tripo の API と置き場のまね。tasks の様子は、呼ばれるたびに states から1つずつ進む（最後の様子のまま止まる）
-const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?: string; createStatus?: number; taskStatus?: number } = {}) => {
+const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?: string; createStatus?: number[]; taskStatus?: number; onTask?: (id: string, status: string) => void; onDownload?: () => void } = {}) => {
   const calls: Call[] = [];
   const seen: Record<string, number> = {};
   const next = (id: string, states: string[]) => { const i = seen[id] ?? 0; seen[id] = i + 1; return states[Math.min(i, states.length - 1)]; };
@@ -22,7 +22,9 @@ const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
     calls.push({ url: u, body, auth: new Headers(init?.headers).get("authorization") });
     if (u === "https://openapi.tripo3d.ai/v3/generation/text-to-model" || u === "https://openapi.tripo3d.ai/v3/models/convert") {
-      if (o.createStatus) return Response.json({ code: 2010, message: "not enough balance" }, { status: o.createStatus });
+      const st = o.createStatus?.shift();
+      if (st === 429) return new Response("busy", { status: 429 });
+      if (st) return Response.json({ code: 2010, message: "not enough balance" }, { status: st });
       n++;
       return Response.json({ code: 0, status: "success", data: { status: "queued", task_id: `${u.endsWith("convert") ? "c" : "g"}${n}` } });
     }
@@ -30,10 +32,11 @@ const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?
     if (id) {
       if (o.taskStatus) return new Response("busy", { status: o.taskStatus });
       const status = next(id, id.startsWith("c") ? (o.conv ?? ["success"]) : (o.gen ?? ["success"]));
+      o.onTask?.(id, status);
       const output = status === "success" ? { model_url: id.startsWith("c") ? (o.modelUrl ?? `${DL}/${id}/tripo_convert_${id}.glb?Policy=x`) : `${DL}/${id}/raw.glb` } : {};
       return Response.json({ code: 0, data: { task_id: id, status, output } });
     }
-    if (u.startsWith(DL)) return new Response(new Uint8Array(o.glb ?? miniGlb()));
+    if (u.startsWith(DL)) { o.onDownload?.(); return new Response(new Uint8Array(o.glb ?? miniGlb())); }
     return new Response("no", { status: 404 });
   }) as unknown as typeof fetch;
   return { f, calls, created: () => calls.filter((c) => c.body).map((c) => c.url.split("/v3/")[1]) };
@@ -165,7 +168,7 @@ test("見回り: Tripo 側の失敗は引かれないので 0 にし、上限に
     // 頼むのを断られた（残高が足りないなど）ときは、引かれていないので記録しない
     const before = callsOf(id).length;
     queueWants(id, null, parseWantImages([{ ...PATTY, name: "tomato" }]), "design");
-    await generateWantedAssets({ fetchImpl: fakeTripo({ createStatus: 403 }).f, sleep: noWait });
+    await generateWantedAssets({ fetchImpl: fakeTripo({ createStatus: [403] }).f, sleep: noWait });
     assert.equal(wantOf(id).status, "failed");
     assert.match(wantOf(id).error!, /Tripo が断りました（403・2010: not enough balance）/);
     assert.equal(callsOf(id).length, before);
@@ -222,6 +225,67 @@ test("見回り: 頼んだあとに緊急停止に入ったら、番号を残し
   });
   assert.deepEqual(created(), ["generation/text-to-model", "models/convert"]);
   assert.deepEqual(toolAssets(id).map((a) => a.name), ["patty"]);
+});
+
+test("レビューの指摘（PR #560）: 様子を見ている間の変化・知らない様子・混み合い・大きさの注記", async () => {
+  clearWants();
+  const id = addProject();
+  const dev = () => Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason) VALUES (?, 'dev', '作る', 'r')").run(id).lastInsertRowid);
+  await withTripo(async () => {
+    // 生成の様子を見ている間に開発待ちが終わったら、変換を頼まない（生成の分だけ数える）
+    const d1 = dev();
+    const t1 = fakeTripo({ onTask: (tid, st) => { if (tid.startsWith("g") && st === "success") db().prepare("UPDATE approvals SET status = 'rejected' WHERE id = ?").run(d1); } });
+    queueWants(id, d1, parseWantImages([PATTY]), "design");
+    await generateWantedAssets({ fetchImpl: t1.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "skipped");
+    assert.deepEqual(t1.created(), ["generation/text-to-model"]);
+    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.4);
+    // 生成の様子を見ている間に緊急停止に入ったら、変換を頼まずに戻す
+    const t2 = fakeTripo({ onTask: (tid, st) => { if (tid.startsWith("g") && st === "success") saveSettings({ killSwitch: true }); } });
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "bun" }]), "design");
+    await generateWantedAssets({ fetchImpl: t2.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "waiting");
+    assert.deepEqual(t2.created(), ["generation/text-to-model"]);
+    saveSettings({ killSwitch: false });
+    clearWants();
+    // GLB を取っている間に緊急停止に入ったら、終えずに戻し、解いたら入れる
+    const t3 = fakeTripo({ onDownload: () => saveSettings({ killSwitch: true }) });
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "cheese", use: undefined }]), "design");
+    await generateWantedAssets({ fetchImpl: t3.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "waiting");
+    saveSettings({ killSwitch: false });
+    await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: noWait });
+    assert.equal(wantOf(id).status, "done");
+    // use がなくても、大きさの目安は注記に残す
+    assert.equal(toolAssets(id).find((a) => a.name === "cheese")!.note, "実物で約10cm");
+    // 知らない様子は、額を残したまま待つ。banned は引かれたものとして額を残して終える
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "onion" }]), "design");
+    await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["mystery"] }).f, sleep: noWait, model3dWaitMs: 0 });
+    assert.equal(wantOf(id).status, "waiting");
+    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.5);
+    clearWants();
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "pickle" }]), "design");
+    await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["banned"] }).f, sleep: noWait });
+    assert.equal(wantOf(id).status, "failed");
+    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.5);
+    // 頼んだときの混み合い（429）は、次の見回りで頼み直す
+    const before = callsOf(id).length;
+    const t4 = fakeTripo({ createStatus: [429] });
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "sauce" }]), "design");
+    await generateWantedAssets({ fetchImpl: t4.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "waiting");
+    assert.equal(model3dOf(wantOf(id).model3d)!.tries, 1);
+    assert.equal(callsOf(id).length, before);
+    await generateWantedAssets({ fetchImpl: t4.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "done");
+    assert.equal(model3dOf(wantOf(id).model3d)!.tries, undefined);
+    // 混み合いが続いたら諦める
+    const t5 = fakeTripo({ createStatus: Array(10).fill(429) });
+    queueWants(id, null, parseWantImages([{ ...PATTY, name: "salt" }]), "design");
+    for (let i = 0; i < 6; i++) await generateWantedAssets({ fetchImpl: t5.f, sleep: noWait });
+    assert.equal(wantOf(id).status, "failed");
+    assert.match(wantOf(id).error!, /429/);
+  }, { model3dPerProject: 30, model3dPerDay: 100 });
 });
 
 test("ルーティンからも頼める。GLB は Tripo の置き場からだけ取り、GLB でないものは入れない", async () => {
