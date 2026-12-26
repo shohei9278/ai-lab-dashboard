@@ -95,6 +95,10 @@ test("決まりのチェック: 行のコメント（//）の後ろに文が続�
   assert.deepEqual(msg("<textarea><script>\n// 説明 a.b(1);\n</script></textarea>\n<script>const x = 1;</script>"), []);
   assert.deepEqual(msg('<script type="text/plain">\n// 説明 a.b(1);\n</script><script>const x = 1;</script>'), []);
   assert.equal(msg('<script type="module">\n// 説明 a.b(1);\n</script>').length, 1);
+  // src のあるスクリプトの本文（実行されない）・HTML 形式のコメント・先頭の #! は見ない（PR #553 の3回目の ai-review の指摘）
+  assert.deepEqual(msg('<script src="app.js">\n// 説明 a.b(1);\n</script>'), []);
+  assert.deepEqual(msg("<script>\n<!-- 説明 a.b(1);\nconst x = 1;\n</script>"), []);
+  assert.deepEqual(msg("<script>#!説明 a.b(1);\nconst x = 1;\n</script>"), []);
 });
 test("じっくり案件のデータ: 項目がそろった行だけを残し、同じ行を除き、例は等間隔に取る", () => {
   const rows = cleanRows([{ name: "札幌市", mood: "にぎやか" }, { name: "小樽市" }, { name: "函館市", mood: 3 }, "x", { name: "札幌市", mood: "にぎやか" }], FIELDS);

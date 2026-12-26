@@ -2093,7 +2093,9 @@ function executableScripts(html: string): { code: string; module: boolean }[] {
       if (!("tagName" in n)) continue;
       if (n.tagName === "script") {
         const type = (n.attrs.find((a) => a.name === "type" && !a.namespace)?.value ?? "").trim().toLowerCase();
-        if (JS_TYPES.test(type)) out.push({ code: n.childNodes.map((c) => ("value" in c ? c.value : "")).join(""), module: type === "module" });
+        // src のあるスクリプトは、本文を実行しない（PR #553 の3回目の ai-review の指摘）
+        const hasSrc = n.attrs.some((a) => a.name === "src" && !a.namespace);
+        if (JS_TYPES.test(type) && !hasSrc) out.push({ code: n.childNodes.map((c) => ("value" in c ? c.value : "")).join(""), module: type === "module" });
       }
       walk(n);
       if (n.tagName === "template" && "content" in n) walk(n.content as P5.ParentNode);
@@ -2115,7 +2117,8 @@ function scriptLineComments(js: string, module: boolean): { line: string; text: 
       allowAwaitOutsideFunction: true,
       allowHashBang: true,
       onComment: (block, text, start, end) => {
-        if (!block) out.push({ line: js.slice(js.lastIndexOf("\n", start) + 1, end), text });
+        // // で始まるものだけ（HTML 形式のコメント <!-- と先頭の #! も block = false で来る。PR #553 の3回目の ai-review の指摘）
+        if (!block && js.startsWith("//", start)) out.push({ line: js.slice(js.lastIndexOf("\n", start) + 1, end), text });
       },
     });
   } catch {
