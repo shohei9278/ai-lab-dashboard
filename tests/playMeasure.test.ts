@@ -45,31 +45,31 @@ test("測る用の台本: 型と遊び方を読む。腕と診断は違う遊び
   // 続けて遊ぶ手順（again）: 腕を競う型で again があれば、最初の遊び方を続けて3回遊ぶ回を1つ足す（12/26 に運営者が決めた）
   const withAgain = parseMeasureScript({ kind: "skill", runs: [{ steps }, { steps }, { steps }], again: [{ do: "click", target: "もう一回" }] });
   assert.ok(typeof withAgain !== "string" && withAgain.again?.length === 1);
-  assert.match(parseMeasureScript({ kind: "skill", runs: [{ steps }, { steps }, { steps }], again: [{ do: "wait", ms: 300 }] }) as string, /again（結果のあと、もう一回始める手順）が読めません/);
+  assert.match(parseMeasureScript({ kind: "skill", runs: [{ steps }, { steps }, { steps }], again: [{ do: "wait", ms: 300 }] }) as string, /again（結果のあと、次の回を遊んで結果が出るまでの手順）が読めません/);
   assert.deepEqual(measurePlan(SKILL_AGAIN).at(-1), { run: 0, seed: 1, watchResponse: false, rounds: REPEAT_ROUNDS });
   assert.equal(measurePlan(SKILL).some((p) => p.rounds), false);
   assert.equal(measurePlan({ kind: "luck", mix: [], runs: [SKILL.runs[0]], again: SKILL_AGAIN.again }).some((p) => p.rounds), false, "運試しは続けて遊ばせない（引くたびに変わるかで見る）");
   assert.match(MEASURE_RULE, /round: その回の条件・お題/);
-  assert.match(MEASURE_RULE, /skill は必ず書く（続けて3回遊ばせる）/);
+  assert.match(MEASURE_RULE, /skill は必ず書く（1回目は runs の最初の遊び方、2回目からは again で、続けて3回遊ばせる）/);
 });
 
 test("合否（腕を競う）: 遊び方で分かれる・乱数で変わらない・失敗が起きる・待たせない", () => {
-  const rounds = (changes: number[], conds: (string | undefined)[] = [], got = 3): RunResult => run(0, 1, sc(90), { rounds: { results: [0, 1, 2].map((i) => (i < got ? sc(90, conds[i] ? { round: conds[i] } : {}) : null)), changes } });
-  const good = judgeMeasure(SKILL_AGAIN, [run(0, 1, sc(90)), run(1, 1, sc(60)), run(2, 1, sc(10, { fail: true })), run(0, 2, sc(90)), rounds([0.05, 0.03])]);
+  const rounds = (conds: (string | undefined)[], got = 3): RunResult => run(0, 1, sc(90), { repeat: true, rounds: { results: [0, 1, 2].map((i) => (i < got ? sc(90, conds[i] ? { round: conds[i] } : {}) : null)) } });
+  const good = judgeMeasure(SKILL_AGAIN, [run(0, 1, sc(90)), run(1, 1, sc(60)), run(2, 1, sc(10, { fail: true })), run(0, 2, sc(90)), rounds(["風: 弱い", "風: 強い", "風: 逆"])]);
   assert.deepEqual(byKey(good), { result: true, wait: true, skill: true, "luck-free": true, repeat: true, fail: true });
   // 続けて遊ぶ回は、ほかの項目に混ぜない（乱数を変えた回・遊び方の回に数えない）
   assert.match(good.find((c) => c.key === "luck-free")!.detail, /乱数だけ変えた2回/);
-  // くり返しの変化: again がない・始まりの画面も条件も変わらない・続けて遊べないは×。条件（round）が変われば、画面の変化が小さくても○
+  // くり返しの変化: again がない・条件（round）が変わらない・書いていない回がある・続けて遊べないは×
   const fourOk = [run(0, 1, sc(90)), run(1, 1, sc(60)), run(2, 1, sc(10, { fail: true })), run(0, 2, sc(90))];
   assert.equal(byKey(judgeMeasure(SKILL, fourOk)).repeat, false);
-  assert.match(judgeMeasure(SKILL, fourOk).find((c) => c.key === "repeat")!.detail, /again（結果のあと、もう一回始める手順）がなく/);
-  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([0.001, 0.002])])).repeat, false);
-  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([0.05, 0.001])])).repeat, false, "毎回変わる");
-  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([0.001, 0.001], ["風: 弱い", "風: 強い", "風: 逆"])])).repeat, true);
-  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([0.05, 0.05], [], 2)])).repeat, false);
+  assert.match(judgeMeasure(SKILL, fourOk).find((c) => c.key === "repeat")!.detail, /again（結果のあと、次の回を遊んで結果が出るまでの手順）がなく/);
+  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([])])).repeat, false, "条件を書いていない");
+  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds(["風: 弱い", "風: 強い", "風: 強い"])])).repeat, false, "毎回変わる");
+  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds(["風: 弱い", "風: 強い", "風: 逆"], 2)])).repeat, false);
   assert.equal(byKey(judgeMeasure(SKILL_AGAIN, fourOk)).repeat, null, "続けて遊ぶ回がなければ測れなかった");
   // 前の回の条件が書かれていなければ、条件では変化に数えない（無風 → 無風 → 強風 の最初だけ書かない。PR #556 の ai-review の指摘）
-  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([0.001, 0.001], [undefined, "無風", "強風"])])).repeat, false);
+  assert.equal(byKey(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([undefined, "無風", "強風"])])).repeat, false);
+  assert.match(judgeMeasure(SKILL_AGAIN, [...fourOk, rounds([undefined, "無風", "強風"])]).find((c) => c.key === "repeat")!.detail, /条件（labScore の round）が書かれていない回が1回あった/);
   // 続けて遊ぶ回が途中で止まって rounds がなくても、ほかの項目に混ぜず、「回ごとに変わる」を×にする（PR #556 の ai-review の指摘）
   const stopped = judgeMeasure(SKILL_AGAIN, [...fourOk, run(0, 1, null, { repeat: true, error: "押せなかった" })]);
   assert.deepEqual([byKey(stopped).result, byKey(stopped).repeat], [true, false]);
@@ -235,31 +235,31 @@ test("本物の Chromium: 画面の応えは、スクロールや自動で動く
   assert.equal(st.result, null);
 });
 
-test("本物の Chromium: 同じ画面のまま続けて3回遊ばせ、回ごとに条件か始まりの画面が変わるかを見る（12/26 に運営者が決めた）", async (t) => {
+test("本物の Chromium: 同じ画面のまま続けて3回遊ばせ、回ごとに条件（round）が変わるかを見る（12/26 に運営者が決めた）", async (t) => {
   const browser = await launch();
   if (typeof browser === "string") return t.skip(browser);
   await browser.close();
-  // 回ごとに風が変わり、大きな帯の色も変わるツール / 毎回同じツール
-  const tool = (vary: boolean) => `<div id="w" style="width:375px;height:240px;background:#246"></div><button>強く</button><button>弱く</button><button>投げる</button><button>もう一回</button><script>
-var p=0,k=0,winds=["弱い","強い","逆"],cols=["#246","#c63","#3a5"];var b=document.querySelectorAll("button");
+  // 1回目だけ「はじめる」がある・回ごとに風が変わるツール / 毎回同じ風のツール（2回目からは「もう一回」→ 遊ぶ）
+  const tool = (vary: boolean) => `<button id="go">はじめる</button><div id="g" style="display:none"><button>強く</button><button>弱く</button><button>投げる</button><button>もう一回</button></div><script>
+var p=0,k=0,winds=["弱い","強い","逆"];var b=document.querySelectorAll("#g button");
+document.getElementById("go").onclick=function(){this.remove();document.getElementById("g").style.display="block"};
 b[0].onclick=function(){p=3};b[1].onclick=function(){p=1};
-b[2].onclick=function(){var v=p*10+3;setTimeout(function(){window.labScore(v,${vary ? `{round:"風: "+winds[k%3]}` : "{}"})},400)};
-b[3].onclick=function(){p=0;${vary ? `k++;document.getElementById("w").style.background=cols[k%3]` : ""}};</script>`;
-  const vary = await measurePlay(tool(true), { fonts: false }, SKILL_AGAIN);
-  const rr = vary.runs.find((r) => r.rounds)!;
-  assert.deepEqual(rr.rounds!.results.map((x) => x?.round), ["風: 弱い", "風: 強い", "風: 逆"]);
-  assert.ok(rr.rounds!.changes.every((d) => d >= 0.02), `始まりの画面が変わる: ${rr.rounds!.changes}`);
+b[2].onclick=function(){var v=p*10+3;setTimeout(function(){window.labScore(v,{round:"風: "+winds[${vary ? "k%3" : "0"}]})},400)};
+b[3].onclick=function(){p=0;k++};</script>`;
+  const S: MeasureScript = { kind: "skill", mix: [], runs: [{ name: "上手", steps: [click("はじめる"), click("強く"), click("投げる")] as never }, { name: "雑", steps: [click("はじめる"), click("弱く"), click("投げる")] as never }, { name: "失敗", steps: [click("はじめる"), click("投げる")] as never }], again: [click("もう一回"), click("強く"), click("投げる")] as never };
+  const vary = await measurePlay(tool(true), { fonts: false }, S);
+  const rr = vary.runs.find((r) => r.repeat)!;
+  assert.deepEqual(rr.rounds!.results.map((x) => x?.round), ["風: 弱い", "風: 強い", "風: 逆"], "2回目からは again で遊ぶので、1回目だけの「はじめる」で止まらない");
   assert.equal(byKey(vary.checks).repeat, true);
-  assert.deepEqual(vary.runs.filter((r) => !r.rounds).map((r) => r.result?.v), [33, 13, 3, 33], "続けて遊ぶ回は別の画面で遊ぶので、ほかの回に影響しない");
-  const mono = await measurePlay(tool(false), { fonts: false }, SKILL_AGAIN);
+  assert.deepEqual(vary.runs.filter((r) => !r.repeat).map((r) => r.result?.v), [33, 13, 3, 33], "続けて遊ぶ回は別の画面で遊ぶので、ほかの回に影響しない");
+  const mono = await measurePlay(tool(false), { fonts: false }, S);
   assert.equal(byKey(mono.checks).repeat, false);
-  assert.match(mono.issues.join("\n"), /「回ごとに変わる」が足りない: 同じ遊び方（上手）で続けて3回遊んだ。.*2回のうち0回/);
-  // もう一回始める手順が押せないツールは、続けて遊べなかったとして×
-  const noAgain = await measurePlay(tool(true).replace("<button>もう一回</button>", ""), { fonts: false }, SKILL_AGAIN);
+  assert.match(mono.issues.join("\n"), /「回ごとに変わる」が足りない: 同じ遊び方（上手）で続けて3回遊んだ。前の回から条件が変わったのは2回のうち0回/);
+  // 「もう一回」がない・押せない（無効）ツールは、続けて遊べなかったとして×。ほかの項目には混ざらない（PR #556 の ai-review の指摘）
+  const noAgain = await measurePlay(tool(true).replace("<button>もう一回</button>", ""), { fonts: false }, S);
   assert.equal(byKey(noAgain.checks).repeat, false);
-  assert.match(noAgain.checks.find((c) => c.key === "repeat")!.detail, /続けて3回遊べなかった（結果が来たのは1回。もう一回始める手順で、「もう一回」が見つかりませんでした）/);
-  // 「もう一回」が押せない（無効）ツールも×。ほかの項目には混ざらない（PR #556 の ai-review の指摘）
-  const disabled = await measurePlay(tool(true).replace("<button>もう一回</button>", "<button disabled>もう一回</button>"), { fonts: false }, SKILL_AGAIN);
+  assert.match(noAgain.checks.find((c) => c.key === "repeat")!.detail, /続けて3回遊べなかった（結果が来たのは1回。2回目（again の手順）で、「もう一回」が見つかりませんでした）/);
+  const disabled = await measurePlay(tool(true).replace("<button>もう一回</button>", "<button disabled>もう一回</button>"), { fonts: false }, S);
   assert.deepEqual([byKey(disabled.checks).result, byKey(disabled.checks).repeat], [true, false]);
 });
 
@@ -302,7 +302,7 @@ test("版を測って残す: 測る用の台本がない「広がる」のゲー
   const undo = saveMeasureScript(id, SKILL_TOOL, SKILL_AGAIN);
   assert.deepEqual(measureScriptOf(id, SKILL_TOOL), SKILL_AGAIN);
   assert.equal(measureScriptOf(id, SKILL_TOOL + " "), null, "コードが違えば別の台本");
-  const fake = async (_h: string, _e: unknown, _s: unknown, seed: number, o: { index: number; name: string; rounds?: unknown }) => run(o.index, seed, sc(o.index === 2 ? 3 : 30 - o.index * 10, { fail: o.index === 2 }), o.rounds ? { rounds: { results: ["弱", "強", "逆"].map((w) => sc(30, { round: `風: ${w}` })), changes: [0, 0] } } : {});
+  const fake = async (_h: string, _e: unknown, _s: unknown, seed: number, o: { index: number; name: string; rounds?: unknown }) => run(o.index, seed, sc(o.index === 2 ? 3 : 30 - o.index * 10, { fail: o.index === 2 }), o.rounds ? { repeat: true, rounds: { results: ["弱", "強", "逆"].map((w) => sc(30, { round: `風: ${w}` })) } } : {});
   assert.deepEqual(await measureVersion(id, 1, { play: fake as never }), []);
   const saved = versionMeasure(id, 1)!;
   assert.ok(!saved.missing && saved.checks.every((c) => c.ok));

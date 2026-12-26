@@ -17,7 +17,7 @@ export type MeasureKind = "skill" | "luck" | "chill" | "guess";
 export const MEASURE_KINDS: MeasureKind[] = ["skill", "luck", "chill", "guess"];
 export const MEASURE_KIND_LABEL: Record<MeasureKind, string> = { skill: "腕を競う", luck: "運試し", chill: "まったり・集める", guess: "診断・当てる" };
 export type MeasureRun = { name: string; steps: PlayStep[] };
-// again: 結果のあと、同じ画面のまま、もう一回始める手順（腕を競う型は、続けて遊ばせて回ごとに変わるものがあるかを見る）
+// again: 結果のあと、同じ画面のまま、次の回を遊んで結果が出るまでの手順（「もう一回」を押す → 遊ぶ。腕を競う型は、続けて遊ばせて回ごとに変わるものがあるかを見る）
 export type MeasureScript = { kind: MeasureKind; mix: MeasureKind[]; runs: MeasureRun[]; again?: PlayStep[] };
 export const MEASURE_RUNS_MAX = 8;
 // 同じ遊び方を、乱数の種だけ変えて足す回（腕・診断: 運で変わらないか / 運試し・まったり: ちゃんと変わるか）と、1つの版で遊ばせる回の上限
@@ -37,9 +37,9 @@ export const LUCK_WAIT_MAX_MS = 6_000;
 export const LUCK_WAIT_MIN_MS = 500;
 export const SAME_TOLERANCE = 0.01;
 export const SKILL_DISTINCT = 3;
-// くり返しの変化（12/26 に運営者が決めた。#117 は、毎回同じ手順・同じ見た目の繰り返しで単調だった）: 腕を競う型を、同じ画面のまま続けて何回遊ばせるか・回の始まりの画面がどれだけ変われば「変わった」とするか
+// くり返しの変化（12/26 に運営者が決めた。#117 は、毎回同じ手順・同じ見た目の繰り返しで単調だった）: 腕を競う型を、同じ画面のまま続けて何回遊ばせるか
+// 変わったかは、その回の条件（labScore の round）だけで見る（画面の比べ方は、回と関係なく動く演出や、1回目だけの画面を取り違えるため。PR #556 の ai-review の指摘）
 export const REPEAT_ROUNDS = 3;
-export const ROUND_DIFF = 0.02;
 const RESPOND_DIFF = 0.004;
 // 実時間の上限（ツールが止めた時計を待ち続けるなどで返らないときも、公開前の流れを止めない。PR #552 の ai-review の指摘）
 export const RUN_REAL_MS = 90_000;
@@ -65,7 +65,7 @@ export function parseMeasureScript(v: unknown): MeasureScript | string {
   let again: PlayStep[] | undefined;
   if (v.again !== undefined) {
     const parsed = Array.isArray(v.again) ? parsePlayScript({ hook: "m", caption: "m", steps: v.again }, { steps: MEASURE_STEPS_MAX, seconds: MEASURE_SECONDS_MAX }) : null;
-    if (!parsed) return "lab-measure の again（結果のあと、もう一回始める手順）が読めません（click か drag を1つは入れる）";
+    if (!parsed) return "lab-measure の again（結果のあと、次の回を遊んで結果が出るまでの手順）が読めません（click か drag を1つは入れる）";
     again = parsed.steps;
   }
   if (runs.length < RUNS_MIN[v.kind]) return `lab-measure の runs は、${MEASURE_KIND_LABEL[v.kind]}（${v.kind}）なら${RUNS_MIN[v.kind]}つ以上書いてください（結果が分かれるような、違う遊び方）`;
@@ -105,8 +105,8 @@ export function measureAllowed(url: string, method: string, assetUrls: Set<strin
 }
 
 export type Score = { v: number | null; fail: boolean; item?: string; rare?: number; better?: "low"; round?: string; at: number };
-// rounds: 続けて遊ばせた回（くり返しの変化を見る回だけ）。各回の結果と、回の始まりの画面が前の回からどれだけ変わったか
-export type Rounds = { results: (Score | null)[]; changes: number[] };
+// rounds: 続けて遊ばせた回（くり返しの変化を見る回だけ）。各回の結果
+export type Rounds = { results: (Score | null)[] };
 // repeat: 続けて遊ぶ回として遊ばせた（遊ばせ方の印。途中で止まって rounds がなくても、ほかの項目には混ぜない。PR #556 の ai-review の指摘）
 export type RunResult = { index: number; run: string; seed: number; scores: Score[]; result: Score | null; waitMs: number | null; responds: number[]; shared: boolean; rounds?: Rounds; repeat?: boolean; error?: string; skipped?: boolean };
 export type ToolEnv = { data?: unknown[]; fonts?: boolean; images?: ToolImages; files?: ToolFiles };
@@ -244,36 +244,23 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
         if (st.score && (o.kind !== "guess" || st.share)) { await tick(300); break; }
       }
     };
-    // くり返しの変化を見る回は、同じ画面のまま、結果のあと again の手順でもう一回始めて、続けて遊ぶ。回の始まりの画面を撮って比べる
-    const starts: Buffer[] = [];
+    // くり返しの変化を見る回は、1回目を台本の遊び方で、2回目からは again の手順（次の回を遊んで結果が出るまで）で、同じ画面のまま続けて遊ぶ
+    // （2回目からも台本を最初から動かすと、1回目にしかない「はじめる」などで止まるため。PR #556 の ai-review の指摘）
     const results: (Score | null)[] = [];
-    const roundsOf = async (): Promise<Rounds | undefined> => {
-      if (!o.rounds) return undefined;
-      const changes: number[] = [];
-      for (let k = 1; k < starts.length; k++) changes.push(await diffRatio(pg, starts[k - 1], starts[k]));
-      return { results, changes };
-    };
+    const roundsOf = (): Rounds | undefined => (o.rounds ? { results } : undefined);
     const n = o.rounds ? o.rounds.n : 1;
     let last: Pick<RunResult, "scores" | "result" | "waitMs" | "shared"> | null = null;
     for (let k = 0; k < n; k++) {
-      if (k > 0) {
-        for (const s of o.rounds!.again) {
-          const err = await doStep(s, false);
-          if (err) return { ...out, ...(last ?? {}), rounds: await roundsOf(), error: `もう一回始める手順で、${err}` };
-        }
-        await tick(300);
-      }
-      if (o.rounds) starts.push(await shot());
-      for (const s of steps) {
+      for (const s of k === 0 ? steps : o.rounds!.again) {
         const err = await doStep(s, true);
         // 台本を最後まで遊べなかった回は、それまでの数を記録に残すが、結果にはしない（PR #552 の ai-review の指摘）
-        if (err) return { ...out, ...(await collect(pg, out, lastInput, lastPos)), result: null, waitMs: null, shared: false, rounds: await roundsOf(), error: err };
+        if (err) return { ...out, ...(await collect(pg, out, lastInput, lastPos)), result: null, waitMs: null, shared: false, rounds: roundsOf(), error: k === 0 ? err : `${k + 1}回目（again の手順）で、${err}` };
       }
       await waitResult();
       last = await collect(pg, out, lastInput, lastPos, inputStart);
       results.push(last.result);
     }
-    return { ...out, ...last!, ...(o.rounds ? { rounds: await roundsOf() } : {}) };
+    return { ...out, ...last!, ...(o.rounds ? { rounds: roundsOf() } : {}) };
   } catch (e) {
     if (timedOut()) return { ...out, error: "時間内に終わらなかった" };
     // 操作の途中で止まった回（押せないボタンなど）も、それまでに受け取った数は記録に残す。結果にはしない（PR #552 の ai-review の指摘）
@@ -427,21 +414,22 @@ export function judgeMeasure(s: MeasureScript, all: RunResult[]): Check[] {
   return checks;
 }
 
-// くり返しの変化: 同じ画面のまま続けて遊んで、回ごとに、その回の条件（labScore の round）か、回の始まりの画面がはっきり変わるか
+// くり返しの変化: 同じ画面のまま続けて遊んで、回ごとに、その回の条件（labScore の round）が変わるか
 function repeatCheck(s: MeasureScript, r: RunResult | undefined): Check {
   const label = "回ごとに変わる";
-  if (!s.again) return { key: "repeat", label, ok: false, detail: "lab-measure に again（結果のあと、もう一回始める手順）がなく、続けて遊んだときに回ごとに変わるものがあるかを測れなかった" };
+  if (!s.again) return { key: "repeat", label, ok: false, detail: "lab-measure に again（結果のあと、次の回を遊んで結果が出るまでの手順）がなく、続けて遊んだときに回ごとに変わるものがあるかを測れなかった" };
   if (!r) return { key: "repeat", label, ok: null, detail: "続けて遊ばせる回を遊ばせられなかった" };
   // 途中で止まった（押せない「もう一回」など）回は、続けて遊べなかったとして×（PR #556 の ai-review の指摘）
   if (!r.rounds) return { key: "repeat", label, ok: false, detail: `同じ画面のまま続けて${REPEAT_ROUNDS}回遊べなかった${r.error ? `（${r.error}）` : ""}` };
-  const { results, changes } = r.rounds;
+  const { results } = r.rounds;
   const got = results.filter(Boolean).length;
   if (got < REPEAT_ROUNDS) return { key: "repeat", label, ok: false, detail: `同じ画面のまま続けて${REPEAT_ROUNDS}回遊べなかった（結果が来たのは${got}回${r.error ? `。${r.error}` : ""}）` };
-  // 条件（round）での変化は、前の回と今回の両方に条件があって、違うときだけ数える（片方が書かれていなければ、画面の変化だけで見る。PR #556 の ai-review の指摘）
-  const changed = changes.map((d, k) => { const a = results[k]?.round, b = results[k + 1]?.round; return d >= ROUND_DIFF || (!!a && !!b && a !== b); });
+  // 条件（round）での変化は、前の回と今回の両方に条件があって、違うときだけ数える（PR #556 の ai-review の指摘）
+  const missing = results.filter((x) => !x?.round).length;
+  const changed = results.slice(1).map((x, k) => !!x?.round && !!results[k]?.round && x.round !== results[k]!.round);
   const n = changed.filter(Boolean).length;
-  const conds = results.map((x) => x?.round).filter(Boolean);
-  return { key: "repeat", label, ok: n === changed.length, detail: `同じ遊び方（${s.runs[0].name}）で続けて${REPEAT_ROUNDS}回遊んだ。前の回から、その回の条件（labScore の round）か始まりの画面がはっきり変わったのは${changed.length}回のうち${n}回${conds.length ? `（条件: ${conds.join(" → ")}）` : ""}（2回目からも同じ手順・同じ見た目の繰り返しにしない）` };
+  const conds = results.map((x) => x?.round ?? "（なし）");
+  return { key: "repeat", label, ok: missing === 0 && n === changed.length, detail: `同じ遊び方（${s.runs[0].name}）で続けて${REPEAT_ROUNDS}回遊んだ。${missing ? `その回の条件（labScore の round）が書かれていない回が${missing}回あった。` : ""}前の回から条件が変わったのは${changed.length}回のうち${n}回（条件: ${conds.join(" → ")}）（2回目からも同じ手順・同じ見た目の繰り返しにしない）` };
 }
 
 export function measureIssues(r: Pick<MeasureResult, "kind" | "checks">): string[] {
@@ -496,16 +484,16 @@ export function versionMeasure(projectId: number, version: number): (MeasureResu
 export const MEASURE_RULE = `公開の前に、ダッシュボードが本物のブラウザ（スマホの幅 375×812）でツールを何回も遊ばせ、遊びの型ごとの楽しさが成り立っているかを測ります（遊びの物差し）。足りなければ、見た目の直しと一緒に1回だけ直しを頼みます
 - 1回の挑戦の結果が出たら、必ず window.labScore(数, { fail, unit, item, rare, better, round }) を呼ぶ（公開サイトでは何もしない窓口）
   - 数: 腕で変わる結果の数（％・cm・枚数・点）。数のない結果（運試し・まったり・診断）は null でよい
-  - fail: その回が失敗なら true / unit: 単位 / item: 出た物・結果の名前（運試し・まったり・診断は必ず）/ rare: 珍しさ（数）/ better: 小さいほど良いなら "low" / round: その回の条件・お題（例: "鉄板: 熱い・注文: 30cm"。回の番号や記録は入れない）
+  - fail: その回が失敗なら true / unit: 単位 / item: 出た物・結果の名前（運試し・まったり・診断は必ず）/ rare: 珍しさ（数）/ better: 小さいほど良いなら "low" / round: その回の条件・お題（例: "鉄板: 熱い・注文: 30cm"。回の番号や記録は入れない。skill は必ず）
 - ツールの HTML の最後に、測る用の台本を1つ添える（公開するツールからは除かれる）:
   <script type="application/json" id="lab-measure">{"kind":"skill","mix":[],"runs":[{"name":"上手","steps":[...]},{"name":"雑","steps":[...]},{"name":"失敗","steps":[...]}],"again":[...]}</script>
   - kind: 主な遊びの型。skill（腕を競う）/ luck（運試し）/ chill（まったり・集める）/ guess（診断・当てる）。mix: 混ざっている型（記録だけ）
   - runs: 遊び方（${MEASURE_RUNS_MAX}つまで。luck は${runsMax("luck")}つまで）。steps は動画の台本と同じ書き方（click・fill・wait・drag）で、1つ${MEASURE_STEPS_MAX}手順・${MEASURE_SECONDS_MAX}秒まで。1回の挑戦の結果（labScore）が出るところまで書く
-  - again: 結果のあと、同じ画面のまま、もう一回始める手順（「もう一回」を押すなど）。skill は必ず書く（続けて${REPEAT_ROUNDS}回遊ばせる）
+  - again: 結果のあと、同じ画面のまま、次の回を遊んで結果（labScore）が出るまでの手順（「もう一回」を押す → 遊ぶ）。skill は必ず書く（1回目は runs の最初の遊び方、2回目からは again で、続けて${REPEAT_ROUNDS}回遊ばせる）
   - skill と guess は、結果が分かれる違う遊び方を3つ以上（上手・雑・失敗する遊び方 / 違う答え方）。luck と chill は1つ以上でよい（乱数を変えて何回か遊ばせる）
 - 測ること（型ごと）:
   - 全部の型: 結果が出る（最後の操作から${RESULT_WAIT_MS / 1000}秒以内に labScore が来る）
-  - 腕を競う: 遊び方で数が${SKILL_DISTINCT}通り以上に分かれる・同じ遊び方なら乱数を変えても同じ数（ずれ${SAME_TOLERANCE * 100}％まで）・失敗の回かいちばん良い回の半分以下の回がある・最後の操作から結果まで${WAIT_OK_MS / 1000}秒以内・同じ画面のまま続けて${REPEAT_ROUNDS}回遊ぶと、回ごとにその回の条件（round）か始まりの画面がはっきり変わる
+  - 腕を競う: 遊び方で数が${SKILL_DISTINCT}通り以上に分かれる・同じ遊び方なら乱数を変えても同じ数（ずれ${SAME_TOLERANCE * 100}％まで）・失敗の回かいちばん良い回の半分以下の回がある・最後の操作から結果まで${WAIT_OK_MS / 1000}秒以内・同じ画面のまま続けて${REPEAT_ROUNDS}回遊ぶと、回ごとにその回の条件（round）が変わる
   - 運試し: 乱数を変えると結果が変わる・最後の操作から結果まで${LUCK_WAIT_MIN_MS / 1000}〜${LUCK_WAIT_MAX_MS / 1000}秒（期待の時間）
   - まったり・集める: 乱数を変えると出る物が変わる・操作するたびに画面がはっきり変わる・結果まで${WAIT_OK_MS / 1000}秒以内
   - 診断・当てる: 答え方で結果が変わる・結果の一文（labShare）が出る・結果まで${WAIT_OK_MS / 1000}秒以内
