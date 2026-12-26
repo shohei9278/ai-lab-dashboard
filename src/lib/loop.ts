@@ -28,7 +28,7 @@ import { hotIdeaHint } from "./hot";
 import { addEvalSeed, seedSuggestModel, suggestEvalSeed } from "./evalSeeds";
 import { NEED_KINDS, NEEDS_REMIND_DAYS, NEEDS_WAIT_SQL, needsOf, needsProjects, needsToWait, needsWaiting, notReady, type Need } from "./needs";
 import { fixInstruction, pageOnlyIssues } from "./fixText";
-import { AIMS, AIM_KEYS, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
+import { AIMS, AIM_KEYS, CHAMPION_MIN, GACHA_GENRE, GENRES, aimOfIdea, aimWeightsOf, alignIdeaAims, allocateAims, dealAims, ideaGenresFor, isAim, isGachaGenre, pickByAims, pickWithChampion, problemLabel, type Aim, IDEA_MECHANISMS, isIdeaMechanism, type IdeaMechanism } from "./aims";
 import { X_HAND_NOTE, firstChannelAuto, firstChannelMedia } from "./snsApi";
 import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./userWants";
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
@@ -6065,10 +6065,11 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   const placePool = opts.theme || opts.genre || opts.mechanism || opts.seriesOnly ? [] : shuffled(funPlacePlan(spreadSlots.reduce((a, b) => a + b, 0)));
   const placesFor = spreadSlots.map((n) => placePool.splice(0, n));
   if (!practice && placesFor.some((x) => x.length)) logEvent(null, "system", "idea-places", `「広がる」の案に、面白さの置き場を割り当てました: ${placesFor.map((x, i) => (x.length ? `${modelLabel(authors[i])} ${x.map((k) => FUN_PLACES[k].split("（")[0]).join("・")}` : "")).filter(Boolean).join(" / ")}`);
-  // 挑戦枠（challenge.ts。12/12 に運営者が決めた）: 回ごとに順に、1社に空気を決めて「広がる」の案を1つ多く出させる
-  // 「広がる」を作れない回・朝会が「広がる」以外に絞った回と、運営者がテーマ・ジャンル・使う仕組み・ねらいを選んだ回（選んだものとぶつかる）では頼まない
-  const ch = opts.challenge && (firstAim ? firstAim === "spread" : allowed.includes("spread")) && !opts.theme && !opts.genre && !opts.mechanism && !opts.aim && !opts.deepOnly ? challengeOf(authors, challengeRounds()) : null;
-  if (ch && !practice) logEvent(null, "system", "idea-challenge-ask", `挑戦枠: ${modelLabel(ch.author)}に、空気「${ch.mood.label}」の「広がる」の案を1つ頼みます（${ch.pickRound ? "今回は、1社が強く推せば、この案を1件目に選ぶ回です" : "今回は挑戦枠として先に選ぶことはせず、ふだんの選び方でほかの案と同じく点で比べます"}）`);
+  // 挑戦枠（challenge.ts。12/12 に運営者が決めた）: 3社すべてに、社ごとに別の空気で「広がる」の案を1つ多く出させる（12/27 に3社にした）
+  // 「広がる」を作れない回・朝会が「広がる」以外に絞った回と、運営者がテーマ・ジャンル・使う仕組み・「広がる」以外のねらいを選んだ回（選んだものとぶつかる）では頼まない
+  // 「広がる」の在庫を足す回（ねらいが「広がる」）では頼む（12/27。前はねらいを決めた回では頼まなかったので、在庫づくりばかりになってから一度も頼まれていなかった）
+  const ch = opts.challenge && (firstAim ? firstAim === "spread" : allowed.includes("spread")) && !opts.theme && !opts.genre && !opts.mechanism && (!opts.aim || opts.aim === "spread") && !opts.deepOnly ? challengeOf(authors, challengeRounds()) : null;
+  if (ch && !practice) logEvent(null, "system", "idea-challenge-ask", `挑戦枠: ${ch.asks.map((x) => `${modelLabel(x.author)}に空気「${x.mood.label}」`).join("・")}の「広がる」の案を1つずつ頼みます（${ch.pickRound ? "今回は、作者ではない社が強く推せば、どれか1件を1件目に選ぶ回です" : "今回は挑戦枠として先に選ぶことはせず、ふだんの選び方でほかの案と同じく点で比べます"}）`);
   const batchId = `${Date.now()}`;
   const act = `ideas-${batchId}`;
   const title = opts.title ?? (practice ? "アイデア出し（見るだけ）" : "毎日のアイデア出し");
@@ -6084,7 +6085,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
     ...(dealt[ai].length || !exploreAims[ai].length ? [{ author, aims: dealt[ai], explore: false, places: placesFor[ai] }] : []),
     ...(exploreAims[ai].length ? [{ author, aims: exploreAims[ai], explore: true, missing: exploreMissing[ai] }] : []),
   ]);
-  const challengeAsk = ch ? [{ author: ch.author, aims: ["spread"] as Aim[], explore: false, challenge: ch.mood }] : [];
+  const challengeAsk = ch ? ch.asks.map((x) => ({ author: x.author, aims: ["spread"] as Aim[], explore: false, challenge: x.mood })) : [];
   // 話題の投稿と「欲しい」の声は、ここで一度だけ選び、ふつうの枠の各社に同じものを渡す（見るだけのときは、渡した印を付けない）
   const normal = asks.filter((a) => !a.explore);
   // ねらいを決めずに頼む社があれば、投稿をねらいで絞らない
@@ -6129,7 +6130,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   // 既にある案件の一覧も渡し、同じ遊びの案を減点させる（12/6 に運営者が決めた。existingProjectsText）
   const existingList = existingProjectsText() || "（まだなし）";
   const sheet = candidates
-    .map((c) => `【${c.label}】${c.idea.title}（ねらい: ${aimOfIdea(c.idea)}・形: ${c.idea.kind === "tool" ? "tool" : "lp"}${c.idea.genre ? `・ジャンル: ${c.idea.genre}` : ""}${c.idea.fun_place ? `・面白さの置き場: ${FUN_PLACES[c.idea.fun_place]}` : ""}）\n対象: ${c.idea.target}\n${aimOfIdea(c.idea) === "spread" ? "刺さる気持ち" : aimOfIdea(c.idea) === "return" ? "毎日来る動機" : "課題"}: ${c.idea.problem}\n解決策: ${c.idea.solution}\n仮説: ${c.idea.hypothesis}\n需要の時期: ${c.idea.season === "seasonal" ? "季節もの" : c.idea.season === "evergreen" ? "1年中" : "（書かれていない）"}\n最初の届け方: ${c.idea.channel ?? "（書かれていない）"}\n最初の1週間の検証: ${c.idea.first_test ?? "（書かれていない）"}\n説明（案を書いた社が書いた、この案を選んだ理由。既にある案件のシリーズ・作り直しなら、その #番号 と上積み・手当てもここに書かれる）: ${reasonForScore(c.idea.reason)}\n代わりになる既存の無料サービスとの違い: ${c.idea.alternative ?? "（書かれていない）"}${isDeepIdea(c.idea) ? `\nじっくり案件（ふつうの tool の制限を外して作り込む）: ${c.idea.deep}${isStr(c.idea.deep_data) && c.idea.deep_data.trim() ? `\n要るデータ（AIが下書きし、人が確かめてから作る）: ${c.idea.deep_data}` : ""}` : ""}${missingOf(c.idea.missing).length ? `\n足りない仕組み（今ない。作ってから作る）: ${missingOf(c.idea.missing).map((m) => `${m.what}（${m.why}）`).join(" / ")}` : ""}${isDeepIdea(c.idea) && needsOf(c.idea.needs).length ? `\n使う仕組み・要るもの（人が許してから作る）: ${needsOf(c.idea.needs).map((n) => `${NEED_KINDS[n.kind].label}: ${n.what}${n.why ? `（${n.why}）` : ""}`).join(" / ")}` : ""}${wantLine(c.idea.want_id)}`)
+    .map((c) => `【${c.label}】${c.idea.title}（ねらい: ${aimOfIdea(c.idea)}・形: ${c.idea.kind === "tool" ? "tool" : "lp"}${c.idea.genre ? `・ジャンル: ${c.idea.genre}` : ""}${c.idea.fun_place ? `・面白さの置き場: ${FUN_PLACES[c.idea.fun_place]}` : ""}${c.idea.challenge ? `・挑戦枠の空気: ${challengeLabel(c.idea.challenge) ?? c.idea.challenge}` : ""}）\n対象: ${c.idea.target}\n${aimOfIdea(c.idea) === "spread" ? "刺さる気持ち" : aimOfIdea(c.idea) === "return" ? "毎日来る動機" : "課題"}: ${c.idea.problem}\n解決策: ${c.idea.solution}\n仮説: ${c.idea.hypothesis}\n需要の時期: ${c.idea.season === "seasonal" ? "季節もの" : c.idea.season === "evergreen" ? "1年中" : "（書かれていない）"}\n最初の届け方: ${c.idea.channel ?? "（書かれていない）"}\n最初の1週間の検証: ${c.idea.first_test ?? "（書かれていない）"}\n説明（案を書いた社が書いた、この案を選んだ理由。既にある案件のシリーズ・作り直しなら、その #番号 と上積み・手当てもここに書かれる）: ${reasonForScore(c.idea.reason)}\n代わりになる既存の無料サービスとの違い: ${c.idea.alternative ?? "（書かれていない）"}${isDeepIdea(c.idea) ? `\nじっくり案件（ふつうの tool の制限を外して作り込む）: ${c.idea.deep}${isStr(c.idea.deep_data) && c.idea.deep_data.trim() ? `\n要るデータ（AIが下書きし、人が確かめてから作る）: ${c.idea.deep_data}` : ""}` : ""}${missingOf(c.idea.missing).length ? `\n足りない仕組み（今ない。作ってから作る）: ${missingOf(c.idea.missing).map((m) => `${m.what}（${m.why}）`).join(" / ")}` : ""}${isDeepIdea(c.idea) && needsOf(c.idea.needs).length ? `\n使う仕組み・要るもの（人が許してから作る）: ${needsOf(c.idea.needs).map((n) => `${NEED_KINDS[n.kind].label}: ${n.what}${n.why ? `（${n.why}）` : ""}`).join(" / ")}` : ""}${wantLine(c.idea.want_id)}`)
     .join("\n\n");
   // 同じ元の声から出た案は、審査の前に違い（機能・届け先）を1行で並べ、1つに絞るか作り分けるかも答えてもらう（提案箱 #55）
   const groups = sameSourceGroups(candidates.map((c) => ({
@@ -6317,13 +6318,17 @@ ${groups.length ? `同じ元の声から出た案の組（最後に並べたも�
   const chRoom = priorityFirst ? keep >= 2 : keep >= 1;
   const chPick = ch?.pickRound && chRoom ? pickChallenge(list.map((x) => ({ ...x, challenge: !!x.c.idea.challenge })), accept) : null;
   if (ch?.pickRound && keep >= 1 && !practice) {
-    const asked = candidates.find((c) => c.idea.challenge);
+    // 社と空気ごとに、どうなったかを残す（1件目に選んだ・案はあったが選ばなかった・案が出なかった。PR #562 の ai-review の指摘）
+    const each = ch.asks.map((x) => {
+      const got = candidates.filter((c) => c.author === x.author && c.idea.challenge === x.mood.key).sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0];
+      const who = `${modelLabel(x.author)}の空気「${x.mood.label}」`;
+      if (!got) return `${who}: 案が出なかった`;
+      if (chPick && chPick.c === got) return `${who}: 「${got.idea.title}」を1件目に選んだ（作者ではない会社のAIが ${chPick.top}点 / 10点。平均は ${chPick.avg.toFixed(1)}点）`;
+      return `${who}: 「${got.idea.title}」は挑戦枠としては選ばなかった（作者ではない会社のAIの点が、いちばん高くて ${got.top ?? "—"}点）`;
+    });
     logEvent(null, "system", "idea-challenge", !chRoom
-      ? `挑戦枠: 今日の朝会が「${AIMS[firstAim!].label}」に絞ると決めていて、作るのは1件だけなので、挑戦枠としては選びませんでした`
-      : chPick
-      ? `挑戦枠: 空気「${ch.mood.label}」の案「${chPick.c.idea.title}」を、1件目に選びました（作者ではない会社のAIが ${chPick.top}点 / 10点。平均は ${chPick.avg.toFixed(1)}点）`
-      : asked ? `挑戦枠: 空気「${ch.mood.label}」の案「${asked.idea.title}」は、挑戦枠としては選びませんでした（作者ではない会社のAIの点が、いちばん高くて ${asked.top ?? "—"}点で、8点に届かないか、作れる件数の上限などに当たったため。ふだんの選び方では、ほかの案と同じく点で比べます）`
-      : `挑戦枠: 空気「${ch.mood.label}」の案を得られなかったため、ふだんどおり選びます`);
+      ? `挑戦枠: 今日の朝会が「${AIMS[firstAim!].label}」に絞ると決めていて、作るのは1件だけなので、挑戦枠としては選びませんでした（${each.join(" / ")}）`
+      : `挑戦枠: ${chPick ? "1件を1件目に選びました" : `1件目に選べる案はありませんでした（作者ではない会社のAIの点が${CHAMPION_MIN}点に届かないか、作れる件数の上限などに当たったため。ふだんの選び方では、ほかの案と同じく点で比べます）`}。${each.join(" / ")}`);
   }
   const rest = chPick ? list.filter((x) => x.c !== chPick.c) : list;
   const restKeep = chPick ? keep - 1 : keep;

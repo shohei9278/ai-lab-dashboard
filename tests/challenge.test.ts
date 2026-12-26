@@ -1,19 +1,42 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { askIdeas, logEvent } from "../src/lib/loop";
+import { askIdeas, jstToday, logEvent, runSpreadStock } from "../src/lib/loop";
 import { CHALLENGE_MOODS, challengeOf, challengeRounds, challengeText, pickChallenge } from "../src/lib/challenge";
-import { db } from "../src/lib/db";
+import { db, getSettings, saveSettings } from "../src/lib/db";
+import { readFileSync } from "node:fs";
 
-// 挑戦枠（12/12 に運営者が決めた）: 回ごとに順に、1社に空気を決めて「広がる」の案を1つ多く出させ、2回に1回は1件目に選ぶ
+// 挑戦枠（12/12 に運営者が決めた）: 「広がる」の案を空気を決めて1つ多く出させ、2回に1回は1件目に選ぶ。12/27 から3社すべてに頼む
 
-test("挑戦枠: 頼む社・空気・選ぶ回は、挑戦枠を頼んだ回数で順に入れ替わる（日付で回すと、休んだ日の分が飛ばされる。運営者が気づいた）", () => {
+test("挑戦枠: 3社すべてに、社ごとに別の空気で頼む。空気は回と社の順で回り、選ぶ回は1回おき（12/27 に運営者が決めた）", () => {
   const authors = ["a", "b", "c"];
   const rounds = [0, 1, 2, 3].map((n) => challengeOf(authors, n)!);
-  assert.deepEqual(rounds.map((r) => r.author), ["a", "b", "c", "a"]);
+  assert.deepEqual(rounds[0].asks.map((x) => x.author), ["a", "b", "c"]);
   assert.deepEqual(rounds.map((r) => r.pickRound), [true, false, true, false], "最初の回は選ぶ回。そのあと1回おき");
-  assert.equal(new Set(Array.from({ length: 7 }, (_, n) => challengeOf(authors, n)!.mood.key)).size, CHALLENGE_MOODS.length, "7回で全部の空気を回る");
+  for (const r of rounds) assert.equal(new Set(r.asks.map((x) => x.mood.key)).size, 3, "1回の中で空気は重ならない");
+  // 続けて頼めば、全部の空気を回る（8つの空気と3社で、3回で9件 → 全部出る）
+  const seen = new Set(rounds.slice(0, 3).flatMap((r) => r.asks.map((x) => x.mood.key)));
+  assert.equal(seen.size, CHALLENGE_MOODS.length);
   assert.equal(challengeOf([], 0), null);
+});
+
+test("挑戦枠: 空気に「ありえない前提」がある（作品名・キャラクターは出さない）。「広がる」の在庫づくりでも頼む", () => {
+  const m = CHALLENGE_MOODS.find((x) => x.key === "absurd")!;
+  assert.equal(m.label, "ありえない前提");
+  assert.match(m.how, /見た目と手ざわりは本物らしく、本気で作る/);
+  assert.match(m.how, /作品名・キャラクターは出さない/);
+  assert.match(challengeText(m), /空気「ありえない前提」/);
+  const loop = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  assert.match(loop, /\(!opts\.aim \|\| opts\.aim === "spread"\) && !opts\.deepOnly \? challengeOf\(authors, challengeRounds\(\)\)/);
+  assert.match(loop, /const challengeAsk = ch \? ch\.asks\.map/);
+  // 採点の候補一覧（選考のルーティンにも渡る）に、空気を書く
+  assert.match(loop, /・挑戦枠の空気: \$\{challengeLabel\(c\.idea\.challenge\)/);
+});
+
+test("選考のルーティン: 在庫の空きであふれた良い案は、遠慮せず全部推しに出す（12/27 に運営者が決めた）", () => {
+  const sel = readFileSync(new URL("../src/lib/selectRoutine.ts", import.meta.url), "utf8");
+  assert.match(sel, /picks に入らなかったが、作る価値があると見た案は、3社の点で選ばれた案（\$\{ctx\.kept\.join\("・"\)\}）も含めて、遠慮せず全部 oshi に入れる（数の上限なし。picks の件数は在庫の空きで決まるだけなので、あふれた良い案を捨てない/);
+  assert.match(sel, /挑戦枠の案（空気の付いた案）は、尖っていて点が割れやすいので、作る価値があれば特に oshi に入れる/);
 });
 
 test("挑戦枠: 回数は、挑戦枠を頼んだ回を数える（案が出なかった回も数える。PR #398 の ai-review の指摘）", () => {
@@ -63,5 +86,34 @@ test("挑戦枠: 頼んだ回の案にだけ、コードが空気の印を付け
   } finally {
     globalThis.fetch = keep.fetch;
     if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
+  }
+});
+
+test("挑戦枠: 「広がる」の在庫づくりを実際に通すと、挑戦枠の頼みが届く（前は在庫づくりで一度も頼まれていなかった。PR #562 の ai-review の指摘）", async () => {
+  const s = getSettings();
+  const keep = { fetch: globalThis.fetch, openai: process.env.OPENAI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY, gemini: process.env.GEMINI_API_KEY, google: process.env.GOOGLE_API_KEY };
+  // 社は1つ（OpenAI）だけにする。挑戦枠の頼みは、その社に空気を付けて1件届く
+  process.env.OPENAI_API_KEY = "test";
+  delete process.env.ANTHROPIC_API_KEY; delete process.env.GEMINI_API_KEY; delete process.env.GOOGLE_API_KEY;
+  db().pragma("foreign_keys = OFF");
+  try { for (const t of ["events", "approvals", "projects", "select_jobs"]) db().prepare(`DELETE FROM ${t}`).run(); } finally { db().pragma("foreign_keys = ON"); }
+  const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  saveSettings({ spreadStock: 3, spreadPerDay: 2, killSwitch: false, dailyEnabled: true, dailyHour: 9, lastDailyRun: localToday() });
+  const sent: string[] = [];
+  const ideas = [{ title: "x", target: "t", problem: "p", solution: "s", hypothesis: "h", reason: "r", confidence: 0.5, aim: "spread", kind: "tool", genre: "g", deep: "作り込む" }];
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    sent.push(String(init?.body ?? ""));
+    return new Response(JSON.stringify({ id: "r", object: "response", status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify({ ideas }), annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    await runSpreadStock(Date.parse(`${jstToday()}T10:00:00+09:00`));
+    const asks = db().prepare("SELECT message FROM events WHERE kind = 'idea-challenge-ask'").pluck().all() as string[];
+    assert.equal(asks.length, 1, "在庫づくりの1回で、挑戦枠を1回頼む");
+    assert.match(asks[0], /GPT-6\.2 Solに空気「/);
+    assert.ok(sent.some((b) => /この回は挑戦枠: 「広がる」の案を1件だけ、空気「/.test(b)), "AI への頼みに、挑戦枠の文が入る");
+  } finally {
+    globalThis.fetch = keep.fetch;
+    for (const [k, v] of [["OPENAI_API_KEY", keep.openai], ["ANTHROPIC_API_KEY", keep.anthropic], ["GEMINI_API_KEY", keep.gemini], ["GOOGLE_API_KEY", keep.google]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    saveSettings({ spreadStock: s.spreadStock, spreadPerDay: s.spreadPerDay, killSwitch: s.killSwitch, dailyEnabled: s.dailyEnabled, dailyHour: s.dailyHour, lastDailyRun: s.lastDailyRun });
   }
 });
