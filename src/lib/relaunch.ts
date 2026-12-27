@@ -139,7 +139,13 @@ export async function endRelaunch(projectId: number, why: string): Promise<void>
   db().prepare("UPDATE projects SET relaunch_post_at = NULL, relaunched_at = datetime('now') WHERE id = ? AND relaunched_at IS NULL").run(projectId);
   const devId = db().prepare("SELECT MAX(id) FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_valid(payload) AND json_extract(payload, '$.update.trigger') = 'relaunch'").pluck().get(projectId) as number | null;
   if (devId) {
-    const open = db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending' AND (id = ? OR (id > ? AND kind IN ('dev', 'publish'))) ORDER BY id").pluck().all(projectId, devId, devId) as number[];
+    // 閉じるのは、出し直しの開発待ちそのものと、そのあとの最初の判断待ち（作ったものの差し替えの判断。finishHitUpdates と同じ読み方）だけ（同じ作品の別件は閉じない）
+    const first = db().prepare(`SELECT id, status FROM approvals WHERE project_id = ? AND id > ? AND kind IN ('publish', 'dev')
+      AND NOT (kind = 'publish' AND status = 'revised') AND NOT (kind = 'dev' AND status IN ('approved', 'revised')) ORDER BY id LIMIT 1`).get(projectId, devId) as { id: number; status: string } | undefined;
+    const open = [
+      ...((db().prepare("SELECT id FROM approvals WHERE id = ? AND status = 'pending'").pluck().all(devId)) as number[]),
+      ...(first?.status === "pending" ? [first.id] : []),
+    ];
     for (const id of open) {
       try {
         await decide(id, "reject", `出し直しをやめた（${why}）`);

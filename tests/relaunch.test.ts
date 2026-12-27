@@ -187,9 +187,11 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   await startRelaunch(w, "m", "", askWith(IDEA));
   db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ? AND kind = 'dev'").run(w);
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'x', 'r', '{}')").run(w);
+  // 同じ作品の別件の判断待ち（あとからできたもの）は閉じない
+  const other = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'decision', '別件', 'r', '{}')").run(w).lastInsertRowid);
   db().prepare(`UPDATE projects SET relaunch_at = datetime('now', '-${RELAUNCH_GIVE_UP_DAYS} days', '-1 minute') WHERE id = ?`).run(w);
   await relaunchDue({ post, notify: () => undefined });
-  assert.equal(db().prepare("SELECT COUNT(*) FROM approvals WHERE project_id = ? AND status = 'pending'").pluck().get(w), 0);
+  assert.deepEqual(db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending'").pluck().all(w), [other]);
   // あきらめたあとに差し替わっても、出し直しの枠は当てない
   db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ? AND kind = 'dev'").run(s);
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, lp_version, decided_at) VALUES (?, 'publish', 'x', 'r', 'approved', 4, datetime('now'))").run(s);
