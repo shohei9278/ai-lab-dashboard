@@ -189,11 +189,13 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days'), relaunch_post_at = datetime('now', '-2 days') WHERE id = ?").run(f);
   const late = add();
   await startRelaunch(late, "m", "", askWith(IDEA));
-  db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(late);
-  const lateNow = Date.now();
-  assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk: () => false, now: () => lateNow }), 0);
+  // 今日の日本時間18時30分（新作の19時の投稿の前後）に見回ったとする
+  const todayJst = new Date(Date.now() + JST).toISOString().slice(0, 10);
+  const lateNow = jst(todayJst, 18) + 30 * 60_000;
+  db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ?").run(toDbTime(lateNow - 60_000), late);
+  assert.equal(await relaunchDue({ post, notify: () => undefined, now: () => lateNow }), 0);
   assert.equal(getProject(late)!.relaunched_at, null);
-  assert.ok(fromDbTime(getProject(late)!.relaunch_post_at!) >= lateNow);
+  assert.equal(fromDbTime(getProject(late)!.relaunch_post_at!), jst(todayJst, 20));
   assert.match(events(late, "relaunch-scheduled").at(-1)!, /今は出せない時刻/);
   // 前の日の分が残っていても（緊急停止で止めていた など）、今日の予定が入っている別の作品から枠を取らず、次の日に回す
   const old = add();
