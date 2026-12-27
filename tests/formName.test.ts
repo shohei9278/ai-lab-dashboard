@@ -59,7 +59,7 @@ test("見た目の確かめ: いちばん大きく見えるものの作り込み
     assert.deepEqual(gaps, [HERO_GAP]);
     assert.match(sys, /hero: 遊んでいる途中のコマで、背景・空・地面を除いて、画面の中でいちばん大きく見えるもの（主役かどうかは問わず、見かけの大きさで選ぶ。途中で大きく出る景品・道具なども含む）の作り込み/);
     assert.match(BIG_THING_RULE, /開いてすぐの画面と、遊んでいる途中の両方で、大きく見えるもの/);
-    assert.match(sys, /"hero":1\}$/);
+    assert.match(sys, /"hero":1,"medium":"3d","style":"real"\}$/); // 表現と作風も答えさせる（12/27）
     const msg = (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC LIMIT 1").get(id) as { message: string }).message;
     assert.match(msg, /いちばん大きく見えるものの作り込み 1\/3。足りない所があります/);
   } finally {
