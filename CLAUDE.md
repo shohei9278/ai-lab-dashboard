@@ -23,6 +23,8 @@ Next.js の注意（`next dev` が自動で作り、消しても作り直す。N
 - ダッシュボード: `npm run typecheck`、`npm run lint`、`npm test`（来訪者の画面は `npm run test:e2e`）
 - 公開サイト: `cd lp-site && npx tsc --noEmit && npm run lint`
 - 画面が変わるときは、PCとスマホの幅で画面を撮って確かめる
+- push の前（PR を作る前と、指摘を直したあと）に、手元のレビューを回す: `npm run review:local`（説明文をファイルで直しているときは `npm run review:local -- --body <ファイル>`）。CI の ai-review と同じ頼み方で、このMacの Codex（運営者の ChatGPT のプランの枠の GPT）が、コミット済みの差分を見る。結果は画面に出るだけで、PR にはコメントしない。指摘を直すか、直さないなら説明文の「## 直さないと決めたこと」に書いてから push する（CI の ai-review は Gemini で、最後の確かめ。手元を回し忘れても通る。12/27 に運営者が決めた）
+  - Codex はこのMacでの作業にだけ使う。クラウドのルーティンやサーバーには入れない（個人のプランのログインを置かない）。`codex` が見つからない・ログインが切れたときは、運営者に `codex login` を頼む
 - 外から入れたスキル（`.claude/skills`）の出どころは `.claude/skills/SOURCES.md`。更新するときは、取り直した差分を読んでから入れ替える
 
 ## マージの前
