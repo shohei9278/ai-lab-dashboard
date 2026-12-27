@@ -21,10 +21,10 @@ test("日ごとの流入元: 1日ごとに、その日に最初に来た元で1�
   const conv = [{ day: "2026-12-02", version: 2, visitor_id: "b" }, { day: "2026-12-03", version: 2, visitor_id: "c" }, { day: "2026-12-02", version: 2, visitor_id: null }];
   const rows = channelDays(views, conv, posts).sort((x, y) => `${x.day}${x.channel}`.localeCompare(`${y.day}${y.channel}`));
   assert.deepEqual(rows, [
-    { day: "2026-12-02", channel: "other", host: "blog.example.com", visitors: 1, conv: 0 },
-    { day: "2026-12-02", channel: "search", host: "", visitors: 1, conv: 1 },
-    { day: "2026-12-02", channel: "x", host: "", visitors: 1, conv: 0 },
-    { day: "2026-12-03", channel: "search", host: "", visitors: 1, conv: 0 },
+    { day: "2026-12-02", channel: "other", host: "blog.example.com", visitors: 1, conv: 0, kinds: [] },
+    { day: "2026-12-02", channel: "search", host: "", visitors: 1, conv: 1, kinds: [] },
+    { day: "2026-12-02", channel: "x", host: "", visitors: 1, conv: 0, kinds: [] },
+    { day: "2026-12-03", channel: "search", host: "", visitors: 1, conv: 0, kinds: [] },
   ]);
 });
 
@@ -123,4 +123,43 @@ test("計画の材料: 比べる欄でも、ほかのサイトのサイト名は
   const text = channelDaysText(now);
   assert.match(text, /1日平均との差（増えた順）: ほかのサイト（a\.example） 昨日9人・平均0人（\+9） \/ ほかのサイト（そのほか2件） 昨日11人・平均2人（\+9） \/ ほかのサイト（b\.example） 昨日8人・平均0人（\+8） \/ ほかのサイト（c\.example） 昨日7人・平均0人（\+7）/);
   assert.doesNotMatch(text, /d\.example|e\.example/);
+});
+
+// 提案箱 #286: 端末の種類（ua_kind）の内訳を、流入元の日ごとの記録に残し、跳ねて利用がほぼ0の流入元に添える
+test("日ごとの流入元: 端末の種類の内訳を、多い順に上位3つまで残す（その日に最初に来たときの種類。記録のない訪問は数えない）", () => {
+  const views = [
+    ...["a", "b", "c", "d"].map((id) => ({ day: "2026-12-22", version: 1, visitor_id: id, source: "index", ua_kind: "linux-chrome" })),
+    { day: "2026-12-22", version: 1, visitor_id: "a", source: "index", ua_kind: "ios-safari" }, // 同じ日の2回目は数えない
+    { day: "2026-12-22", version: 1, visitor_id: "e", source: "index", ua_kind: "ios-safari" },
+    { day: "2026-12-22", version: 1, visitor_id: "f", source: "index", ua_kind: "android-chrome" },
+    { day: "2026-12-22", version: 1, visitor_id: "g", source: "index", ua_kind: "mac-safari" },
+    { day: "2026-12-22", version: 1, visitor_id: "h", source: "index" },
+  ];
+  const [row] = channelDays(views, [], posts);
+  assert.equal(row.visitors, 8);
+  assert.deepEqual(row.kinds, [["linux-chrome", 4], ["android-chrome", 1], ["ios-safari", 1]]);
+});
+
+test("計画の材料: 跳ねて利用・登録が1割未満の流入元には、端末の内訳を添える。跳ねていない・利用がある流入元には添えない", () => {
+  const now = Date.parse("2026-02-15T03:00:00Z");
+  const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
+  const a = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, demo) VALUES ('端末', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 0)").run().lastInsertRowid);
+  const b = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, demo) VALUES ('端末2', 't', 'p', 's', 'h', 'r', 'live', 'claude', 'tool', 0)").run().lastInsertRowid);
+  const ins = db().prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv, kinds) VALUES (?, ?, ?, ?, ?, ?, ?)");
+  for (let back = 2; back <= 8; back++) {
+    ins.run(a, day(back), "index", "", 5, 1, null);
+    ins.run(a, day(back), "search", "", 4, 1, null);
+    ins.run(a, day(back), "x", "", 2, 0, null);
+  }
+  // 一覧: 2つの案件で合わせて74人・利用0。端末は案件をまたいで足す
+  ins.run(a, day(1), "index", "", 40, 0, JSON.stringify([["linux-chrome", 38], ["ios-safari", 2]]));
+  ins.run(b, day(1), "index", "", 34, 0, JSON.stringify([["linux-chrome", 32], ["ios-safari", 1], ["android-chrome", 1]]));
+  // 検索: 跳ねたが利用がある
+  ins.run(a, day(1), "search", "", 20, 5, JSON.stringify([["ios-safari", 20]]));
+  // X: 跳ねていない
+  ins.run(a, day(1), "x", "", 2, 0, JSON.stringify([["linux-chrome", 2]]));
+  const text = channelDaysText(now);
+  assert.match(text, /公開サイトの一覧 昨日74人・平均5人（\+69）［利用・登録0人・端末: linux-chrome 70・ios-safari 3・android-chrome 1］/);
+  assert.match(text, /検索 昨日20人・平均4人（\+16） \//);
+  assert.match(text, /X 昨日2人・平均2人（\+0）$/m);
 });

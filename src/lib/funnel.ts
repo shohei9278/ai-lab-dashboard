@@ -1,7 +1,7 @@
 import { db, type ProjectRow } from "./db";
 import { logEvent, projectTotals } from "./loop";
 import { notifyHuman } from "./liveNotify";
-import { CHANNEL_LABEL, channelSteps, maskChannels, type ChannelKey, type ChannelRow } from "./channels";
+import { CHANNEL_LABEL, channelSteps, maskChannels, topKinds, type ChannelKey, type ChannelRow } from "./channels";
 import { jstDay } from "./sns";
 import { PLAY_TIME_MARKS, RESULT_MARKS, depthValueOk } from "../../lp-site/src/lp/playDepth";
 import { parseToolError } from "../../lp-site/src/lp/toolErrors";
@@ -301,27 +301,48 @@ export function channelDayLine(day: string): string {
 // 訪問のあった案件・日（昨日と前の7日）に、1つでも流入元の記録がないときは、比べられないとする（取り込みの前の日・一部だけ取り込まれた日など。欠けた分を0人として比べないため）
 // ほかのサイトは、日ごとの内訳と同じく、サイト名を出すのは上位3件まで（残りは1行にまとめる）
 const COMPARE_ROWS = 6;
-type CompareRow = { label: string; y: number; avg: number };
+// 跳ねた流入元（昨日が前の7日平均の SPIKE_RATIO 倍以上）で、利用・登録が訪問の LOW_CONV 未満なら、端末の種類の内訳を添える（提案箱 #286）
+// 1種類の端末に偏り利用がほぼ0なら、人でない読み込み（ボット・下見の読み込み）の疑いを、計画のAIが見分けられるようにする
+const LOW_CONV = 0.1;
+type CompareRow = { label: string; y: number; avg: number; conv: number; kinds: Map<string, number> };
+const addKinds = (to: Map<string, number>, json: string | null) => {
+  if (!json) return;
+  try {
+    for (const [k, n] of JSON.parse(json) as [string, number][]) if (typeof k === "string" && typeof n === "number") to.set(k, (to.get(k) ?? 0) + n);
+  } catch { /* 壊れた記録は内訳に入れない */ }
+};
 export function channelCompareLine(now = Date.now()): string | null {
   const day = (back: number) => jstDay(new Date(now - back * 86_400_000));
   if (missingChannelDays(day(8), day(1)) > 0) return null;
   const q = db().prepare(
-    "SELECT d.channel, d.host, SUM(d.visitors) AS v FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day >= ? AND d.day <= ? GROUP BY d.channel, d.host",
+    "SELECT d.channel, d.host, SUM(d.visitors) AS v, SUM(d.conv) AS c FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day >= ? AND d.day <= ? GROUP BY d.channel, d.host",
   );
-  const yRows = q.all(day(1), day(1)) as { channel: ChannelKey; host: string; v: number }[];
+  const yRows = q.all(day(1), day(1)) as { channel: ChannelKey; host: string; v: number; c: number }[];
   const bRows = q.all(day(8), day(2)) as { channel: ChannelKey; host: string; v: number }[];
   if (!yRows.length) return null;
+  const kRows = db().prepare(
+    "SELECT d.channel, d.host, d.kinds FROM lp_channel_days d JOIN projects p ON p.id = d.project_id WHERE p.demo = 0 AND d.day = ? AND d.kinds IS NOT NULL",
+  ).all(day(1)) as { channel: ChannelKey; host: string; kinds: string }[];
   const rows = new Map<string, CompareRow & { other: boolean }>();
   const row = (r: { channel: ChannelKey; host: string }) => {
     const id = `${r.channel}|${r.host}`;
-    const cur = rows.get(id) ?? { label: r.channel === "other" ? `ほかのサイト（${r.host}）` : CHANNEL_LABEL[r.channel], y: 0, avg: 0, other: r.channel === "other" };
+    const cur = rows.get(id) ?? { label: r.channel === "other" ? `ほかのサイト（${r.host}）` : CHANNEL_LABEL[r.channel], y: 0, avg: 0, conv: 0, kinds: new Map<string, number>(), other: r.channel === "other" };
     rows.set(id, cur);
     return cur;
   };
-  for (const r of yRows) row(r).y += r.v;
+  for (const r of yRows) {
+    const cur = row(r);
+    cur.y += r.v;
+    cur.conv += r.c;
+  }
   for (const r of bRows) row(r).avg += r.v / 7;
+  for (const r of kRows) addKinds(row(r).kinds, r.kinds);
   const byGain = (a: CompareRow, b: CompareRow) => b.y - b.avg - (a.y - a.avg) || a.label.localeCompare(b.label);
-  const sum = (label: string, rs: CompareRow[]): CompareRow => ({ label, y: rs.reduce((n, r) => n + r.y, 0), avg: rs.reduce((n, r) => n + r.avg, 0) });
+  const sum = (label: string, rs: CompareRow[]): CompareRow => {
+    const kinds = new Map<string, number>();
+    for (const r of rs) for (const [k, n] of r.kinds) kinds.set(k, (kinds.get(k) ?? 0) + n);
+    return { label, y: rs.reduce((n, r) => n + r.y, 0), avg: rs.reduce((n, r) => n + r.avg, 0), conv: rs.reduce((n, r) => n + r.conv, 0), kinds };
+  };
   const all = [...rows.values()];
   const others = all.filter((r) => r.other).sort(byGain);
   const restOthers = others.slice(OTHER_HOSTS);
@@ -331,7 +352,9 @@ export function channelCompareLine(now = Date.now()): string | null {
   const round = (n: number) => Math.round(n * 10) / 10;
   const fmt = (r: CompareRow) => {
     const d = round(r.y - r.avg);
-    return `${r.label} 昨日${r.y}人・平均${round(r.avg)}人（${d >= 0 ? "+" : ""}${d}）`;
+    const spiked = r.y > 0 && r.y >= r.avg * SPIKE_RATIO && r.conv < r.y * LOW_CONV && r.kinds.size > 0;
+    const kinds = spiked ? `［利用・登録${r.conv}人・端末: ${topKinds(r.kinds).map(([k, n]) => `${k} ${n}`).join("・")}］` : "";
+    return `${r.label} 昨日${r.y}人・平均${round(r.avg)}人（${d >= 0 ? "+" : ""}${d}）${kinds}`;
   };
   const parts = sorted.slice(0, COMPARE_ROWS).map(fmt);
   const rest = sorted.slice(COMPARE_ROWS);

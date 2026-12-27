@@ -10,7 +10,7 @@ export const CHANNEL_LABEL: Record<ChannelKey, string> = {
   meta: "Facebook・Instagram", site: "公開サイトの中", direct: "直接・不明", other: "ほかのサイト",
 };
 
-export type View = { version: number; visitor_id: string; source?: string | null; referrer?: string | null };
+export type View = { version: number; visitor_id: string; source?: string | null; referrer?: string | null; ua_kind?: string | null };
 export type Event = { version: number; visitor_id: string; name?: string; detail?: string };
 export type Conv = { version: number; visitor_id?: string | null };
 export type ChannelStep = { key: string; label: string };
@@ -81,25 +81,30 @@ export function channelStats(views: View[], events: Event[], conv: Conv[], postP
 
 // 日ごと・流入元ごとの訪問者と、その日に利用・登録した人（提案箱 #155。毎日の計画で、跳ねた日にどこから来たかを見分けるため）
 // 1人の流入元は、その日に最初に来たときのもの（版はまたいで数える）。views は来た順に渡すこと
-export type ChannelDay = { day: string; channel: ChannelKey; host: string; visitors: number; conv: number };
+// kinds: 端末の種類（lp_views.ua_kind。lp-site の botUa.ts の uaKind）の内訳。多い順に上位 KIND_TOP 件と人数。種類の記録がない訪問は数えない（提案箱 #286。人でない読み込みを見分けるため）
+export const KIND_TOP = 3;
+export type ChannelDay = { day: string; channel: ChannelKey; host: string; visitors: number; conv: number; kinds: [string, number][] };
+export const topKinds = (counts: Map<string, number>, n = KIND_TOP): [string, number][] =>
+  [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, n);
 export function channelDays(views: (View & { day: string })[], conv: (Conv & { day: string })[], postPlatform: Map<string, string>, siteHost?: string | null): ChannelDay[] {
-  const first = new Map<string, { key: ChannelKey; host?: string }>();
+  const first = new Map<string, { key: ChannelKey; host?: string; kind?: string | null }>();
   for (const v of views) {
     const k = `${v.day}|${v.visitor_id}`;
-    if (!first.has(k)) first.set(k, channelOf(v, postPlatform, siteHost));
+    if (!first.has(k)) first.set(k, { ...channelOf(v, postPlatform, siteHost), kind: v.ua_kind });
   }
   const converted = new Set(conv.filter((c) => c.visitor_id).map((c) => `${c.day}|${c.visitor_id}`));
-  const rows = new Map<string, ChannelDay>();
+  const rows = new Map<string, ChannelDay & { counts: Map<string, number> }>();
   for (const [k, ch] of first) {
     const day = k.slice(0, k.indexOf("|"));
     const host = ch.key === "other" ? ch.host ?? "" : "";
     const id = `${day}|${ch.key}|${host}`;
-    const row = rows.get(id) ?? { day, channel: ch.key, host, visitors: 0, conv: 0 };
+    const row = rows.get(id) ?? { day, channel: ch.key, host, visitors: 0, conv: 0, kinds: [], counts: new Map<string, number>() };
     row.visitors++;
     if (converted.has(k)) row.conv++;
+    if (ch.kind) row.counts.set(ch.kind, (row.counts.get(ch.kind) ?? 0) + 1);
     rows.set(id, row);
   }
-  return [...rows.values()];
+  return [...rows.values()].map(({ counts, ...r }) => ({ ...r, kinds: topKinds(counts) }));
 }
 
 // 来訪者には、ほかのサイトの名前を出さずに1行にまとめる（個人のサイトの名前が出ないように）

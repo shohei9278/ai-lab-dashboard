@@ -232,9 +232,9 @@ export async function closeLp(p: ProjectRow) {
 }
 
 // Supabase は1回に最大1000行しか返さないので、全部そろうまで続けて取る
-type Row = { version: number; day: string; visitor_id: string; kind?: string; source?: string | null; referrer?: string | null; inapp?: string | null; name?: string; detail?: string };
+type Row = { version: number; day: string; visitor_id: string; kind?: string; source?: string | null; referrer?: string | null; inapp?: string | null; ua_kind?: string | null; name?: string; detail?: string };
 const COLUMNS = {
-  lp_views: "version, day, visitor_id, source, referrer, inapp", signups: "version, day, visitor_id", tool_events: "version, day, visitor_id, kind",
+  lp_views: "version, day, visitor_id, source, referrer, inapp, ua_kind", signups: "version, day, visitor_id", tool_events: "version, day, visitor_id, kind",
   lp_events: "version, day, visitor_id, name, detail",
 } as const;
 
@@ -250,6 +250,8 @@ async function fetchAll(table: keyof typeof COLUMNS, slug: string, columns: stri
       ({ data, error } = await get());
     }
     if (error) {
+      // 端末の種類（ua_kind 列）を Supabase に追加する前でも、ほかの列は取り込む（提案箱 #286）
+      if (table === "lp_views" && columns.includes("ua_kind") && /ua_kind/.test(error.message)) return fetchAll(table, slug, "version, day, visitor_id, source, referrer, inapp");
       // アプリの中のブラウザの計測（inapp 列）を Supabase に追加する前でも、ほかの列は取り込む（提案箱 #108）
       if (table === "lp_views" && columns.includes("inapp") && /inapp/.test(error.message)) return fetchAll(table, slug, "version, day, visitor_id, source, referrer");
       // 投稿ごとの計測（source 列）を Supabase に追加する前でも、訪問は数えられるようにする
@@ -437,8 +439,8 @@ function syncChannels(p: ProjectRow, views: Row[], events: Row[], conv: Row[]) {
     const ins = conn.prepare("INSERT INTO lp_channels (project_id, version, data) VALUES (?, ?, ?)");
     for (const [version, rows] of stats) ins.run(p.id, version, JSON.stringify(rows));
     conn.prepare("DELETE FROM lp_channel_days WHERE project_id = ?").run(p.id);
-    const insDay = conn.prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, ?, ?, ?, ?)");
-    for (const r of days) insDay.run(p.id, r.day, r.channel, r.host, r.visitors, r.conv);
+    const insDay = conn.prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv, kinds) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    for (const r of days) insDay.run(p.id, r.day, r.channel, r.host, r.visitors, r.conv, r.kinds.length ? JSON.stringify(r.kinds) : null);
   })();
 }
 
