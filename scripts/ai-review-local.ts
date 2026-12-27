@@ -28,7 +28,8 @@ export function localPrompt(instructions: string, input: string): string {
 }
 
 // レビュー専用の Codex の置き場
-export const REVIEW_HOME = process.env.AI_REVIEW_CODEX_HOME || path.join(os.homedir(), ".codex-review");
+// レビュー専用の Codex の置き場（場所は変えられないようにする。ふだんの ~/.codex を指して、共用の設定を書き換えないように）
+export const REVIEW_HOME = path.join(os.homedir(), ".codex-review");
 // 止める道具（コマンド・JavaScript の実行・ブラウザ・画面操作・アプリ・プラグイン・画像を見る・ほかのエージェント・フック）
 export const DISABLED_FEATURES = ["shell_tool", "unified_exec", "code_mode_host", "apps", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "plugins", "remote_plugin", "multi_agent", "view_image", "hooks"];
 // 置き場の設定（毎回この中身で書き直す。MCP・プラグインを持たせない）
@@ -46,8 +47,10 @@ export function codexArgs(model: string, dir: string, out: string): string[] {
 
 // Codex に渡す環境変数（親の秘密の値や、元のフォルダの場所（PWD・INIT_CWD）を渡さない）
 // （このリポジトリの型では NODE_ENV が必ずある形なので、型だけ合わせる。NODE_ENV は渡さない）
-export function codexEnv(home = REVIEW_HOME): NodeJS.ProcessEnv {
-  return { HOME: os.homedir(), PATH: process.env.PATH ?? "", CODEX_HOME: home } as unknown as NodeJS.ProcessEnv;
+// PATH からは、npm が足すこのリポジトリの node_modules/.bin を外す（元のフォルダの場所を渡さない）
+export function codexEnv(home = REVIEW_HOME, pathEnv = process.env.PATH ?? ""): NodeJS.ProcessEnv {
+  const PATH = pathEnv.split(path.delimiter).filter((p) => p && !p.split(path.sep).includes("node_modules")).join(path.delimiter);
+  return { HOME: os.homedir(), PATH, CODEX_HOME: home } as unknown as NodeJS.ProcessEnv;
 }
 
 // --name 値。付いていなければ undefined、付いているのに値がなければ止める（指定の間違いのまま、古い説明文や既定の比べる元で見ないように）
@@ -81,18 +84,43 @@ function currentPr(): { body?: string; comments: PrComment[] } {
   }
 }
 
+// 置き場の設定を書き直す。置き場やその設定がリンク（ほかの場所の書き換え）・ふだんの ~/.codex と同じ場所・この仕組みが書いていない設定なら、書かずに理由を返す
+export function prepareHome(home: string): string {
+  const mine = "ai-lab の手元のレビュー専用";
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (fs.lstatSync(home).isSymbolicLink()) return `${home} がリンクなので、使いません`;
+  const real = fs.realpathSync(home);
+  for (const other of [path.join(os.homedir(), ".codex"), process.env.CODEX_HOME].filter((x): x is string => !!x)) {
+    if (fs.existsSync(other) && fs.realpathSync(other) === real) return `${home} がふだんの Codex の置き場（${other}）と同じなので、使いません`;
+  }
+  const file = path.join(home, "config.toml");
+  if (fs.existsSync(file)) {
+    if (fs.lstatSync(file).isSymbolicLink()) return `${file} がリンクなので、書き換えません`;
+    if (!fs.readFileSync(file, "utf8").includes(mine)) return `${file} は、この仕組みが書いた設定ではないので、書き換えません（中身を確かめて、要らなければ消してください）`;
+  }
+  // 一時のファイルに書いてから置き換える（書きかけの設定を読ませない）
+  const tmp = path.join(home, `config.toml.${process.pid}.tmp`);
+  fs.writeFileSync(tmp, REVIEW_CONFIG, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return "";
+}
+
 function main(): number {
   if (spawnSync("codex", ["--version"], { stdio: "ignore" }).status !== 0) {
     console.error("codex が見つかりません。`npm install -g @openai/codex` で入れてください");
     return 2;
   }
-  fs.mkdirSync(REVIEW_HOME, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(REVIEW_HOME, "config.toml"), REVIEW_CONFIG);
+  const why = prepareHome(REVIEW_HOME);
+  if (why) {
+    console.error(why);
+    return 2;
+  }
   if (spawnSync("codex", ["login", "status"], { stdio: "ignore", env: codexEnv() }).status !== 0) {
     console.error(`レビュー専用の置き場（${REVIEW_HOME}）にログインしていません。運営者に、ターミナルで次を打ってもらってください:\nCODEX_HOME=${REVIEW_HOME} codex login`);
     return 2;
   }
-  if (git(["status", "--porcelain"]).trim()) {
+  // まだ git add していない新しいファイルも、git の設定によらず数える
+  if (git(["status", "--porcelain", "--untracked-files=normal"]).trim()) {
     console.error("コミットしていない変更があります。見るのはプッシュするもの（コミット済み）なので、先にコミットしてください");
     return 2;
   }

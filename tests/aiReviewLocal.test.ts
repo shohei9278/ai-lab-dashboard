@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { arg, codexArgs, codexEnv, DISABLED_FEATURES, LOCAL_MODEL, localPrompt, REVIEW_CONFIG } from "../scripts/ai-review-local";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { arg, codexArgs, codexEnv, DISABLED_FEATURES, LOCAL_MODEL, localPrompt, prepareHome, REVIEW_CONFIG } from "../scripts/ai-review-local";
 import { REVIEW_MODEL, reviewInstructions } from "../scripts/ai-review-core";
 
 test("手元のレビュー: CI と同じ頼み方で、道具を持たせない Codex に、専用の置き場と空のフォルダから頼む（12/27）", () => {
@@ -27,6 +30,8 @@ test("手元のレビュー: CI と同じ頼み方で、道具を持たせない
   // 環境変数は HOME・PATH・CODEX_HOME だけ（親の秘密の値や元のフォルダの場所を渡さない）
   assert.deepEqual(Object.keys(codexEnv("/tmp/home")).sort(), ["CODEX_HOME", "HOME", "PATH"]);
   assert.equal(codexEnv("/tmp/home").CODEX_HOME, "/tmp/home");
+  // npm が足すこのリポジトリの node_modules/.bin は PATH から外す（元のフォルダの場所を渡さない）
+  assert.equal(codexEnv("/tmp/home", ["/repo/x/node_modules/.bin", "/usr/bin", "/opt/node_modules/.bin", "/bin"].join(path.delimiter)).PATH, ["/usr/bin", "/bin"].join(path.delimiter));
   // 頼む文は、CI と同じ指示のあとに材料を付け、JSON だけで答えさせる
   const instructions = reviewInstructions({ autoPr: false, withHistory: false, decided: false });
   const p = localPrompt(instructions, "差分:\ndiff --git a/x b/x");
@@ -38,4 +43,40 @@ test("手元のレビュー: CI と同じ頼み方で、道具を持たせない
   assert.equal(arg(["x"], "--body"), undefined);
   assert.throws(() => arg(["x", "--body"], "--body"), /--body のあとに値がありません/);
   assert.throws(() => arg(["x", "--body", "--base", "main"], "--body"), /--body のあとに値がありません/);
+});
+
+test("手元のレビュー: 置き場の設定は、この仕組みが書いたものだけを書き直す（ふだんの Codex の設定やリンクの先を書き換えない）", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "review-home-"));
+  try {
+    // はじめては作り、2回目も書き直せる
+    const home = path.join(root, "home");
+    assert.equal(prepareHome(home), "");
+    assert.equal(fs.readFileSync(path.join(home, "config.toml"), "utf8"), REVIEW_CONFIG);
+    assert.equal(prepareHome(home), "");
+    // この仕組みが書いていない設定（ChatGPT のアプリの MCP など）があれば、書き換えずに止める
+    const other = path.join(root, "other");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, "config.toml"), "[mcp_servers.node_repl]\n");
+    assert.match(prepareHome(other), /この仕組みが書いた設定ではない/);
+    assert.equal(fs.readFileSync(path.join(other, "config.toml"), "utf8"), "[mcp_servers.node_repl]\n");
+    // 設定がリンクなら、リンクの先を書き換えない
+    const linked = path.join(root, "linked");
+    fs.mkdirSync(linked);
+    fs.symlinkSync(path.join(other, "config.toml"), path.join(linked, "config.toml"));
+    assert.match(prepareHome(linked), /リンクなので/);
+    // 置き場そのものがリンクなら使わない
+    fs.symlinkSync(home, path.join(root, "homelink"));
+    assert.match(prepareHome(path.join(root, "homelink")), /リンクなので/);
+    // ふだんの Codex の置き場（CODEX_HOME）と同じ場所なら使わない
+    const saved = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = home;
+    try {
+      assert.match(prepareHome(home), /ふだんの Codex の置き場/);
+    } finally {
+      if (saved === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = saved;
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
