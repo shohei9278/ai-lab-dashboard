@@ -104,8 +104,11 @@ function urlAt(text: string, i: number, hosts: Map<number, boolean>, limit = tex
   return { url: u, end: j };
 }
 // j から始まる URL を、上と同じ規則で切り出したとき、ホストがあるか（先読み）。
-// ホストは「https:」のあとの / \ を読み飛ばした所から、次の / \ ? # までで決まるので、そこまで読めば足りる（そこまで止まらずに読めたら、その区切りまでを見る）。
+// ホストは「https:」のあとの / \ を読み飛ばした所から、次の / \ ? # までで決まるので、そこまで読めば足りる。
 // new URL は「https:///b.example」のような余分なスラッシュも読み飛ばしてホストを取るので、先読みも同じに読み飛ばす（PR #563 の ai-review の指摘（4回目））
+// ただし、本体は切り出したあと末尾の記号（? も含む）を削るので、区切りから先が削られうる記号だけなら、削りがホストまで届くことがある
+// （例: https://b.example:8443!?” → https://b.example:8443）。そこで、区切りから先の削られうる記号の並びを越えて、削られない文字を1つ読めるまで読む。
+// 読めたら削りはそこで止まるので、区切りまでの URL でホストを見る。途中で止まったら、本体と同じに切り出して削った URL で見る（PR #563 の ai-review の指摘（5回目））
 // 結果は hosts に覚える。PR #563 の ai-review の指摘（2回目・3回目）: 先読みのたびに後ろを全部切り出し直すと、引用符・括弧のあとにホストのない URL が
 // 続いたとき、候補の数に対して指数的（覚えても長さの2乗）に遅くなり、呼び出しも深くなって例外で終わっていた
 function hostAt(text: string, j: number, hosts: Map<number, boolean>): boolean {
@@ -114,8 +117,12 @@ function hostAt(text: string, j: number, hosts: Map<number, boolean>): boolean {
   let a = text.indexOf(":", j) + 1;
   while (a < text.length && /[/\\]/.test(text[a])) a++;
   while (a < text.length && !/[/\\?#]/.test(text[a])) a++;
-  const { url, end } = urlAt(text, j, hosts, a);
-  const host = hasHost(a < text.length && end === a ? text.slice(j, a + 1) : url);
+  // 削られうる記号（末尾の句読点・開き括弧・引用符）を越えた、最初の削られない文字の位置
+  let b = a;
+  while (b < text.length && /[.,;:!?(（'’‘“]/.test(text[b])) b++;
+  const limit = Math.min(b + 1, text.length);
+  const { url, end } = urlAt(text, j, hosts, limit);
+  const host = hasHost(b < text.length && end === limit ? text.slice(j, a + 1) : url);
   hosts.set(j, host);
   return host;
 }
