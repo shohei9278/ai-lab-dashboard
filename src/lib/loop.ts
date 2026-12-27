@@ -58,7 +58,7 @@ import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineF
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
-import { relaunchPosted, relaunchWaiting, startRelaunch } from "./relaunch";
+import { pastSpreadMid, relaunchPosted, relaunchWaiting, startRelaunch } from "./relaunch";
 import { LOOK_MEDIUMS, LOOK_STYLES } from "./lookScores";
 import { BOTTLENECK_LABEL, finishRoutineImprove, reshiftTodayTasks, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing, type MissingNeed } from "./explore";
@@ -5159,6 +5159,31 @@ export async function maybeAutoJudge(projectId: number) {
   // 訪問が少なく判断できないときは、お休みにせず撤退にする（外れとは数えない。12/20 に運営者が決めた。withdrawSpread）
   // 集客に出てから SPREAD_MAX_LIVE_DAYS 日たっても当たりの線に届かなければ、判断で起点が新しくなっていても撤退にする（12/20 に運営者が決めた）
   if (p.aim === "spread" && !p.growth_phase) {
+    // 前に「当たらないがよく遊ばれた」（spread-mid）と判定され、まだ出し直しを使っていない作品は、そのあとの判定で訪問が少なくても（宣伝を止めていて人が来ない）、
+    // 前の判定の数字で出し直しに進む（12/27 に運営者が決めた。#107 は12/24 に「集客を見直す」となったあと投稿が出ず、次の判定は訪問が下限に届かずに延ばし→撤退になるところで、
+    // 出し直しのきっかけに入らなかった）。始められなかった（AI が考えられなかった）ときは、今までどおりの流れに戻す
+    // carryTried: この判定で、前の判定の数字で出し直しを試したか（AI が考えられなかったときに、同じ判定の中でもう一度聞かないように）
+    let carryTried = false;
+    const relaunchCarry = async (): Promise<boolean> => {
+      if (p.relaunch_at || !s.hitUpdate || s.killSwitch || p.kind !== "tool" || !p.public_slug) return false;
+      const past = pastSpreadMid(projectId);
+      if (!past) return false;
+      carryTried = true;
+      const why = `${past}（前の判定でよく遊ばれ、そのあとの判定で当たりの線に届かなかったので、前の判定の数字で出し直す）`;
+      const r = await startRelaunch(projectId, why, spreadPlayNote(p));
+      if (r.kind === "started") {
+        logEvent(projectId, "system", "spread-mid", `前の判定で、当たらないがよく遊ばれたので、大きめの更新を足して出し直します（${past.slice(0, 200)}）`);
+        return true;
+      }
+      if (r.kind === "busy") return true;
+      if (r.kind === "skipped") {
+        // 前の判定は、訪問が判定に要る数に届いたうえで当たらなかった（spread-mid）ので、外れとして数える（ねらい・ジャンルの成績のため。PR #571 の ai-review の指摘）
+        db().prepare("UPDATE projects SET spread_hit = 0 WHERE id = ?").run(projectId);
+        await concludeOrAsk(projectId, `${past}。大きめの更新を足して出し直す案もなかった（${r.why}）`, spreadPlayNote(p), "ai");
+        return true;
+      }
+      return false;
+    };
     // 朝会が始めた試しが開いている間は、試しの判定日時（延ばしたあとも）が過ぎるまで判定しない
     // （提案箱 #105。試しを始めた日に、投稿の効果が出る前の数字で集客お休みになり、試しの答えも宣伝も失われたため）
     const trialOpen = openTrialJudgeAtMs(projectId) > Date.now();
@@ -5175,6 +5200,8 @@ export async function maybeAutoJudge(projectId: number) {
     const overdue = trialOpen ? null : spreadOverdueDays(p);
     const life = overdue === null ? null : spreadLiveResult(p, s);
     if (overdue !== null && life && !life.hit) {
+      // 集客の期限で撤退にする前に、前の判定でよく遊ばれていた作品は出し直す
+      if (await relaunchCarry()) return true;
       // 訪問が判定に要る数に届いていれば外れ、届いていなければ外れとは数えない（ねらい・ジャンルの成績をゆがめないように）
       db().prepare("UPDATE projects SET spread_hit = ? WHERE id = ?").run(life.visits >= s.spreadMinVisits ? 0 : null, projectId);
       const rateLine = spreadRateHits(s) ? `か、訪問${s.spreadMinVisits}人以上で利用率${(targetRate(p.kind, s) * 100).toFixed(0)}%以上` : "";
@@ -5214,6 +5241,8 @@ export async function maybeAutoJudge(projectId: number) {
       await judge(projectId, "spread");
       return true;
     }
+    // 当たらなかった: 前の判定でよく遊ばれていた作品は、今回の数字（訪問が少ない・利用率）によらず出し直す
+    if (await relaunchCarry()) return true;
     // 判定の起点からの訪問が下限に届かないときは、外れと決めずに、判定を1回だけ spreadJudgeDays 延ばす（提案箱 #106）
     // 延ばしても届かなければ撤退にするが、外れとしては数えない（spread_hit は空にする。ねらい・ジャンルの成績をゆがめないように）
     // 前回の起点での判定結果（当たり・外れ）が残っていても、今回は判定できていないので、延ばすときもお休みにするときも空に戻す（PR #228 のレビューの指摘）
@@ -5244,7 +5273,7 @@ export async function maybeAutoJudge(projectId: number) {
         await concludeOrAsk(projectId, `${missed}（大きめの更新を足して出し直したあとも届かなかった。出し直しは1作品1回まで）`, spreadPlayNote(p));
         return true;
       }
-      if (!p.relaunch_at && s.hitUpdate && !s.killSwitch && p.kind === "tool" && p.public_slug) {
+      if (!carryTried && !p.relaunch_at && s.hitUpdate && !s.killSwitch && p.kind === "tool" && p.public_slug) {
         const r = await startRelaunch(projectId, missed, spreadPlayNote(p));
         if (r.kind === "started") {
           logEvent(projectId, "system", "spread-mid", `${missed}が、利用率が目標の半分以上あるので、大きめの更新を足して出し直します${spreadPlayNote(p)}`);
