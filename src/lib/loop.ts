@@ -59,6 +59,7 @@ import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
 import { pastSpreadMid, relaunchPosted, relaunchWaiting, startRelaunch } from "./relaunch";
+import { LOOK_MEDIUMS, LOOK_STYLES } from "./lookScores";
 import { BOTTLENECK_LABEL, finishRoutineImprove, reshiftTodayTasks, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing, type MissingNeed } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
@@ -1346,6 +1347,9 @@ export function applyIdeaRevision(projectId: number, idea: IdeaRevision | null, 
 // 必要な作り込みは作品ごとに違うので、一律の点数では決めない（猫を撫でるなら毛並み、割るなら破片と重さ、当てるなら中身の正しさ）
 // 前は「画面（上から順に並び）」と書かせ、使えるライブラリも伝えていなかった。#90 の設計書は、題字・案内・遊ぶ枠・ボタン・注記を縦に並べ、「やらないこと: 3D表示」と書いていた
 const SPREAD_SCREEN_HEAD = "## 画面（始まり・遊んでいる途中・結果の、3つの場面で書く。遊んでいる間は、画面の大部分を作品の場面にする。題字・説明・数字・ボタンは、隠すか、場面の上に少しだけ重ねる。見出し・遊びの枠・ボタン・注記を縦に並べない。読む・選ぶのが中心の作品も、いま読む・選ぶものだけが画面にあるようにする）";
+// 見た目の方向（12/27 に運営者が決めた。lookScores.ts の LOOK_MEDIUMS・LOOK_STYLES）: 作品ごとに表現と作風を選ばせ、公開前の見た目の確かめはその方向で見る
+// 中身がばかばかしいほど、見た目を本物らしく作る落差で笑えることが多い（運営者が気づいた。参考にした作者の作品も、ばかばかしい中身を3Dで本物らしく作っていた）
+const LOOK_DIRECTION_DESIGN = `- look: 見た目の方向。売りの瞬間がいちばんよく見えるように、表現（medium: ${Object.entries(LOOK_MEDIUMS).map(([k, v]) => `${k}=${v}`).join(" / ")}）と作風（style: ${Object.entries(LOOK_STYLES).map(([k, v]) => `${k}=${v}`).join(" / ")}）を1つずつ選び、why に理由を1文で書く。本物らしさが売りの作品・中身がばかばかしい作品（ありえない前提・バカゲー）は、見た目を本物らしく作ると、落差で引き立つことが多い。デフォルメ・手描き・ミニマルを選ぶなら、なぜその作風が売りの瞬間に合うかを書く（何となく選ばない）。公開前の見た目の確かめは、ここで選んだ方向どおりか・その作風の中で丁寧かで見る`;
 const momentRule = () => `
 設計書（design）を書く前に、売りの瞬間（moment）を決める。設計書は、この瞬間がいちばんよくなるように書く（moment の中身は設計書の先頭に付くので、design には書かない）。
 - what: この作品でいちばん気持ちいい・人に見せたい瞬間を1つだけ。何をした直後に、何が起きるか（1文）
@@ -1354,6 +1358,7 @@ const momentRule = () => `
 - checks: できたかどうかが、遊んでいる画面を見れば分かる項目をちょうど3つ（「気持ちよい」ではなく「破片が1つずつ違う向きに飛ぶ」のように、見えるもので書く）。${MOMENT_TEXT_CHECK}
 ${BIG_THING_RULE}
 - missing: 使える作り方では出せない real と、出すのに要るもの（例: 毛並みの写真・本物の音の録音）。なければ空の文字
+${LOOK_DIRECTION_DESIGN}
 ${PLAY_CORE_DESIGN}
 ${FORM_NAME_DESIGN}
 ${SPOT_DESIGN}
@@ -1377,7 +1382,7 @@ export const LEVEL_DESIGN_NOTE = "ここから下の画像は、この作品と�
 export function devDesignPrompt(p: ProjectRow, comment?: string, prev?: string | null): { system: string; user: string; spread: boolean } {
   const spread = p.aim === "spread" && p.kind === "tool";
   // 出力の形に足す、売りの瞬間（「広がる」のツールだけ）
-  const momentOut = spread ? '"moment":{"what":"","real":["",""],"how":"","checks":["","",""],"missing":""},' : "";
+  const momentOut = spread ? '"moment":{"what":"","real":["",""],"how":"","checks":["","",""],"missing":"","look":{"medium":"3d","style":"real","why":""}},' : "";
   // 要る画像（じっくり案件のツールだけ。ダッシュボードが画像AIで作る。12/24。docs/design-tool-assets-2.md の段2）
   const wantImages = p.kind === "tool" && !!p.deep;
   const imagesOut = wantImages ? '"images":[{"name":"","kind":"asset","use":"","size":"square","transparent":false,"prompt":"","base":""}],' : "";

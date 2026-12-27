@@ -9,5 +9,15 @@ export const LOOK_SCORES = {
   quiet: "余計なものの少なさ（遊んでいる途中に見える、遊びに直接要らない文字・数字・ボタン）: 0=とても多い / 1=5つ以上 / 2=2〜4つ / 3=0〜1つ",
 } as const;
 
+// 見た目の方向（12/27 に運営者が決めた）: 表現（何で描くか）と作風（どう描くか）。点ではなく分類。設計書で選ばせ（lookCheck.ts の Moment の look）、
+// 公開前の確かめで、作品の画面と見本の作風を答えさせ、同じ作風の見本とだけ「質感」「世界観」を比べる
+// （今の質感の物差しは本物らしいほど高いので、デフォルメ・手描きを選んだ作品が「見本より下」と本物らしく直されないように。リアルを選んだ作品は今までどおり）
+export const LOOK_MEDIUMS = { "3d": "3D（立体）", "2d": "2D の絵", photo: "写真・実写", pixel: "ドット絵", ui: "文字と図形" } as const;
+export const LOOK_STYLES = { real: "リアル（本物らしく）", deformed: "デフォルメ（形を崩してかわいく・おもしろく）", handdrawn: "手描き（線や塗りのタッチを見せる）", minimal: "ミニマル（少ない色と単純な形）" } as const;
+export type LookMedium = keyof typeof LOOK_MEDIUMS;
+export type LookStyle = keyof typeof LOOK_STYLES;
+export const isLookMedium = (v: unknown): v is LookMedium => typeof v === "string" && Object.hasOwn(LOOK_MEDIUMS, v);
+export const isLookStyle = (v: unknown): v is LookStyle => typeof v === "string" && Object.hasOwn(LOOK_STYLES, v);
+
 // 遊んでいる画面が分かっている投稿（viral_posts の SQL の条件）。読み込みの順番に左右されないよう、ほかを読み込まないここに置く
 export const HAS_PLAY_SQL = "json_type(analysis, '$.play.eye') = 'text'";

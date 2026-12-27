@@ -212,3 +212,68 @@ test("遊んでいる画面のコマ: 作った人の台本で録画し、1秒�
   // 画面が一度も変わらないと、録画が「画面を撮れませんでした」で失敗することがある。どちらでも、呼ぶ側（lookCheck.ts）は自動テストの写真を使う
   assert.equal(await playFrames(P(id), lp).catch((e: Error) => { assert.match(e.message, /画面を撮れませんでした/); return null; }), null, "1つも操作できなければ使わない");
 });
+
+test("見た目の方向: 設計書で表現と作風を選ばせ、公開前の確かめはその方向で見る。作風の違う見本と本物らしさで比べない（12/27 に運営者が決めた）", async () => {
+  const { HERO_GAP, planGap } = await import("../src/lib/lookCheck");
+  const { devDesignPrompt } = await import("../src/lib/loop");
+  const { CHALLENGE_MOODS } = await import("../src/lib/challenge");
+  const base = { what: "w", real: ["a"], how: "h", checks: ["1", "2", "3"], missing: "" };
+  // 設計書の売りの瞬間に、見た目の方向を残す（決めた分類の値だけ。前の設計書（方向なし）も読める）
+  const m = parseMoment({ ...base, look: { medium: "3d", style: "real", why: "裁判所の本物らしさとの落差で笑わせる" } })!;
+  assert.deepEqual(m.look, { medium: "3d", style: "real", why: "裁判所の本物らしさとの落差で笑わせる" });
+  assert.match(momentText(m), /- 見た目の方向: 3D（立体）・リアル（裁判所の本物らしさとの落差で笑わせる）/);
+  assert.equal(parseMoment({ ...base, look: { medium: "clay", style: "real" } })!.look, undefined);
+  assert.equal(parseMoment(base)!.look, undefined);
+  // 設計書を書く指示に、表現と作風の選び方と、本物らしさの落差を書く（「広がる」のツールだけ）
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim) VALUES ('方向', 't', 'p', 's', 'h', 'r', 'idea', 'claude', 'tool', 'spread')").run().lastInsertRowid);
+  const d = devDesignPrompt(getProject(id)!);
+  assert.match(d.system, /- look: 見た目の方向。/);
+  assert.match(d.system, /落差で引き立つ/);
+  assert.match(d.system, /"look":\{"medium":"3d","style":"real","why":""\}/);
+  // 確かめの答え: 表現・作風と、設計書の方向どおりかを読む
+  const ans = (o: Record<string, unknown>) => JSON.stringify({ texture: 1, response: 2, scenes: 2, climax: 2, world: 2, full: 3, quiet: 3, hero: 1, ...o });
+  const plan = { medium: "2d" as const, style: "minimal" as const };
+  const l = parseLook(ans({ medium: "2d", style: "minimal", plan_ok: true }), 0, false, false, false, plan)!;
+  assert.equal(l.medium, "2d");
+  assert.equal(l.planOk, true);
+  // ミニマルと決めた作品は、平らな絵でも「平らな絵」の直しを出さない
+  assert.deepEqual(lookGaps(l), []);
+  // 方向を決めていない作品は、今までどおり平らな絵なら直す（画面がリアルに見えるとき）
+  assert.deepEqual(lookGaps(parseLook(ans({ medium: "2d", style: "real" }), 0)!), [HERO_GAP]);
+  // 決めた方向と違えば、方向どおりに直す
+  const off = parseLook(ans({ medium: "2d", style: "deformed", plan_ok: false, hero: 3 }), 0, false, false, false, { medium: "3d", style: "real" })!;
+  assert.deepEqual(lookGaps(off), [planGap({ medium: "3d", style: "real" })]);
+  assert.match(planGap({ medium: "3d", style: "real" }), /設計書で決めた見た目の方向（3D（立体）・リアル）になっていない/);
+  // 決めた分類にない答えは「分からない」
+  assert.equal(parseLook(ans({ medium: "clay", style: "x" }), 0)!.style, null);
+  // 分類表のキーだけを受け付ける（toString などは通さない）
+  assert.equal(parseMoment({ ...base, look: { medium: "3d", style: "toString" } })!.look, undefined);
+  assert.equal(parseLook(ans({ medium: "constructor", style: "toString" }), 0)!.medium, null);
+  // バカゲーの空気にも、本物らしさの落差を書く
+  assert.match(CHALLENGE_MOODS.find((x) => x.key === "bakage")!.how, /見た目と手ざわりを本物らしく本気で作ると、落差で笑える/);
+});
+
+test("見た目の方向: 確かめの頼み文に、設計書の方向と、同じ作風の見本とだけ質感・世界観を比べる決まりを入れる", async () => {
+  const id = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, aim, moment) VALUES ('方向2', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', 'spread', ?)").run(JSON.stringify({ what: "w", real: ["a"], how: "h", checks: ["1", "2", "3"], missing: "", look: { medium: "3d", style: "deformed", why: "y" } })).lastInsertRowid);
+  db().prepare("INSERT INTO lp_versions (project_id, version, lp) VALUES (?, 1, ?)").run(id, JSON.stringify({ title: "t" }));
+  let sys = "";
+  let text = "";
+  const PNG = Buffer.from("89504e470d0a1a0a", "hex");
+  const shelf = () => [{ id: 7, no: 1, source: "viral", label: "Xで伸びた投稿", note: "n", tags: null, images: [{ type: "image/png", body: PNG }] }] as unknown as ReturnType<LookDeps["shelf"]>;
+  const keep = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY = "test";
+  try {
+  await checkLook(getProject(id)!, 1, {
+    images: async () => [Buffer.from([0xff, 0xd8])], refs: async () => ({ kind: "level" as const, images: [] }), shelf, motions: () => [],
+    call: (async (o: { system: string; content: { type: string; text?: string }[] }) => { sys = o.system; text = o.content.map((c) => c.text ?? "").join("\n"); return JSON.stringify({ texture: 2, response: 2, scenes: 2, climax: 2, world: 2, full: 3, quiet: 3, hero: 3, medium: "3d", style: "deformed", plan_ok: true, cmp: {} }); }) as unknown as LookDeps["call"],
+  });
+  assert.match(text, /設計書で決めた見た目の方向: 3D（立体）・デフォルメ/);
+  assert.match(sys, /plan_ok: 作品の画面が、設計書で決めた見た目の方向（3D（立体）・デフォルメ）どおりなら true/);
+  assert.match(sys, /texture（質感）と world（世界観）は、作品の画面と同じ作風（style）の見本とだけ比べ/);
+  const msg = db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC LIMIT 1").pluck().get(id) as string;
+  assert.match(msg, /画面の表現と作風 3D（立体）・デフォルメ（設計書の方向: 3D（立体）・デフォルメ。方向どおり）/);
+  } finally {
+    if (keep === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = keep;
+  }
+});
