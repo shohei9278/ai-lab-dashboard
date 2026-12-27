@@ -216,8 +216,8 @@ export async function relaunchDue(deps: PostDeps = {}): Promise<number> {
     if (n > 0 || dayTaken || !(deps.hourOk ?? relaunchHourOk)(now)) {
       // 今日はもう出せないなら、次の日（日本時間の0時から探す）。時刻だけなら、今から次に出せる時刻
       const next = relaunchPostAt(n > 0 || dayTaken ? jstNextDayStart(now) : now, r.id);
-      db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ? AND relaunched_at IS NULL").run(toDbTime(Math.max(next, now + 60_000)), r.id);
-      logEvent(r.id, "system", "relaunch-scheduled", `今は出せない時刻（夜中・新作の19時の投稿の前後）か、今日はもう別の作品を出し直した（予定が入っている）ので、次に出せる ${new Date(Math.max(next, now + 60_000) + JST_MS).toISOString().slice(5, 16).replace("T", " ")} に回しました`);
+      db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ? AND relaunched_at IS NULL").run(toDbTime(next), r.id);
+      logEvent(r.id, "system", "relaunch-scheduled", `今は出せない時刻（夜中・新作の19時の投稿の前後）か、今日はもう別の作品を出し直した（予定が入っている）ので、次に出せる ${new Date(next + JST_MS).toISOString().slice(5, 16).replace("T", " ")} に回しました`);
       continue;
     }
     // 2回は出さない印と、判定をここから数え直す起点を、投稿の前に一緒に残す（投稿や動画づくりを待つ間に、古い起点で判定されないように。

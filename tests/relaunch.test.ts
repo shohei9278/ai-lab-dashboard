@@ -94,6 +94,9 @@ test("出し直し: 承認したらすぐ投稿する。夜中は朝8時、新�
   db().prepare("UPDATE projects SET relaunch_post_at = ?, relaunched_at = ? WHERE id = ?").run(toDbTime(jst("2027-03-14", 21)), toDbTime(jst("2027-03-15", 9)), b);
   assert.equal(relaunchPostAt(jst("2027-03-15", 12), a), jst("2027-03-16", 8));
   db().prepare("UPDATE projects SET relaunch_post_at = NULL, relaunched_at = NULL WHERE id = ?").run(b);
+  // 出せない時刻の直前でも、次に出せる時刻ちょうどにする（見回りが少し前に来ても、遅らせない）
+  assert.equal(relaunchPostAt(jst("2027-03-10", 8) - 30_000, a), jst("2027-03-10", 8));
+  assert.equal(relaunchPostAt(jst("2027-03-10", 20) - 30_000, a), jst("2027-03-10", 20));
   // 出せる時刻か
   assert.deepEqual([7, 8, 17, 18, 19, 20, 22, 23].map((h) => relaunchHourOk(jst("2027-03-10", h))), [false, true, true, false, false, true, true, false]);
 });
@@ -187,9 +190,10 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   const late = add();
   await startRelaunch(late, "m", "", askWith(IDEA));
   db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(late);
-  assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk: () => false }), 0);
+  const lateNow = Date.now();
+  assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk: () => false, now: () => lateNow }), 0);
   assert.equal(getProject(late)!.relaunched_at, null);
-  assert.ok(fromDbTime(getProject(late)!.relaunch_post_at!) > Date.now());
+  assert.ok(fromDbTime(getProject(late)!.relaunch_post_at!) >= lateNow);
   assert.match(events(late, "relaunch-scheduled").at(-1)!, /今は出せない時刻/);
   // 前の日の分が残っていても（緊急停止で止めていた など）、今日の予定が入っている別の作品から枠を取らず、次の日に回す
   const old = add();
