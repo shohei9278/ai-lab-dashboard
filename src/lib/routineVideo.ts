@@ -208,7 +208,8 @@ export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: Rout
       return { problems: [`コマを取り出せません（${(e instanceof Error ? e.message : String(e)).slice(0, 120)}）`] };
     }
     fs.writeFileSync(playShotPath(file)!, pics.at(-1)!);
-    const result = await check(p, meta.script, pics);
+    // ルーティンの動画は、オチを頭に置いて編集する決まりなので、最初のコマにオチが映っているかも見る（docs/routine-tool-build.md の 8。12/27 に運営者が決めた）
+    const result = await check(p, meta.script, pics, { edited: true });
     // AI がコマを見ていない（キーがない など）動画は、確かめを通ったとはしない（使わない。PR #532 の ai-review の指摘）
     const usable = result.ok && !result.skipped;
     // 確かめている間に版が変わっていたら入れない。版の確かめと書き込みは、ひとまとめにする（PR #532 の ai-review の指摘）

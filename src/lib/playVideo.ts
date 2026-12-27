@@ -25,8 +25,11 @@ import { libsForHtml } from "../../lp-site/src/lp/toolLibs";
 
 // drag: 指やマウスで動かして遊ぶツール用。target の要素を押さえ（from: 要素の中の位置。横・縦の 0〜1、初めは真ん中）、
 // 要素の幅・高さに対する割合（dx・dy。-1〜1、右・下が正）だけ動かして離す
+// drag の path: 円・渦・曲線を1筆でなぞるときの点（要素の中の位置 [横, 縦] を 0〜1 で順に。2〜DRAG_PATH_MAX 個）。あれば from・dx・dy は使わず、点を滑らかにつなぐ
+//   （前は真っすぐのドラッグしかなく、「指で1周」のゲームを直線をつないで録っていた。#117 の動画でクレープが四角・三角に焼けた。12/27）
+// drag の ms: なぞる長さ（300〜3000。書かなければ、真っすぐは DRAG_MS、path は DRAG_PATH_MS）
 // wait の fast: 早送りで待つ（2〜FAST_MAX 倍）。ツールの中では ms の時間が進み、動画では ms÷fast の長さで済む（焼ける・育つなど、待つ場面が長いゲーム用）
-export type PlayStep = { do: "click" | "fill" | "wait" | "drag"; target?: string; value?: string; ms?: number; fast?: number; dx?: number; dy?: number; from?: [number, number] };
+export type PlayStep = { do: "click" | "fill" | "wait" | "drag"; target?: string; value?: string; ms?: number; fast?: number; dx?: number; dy?: number; from?: [number, number]; path?: [number, number][] };
 // seed: ツールの乱数（Math.random）の種。同じ台本・同じ種なら、録るたびに同じ動きになる（steppedRecord.ts。書かなければ、録る側が決める）
 export type PlayScript = { hook: string; steps: PlayStep[]; caption: string; seed?: number };
 export type PlayCheck = { ok: boolean; issues: string[]; skipped?: string };
@@ -47,6 +50,49 @@ export const FAST_WAIT_MAX = 15_000;
 // ドラッグ: 指を動かす（約0.4秒）＋動かす（約0.9秒）＋あとの待ち（0.45秒）
 // 指の動きとあとの待ちは、15秒の中で遊びの最後（結果）まで見せられるよう短めにしている（#66 の動画。前は 0.6秒・0.7秒）
 export const DRAG_MS = 900;
+export const DRAG_PATH_MS = 1500;
+export const DRAG_PATH_MAX = 24;
+// なぞる長さ（ミリ秒）
+export const dragMs = (s: PlayStep): number => Math.max(300, Math.min(3000, s.ms ?? (s.path ? DRAG_PATH_MS : DRAG_MS)));
+// なぞる点（要素の中の位置。最初の点が押さえる所）
+export const dragPoints = (s: PlayStep): [number, number][] => {
+  if (s.path && s.path.length >= 2) return s.path;
+  const [fx, fy] = s.from ?? [0.5, 0.5];
+  return [[fx, fy], [fx + (s.dx ?? 0), fy + (s.dy ?? 0)]];
+};
+// 曲線のなぞりの進み方（時間の割合 → 長さの割合）。初めの PATH_EASE だけ加速し、あとは同じ速さ（続けてつながるように、加速の終わりの速さとそろえる）
+const PATH_EASE = 0.15;
+export const pathProgress = (u: number): number => {
+  const v = 1 / (1 - PATH_EASE / 2);
+  return u < PATH_EASE ? (v * u * u) / (2 * PATH_EASE) : (v * PATH_EASE) / 2 + v * (u - PATH_EASE);
+};
+// 点を滑らかにつないだ線の上の、長さの割合 t（0〜1）の位置（Catmull-Rom。2点なら真っすぐ）
+export function pathSampler(pts: readonly (readonly [number, number])[]): (t: number) => [number, number] {
+  const dense: [number, number][] = [];
+  const P = (i: number) => pts[Math.max(0, Math.min(pts.length - 1, i))];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [p0, p1, p2, p3] = [P(i - 1), P(i), P(i + 1), P(i + 2)];
+    const sub = pts.length === 2 ? 1 : 12;
+    for (let k = 0; k < sub; k++) {
+      const t = k / sub, t2 = t * t, t3 = t2 * t;
+      const c = (a: number, b: number, d: number, e: number) => 0.5 * (2 * b + (-a + d) * t + (2 * a - 5 * b + 4 * d - e) * t2 + (-a + 3 * b - 3 * d + e) * t3);
+      dense.push([c(p0[0], p1[0], p2[0], p3[0]), c(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  dense.push([pts.at(-1)![0], pts.at(-1)![1]]);
+  const len = [0];
+  for (let i = 1; i < dense.length; i++) len.push(len[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]));
+  const total = len.at(-1)!;
+  return (t: number) => {
+    if (total === 0) return dense[0];
+    const d = Math.max(0, Math.min(1, t)) * total;
+    let i = 1;
+    while (i < len.length - 1 && len[i] < d) i++;
+    const seg = len[i] - len[i - 1] || 1;
+    const r = (d - len[i - 1]) / seg;
+    return [dense[i - 1][0] + (dense[i][0] - dense[i - 1][0]) * r, dense[i - 1][1] + (dense[i][1] - dense[i - 1][1]) * r];
+  };
+}
 const FINGER_MS = 350;
 // 押す所が見つからないとき、出てくるのを待つ長さ
 const FIND_WAIT_MS = 1200;
@@ -55,7 +101,7 @@ const STEP_PAUSE_MS = 450;
 // 速くするほど1秒あたりに描き直すコマが増えて遅れも増える（#66 で測ると、6倍で2〜3割、8倍で5割ほど長かった）
 export const fastSlack = (fast: number) => 1 + 0.06 * fast;
 // 早送りで待つ手順は、動画では ms÷fast（に余裕を足した）長さになる
-const stepSeconds = (s: PlayStep) => (s.do === "wait" ? ((s.ms ?? 800) / (s.fast ?? 1) / 1000) * (s.fast ? fastSlack(s.fast) : 1) : s.do === "fill" ? 1.1 + 0.07 * (s.value ?? "").length : s.do === "drag" ? 1.9 : 1.2);
+const stepSeconds = (s: PlayStep) => (s.do === "wait" ? ((s.ms ?? 800) / (s.fast ?? 1) / 1000) * (s.fast ? fastSlack(s.fast) : 1) : s.do === "fill" ? 1.1 + 0.07 * (s.value ?? "").length : s.do === "drag" ? 1 + dragMs(s) / 1000 : 1.2);
 const clamp = (v: unknown, lo: number, hi: number, d: number) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
 // 動画全体の長さの見積もり（最初の0.7秒と、結果を読ませる最後の2.2秒を含む）
 export const playSeconds = (steps: PlayStep[]) => 0.7 + steps.reduce((t, s) => t + stepSeconds(s), 0) + 2.2;
@@ -63,7 +109,7 @@ export const playSeconds = (steps: PlayStep[]) => 0.7 + steps.reduce((t, s) => t
 export const waitWithin = (s: PlayStep, seconds: number): PlayStep => ({ ...s, ms: Math.floor(Math.min(s.ms ?? 800, s.fast ? (seconds * 1000 * s.fast) / fastSlack(s.fast) : seconds * 1000)) });
 // 録画の時間の決まり（台本を書く AI と、コマを確かめる AI に同じものを渡す。数字は上の見積もりから取る）
 // 前は、時間の見積もりをどちらにも渡していなかった。書く AI の台本は超えた分が黙って切られ、確かめる AI は「4秒待つ」「5問すべて答える」など、できない直しを求めていた（12/8 に落ちた動画を調べて分かった）
-export const PLAY_TIME_RULE = `動画は${PLAY_SECONDS_MAX}秒まで（始まりの0.7秒と、終わりに結果を見せる2.2秒を含む）。手順の長さの見積もりは、click ${stepSeconds({ do: "click" })}秒・fill ${stepSeconds({ do: "fill" })}秒＋1文字0.07秒・drag ${stepSeconds({ do: "drag" })}秒・wait は ms のとおり・早送りの wait は ms÷fast に（1＋0.06×fast）を掛けた長さ。合計が${PLAY_SECONDS_MAX}秒を超えると、超えた手順から先は切られる。早送りでない wait は1回3000msまで`;
+export const PLAY_TIME_RULE = `動画は${PLAY_SECONDS_MAX}秒まで（始まりの0.7秒と、終わりに結果を見せる2.2秒を含む）。手順の長さの見積もりは、click ${stepSeconds({ do: "click" })}秒・fill ${stepSeconds({ do: "fill" })}秒＋1文字0.07秒・drag ${stepSeconds({ do: "drag" })}秒（path は ${stepSeconds({ do: "drag", path: [[0, 0], [1, 1]] })}秒。ms を書けば1秒＋ms）・wait は ms のとおり・早送りの wait は ms÷fast に（1＋0.06×fast）を掛けた長さ。合計が${PLAY_SECONDS_MAX}秒を超えると、超えた手順から先は切られる。早送りでない wait は1回3000msまで`;
 
 // AIの台本を、決めた形にそろえる（読めない・押す所がないものは null）。長さが上限を超える分の手順は切る
 // limits: 手順の数と長さの上限（書かなければ PLAY_STEPS_MAX・PLAY_SECONDS_MAX。ルーティンが編集の元に長めに録るときだけ延ばす。scripts/play-record.mts）
@@ -85,11 +131,22 @@ export function parsePlayScript(v: unknown, limits: PlayLimits = PLAY_LIMITS): P
     else if ((s.do === "click" || s.do === "fill") && isStr(s.target) && s.target.trim()) {
       step = { do: s.do, target: s.target.trim().slice(0, 80), ...(s.do === "fill" ? { value: String(s.value ?? "").slice(0, 60) } : {}) };
     } else if (s.do === "drag" && isStr(s.target) && s.target.trim()) {
-      const dx = clamp(s.dx, -1, 1, 0), dy = clamp(s.dy, -1, 1, 0);
-      // 動かさないドラッグは、押すのと同じなので使わない（台本の誤り）
-      if (Math.abs(dx) + Math.abs(dy) < 0.02) continue;
-      const from = Array.isArray(s.from) && s.from.length === 2 ? [clamp(s.from[0], 0, 1, 0.5), clamp(s.from[1], 0, 1, 0.5)] as [number, number] : undefined;
-      step = { do: "drag", target: s.target.trim().slice(0, 80), dx, dy, ...(from ? { from } : {}) };
+      const ms = s.ms === undefined ? undefined : Math.max(300, Math.min(3000, Number(s.ms) || DRAG_MS));
+      const path = Array.isArray(s.path)
+        ? s.path.slice(0, DRAG_PATH_MAX).filter((q): q is unknown[] => Array.isArray(q) && q.length === 2).map((q) => [clamp(q[0], 0, 1, 0.5), clamp(q[1], 0, 1, 0.5)] as [number, number])
+        : null;
+      if (path && path.length >= 2) {
+        // 動かさない線は、押すのと同じなので使わない（台本の誤り）
+        const moved = path.slice(1).reduce((t, q, k) => t + Math.abs(q[0] - path[k][0]) + Math.abs(q[1] - path[k][1]), 0);
+        if (moved < 0.02) continue;
+        step = { do: "drag", target: s.target.trim().slice(0, 80), path, ...(ms !== undefined ? { ms } : {}) };
+      } else {
+        const dx = clamp(s.dx, -1, 1, 0), dy = clamp(s.dy, -1, 1, 0);
+        // 動かさないドラッグは、押すのと同じなので使わない（台本の誤り）
+        if (Math.abs(dx) + Math.abs(dy) < 0.02) continue;
+        const from = Array.isArray(s.from) && s.from.length === 2 ? [clamp(s.from[0], 0, 1, 0.5), clamp(s.from[1], 0, 1, 0.5)] as [number, number] : undefined;
+        step = { do: "drag", target: s.target.trim().slice(0, 80), dx, dy, ...(from ? { from } : {}), ...(ms !== undefined ? { ms } : {}) };
+      }
     }
     if (!step) continue;
     if (playSeconds([...steps, step]) > limits.seconds) break;
@@ -189,9 +246,11 @@ export const listPlayVideos = (projectId: number) => db().prepare("SELECT * FROM
 export const PLAY_STEP_RULES = `- click: target に、押すボタンなどに見えている文字（そのまま。一部でもよい）を書く。JavaScript で作るボタン（textContent に入れる文字など）も、コードにある文字をそのまま使う（言い換えない。例: コードが「焼きへ（」+ 数 +「個）」なら「焼きへ」）。手順・見出しなどの、押せない文字と取り違えない。文字で見分けられないときだけ、HTMLにある CSS のセレクタ（#id や .class）を書く
 - fill: target に入力欄のセレクタ（#id など）か、入力欄のラベルの文字を書き、value に入れる値を書く（自然な例。実在の人の名前・連絡先は使わない）
 - drag: 指やマウスで動かして遊ぶツール（ドラッグで置く・動かす・canvas の上でなぞる など）で使う。target に押さえる要素（見えている文字か、#id などのセレクタ。canvas なら canvas のセレクタ）、dx・dy に動かす距離を、その要素の幅・高さに対する割合（-1〜1。右・下が正）で書く。押さえる位置を変えたいときだけ、from に要素の中の位置 [横, 縦]（0〜1。書かなければ真ん中）を書く。動かす先は要素の中に収める（なぞる帯を端から端までなぞるなら、from を [0.05, 0.5]、dx を 0.9 にする。真ん中から 0.8 右へは、帯の右端で止まり半分しか動かない）。動かすまで押せないボタンがあるツールは、そのボタンの前に drag を入れる
+- 円・渦・曲線を1筆でなぞるツール（指で1周・ぐるぐる描く など）は、drag に from・dx・dy の代わりに path を書く。path は、なぞる点を要素の中の位置 [横, 縦]（0〜1）で順に並べたもの（2〜${DRAG_PATH_MAX}個。点の間は滑らかにつなぐ）。円は45度ごとに8点以上で書く（点が少ないと角の丸い四角になる）。例: 真ん中を中心に1周は [[0.5,0.2],[0.71,0.29],[0.8,0.5],[0.71,0.71],[0.5,0.8],[0.29,0.71],[0.2,0.5],[0.29,0.29],[0.5,0.2]]。ms になぞる長さ（300〜3000。書かなければ ${DRAG_PATH_MS}）を書ける。真っすぐのドラッグを何本もつないで円の代わりにしない（四角や三角になる）
 - wait: ms に待つ時間（300〜3000）。結果が出るまでに演出があるツールは、結果が見えるまで待つ
 - 焼ける・育つ・たまる など、ツールの中で時間がたつのを待つ場面が長いときは、wait に fast（2〜${FAST_MAX}。何倍の速さで見せるか）を付けて早送りにする。ツールの中では ms の時間（${FAST_WAIT_MAX}まで）が進み、動画では ms÷fast の長さで済む（画面の隅に「早送り」と出る）。15秒に収まらないゲームも、早送りを使って、最後の結果の画面まで見せる（それでも収まらなければ、いちばん見せたい場面（できあがっていく様子など）で終える）。ボタンを押したあとの短い待ちには付けない
-- 最初の3秒のうちに、いちばん面白い瞬間（結果・オチ）へ向かうように、前置きの操作は最小にする。steps は${PLAY_STEPS_MAX}個まで。最後は結果が画面に出ている状態で終える`;
+- オチを先に見せる: 最初の1回は、わざと失敗して（速すぎて破れる・積みすぎて崩れる・外す など）、結果の数字や壊れた絵が出るまで最短で行く。そのあと、うまく遊んで結果を出して終える。失敗のない遊びは、いちばん驚く結果を先に出す。${PLAY_SECONDS_MAX}秒に2回分が収まらなければ、失敗のオチ1回だけでよい
+- 前置きの操作は最小にする。steps は${PLAY_STEPS_MAX}個まで。最後は結果が画面に出ている状態で終える`;
 
 // Claude Code がツールと一緒に書いた台本（ツールの HTML の <script type="application/json" id="lab-play">）
 // 手順（steps）と、あれば動画の上の一言（hook）だけを持つ。投稿文の案はAIが書く（話題のハッシュタグの手がかりを使うため）
@@ -277,7 +336,7 @@ ${PLAY_STEP_RULES}
 - ${PLAY_TIME_RULE}
 - hook: 動画の上に大きく出す一言（20文字以内）。何をするものか・何が起きるかが一言で分かるもの。誇大な表現・実在の人物や作品の名前は使わない
 - caption: 投稿の本文の案（120文字以内。リンクは付けない（あとで付ける）。${tagRule(PLAY_TAG_MAX)}）
-出力はJSONのみ: {"hook":"","steps":[{"do":"click","target":"回す"},{"do":"wait","ms":1500}],"caption":""}（ドラッグの例: {"do":"drag","target":"#board","from":[0.2,0.8],"dx":0.3,"dy":-0.3}。早送りの例: {"do":"wait","ms":8000,"fast":4}）`,
+出力はJSONのみ: {"hook":"","steps":[{"do":"click","target":"回す"},{"do":"wait","ms":1500}],"caption":""}（ドラッグの例: {"do":"drag","target":"#board","from":[0.2,0.8],"dx":0.3,"dy":-0.3}。1周なぞる例: {"do":"drag","target":"canvas","path":[[0.5,0.2],[0.71,0.29],[0.8,0.5],[0.71,0.71],[0.5,0.8],[0.29,0.71],[0.2,0.5],[0.29,0.29],[0.5,0.2]],"ms":1200}。早送りの例: {"do":"wait","ms":8000,"fast":4}）`,
     user: `ツール名: ${p.title}\n対象: ${p.target}\n何ができるか: ${p.solution}${tagHints()}\n\nツールのHTML:\n${external(playHtmlFor(html, !!given))}${fixed}${before}${issues.length ? `\n\n前の台本で録画したら、次の問題があった。直した台本を書く:\n${issues.map((x) => `- ${x}`).join("\n")}` : ""}${hint ? `\n\n運営者からの指示（台本に反映する${given ? "。手順は変えられないので、一言と投稿文に反映する" : ""}）: ${hint}` : ""}`,
     validate: (v): v is PlayScript => parsePlayScript(v) !== null,
   }).then((v) => parsePlayScript(v)!);
@@ -291,9 +350,16 @@ const TOP = 270;
 const BOTTOM = 120;
 // 録画の画面（1080×1920）の上下の帯の高さ。帯を除いた所がツールの枠（公開サイトのバナーに使う画面を切り出すとき。playCard.ts）
 export const PLAY_BANDS = { top: TOP, bottom: BOTTOM, width: 1080, height: 1920 } as const;
-// ツールの枠を 360px 幅で開き（ツールから見た画面の幅もスマホと同じ。幅で並びを変えるツールもスマホの並びになる）、枠ごと3倍にして映す
+// ツールの枠を 360px 幅で開く（ツールから見た画面の幅もスマホと同じ。幅で並びを変えるツールもスマホの並びになる）
+// 録る画面そのものを幅360px（1080÷SCALE）で開き、画素の倍率（REC_DPR）を上げて撮る。撮ったコマは 1080×1920 に合わせて動画にする（steppedRecord.ts・videoRender.ts）
+// 前は 1080px の画面に、360px の枠を3倍に引き伸ばして映していた。ツールの中の canvas（3D の絵）は 360px の細かさで描かれたまま3倍になり、
+// 縁がギザギザ・中が市松模様のむらになっていた（#119 の氷・#117 のクレープの動画。12/27 に運営者が「動画のクオリティが微妙」と指摘して分かった）
 const SCALE = 3;
 const PHONE_W = 1080 / SCALE;
+// 画素の倍率。2 で 720×1280 のコマになる（X に上げる動画と同じ細かさ）。3 にすると GPU のないサーバーで 3D の描き直しが重く、1コマずつ録る時間の上限に届きやすい
+export const REC_DPR = 2;
+// 録る画面の CSS の長さ（1080×1920 の動画の長さを、幅360px の画面の長さにする）
+const u = (v: number) => +(v / SCALE).toFixed(2);
 
 // 下の帯に出すツール名。「ひだ包み職人 ― 餃子を包んで…」のような長い名前は、「―」より前だけにする（帯からはみ出して切れていた。#66 の動画）
 export const bandTitle = (title: string) => title.split(/\s*[―—]\s*/)[0].trim() || title;
@@ -399,7 +465,7 @@ async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts
   const watchdog = stepped ? setTimeout(() => { timedOut = true; void browser.close().catch(() => undefined); }, budget + Math.min(30_000, budget)) : undefined;
   try {
     // スマホと同じく、指で触る画面として開く（hover のない画面）。前はパソコンとして開いていて、スマホでは出ないキーボードの説明が映り、#86 の動画が確かめに落ちていた（12/8 に分かった）
-    const ctx = await browser.newContext({ viewport: { width: 1080, height: 1920 }, deviceScaleFactor: 1, locale: "ja-JP", hasTouch: true });
+    const ctx = await browser.newContext({ viewport: { width: PHONE_W, height: u(1920) }, deviceScaleFactor: REC_DPR, locale: "ja-JP", hasTouch: true });
     const page = await ctx.newPage();
     // 1コマずつ録るときと、早送りで待つ台本のときは、ページの時計（時刻・タイマー・アニメーションの合図）を、こちらで進められるものに替える（ツールの枠の中にも効く）
     // ふつうの録り方では、替えても時間はふつうに流れ、早送りの間だけ、こちらで先へ進める。1コマずつ録るときは、録り始めに止める（steppedRecord.ts）
@@ -412,16 +478,18 @@ async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts
       await page.clock.pauseAt(t + 1000);
     } else if (fastForward) await page.clock.install();
     const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-    await page.setContent(`<!doctype html><meta charset="utf-8"><style>
-*{margin:0;box-sizing:border-box}html,body{width:1080px;height:1920px;overflow:hidden;background:#fff;font-family:"Hiragino Sans","Noto Sans CJK JP",sans-serif}
-#top{position:absolute;top:0;left:0;width:1080px;height:${TOP}px;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 56px;background:#111;color:#fff;font-size:76px;font-weight:800;line-height:1.3}
-#bottom{position:absolute;bottom:0;left:0;width:1080px;height:${BOTTOM}px;display:flex;align-items:center;justify-content:center;padding:0 48px;background:#111;color:#bbb;font-size:40px;font-weight:700}
+    await page.setContent(`<!doctype html><html lang="ja"><meta charset="utf-8"><style>
+*{margin:0;box-sizing:border-box}html,body{width:${PHONE_W}px;height:${u(1920)}px;overflow:hidden;background:#fff;font-family:"Hiragino Sans","Noto Sans CJK JP",sans-serif}
+#top{position:absolute;top:0;left:0;width:${PHONE_W}px;height:${u(TOP)}px;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 ${u(56)}px;background:#111;color:#fff;font-size:${u(76)}px;font-weight:800;line-height:1.3;word-break:auto-phrase;text-wrap:balance}
+#bottom{position:absolute;bottom:0;left:0;width:${PHONE_W}px;height:${u(BOTTOM)}px;display:flex;align-items:center;justify-content:center;padding:0 ${u(48)}px;background:#111;color:#bbb;font-size:${u(40)}px;font-weight:700}
 #bottom span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-iframe{position:absolute;top:${TOP}px;left:0;width:${PHONE_W}px;height:${(1920 - TOP - BOTTOM) / SCALE}px;border:0;background:#fff;transform:scale(${SCALE});transform-origin:0 0}
-#ff{position:absolute;top:${TOP + 28}px;right:28px;padding:10px 26px;border-radius:999px;background:rgba(17,17,17,.78);color:#fff;font-size:44px;font-weight:800;display:none;z-index:6}
-#finger{position:absolute;width:96px;height:96px;margin:-48px 0 0 -48px;border-radius:50%;background:rgba(255,80,80,.45);border:6px solid rgba(255,255,255,.9);box-shadow:0 4px 18px rgba(0,0,0,.35);opacity:0;transition:left .3s ease,top .3s ease,opacity .2s,transform .12s;z-index:5;pointer-events:none}
+iframe{position:absolute;top:${u(TOP)}px;left:0;width:${PHONE_W}px;height:${(1920 - TOP - BOTTOM) / SCALE}px;border:0;background:#fff}
+#ff{position:absolute;top:${u(TOP + 28)}px;right:${u(28)}px;padding:${u(10)}px ${u(26)}px;border-radius:999px;background:rgba(17,17,17,.78);color:#fff;font-size:${u(44)}px;font-weight:800;display:none;z-index:6}
+#finger{position:absolute;width:${u(84)}px;height:${u(84)}px;margin:-${u(42)}px 0 0 -${u(42)}px;border-radius:50%;background:radial-gradient(circle at 40% 35%,rgba(255,255,255,.95),rgba(235,235,235,.75) 60%,rgba(200,200,200,.6));border:${u(4)}px solid rgba(40,40,40,.55);box-shadow:0 ${u(6)}px ${u(20)}px rgba(0,0,0,.4);opacity:0;transition:left .3s ease,top .3s ease,opacity .2s,transform .12s;z-index:5;pointer-events:none}
+#ring{position:absolute;width:${u(84)}px;height:${u(84)}px;margin:-${u(42)}px 0 0 -${u(42)}px;border-radius:50%;border:${u(6)}px solid rgba(255,255,255,.9);opacity:0;z-index:5;pointer-events:none}
+#trail{position:absolute;left:0;top:0;width:${PHONE_W}px;height:${u(1920)}px;z-index:4;pointer-events:none}
 ${stepped ? "#finger{transition:none!important}" : ""}
-</style><div id="top">${esc(script.hook || title)}</div><iframe id="f"></iframe><div id="bottom"><span>${esc(bandTitle(title))}｜登録なしで遊べる</span></div><div id="ff">▶▶ 早送り</div><div id="finger"></div><script>
+</style><div id="top">${esc(script.hook || title)}</div><iframe id="f"></iframe><div id="bottom"><span>${esc(bandTitle(title))}｜登録なしで遊べる</span></div><div id="ff">▶▶ 早送り</div><canvas id="trail"></canvas><div id="ring"></div><div id="finger"></div><script>
 // その場で AI・みんなで共有する保存の頼みには、すぐ「使えない」と答える（録画では呼ばない・書かない。待たせて録画を止めないため。toolAi.ts・toolShared.ts）
 // 枠は、ping を受け取るまで頼みを預かるので、聞かれたら（ready-ask）ping を返す（toolHtml.ts の GATES）
 addEventListener("message",function(e){var f=document.getElementById("f");if(!f||e.source!==f.contentWindow||!e.data)return;if(e.data.__lab==="ready-ask"){f.contentWindow.postMessage({__lab:"ping"},"*");return}if((e.data.__lab!=="ai-ask"&&e.data.__lab!=="shared"&&e.data.__lab!=="api")||!e.ports[0])return;e.ports[0].postMessage({ok:false,reason:"unavailable"});e.ports[0].close()});
@@ -432,7 +500,9 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     const { seed = 1, realtime: _realtime, stepBudgetMs: _budget, ...frameOpts } = opts;
     void _realtime;
     void _budget;
-    const doc = wrapToolHtml(seededRandomScript(seed) + toolHtml, { ...frameOpts, libs: await libsForHtml(toolHtml) });
+    // 録画の印（window.labRecording）。ツールは、遅い環境（GPU がない など）で描く細かさを落とす処理を、録画のときは止める（1コマずつ撮るので遅くてもカクつかない。
+    // #119 は GPU がないと分かると細かさを半分にしていて、動画の氷がギザギザだった。12/27。loop.ts の動画の台本の決まり）
+    const doc = wrapToolHtml(`<script>window.labRecording=true</script>` + seededRandomScript(seed) + toolHtml, { ...frameOpts, libs: await libsForHtml(toolHtml) });
     await frameEl.evaluate((el, html) => { (el as HTMLIFrameElement).srcdoc = html; }, doc);
     await page.waitForTimeout(400);
     const frame = page.frames().find((f) => f.parentFrame());
@@ -447,12 +517,20 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     let done = 0;
     // 押したあと・なぞったあとは、マウスをツールの枠の外（下の帯の隅）へ逃がす。スマホの指は画面から離れるので、マウスが残ったままの hover（星の吹き出しなど）は、
     // 遊ぶ人の画面では出ない。録画にだけ残ると、結果の文字に重なって確かめに落ちていた（#93 の公開のときの動画。12/9 に分かった）
-    const moveAway = () => { const v = page.viewportSize() ?? { width: 1080, height: 1920 }; return page.mouse.move(v.width - 4, v.height - 4); };
+    const moveAway = () => { const v = page.viewportSize() ?? { width: PHONE_W, height: u(1920) }; return page.mouse.move(v.width - 4, v.height - 4); };
+    const ripple = async (x: number, y: number, clock: RecClock) => {
+      for (const [k, o] of [[1, 0.9], [1.6, 0.55], [2.2, 0.2]] as const) {
+        await page.evaluate(({ x, y, k, o }) => { const r = document.getElementById("ring")!; r.style.left = `${x}px`; r.style.top = `${y}px`; r.style.transform = `scale(${k})`; r.style.opacity = String(o); }, { x, y, k, o });
+        await clock.wait(40);
+      }
+      await page.evaluate(() => { document.getElementById("ring")!.style.opacity = "0"; });
+    };
     const tap = async (box: { x: number; y: number; width: number; height: number }, clock: RecClock) => {
       await page.evaluate(({ x, y }) => { const f = document.getElementById("finger")!; f.style.opacity = "1"; f.style.left = `${x}px`; f.style.top = `${y}px`; }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
       await clock.wait(FINGER_MS);
       await page.evaluate(() => { document.getElementById("finger")!.style.transform = "scale(.8)"; });
-      await clock.wait(120);
+      // 押した所に、広がって消える輪を出す（指で触った感じを見せる。CSS の動きは止めた時計に従わないので、こちらで3回に分けて広げる）
+      await ripple(box.x + box.width / 2, box.y + box.height / 2, clock);
       await page.evaluate(() => { document.getElementById("finger")!.style.transform = "scale(1)"; });
     };
     // ドラッグ: 指の印を押さえる所へ動かし、押さえたまま動かす先まで滑らせて離す（指の印も一緒に動く）
@@ -461,7 +539,6 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
     const view = await frameEl.boundingBox();
     if (!view) throw new Error("ツールの枠の位置が分かりませんでした");
     const drag = async (box: { x: number; y: number; width: number; height: number }, step: PlayStep, clock: RecClock) => {
-      const [fx, fy] = step.from ?? [0.5, 0.5];
       // 枠の右端・下端は枠の内側に入らないので、押さえる位置は端から1画素だけ内側に収める（from が 0・1 でも、その要素を押さえる。PR #95 の ai-review の指摘）
       const inside = (v: number, size: number) => Math.min(Math.max(v, 1), Math.max(1, size - 1));
       const within = (v: number, lo: number, size: number) => Math.min(Math.max(v, lo + 1), lo + size - 1);
@@ -469,25 +546,61 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       const top = Math.max(box.y, view.y), bottom = Math.min(box.y + box.height, view.y + view.height);
       const left = Math.max(box.x, view.x), right = Math.min(box.x + box.width, view.x + view.width);
       if (bottom - top < 2 || right - left < 2) throw new Error("押さえる所が画面に映っていない");
-      const sx = within(box.x + inside(box.width * fx, box.width), left, right - left), sy = within(box.y + inside(box.height * fy, box.height), top, bottom - top);
-      const ex = within(sx + box.width * (step.dx ?? 0), view.x, view.width), ey = within(sy + box.height * (step.dy ?? 0), view.y, view.height);
-      const finger = (x: number, y: number) => page.evaluate(({ x, y }) => { const f = document.getElementById("finger")!; f.style.left = `${x}px`; f.style.top = `${y}px`; }, { x, y });
+      // なぞる点（画面の位置）。path があれば、その点を滑らかにつないで1筆でなぞる（円・渦を描くゲーム用）。なければ from から dx・dy だけ真っすぐ
+      const pts = dragPoints(step).map(([fx, fy], k) => k === 0
+        ? [within(box.x + inside(box.width * fx, box.width), left, right - left), within(box.y + inside(box.height * fy, box.height), top, bottom - top)] as const
+        : [within(box.x + box.width * fx, view.x, view.width), within(box.y + box.height * fy, view.y, view.height)] as const);
+      const [sx, sy] = pts[0];
+      const finger = (x: number, y: number) => page.evaluate(({ x, y }) => {
+        const f = document.getElementById("finger")!;
+        f.style.left = `${x}px`;
+        f.style.top = `${y}px`;
+        // 指の通った跡を、少しのあいだ残す（どう動かしたかが分かるように。古い点ほど薄くする）
+        const c = document.getElementById("trail") as HTMLCanvasElement;
+        const w = window as unknown as { __trail?: [number, number][] };
+        const t = (w.__trail ??= []);
+        t.push([x, y]);
+        if (t.length > 16) t.shift();
+        const dpr = window.devicePixelRatio || 1;
+        if (c.width !== Math.round(c.clientWidth * dpr)) { c.width = Math.round(c.clientWidth * dpr); c.height = Math.round(c.clientHeight * dpr); }
+        const g = c.getContext("2d")!;
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.clearRect(0, 0, c.clientWidth, c.clientHeight);
+        g.lineCap = "round";
+        for (let i = 1; i < t.length; i++) {
+          g.strokeStyle = `rgba(255,255,255,${(0.75 * i) / t.length})`;
+          g.lineWidth = 3 + (5 * i) / t.length;
+          g.beginPath();
+          g.moveTo(t[i - 1][0], t[i - 1][1]);
+          g.lineTo(t[i][0], t[i][1]);
+          g.stroke();
+        }
+      }, { x, y });
+      const clearTrail = () => page.evaluate(() => {
+        const c = document.getElementById("trail") as HTMLCanvasElement;
+        c.getContext("2d")!.clearRect(0, 0, c.width, c.height);
+        (window as unknown as { __trail?: [number, number][] }).__trail = [];
+      });
       await page.evaluate(({ x, y }) => { const f = document.getElementById("finger")!; f.style.opacity = "1"; f.style.left = `${x}px`; f.style.top = `${y}px`; }, { x: sx, y: sy });
       await clock.wait(FINGER_MS);
       await page.evaluate(() => { const f = document.getElementById("finger")!; f.style.transform = "scale(.8)"; f.style.transition = "opacity .2s, transform .12s"; });
       await page.mouse.move(sx, sy);
       await page.mouse.down();
-      const n = 18;
+      const ms = dragMs(step);
+      // 1コマ（1/30秒）に1回ほど動かす（真っすぐの短いドラッグは、前と同じ18回）
+      const n = Math.max(18, Math.round((ms / 1000) * 30));
+      const at = pathSampler(pts);
       for (let k = 1; k <= n; k++) {
-        // 初めはゆっくり、途中で速く、最後はゆっくり（手で動かしたように見せる）
-        const t = (1 - Math.cos((Math.PI * k) / n)) / 2;
-        const x = sx + (ex - sx) * t, y = sy + (ey - sy) * t;
+        // 真っすぐは、初めはゆっくり、途中で速く、最後はゆっくり（手で動かしたように見せる）
+        // 曲線は、初めだけゆっくりで、あとは同じ速さのまま離す（1周を閉じる所で遅くすると、「指が止まった」と受け取るゲームがある。#117 の手元の録画）
+        const [x, y] = at(step.path ? pathProgress(k / n) : (1 - Math.cos((Math.PI * k) / n)) / 2);
         await page.mouse.move(x, y);
         await finger(x, y);
-        await clock.wait(DRAG_MS / n);
+        await clock.wait(ms / n);
       }
       await page.mouse.up();
       await moveAway();
+      await clearTrail();
       await page.evaluate(() => { const f = document.getElementById("finger")!; f.style.transform = "scale(1)"; f.style.transition = ""; });
     };
     // 最初に操作する所が、初めから見えているようにする（枠の下の端で帯に隠れたまま始まらないように。#66 の動画）
@@ -635,28 +748,30 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
 }
 
 // コマを確かめる AI への指示。録画でできることと、台本を書く AI に渡している終わり方の決まり（PLAY_STEP_RULES）も伝える
-export const playCheckSystem = () => `あなたは短い縦長の動画（Xのタイムラインで流れる）の編集者です。動くツールを遊ぶ様子を録画した動画の、最初・途中・最後のコマを見て、次に当てはまる問題だけを挙げます（好みの問題は挙げない）。
-- 最初のコマと上の一言で、何をするものかが分からない
+// edited: 作った人（ルーティン）が編集して、オチを頭に置いた動画（最初のコマにオチが映っているかも見る。docs/routine-tool-build.md の 8）
+export const playCheckSystem = (edited = false) => `あなたは短い縦長の動画（Xのタイムラインで流れる）の編集者です。動くツールを遊ぶ様子を録画した動画の、最初・途中・最後のコマを見て、次に当てはまる問題だけを挙げます（好みの問題は挙げない）。
+- 最初のコマと上の一言で、何をするものかが分からない${edited ? `
+- 最初のコマに、オチ（失敗した結果の数字・破れた・崩れた・壊れた絵、または、いちばん驚く結果）が映っていない（「はじめる」の画面・遊び方の案内・遊ぶ前のまま・作業の途中だけ）。この動画は編集して、オチを頭に置く決まり` : ""}
 - 最後のコマで、遊んだ結果（答え・オチ・できあがったもの）が見えていない（エラー・空の画面・押す前のまま）
 - 文字が小さすぎて読めない・はみ出している・重なっている
 録画の決まり（直し方は、この中でできることだけを書く）:
 - ${PLAY_TIME_RULE}
-- 使える手順は click・fill・drag・wait（早送りは fast を2〜${FAST_MAX}、ms は${FAST_WAIT_MAX}まで）だけで、${PLAY_STEPS_MAX}個まで。ツールの見た目を変える・要素を隠す・画面を切り取ることはできない
+- 使える手順は click・fill・drag（曲線は path）・wait（早送りは fast を2〜${FAST_MAX}、ms は${FAST_WAIT_MAX}まで）だけで、${PLAY_STEPS_MAX}個まで。ツールの見た目を変える・要素を隠す・画面を切り取ることはできない
 - 早送りを使っても${PLAY_SECONDS_MAX}秒では最後の結果まで届かないツール（何問も答える・何面も進む など）は、いちばん見せたい場面（1回分の答えや判定・できあがっていく様子）がはっきり見えて終わっていれば、結果が見えていないとはしない。早送りや手順の入れ替えで最後まで届くなら、その直し方を書く
 - ツールの枠は幅${PHONE_W}px・高さ${(1920 - TOP - BOTTOM) / SCALE}pxで、下の端より下は映らない。遊び方や結果が分かるのに関わらない小さな注意書きが、下の端で切れているだけなら挙げない
 問題がなければ issues は空。
 出力はJSONのみ: {"issues":["問題と、台本をどう直すか"]}`;
 
 // 録画のコマ（最初・途中・最後）をAIに見せて、伝わるかを確かめる（Claude のキーがなければ確かめを飛ばす）
-export async function checkPlay(p: ProjectRow, script: PlayScript, shots: Buffer[]): Promise<PlayCheck> {
+export async function checkPlay(p: ProjectRow, script: PlayScript, shots: Buffer[], opts: { edited?: boolean } = {}): Promise<PlayCheck> {
   if (!claudeModelId()) return { ok: true, issues: [], skipped: "Claude のキーがないため、コマの確かめを飛ばしました" };
   const out = await callClaude({
     purpose: "遊ぶ様子の動画の確かめ",
     projectId: p.id,
     modelId: lightModelId(),
-    system: playCheckSystem(),
+    system: playCheckSystem(opts.edited),
     content: [
-      { type: "text", text: `ツール名: ${p.title}\n上の一言: ${script.hook}\n台本: ${script.steps.map((s) => (s.do === "wait" ? `待つ${s.ms}ms${s.fast ? `（${s.fast}倍の早送り）` : ""}` : s.do === "drag" ? `動かす「${s.target}」` : `${s.do === "fill" ? "入力" : "押す"}「${s.target}」${s.value ? `に「${s.value}」` : ""}`)).join(" → ")}` },
+      { type: "text", text: `ツール名: ${p.title}\n上の一言: ${script.hook}\n台本: ${script.steps.map((s) => (s.do === "wait" ? `待つ${s.ms}ms${s.fast ? `（${s.fast}倍の早送り）` : ""}` : s.do === "drag" ? `${s.path ? "曲線でなぞる" : "動かす"}「${s.target}」` : `${s.do === "fill" ? "入力" : "押す"}「${s.target}」${s.value ? `に「${s.value}」` : ""}`)).join(" → ")}` },
       ...shots.flatMap((b, i) => [{ type: "text" as const, text: ["最初", "途中", "最後"][i] ?? `${i + 1}枚目` }, { type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b.toString("base64") } }]),
     ],
     maxTokens: 2000,
