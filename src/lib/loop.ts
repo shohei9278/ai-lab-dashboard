@@ -6024,6 +6024,12 @@ async function withIdeaLock<T>(label: string, fn: () => Promise<T>): Promise<T> 
 }
 
 // アイデアを出すAI: 各社の上位モデル（キーがあるもの）
+// 挑戦枠を頼む回か（12/27。条件を試しで確かめられるよう、関数に分けた。PR #562 の「あとで直す」）
+// 頼む: 挑戦枠を使う入口（毎日・在庫づくり）で、「広がる」を作れて、朝会が「広がる」以外に絞っていない回。ねらいが「広がる」の回（在庫づくり）も頼む
+// 頼まない: 運営者がテーマ・ジャンル・使う仕組み・「広がる」以外のねらい・じっくり案件だけを選んだ回（選んだものとぶつかる）
+export function challengeWanted(opts: { challenge?: boolean; theme?: string; genre?: string; mechanism?: unknown; aim?: Aim; deepOnly?: boolean }, firstAim: Aim | null | undefined, allowed: readonly Aim[]): boolean {
+  return !!opts.challenge && (firstAim ? firstAim === "spread" : allowed.includes("spread")) && !opts.theme && !opts.genre && !opts.mechanism && (!opts.aim || opts.aim === "spread") && !opts.deepOnly;
+}
 export function ideaAuthors(): string[] {
   return MODELS.filter((m) => m.tier === "top" && hasKey(m.provider)).map((m) => m.id);
 }
@@ -6068,7 +6074,7 @@ async function gatherAndScoreIdeas(perModel: number, keep: number, practice = fa
   // 挑戦枠（challenge.ts。12/12 に運営者が決めた）: 3社すべてに、社ごとに別の空気で「広がる」の案を1つ多く出させる（12/27 に3社にした）
   // 「広がる」を作れない回・朝会が「広がる」以外に絞った回と、運営者がテーマ・ジャンル・使う仕組み・「広がる」以外のねらいを選んだ回（選んだものとぶつかる）では頼まない
   // 「広がる」の在庫を足す回（ねらいが「広がる」）では頼む（12/27。前はねらいを決めた回では頼まなかったので、在庫づくりばかりになってから一度も頼まれていなかった）
-  const ch = opts.challenge && (firstAim ? firstAim === "spread" : allowed.includes("spread")) && !opts.theme && !opts.genre && !opts.mechanism && (!opts.aim || opts.aim === "spread") && !opts.deepOnly ? challengeOf(authors, challengeRounds()) : null;
+  const ch = challengeWanted(opts, firstAim, allowed) ? challengeOf(authors, challengeRounds()) : null;
   if (ch && !practice) logEvent(null, "system", "idea-challenge-ask", `挑戦枠: ${ch.asks.map((x) => `${modelLabel(x.author)}に空気「${x.mood.label}」`).join("・")}の「広がる」の案を1つずつ頼みます（${ch.pickRound ? "今回は、作者ではない社が強く推せば、どれか1件を1件目に選ぶ回です" : "今回は挑戦枠として先に選ぶことはせず、ふだんの選び方でほかの案と同じく点で比べます"}）`);
   const batchId = `${Date.now()}`;
   const act = `ideas-${batchId}`;

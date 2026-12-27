@@ -272,6 +272,28 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
   assert.deepEqual(postLinks("https://a.example/x‘https://b.example/y’"), ["https://a.example/x", "https://b.example/y"]);
   // 3回目の「あとで直す」: 次の URL との境目でなければ、URL の終わりの開き引用符は残す
   assert.deepEqual(postLinks("https://example.com/a“ と書いた"), ["https://example.com/a“"]);
+  // PR #557 の「あとで直す」: 後ろが、ホストのある URL として成り立たないなら、境目にせず、引用符も削らない
+  assert.deepEqual(postLinks("https://example.com/a‘https://"), ["https://example.com/a‘https://"]);
+  assert.deepEqual(postLinks("https://example.com/a‘https://b.example/c"), ["https://example.com/a", "https://b.example/c"]);
+  // 先読みも本体と同じ規則で切り出す: 閉じ引用符のすぐ後ろに本文が続いても、後ろの URL を見落とさない（PR #563 の ai-review の指摘）
+  assert.deepEqual(postLinks("https://a.example/x“https://b.example”:note"), ["https://a.example/x", "https://b.example"]);
+  // 先読みは結果を覚え、ホストが決まる所までだけ読む: 括弧・引用符のあとにホストのない URL が区切りなしで1万個（約10万字）続いても、
+  // 例外にならず、すぐ終わる（前は候補が2つ増えるごとに約2倍かかり、覚えたあとも長さの2乗で遅く、約4万字で呼び出しが深すぎて例外になった。PR #563 の ai-review の指摘）
+  for (const sep of ["(", "‘", "“"]) for (const tail of ["", ":", ":?"]) {
+    const started = Date.now();
+    const links = postLinks("https://" + `${sep}https://${tail}`.repeat(10000));
+    assert.ok(Date.now() - started < 3000, `${sep}${tail} の連なりに ${Date.now() - started}ms かかった`);
+    assert.ok(links.length <= 1);
+    // 切り出し方は直す前と同じ（12個のときの結果を、直す前のコードと比べて確かめた）
+    if (!tail) assert.deepEqual(links, [`https://${sep}https://`]);
+  }
+  // 先読みも、new URL と同じに「//」のあとの余分なスラッシュ・バックスラッシュを読み飛ばしてホストを見る（PR #563 の ai-review の指摘（4回目））
+  assert.deepEqual(postLinks("https://a.example/x“https:///b.example/y”"), ["https://a.example/x", "https:///b.example/y"]);
+  assert.deepEqual(postLinks("https://a.example/x(https://\\\\b.example/y)"), ["https://a.example/x", "https://\\\\b.example/y"]);
+  // 先読みも、本体と同じに末尾の記号を削ってからホストを見る: 区切りの ? から先が記号だけなら、削りがホストまで届く（PR #563 の ai-review の指摘（5回目））
+  assert.deepEqual(postLinks("https://a.example/x“https://b.example:8443!?”"), ["https://a.example/x", "https://b.example:8443"]);
+  // 覚えた結果を使っても、切り出し方は変わらない
+  assert.deepEqual(postLinks("(https://a.example/x(https://(https://b.example/y)"), ["https://a.example/x(https://", "https://b.example/y"]);
   // null の game_url は断り、合い札を残す
   assert.equal((await post(`r${id}`, key, { skip: "読めない", game_url: null })).status, 400);
   // 不正な URL は、skip でも断り、合い札を残す

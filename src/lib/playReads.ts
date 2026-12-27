@@ -59,49 +59,86 @@ export function playQueue(now = Date.now()): Row[] {
 //  ・（https://example.com/game/play）から遊べます ・ https://example.com/play?next=https://example.org/game は1つの URL）
 const STOP = /[\s<>"「」『』。、]/;
 const scheme = (t: string, i: number) => /^https?:\/\//i.test(t.slice(i, i + 8));
-// 問い合わせ（?）の値の中か。# が来たら、そこから先はフラグメント（# のあとの ? も問い合わせではない。PR #555 の ai-review の指摘）
-const inQuery = (u: string) => u.includes("?") && !u.includes("#");
 // ホストのある URL か（「https://」だけ・「https://:443/」などはリンクにしない。PR #555 の ai-review の指摘）
 const hasHost = (u: string) => { try { return !!new URL(u).hostname; } catch { return false; } };
+// i（URL の始まり）から1つの URL を切り出す。url: 切り出した URL（末尾の記号・引用符を除いたあと）/ end: 次に読む位置
+// 次の URL との境目かを先読みするときも、この同じ規則で後ろの URL を切り出し、ホストがあるかを見る（PR #557 の「あとで直す」と、PR #563 の ai-review の指摘）
+// limit: ここより先は読まない（先読みで、ホストが決まる所まで読めば足りるとき）。hosts: 先読みの結果（下の hostAt）
+function urlAt(text: string, i: number, hosts: Map<number, boolean>, limit = text.length): { url: string; end: number } {
+  // 引用符（' ’ ‘ ）で囲んだ URL（‘…’ の閉じは ’）と、曲がった二重引用符（“…”）で囲んだ URL（閉じの ” で止める。囲んでいない URL の中の “ ” は残す）（PR #547 の「あとで直す」・PR #555 の ai-review の指摘）
+  const quoted = i > 0 && /['’‘]/.test(text[i - 1]);
+  // ‘ で始まったら、閉じは ’ だけ（URL の中の ' では止めない。PR #555 の ai-review の指摘）
+  const closer = text[i - 1] === "‘" ? /’/ : /['’]/;
+  const dquoted = i > 0 && text[i - 1] === "“";
+  const depth: string[] = [];
+  let j = i;
+  // 次の URL の始まりで区切ったか（そのときだけ、次の URL の開き引用符を前の URL から外す）
+  let atNext = false;
+  // ここまでに ? と # が出たか。? が出て # がまだなら、問い合わせ（?）の値の中。# が来たら、そこから先はフラグメント（# のあとの ? も問い合わせではない。PR #555 の ai-review の指摘）
+  // 読みながら覚え、候補ごとに切り出して調べ直さない（PR #563 の ai-review の指摘（3回目））
+  let sawQuery = false, sawHash = false;
+  for (; j < limit; j++) {
+    const c = text[j];
+    if (STOP.test(c)) break;
+    // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく（フラグメント # に移ったあとも含む）、前が括弧・引用符で、後ろがホストのある URL なら、そこで区切る（PR #547 の「あとで直す」）
+    if (j > i && !(sawQuery && !sawHash) && /['’‘“(（]/.test(text[j - 1]) && scheme(text, j) && hostAt(text, j, hosts)) { atNext = true; break; }
+    // 引用符で囲んだ URL は、閉じ引用符のあとが英数字でなければ（文が続く・終わり）、そこで止める（O'Brien は残す）
+    if (quoted && closer.test(c) && !/[A-Za-z0-9]/.test(text[j + 1] ?? "")) break;
+    if (dquoted && c === "”") break;
+    if (c === "(" || c === "（") depth.push(c);
+    else if (c === ")" || c === "）") {
+      // 対になる開き括弧がない閉じ括弧は、外から囲んだもの（そこで止める）
+      if (depth.at(-1) !== (c === ")" ? "(" : "（")) break;
+      depth.pop();
+    }
+    if (c === "?") sawQuery = true;
+    else if (c === "#") sawHash = true;
+  }
+  let u = text.slice(i, j);
+  // 次の URL の開き引用符（“ ‘）は、前の URL に残さない。次の URL との境目でなければ、URL の終わりの引用符は残す（PR #555 の ai-review の指摘と「あとで直す」）
+  if (atNext && /[“‘]$/.test(u)) u = u.slice(0, -1);
+  for (;;) {
+    if (/[.,;:!?]$/.test(u) || /[(（]$/.test(u) || (quoted && closer.test(u.slice(-1)))) { u = u.slice(0, -1); continue; }
+    break;
+  }
+  return { url: u, end: j };
+}
+// j から始まる URL を、上と同じ規則で切り出したとき、ホストがあるか（先読み）。
+// ホストは「https:」のあとの / \ を読み飛ばした所から、次の / \ ? # までで決まるので、そこまで読めば足りる。
+// new URL は「https:///b.example」のような余分なスラッシュも読み飛ばしてホストを取るので、先読みも同じに読み飛ばす（PR #563 の ai-review の指摘（4回目））
+// ただし、本体は切り出したあと末尾の記号（? も含む）を削るので、区切りから先が削られうる記号だけなら、削りがホストまで届くことがある
+// （例: https://b.example:8443!?” → https://b.example:8443）。そこで、区切りから先の削られうる記号の並びを越えて、削られない文字を1つ読めるまで読む。
+// 読めたら削りはそこで止まるので、区切りまでの URL でホストを見る。途中で止まったら、本体と同じに切り出して削った URL で見る（PR #563 の ai-review の指摘（5回目））
+// 結果は hosts に覚える。PR #563 の ai-review の指摘（2回目・3回目）: 先読みのたびに後ろを全部切り出し直すと、引用符・括弧のあとにホストのない URL が
+// 続いたとき、候補の数に対して指数的（覚えても長さの2乗）に遅くなり、呼び出しも深くなって例外で終わっていた
+function hostAt(text: string, j: number, hosts: Map<number, boolean>): boolean {
+  const known = hosts.get(j);
+  if (known !== undefined) return known;
+  let a = text.indexOf(":", j) + 1;
+  while (a < text.length && /[/\\]/.test(text[a])) a++;
+  while (a < text.length && !/[/\\?#]/.test(text[a])) a++;
+  // 削られうる記号（末尾の句読点・開き括弧・引用符）を越えた、最初の削られない文字の位置
+  let b = a;
+  while (b < text.length && /[.,;:!?(（'’‘“]/.test(text[b])) b++;
+  const limit = Math.min(b + 1, text.length);
+  const { url, end } = urlAt(text, j, hosts, limit);
+  const host = hasHost(b < text.length && end === limit ? text.slice(j, a + 1) : url);
+  hosts.set(j, host);
+  return host;
+}
 export function postLinks(text: string): string[] {
   const out: string[] = [];
+  const hosts = new Map<number, boolean>();
+  // 先読みされうる位置（前が括弧・引用符の URL の始まり）を、後ろから先に調べておく。先読みは自分より後ろしか見ないので、
+  // 後ろから埋めれば、先読みは覚えた結果を引くだけになり、候補がいくら続いても呼び出しが深くならない（PR #563 の ai-review の指摘（3回目））
+  for (let k = text.length - 1; k > 0; k--) if (/['’‘“(（]/.test(text[k - 1]) && scheme(text, k)) hostAt(text, k, hosts);
   for (let i = 0; i < text.length; i++) {
     // 本文の中の URL の始まりは、前の文字を問わない（「URL:https://…」も拾う。PR #547 の ai-review の指摘）
     if (!scheme(text, i)) continue;
-    // 引用符（' ’ ‘ ）で囲んだ URL（‘…’ の閉じは ’）と、曲がった二重引用符（“…”）で囲んだ URL（閉じの ” で止める。囲んでいない URL の中の “ ” は残す）（PR #547 の「あとで直す」・PR #555 の ai-review の指摘）
-    const quoted = i > 0 && /['’‘]/.test(text[i - 1]);
-    // ‘ で始まったら、閉じは ’ だけ（URL の中の ' では止めない。PR #555 の ai-review の指摘）
-    const closer = text[i - 1] === "‘" ? /’/ : /['’]/;
-    const dquoted = i > 0 && text[i - 1] === "“";
-    const depth: string[] = [];
-    let j = i;
-    // 次の URL の始まりで区切ったか（そのときだけ、次の URL の開き引用符を前の URL から外す）
-    let atNext = false;
-    for (; j < text.length; j++) {
-      const c = text[j];
-      if (STOP.test(c)) break;
-      // 読んでいる URL の途中の次の URL: 問い合わせ（? のあと）の値の中なら続ける。そうでなく（フラグメント # に移ったあとも含む）、前が括弧・引用符なら、そこで区切る（PR #547 の「あとで直す」）
-      if (j > i && scheme(text, j) && !inQuery(text.slice(i, j)) && /['’‘“(（]/.test(text[j - 1])) { atNext = true; break; }
-      // 引用符で囲んだ URL は、閉じ引用符のあとが英数字でなければ（文が続く・終わり）、そこで止める（O'Brien は残す）
-      if (quoted && closer.test(c) && !/[A-Za-z0-9]/.test(text[j + 1] ?? "")) break;
-      if (dquoted && c === "”") break;
-      if (c === "(" || c === "（") depth.push(c);
-      else if (c === ")" || c === "）") {
-        // 対になる開き括弧がない閉じ括弧は、外から囲んだもの（そこで止める）
-        if (depth.at(-1) !== (c === ")" ? "(" : "（")) break;
-        depth.pop();
-      }
-    }
-    let u = text.slice(i, j);
-    // 次の URL の開き引用符（“ ‘）は、前の URL に残さない。次の URL との境目でなければ、URL の終わりの引用符は残す（PR #555 の ai-review の指摘と「あとで直す」）
-    if (atNext && /[“‘]$/.test(u)) u = u.slice(0, -1);
-    for (;;) {
-      if (/[.,;:!?]$/.test(u) || /[(（]$/.test(u) || (quoted && closer.test(u.slice(-1)))) { u = u.slice(0, -1); continue; }
-      break;
-    }
+    const { url, end } = urlAt(text, i, hosts);
     // ホストのない「https://」だけのものは、リンクにしない（PR #547 の「あとで直す」）
-    if (hasHost(u)) out.push(u);
-    i = j - 1;
+    if (hasHost(url)) out.push(url);
+    i = end - 1;
   }
   return [...new Set(out)];
 }

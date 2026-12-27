@@ -111,6 +111,9 @@ async function tripoCall(f: typeof fetch, path: string, body?: Record<string, un
   const text = (await readBody(r, 1024 * 1024, "Tripo の返事", !!body)).toString("utf8");
   type Reply = { code?: unknown; message?: unknown; data?: unknown };
   const j = ((): Reply | null => { try { const v: unknown = JSON.parse(text); return v && typeof v === "object" ? (v as Reply) : null; } catch { return null; } })();
+  // 成功（200）の返事なのに、Tripo の返事の形（数の code）になっていない（読めない・{}・[] など）ときは、状態が分からないので一時的なつまずきにする
+  // 様子の問い合わせ（GET）なら、番号を残して聞き直す。頼んだとき（POST）は、受け付けたかが分からないので頼み直さない（unsure）。Tripo がはっきり断った返事（code が 0 以外の数）とは分ける（PR #560 の「あとで直す」と PR #563 の ai-review の指摘）
+  if (r.ok && (!j || Array.isArray(j) || typeof j.code !== "number")) throw new TripoTransient(`Tripo の返事の形が分かりませんでした（${r.status}）`, !!body);
   if (!r.ok || !j || j.code !== 0) {
     const msg = j && typeof j.message === "string" ? `: ${j.message.slice(0, 120)}` : "";
     throw new Error(`Tripo が断りました（${r.status}${j && j.code !== undefined ? `・${String(j.code)}` : ""}${msg}）`);
@@ -167,7 +170,8 @@ type Row = { id: number; project_id: number; approval_id: number | null; name: s
 // until: 1回の見回りで3Dモデルを待つ締め切り（見回りで1つ決めて、全部の3Dモデルで分け合う。PR #560 の ai-review の指摘）
 // take: Tripo を呼ぶ前に、見回りの枠（MODEL3D_PER_RUN 体）を1つ取る。取れた枠の番号（1から）か、空きがなければ 0 を返す
 // （予算待ち・終わった開発待ちなど、Tripo を呼ばずに済むものは枠を使わない。先頭の予算待ちが、後ろの頼みをふさがないように。PR #560 の ai-review の指摘）
-export type Model3dOpts = { open: () => boolean; fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; waitMs?: number; until?: number; take?: () => number; now?: () => number };
+// taken: その見回りで、もう取った枠の数（締め切りを、枠を取る前に見るため）
+export type Model3dOpts = { open: () => boolean; fetchImpl?: typeof fetch; sleep?: (ms: number) => Promise<void>; waitMs?: number; until?: number; take?: () => number; taken?: () => number; now?: () => number };
 export type Model3dStep = "done" | "wait" | "end";
 
 // 1つの3Dモデルを進める（頼む・様子を見る・変換を頼む・取って素材に入れる）。
@@ -213,9 +217,10 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     // この見回りで3Dモデルを待つ締め切りの残りが、頼む通信を待ち切る分（30秒）もなければ、新しく頼まずに次の見回りへ回す（前の3Dモデルが使い切ったとき。PR #560 の ai-review の指摘）
     // 頼む通信の待ち時間は、残りに合わせて短くしない（途中で切ると、受け付けたかが分からなくなり、二重に払うか費用に数え損ねるため）
     // その見回りで最初の3Dモデルは、締め切りを決めたばかりなので、いつも頼む
+    // 枠を取る前に締め切りを見る（頼まずに戻すものが、後ろの3Dモデルの枠をふさがないように。PR #560 の「あとで直す」）
+    if ((c.taken?.() ?? 0) > 0 && now() + TIMEOUT_MS > deadline) return back();
     slot = c.take ? c.take() : 1;
     if (!slot) return back();
-    if (slot > 1 && now() + TIMEOUT_MS > deadline) return back();
     try {
       job.gen = await tripoGenerate(f, w.prompt);
     } catch (e) {
@@ -235,8 +240,8 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     logEvent(w.project_id, "ai", "asset-want", `Tripo に${label}を頼みました（約${Math.round(MODEL3D_USD * s.usdJpy)}円。でき上がるまで数分）`);
   }
 
-  // 通信の待ち時間も、締め切りまでの残りに収める（短すぎると何もできないので、5秒は待つ）
-  const left = (max: number) => Math.max(5_000, Math.min(max, deadline - now()));
+  // 通信の待ち時間も、締め切りまでの残りに収める（様子を見に行く前に締め切りを見ているので、残りは正。短すぎて何もできないことがないよう、1秒は待つ。PR #560 の「あとで直す」）
+  const left = (max: number) => Math.max(1_000, Math.min(max, deadline - now()));
   const since = () => job.convAt ?? job.at;
   const tooOld = () => !!since() && now() - Date.parse(since()!) > MODEL3D_GIVE_UP_MS;
   // 開発待ちが終わった・緊急停止に入ったかを、有料の処理や素材に入れる前に見直す
@@ -253,11 +258,15 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
   if (!slot) {
     const stop0 = gate();
     if (stop0) return stop0;
+    // 締め切りを過ぎていれば、枠を取らずに次の見回りへ（様子を見に行けないので）
+    if (tripoConfigured() && now() >= deadline) return back();
     if (tripoConfigured()) {
       slot = c.take ? c.take() : 1;
       if (!slot) return back();
     }
   }
+  // 失敗で終える前に、緊急停止かを見る（停止中なら、頼んだ番号を残して戻す。止めたのを解けば続きから入れる。PR #560 の「あとで直す」）
+  const halt = (): Model3dStep | null => (getSettings().killSwitch ? back() : null);
   for (;;) {
     const stop = gate();
     if (stop) return stop;
@@ -269,7 +278,7 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
       t = await tripoTask(f, job.conv ?? job.gen!, left(TIMEOUT_MS));
     } catch (e) {
       if (e instanceof TripoTransient && !tooOld()) return back();
-      return fail("failed", msg(e));
+      return halt() ?? fail("failed", msg(e));
     }
     if (t.status === "success") {
       // 様子を見ている間に変わったかもしれないので、変換を頼む前・取る前にも見直す。1回の見回りで待つ長さを過ぎていたら、次の見回りに回す
@@ -309,7 +318,7 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
         // 入れる途中で止まったときも、開発待ちが終わったのか、緊急停止なのかを分けて扱う
         if (e instanceof AssetGuardError) return gate() ?? back();
         if (e instanceof TripoTransient && !tooOld()) return back();
-        return fail("failed", msg(e));
+        return halt() ?? fail("failed", msg(e));
       }
     }
     if (TRIPO_FREE_END.has(t.status)) {
@@ -323,6 +332,8 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     }
     // queued・running と、知らない様子（unknown など）は、もう少し待つ（額は残したまま。30分で打ち切る）
     if (tooOld()) {
+      const h = halt();
+      if (h) return h;
       // 生成が queued・running のまま打ち切るときは、変換を頼んでいないので、生成の分だけにする。知らない様子のときは額を残す（PR #560 の ai-review の指摘）
       if (!job.conv && TRIPO_RUNNING.has(t.status)) setCost(MODEL3D_GEN_USD);
       return fail("failed", `${MODEL3D_GIVE_UP_MS / 60_000}分たっても、Tripo で作り終わりませんでした`);
