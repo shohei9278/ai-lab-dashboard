@@ -22,9 +22,16 @@ export const RELAUNCH_CUTOFF_HOUR = 19; // この時刻より前に差し替わ�
 export const RELAUNCH_GIVE_UP_DAYS = 7; // 頼んでからこの日数たっても出し直せなければ、あきらめて元の流れ（集客の期限・撤退）に戻す
 export const RELAUNCH_LATE_MS = 2 * 3_600_000; // 枠の時刻からこれ以上過ぎたら（緊急停止で止めていた など）、その日は出さずに次の枠に回す
 const JST_MS = 9 * 3_600_000;
+// 次の日（日本時間）の0時
+const jstNextDayStart = (ms: number) => {
+  const d = new Date(ms + JST_MS);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - JST_MS;
+};
 
 // 出し直しを待っている間か（頼んだが、まだ終わっていない）。この間は判定と集客の期限を止める
 export const relaunchWaiting = (p: Pick<ProjectRow, "relaunch_at" | "relaunched_at">): boolean => !!p.relaunch_at && !p.relaunched_at;
+// 実際に出し直したか（投稿して判定を数え直した）。見送った・あきらめた・足さないと決めたときは、枠の予定を空にして終えるので false
+export const relaunchPosted = (p: Pick<ProjectRow, "relaunch_post_at" | "relaunched_at">): boolean => !!p.relaunch_post_at && !!p.relaunched_at;
 
 // 出し直しの投稿の時刻: 19時より前に差し替わったらその日の21時、以降は次の日の21時。出し直しの枠は1日1件なので、ほかの作品が入っている日は次の日に回す
 // （新作の「広がる」の初めての公開の枠とは別に数える。12/27 に運営者が決めた）
@@ -142,7 +149,8 @@ export async function relaunchDue(deps: PostDeps = {}): Promise<number> {
   const stale = db().prepare(`SELECT id FROM projects WHERE relaunch_at IS NOT NULL AND relaunched_at IS NULL AND relaunch_post_at IS NULL
     AND datetime(relaunch_at) <= datetime(?)`).pluck().all(toDbTime(now - RELAUNCH_GIVE_UP_DAYS * 86_400_000)) as number[];
   for (const id of stale) endRelaunch(id, `頼んでから${RELAUNCH_GIVE_UP_DAYS}日たっても差し替わらなかった`);
-  if (getSettings().killSwitch) return 0;
+  // 緊急停止中・設定の「大きめの更新」をオフにしている間は、投稿も判定の数え直しも待つ（オンに戻したら、遅れた枠は次の枠に回る）
+  if (getSettings().killSwitch || !getSettings().hitUpdate) return 0;
   const due = db().prepare(`SELECT id, title FROM projects WHERE stage = 'live' AND relaunched_at IS NULL AND relaunch_post_at IS NOT NULL
     AND datetime(relaunch_post_at) <= datetime(?) ORDER BY relaunch_post_at, id`).all(toDbTime(now)) as { id: number; title: string }[];
   let n = 0;
@@ -153,8 +161,9 @@ export async function relaunchDue(deps: PostDeps = {}): Promise<number> {
     const today = new Date(now + JST_MS).toISOString().slice(0, 10);
     const postedToday = (db().prepare("SELECT relaunched_at FROM projects WHERE id != ? AND relaunch_post_at IS NOT NULL AND relaunched_at IS NOT NULL").pluck().all(r.id) as string[])
       .some((t) => new Date(fromDbTime(t) + JST_MS).toISOString().slice(0, 10) === today);
-    if (n > 0 || postedToday || now - postAt > RELAUNCH_LATE_MS) {
-      const next = relaunchPostAt(now + (n > 0 || postedToday ? 86_400_000 : 0), r.id);
+    if (n > 0 || postedToday || now - postAt >= RELAUNCH_LATE_MS) {
+      // 今日はもう出せないなら、次の日（日本時間の0時から探す。19時の締め切りで、日付を2回進めないように）。遅れただけなら、今からの次の枠
+      const next = relaunchPostAt(n > 0 || postedToday ? jstNextDayStart(now) : now, r.id);
       db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ? AND relaunched_at IS NULL").run(toDbTime(Math.max(next, now + 60_000)), r.id);
       logEvent(r.id, "system", "relaunch-scheduled", `出し直しの枠の時刻を過ぎていた・今日はもう別の作品を出し直したので、次の枠の ${new Date(Math.max(next, now + 60_000) + JST_MS).toISOString().slice(5, 16).replace("T", " ")} に回しました`);
       continue;

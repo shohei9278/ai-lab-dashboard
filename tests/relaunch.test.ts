@@ -5,7 +5,7 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { finishHitUpdates } from "../src/lib/hitUpdate";
 import { getProject, maybeAutoJudge } from "../src/lib/loop";
 import { fromDbTime, toDbTime } from "../src/lib/publishSchedule";
-import { RELAUNCH_GIVE_UP_DAYS, lastRelaunchCard, relaunchDue, relaunchPostAt, relaunchWaiting, startRelaunch } from "../src/lib/relaunch";
+import { RELAUNCH_GIVE_UP_DAYS, lastRelaunchCard, relaunchDue, relaunchPostAt, relaunchPosted, relaunchWaiting, startRelaunch } from "../src/lib/relaunch";
 import type { callJson } from "../src/lib/ai";
 
 // 集客中の「広がる」の作品の出し直し（12/27 に運営者が決めた。relaunch.ts）
@@ -124,6 +124,14 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   } finally {
     saveSettings({ killSwitch: before });
   }
+  // 設定の「大きめの更新」をオフにしている間も待つ
+  const hu = getSettings().hitUpdate;
+  saveSettings({ hitUpdate: false });
+  try {
+    assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
+  } finally {
+    saveSettings({ hitUpdate: hu });
+  }
   assert.equal(getProject(id)!.relaunched_at, null);
   assert.equal(await relaunchDue({ post, notify: () => undefined }), 1);
   assert.deepEqual(posted, [[id, "遊撃手モード"]]);
@@ -153,7 +161,7 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days') WHERE id = ?").run(f);
   const late = add();
   await startRelaunch(late, "m", "", askWith(IDEA));
-  db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-3 hours') WHERE id = ?").run(late);
+  db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-2 hours') WHERE id = ?").run(late); // ちょうど2時間でも回す
   assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
   assert.equal(getProject(late)!.relaunched_at, null);
   assert.equal(new Date(fromDbTime(getProject(late)!.relaunch_post_at!) + JST).getUTCHours(), 21);
@@ -173,12 +181,33 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   assert.equal(getProject(s)!.relaunch_post_at, null);
 });
 
+test("出し直し: 実際に出し直したかは、枠の予定と終わった日時の両方で見る（見送った・あきらめた・足さないと決めたものは出し直していない）", () => {
+  assert.equal(relaunchPosted({ relaunch_post_at: "2026-12-28 12:00:00", relaunched_at: "2026-12-28 12:00:00" }), true);
+  assert.equal(relaunchPosted({ relaunch_post_at: null, relaunched_at: "2026-12-28 12:00:00" }), false);
+  assert.equal(relaunchPosted({ relaunch_post_at: "2026-12-28 12:00:00", relaunched_at: null }), false);
+});
+
+test("出し直し: 見送った出し直しのあとに、また当たらず利用率が目標の半分以上なら、もう頼まずに今までどおり AI が判断する", async () => {
+  const before = getSettings();
+  saveSettings({ fullAuto: true, spreadHitPlays: 300, spreadHitShares: 0 });
+  try {
+    const id = add({ publishedDaysAgo: 4 });
+    db().prepare("UPDATE projects SET relaunch_at = datetime('now', '-5 days'), relaunched_at = datetime('now', '-4 days'), relaunch_post_at = NULL WHERE id = ?").run(id);
+    metrics(id, 80, 40);
+    await maybeAutoJudge(id).catch(() => undefined);
+    assert.equal(db().prepare("SELECT COUNT(*) FROM approvals WHERE project_id = ? AND kind = 'dev'").pluck().get(id), 0);
+    assert.match(events(id, "spread-mid")[0] ?? "", /撤退と決めずにAIが判断します/);
+  } finally {
+    saveSettings({ fullAuto: before.fullAuto, spreadHitPlays: before.spreadHitPlays, spreadHitShares: before.spreadHitShares });
+  }
+});
+
 test("出し直し: 出し直しを使ったあと、また当たらず利用率が目標の半分以上でも、もう出し直さずに撤退の流れに渡す", async () => {
   const before = getSettings();
   saveSettings({ fullAuto: true, spreadHitPlays: 300, spreadHitShares: 0 });
   try {
     const id = add({ publishedDaysAgo: 4 });
-    db().prepare("UPDATE projects SET relaunch_at = datetime('now', '-5 days'), relaunched_at = datetime('now', '-4 days') WHERE id = ?").run(id);
+    db().prepare("UPDATE projects SET relaunch_at = datetime('now', '-5 days'), relaunched_at = datetime('now', '-4 days'), relaunch_post_at = datetime('now', '-4 days') WHERE id = ?").run(id);
     metrics(id, 80, 40);
     await maybeAutoJudge(id).catch(() => undefined);
     assert.equal(db().prepare("SELECT COUNT(*) FROM approvals WHERE project_id = ? AND kind = 'dev'").pluck().get(id), 0);

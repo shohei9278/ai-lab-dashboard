@@ -58,7 +58,7 @@ import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineF
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
-import { relaunchWaiting, startRelaunch } from "./relaunch";
+import { relaunchPosted, relaunchWaiting, startRelaunch } from "./relaunch";
 import { BOTTLENECK_LABEL, finishRoutineImprove, reshiftTodayTasks, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing, type MissingNeed } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
@@ -5234,8 +5234,9 @@ export async function maybeAutoJudge(projectId: number) {
     if (rate >= target * RATE_LOW_RATIO) {
       // 宣伝を公開したときだけにしているので「集客を見直す」は投稿が出ず空振りになる。そこで、大きめの更新を足して新作と別の枠で出し直す（1作品1回まで。12/27 に運営者が決めた。relaunch.ts）
       // 出し直したあとも届かなければ撤退にする。設定で大きめの更新をオフにしている・AI が考えられなかったときは、今までどおり AI が判断する
-      if (p.relaunched_at && p.relaunch_at) {
-        await concludeOrAsk(projectId, `${missed}（出し直しは1作品1回までで、もう使った）`, spreadPlayNote(p));
+      // 実際に出し直したあとも届かなかったら撤退の流れへ。見送った・あきらめた出し直しは、もう頼まずに、今までどおり AI が判断する
+      if (relaunchPosted(p)) {
+        await concludeOrAsk(projectId, `${missed}（大きめの更新を足して出し直したあとも届かなかった。出し直しは1作品1回まで）`, spreadPlayNote(p));
         return true;
       }
       if (!p.relaunch_at && s.hitUpdate && !s.killSwitch && p.kind === "tool" && p.public_slug) {
