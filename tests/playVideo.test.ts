@@ -609,3 +609,28 @@ document.getElementById("r").textContent = String(Math.floor(Math.random() * 1e6
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("遊ぶ様子の動画（12/28。PR #575 のあと #112 で分かった）: 画素2倍で1コマずつ録れなければ、画素1倍で1コマずつ録り直す（ブラウザと ffmpeg があるときだけ）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  if (spawnSync("ffmpeg", ["-version"]).status !== 0) return t.skip("ffmpeg がありません");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "play-dpr-"));
+  // 画素2倍のときだけ、止めた時計の上で時刻を待って止まるツール（重くて間に合わない場面の代わり）。画素1倍ならふつうに動く
+  const html = `<div id="o">まだ</div><button id="b">はじめる</button><script>
+document.getElementById("b").onclick = function () {
+  if (devicePixelRatio > 1) { var s = Date.now(); while (Date.now() - s < 50) {} }
+  document.getElementById("o").textContent = "押した";
+};</script>`;
+  try {
+    const r = await renderPlay({ hook: "x", caption: "c", steps: [{ do: "click", target: "はじめる" }, { do: "wait", ms: 400 }] }, html, { seed: 1, stepBudgetMs: 15000 }, "画素", path.join(dir, "p.mp4"));
+    assert.equal(r.stepped, true, r.fallback);
+    assert.equal(r.done, 1, r.failed.join(" / "));
+    assert.match(r.lowRes ?? "", /画素2倍では時間に収まらなかった/);
+    assert.equal(r.fallback, undefined);
+    const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", path.join(dir, "p.mp4")], { encoding: "utf8" });
+    if (probe.status === 0) assert.equal(probe.stdout.trim(), "1080,1920");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
