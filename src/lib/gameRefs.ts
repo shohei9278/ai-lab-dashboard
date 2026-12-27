@@ -561,7 +561,8 @@ ${LOOK_DIRECTION_RULE}
 export async function lookOfGameRef(images: { type: "image/png" | "image/jpeg"; body: Buffer }[]): Promise<{ medium: LookMedium | null; style: LookStyle | null }> {
   if (!images.length) throw new Error("見る画像がありません");
   if (!canSendImages(VIRAL_ANALYZE_MODEL)) throw new Error("画像を見られる AI（Claude）のキーがないため、表現と作風を付けられません");
-  const ok = (x: unknown): x is { medium: unknown; style: unknown } => isObj(x) && "medium" in x && "style" in x;
+  // 決めた値か、はっきり null のときだけ受け取る（決めた値でない答えは、読めなかったとして試し直す。手元のレビューの指摘）
+  const ok = (x: unknown): x is { medium: unknown; style: unknown } => isObj(x) && (x.medium === null || isLookMedium(x.medium)) && (x.style === null || isLookStyle(x.style));
   const v = await callJsonWithImages<{ medium: unknown; style: unknown }>({
     purpose: "ゲームの見本の表現と作風",
     modelId: VIRAL_ANALYZE_MODEL,
