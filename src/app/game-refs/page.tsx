@@ -2,7 +2,7 @@ import { isOwner } from "@/lib/viewer";
 import { PageIntro } from "@/components/PageIntro";
 import { FUN_PLACES } from "@/lib/funTraits";
 import { LOOK_SCORES } from "@/lib/lookScores";
-import { gameRefShots, listGameRefs, type GameRefScores, type GameRefSource, type GameRefTags } from "@/lib/gameRefs";
+import { gameRefShots, listGameRefs, refLookLabel, type GameRefScores, type GameRefSource, type GameRefTags } from "@/lib/gameRefs";
 import { AddGameRefs, DeleteGameRef, ReadItchNow, ReadPlay, SavePlayByHand } from "./GameRefActions";
 import { PLAY_READ_LABELS, playReadOf, type PlayRead } from "@/lib/playReadText";
 import { playReadable, playView } from "@/lib/playReads";
@@ -68,6 +68,8 @@ export default async function GameRefsPage() {
                   <div className="flex flex-wrap items-center gap-1">
                     <span className="rounded border border-line px-1 text-[10px] text-ink-2">{SOURCE_LABEL[r.source]}</span>
                     {t?.fun && <span className="rounded border border-line px-1 text-[10px] text-ink-2">{FUN_PLACES[t.fun].split("（")[0]}</span>}
+                    {/* 表現と作風（12/27。前に入った見本は、見回りで少しずつ付け足す） */}
+                    {refLookLabel(t) && <span className="rounded border border-line px-1 text-[10px] text-ink-2">{refLookLabel(t)}</span>}
                     {r.status === "queued" && <span className="text-[10px] text-muted">取り込み中</span>}
                     {r.used > 0 && <span className="num text-[10px] text-muted">見せた回数 {r.used}</span>}
                   </div>
