@@ -204,15 +204,16 @@ export async function relaunchDue(deps: PostDeps = {}): Promise<number> {
   let n = 0;
   for (const r of due) {
     // 出し直しの投稿は1日1件で、夜中と新作の19時の投稿の前後は出さない（緊急停止を解いた直後などに、たまった分をまとめて・夜中に出さない）
-    // 今が出せない時刻・今日もう別の作品を出し直したものは、次に出せる時刻に回す
-    const today = new Date(now + JST_MS).toISOString().slice(0, 10);
-    const postedToday = (db().prepare("SELECT relaunched_at FROM projects WHERE id != ? AND relaunch_post_at IS NOT NULL AND relaunched_at IS NOT NULL").pluck().all(r.id) as string[])
-      .some((t) => new Date(fromDbTime(t) + JST_MS).toISOString().slice(0, 10) === today);
-    if (n > 0 || postedToday || !(deps.hourOk ?? relaunchHourOk)(now)) {
+    // 今が出せない時刻・今日もう別の作品を出し直した（または今日の予定が入っている）ものは、次に出せる時刻に回す
+    // （緊急停止で前の日の分が残っていても、今日の予定の作品から枠を取らない。PR の手元のレビューの指摘）
+    const today = jstDay(now);
+    const others = db().prepare("SELECT relaunch_post_at, relaunched_at FROM projects WHERE id != ? AND relaunch_post_at IS NOT NULL").all(r.id) as { relaunch_post_at: string; relaunched_at: string | null }[];
+    const dayTaken = others.some((o) => jstDay(fromDbTime(o.relaunch_post_at)) === today || (!!o.relaunched_at && jstDay(fromDbTime(o.relaunched_at)) === today));
+    if (n > 0 || dayTaken || !(deps.hourOk ?? relaunchHourOk)(now)) {
       // 今日はもう出せないなら、次の日（日本時間の0時から探す）。時刻だけなら、今から次に出せる時刻
-      const next = relaunchPostAt(n > 0 || postedToday ? jstNextDayStart(now) : now, r.id);
+      const next = relaunchPostAt(n > 0 || dayTaken ? jstNextDayStart(now) : now, r.id);
       db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ? AND relaunched_at IS NULL").run(toDbTime(Math.max(next, now + 60_000)), r.id);
-      logEvent(r.id, "system", "relaunch-scheduled", `今は出せない時刻（夜中・新作の19時の投稿の前後）か、今日はもう別の作品を出し直したので、次に出せる ${new Date(Math.max(next, now + 60_000) + JST_MS).toISOString().slice(5, 16).replace("T", " ")} に回しました`);
+      logEvent(r.id, "system", "relaunch-scheduled", `今は出せない時刻（夜中・新作の19時の投稿の前後）か、今日はもう別の作品を出し直した（予定が入っている）ので、次に出せる ${new Date(Math.max(next, now + 60_000) + JST_MS).toISOString().slice(5, 16).replace("T", " ")} に回しました`);
       continue;
     }
     // 2回は出さない印と、判定をここから数え直す起点を、投稿の前に一緒に残す（投稿や動画づくりを待つ間に、古い起点で判定されないように。

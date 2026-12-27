@@ -174,13 +174,13 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   assert.equal(getProject(f)!.relaunched_at, null);
   assert.ok(fromDbTime(getProject(f)!.relaunch_post_at!) > Date.now());
   // 次の日になった（前の出し直しは昨日）: 投稿に失敗しても、判定は数え直す
-  db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days') WHERE id = ?").run(id);
+  db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days'), relaunch_post_at = datetime('now', '-2 days') WHERE id = ?").run(id);
   db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(f);
   assert.equal(await relaunchDue({ post: fail, notify: () => undefined, hourOk }), 1);
   assert.ok(getProject(f)!.resumed_at);
   assert.match(events(f, "relaunch")[0], /投稿はできませんでした（Buffer が落ちた）/);
   // 今が出せない時刻（夜中・新作の19時の投稿の前後。緊急停止を解いたのが夜中 など）なら、出さずに次に出せる時刻に回す
-  db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days') WHERE id = ?").run(f);
+  db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days'), relaunch_post_at = datetime('now', '-2 days') WHERE id = ?").run(f);
   const late = add();
   await startRelaunch(late, "m", "", askWith(IDEA));
   db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(late);
@@ -188,6 +188,23 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   assert.equal(getProject(late)!.relaunched_at, null);
   assert.ok(fromDbTime(getProject(late)!.relaunch_post_at!) > Date.now());
   assert.match(events(late, "relaunch-scheduled").at(-1)!, /今は出せない時刻/);
+  // 前の日の分が残っていても（緊急停止で止めていた など）、今日の予定が入っている別の作品から枠を取らず、次の日に回す
+  const old = add();
+  const planned = add();
+  await startRelaunch(old, "m", "", askWith(IDEA));
+  await startRelaunch(planned, "m", "", askWith(IDEA));
+  db().prepare("UPDATE projects SET relaunch_post_at = NULL WHERE id = ?").run(late);
+  db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 day') WHERE id = ?").run(old);
+  const dueNow = Date.now();
+  const day = (ms: number) => new Date(ms + JST).toISOString().slice(0, 10);
+  db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ?").run(toDbTime(dueNow + 3_600_000), planned);
+  if (day(dueNow) === day(dueNow + 3_600_000)) {
+    assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk, now: () => dueNow }), 0);
+    assert.equal(getProject(old)!.relaunched_at, null);
+    assert.ok(day(fromDbTime(getProject(old)!.relaunch_post_at!)) > day(dueNow));
+    assert.match(events(old, "relaunch-scheduled").at(-1)!, /予定が入っている/);
+  }
+  db().prepare("UPDATE projects SET relaunch_post_at = NULL WHERE id IN (?, ?)").run(old, planned);
   // 出し直しの開発待ちそのものが見送られたら、7日を待たずに終える
   const d = add();
   await startRelaunch(d, "m", "", askWith(IDEA));
