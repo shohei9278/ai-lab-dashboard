@@ -69,7 +69,8 @@ export const pathProgress = (u: number): number => {
   return u < PATH_EASE ? (v * u * u) / (2 * PATH_EASE) : (v * PATH_EASE) / 2 + v * (u - PATH_EASE);
 };
 // 点を滑らかにつないだ線の上の、長さの割合 t（0〜1）の位置（Catmull-Rom。2点なら真っすぐ）
-export function pathSampler(pts: readonly (readonly [number, number])[]): (t: number) => [number, number] {
+// clamp: つないだ線を、長さを測る前に収める範囲（録る枠。点の外へふくらんだ所を枠の端に寄せ、寄せたあとの長さで等速にする。端で止まって見えないように）
+export function pathSampler(pts: readonly (readonly [number, number])[], clamp?: (p: [number, number]) => readonly [number, number]): (t: number) => [number, number] {
   const dense: [number, number][] = [];
   const P = (i: number) => pts[Math.max(0, Math.min(pts.length - 1, i))];
   for (let i = 0; i < pts.length - 1; i++) {
@@ -82,6 +83,7 @@ export function pathSampler(pts: readonly (readonly [number, number])[]): (t: nu
     }
   }
   dense.push([pts.at(-1)![0], pts.at(-1)![1]]);
+  if (clamp) for (let i = 0; i < dense.length; i++) { const [x, y] = clamp(dense[i]); dense[i] = [x, y]; }
   const len = [0];
   for (let i = 1; i < dense.length; i++) len.push(len[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]));
   const total = len.at(-1)!;
@@ -593,14 +595,14 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       await page.mouse.move(sx, sy);
       await page.mouse.down();
       const ms = dragMs(step);
-      // 1コマ（1/30秒）に1回ほど動かす（真っすぐの短いドラッグは、前と同じ18回）
-      const n = Math.max(18, Math.round((ms / 1000) * 30));
-      const at = pathSampler(pts);
+      // 1コマ（1/30秒）に1回動かす（真っすぐの短いドラッグは、前と同じ18回。曲線は、1コマに2回動かすと同じ時刻に2回届き、指の速さを測るゲームで狂う。手元のレビューの指摘）
+      const n = step.path ? Math.max(2, Math.round((ms / 1000) * 30)) : Math.max(18, Math.round((ms / 1000) * 30));
+      const at = pathSampler(pts, step.path ? (p) => inView(p[0], p[1]) : undefined);
       for (let k = 1; k <= n; k++) {
         // 真っすぐは、初めはゆっくり、途中で速く、最後はゆっくり（手で動かしたように見せる）
         // 曲線は、初めだけゆっくりで、あとは同じ速さのまま離す（1周を閉じる所で遅くすると、「指が止まった」と受け取るゲームがある。#117 の手元の録画）
-        // 滑らかにつないだ線は、点の外へふくらむことがあるので、もう一度枠の中に収める（手元のレビューの指摘）
-        const [x, y] = inView(...at(step.path ? pathProgress(k / n) : (1 - Math.cos((Math.PI * k) / n)) / 2));
+        // 滑らかにつないだ線は、点の外へふくらむことがあるので、pathSampler で枠の中に収めてから長さを測る
+        const [x, y] = at(step.path ? pathProgress(k / n) : (1 - Math.cos((Math.PI * k) / n)) / 2);
         // 曲線は、時間を進めてから動かし、終点に着いたらすぐ離す（終点で1コマ止まると「指が止まった」と受け取るゲームがある。手元のレビューの指摘）
         if (step.path) await clock.wait(ms / n);
         await page.mouse.move(x, y);

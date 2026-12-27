@@ -176,6 +176,11 @@ test("遊ぶ様子の動画の台本（12/27 に運営者が指摘）: 円や渦
   }
   // 2点なら真っすぐ
   assert.deepEqual(pathSampler([[0, 0], [1, 1]])(0.5), [0.5, 0.5]);
+  // 枠の外へふくらむ所は、枠の端に寄せてから長さを測る（端で同じ所に止まらず、等速で進む）
+  const edge = pathSampler([[0.5, 0.2], [1, 0.4], [1, 0.6], [0.5, 0.8]], ([x, y]) => [Math.min(x, 1), y]);
+  const xs = Array.from({ length: 21 }, (_, k) => edge(k / 20));
+  assert.ok(xs.every(([x]) => x <= 1));
+  for (let k = 1; k < xs.length; k++) assert.ok(Math.hypot(xs[k][0] - xs[k - 1][0], xs[k][1] - xs[k - 1][1]) > 0.01, `k=${k}`);
 });
 
 test("遊ぶ様子の動画（12/27 に運営者が指摘）: path のなぞりは、1回押したまま曲線を描いて離す。録る画面は幅360px・画素2倍で、ツールの中の画素も細かい（ブラウザと ffmpeg があるときだけ）", async (t) => {
