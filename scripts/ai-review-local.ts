@@ -4,7 +4,12 @@
 //   - 見るのは、比べる元からコミット済みの HEAD まで（プッシュするもの）。コミットしていない変更があれば止める
 //   - --body がなければ、このブランチの PR の説明文を使う（PR がなければ説明文なし）。PR があれば、その PR のこれまでのレビューと運営者のコメントも渡す
 //   - 結果は画面に出すだけ。PR にはコメントしない
-// Codex は、空の作業用フォルダの中で、読むだけ（書き換え・コマンドなし）の設定で動かす（リポジトリの .env.local などの秘密を読ませない）
+// Codex には差分を読ませるだけで、ファイルを読む・コマンドを動かす道具を持たせない（差分や説明文に誘導されて、.env.local などの秘密を読んで送らないように）
+//   - レビュー専用の置き場（CODEX_HOME。既定 ~/.codex-review）で動かす。ふだんの ~/.codex は ChatGPT のアプリと共用で、
+//     JavaScript を動かせる MCP（node_repl など）やプラグインが入っており、読むだけ（read-only）の設定でもファイルを読めた（12/27 に試した）
+//   - その置き場の設定（config.toml）は毎回空に書き直し、MCP・プラグインを持たせない。さらに、コマンド・ブラウザ・画面操作などの道具を止め、
+//     MCP を空にする指定も重ね、空のフォルダの中で、環境変数も HOME・PATH・CODEX_HOME だけにして動かす
+//   - 置き場のログインは、運営者が一度だけする: CODEX_HOME=~/.codex-review codex login
 // クラウドのルーティンやサーバーでは使わない（個人のプランのログインを置かない）
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -22,51 +27,92 @@ export function localPrompt(instructions: string, input: string): string {
   return `${instructions}\n\n${input}\n\n答えは、上の形式の JSON だけを書く（前後に説明やコードの囲みを付けない）。`;
 }
 
-// codex exec の引数。頼む文は標準入力（-）で渡す（差分が長くても引数の長さの上限にかからない）
+// レビュー専用の Codex の置き場
+export const REVIEW_HOME = process.env.AI_REVIEW_CODEX_HOME || path.join(os.homedir(), ".codex-review");
+// 止める道具（コマンド・JavaScript の実行・ブラウザ・画面操作・アプリ・プラグイン・画像を見る・ほかのエージェント・フック）
+export const DISABLED_FEATURES = ["shell_tool", "unified_exec", "code_mode_host", "apps", "browser_use", "browser_use_external", "computer_use", "in_app_browser", "plugins", "remote_plugin", "multi_agent", "view_image", "hooks"];
+// 置き場の設定（毎回この中身で書き直す。MCP・プラグインを持たせない）
+export const REVIEW_CONFIG = "# ai-lab の手元のレビュー専用（scripts/ai-review-local.ts が毎回書き直す）。MCP・プラグインを持たせない\n";
+
+// codex exec の引数。頼む文は標準入力で渡す（差分が長くても引数の長さの上限にかからない）
 export function codexArgs(model: string, dir: string, out: string): string[] {
-  return ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-C", dir, "-m", model, "-o", out, "-"];
+  return [
+    "exec", "-c", "mcp_servers={}", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral",
+    "--web-search", "disabled", "--no-subagents", "--no-read-memories",
+    ...DISABLED_FEATURES.flatMap((f) => ["--disable", f]),
+    "-C", dir, "-m", model, "-o", out,
+  ];
 }
 
-function arg(name: string): string | undefined {
-  const i = process.argv.indexOf(name);
-  return i >= 0 ? process.argv[i + 1] : undefined;
+// Codex に渡す環境変数（親の秘密の値や、元のフォルダの場所（PWD・INIT_CWD）を渡さない）
+// （このリポジトリの型では NODE_ENV が必ずある形なので、型だけ合わせる。NODE_ENV は渡さない）
+export function codexEnv(home = REVIEW_HOME): NodeJS.ProcessEnv {
+  return { HOME: os.homedir(), PATH: process.env.PATH ?? "", CODEX_HOME: home } as unknown as NodeJS.ProcessEnv;
+}
+
+// --name 値。付いていなければ undefined、付いているのに値がなければ止める（指定の間違いのまま、古い説明文や既定の比べる元で見ないように）
+export function arg(argv: string[], name: string): string | undefined {
+  const i = argv.indexOf(name);
+  if (i < 0) return undefined;
+  const v = argv[i + 1];
+  if (!v || v.startsWith("--")) throw new Error(`${name} のあとに値がありません`);
+  return v;
 }
 
 const git = (args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 
 // このブランチの PR（あれば）の説明文とコメント。gh が使えない・PR がないときは空
+// コメントだけ読めなかったときも、説明文は使う（要件と「直さないと決めたこと」を落とさない）
 function currentPr(): { body?: string; comments: PrComment[] } {
+  let pr: { number: number; body?: string };
   try {
-    const pr = JSON.parse(execFileSync("gh", ["pr", "view", "--json", "number,body"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })) as { number: number; body?: string };
+    pr = JSON.parse(execFileSync("gh", ["pr", "view", "--json", "number,body"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })) as { number: number; body?: string };
+  } catch {
+    return { comments: [] };
+  }
+  try {
     // --slurp で、ページごとの配列を1つの配列（ページの並び）にまとめて受け取る
     const raw = execFileSync("gh", ["api", "--paginate", "--slurp", `repos/{owner}/{repo}/issues/${pr.number}/comments?per_page=100`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
     const pages = JSON.parse(raw) as unknown;
-    const comments = Array.isArray(pages) ? (pages.flat() as PrComment[]) : [];
-    return { body: pr.body, comments };
+    return { body: pr.body, comments: Array.isArray(pages) ? (pages.flat() as PrComment[]) : [] };
   } catch {
-    return { comments: [] };
+    console.error(`PR #${pr.number} のコメントを読めなかったので、これまでのレビューなしで見ます`);
+    return { body: pr.body, comments: [] };
   }
 }
 
 function main(): number {
   if (spawnSync("codex", ["--version"], { stdio: "ignore" }).status !== 0) {
-    console.error("codex が見つかりません。`npm install -g @openai/codex` で入れて、`codex login` でログインしてください");
+    console.error("codex が見つかりません。`npm install -g @openai/codex` で入れてください");
+    return 2;
+  }
+  fs.mkdirSync(REVIEW_HOME, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(REVIEW_HOME, "config.toml"), REVIEW_CONFIG);
+  if (spawnSync("codex", ["login", "status"], { stdio: "ignore", env: codexEnv() }).status !== 0) {
+    console.error(`レビュー専用の置き場（${REVIEW_HOME}）にログインしていません。運営者に、ターミナルで次を打ってもらってください:\nCODEX_HOME=${REVIEW_HOME} codex login`);
     return 2;
   }
   if (git(["status", "--porcelain"]).trim()) {
     console.error("コミットしていない変更があります。見るのはプッシュするもの（コミット済み）なので、先にコミットしてください");
     return 2;
   }
-  const base = arg("--base") ?? "origin/main";
+  let base: string, bodyFile: string | undefined;
+  try {
+    base = arg(process.argv, "--base") ?? "origin/main";
+    bodyFile = arg(process.argv, "--body");
+  } catch (e) {
+    console.error(`${e instanceof Error ? e.message : e}。使い方: npm run review:local -- [--body <ファイル>] [--base <比べる元>]`);
+    return 2;
+  }
   const range = `${base}...HEAD`;
   const diff = git(["diff", range, "--", ".", ...OMITTED.map((f) => `:!${f}`)]);
+  const omitted = omittedNote(git(["diff", "--numstat", range, "--", ...OMITTED]));
   if (!diff.trim()) {
-    console.log(`差分がありません（${range}）`);
+    // 省いたファイル（ロックファイルなど）だけが変わったときも、差分なしとは言わない
+    console.log(omitted ? `見せる差分がありません（${range}）。変わったのは、レビューで省くファイルだけです:\n${omitted}` : `差分がありません（${range}）`);
     return 0;
   }
-  const omitted = omittedNote(git(["diff", "--numstat", range, "--", ...OMITTED]));
   const pr = currentPr();
-  const bodyFile = arg("--body");
   // 手元の説明文のファイルを先に使う（プッシュの前に直した説明文が、PR の今の説明文より新しい）
   const prBody = bodyFile ? fs.readFileSync(bodyFile, "utf8") : pr.body;
   const history = reviewHistory(pr.comments);
@@ -78,7 +124,7 @@ function main(): number {
   try {
     const out = path.join(dir, "answer.txt");
     console.error(`Codex（${LOCAL_MODEL}）に頼んでいます: ${range}・差分 ${diff.length}文字${prBody ? "・説明文あり" : "・説明文なし"}${history ? "・これまでのレビューあり" : ""}`);
-    const r = spawnSync("codex", codexArgs(LOCAL_MODEL, dir, out), { input: prompt, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync("codex", codexArgs(LOCAL_MODEL, dir, out), { input: prompt, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, cwd: dir, env: codexEnv() });
     if (r.status !== 0 || !fs.existsSync(out)) {
       console.error(`Codex が答えを返しませんでした（終了コード ${r.status}）\n${(r.stderr || r.stdout || "").slice(-2000)}`);
       return 2;
