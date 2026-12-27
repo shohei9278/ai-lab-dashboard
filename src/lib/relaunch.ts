@@ -92,6 +92,8 @@ export async function startRelaunch(projectId: number, missed: string, playNote:
     out = await ask({ purpose: RELAUNCH_SCENE, projectId, system: withExternalRule(relaunchSystem(), user), user, validate: isAnswer });
   } catch (e) {
     const why = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+    // 考えている間に、ほかの判定がもう出し直しを始めていたら、こちらは何もしない（失敗したからといって、ふだんの判断に進まない）
+    if (getProject(projectId)?.relaunch_at) return { kind: "busy" };
     logEvent(projectId, "system", "relaunch-error", `出し直しの大きめの更新を考えられませんでした: ${why}`);
     return { kind: "error", why };
   }
@@ -141,7 +143,9 @@ export async function endRelaunch(projectId: number, why: string): Promise<void>
   const devId = db().prepare("SELECT MAX(id) FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_valid(payload) AND json_extract(payload, '$.update.trigger') = 'relaunch'").pluck().get(projectId) as number | null;
   if (devId) {
     // 閉じるのは、出し直しの開発待ちそのものと、そのあとの最初の判断待ち（作ったものの差し替えの判断。finishHitUpdates と同じ読み方）だけ（同じ作品の別件は閉じない）
-    const first = db().prepare(`SELECT id, status FROM approvals WHERE project_id = ? AND id > ? AND kind IN ('publish', 'dev')
+    // 出し直しの開発待ちが作り終わっていない（見送られた・まだ作っている）なら、差し替えの判断待ちはまだないので、あとの判断待ちは探さない（別件を閉じない）
+    const devStatus = db().prepare("SELECT status FROM approvals WHERE id = ?").pluck().get(devId) as string;
+    const first = devStatus !== "approved" ? undefined : db().prepare(`SELECT id, status FROM approvals WHERE project_id = ? AND id > ? AND kind IN ('publish', 'dev')
       AND NOT (kind = 'publish' AND status = 'revised') AND NOT (kind = 'dev' AND status IN ('approved', 'revised')) ORDER BY id LIMIT 1`).get(projectId, devId) as { id: number; status: string } | undefined;
     const open = [
       ...((db().prepare("SELECT id FROM approvals WHERE id = ? AND status = 'pending'").pluck().all(devId)) as number[]),

@@ -65,6 +65,10 @@ test("出し直し: 足す値打ちがないと AI が答えたら、出し直�
   const race = add();
   const slow = (async () => { db().prepare("UPDATE projects SET relaunch_at = datetime('now') WHERE id = ?").run(race); return IDEA; }) as unknown as typeof callJson;
   assert.deepEqual(await startRelaunch(race, "m", "", slow), { kind: "busy" });
+  // AI が失敗しても、ほかの判定がもう始めていれば何もしない
+  const race2 = add();
+  const slowFail = (async () => { db().prepare("UPDATE projects SET relaunch_at = datetime('now') WHERE id = ?").run(race2); throw new Error("落ちた"); }) as unknown as typeof callJson;
+  assert.deepEqual(await startRelaunch(race2, "m", "", slowFail), { kind: "busy" });
   assert.equal(db().prepare("SELECT COUNT(*) FROM approvals WHERE project_id = ?").pluck().get(race), 0);
   const err = await startRelaunch(e, "m", "", (async () => { throw new Error("落ちた"); }) as unknown as typeof callJson);
   assert.equal(err.kind, "error");
@@ -178,7 +182,10 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   const d = add();
   await startRelaunch(d, "m", "", askWith(IDEA));
   db().prepare("UPDATE approvals SET status = 'rejected' WHERE project_id = ? AND kind = 'dev'").run(d);
+  // 見送ったあとに依頼した同じ作品の別件（開発待ち）は閉じない
+  const otherDev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', '別件', 'r', '{}')").run(d).lastInsertRowid);
   await relaunchDue({ post, notify: () => undefined });
+  assert.equal(db().prepare("SELECT status FROM approvals WHERE id = ?").pluck().get(otherDev), "pending");
   assert.ok(getProject(d)!.relaunched_at);
   assert.equal(relaunchWaiting(getProject(d)!), false);
   assert.match(events(d, "relaunch-end")[0], /開発待ちが見送られた/);
