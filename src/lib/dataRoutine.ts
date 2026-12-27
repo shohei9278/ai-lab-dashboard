@@ -109,7 +109,7 @@ ${spec.note}${w.comment ? `\n\n## 運営者の修正の指示\n${w.comment}` : "
 前の版を元にして、修正の指示と、下の項目の変更に要る所だけを直します。指示にないもの（品物・行・値）は、前の版から消したり変えたりしません。` : ""}${checkText(spec.check, !!prev, prevData?.id)}
 
 ## 残った抜け（gaps）
-入れる本文に \`"gaps": [...]\` を必ず書いてください。埋められなかった抜け・確かめられなかったこと（「抜けてはいけないもの」のうち見つからなかったもの、別の出どころと見比べられなかった値など）を、1つ100文字までで1件ずつ書きます。何も残っていなければ \`"gaps": []\` にします。
+入れる本文に \`"gaps": [...]\` を必ず書いてください。埋められなかった抜け・確かめられなかったこと（「抜けてはいけないもの」のうち見つからなかったもの、別の出どころと見比べられなかった値など）を、1件100文字まで・20件までで1件ずつ書きます（似たものはまとめる。空の項目は書かない）。何も残っていなければ \`"gaps": []\` にします。
 gaps が空で、上の確かめに例外の理由（explained）もなければ、運営者の確認を待たずに、このデータでツールを作り始めます。分からないことを空にしないでください。`;
 }
 
@@ -207,12 +207,15 @@ export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve
   if (sources.some((s) => !s.url || !s.license)) throw new Error("sources の url（https）と license（使ってよい条件）は、どれにも書いてください");
   const checks = str(body.checks, 800);
   if (!checks) throw new Error("checks に、件数・抜け・値の確かめ方と、確かめられなかったことを書いてください");
+  // 残った抜けは、切ったり消したりせずにそのまま人に見せるので、上限を超える・空の項目は、理由を返して直してもらう
   if (body.gaps !== undefined && (!Array.isArray(body.gaps) || body.gaps.some((g) => typeof g !== "string"))) throw new Error("gaps は、残った抜けを文字で1件ずつ書いた配列にしてください（なければ []）");
-  const gaps = Array.isArray(body.gaps) ? (body.gaps as string[]).map((g) => str(g, 100)).filter(Boolean).slice(0, 20) : undefined;
+  const gaps = Array.isArray(body.gaps) ? (body.gaps as string[]).map((g) => g.replace(/\s+/g, " ").trim()) : undefined;
+  if (gaps && gaps.length > GAPS_MAX) throw new Error(`gaps は${GAPS_MAX}件までにしてください（似たものはまとめる）`);
+  if (gaps?.some((g) => !g)) throw new Error("gaps に空の項目があります。残った抜けがなければ [] にしてください");
+  if (gaps?.some((g) => g.length > GAP_MAX)) throw new Error(`gaps の1件は${GAP_MAX}文字までにしてください`);
   const explained = Object.keys(judged.explained).length ? { explained: judged.explained } : {};
   const full: DeepSpec = { ...spec, sources: spec.sources, from: { sources, checks, credit: str(body.credit, 200), ...explained, ...(gaps?.length ? { gaps } : {}) } };
-  // 自動の承認は、送られてきたままの配列で見る（空白だけの項目を整えて消したあとで見ると、明示した [] と同じになってしまう）
-  const auto = dataAutoOk({ explained: judged.explained, gaps: Array.isArray(body.gaps) ? (body.gaps as string[]) : undefined, revising: !!(w.prevDataId || w.comment) });
+  const auto = dataAutoOk({ explained: judged.explained, gaps, revising: !!(w.prevDataId || w.comment) });
   db().transaction(() => {
     const dataId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows) VALUES (?, ?, ?)").run(a.project_id, JSON.stringify(full), JSON.stringify(rows)).lastInsertRowid);
     const n = db().prepare("UPDATE approvals SET payload = ?, proposal = ?, reason = ? WHERE id = ? AND status = 'pending' AND payload IS ?").run(
@@ -226,13 +229,15 @@ export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve
     return { rows: rows.length, auto: false };
   }
   // 自動の承認（人が承認したときと同じ decide を通す。ツール作りに進む）。返事は先に返し、うまくいかなければ人の確認に残す
+  // 記録と知らせは、それぞれ失敗しても、もう片方は試す（記録の書き込みに失敗して、人に知らせ損ねないように）
+  const tryDo = (f: () => void) => { try { f(); } catch (e) { console.error(e); } };
   void (opts.approve ?? ((id, comment) => decide(id, "approve", comment)))(a.id, DATA_AUTO_COMMENT).then(
-    () => logEvent(a.project_id, "system", "deep-data-auto", `データ（${rows.length}件）を自動で承認しました（${DATA_AUTO_COMMENT}）`),
+    () => tryDo(() => logEvent(a.project_id, "system", "deep-data-auto", `データ（${rows.length}件）を自動で承認しました（${DATA_AUTO_COMMENT}）`)),
     (e: unknown) => {
-      logEvent(a.project_id, "system", "deep-data-auto", `データを自動で承認できませんでした（${e instanceof Error ? e.message : String(e)}）。人の確認に残します`);
-      notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: クラウドの Claude Code が作ったデータ（${rows.length}件）を確かめてください（自動の承認に失敗）`);
+      tryDo(() => logEvent(a.project_id, "system", "deep-data-auto", `データを自動で承認できませんでした（${e instanceof Error ? e.message : String(e)}）。人の確認に残します`));
+      tryDo(() => notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: クラウドの Claude Code が作ったデータ（${rows.length}件）を確かめてください（自動の承認に失敗）`));
     },
-  );
+  ).catch((e: unknown) => console.error(e));
   return { rows: rows.length, auto: true };
 }
 
@@ -242,6 +247,8 @@ export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve
 // - ルーティンが「残った抜け」を空と書いた（gaps: []。書いていない・何か残っているなら人が見る）
 // - 運営者の修正の指示による作り直しではない（指示どおり直ったかは、指示した人が見る）
 // データの誤りは、このあとのツールのチェックと、運営者の最初の公開の承認でも気づける
+export const GAPS_MAX = 20; // 残った抜けの件数の上限
+export const GAP_MAX = 100; // 残った抜けの1件の文字数の上限
 export const DATA_AUTO_COMMENT = "自動で承認: コードの確かめに例外なし・残った抜けなし・作り直しではない";
 export function dataAutoOk(o: { explained: Record<string, string>; gaps: string[] | undefined; revising: boolean }): boolean {
   return !Object.keys(o.explained).length && !!o.gaps && o.gaps.length === 0 && !o.revising;

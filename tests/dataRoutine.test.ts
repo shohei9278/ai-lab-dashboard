@@ -282,6 +282,7 @@ test("データのルーティン: 例外の理由がなく・残った抜けを
   // 依頼文で、残った抜け（gaps）を必ず書くよう伝える
   const { id: rid } = waitingCase();
   assert.match(dataRequestText(row(rid)), /"gaps": \[\]/);
+  assert.match(dataRequestText(row(rid)), /1件100文字まで・20件まで/);
   // 自動で承認するときは、承認の関数を呼び、人に知らせない
   const { id } = waitingCase();
   const called: [number, string][] = [];
@@ -303,11 +304,14 @@ test("データのルーティン: 残った抜けがある・書いていない
   const never = async () => { throw new Error("呼ばれないはず"); };
   // 残った抜けがある
   const { id, pid } = waitingCase();
-  assert.deepEqual(submitRoutineData(row(id), { ...GOOD, gaps: ["5年前の星がない", ""] }, { approve: never }), { rows: 2, auto: false });
-  assert.deepEqual(pendingApprovals(pid, true)[0].data!.from!.gaps, ["5年前の星がない"]);
-  // 空白だけの項目も、残った抜けがあるものとして人に回す（整えると空になるが、[] とは書いていない）
+  assert.deepEqual(submitRoutineData(row(id), { ...GOOD, gaps: [" 5年前の星が\nない "] }, { approve: never }), { rows: 2, auto: false });
+  assert.deepEqual(pendingApprovals(pid, true)[0].data!.from!.gaps, ["5年前の星が ない"]);
+  // 空白だけの項目・上限を超えるものは、切ったり消したりせずに理由を返す（[] と同じに見て自動で承認しないように）
   const { id: id5 } = waitingCase();
-  assert.equal(submitRoutineData(row(id5), { ...GOOD, gaps: [" ", ""] }, { approve: never }).auto, false);
+  assert.throws(() => submitRoutineData(row(id5), { ...GOOD, gaps: [" ", ""] }, { approve: never }), /空の項目/);
+  assert.throws(() => submitRoutineData(row(id5), { ...GOOD, gaps: Array.from({ length: 21 }, (_, i) => `抜け${i}`) }, { approve: never }), /20件まで/);
+  assert.throws(() => submitRoutineData(row(id5), { ...GOOD, gaps: ["あ".repeat(101)] }, { approve: never }), /100文字まで/);
+  assert.equal(row(id5).status, "pending");
   // 書いていない（今までの形）
   const { id: id2 } = waitingCase();
   assert.equal(submitRoutineData(row(id2), GOOD, { approve: never }).auto, false);
