@@ -238,14 +238,19 @@ const COLUMNS = {
   lp_events: "version, day, visitor_id, name, detail",
 } as const;
 
-// 訪問の取得で列がないと言われたとき、欠けた列だけを外した列の一覧（外せる列がなければ null）。1回のエラーで1つ外し、2つ欠けていれば2回目のエラーでもう1つ外す
-const OPTIONAL_COLUMNS: [RegExp, string[]][] = [[/ua_kind/, ["ua_kind"]], [/inapp/, ["inapp"]], [/source/, ["source", "referrer"]]];
+// 訪問の取得で列がないと言われたとき、そのエラーが示す1列だけを外した列の一覧（外せる列がなければ null）。
+// 列がないというエラー（Postgres の「column lp_views.x does not exist」・PostgREST の「Could not find the 'x' column」）のときだけ外し、
+// 列名を含むほかのエラーでは外さない。1回のエラーで1つ外し、2つ欠けていれば2回目のエラーでもう1つ外す（PR #569 のレビューの指摘）
+const OPTIONAL_COLUMNS = ["source", "referrer", "inapp", "ua_kind"];
+export function missingColumnOf(message: string): string | null {
+  const m = /column\s+(?:"?\w+"?\.)?"?(\w+)"?\s+does not exist/i.exec(message) ?? /Could not find the '(\w+)' column/i.exec(message);
+  return m ? m[1] : null;
+}
 export function dropMissingColumn(columns: string, message: string): string | null {
+  const missing = missingColumnOf(message);
   const cols = columns.split(",").map((c) => c.trim());
-  for (const [re, drop] of OPTIONAL_COLUMNS) {
-    if (re.test(message) && drop.some((c) => cols.includes(c))) return cols.filter((c) => !drop.includes(c)).join(", ");
-  }
-  return null;
+  if (!missing || !OPTIONAL_COLUMNS.includes(missing) || !cols.includes(missing)) return null;
+  return cols.filter((c) => c !== missing).join(", ");
 }
 
 async function fetchAll(table: keyof typeof COLUMNS, slug: string, columns: string = COLUMNS[table]): Promise<Row[]> {

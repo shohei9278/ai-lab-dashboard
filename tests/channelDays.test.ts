@@ -197,7 +197,7 @@ test("計画の材料: 端末の記録のある人が訪問者の半分に満た
   assert.match(text, /公開サイトの一覧 昨日74人・平均5人（\+69）［利用・登録0人・端末（記録のある1人／74人。記録が少なく、端末の偏りは判断に使えない）: linux-chrome 1］/);
 });
 
-test("訪問の取り込み: 列がないと言われたら、欠けた列だけを外す（ua_kind だけ・inapp だけ・両方）", () => {
+test("訪問の取り込み: 列がないと言われたら、欠けた列だけを外す（ua_kind だけ・inapp だけ・source だけ・両方）", () => {
   const all = "version, day, visitor_id, source, referrer, inapp, ua_kind";
   assert.equal(dropMissingColumn(all, "column lp_views.ua_kind does not exist"), "version, day, visitor_id, source, referrer, inapp");
   // inapp だけがないときは、ua_kind を残す
@@ -207,10 +207,20 @@ test("訪問の取り込み: 列がないと言われたら、欠けた列だけ
   assert.equal(dropMissingColumn(a, "column lp_views.ua_kind does not exist"), "version, day, visitor_id, source, referrer");
   const b = dropMissingColumn(all, "column lp_views.ua_kind does not exist")!;
   assert.equal(dropMissingColumn(b, "column lp_views.inapp does not exist"), "version, day, visitor_id, source, referrer");
-  assert.equal(dropMissingColumn(all, "column lp_views.source does not exist"), "version, day, visitor_id, inapp, ua_kind");
+  // source だけがないときは、referrer を残す（参照元で流入元を分けられるように）
+  assert.equal(dropMissingColumn(all, "column lp_views.source does not exist"), "version, day, visitor_id, referrer, inapp, ua_kind");
+  assert.equal(dropMissingColumn(all, "column lp_views.referrer does not exist"), "version, day, visitor_id, source, inapp, ua_kind");
+  assert.equal(dropMissingColumn(all, 'column "ua_kind" does not exist'), "version, day, visitor_id, source, referrer, inapp");
+  assert.equal(dropMissingColumn(all, "Could not find the 'inapp' column of 'lp_views' in the schema cache"), "version, day, visitor_id, source, referrer, ua_kind");
   // もう外した列・関係のないエラーでは外さない
   assert.equal(dropMissingColumn("version, day, visitor_id", "column lp_views.ua_kind does not exist"), null);
   assert.equal(dropMissingColumn(all, "permission denied"), null);
+  // 列名を含んでも、列がないというエラーでなければ外さない
+  assert.equal(dropMissingColumn(all, 'invalid input syntax for type integer: "source"'), null);
+  assert.equal(dropMissingColumn(all, "permission denied for column ua_kind"), null);
+  assert.equal(dropMissingColumn(all, "column lp_views.ua_kind_old does not exist"), null);
+  // 必ず要る列（version など）がないときは外さず、エラーにする
+  assert.equal(dropMissingColumn(all, "column lp_views.version does not exist"), null);
 });
 
 test("端末の種類: uaKind が出す値は、許可する値に入っている", () => {
