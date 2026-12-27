@@ -16,8 +16,8 @@ export const LOOK_MEDIUMS = { "3d": "3D（立体）", "2d": "2D の絵", photo: 
 export const LOOK_STYLES = { real: "リアル（本物らしく）", deformed: "デフォルメ（形を崩してかわいく・おもしろく）", handdrawn: "手描き（線や塗りのタッチを見せる）", minimal: "ミニマル（少ない色と単純な形）" } as const;
 export type LookMedium = keyof typeof LOOK_MEDIUMS;
 export type LookStyle = keyof typeof LOOK_STYLES;
-export const isLookMedium = (v: unknown): v is LookMedium => typeof v === "string" && v in LOOK_MEDIUMS;
-export const isLookStyle = (v: unknown): v is LookStyle => typeof v === "string" && v in LOOK_STYLES;
+export const isLookMedium = (v: unknown): v is LookMedium => typeof v === "string" && Object.hasOwn(LOOK_MEDIUMS, v);
+export const isLookStyle = (v: unknown): v is LookStyle => typeof v === "string" && Object.hasOwn(LOOK_STYLES, v);
 
 // 遊んでいる画面が分かっている投稿（viral_posts の SQL の条件）。読み込みの順番に左右されないよう、ほかを読み込まないここに置く
 export const HAS_PLAY_SQL = "json_type(analysis, '$.play.eye') = 'text'";

@@ -238,10 +238,11 @@ export const CMP_GAP: Record<ScoreKey, string> = {
 };
 
 // 記録に残す、画面の表現・作風と、設計書の方向どおりか
+// 表現と作風は別々に出す（片方だけ分かったときも、分かった方を残す）。どちらも答えになく、方向も決めていなければ書かない
 const styleLine = (l: Look) => {
-  const seen = l.medium && l.style ? `${LOOK_MEDIUMS[l.medium]}・${LOOK_STYLES[l.style].split("（")[0]}` : null;
-  if (!seen && !l.plan) return "";
-  return `・画面の表現と作風 ${seen ?? "分からない"}${l.plan ? `（設計書の方向: ${lookDirectionLabel(l.plan)}。${l.planOk === true ? "方向どおり" : l.planOk === false ? "方向と違う" : "方向どおりか分からない"}）` : ""}`;
+  if (!l.medium && !l.style && !l.plan) return "";
+  const seen = `${l.medium ? LOOK_MEDIUMS[l.medium] : "表現は分からない"}・${l.style ? LOOK_STYLES[l.style].split("（")[0] : "作風は分からない"}`;
+  return `・画面の表現と作風 ${seen}${l.plan ? `（設計書の方向: ${lookDirectionLabel(l.plan)}。${l.planOk === true ? "方向どおり" : l.planOk === false ? "方向と違う" : "方向どおりか分からない"}）` : ""}`;
 };
 // 設計書で決めた見た目の方向になっていないときの直す文（コードの文だけで作る。12/27）
 export const planGap = (plan: Pick<LookDirection, "medium" | "style">) => `設計書で決めた見た目の方向（${lookDirectionLabel(plan)}）になっていない。主役と背景を、その表現と作風でそろえて描き直す`;

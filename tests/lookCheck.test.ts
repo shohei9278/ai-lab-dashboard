@@ -246,6 +246,9 @@ test("見た目の方向: 設計書で表現と作風を選ばせ、公開前の
   assert.match(planGap({ medium: "3d", style: "real" }), /設計書で決めた見た目の方向（3D（立体）・リアル）になっていない/);
   // 決めた分類にない答えは「分からない」
   assert.equal(parseLook(ans({ medium: "clay", style: "x" }), 0)!.style, null);
+  // 分類表のキーだけを受け付ける（toString などは通さない）
+  assert.equal(parseMoment({ ...base, look: { medium: "3d", style: "toString" } })!.look, undefined);
+  assert.equal(parseLook(ans({ medium: "constructor", style: "toString" }), 0)!.medium, null);
   // バカゲーの空気にも、本物らしさの落差を書く
   assert.match(CHALLENGE_MOODS.find((x) => x.key === "bakage")!.how, /見た目と手ざわりを本物らしく本気で作ると、落差で笑える/);
 });
