@@ -5,7 +5,7 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { finishHitUpdates } from "../src/lib/hitUpdate";
 import { getProject, maybeAutoJudge } from "../src/lib/loop";
 import { fromDbTime, toDbTime } from "../src/lib/publishSchedule";
-import { RELAUNCH_GIVE_UP_DAYS, lastRelaunchCard, relaunchDue, relaunchPostAt, relaunchPosted, relaunchWaiting, startRelaunch } from "../src/lib/relaunch";
+import { RELAUNCH_GIVE_UP_DAYS, lastRelaunchCard, pastSpreadMid, relaunchDue, relaunchPostAt, relaunchPosted, relaunchWaiting, startRelaunch } from "../src/lib/relaunch";
 import type { callJson } from "../src/lib/ai";
 
 // 集客中の「広がる」の作品の出し直し（12/27 に運営者が決めた。relaunch.ts）
@@ -254,4 +254,30 @@ test("出し直し: 出し直しを使ったあと、また当たらず利用率
   } finally {
     saveSettings({ fullAuto: before.fullAuto, spreadHitPlays: before.spreadHitPlays, spreadHitShares: before.spreadHitShares });
   }
+});
+
+test("出し直し: 前に「当たらないがよく遊ばれた」と判定された作品は、そのあとの判定で訪問が少なくても出し直しを試す（#107。12/27 に運営者が決めた）", async () => {
+  // 前の判定の文から、判定の数字だけを取り出す
+  const id = add({ publishedDaysAgo: 8 }); // 集客の期限（7日）を過ぎている
+  assert.equal(pastSpreadMid(id), null);
+  db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'system', 'spread-mid', ?)").run(id, "「広がる」の判定: 3日で訪問137人・遊んだ人120人で、当たりの基準に届かなかったが、利用率が目標の半分以上あるので、撤退と決めずにAIが判断します（深さ）");
+  assert.equal(pastSpreadMid(id), "「広がる」の判定: 3日で訪問137人・遊んだ人120人で、当たりの基準に届かなかった");
+  db().prepare("UPDATE projects SET judged_at = datetime('now', '-4 days') WHERE id = ?").run(id);
+  metrics(id, 5, 1); // 判定のあとは訪問が少ない
+  // 試しの中では AI に聞けないので、出し直しを試した印（考えられなかった記録）が残り、今までどおりの流れ（集客の期限で撤退）に戻る
+  await maybeAutoJudge(id).catch(() => undefined);
+  assert.equal(events(id, "relaunch-error").length, 1);
+  assert.equal(getProject(id)!.relaunch_at, null);
+  // 前の判定がない作品は試さない
+  const n = add({ publishedDaysAgo: 8 });
+  metrics(n, 5, 1);
+  await maybeAutoJudge(n).catch(() => undefined);
+  assert.equal(events(n, "relaunch-error").length, 0);
+  // もう出し直しを使った作品も試さない
+  const used = add({ publishedDaysAgo: 8 });
+  db().prepare("INSERT INTO events (project_id, actor, kind, message) VALUES (?, 'system', 'spread-mid', 'x')").run(used);
+  db().prepare("UPDATE projects SET relaunch_at = datetime('now', '-9 days'), relaunched_at = datetime('now', '-8 days') WHERE id = ?").run(used);
+  metrics(used, 5, 1);
+  await maybeAutoJudge(used).catch(() => undefined);
+  assert.equal(events(used, "relaunch-error").length, 0);
 });
