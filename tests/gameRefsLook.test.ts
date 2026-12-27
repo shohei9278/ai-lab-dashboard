@@ -93,4 +93,13 @@ test("見本の記録: 設計書を書いたあとで見た目の方向が決ま
   assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'game-refs' ORDER BY id DESC LIMIT 1").pluck().get(me) as string, /見た目の方向（3D（立体）・リアル）に合わせて、見た目の見本を選び直しました/);
   // もう同じ作風の見本があるので、次は選び直さない
   assert.deepEqual(gameRefsFor(getProject(me)!), ids);
+  // 見せた回数は、新しく選んだ見本にだけ足す（残った見本は1回のまま）
+  const used = (id: number) => db().prepare("SELECT used FROM game_refs WHERE id = ?").pluck().get(id) as number;
+  assert.equal(used(r3d), 1);
+  for (const id of ids.filter((x) => x !== r3d)) assert.equal(used(id), 1);
+  // 呼ぶ側が、設計書を保存する前の古い行を渡しても、表の方向で決める
+  const me2 = addProject();
+  gameRefsFor({ id: me2, title: "巻きすぎソフト", solution: "ソフトクリームを高く巻く", fun_place: "look" });
+  db().prepare("UPDATE projects SET moment = ? WHERE id = ?").run(JSON.stringify({ what: "w", real: [], checks: [], look: { medium: "3d", style: "real", why: "y" } }), me2);
+  assert.ok(gameRefsFor({ id: me2, title: "巻きすぎソフト", solution: "ソフトクリームを高く巻く", fun_place: "look" }).includes(r3d));
 });

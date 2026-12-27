@@ -732,9 +732,11 @@ const directionOf = (moment: string | null | undefined): RefDirection | null => 
   return l && isLookMedium(l.medium) && isLookStyle(l.style) ? { medium: l.medium, style: l.style } : null;
 };
 const tagsOfRef = (id: number) => parseJ<GameRefTags>((db().prepare("SELECT tags FROM game_refs WHERE id = ?").pluck().get(id) as string | null | undefined) ?? null);
-export function gameRefsFor(p: Pick<ProjectRow, "id" | "title" | "solution" | "fun_place"> & { moment?: string | null }): number[] {
-  const cur = parseJ<number[]>((db().prepare("SELECT game_ref_ids FROM projects WHERE id = ?").pluck().get(p.id) as string | null) ?? null) ?? [];
-  const dir = directionOf(p.moment);
+export function gameRefsFor(p: Pick<ProjectRow, "id" | "title" | "solution" | "fun_place">): number[] {
+  // 選んだ見本と設計書の見た目の方向は、表から今の値を読む（呼ぶ側が設計書を保存する前に読んだ行を渡しても、方向を見落とさないように。PR #576 の ai-review の指摘）
+  const row = db().prepare("SELECT game_ref_ids, moment FROM projects WHERE id = ?").get(p.id) as { game_ref_ids: string | null; moment: string | null } | undefined;
+  const cur = parseJ<number[]>(row?.game_ref_ids ?? null) ?? [];
+  const dir = directionOf(row?.moment);
   const ok = cur.length > 0 && cur.every((id) => {
     const r = db().prepare("SELECT shots FROM game_refs WHERE id = ? AND status = 'ok'").get(id) as Pick<RefRow, "shots"> | undefined;
     return !!r && refHasImage(r);
@@ -743,14 +745,17 @@ export function gameRefsFor(p: Pick<ProjectRow, "id" | "title" | "solution" | "f
   // 棚には同じ作風の見本があれば、方向に合わせて選び直す（同じ作風の見本がないと、見た目の確かめで質感・世界観を比べられないため）
   // 外の見本（自分たちの当たりでない見本）で、同じ作風のものか（選び直すかは、外の見本だけで決める。自分たちの当たりは水準の目安の1件なので。手元のレビューの指摘）
   const outerSame = (id: number) => (db().prepare("SELECT source FROM game_refs WHERE id = ?").pluck().get(id) as string | undefined) !== "own" && !!dir && tagsOfRef(id)?.style === dir.style;
-  const repick = ok && !!dir && !cur.some(outerSame) && pickGameRefIds(p, GAME_REFS_PER_PROJECT, dir).some(outerSame);
-  if (ok && !repick) return cur;
+  const needsDir = ok && !!dir && !cur.some(outerSame);
+  if (ok && !needsDir) return cur;
   const ids = pickGameRefIds(p, GAME_REFS_PER_PROJECT, dir ?? undefined);
+  // 選び直すのは、同じ作風の外の見本が入るときだけ
+  const repick = needsDir && ids.some(outerSame);
+  if (ok && !repick) return cur;
   if (!ids.length) return [];
-  if (repick && ids.length === cur.length && ids.every((id, i) => id === cur[i])) return cur;
   db().transaction(() => {
     db().prepare("UPDATE projects SET game_ref_ids = ? WHERE id = ?").run(JSON.stringify(ids), p.id);
-    for (const id of ids) db().prepare("UPDATE game_refs SET used = used + 1 WHERE id = ?").run(id);
+    // 見せた回数は、新しく選んだ見本にだけ足す（選び直しで残った見本に、同じ案件で2回足さない。PR #576 の ai-review の指摘）
+    for (const id of ids) if (!cur.includes(id)) db().prepare("UPDATE game_refs SET used = used + 1 WHERE id = ?").run(id);
   })();
   logEvent(p.id, "system", "game-refs", repick
     ? `設計書で決めた見た目の方向（${refLookLabel(dir)}）に合わせて、見た目の見本を選び直しました: ${ids.map((id) => `#${id}`).join("・")}（前の見本には同じ作風のものがなかった）`
