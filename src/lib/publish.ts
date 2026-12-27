@@ -238,6 +238,16 @@ const COLUMNS = {
   lp_events: "version, day, visitor_id, name, detail",
 } as const;
 
+// 訪問の取得で列がないと言われたとき、欠けた列だけを外した列の一覧（外せる列がなければ null）。1回のエラーで1つ外し、2つ欠けていれば2回目のエラーでもう1つ外す
+const OPTIONAL_COLUMNS: [RegExp, string[]][] = [[/ua_kind/, ["ua_kind"]], [/inapp/, ["inapp"]], [/source/, ["source", "referrer"]]];
+export function dropMissingColumn(columns: string, message: string): string | null {
+  const cols = columns.split(",").map((c) => c.trim());
+  for (const [re, drop] of OPTIONAL_COLUMNS) {
+    if (re.test(message) && drop.some((c) => cols.includes(c))) return cols.filter((c) => !drop.includes(c)).join(", ");
+  }
+  return null;
+}
+
 async function fetchAll(table: keyof typeof COLUMNS, slug: string, columns: string = COLUMNS[table]): Promise<Row[]> {
   const rows: Row[] = [];
   const page = 1000;
@@ -250,12 +260,10 @@ async function fetchAll(table: keyof typeof COLUMNS, slug: string, columns: stri
       ({ data, error } = await get());
     }
     if (error) {
-      // 端末の種類（ua_kind 列）を Supabase に追加する前でも、ほかの列は取り込む（提案箱 #286）
-      if (table === "lp_views" && columns.includes("ua_kind") && /ua_kind/.test(error.message)) return fetchAll(table, slug, "version, day, visitor_id, source, referrer, inapp");
-      // アプリの中のブラウザの計測（inapp 列）を Supabase に追加する前でも、ほかの列は取り込む（提案箱 #108）
-      if (table === "lp_views" && columns.includes("inapp") && /inapp/.test(error.message)) return fetchAll(table, slug, "version, day, visitor_id, source, referrer");
-      // 投稿ごとの計測（source 列）を Supabase に追加する前でも、訪問は数えられるようにする
-      if (table === "lp_views" && columns.includes("source") && /source/.test(error.message)) return fetchAll(table, slug, "version, day, visitor_id");
+      // 後から足した列（投稿ごとの計測 source・referrer、アプリの中のブラウザ inapp（提案箱 #108）、端末の種類 ua_kind（提案箱 #286））を
+      // Supabase に追加する前でも、ほかの列は取り込む。外すのは、エラーで欠けていると分かった列だけ（PR #569 のレビューの指摘）
+      const fewer = table === "lp_views" ? dropMissingColumn(columns, error.message) : null;
+      if (fewer) return fetchAll(table, slug, fewer);
       throw new Error(`集計の取得に失敗しました（${table}）: ${error.message}`);
     }
     const got = (data ?? []) as unknown as Row[];

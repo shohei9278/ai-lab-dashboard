@@ -81,8 +81,12 @@ export function channelStats(views: View[], events: Event[], conv: Conv[], postP
 
 // 日ごと・流入元ごとの訪問者と、その日に利用・登録した人（提案箱 #155。毎日の計画で、跳ねた日にどこから来たかを見分けるため）
 // 1人の流入元は、その日に最初に来たときのもの（版はまたいで数える）。views は来た順に渡すこと
-// kinds: 端末の種類（lp_views.ua_kind。lp-site の botUa.ts の uaKind）の内訳。多い順に上位 KIND_TOP 件と人数。種類の記録がない訪問は数えない（提案箱 #286。人でない読み込みを見分けるため）
+// kinds: 端末の種類（lp_views.ua_kind。lp-site の botUa.ts の uaKind）の内訳。全種類と人数を多い順に残す（上位を選ぶのは、案件・サイトをまとめたあと。PR #569 のレビューの指摘）
+// 種類の記録がない訪問・uaKind が出さない値の訪問は数えない（不明として扱う。提案箱 #286。人でない読み込みを見分けるため）
 export const KIND_TOP = 3;
+// uaKind が出す値（「端末-ブラウザ」）。ほかの値は、計画のAIへの材料に入れない（外の記録の文字列をそのまま渡さないため。PR #569 のレビューの指摘）
+const UA_KIND = /^(ios|android|windows|mac|chromeos|linux|other)-(edge|firefox|webview|chrome|safari|other)$/;
+export const isUaKind = (k: unknown): k is string => typeof k === "string" && UA_KIND.test(k);
 export type ChannelDay = { day: string; channel: ChannelKey; host: string; visitors: number; conv: number; kinds: [string, number][] };
 export const topKinds = (counts: Map<string, number>, n = KIND_TOP): [string, number][] =>
   [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, n);
@@ -101,10 +105,10 @@ export function channelDays(views: (View & { day: string })[], conv: (Conv & { d
     const row = rows.get(id) ?? { day, channel: ch.key, host, visitors: 0, conv: 0, kinds: [], counts: new Map<string, number>() };
     row.visitors++;
     if (converted.has(k)) row.conv++;
-    if (ch.kind) row.counts.set(ch.kind, (row.counts.get(ch.kind) ?? 0) + 1);
+    if (isUaKind(ch.kind)) row.counts.set(ch.kind, (row.counts.get(ch.kind) ?? 0) + 1);
     rows.set(id, row);
   }
-  return [...rows.values()].map(({ counts, ...r }) => ({ ...r, kinds: topKinds(counts) }));
+  return [...rows.values()].map(({ counts, ...r }) => ({ ...r, kinds: topKinds(counts, Infinity) }));
 }
 
 // 来訪者には、ほかのサイトの名前を出さずに1行にまとめる（個人のサイトの名前が出ないように）

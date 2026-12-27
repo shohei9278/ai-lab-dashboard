@@ -1108,7 +1108,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["missing_links", "prepared_at", "TEXT"], // 人の作業が要るもので、運営者が用意した（運営者への頼みを「やった」にした）日時
   ["missing_links", "prepare_error_at", "TEXT"], // 運営者が用意したのに、作る提案を入れられなかった最初の日時（記録を1回だけ残す。1時間ごとに入れ直す）
   ["projects", "missing_since", "TEXT"], // 仕組み待ちを数え始めた日時（14日で見送る。第4段が入る前からの案件は、第4段が入ってから数える）
-  ["lp_channel_days", "kinds", "TEXT"], // 端末の種類の内訳（JSON: [["linux-chrome", 70], …]。多い順に上位3つ。channels.ts の channelDays。提案箱 #286）
+  ["lp_channel_days", "kinds", "TEXT"], // 端末の種類の内訳（JSON: [["linux-chrome", 70], …]。全種類を多い順に。channels.ts の channelDays。提案箱 #286）
   ["projects", "missing_done_at", "TEXT"], // 足りない仕組みが全部できて、人の作業待ちに移した日時
   ["projects", "missing", "TEXT"], // 実験枠の案で、今ない仕組みが要るとき: 足りない仕組み（JSON。explore.ts の MissingNeed[]）。あれば仕組み待ち（missingWait.ts。docs/design-idea-free.md の第3段） // 1: この提案から作られた PR は、自動マージせずに人に回す（仕組みを足す提案など。codeReview.ts の markProposalHumanMerge。docs/design-idea-free.md） // 運営者へのお願いが7日返事待ちになったことを、運営者に知らせた日時（waits.ts） // 同じ趣旨の提案が、ほかに何回出たか（まとめた分。voices.ts）
   ["meetings", "kind", "TEXT NOT NULL DEFAULT 'weekly'"], // weekly = 週の定例会議 / adhoc = あなたが議題を出した臨時会議

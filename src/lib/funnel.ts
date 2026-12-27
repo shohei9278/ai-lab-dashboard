@@ -1,7 +1,7 @@
 import { db, type ProjectRow } from "./db";
 import { logEvent, projectTotals } from "./loop";
 import { notifyHuman } from "./liveNotify";
-import { CHANNEL_LABEL, channelSteps, maskChannels, topKinds, type ChannelKey, type ChannelRow } from "./channels";
+import { CHANNEL_LABEL, channelSteps, maskChannels, topKinds, isUaKind, type ChannelKey, type ChannelRow } from "./channels";
 import { jstDay } from "./sns";
 import { PLAY_TIME_MARKS, RESULT_MARKS, depthValueOk } from "../../lp-site/src/lp/playDepth";
 import { parseToolError } from "../../lp-site/src/lp/toolErrors";
@@ -304,11 +304,12 @@ const COMPARE_ROWS = 6;
 // 跳ねた流入元（昨日が前の7日平均の SPIKE_RATIO 倍以上）で、利用・登録が訪問の LOW_CONV 未満なら、端末の種類の内訳を添える（提案箱 #286）
 // 1種類の端末に偏り利用がほぼ0なら、人でない読み込み（ボット・下見の読み込み）の疑いを、計画のAIが見分けられるようにする
 const LOW_CONV = 0.1;
+const KIND_MIN_RATE = 0.5;
 type CompareRow = { label: string; y: number; avg: number; conv: number; kinds: Map<string, number> };
 const addKinds = (to: Map<string, number>, json: string | null) => {
   if (!json) return;
   try {
-    for (const [k, n] of JSON.parse(json) as [string, number][]) if (typeof k === "string" && typeof n === "number") to.set(k, (to.get(k) ?? 0) + n);
+    for (const [k, n] of JSON.parse(json) as [unknown, unknown][]) if (isUaKind(k) && Number.isInteger(n) && (n as number) > 0) to.set(k, (to.get(k) ?? 0) + (n as number));
   } catch { /* 壊れた記録は内訳に入れない */ }
 };
 export function channelCompareLine(now = Date.now()): string | null {
@@ -353,7 +354,10 @@ export function channelCompareLine(now = Date.now()): string | null {
   const fmt = (r: CompareRow) => {
     const d = round(r.y - r.avg);
     const spiked = r.y > 0 && r.y >= r.avg * SPIKE_RATIO && r.conv < r.y * LOW_CONV && r.kinds.size > 0;
-    const kinds = spiked ? `［利用・登録${r.conv}人・端末: ${topKinds(r.kinds).map(([k, n]) => `${k} ${n}`).join("・")}］` : "";
+    // 端末の記録のある人数を、訪問者と並べて書く。記録が訪問の KIND_MIN_RATE 未満なら、偏りの判断に使わないと添える（PR #569 のレビューの指摘）
+    const known = [...r.kinds.values()].reduce((a, b) => a + b, 0);
+    const few = known < r.y * KIND_MIN_RATE ? "。記録が少なく、端末の偏りは判断に使えない" : "";
+    const kinds = spiked ? `［利用・登録${r.conv}人・端末（記録のある${known}人／${r.y}人${few}）: ${topKinds(r.kinds).map(([k, n]) => `${k} ${n}`).join("・")}］` : "";
     return `${r.label} 昨日${r.y}人・平均${round(r.avg)}人（${d >= 0 ? "+" : ""}${d}）${kinds}`;
   };
   const parts = sorted.slice(0, COMPARE_ROWS).map(fmt);
