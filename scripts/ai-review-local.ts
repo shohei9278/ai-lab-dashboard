@@ -58,7 +58,8 @@ export function arg(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(name);
   if (i < 0) return undefined;
   const v = argv[i + 1];
-  if (!v || v.startsWith("--")) throw new Error(`${name} のあとに値がありません`);
+  // 値が「-」で始まるものは、抜けか、git にオプションとして読まれるので受け付けない
+  if (!v || v.startsWith("-")) throw new Error(`${name} のあとに値がありません（「-」で始まる値は使えません）`);
   return v;
 }
 
@@ -143,8 +144,9 @@ function main(): number {
     return 2;
   }
   const range = `${base}...HEAD`;
-  const diff = git(["diff", range, "--", ".", ...OMITTED.map((f) => `:!${f}`)]);
-  const omitted = omittedNote(git(["diff", "--numstat", range, "--", ...OMITTED]));
+  // サブモジュールの参照先の更新も、git の設定によらず差分に入れる
+  const diff = git(["diff", "--ignore-submodules=none", range, "--", ".", ...OMITTED.map((f) => `:!${f}`)]);
+  const omitted = omittedNote(git(["diff", "--ignore-submodules=none", "--numstat", range, "--", ...OMITTED]));
   if (!diff.trim()) {
     // 省いたファイル（ロックファイルなど）だけが変わったときも、差分なしとは言わない
     console.log(omitted ? `見せる差分がありません（${range}）。変わったのは、レビューで省くファイルだけです:\n${omitted}` : `差分がありません（${range}）`);

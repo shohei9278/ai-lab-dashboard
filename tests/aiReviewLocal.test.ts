@@ -43,6 +43,8 @@ test("手元のレビュー: CI と同じ頼み方で、道具を持たせない
   assert.equal(arg(["x"], "--body"), undefined);
   assert.throws(() => arg(["x", "--body"], "--body"), /--body のあとに値がありません/);
   assert.throws(() => arg(["x", "--body", "--base", "main"], "--body"), /--body のあとに値がありません/);
+  // 「-」で始まる値は、git にオプションとして読まれるので受け付けない
+  assert.throws(() => arg(["x", "--base", "-Sfoo"], "--base"), /--base のあとに値がありません/);
 });
 
 test("手元のレビュー: 置き場の設定は、この仕組みが書いたものだけを書き直す（ふだんの Codex の設定やリンクの先を書き換えない）", () => {
