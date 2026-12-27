@@ -169,6 +169,10 @@ export async function relaunchDue(deps: PostDeps = {}): Promise<number> {
   const stale = db().prepare(`SELECT id FROM projects WHERE relaunch_at IS NOT NULL AND relaunched_at IS NULL AND relaunch_post_at IS NULL
     AND datetime(relaunch_at) <= datetime(?)`).pluck().all(toDbTime(now - RELAUNCH_GIVE_UP_DAYS * 86_400_000)) as number[];
   for (const id of stale) await endRelaunch(id, `頼んでから${RELAUNCH_GIVE_UP_DAYS}日たっても差し替わらなかった`);
+  // 出し直しの開発待ちそのものが閉じられた（運営者が見送った・ルーティンが作れずに見送りになった）ら、7日を待たずに終える（PR #567 の ai-review の指摘）
+  const closed = db().prepare(`SELECT p.id FROM projects p WHERE p.relaunch_at IS NOT NULL AND p.relaunched_at IS NULL AND p.relaunch_post_at IS NULL
+    AND (SELECT a.status FROM approvals a WHERE a.project_id = p.id AND a.kind = 'dev' AND json_valid(a.payload) AND json_extract(a.payload, '$.update.trigger') = 'relaunch' ORDER BY a.id DESC LIMIT 1) = 'rejected'`).pluck().all() as number[];
+  for (const id of closed) await endRelaunch(id, "出し直しの開発待ちが見送られた");
   // 緊急停止中・設定の「大きめの更新」をオフにしている間は、投稿も判定の数え直しも待つ（オンに戻したら、遅れた枠は次の枠に回る）
   if (getSettings().killSwitch || !getSettings().hitUpdate) return 0;
   const due = db().prepare(`SELECT id, title FROM projects WHERE stage = 'live' AND relaunched_at IS NULL AND relaunch_post_at IS NOT NULL

@@ -174,6 +174,14 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
   assert.equal(getProject(late)!.relaunched_at, null);
   assert.equal(new Date(fromDbTime(getProject(late)!.relaunch_post_at!) + JST).getUTCHours(), 21);
+  // 出し直しの開発待ちそのものが見送られたら、7日を待たずに終える
+  const d = add();
+  await startRelaunch(d, "m", "", askWith(IDEA));
+  db().prepare("UPDATE approvals SET status = 'rejected' WHERE project_id = ? AND kind = 'dev'").run(d);
+  await relaunchDue({ post, notify: () => undefined });
+  assert.ok(getProject(d)!.relaunched_at);
+  assert.equal(relaunchWaiting(getProject(d)!), false);
+  assert.match(events(d, "relaunch-end")[0], /開発待ちが見送られた/);
   // 頼んでから RELAUNCH_GIVE_UP_DAYS 日たっても差し替わらない: あきらめ、まだ作っていない出し直しの開発待ちも見送りにする
   const s = add();
   await startRelaunch(s, "m", "", askWith(IDEA));
