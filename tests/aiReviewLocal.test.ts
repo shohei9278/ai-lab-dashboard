@@ -75,6 +75,13 @@ test("手元のレビュー: 置き場の設定は、この仕組みが書いた
     fs.mkdirSync(linked);
     fs.symlinkSync(path.join(other, "config.toml"), path.join(linked, "config.toml"));
     assert.match(prepareHome(linked), /リンクなので/);
+    // 一時のファイルの名前にリンクが置かれていても、たどって書かない
+    const target = path.join(root, "target.txt");
+    fs.writeFileSync(target, "keep");
+    fs.symlinkSync(target, path.join(home, `config.toml.${process.pid}.tmp`));
+    assert.match(prepareHome(home), /すでにある/);
+    assert.equal(fs.readFileSync(target, "utf8"), "keep");
+    fs.unlinkSync(path.join(home, `config.toml.${process.pid}.tmp`));
     // 置き場そのものがリンクなら使わない
     fs.symlinkSync(home, path.join(root, "homelink"));
     assert.match(prepareHome(path.join(root, "homelink")), /リンクなので/);

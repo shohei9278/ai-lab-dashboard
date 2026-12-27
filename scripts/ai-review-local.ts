@@ -104,7 +104,12 @@ export function prepareHome(home: string): string {
   }
   // 一時のファイルに書いてから置き換える（書きかけの設定を読ませない）
   const tmp = path.join(home, `config.toml.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, REVIEW_CONFIG, { mode: 0o600 });
+  // 同じ名前のもの（リンクなど）があれば、たどって書かずに止める（wx: 新しく作るときだけ書く）
+  try {
+    fs.writeFileSync(tmp, REVIEW_CONFIG, { mode: 0o600, flag: "wx" });
+  } catch {
+    return `${tmp} がすでにあるので、書き換えません（中身を確かめて、要らなければ消してください）`;
+  }
   fs.renameSync(tmp, file);
   return "";
 }
@@ -124,8 +129,8 @@ function main(): number {
     console.error(`レビュー専用の置き場（${REVIEW_HOME}）にログインしていません。運営者に、ターミナルで次を打ってもらってください:\nCODEX_HOME=${REVIEW_HOME} codex login`);
     return 2;
   }
-  // まだ git add していない新しいファイルも、git の設定によらず数える
-  if (git(["status", "--porcelain", "--untracked-files=normal"]).trim()) {
+  // まだ git add していない新しいファイルや、サブモジュールの中の変更も、git の設定によらず数える
+  if (git(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]).trim()) {
     console.error("コミットしていない変更があります。見るのはプッシュするもの（コミット済み）なので、先にコミットしてください");
     return 2;
   }
