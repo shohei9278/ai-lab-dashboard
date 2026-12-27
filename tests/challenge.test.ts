@@ -18,6 +18,10 @@ test("挑戦枠: 3社すべてに、社ごとに別の空気で頼む。空気�
   const seen = new Set(rounds.slice(0, 3).flatMap((r) => r.asks.map((x) => x.mood.key)));
   assert.equal(seen.size, CHALLENGE_MOODS.length);
   assert.equal(challengeOf([], 0), null);
+  // ひと巡りごとに社への振り分けをずらすので、続けて頼めば、どの社にもすべての空気が当たる（9つの空気と3社でも、同じ社に同じ空気だけが当たらない。PR #568 の ai-review の指摘）
+  const many = Array.from({ length: 30 }, (_, n) => challengeOf(authors, n)!);
+  for (const a of authors) assert.equal(new Set(many.flatMap((r) => r.asks.filter((x) => x.author === a).map((x) => x.mood.key))).size, CHALLENGE_MOODS.length, `${a} にすべての空気が当たる`);
+  for (const r of many) assert.equal(new Set(r.asks.map((x) => x.mood.key)).size, 3, "ずらしても1回の中で空気は重ならない");
   // 空気に「バカゲー」がある（12/27 に運営者が決めた）。型と短い題名・越えない線を書く
   const baka = CHALLENGE_MOODS.find((m) => m.key === "bakage");
   assert.equal(baka?.label, "バカゲー");

@@ -41,11 +41,15 @@ export function challengeRounds(): number {
 }
 
 // n 回目（0から）の挑戦枠: 社ごとの空気と、挑戦案を選ぶ回か（2回に1回。最初の回は選ぶ回）
-// 3社すべてに、別々の空気で1件ずつ頼む（12/27）。空気は回と社の順で回す（社の数と空気の数が割り切れなくても、続けて頼めば全部の空気を回る）
+// 3社すべてに、別々の空気で1件ずつ頼む（12/27）。空気は回と社の順で回す（社の数と空気の数が割り切れなくても、続けて頼めば全部の空気を回る）。ひと巡りごとに社への振り分けをずらす
 export function challengeOf<T>(authors: readonly T[], n: number): { asks: { author: T; mood: ChallengeMood }[]; pickRound: boolean } | null {
   if (!authors.length) return null;
   const k = CHALLENGE_MOODS.length;
-  const asks = authors.map((author, i) => ({ author, mood: CHALLENGE_MOODS[(n * authors.length + i) % k] }));
+  // 空気をひと巡りするたびに、社への振り分けを1つずらす（空気の数が社の数の倍数（9つと3社）だと、ずらさなければ同じ社にいつも同じ空気が当たり、
+  // 「バカゲー」がいつも同じ1社の記録になるため。PR #568 の ai-review の指摘）。その回に配る空気の組は、今までどおり続きの順
+  const A = authors.length;
+  const cycle = Math.floor((n * A) / k);
+  const asks = authors.map((author, i) => ({ author, mood: CHALLENGE_MOODS[(n * A + ((i + cycle) % A)) % k] }));
   return { asks, pickRound: n % 2 === 0 };
 }
 
