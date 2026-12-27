@@ -120,7 +120,8 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       // 当たりの次の作品の初めての公開: 承認しても、元の作品が落ち始めた夜まで待つ（loop.ts の decide）。芯を分けた作品は待たない（holdParentOf）
       nextWorkOf: r.kind === "publish" && r.public_version === null ? holdParentOf(r as { ai_reason?: string | null; core_own_at?: string | null }) ?? undefined : undefined,
       // シリーズの作品の公開: 見送るときに、元の当たりのシリーズを打ち切れる（12/20 に運営者が決めた。hitSeries.ts の endSeries）
-      seriesOf: r.kind === "publish" ? seriesParentOf((r as { ai_reason?: string | null }).ai_reason) ?? undefined : undefined,
+      // 芯を分けた作品は、元の当たりとは別の遊びなので、見送っても元のシリーズは打ち切らせない（PR #574 の ai-review の指摘）
+      seriesOf: r.kind === "publish" && !(r as { core_own_at?: string | null }).core_own_at ? seriesParentOf((r as { ai_reason?: string | null }).ai_reason) ?? undefined : undefined,
       decision: d ? { confidence: d.confidence, nextAction: d.next_action } : undefined,
       review,
       totals: t ? { visits: t.visits, signups: t.signups, rate: t.rate, adSpendJpy: t.adSpendJpy, simulated: t.simulated } : undefined,
