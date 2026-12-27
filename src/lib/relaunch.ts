@@ -20,6 +20,7 @@ export const RELAUNCH_SCENE = "出し直しの大きめの更新";
 export const RELAUNCH_HOUR = 21; // 出し直しの投稿の時刻（日本時間。新作の19時と重ならないように。12/27 に運営者が決めた）
 export const RELAUNCH_CUTOFF_HOUR = 19; // この時刻より前に差し替わったものはその日の21時、以降は次の日
 export const RELAUNCH_GIVE_UP_DAYS = 7; // 頼んでからこの日数たっても出し直せなければ、あきらめて元の流れ（集客の期限・撤退）に戻す
+export const RELAUNCH_LATE_MS = 2 * 3_600_000; // 枠の時刻からこれ以上過ぎたら（緊急停止で止めていた など）、その日は出さずに次の枠に回す
 const JST_MS = 9 * 3_600_000;
 
 // 出し直しを待っている間か（頼んだが、まだ終わっていない）。この間は判定と集客の期限を止める
@@ -108,17 +109,25 @@ export async function startRelaunch(projectId: number, missed: string, playNote:
 }
 
 // 出し直しの更新が差し替わった（finishHitUpdates から呼ぶ）: 出し直しの枠の時刻を決める
-export function scheduleRelaunchPost(projectId: number, title: string, now = Date.now()): number {
-  const t = relaunchPostAt(now, projectId);
-  db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ?").run(toDbTime(t), projectId);
+// swappedAt: 差し替わった時刻（公開の判断を承認した時刻。見回りが見つけた時刻ではない）。出し直しを終えた作品（あきらめた・見送った）には枠を当てない
+export function scheduleRelaunchPost(projectId: number, title: string, swappedAt = Date.now(), now = Date.now()): number | null {
+  // 締め切りは差し替わった時刻で見る。ただし、その枠がもう過ぎていたら、次の空いた枠にする
+  let t = relaunchPostAt(swappedAt, projectId);
+  if (t <= now) t = relaunchPostAt(now, projectId);
+  if (!db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ? AND relaunch_at IS NOT NULL AND relaunched_at IS NULL").run(toDbTime(t), projectId).changes) return null;
   const label = new Date(t + JST_MS).toISOString().slice(5, 16).replace("T", " ");
   logEvent(projectId, "system", "relaunch-scheduled", `大きめの更新「${title}」に差し替わったので、出し直しの枠の ${label} に投稿して、そこから判定を数え直します`);
   return t;
 }
 
 // 出し直しの更新が見送られた（finishHitUpdates から呼ぶ）: 出し直しを終えて、元の流れ（集客の期限・撤退）に戻す
+// まだルーティンが作っていない出し直しの開発待ちは、見送りにする（あきらめたあとに作って、差し替えの判断待ちを出さないように）
 export function endRelaunch(projectId: number, why: string): void {
-  db().prepare("UPDATE projects SET relaunch_post_at = NULL, relaunched_at = datetime('now') WHERE id = ? AND relaunched_at IS NULL").run(projectId);
+  db().transaction(() => {
+    db().prepare("UPDATE projects SET relaunch_post_at = NULL, relaunched_at = datetime('now') WHERE id = ? AND relaunched_at IS NULL").run(projectId);
+    db().prepare(`UPDATE approvals SET status = 'rejected', comment = ?, decided_at = datetime('now') WHERE project_id = ? AND kind = 'dev' AND status = 'pending'
+      AND json_valid(payload) AND json_extract(payload, '$.update.trigger') = 'relaunch'`).run(`出し直しをやめた（${why}）`, projectId);
+  })();
   logEvent(projectId, "system", "relaunch-end", `出し直しをやめました（${why}）。元の流れ（集客の期限・撤退）に戻します`);
 }
 
@@ -138,8 +147,27 @@ export async function relaunchDue(deps: PostDeps = {}): Promise<number> {
     AND datetime(relaunch_post_at) <= datetime(?) ORDER BY relaunch_post_at, id`).all(toDbTime(now)) as { id: number; title: string }[];
   let n = 0;
   for (const r of due) {
-    // 2回は出さない（印を先に付ける）
-    if (!db().prepare("UPDATE projects SET relaunched_at = datetime('now') WHERE id = ? AND relaunched_at IS NULL").run(r.id).changes) continue;
+    const postAt = fromDbTime(db().prepare("SELECT relaunch_post_at FROM projects WHERE id = ?").pluck().get(r.id) as string);
+    // 出し直しの投稿は1日1件・21時（緊急停止を解いた直後などに、たまった分をまとめて・夜中に出さない）
+    // 枠の時刻から RELAUNCH_LATE_MS 以上過ぎた・今日もう別の作品を出し直したものは、次の空いた枠に回す
+    const today = new Date(now + JST_MS).toISOString().slice(0, 10);
+    const postedToday = (db().prepare("SELECT relaunched_at FROM projects WHERE id != ? AND relaunch_post_at IS NOT NULL AND relaunched_at IS NOT NULL").pluck().all(r.id) as string[])
+      .some((t) => new Date(fromDbTime(t) + JST_MS).toISOString().slice(0, 10) === today);
+    if (n > 0 || postedToday || now - postAt > RELAUNCH_LATE_MS) {
+      const next = relaunchPostAt(now + (n > 0 || postedToday ? 86_400_000 : 0), r.id);
+      db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ? AND relaunched_at IS NULL").run(toDbTime(Math.max(next, now + 60_000)), r.id);
+      logEvent(r.id, "system", "relaunch-scheduled", `出し直しの枠の時刻を過ぎていた・今日はもう別の作品を出し直したので、次の枠の ${new Date(Math.max(next, now + 60_000) + JST_MS).toISOString().slice(5, 16).replace("T", " ")} に回しました`);
+      continue;
+    }
+    // 2回は出さない印と、判定をここから数え直す起点を、投稿の前に一緒に残す（投稿や動画づくりを待つ間に、古い起点で判定されないように。
+    // 投稿を始めてから遊んだ人も、出し直しの成果に入れる。作り直した版を出したときと同じ数え直し。announcePublish の redesigned）
+    const claimed = db().transaction(() => {
+      if (!db().prepare("UPDATE projects SET relaunched_at = datetime('now') WHERE id = ? AND relaunched_at IS NULL").run(r.id).changes) return false;
+      db().prepare("UPDATE projects SET resumed_at = datetime('now'), judged_visits = ?, spread_hit = NULL, spread_extended = NULL WHERE id = ?").run(projectTotals(r.id).visits, r.id);
+      markSpreadBase(r.id);
+      return true;
+    })();
+    if (!claimed) continue;
     const card = lastRelaunchCard(r.id);
     let posted: string[] = [];
     let error = "";
@@ -148,11 +176,6 @@ export async function relaunchDue(deps: PostDeps = {}): Promise<number> {
     } catch (e) {
       error = (e instanceof Error ? e.message : String(e)).slice(0, 200);
     }
-    // 判定をここから数え直す（作り直した版を出したときと同じ。announcePublish の redesigned）
-    db().transaction(() => {
-      db().prepare("UPDATE projects SET resumed_at = datetime('now'), judged_visits = ?, spread_hit = NULL, spread_extended = NULL WHERE id = ?").run(projectTotals(r.id).visits, r.id);
-      markSpreadBase(r.id);
-    })();
     const where = posted.length ? `${posted.join("・")}に投稿しました` : `投稿はできませんでした${error ? `（${error}）` : "（自動投稿がオフ・止めている・予算 など）"}`;
     logEvent(r.id, "system", "relaunch", `大きめの更新「${card?.title ?? ""}」で出し直しました。${where}。判定はここから数え直します（出し直しは1回まで。届かなければ撤退）`);
     (deps.notify ?? notifyHuman)(`#${r.id}「${r.title}」を出し直しました（${where}）`);

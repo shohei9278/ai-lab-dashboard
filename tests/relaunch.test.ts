@@ -135,20 +135,42 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   // 2回は出さない
   assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
   assert.equal(posted.length, 1);
-  // 投稿に失敗しても、判定は数え直す
+  // 出し直しの投稿は1日1件: 今日もう別の作品を出し直したので、次の枠に回す
   const f = add();
   await startRelaunch(f, "m", "", askWith(IDEA));
   db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(f);
-  await relaunchDue({ post: async () => { throw new Error("Buffer が落ちた"); }, notify: () => undefined });
+  const fail = async () => { throw new Error("Buffer が落ちた"); };
+  assert.equal(await relaunchDue({ post: fail, notify: () => undefined }), 0);
+  assert.equal(getProject(f)!.relaunched_at, null);
+  assert.ok(fromDbTime(getProject(f)!.relaunch_post_at!) > Date.now());
+  // 次の日になった（前の出し直しは昨日）: 投稿に失敗しても、判定は数え直す
+  db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days') WHERE id = ?").run(id);
+  db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(f);
+  assert.equal(await relaunchDue({ post: fail, notify: () => undefined }), 1);
   assert.ok(getProject(f)!.resumed_at);
   assert.match(events(f, "relaunch")[0], /投稿はできませんでした（Buffer が落ちた）/);
-  // 頼んでから RELAUNCH_GIVE_UP_DAYS 日たっても差し替わらない
+  // 枠の時刻から2時間以上過ぎていたら（緊急停止で止めていた など）、その日は出さずに次の枠に回す
+  db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days') WHERE id = ?").run(f);
+  const late = add();
+  await startRelaunch(late, "m", "", askWith(IDEA));
+  db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-3 hours') WHERE id = ?").run(late);
+  assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
+  assert.equal(getProject(late)!.relaunched_at, null);
+  assert.equal(new Date(fromDbTime(getProject(late)!.relaunch_post_at!) + JST).getUTCHours(), 21);
+  // 頼んでから RELAUNCH_GIVE_UP_DAYS 日たっても差し替わらない: あきらめ、まだ作っていない出し直しの開発待ちも見送りにする
   const s = add();
   await startRelaunch(s, "m", "", askWith(IDEA));
   db().prepare(`UPDATE projects SET relaunch_at = datetime('now', '-${RELAUNCH_GIVE_UP_DAYS} days', '-1 minute') WHERE id = ?`).run(s);
   await relaunchDue({ post, notify: () => undefined });
   assert.ok(getProject(s)!.relaunched_at);
   assert.match(events(s, "relaunch-end")[0], /差し替わらなかった/);
+  assert.equal(db().prepare("SELECT status FROM approvals WHERE project_id = ? AND kind = 'dev'").pluck().get(s), "rejected");
+  // あきらめたあとに差し替わっても、出し直しの枠は当てない
+  db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ? AND kind = 'dev'").run(s);
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, lp_version, decided_at) VALUES (?, 'publish', 'x', 'r', 'approved', 4, datetime('now'))").run(s);
+  db().prepare("UPDATE projects SET public_version = 4, lp_version = 4 WHERE id = ?").run(s);
+  await finishHitUpdates({ notify: () => undefined, post: async () => null, draft: async () => undefined });
+  assert.equal(getProject(s)!.relaunch_post_at, null);
 });
 
 test("出し直し: 出し直しを使ったあと、また当たらず利用率が目標の半分以上でも、もう出し直さずに撤退の流れに渡す", async () => {

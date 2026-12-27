@@ -228,7 +228,8 @@ export async function finishHitUpdates(deps: AnnounceDeps = {}): Promise<number>
         mark("published");
         db().prepare("UPDATE approvals SET payload = json_set(payload, '$.update.announced', json('true')) WHERE id = ?").run(a.id);
         if (card.plan.before !== version) saveCheck(a.project_id, version, { ...card.plan, at: new Date(now()).toISOString() });
-        scheduleRelaunchPost(a.project_id, card.title, now());
+        // 締め切りは、差し替わった時刻（公開の判断を承認した時刻）で見る。出し直しを終えていたら（あきらめた・見送った）枠は当てない
+        scheduleRelaunchPost(a.project_id, card.title, fromDbTime(first.decided_at!), now());
       })();
       n++;
       continue;

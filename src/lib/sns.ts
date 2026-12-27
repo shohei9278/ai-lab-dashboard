@@ -400,7 +400,16 @@ export async function postRelaunch(projectId: number, announce: string, deps: Re
         logEvent(p.id, "system", "play-video-error", `出し直しの遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
       }
     }
-    if (launchVideoOn(p) && promoVideo(p.id) && !xSendBlocked(p.id, true) && (await (deps.video ?? postVideoPromo)(p.id, { angle: hint }))) {
+    // 動画の投稿が失敗しても（アップロードの失敗など）、文とリンクで出す
+    let video: unknown = null;
+    if (launchVideoOn(p) && promoVideo(p.id) && !xSendBlocked(p.id, true)) {
+      try {
+        video = await (deps.video ?? postVideoPromo)(p.id, { angle: hint });
+      } catch (e) {
+        logEvent(p.id, "system", "sns-auto-error", `出し直しの X の動画付きの投稿でエラー（文とリンクで出します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+      }
+    }
+    if (video) {
       posted.push("X（動画付き）");
       return posted;
     }
