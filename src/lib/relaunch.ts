@@ -136,7 +136,8 @@ export function scheduleRelaunchPost(projectId: number, title: string, swappedAt
 // まだ終わっていない出し直しの開発待ちと、そのあとの差し替えの判断待ちは、いつもの却下と同じ処理で見送りにする
 // （あきらめたあとに作って差し替えの判断待ちを出さないように。差し替えの判断待ちが残ると、判定が止まったままになる。却下の処理が、公開中の版に戻す）
 export async function endRelaunch(projectId: number, why: string): Promise<void> {
-  db().prepare("UPDATE projects SET relaunch_post_at = NULL, relaunched_at = datetime('now') WHERE id = ? AND relaunched_at IS NULL").run(projectId);
+  // もう終えていたら何もしない（7日であきらめたあと、閉じた判断待ちを見回りが見つけて、もう一度呼ばれたときに、記録を重ねない。PR #567 の ai-review の指摘）
+  if (!db().prepare("UPDATE projects SET relaunch_post_at = NULL, relaunched_at = datetime('now') WHERE id = ? AND relaunched_at IS NULL").run(projectId).changes) return;
   const devId = db().prepare("SELECT MAX(id) FROM approvals WHERE project_id = ? AND kind = 'dev' AND json_valid(payload) AND json_extract(payload, '$.update.trigger') = 'relaunch'").pluck().get(projectId) as number | null;
   if (devId) {
     // 閉じるのは、出し直しの開発待ちそのものと、そのあとの最初の判断待ち（作ったものの差し替えの判断。finishHitUpdates と同じ読み方）だけ（同じ作品の別件は閉じない）

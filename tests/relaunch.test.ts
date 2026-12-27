@@ -192,6 +192,9 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   db().prepare(`UPDATE projects SET relaunch_at = datetime('now', '-${RELAUNCH_GIVE_UP_DAYS} days', '-1 minute') WHERE id = ?`).run(w);
   await relaunchDue({ post, notify: () => undefined });
   assert.deepEqual(db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending'").pluck().all(w), [other]);
+  // あとの見回りが、閉じた判断待ちを見つけても、記録を重ねない
+  await finishHitUpdates({ notify: () => undefined, post: async () => null, draft: async () => undefined });
+  assert.equal(events(w, "relaunch-end").length, 1);
   // あきらめたあとに差し替わっても、出し直しの枠は当てない
   db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ? AND kind = 'dev'").run(s);
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, lp_version, decided_at) VALUES (?, 'publish', 'x', 'r', 'approved', 4, datetime('now'))").run(s);
