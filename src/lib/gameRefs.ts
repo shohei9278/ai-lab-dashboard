@@ -721,7 +721,7 @@ export function pickGameRefIds(p: Pick<ProjectRow, "id" | "title" | "solution" |
   };
   const outer = rows.filter((r) => r.source !== "own").map(rank)
     .sort((a, b) => b.dir - a.dir || b.near - a.near || b.fun - a.fun || b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id).slice(0, n).map((x) => x.r.id);
-  const own = rows.filter((r) => r.source === "own" && r.project_id !== p.id).map(rank).sort((a, b) => b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id)[0];
+  const own = rows.filter((r) => r.source === "own" && r.project_id !== p.id).map(rank).sort((a, b) => b.dir - a.dir || b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id)[0];
   return own ? [...outer, own.r.id] : outer;
 }
 // 案件に見せる見本（最初に選んだものを使い続ける。消された見本があれば選び直す）。選んだら、使った回数を足して経過に残す
@@ -740,9 +740,9 @@ export function gameRefsFor(p: Pick<ProjectRow, "id" | "title" | "solution" | "f
   });
   // 見本は設計書を書く前に選ぶので、そのときは見た目の方向が分からない。方向が決まったあとで、選んだ外の見本に同じ作風のものがなく、
   // 棚には同じ作風の見本があれば、方向に合わせて選び直す（同じ作風の見本がないと、見た目の確かめで質感・世界観を比べられないため）
-  const sameStyle = (id: number) => { const t = tagsOfRef(id); return !!dir && t?.style === dir.style; };
-  const outerCur = cur.filter((id) => (db().prepare("SELECT source FROM game_refs WHERE id = ?").pluck().get(id) as string | undefined) !== "own");
-  const repick = ok && !!dir && !outerCur.some(sameStyle) && pickGameRefIds(p, GAME_REFS_PER_PROJECT, dir).some(sameStyle);
+  // 外の見本（自分たちの当たりでない見本）で、同じ作風のものか（選び直すかは、外の見本だけで決める。自分たちの当たりは水準の目安の1件なので。手元のレビューの指摘）
+  const outerSame = (id: number) => (db().prepare("SELECT source FROM game_refs WHERE id = ?").pluck().get(id) as string | undefined) !== "own" && !!dir && tagsOfRef(id)?.style === dir.style;
+  const repick = ok && !!dir && !cur.some(outerSame) && pickGameRefIds(p, GAME_REFS_PER_PROJECT, dir).some(outerSame);
   if (ok && !repick) return cur;
   const ids = pickGameRefIds(p, GAME_REFS_PER_PROJECT, dir ?? undefined);
   if (!ids.length) return [];
