@@ -47,8 +47,11 @@ export function challengeOf<T>(authors: readonly T[], n: number): { asks: { auth
   const k = CHALLENGE_MOODS.length;
   // 空気をひと巡りするたびに、社への振り分けを1つずらす（空気の数が社の数の倍数（9つと3社）だと、ずらさなければ同じ社にいつも同じ空気が当たり、
   // 「バカゲー」がいつも同じ1社の記録になるため。PR #568 の ai-review の指摘）。その回に配る空気の組は、今までどおり続きの順
+  // ずらすのは、配る位置（n × 社の数 を空気の数で割った余り）が0に戻る周期（空気の数 ÷ 最大公約数）ごと（社の数と空気の数が割り切れなくても、
+  // どの社にもすべての空気が当たるように。前の「n × 社の数 ÷ 空気の数」では、2社・9つで各社に5つ、3社・8つでも2社に7つしか当たらなかった。PR #568 の ai-review の指摘）
   const A = authors.length;
-  const cycle = Math.floor((n * A) / k);
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const cycle = Math.floor(n / (k / gcd(A, k)));
   const asks = authors.map((author, i) => ({ author, mood: CHALLENGE_MOODS[(n * A + ((i + cycle) % A)) % k] }));
   return { asks, pickRound: n % 2 === 0 };
 }

@@ -22,6 +22,12 @@ test("挑戦枠: 3社すべてに、社ごとに別の空気で頼む。空気�
   const many = Array.from({ length: 30 }, (_, n) => challengeOf(authors, n)!);
   for (const a of authors) assert.equal(new Set(many.flatMap((r) => r.asks.filter((x) => x.author === a).map((x) => x.mood.key))).size, CHALLENGE_MOODS.length, `${a} にすべての空気が当たる`);
   for (const r of many) assert.equal(new Set(r.asks.map((x) => x.mood.key)).size, 3, "ずらしても1回の中で空気は重ならない");
+  // 社の数と空気の数が割り切れない（2社・4社）ときも、どの社にもすべての空気が当たる
+  for (const group of [["a", "b"], ["a", "b", "c", "d"]]) {
+    const rs = Array.from({ length: 60 }, (_, n) => challengeOf(group, n)!);
+    for (const a of group) assert.equal(new Set(rs.flatMap((r) => r.asks.filter((x) => x.author === a).map((x) => x.mood.key))).size, CHALLENGE_MOODS.length, `${group.length}社: ${a} にすべての空気が当たる`);
+    for (const r of rs) assert.equal(new Set(r.asks.map((x) => x.mood.key)).size, group.length, `${group.length}社: 1回の中で空気は重ならない`);
+  }
   // 空気に「バカゲー」がある（12/27 に運営者が決めた）。型と短い題名・越えない線を書く
   const baka = CHALLENGE_MOODS.find((m) => m.key === "bakage");
   assert.equal(baka?.label, "バカゲー");
