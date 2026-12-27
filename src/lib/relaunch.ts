@@ -28,6 +28,15 @@ const jstNextDayStart = (ms: number) => {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - JST_MS;
 };
 
+// 前に「当たらないがよく遊ばれた」（spread-mid）と判定されたときの判定の文（いちばん新しいもの）。なければ null（loop.ts の relaunchCarry）
+// 記録の文の「が、利用率が目標の半分以上あるので、…」より前（判定の数字）だけを返す
+export function pastSpreadMid(projectId: number): string | null {
+  const m = db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'spread-mid' ORDER BY id DESC LIMIT 1").pluck().get(projectId) as string | undefined;
+  if (!m) return null;
+  const k = m.indexOf("が、利用率が目標の半分以上");
+  return (k > 0 ? m.slice(0, k) : m).slice(0, 400);
+}
+
 // 出し直しを待っている間か（頼んだが、まだ終わっていない）。この間は判定と集客の期限を止める
 export const relaunchWaiting = (p: Pick<ProjectRow, "relaunch_at" | "relaunched_at">): boolean => !!p.relaunch_at && !p.relaunched_at;
 // 実際に出し直したか（投稿して判定を数え直した）。見送った・あきらめた・足さないと決めたときは、枠の予定を空にして終えるので false
