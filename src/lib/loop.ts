@@ -4702,7 +4702,8 @@ export function splitCore(projectId: number, nowMs = Date.now()): void {
     if (cur.stage !== "lp" || !cur.publish_at || !cur.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) return;
     const base = isSpreadFirst(cur)
       ? { at: spreadPublishAt(nowMs), reason: spreadPublishWhy(nowMs) }
-      : { at: Math.max(nowMs, aiPublishTimeOnDay(nowMs)), reason: `芯を分けたので、元の作品を待たずに今夜（${AI_PUBLISH_HOURS.from}〜${AI_PUBLISH_HOURS.to}時）に出す` };
+      // 「広がる」以外は、公開する時間（18〜22時）の中ならすぐ、外なら次の18時（承認で時刻を任せたときと同じ。夜中に出さない）
+      : { at: inAiPublishHours(nowMs) ? nowMs : nextAiPublishWindow(nowMs), reason: `芯を分けたので、元の作品を待たずに、公開する時間（${AI_PUBLISH_HOURS.from}〜${AI_PUBLISH_HOURS.to}時）に出す` };
     const slotted = slotAtDecide(cur, base.at, base.reason);
     schedulePublish(projectId, slotted.at, cur.publish_at_by === "human-ai" ? "human-ai" : "ai", slotted.reason ?? base.reason);
     logEvent(projectId, "system", "publish-time", `公開の時刻: 芯を分けたので、元の作品 #${parent} が落ち始めるのを待たずに、${jstLabel(slotted.at)}に公開します（${(slotted.reason ?? base.reason).slice(0, 160)}）`);
