@@ -113,7 +113,7 @@ export const playSeconds = (steps: PlayStep[]) => 0.7 + steps.reduce((t, s) => t
 export const waitWithin = (s: PlayStep, seconds: number): PlayStep => ({ ...s, ms: Math.floor(Math.min(s.ms ?? 800, s.fast ? (seconds * 1000 * s.fast) / fastSlack(s.fast) : seconds * 1000)) });
 // 録画の時間の決まり（台本を書く AI と、コマを確かめる AI に同じものを渡す。数字は上の見積もりから取る）
 // 前は、時間の見積もりをどちらにも渡していなかった。書く AI の台本は超えた分が黙って切られ、確かめる AI は「4秒待つ」「5問すべて答える」など、できない直しを求めていた（12/8 に落ちた動画を調べて分かった）
-export const PLAY_TIME_RULE = `動画は${PLAY_SECONDS_MAX}秒まで（始まりの0.7秒と、終わりに結果を見せる2.2秒を含む）。手順の長さの見積もりは、click ${stepSeconds({ do: "click" })}秒・fill ${stepSeconds({ do: "fill" })}秒＋1文字0.07秒・drag ${stepSeconds({ do: "drag" })}秒（path は ${stepSeconds({ do: "drag", path: [[0, 0], [1, 1]] })}秒。ms を書けば1秒＋ms）・wait は ms のとおり・早送りの wait は ms÷fast に（1＋0.06×fast）を掛けた長さ。合計が${PLAY_SECONDS_MAX}秒を超えると、超えた手順から先は切られる。早送りでない wait は1回3000msまで`;
+export const PLAY_TIME_RULE = `動画は${PLAY_SECONDS_MAX}秒まで（始まりの0.7秒と、終わりに結果を見せる2.2秒を含む）。手順の長さの見積もりは、click ${stepSeconds({ do: "click" })}秒・fill ${stepSeconds({ do: "fill" })}秒＋1文字0.07秒・drag ${stepSeconds({ do: "drag" })}秒（path は ${stepSeconds({ do: "drag", path: [[0, 0], [1, 1]] })}秒。ms を書けば 1＋ms÷1000 秒）・wait は ms のとおり・早送りの wait は ms÷fast に（1＋0.06×fast）を掛けた長さ。合計が${PLAY_SECONDS_MAX}秒を超えると、超えた手順から先は切られる。早送りでない wait は1回3000msまで`;
 
 // AIの台本を、決めた形にそろえる（読めない・押す所がないものは null）。長さが上限を超える分の手順は切る
 // limits: 手順の数と長さの上限（書かなければ PLAY_STEPS_MAX・PLAY_SECONDS_MAX。ルーティンが編集の元に長めに録るときだけ延ばす。scripts/play-record.mts）
