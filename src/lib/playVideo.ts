@@ -551,13 +551,15 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       const left = Math.max(box.x, view.x), right = Math.min(box.x + box.width, view.x + view.width);
       if (bottom - top < 2 || right - left < 2) throw new Error("押さえる所が画面に映っていない");
       // なぞる点（画面の位置）。path があれば、その点を滑らかにつないで1筆でなぞる（円・渦を描くゲーム用）。なければ from から dx・dy だけ真っすぐ
-      const [fx0, fy0] = dragPoints(step)[0];
-      const sx = within(box.x + inside(box.width * fx0, box.width), left, right - left), sy = within(box.y + inside(box.height * fy0, box.height), top, bottom - top);
+      // 要素の中の位置を、画面の位置にする（要素の端から1画素内側・要素の映っている所に収める）
+      const onEl = (fx: number, fy: number) => [within(box.x + inside(box.width * fx, box.width), left, right - left), within(box.y + inside(box.height * fy, box.height), top, bottom - top)] as const;
+      const [sx, sy] = onEl(...dragPoints(step)[0]);
       // 動かす先は枠の中に収める（外は上下の帯で、ツールに届かない）
       const inView = (x: number, y: number) => [within(x, view.x, view.width), within(y, view.y, view.height)] as const;
-      // 真っすぐは、前と同じく、押さえた所（枠の中に寄せたあと）から dx・dy だけ動かす。曲線は、各点を要素の中の位置から画面の位置にする
+      // 真っすぐは、前と同じく、押さえた所（枠の中に寄せたあと）から dx・dy だけ動かす
+      // 曲線は、すべての点を押さえる所と同じ決まりで画面の位置にする（同じ点は同じ所になり、1周を閉じられる。手元のレビューの指摘）
       const pts = step.path
-        ? [[sx, sy] as const, ...step.path.slice(1).map(([fx, fy]) => inView(box.x + box.width * fx, box.y + box.height * fy))]
+        ? step.path.map(([fx, fy]) => onEl(fx, fy))
         : [[sx, sy] as const, inView(sx + box.width * (step.dx ?? 0), sy + box.height * (step.dy ?? 0))];
       const finger = (x: number, y: number) => page.evaluate(({ x, y }) => {
         const f = document.getElementById("finger")!;
@@ -597,7 +599,8 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       const ms = dragMs(step);
       // 1コマ（1/30秒）に1回動かす（真っすぐの短いドラッグは、前と同じ18回。曲線は、1コマに2回動かすと同じ時刻に2回届き、指の速さを測るゲームで狂う。手元のレビューの指摘）
       const n = step.path ? Math.max(2, Math.round((ms / 1000) * 30)) : Math.max(18, Math.round((ms / 1000) * 30));
-      const at = pathSampler(pts, step.path ? (p) => inView(p[0], p[1]) : undefined);
+      // 曲線のふくらみは、要素の映っている所に収める（点と同じ範囲）
+      const at = pathSampler(pts, step.path ? ([x, y]) => [within(x, left, right - left), within(y, top, bottom - top)] as const : undefined);
       for (let k = 1; k <= n; k++) {
         // 真っすぐは、初めはゆっくり、途中で速く、最後はゆっくり（手で動かしたように見せる）
         // 曲線は、初めだけゆっくりで、あとは同じ速さのまま離す（1周を閉じる所で遅くすると、「指が止まった」と受け取るゲームがある。#117 の手元の録画）
