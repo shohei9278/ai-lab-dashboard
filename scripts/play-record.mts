@@ -97,6 +97,7 @@ console.log(`手順 ${given.steps.length}つ・見積もり ${playSeconds(given.
 const raw = path.join(out, "raw.mp4");
 const r = await renderPlay({ hook: given.hook ?? "（上の一言）", caption: "", steps: given.steps }, play.html.trim(), { fonts: true, images, seed, maxSeconds: seconds, ...(data ? { data: data as unknown[] } : {}) }, title, raw);
 if (r.fallback) console.log(`1コマずつ録れなかったため、ふつうの録り方で録りました: ${r.fallback}`);
+else if (r.lowRes) console.log(`画素2倍では時間に収まらなかったため、画素1倍で1コマずつ録りました: ${r.lowRes}`);
 // ふつうの録り方（実時間）では、台本と種が同じでも同じ動きにならないので、入れる動画には使わない（PR #532 の ai-review の指摘）
 if (r.fallback) process.exitCode = 1;
 console.log(`できた手順: ${r.done}つ`);

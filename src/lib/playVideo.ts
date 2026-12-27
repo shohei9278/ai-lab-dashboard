@@ -364,6 +364,9 @@ const SCALE = 3;
 const PHONE_W = 1080 / SCALE;
 // 画素の倍率。2 で 720×1280 のコマになる（X に上げる動画と同じ細かさ）。3 にすると GPU のないサーバーで 3D の描き直しが重く、1コマずつ録る時間の上限に届きやすい
 export const REC_DPR = 2;
+// 画素2倍で時間に収まらないときに録り直す倍率（前の録り方と同じ細かさ）。GPU のない本番のサーバーでは、#112 の 3D が画素2倍だと6分で194コマ（約6秒分）しか撮れず、
+// 代わりのふつうの録り方でも描き直しで画面が手いっぱいになり、押す操作が1つもできなかった（12/28。PR #575 のあと）
+export const REC_DPR_LOW = 1;
 // 録る画面の CSS の長さ（1080×1920 の動画の長さを、幅360px の画面の長さにする）
 const u = (v: number) => +(v / SCALE).toFixed(2);
 
@@ -443,22 +446,33 @@ export const STEPPED_BUDGET_MS = 6 * 60_000;
 // maxSeconds: 録る長さの上限（書かなければ PLAY_SECONDS_MAX）
 export type RenderOpts = { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; files?: ToolFiles; seed?: number; realtime?: boolean; stepBudgetMs?: number; maxSeconds?: number };
 // stepped: 1コマずつ録れたか。fallback: 1コマずつ録れず、ふつうの録り方にしたときの理由
+// lowRes: 画素2倍では録れず、画素1倍（REC_DPR_LOW）で録ったときの理由
 // fastFrames: 1コマずつ録ったときの、早送りの間のコマの番号（ふつうの録り方では分からないので空）
 // trimmed: 長さに収めるため、終わりの待ちを縮めた・省いた手順（ふつうの録画では失敗にしない。ルーティンの録画では、台本どおりに録れていないので失敗にする。scripts/play-record.mts）
-export type PlayRender = { done: number; failed: string[]; shots: Buffer[]; stepped?: boolean; fallback?: string; fastFrames?: number[]; trimmed?: string[] };
+export type PlayRender = { done: number; failed: string[]; shots: Buffer[]; stepped?: boolean; fallback?: string; lowRes?: string; fastFrames?: number[]; trimmed?: string[] };
 // 1コマずつ録れなかったとき（時間を超えた・途中で失敗した）は、ふつうの録り方で録り直す（動画づくりを止めない）
 // 時刻で待つ書き方のツール（while (Date.now() - t < 30) など）は、止めた時計の上では先へ進まず、ページが止まる（テストで分かった）
+// 録り方の順: 画素2倍で1コマずつ → 時間に収まらなければ画素1倍で1コマずつ → それも駄目なら画素1倍のふつうの録り方
+// （ふつうの録り方は、描き直しが重いと操作が届かなくなるので、画素1倍にする）
 export async function renderPlay(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string): Promise<PlayRender> {
-  if (opts.realtime) return { ...(await renderOnce(script, toolHtml, opts, title, out, false)), stepped: false };
+  if (opts.realtime) return { ...(await renderOnce(script, toolHtml, opts, title, out, false, REC_DPR_LOW)), stepped: false };
+  const whyOf = (e: unknown) => (e instanceof SteppedTimeout ? e.message : `1コマずつ録る途中で失敗しました: ${(e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 200)}`);
+  let lowRes: string | undefined;
   try {
-    return { ...(await renderOnce(script, toolHtml, opts, title, out, true)), stepped: true };
+    return { ...(await renderOnce(script, toolHtml, opts, title, out, true, REC_DPR)), stepped: true };
   } catch (e) {
-    const why = e instanceof SteppedTimeout ? e.message : `1コマずつ録る途中で失敗しました: ${(e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 200)}`;
-    return { ...(await renderOnce(script, toolHtml, opts, title, out, false)), stepped: false, fallback: why };
+    // 時間に収まらなかったときだけ、画素1倍で1コマずつ録り直す（ほかの失敗は、細かさを下げても直らないので、ふつうの録り方へ）
+    if (!(e instanceof SteppedTimeout)) return { ...(await renderOnce(script, toolHtml, opts, title, out, false, REC_DPR_LOW)), stepped: false, fallback: whyOf(e) };
+    lowRes = `画素2倍では時間に収まらなかった（${whyOf(e)}）`;
+  }
+  try {
+    return { ...(await renderOnce(script, toolHtml, opts, title, out, true, REC_DPR_LOW)), stepped: true, lowRes };
+  } catch (e) {
+    return { ...(await renderOnce(script, toolHtml, opts, title, out, false, REC_DPR_LOW)), stepped: false, fallback: `${lowRes}。画素1倍でも、${whyOf(e)}`, lowRes };
   }
 }
 
-async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string, stepped: boolean): Promise<{ done: number; failed: string[]; shots: Buffer[]; fastFrames?: number[]; trimmed?: string[] }> {
+async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts, title: string, out: string, stepped: boolean, dpr: number): Promise<{ done: number; failed: string[]; shots: Buffer[]; fastFrames?: number[]; trimmed?: string[] }> {
   const browser = await launch();
   if (typeof browser === "string") throw new Error(browser);
   // 1コマずつ録るときの見張り: ページが止まって（時刻で待つツールなど）時計を進める呼び出しが返らないときも、時間の上限（と少しの余裕）でブラウザを閉じて終える
@@ -471,7 +485,7 @@ async function renderOnce(script: PlayScript, toolHtml: string, opts: RenderOpts
   const watchdog = stepped ? setTimeout(() => { timedOut = true; void browser.close().catch(() => undefined); }, budget + Math.min(30_000, budget)) : undefined;
   try {
     // スマホと同じく、指で触る画面として開く（hover のない画面）。前はパソコンとして開いていて、スマホでは出ないキーボードの説明が映り、#86 の動画が確かめに落ちていた（12/8 に分かった）
-    const ctx = await browser.newContext({ viewport: { width: PHONE_W, height: u(1920) }, deviceScaleFactor: REC_DPR, locale: "ja-JP", hasTouch: true });
+    const ctx = await browser.newContext({ viewport: { width: PHONE_W, height: u(1920) }, deviceScaleFactor: dpr, locale: "ja-JP", hasTouch: true });
     const page = await ctx.newPage();
     // 1コマずつ録るときと、早送りで待つ台本のときは、ページの時計（時刻・タイマー・アニメーションの合図）を、こちらで進められるものに替える（ツールの枠の中にも効く）
     // ふつうの録り方では、替えても時間はふつうに流れ、早送りの間だけ、こちらで先へ進める。1コマずつ録るときは、録り始めに止める（steppedRecord.ts）
@@ -891,6 +905,7 @@ export async function makeOnce(projectId: number, step: (status: string) => void
       seed = script.seed ?? (given || inherited ? 1 : round + 1);
       const r = await render(script, tool.html, { ...opts, seed }, p.title, playVideoPath(file)!);
       if (r.fallback) logEvent(p.id, "system", "play-video", `1コマずつ録れなかったため、ふつうの録り方で録りました（${r.fallback}）`);
+      else if (r.lowRes) logEvent(p.id, "system", "play-video", `画素2倍では時間に収まらなかったため、画素1倍で1コマずつ録りました（${r.lowRes}）`);
       // 最後の画面（遊んだ結果）を、動画と並べて残す（X の宣伝に付ける画像）
       const last = r.shots.at(-1);
       if (r.done > 0 && last) fs.writeFileSync(playShotPath(file)!, last);
