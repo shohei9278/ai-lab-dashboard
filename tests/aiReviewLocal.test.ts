@@ -57,8 +57,19 @@ test("手元のレビュー: 置き場の設定は、この仕組みが書いた
     const other = path.join(root, "other");
     fs.mkdirSync(other);
     fs.writeFileSync(path.join(other, "config.toml"), "[mcp_servers.node_repl]\n");
-    assert.match(prepareHome(other), /この仕組みが書いた設定ではない/);
+    assert.match(prepareHome(other), /この仕組みが書いていない設定/);
     assert.equal(fs.readFileSync(path.join(other, "config.toml"), "utf8"), "[mcp_servers.node_repl]\n");
+    // 目印のコメントが残っていても、人が足した設定の行があれば書き換えない
+    fs.writeFileSync(path.join(home, "config.toml"), `${REVIEW_CONFIG}model = "x"\n`);
+    assert.match(prepareHome(home), /この仕組みが書いていない設定/);
+    assert.equal(fs.readFileSync(path.join(home, "config.toml"), "utf8"), `${REVIEW_CONFIG}model = "x"\n`);
+    fs.writeFileSync(path.join(home, "config.toml"), REVIEW_CONFIG);
+    // 先のないリンクも、リンクとして止める（置き換えて普通のファイルにしない）
+    const dangling = path.join(root, "dangling");
+    fs.mkdirSync(dangling);
+    fs.symlinkSync(path.join(root, "nowhere.toml"), path.join(dangling, "config.toml"));
+    assert.match(prepareHome(dangling), /リンクなので/);
+    assert.ok(fs.lstatSync(path.join(dangling, "config.toml")).isSymbolicLink());
     // 設定がリンクなら、リンクの先を書き換えない
     const linked = path.join(root, "linked");
     fs.mkdirSync(linked);

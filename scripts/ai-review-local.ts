@@ -94,9 +94,13 @@ export function prepareHome(home: string): string {
     if (fs.existsSync(other) && fs.realpathSync(other) === real) return `${home} がふだんの Codex の置き場（${other}）と同じなので、使いません`;
   }
   const file = path.join(home, "config.toml");
-  if (fs.existsSync(file)) {
-    if (fs.lstatSync(file).isSymbolicLink()) return `${file} がリンクなので、書き換えません`;
-    if (!fs.readFileSync(file, "utf8").includes(mine)) return `${file} は、この仕組みが書いた設定ではないので、書き換えません（中身を確かめて、要らなければ消してください）`;
+  // リンクの先がなくてもリンクとして見る（existsSync はリンクの先を見るので使わない）
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (st?.isSymbolicLink()) return `${file} がリンクなので、書き換えません`;
+  if (st) {
+    // この仕組みが書いたもの（目印のコメントだけで、設定の行がない）でなければ、人が足した設定を消さないよう止める
+    const text = fs.readFileSync(file, "utf8");
+    if (!text.includes(mine) || text.replace(/^\s*#.*$/gm, "").trim()) return `${file} に、この仕組みが書いていない設定があるので、書き換えません（中身を確かめて、要らなければ消してください）`;
   }
   // 一時のファイルに書いてから置き換える（書きかけの設定を読ませない）
   const tmp = path.join(home, `config.toml.${process.pid}.tmp`);
@@ -106,7 +110,8 @@ export function prepareHome(home: string): string {
 }
 
 function main(): number {
-  if (spawnSync("codex", ["--version"], { stdio: "ignore" }).status !== 0) {
+  // どの起動も、絞った環境変数（PATH）から同じ codex を選ぶ（リポジトリの node_modules の codex を、親の環境変数のまま動かさない）
+  if (spawnSync("codex", ["--version"], { stdio: "ignore", env: codexEnv(), cwd: os.tmpdir() }).status !== 0) {
     console.error("codex が見つかりません。`npm install -g @openai/codex` で入れてください");
     return 2;
   }
@@ -115,7 +120,7 @@ function main(): number {
     console.error(why);
     return 2;
   }
-  if (spawnSync("codex", ["login", "status"], { stdio: "ignore", env: codexEnv() }).status !== 0) {
+  if (spawnSync("codex", ["login", "status"], { stdio: "ignore", env: codexEnv(), cwd: os.tmpdir() }).status !== 0) {
     console.error(`レビュー専用の置き場（${REVIEW_HOME}）にログインしていません。運営者に、ターミナルで次を打ってもらってください:\nCODEX_HOME=${REVIEW_HOME} codex login`);
     return 2;
   }
