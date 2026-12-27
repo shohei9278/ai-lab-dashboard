@@ -53,6 +53,13 @@ test("芯を分ける: 分けたシリーズの作品は、元の当たりの芯
   // 元の当たりの芯は変わらない
   assert.equal(hitCore(root)?.text, "屋台の手技を、指ひとつで試せる");
   assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'core-split'").pluck().get(child) as string, new RegExp(`元の当たり #${root} の芯を引き継がず`));
+  // 11世代下のシリーズも、分けた作品の芯を使う
+  let last = grand;
+  for (let i = 0; i < 11; i++) last = add({ reason: `#${last} のシリーズ。題材を変えた` });
+  assert.equal(hitCore(last)?.id, child);
+  // 元の作品が見つからないシリーズの作品は、分けていなければ芯を書けない
+  const orphan = add({ reason: "#999999 のシリーズ。題材を変えた" });
+  assert.equal(coreEditBlock(getProject(orphan)!, true), "シリーズの元の作品が見つからないので、芯を書けません");
 });
 
 test("芯を分ける: 元の作品が落ち始めるのを待つ公開待ちに入っていたら、待たずにふだんの19時に入れ直す", () => {

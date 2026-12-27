@@ -94,7 +94,8 @@ const coreOwn = (id: number): boolean => !!(db().prepare("SELECT core_own_at FRO
 export function coreRoot(id: number): number {
   let cur = id;
   const seen = new Set<number>([id]);
-  for (let i = 0; i < 10; i++) {
+  // 世代の数で打ち切らない（分けた作品・元がない・同じ作品に戻る、のどれかで止まる。手元のレビューの指摘）
+  for (;;) {
     if (coreOwn(cur)) break;
     const r = db().prepare("SELECT ai_reason FROM projects WHERE id = ?").get(cur) as { ai_reason: string | null } | undefined;
     const parent = seriesParentOf(r?.ai_reason);
@@ -206,8 +207,11 @@ export const dueCore = (d: SeriesDue): string => d.core ?? hitCoreLine(d.id);
 // シリーズの作品は、作品の親子関係で見る（芯の出どころでは見ない）。シリーズの芯は元の当たりの画面で直す
 export function coreEditBlock(p: { id: number; ai_reason: string | null }, isHit: boolean): string | null {
   // 芯を分けたシリーズの作品は、当たりの作品と同じ扱い（当たったら書ける。coreRoot が自分になる）
-  const root = coreRoot(p.id);
-  if (seriesParentOf(p.ai_reason) !== null && root !== p.id) return `シリーズの芯は、元の当たり #${root} の画面で直してください`;
+  // シリーズの作品で書けるのは、芯を分けた作品だけ（元の作品が見つからないだけのシリーズの作品は書けない。手元のレビューの指摘）
+  if (seriesParentOf(p.ai_reason) !== null && !coreOwn(p.id)) {
+    const root = coreRoot(p.id);
+    return root !== p.id ? `シリーズの芯は、元の当たり #${root} の画面で直してください` : "シリーズの元の作品が見つからないので、芯を書けません";
+  }
   if (!isHit && !hitCore(p.id)) return coreOwn(p.id) ? "芯を分けた作品は、当たると書けます" : "芯を書けるのは、当たりの作品と、当たりから学んだ新作だけです";
   return null;
 }
