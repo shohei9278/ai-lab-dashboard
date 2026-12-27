@@ -283,6 +283,11 @@ test("データのルーティン: 例外の理由がなく・残った抜けを
   const { id: rid } = waitingCase();
   assert.match(dataRequestText(row(rid)), /"gaps": \[\]/);
   assert.match(dataRequestText(row(rid)), /1件100文字まで・20件まで/);
+  assert.match(dataRequestText(row(rid)), /運営者の確認を待たずに/);
+  // 作り直しの依頼では、自動では作り始めないと伝える（実際の動きと食い違わないように）
+  const { id: rrid } = waitingCase(SPEC, { comment: "距離を直して" });
+  assert.match(dataRequestText(row(rrid)), /作り直しなので、入れたデータは運営者が確かめます/);
+  assert.doesNotMatch(dataRequestText(row(rrid)), /運営者の確認を待たずに/);
   // 自動で承認するときは、承認の関数を呼び、人に知らせない
   const { id } = waitingCase();
   const called: [number, string][] = [];
