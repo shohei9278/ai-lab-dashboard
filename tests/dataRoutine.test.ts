@@ -305,6 +305,9 @@ test("データのルーティン: 残った抜けがある・書いていない
   const { id, pid } = waitingCase();
   assert.deepEqual(submitRoutineData(row(id), { ...GOOD, gaps: ["5年前の星がない", ""] }, { approve: never }), { rows: 2, auto: false });
   assert.deepEqual(pendingApprovals(pid, true)[0].data!.from!.gaps, ["5年前の星がない"]);
+  // 空白だけの項目も、残った抜けがあるものとして人に回す（整えると空になるが、[] とは書いていない）
+  const { id: id5 } = waitingCase();
+  assert.equal(submitRoutineData(row(id5), { ...GOOD, gaps: [" ", ""] }, { approve: never }).auto, false);
   // 書いていない（今までの形）
   const { id: id2 } = waitingCase();
   assert.equal(submitRoutineData(row(id2), GOOD, { approve: never }).auto, false);

@@ -211,7 +211,8 @@ export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve
   const gaps = Array.isArray(body.gaps) ? (body.gaps as string[]).map((g) => str(g, 100)).filter(Boolean).slice(0, 20) : undefined;
   const explained = Object.keys(judged.explained).length ? { explained: judged.explained } : {};
   const full: DeepSpec = { ...spec, sources: spec.sources, from: { sources, checks, credit: str(body.credit, 200), ...explained, ...(gaps?.length ? { gaps } : {}) } };
-  const auto = dataAutoOk({ explained: judged.explained, gaps, revising: !!(w.prevDataId || w.comment) });
+  // 自動の承認は、送られてきたままの配列で見る（空白だけの項目を整えて消したあとで見ると、明示した [] と同じになってしまう）
+  const auto = dataAutoOk({ explained: judged.explained, gaps: Array.isArray(body.gaps) ? (body.gaps as string[]) : undefined, revising: !!(w.prevDataId || w.comment) });
   db().transaction(() => {
     const dataId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows) VALUES (?, ?, ?)").run(a.project_id, JSON.stringify(full), JSON.stringify(rows)).lastInsertRowid);
     const n = db().prepare("UPDATE approvals SET payload = ?, proposal = ?, reason = ? WHERE id = ? AND status = 'pending' AND payload IS ?").run(
