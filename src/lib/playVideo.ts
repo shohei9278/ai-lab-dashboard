@@ -601,9 +601,11 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
         // 曲線は、初めだけゆっくりで、あとは同じ速さのまま離す（1周を閉じる所で遅くすると、「指が止まった」と受け取るゲームがある。#117 の手元の録画）
         // 滑らかにつないだ線は、点の外へふくらむことがあるので、もう一度枠の中に収める（手元のレビューの指摘）
         const [x, y] = inView(...at(step.path ? pathProgress(k / n) : (1 - Math.cos((Math.PI * k) / n)) / 2));
+        // 曲線は、時間を進めてから動かし、終点に着いたらすぐ離す（終点で1コマ止まると「指が止まった」と受け取るゲームがある。手元のレビューの指摘）
+        if (step.path) await clock.wait(ms / n);
         await page.mouse.move(x, y);
         await finger(x, y);
-        await clock.wait(ms / n);
+        if (!step.path) await clock.wait(ms / n);
       }
       await page.mouse.up();
       await moveAway();
