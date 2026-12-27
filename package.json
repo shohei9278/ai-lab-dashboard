@@ -10,7 +10,8 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
-    "test:e2e": "tsx --test e2e/*.e2e.ts"
+    "test:e2e": "tsx --test e2e/*.e2e.ts",
+    "review:local": "tsx scripts/ai-review-local.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
