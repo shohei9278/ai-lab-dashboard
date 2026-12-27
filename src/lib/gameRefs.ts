@@ -6,7 +6,7 @@ import type { ProjectRow } from "./db";
 import { dataDir, db, getSettings, saveSettings } from "./db";
 import { FUN_PLACES, parseFunPlace, type FunPlace } from "./funTraits";
 import { logEvent } from "./loop";
-import { LOOK_SCORES } from "./lookScores";
+import { LOOK_MEDIUMS, LOOK_SCORES, LOOK_STYLES, isLookMedium, isLookStyle, type LookMedium, type LookStyle } from "./lookScores";
 import { imageKindOf, microlinkShot } from "./microlinkShot";
 import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
 import { motionStrip } from "./motionStrip";
@@ -38,7 +38,11 @@ export type GameRef = {
   // 遊びの作り（playReads.ts）
   play?: string | null; play_status?: string | null; play_url?: string | null; play_note?: string | null; play_routine_at?: string | null; play_tries?: number;
 };
-export type GameRefTags = { fun: FunPlace | null; subject: string; camera: string; light: string; color: string; text: string; effect: string };
+// medium・style: 見本の画面の表現と作風（lookScores.ts の LOOK_MEDIUMS・LOOK_STYLES。分からなければ null。前に入った見本は、見回りで付け足す。12/27 に運営者が決めた）
+export type GameRefTags = { fun: FunPlace | null; subject: string; camera: string; light: string; color: string; text: string; effect: string; medium?: LookMedium | null; style?: LookStyle | null };
+// 見本の表現と作風の短い名前（「3D（立体）・リアル」。どちらも分からなければ空）
+export const refLookLabel = (t: Pick<GameRefTags, "medium" | "style"> | null | undefined): string =>
+  t?.medium || t?.style ? `${t.medium ? LOOK_MEDIUMS[t.medium] : "表現は不明"}・${t.style ? LOOK_STYLES[t.style].split("（")[0] : "作風は不明"}` : "";
 export type GameRefScores = Partial<Record<keyof typeof LOOK_SCORES, number>>;
 
 // 1つの見本に置く画像の数（最初の画面・遊んでいる途中・山場・結果）
@@ -58,9 +62,13 @@ const RECHECKABLE = "source IN ('viral', 'manual') AND url LIKE 'https://x.com/i
 // 動きの連続8コマを作り足す見本: 動画のコマで入った X の見本のうち、まだ作っていないもの（AI は使わない。12/23 に運営者が決めた）
 // 自分たちの当たりは作らない（録画に早送りの区間があり、前の録画ではその区間が分からないため）
 const MOTION_FILLABLE = "status = 'ok' AND url LIKE 'https://x.com/i/status/%' AND video_frames = 1 AND motion IS NULL";
+// 表現と作風をまだ付けていない見本（タグの medium の欄がない。付けたら、分からなくても null を入れるので、もう選ばない）
+const LOOK_FILLABLE = "status = 'ok' AND shots IS NOT NULL AND tags IS NOT NULL AND json_valid(tags) AND json_type(tags, '$.medium') IS NULL";
+// 1回の見回りで、表現と作風を付け足す見本の数（画像を AI に見せる。前に入った見本を少しずつ）
+export const GAME_REF_LOOK_PER_RUN = 4;
 // 1回の取り込みで、動きの8コマを作り足す数（動画を取りに行く通信を一度にかけないように）
 export const GAME_REF_MOTION_PER_RUN = 2;
-const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean; __aiLabGameRefRecheckFails?: Map<number, number>; __aiLabGameRefMotionFails?: Map<number, number>; __aiLabGameRefLater?: { day: string; ids: number[] } };
+const g = globalThis as unknown as { __aiLabGameRefQueue?: boolean; __aiLabGameRefRecheckFails?: Map<number, number>; __aiLabGameRefMotionFails?: Map<number, number>; __aiLabGameRefLookFails?: Map<number, number>; __aiLabGameRefLater?: { day: string; ids: number[] } };
 // 外の撮影サービスの1日の上限で、今日は撮れなかった見本（日本時間の日が変わったら、また試す）
 // 前は上限に当たると順番待ちを丸ごと止めていて、後ろのサムネイル付きの見本や動画のコマの見本まで、次の日まで待たされていた（12/23 の itch.io の16件）
 const laterToday = (): number[] => {
@@ -74,6 +82,7 @@ const recheckFails = (g.__aiLabGameRefRecheckFails ??= new Map());
 export const GAME_REF_RECHECK_TRIES = 3;
 // 動きの8コマの作り足しに失敗した回数（GAME_REF_RECHECK_TRIES 回失敗したら「作れなかった」にする）
 const motionFails = (g.__aiLabGameRefMotionFails ??= new Map());
+const lookFails = (g.__aiLabGameRefLookFails ??= new Map());
 const DIR = () => dataDir("game-refs");
 
 export function listGameRefs(): GameRef[] {
@@ -196,7 +205,7 @@ export function sweepGameRefs(): number {
   return n;
 }
 
-export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
+export async function processGameRefQueue(deps: Partial<CaptureDeps & LookDeps> = {}) {
   if (g.__aiLabGameRefQueue) return;
   g.__aiLabGameRefQueue = true;
   try {
@@ -244,6 +253,21 @@ export async function processGameRefQueue(deps: Partial<CaptureDeps> = {}) {
         const fails = (motionFails.get(o.id) ?? 0) + 1;
         motionFails.set(o.id, fails);
         if (fails >= GAME_REF_RECHECK_TRIES) db().prepare(`UPDATE game_refs SET motion = '' WHERE id = ? AND ${MOTION_FILLABLE}`).run(o.id);
+      }
+    }
+    // 前に入った見本に、表現と作風を1回に GAME_REF_LOOK_PER_RUN 件まで付け足す（画像を見る AI を使うので、緊急停止・予算の上限の間と、キーがないときは進めない）
+    if (!aiPaused() && (deps.look || canSendImages(VIRAL_ANALYZE_MODEL))) {
+      const looking = db().prepare(`SELECT id, shots FROM game_refs WHERE ${LOOK_FILLABLE} ORDER BY id LIMIT ?`).all(GAME_REF_LOOK_PER_RUN) as Pick<GameRef, "id" | "shots">[];
+      for (const o of looking) {
+        try {
+          await fillGameRefLook(o, deps);
+        } catch (e) {
+          if (e instanceof GuardError && aiPaused()) break;
+          // 何回試しても付けられない見本は、分からないとして印を付け、もう選ばない
+          const fails = (lookFails.get(o.id) ?? 0) + 1;
+          lookFails.set(o.id, fails);
+          if (fails >= GAME_REF_RECHECK_TRIES) db().prepare(`UPDATE game_refs SET tags = json_set(tags, '$.medium', json('null'), '$.style', json('null')) WHERE id = ? AND ${LOOK_FILLABLE}`).run(o.id);
+        }
       }
     }
   } finally {
@@ -495,12 +519,16 @@ export function parseGameRefTagging(v: unknown): GameRefTagging | null {
   return {
     useless: false,
     title: s(v.title, 120),
-    tags: { fun: parseFunPlace(v.fun), subject: s(v.subject), camera: s(v.camera), light: s(v.light), color: s(v.color), text: s(v.text), effect: s(v.effect) },
+    tags: { fun: parseFunPlace(v.fun), subject: s(v.subject), camera: s(v.camera), light: s(v.light), color: s(v.color), text: s(v.text), effect: s(v.effect), medium: isLookMedium(v.medium) ? v.medium : null, style: isLookStyle(v.style) ? v.style : null },
     note: s(v.note, 300),
     scores,
   };
 }
-const emptyTags = (): GameRefTags => ({ fun: null, subject: "", camera: "", light: "", color: "", text: "", effect: "" });
+const emptyTags = (): GameRefTags => ({ fun: null, subject: "", camera: "", light: "", color: "", text: "", effect: "", medium: null, style: null });
+// 表現と作風の決まり（タグ付けと、前に入った見本の付け足しで同じ文を使う）
+const LOOK_DIRECTION_RULE = `- medium: 画面の表現。次のどれか1つ: ${Object.entries(LOOK_MEDIUMS).map(([k, d]) => `${k}（${d}）`).join(" / ")}。3D のモデルで描いた画面は 3d、絵を平面で動かす画面は 2d
+- style: 画面の作風。次のどれか1つ: ${Object.entries(LOOK_STYLES).map(([k, d]) => `${k}（${d}）`).join(" / ")}
+どちらも、画面から分からなければ null`;
 
 export async function tagGameRef(r: Pick<GameRef, "id" | "source" | "url" | "title">, images: { type: "image/png" | "image/jpeg"; body: Buffer }[]): Promise<GameRefTagging> {
   if (!images.length) throw new Error("見る画像がありません");
@@ -520,12 +548,47 @@ export async function tagGameRef(r: Pick<GameRef, "id" | "source" | "url" | "tit
 - effect: 演出（例: 当たった瞬間の暗転とスロー・紙吹雪）
 - note: この画面の、まねしたい良い点を1〜2文（具体的に。光・質感・構図・演出のどこが良いか。題材や遊びの中身ではなく、見た目の作り込み）
 - scores: 見た目の物差し（0〜3の整数）。${Object.entries(LOOK_SCORES).map(([k, d]) => `${k}: ${d}`).join(" / ")}
+${LOOK_DIRECTION_RULE}
 ゲームの画面が映っていない（文字だけの告知・人物の写真だけ・読み込めていない画面など）ときは {"useless": true, "title": ""} だけを返す。
-出力はJSONのみ: {"title":"","fun":"look","subject":"","camera":"","light":"","color":"","text":"","effect":"","note":"","scores":{"texture":0,"response":0,"scenes":0,"climax":0,"world":0,"full":0,"quiet":0}}`,
+出力はJSONのみ: {"title":"","fun":"look","subject":"","camera":"","light":"","color":"","text":"","effect":"","medium":"3d","style":"real","note":"","scores":{"texture":0,"response":0,"scenes":0,"climax":0,"world":0,"full":0,"quiet":0}}`,
     user: `見本の候補（${r.source === "own" ? "自分たちの当たりの作品の、遊ぶ様子の動画のコマ" : r.source === "itch" ? "itch.io で人気のブラウザゲームの、一覧のサムネイル（なければゲームのページの最初の画面）" : r.source === "viral" ? "Xで伸びた投稿の画像（動画の投稿は、動画の途中のコマ）" : "運営者が送った見本（X の動画の投稿は、動画の途中のコマ）"}${r.title ? `。題名: ${r.title}` : ""}）の画像:`,
     images: content,
     validate: (x): x is GameRefTagging => parseGameRefTagging(x) !== null,
   }).then((x) => parseGameRefTagging(x)!);
+}
+
+// 前に入った見本に、表現と作風だけを付け足す（画像を AI に見せる。ほかのタグ・良い点・点数は変えない。12/27 に運営者が決めた）
+export async function lookOfGameRef(images: { type: "image/png" | "image/jpeg"; body: Buffer }[]): Promise<{ medium: LookMedium | null; style: LookStyle | null }> {
+  if (!images.length) throw new Error("見る画像がありません");
+  if (!canSendImages(VIRAL_ANALYZE_MODEL)) throw new Error("画像を見られる AI（Claude）のキーがないため、表現と作風を付けられません");
+  // 決めた値か、はっきり null のときだけ受け取る（決めた値でない答えは、読めなかったとして試し直す。手元のレビューの指摘）
+  const ok = (x: unknown): x is { medium: unknown; style: unknown } => isObj(x) && (x.medium === null || isLookMedium(x.medium)) && (x.style === null || isLookStyle(x.style));
+  const v = await callJsonWithImages<{ medium: unknown; style: unknown }>({
+    purpose: "ゲームの見本の表現と作風",
+    modelId: VIRAL_ANALYZE_MODEL,
+    system: `あなたはゲームのアートディレクターです。スマホで遊ぶ小さなゲームの画面を見て、画面の表現と作風を1つずつ選びます。
+${LOOK_DIRECTION_RULE}
+出力はJSONのみ: {"medium":"3d","style":"real"}`,
+    user: "ゲームの画面:",
+    images: images.map((x) => ({ type: "image" as const, source: { type: "base64" as const, media_type: x.type, data: x.body.toString("base64") } })),
+    validate: ok,
+  });
+  return { medium: isLookMedium(v.medium) ? v.medium : null, style: isLookStyle(v.style) ? v.style : null };
+}
+export type LookDeps = { look: typeof lookOfGameRef };
+export async function fillGameRefLook(r: Pick<GameRef, "id" | "shots">, deps: Partial<LookDeps> = {}) {
+  const { look } = { look: lookOfGameRef, ...deps };
+  // 遊んでいる途中のコマ（4枚なら2枚目・3枚目）を2枚見せる（gameRefImages と同じ選び方）
+  const files = gameRefShots(r);
+  const order = files.length >= 4 ? [files[1], files[2], files[0], ...files.slice(3)] : files;
+  const images = order.flatMap((f) => {
+    const p = gameRefShotPath(f);
+    if (!p) return [];
+    try { return [{ type: f.endsWith(".png") ? ("image/png" as const) : ("image/jpeg" as const), body: fs.readFileSync(p) }]; } catch { return []; }
+  }).slice(0, 2);
+  const got = await look(images);
+  // 見ているあいだにタグが付け直された・消されたら、書かない（ここから下は await がないので、途中で変わることはない）
+  db().prepare(`UPDATE game_refs SET tags = json_set(tags, '$.medium', json(?), '$.style', json(?)) WHERE id = ? AND ${LOOK_FILLABLE}`).run(JSON.stringify(got.medium), JSON.stringify(got.style), r.id);
 }
 
 // itch.io の人気・高評価のブラウザゲームを読み、まだ棚にないものを入れる（12/23 に運営者が決めた。itchGames.ts）
@@ -645,35 +708,58 @@ const lookSum = (r: Pick<RefRow, "scores">) => Object.values(parseJ<Record<strin
 // 選び方: 題材が近い → 面白さの置き場が同じ → 見た目の点が高い → 使った回数が少ない。自分たちの当たりは、見た目の点が高い順に1件（その案件自身は除く）
 // 見せられる画像が1枚以上ある見本か（選ぶときと、記録した見本を使い続けるかを決めるときの、共通の決まり。PR #524 の ai-review の指摘）
 const refHasImage = (r: Pick<RefRow, "shots">) => gameRefShots(r).some((f) => gameRefShotPath(f) !== null);
-export function pickGameRefIds(p: Pick<ProjectRow, "id" | "title" | "solution" | "fun_place">, n = GAME_REFS_PER_PROJECT): number[] {
+// dir: 設計書で決めた見た目の方向（あれば、同じ表現・作風の見本を先に選ぶ。見た目の確かめで、質感・世界観は同じ作風の見本とだけ比べるため。12/27 に運営者が決めた）
+export type RefDirection = { medium: LookMedium; style: LookStyle };
+const dirScore = (t: GameRefTags | null, dir?: RefDirection) => (dir && t ? (t.style === dir.style ? 2 : 0) + (t.medium === dir.medium ? 1 : 0) : 0);
+export function pickGameRefIds(p: Pick<ProjectRow, "id" | "title" | "solution" | "fun_place">, n = GAME_REFS_PER_PROJECT, dir?: RefDirection): number[] {
   const rows = (db().prepare("SELECT id, source, project_id, title, tags, note, scores, used, shots FROM game_refs WHERE status = 'ok' AND shots IS NOT NULL").all() as RefRow[]).filter(refHasImage);
   const text = `${p.title} ${p.solution}`;
   const rank = (r: RefRow) => {
     const t = parseJ<GameRefTags>(r.tags);
     const near = subjectNear(t?.subject ?? "", text);
     // 題材の近さは丸めずに比べる（より近い見本を先にする。PR #524 の ai-review の指摘）
-    return { r, near, fun: t?.fun && t.fun === p.fun_place ? 1 : 0, look: lookSum(r) };
+    return { r, near, fun: t?.fun && t.fun === p.fun_place ? 1 : 0, look: lookSum(r), dir: dirScore(t, dir) };
   };
   const outer = rows.filter((r) => r.source !== "own").map(rank)
-    .sort((a, b) => b.near - a.near || b.fun - a.fun || b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id).slice(0, n).map((x) => x.r.id);
-  const own = rows.filter((r) => r.source === "own" && r.project_id !== p.id).map(rank).sort((a, b) => b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id)[0];
+    .sort((a, b) => b.dir - a.dir || b.near - a.near || b.fun - a.fun || b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id).slice(0, n).map((x) => x.r.id);
+  const own = rows.filter((r) => r.source === "own" && r.project_id !== p.id).map(rank).sort((a, b) => b.dir - a.dir || b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id)[0];
   return own ? [...outer, own.r.id] : outer;
 }
 // 案件に見せる見本（最初に選んだものを使い続ける。消された見本があれば選び直す）。選んだら、使った回数を足して経過に残す
+// 設計書で決めた見た目の方向（projects.moment の look。lookCheck.ts の Moment と同じ形。読めなければ null）
+const directionOf = (moment: string | null | undefined): RefDirection | null => {
+  const l = (parseJ<{ look?: { medium?: unknown; style?: unknown } }>(moment ?? null) ?? {}).look;
+  return l && isLookMedium(l.medium) && isLookStyle(l.style) ? { medium: l.medium, style: l.style } : null;
+};
+const tagsOfRef = (id: number) => parseJ<GameRefTags>((db().prepare("SELECT tags FROM game_refs WHERE id = ?").pluck().get(id) as string | null | undefined) ?? null);
 export function gameRefsFor(p: Pick<ProjectRow, "id" | "title" | "solution" | "fun_place">): number[] {
-  const cur = parseJ<number[]>((db().prepare("SELECT game_ref_ids FROM projects WHERE id = ?").pluck().get(p.id) as string | null) ?? null) ?? [];
+  // 選んだ見本と設計書の見た目の方向は、表から今の値を読む（呼ぶ側が設計書を保存する前に読んだ行を渡しても、方向を見落とさないように。PR #576 の ai-review の指摘）
+  const row = db().prepare("SELECT game_ref_ids, moment FROM projects WHERE id = ?").get(p.id) as { game_ref_ids: string | null; moment: string | null } | undefined;
+  const cur = parseJ<number[]>(row?.game_ref_ids ?? null) ?? [];
+  const dir = directionOf(row?.moment);
   const ok = cur.length > 0 && cur.every((id) => {
     const r = db().prepare("SELECT shots FROM game_refs WHERE id = ? AND status = 'ok'").get(id) as Pick<RefRow, "shots"> | undefined;
     return !!r && refHasImage(r);
   });
-  if (ok) return cur;
-  const ids = pickGameRefIds(p);
+  // 見本は設計書を書く前に選ぶので、そのときは見た目の方向が分からない。方向が決まったあとで、選んだ外の見本に同じ作風のものがなく、
+  // 棚には同じ作風の見本があれば、方向に合わせて選び直す（同じ作風の見本がないと、見た目の確かめで質感・世界観を比べられないため）
+  // 外の見本（自分たちの当たりでない見本）で、同じ作風のものか（選び直すかは、外の見本だけで決める。自分たちの当たりは水準の目安の1件なので。手元のレビューの指摘）
+  const outerSame = (id: number) => (db().prepare("SELECT source FROM game_refs WHERE id = ?").pluck().get(id) as string | undefined) !== "own" && !!dir && tagsOfRef(id)?.style === dir.style;
+  const needsDir = ok && !!dir && !cur.some(outerSame);
+  if (ok && !needsDir) return cur;
+  const ids = pickGameRefIds(p, GAME_REFS_PER_PROJECT, dir ?? undefined);
+  // 選び直すのは、同じ作風の外の見本が入るときだけ
+  const repick = needsDir && ids.some(outerSame);
+  if (ok && !repick) return cur;
   if (!ids.length) return [];
   db().transaction(() => {
     db().prepare("UPDATE projects SET game_ref_ids = ? WHERE id = ?").run(JSON.stringify(ids), p.id);
-    for (const id of ids) db().prepare("UPDATE game_refs SET used = used + 1 WHERE id = ?").run(id);
+    // 見せた回数は、新しく選んだ見本にだけ足す（選び直しで残った見本に、同じ案件で2回足さない。PR #576 の ai-review の指摘）
+    for (const id of ids) if (!cur.includes(id)) db().prepare("UPDATE game_refs SET used = used + 1 WHERE id = ?").run(id);
   })();
-  logEvent(p.id, "system", "game-refs", `見た目の見本を、ゲームの見本の棚から選びました: ${ids.map((id) => `#${id}`).join("・")}（設計書と公開前の見た目の確かめに見せます）`);
+  logEvent(p.id, "system", "game-refs", repick
+    ? `設計書で決めた見た目の方向（${refLookLabel(dir)}）に合わせて、見た目の見本を選び直しました: ${ids.map((id) => `#${id}`).join("・")}（前の見本には同じ作風のものがなかった）`
+    : `見た目の見本を、ゲームの見本の棚から選びました: ${ids.map((id) => `#${id}`).join("・")}（設計書と公開前の見た目の確かめに見せます）`);
   return ids;
 }
 // 外の文に入っていても、区切りを壊さないように（AI のメモは、外の作品の画面から書いたもの）
@@ -721,7 +807,9 @@ export function gameRefMotions(ids: number[]): PickedMotion[] {
 }
 function refOf(r: RefRow, images: PickedRef["images"], no: number): PickedRef {
   // 外の作品の題名は出さない（題材をまねしやすくなるため。自分たちの当たりだけ題名を出す）
-  const label = r.source === "own" ? `${GAME_REF_SOURCE_LABEL.own}「${safeText(r.title ?? "")}」` : GAME_REF_SOURCE_LABEL[r.source];
+  // 表現と作風が分かる見本は、名前に添える（見た目の確かめで、同じ作風の見本を見分けるため）
+  const look = refLookLabel(parseJ<GameRefTags>(r.tags));
+  const label = `${r.source === "own" ? `${GAME_REF_SOURCE_LABEL.own}「${safeText(r.title ?? "")}」` : GAME_REF_SOURCE_LABEL[r.source]}${look ? `・${look}` : ""}`;
   // 遊びの作り（読めた見本だけ。playReads.ts）
   const play = playReadOf(r.play);
   return { id: r.id, no, source: r.source, label, note: safeText(r.note ?? ""), tags: parseJ<GameRefTags>(r.tags), play: play ? playReadLine(play) : null, images };
