@@ -5172,6 +5172,8 @@ export async function maybeAutoJudge(projectId: number) {
       }
       if (r.kind === "busy") return true;
       if (r.kind === "skipped") {
+        // 前の判定は、訪問が判定に要る数に届いたうえで当たらなかった（spread-mid）ので、外れとして数える（ねらい・ジャンルの成績のため。PR #571 の ai-review の指摘）
+        db().prepare("UPDATE projects SET spread_hit = 0 WHERE id = ?").run(projectId);
         await concludeOrAsk(projectId, `${past}。大きめの更新を足して出し直す案もなかった（${r.why}）`, spreadPlayNote(p), "ai");
         return true;
       }
