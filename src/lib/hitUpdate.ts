@@ -11,6 +11,7 @@ import { draftPosts, postPromo } from "./sns";
 import { promoLaunchOnly } from "./promoNews";
 import { AUTO_PLATFORMS, autoPlatforms, postAllowed, type AutoPlatform } from "./snsApi";
 import { bufferConfigured } from "./bufferPost";
+import { endRelaunch, scheduleRelaunchPost } from "./relaunch";
 
 // 当たった作品の大きめの更新（12/19 に運営者が決めた）
 // #102（捕手30人連続アウト）に、遊んだ人の声から練習モードを足して、お知らせを出したら反応があった。今の自動の改善は、1つずつ効き目を測る小さな直しが中心で、
@@ -25,7 +26,8 @@ export const HIT_UPDATE_INSTRUCTION_MAX = 1200;
 export const HIT_UPDATE_ANNOUNCE_MAX = 80;
 export const HIT_UPDATE_SCENE = "当たりの大きめの更新";
 
-export type HitUpdateTrigger = "voice" | "falling";
+// relaunch: 集客中の作品の出し直し（relaunch.ts。当たりではない。差し替わったらお知らせの代わりに出し直しの枠に入れる）
+export type HitUpdateTrigger = "voice" | "falling" | "relaunch";
 export type HitUpdateDue = { id: number; title: string; trigger: HitUpdateTrigger; why: string };
 // 開発待ちの payload の update に残すもの（done: 差し替わった・見送られたあとに付ける。announced: 差し替わったときに false にし、お知らせと運営者への知らせを終えたら true にする）
 export type HitUpdateCard = { title: string; why: string; announce: string; trigger: HitUpdateTrigger; plan: ImproveCheck; done?: "published" | "rejected"; announced?: boolean };
@@ -208,6 +210,10 @@ export async function finishHitUpdates(deps: AnnounceDeps = {}): Promise<number>
     const card = (JSON.parse(a.payload) as { update: HitUpdateCard }).update;
     if (first.status !== "approved" || first.kind !== "publish") {
       mark("rejected");
+      if (card.trigger === "relaunch") {
+        await endRelaunch(a.project_id, `大きめの更新「${card.title}」が見送られた`);
+        continue;
+      }
       logEvent(a.project_id, "human", "hit-update-rejected", `大きめの更新「${card.title}」は出さないことになりました（前の版のまま集客を続けます）`);
       continue;
     }
@@ -216,6 +222,18 @@ export async function finishHitUpdates(deps: AnnounceDeps = {}): Promise<number>
     // 承認して予約したなど、まだ差し替わっていなければ待つ
     if (!version || !first.decided_at || live !== version) continue;
     // 印と答え合わせは一緒に残す（印が残れば2回目は通らない）
+    // 出し直しの更新は、お知らせを出さず、出し直しの枠（21時）に入れる（投稿は relaunchDue が、その時刻に新作と同じく動画付きで出す）
+    if (card.trigger === "relaunch") {
+      db().transaction(() => {
+        mark("published");
+        db().prepare("UPDATE approvals SET payload = json_set(payload, '$.update.announced', json('true')) WHERE id = ?").run(a.id);
+        if (card.plan.before !== version) saveCheck(a.project_id, version, { ...card.plan, at: new Date(now()).toISOString() });
+        // 締め切りは、差し替わった時刻（公開の判断を承認した時刻）で見る。出し直しを終えていたら（あきらめた・見送った）枠は当てない
+        scheduleRelaunchPost(a.project_id, card.title, fromDbTime(first.decided_at!), now());
+      })();
+      n++;
+      continue;
+    }
     db().transaction(() => {
       mark("published");
       db().prepare("UPDATE approvals SET payload = json_set(payload, '$.update.announced', json('false')) WHERE id = ?").run(a.id);

@@ -1260,6 +1260,10 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["game_refs", "play_routine_url", "TEXT"],
   ["game_refs", "play_tries", "INTEGER NOT NULL DEFAULT 0"],
   ["game_refs", "video_frames", "INTEGER"], // X の投稿の見本: 1 = 動画のコマを入れた / 0 = 動画がない・取れなかった（表紙・写真のまま） / 空 = 動画のコマを取る前に入った（gameRefs.ts が見回りで入れ直す）
+  // 集客中の「広がる」の作品の出し直し（relaunch.ts。12/27 に運営者が決めた）: 当たらなかったがよく遊ばれた作品に大きめの更新を足し、新作と別の枠で出し直す。1作品1回まで
+  ["projects", "relaunch_at", "TEXT"], // 出し直しの更新を頼んだ日時（UTC）。あれば、もう出し直しを使った
+  ["projects", "relaunch_post_at", "TEXT"], // 差し替わったあと、出し直しの投稿をする予定の日時（UTC。出し直しの枠の21時）
+  ["projects", "relaunched_at", "TEXT"], // 出し直しが終わった日時（UTC。投稿して判定を数え直した・見送った・作れなかった）
 ];
 
 // 「広がる」の当たりの線を「遊んだ人300人（回ってきた人は数えない）」にしたとき（PR #475）、前の線で当たりになっていたが、新しい線に大きく届かない2件の印を外す
@@ -1772,6 +1776,9 @@ export type ProjectRow = {
   page_fix: string | null; // 紹介ページだけの指摘を自動で直している途中の印（loop.ts の autoPageFix）
   hit_core_by: "ai" | "human" | null; // 芯を書いたのは誰か
   hit_core_at: string | null; // 芯を書いた日時（UTC）
+  relaunch_at: string | null; // 出し直しの更新を頼んだ日時（relaunch.ts）
+  relaunch_post_at: string | null; // 出し直しの投稿の予定（relaunch.ts）
+  relaunched_at: string | null; // 出し直しが終わった日時（relaunch.ts）
   spread_base_roamed: number | null; // 起点のときの、回ってきて遊んだ人の累計
   spread_base_at: string | null; // 上の累計を覚えた日時（UTC）
   spread_hit: number | null; // 「広がる」の判定の結果（1 当たり / 0 当たらず）

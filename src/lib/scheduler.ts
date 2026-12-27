@@ -3,6 +3,7 @@ import { getSettings } from "./db";
 import { maybeCleanupStorage } from "./storageCleanup";
 import { autopilotTick } from "./autopilot";
 import { finishHitUpdates } from "./hitUpdate";
+import { relaunchDue } from "./relaunch";
 import { reviewUndecidedHolds } from "./holdReview";
 import { checkHitCores, expectedPublishes, logEvent, type ExpectedPublish, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, runSpreadStock, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
@@ -353,6 +354,12 @@ async function tickNow() {
     await makeHitUpdateNow();
   } catch (e) {
     logEvent(null, "system", "hit-update-error", `大きめの更新を考える処理でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 集客中の作品の出し直し（relaunch.ts。12/27 に運営者が決めた）: 出し直しの枠の時刻が来たものを投稿して、判定をそこから数え直す
+  try {
+    await relaunchDue();
+  } catch (e) {
+    logEvent(null, "system", "relaunch-error", `出し直しの投稿でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   try {
     const s = getSettings();

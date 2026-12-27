@@ -352,11 +352,12 @@ export async function launchWithVideo(p: ProjectRow, deps: LaunchVideoDeps = {})
 }
 
 // 公開時の X の宣伝を、今送ってよいか（よければ null、だめなら理由）。今回の投稿の費用を足しても、月の予算を超えないこと（PR #310 の ai-review の指摘）
-function xSendBlocked(projectId: number): string | null {
+// again: 出し直し（relaunch.ts）のように、前に X に出した作品でも、もう一度出してよいとき
+function xSendBlocked(projectId: number, again = false): string | null {
   const s = getSettings();
   if (s.killSwitch || !s.autoPost) return "自動投稿がオフ・緊急停止";
   if (!autoPlatforms().includes("x") || !postAllowed("x", "promo", projectId)) return "X の宣伝を止めている";
-  if (db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted'").get(projectId)) return "もう X に出している";
+  if (!again && db().prepare("SELECT 1 FROM sns_posts WHERE project_id = ? AND platform = 'x' AND status = 'posted'").get(projectId)) return "もう X に出している";
   if ((monthSpendUsd() + AUTO_PLATFORMS.x.costUsd) * s.usdJpy >= s.monthlyBudgetJpy) return "月の予算の上限";
   const q = safetyQuota("x");
   if (q.used >= q.cap) return "1日の投稿の安全装置";
@@ -365,6 +366,59 @@ function xSendBlocked(projectId: number): string | null {
 
 // 前からの読み込み先（tests など）のため、ここからも出す
 export { firstChannelMedia };
+
+// 出し直し（relaunch.ts。12/27 に運営者が決めた）の投稿: 新作を公開したときと同じく、費用のかからない場所に1件ずつと、X に動画付きで1件出す
+// 前に投稿した作品でも出す（足した遊び方を知らせる）。宣伝を「公開したときだけ」にしていても出す（出し直しは新作と同じ扱い）
+// X は、使える動画（公開中の版のもの）がなければ作り（約20円）、動画で出せなければ文とリンクで出す。出した場所の名前を返す
+export type RelaunchPostDeps = { make?: (projectId: number) => Promise<unknown>; video?: typeof postVideoPromo; text?: (p: ProjectRow, platform: AutoPlatform, hint: string) => Promise<unknown> };
+export async function postRelaunch(projectId: number, announce: string, deps: RelaunchPostDeps = {}): Promise<string[]> {
+  const s = getSettings();
+  if (!s.autoPost || s.killSwitch) return [];
+  const p = getProject(projectId);
+  if (!p?.public_slug || !publicUrl(p.id) || p.human_review === "bad" || p.sns_paused) return [];
+  const hint = `出し直しのお知らせ: 新しく「${announce}」を足した。書き出しで、足したことを知らせる（前からあったようには書かない。まだ遊んだことのない人にも、どんな遊びで、何を足したかが分かるように）`;
+  const text = deps.text ?? ((q: ProjectRow, platform: AutoPlatform, h: string) => postProject(q, platform, h, platform === "x" ? () => !xSendBlocked(q.id, true) : undefined));
+  const posted: string[] = [];
+  for (const platform of autoPlatforms()) {
+    if (platform === "x" || AUTO_PLATFORMS[platform].costUsd > 0 || !postAllowed(platform, "promo", p.id)) continue;
+    try {
+      if (await text(p, platform, hint)) posted.push(AUTO_PLATFORMS[platform].label);
+    } catch (e) {
+      logEvent(p.id, "system", "sns-auto-error", `${AUTO_PLATFORMS[platform].label}への出し直しの投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+    }
+  }
+  const why = xSendBlocked(p.id, true);
+  if (why) {
+    logEvent(p.id, "system", "sns-auto", `出し直しの X の投稿は送りませんでした（${why}）`);
+    return posted;
+  }
+  try {
+    if (launchVideoOn(p) && !promoVideo(p.id)) {
+      try {
+        await (deps.make ?? (async (id: number) => (await import("./playVideo")).makePlayVideo(id)))(p.id);
+      } catch (e) {
+        logEvent(p.id, "system", "play-video-error", `出し直しの遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+      }
+    }
+    // 動画の投稿が失敗しても（アップロードの失敗など）、文とリンクで出す
+    let video: unknown = null;
+    if (launchVideoOn(p) && promoVideo(p.id) && !xSendBlocked(p.id, true)) {
+      try {
+        video = await (deps.video ?? postVideoPromo)(p.id, { angle: hint });
+      } catch (e) {
+        logEvent(p.id, "system", "sns-auto-error", `出し直しの X の動画付きの投稿でエラー（文とリンクで出します）: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+      }
+    }
+    if (video) {
+      posted.push("X（動画付き）");
+      return posted;
+    }
+    if (!xSendBlocked(p.id, true) && (await text(p, "x", hint))) posted.push("X");
+  } catch (e) {
+    logEvent(p.id, "system", "sns-auto-error", `Xへの出し直しの投稿でエラー: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+  }
+  return posted;
+}
 
 // 毎日の計画から呼ぶ: 決めた切り口で1件書いて投稿する。投稿のURLを返す（見送ったときは null）
 // 画像・動画を見せたい宣伝か（朝会の予定の切り口）・画像・動画が付いているように書いた文か（12/6 に運営者が決めた。自動の投稿は文だけで、画像・動画は付けられない）
