@@ -42,6 +42,8 @@ export const PLAY_HOOK_MAX = 24;
 export const PLAY_TAG_MAX = 2;
 // 動画の長さの上限（秒）。これを超える分の手順は切る
 export const PLAY_SECONDS_MAX = 15;
+// ルーティンが編集して入れる動画の長さの上限（秒。routineVideo.ts の入れられる形の決まりと同じ。docs/routine-tool-build.md の 8）
+export const ROUTINE_EDIT_SECONDS_MAX = 20;
 // 早送りの速さの上限（倍）と、早送りで待つときにツールの中で進める時間の上限（ミリ秒）
 export const FAST_MAX = 8;
 export const FAST_WAIT_MAX = 15_000;
@@ -547,10 +549,14 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       const left = Math.max(box.x, view.x), right = Math.min(box.x + box.width, view.x + view.width);
       if (bottom - top < 2 || right - left < 2) throw new Error("押さえる所が画面に映っていない");
       // なぞる点（画面の位置）。path があれば、その点を滑らかにつないで1筆でなぞる（円・渦を描くゲーム用）。なければ from から dx・dy だけ真っすぐ
-      const pts = dragPoints(step).map(([fx, fy], k) => k === 0
-        ? [within(box.x + inside(box.width * fx, box.width), left, right - left), within(box.y + inside(box.height * fy, box.height), top, bottom - top)] as const
-        : [within(box.x + box.width * fx, view.x, view.width), within(box.y + box.height * fy, view.y, view.height)] as const);
-      const [sx, sy] = pts[0];
+      const [fx0, fy0] = dragPoints(step)[0];
+      const sx = within(box.x + inside(box.width * fx0, box.width), left, right - left), sy = within(box.y + inside(box.height * fy0, box.height), top, bottom - top);
+      // 動かす先は枠の中に収める（外は上下の帯で、ツールに届かない）
+      const inView = (x: number, y: number) => [within(x, view.x, view.width), within(y, view.y, view.height)] as const;
+      // 真っすぐは、前と同じく、押さえた所（枠の中に寄せたあと）から dx・dy だけ動かす。曲線は、各点を要素の中の位置から画面の位置にする
+      const pts = step.path
+        ? [[sx, sy] as const, ...step.path.slice(1).map(([fx, fy]) => inView(box.x + box.width * fx, box.y + box.height * fy))]
+        : [[sx, sy] as const, inView(sx + box.width * (step.dx ?? 0), sy + box.height * (step.dy ?? 0))];
       const finger = (x: number, y: number) => page.evaluate(({ x, y }) => {
         const f = document.getElementById("finger")!;
         f.style.left = `${x}px`;
@@ -593,7 +599,8 @@ addEventListener("message",function(e){var f=document.getElementById("f");if(!f|
       for (let k = 1; k <= n; k++) {
         // 真っすぐは、初めはゆっくり、途中で速く、最後はゆっくり（手で動かしたように見せる）
         // 曲線は、初めだけゆっくりで、あとは同じ速さのまま離す（1周を閉じる所で遅くすると、「指が止まった」と受け取るゲームがある。#117 の手元の録画）
-        const [x, y] = at(step.path ? pathProgress(k / n) : (1 - Math.cos((Math.PI * k) / n)) / 2);
+        // 滑らかにつないだ線は、点の外へふくらむことがあるので、もう一度枠の中に収める（手元のレビューの指摘）
+        const [x, y] = inView(...at(step.path ? pathProgress(k / n) : (1 - Math.cos((Math.PI * k) / n)) / 2));
         await page.mouse.move(x, y);
         await finger(x, y);
         await clock.wait(ms / n);
@@ -754,10 +761,13 @@ export const playCheckSystem = (edited = false) => `あなたは短い縦長の�
 - 最初のコマに、オチ（失敗した結果の数字・破れた・崩れた・壊れた絵、または、いちばん驚く結果）が映っていない（「はじめる」の画面・遊び方の案内・遊ぶ前のまま・作業の途中だけ）。この動画は編集して、オチを頭に置く決まり` : ""}
 - 最後のコマで、遊んだ結果（答え・オチ・できあがったもの）が見えていない（エラー・空の画面・押す前のまま）
 - 文字が小さすぎて読めない・はみ出している・重なっている
-録画の決まり（直し方は、この中でできることだけを書く）:
+${edited ? `この動画は、作った人が長めに録った素材（台本はその素材のもの）を編集したもの。完成した動画の長さ・順番は、台本と違ってよい。
+編集の決まり（直し方は、この中でできることだけを書く）:
+- 完成した動画は${ROUTINE_EDIT_SECONDS_MAX}秒まで。切る・並べ替える・速さを変える・寄る（中央を切り抜く）・文字を重ねる、ができる。ツールの画面そのものを描き変える・別の画面を足すことはできない
+- 素材の台本は、録り直せる（click・fill・drag（曲線は path）・wait）` : `録画の決まり（直し方は、この中でできることだけを書く）:
 - ${PLAY_TIME_RULE}
-- 使える手順は click・fill・drag（曲線は path）・wait（早送りは fast を2〜${FAST_MAX}、ms は${FAST_WAIT_MAX}まで）だけで、${PLAY_STEPS_MAX}個まで。ツールの見た目を変える・要素を隠す・画面を切り取ることはできない
-- 早送りを使っても${PLAY_SECONDS_MAX}秒では最後の結果まで届かないツール（何問も答える・何面も進む など）は、いちばん見せたい場面（1回分の答えや判定・できあがっていく様子）がはっきり見えて終わっていれば、結果が見えていないとはしない。早送りや手順の入れ替えで最後まで届くなら、その直し方を書く
+- 使える手順は click・fill・drag（曲線は path）・wait（早送りは fast を2〜${FAST_MAX}、ms は${FAST_WAIT_MAX}まで）だけで、${PLAY_STEPS_MAX}個まで。ツールの見た目を変える・要素を隠す・画面を切り取ることはできない`}
+- 早送りを使っても${edited ? ROUTINE_EDIT_SECONDS_MAX : PLAY_SECONDS_MAX}秒では最後の結果まで届かないツール（何問も答える・何面も進む など）は、いちばん見せたい場面（1回分の答えや判定・できあがっていく様子）がはっきり見えて終わっていれば、結果が見えていないとはしない。早送りや手順の入れ替えで最後まで届くなら、その直し方を書く
 - ツールの枠は幅${PHONE_W}px・高さ${(1920 - TOP - BOTTOM) / SCALE}pxで、下の端より下は映らない。遊び方や結果が分かるのに関わらない小さな注意書きが、下の端で切れているだけなら挙げない
 問題がなければ issues は空。
 出力はJSONのみ: {"issues":["問題と、台本をどう直すか"]}`;
