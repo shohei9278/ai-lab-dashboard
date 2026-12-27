@@ -153,14 +153,20 @@ test("遊ぶ様子の動画の台本（12/27 に運営者が指摘）: 円や渦
       { do: "drag", target: "canvas", path: circle, ms: 1200 },
       { do: "drag", target: "canvas", path: [[0.5, 1.4], [-1, 0.5]] },
       { do: "drag", target: "canvas", path: [[0.5, 0.5], [0.505, 0.5]] },
-      { do: "drag", target: "canvas", path: Array.from({ length: 40 }, (_, k) => [k / 40, 0.5]), ms: 99999 },
+      { do: "drag", target: "canvas", path: Array.from({ length: 40 }, (_, k) => [k / 40, 0.5]) },
+      { do: "drag", target: "canvas", path: [[0.5, 0.5], "x"], dx: 0.5 },
+      { do: "drag", target: "canvas", path: Array.from({ length: DRAG_PATH_MAX }, (_, k) => [k / DRAG_PATH_MAX, 0.5]), ms: 99999 },
+      { do: "drag", target: "canvas", path: [[0, 0.5], [1, 0.5]], ms: 0 },
     ],
   })!;
   assert.deepEqual(s.steps[0], { do: "drag", target: "canvas", path: circle, ms: 1200 });
   assert.deepEqual(s.steps[1], { do: "drag", target: "canvas", path: [[0.5, 1], [0, 0.5]] });
-  assert.equal(s.steps.length, 3);
+  // 点が多すぎる・形の違う点がある path は、切ったり真っすぐに替えたりせず、その手順を使わない
+  assert.equal(s.steps.length, 4);
   assert.equal(s.steps[2].path!.length, DRAG_PATH_MAX);
   assert.equal(s.steps[2].ms, 3000);
+  // ms の 0 は、下限の300にする
+  assert.equal(s.steps[3].ms, 300);
   // なぞる長さは 1秒＋ms（書かなければ path は1.5秒）
   assert.ok(Math.abs(playSeconds([s.steps[0]]) - (0.7 + 2.2 + 2.2)) < 1e-9);
   assert.ok(Math.abs(playSeconds([s.steps[1]]) - (0.7 + 2.5 + 2.2)) < 1e-9);

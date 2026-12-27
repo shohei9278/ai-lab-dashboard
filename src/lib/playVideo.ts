@@ -135,11 +135,13 @@ export function parsePlayScript(v: unknown, limits: PlayLimits = PLAY_LIMITS): P
     else if ((s.do === "click" || s.do === "fill") && isStr(s.target) && s.target.trim()) {
       step = { do: s.do, target: s.target.trim().slice(0, 80), ...(s.do === "fill" ? { value: String(s.value ?? "").slice(0, 60) } : {}) };
     } else if (s.do === "drag" && isStr(s.target) && s.target.trim()) {
-      const ms = s.ms === undefined ? undefined : Math.max(300, Math.min(3000, Number(s.ms) || DRAG_MS));
-      const path = Array.isArray(s.path)
-        ? s.path.slice(0, DRAG_PATH_MAX).filter((q): q is unknown[] => Array.isArray(q) && q.length === 2).map((q) => [clamp(q[0], 0, 1, 0.5), clamp(q[1], 0, 1, 0.5)] as [number, number])
-        : null;
-      if (path && path.length >= 2) {
+      const ms = s.ms === undefined ? undefined : clamp(s.ms, 300, 3000, s.path !== undefined ? DRAG_PATH_MS : DRAG_MS);
+      // path は、点の数（2〜DRAG_PATH_MAX）・点の形（数2つ）が合うときだけ使う。合わなければ、その手順は使わない
+      // （切ったり、真っすぐに替えたりすると、書いた線と違う線で録るため。手元のレビューの指摘）
+      const okPoint = (q: unknown): q is [number, number] => Array.isArray(q) && q.length === 2 && q.every((v) => typeof v === "number" && Number.isFinite(v));
+      if (s.path !== undefined && (!Array.isArray(s.path) || s.path.length < 2 || s.path.length > DRAG_PATH_MAX || !s.path.every(okPoint))) continue;
+      const path = Array.isArray(s.path) ? (s.path as [number, number][]).map((q) => [clamp(q[0], 0, 1, 0.5), clamp(q[1], 0, 1, 0.5)] as [number, number]) : null;
+      if (path) {
         // 動かさない線は、押すのと同じなので使わない（台本の誤り）
         const moved = path.slice(1).reduce((t, q, k) => t + Math.abs(q[0] - path[k][0]) + Math.abs(q[1] - path[k][1]), 0);
         if (moved < 0.02) continue;
@@ -770,7 +772,7 @@ export const playCheckSystem = (edited = false) => `あなたは短い縦長の�
 - 文字が小さすぎて読めない・はみ出している・重なっている
 ${edited ? `この動画は、作った人が長めに録った素材（台本はその素材のもの）を編集したもの。完成した動画の長さ・順番は、台本と違ってよい。
 編集の決まり（直し方は、この中でできることだけを書く）:
-- 完成した動画は${ROUTINE_EDIT_SECONDS_MAX}秒まで。切る・並べ替える・速さを変える・寄る（中央を切り抜く）・文字を重ねる、ができる。ツールの画面そのものを描き変える・別の画面を足すことはできない
+- 完成した動画は${ROUTINE_EDIT_SECONDS_MAX}秒まで。切る・並べ替える・速さを変える・寄る（中央を切り抜く。上下の帯と帯の文字は切らずに残す）・文字を重ねる、ができる。ツールの画面そのものを描き変える・別の画面を足すことはできない
 - 素材の台本は、録り直せる（click・fill・drag（曲線は path）・wait）` : `録画の決まり（直し方は、この中でできることだけを書く）:
 - ${PLAY_TIME_RULE}
 - 使える手順は click・fill・drag（曲線は path）・wait（早送りは fast を2〜${FAST_MAX}、ms は${FAST_WAIT_MAX}まで）だけで、${PLAY_STEPS_MAX}個まで。ツールの見た目を変える・要素を隠す・画面を切り取ることはできない`}
