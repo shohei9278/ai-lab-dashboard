@@ -1262,7 +1262,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["game_refs", "video_frames", "INTEGER"], // X の投稿の見本: 1 = 動画のコマを入れた / 0 = 動画がない・取れなかった（表紙・写真のまま） / 空 = 動画のコマを取る前に入った（gameRefs.ts が見回りで入れ直す）
   // 集客中の「広がる」の作品の出し直し（relaunch.ts。12/27 に運営者が決めた）: 当たらなかったがよく遊ばれた作品に大きめの更新を足し、新作と別の枠で出し直す。1作品1回まで
   ["projects", "relaunch_at", "TEXT"], // 出し直しの更新を頼んだ日時（UTC）。あれば、もう出し直しを使った
-  ["projects", "relaunch_post_at", "TEXT"], // 差し替わったあと、出し直しの投稿をする予定の日時（UTC。出し直しの枠の21時）
+  ["projects", "relaunch_post_at", "TEXT"], // 差し替わったあと、出し直しの投稿をする予定の日時（UTC。出せる時刻ならすぐ。夜中・新作の19時の前後は次に出せる時刻）
   ["projects", "relaunched_at", "TEXT"], // 出し直しが終わった日時（UTC。投稿して判定を数え直した・見送った・作れなかった）
 ];
 

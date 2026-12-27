@@ -5,7 +5,7 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { finishHitUpdates } from "../src/lib/hitUpdate";
 import { getProject, maybeAutoJudge } from "../src/lib/loop";
 import { fromDbTime, toDbTime } from "../src/lib/publishSchedule";
-import { RELAUNCH_GIVE_UP_DAYS, lastRelaunchCard, pastSpreadMid, relaunchDue, relaunchPostAt, relaunchPosted, relaunchWaiting, startRelaunch } from "../src/lib/relaunch";
+import { RELAUNCH_GIVE_UP_DAYS, lastRelaunchCard, pastSpreadMid, relaunchDue, relaunchHourOk, relaunchPostAt, relaunchPosted, relaunchWaiting, startRelaunch } from "../src/lib/relaunch";
 import type { callJson } from "../src/lib/ai";
 
 // 集客中の「広がる」の作品の出し直し（12/27 に運営者が決めた。relaunch.ts）
@@ -40,7 +40,7 @@ test("出し直し: AI が足すものを決めたら、当たりの大きめの
   assert.equal(payload.update.trigger, "relaunch");
   assert.equal(payload.update.title, "守備位置の変更モード");
   assert.match(payload.instruction, /^大きめの更新「守備位置の変更モード」を足す（出し直しの前に遊び方を足す。今の遊び方/);
-  assert.match(a.reason, /出し直しの枠（1日1件・21時）/);
+  assert.match(a.reason, /出し直しの枠（1日1件）で、すぐに動画付きで投稿し/);
   const p = getProject(id)!;
   assert.ok(p.relaunch_at && !p.relaunched_at);
   assert.equal(relaunchWaiting(p), true);
@@ -75,19 +75,24 @@ test("出し直し: 足す値打ちがないと AI が答えたら、出し直�
   assert.equal(getProject(e)!.relaunch_at, null);
 });
 
-test("出し直し: 出し直しの枠は21時。19時より前に差し替わったらその日、以降は次の日。1日1件なので、ほかの作品が入っている日は次の日に回す（新作の枠とは別）", () => {
+test("出し直し: 承認したらすぐ投稿する。夜中は朝8時、新作の19時の投稿の前後は20時まで待つ。1日1件なので、ほかの作品が入っている日は次の日の朝に回す（新作の枠とは別。12/27 に運営者が決めた）", () => {
   const a = add();
   const b = add();
-  assert.equal(relaunchPostAt(jst("2026-12-28", 10), a), jst("2026-12-28", 21));
-  assert.equal(relaunchPostAt(jst("2026-12-28", 19), a), jst("2026-12-29", 21));
-  db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ?").run(toDbTime(jst("2026-12-28", 21)), b);
-  assert.equal(relaunchPostAt(jst("2026-12-28", 10), a), jst("2026-12-29", 21));
+  const m = 60_000;
+  assert.equal(relaunchPostAt(jst("2027-03-10", 10) + 7 * m, a), jst("2027-03-10", 10) + 7 * m);
+  assert.equal(relaunchPostAt(jst("2027-03-10", 23) - m, a), jst("2027-03-10", 23) - m);
+  assert.equal(relaunchPostAt(jst("2027-03-10", 18) + 30 * m, a), jst("2027-03-10", 20));
+  assert.equal(relaunchPostAt(jst("2027-03-10", 19), a), jst("2027-03-10", 20));
+  assert.equal(relaunchPostAt(jst("2027-03-10", 23) + 30 * m, a), jst("2027-03-11", 8));
+  assert.equal(relaunchPostAt(jst("2027-03-10", 5), a), jst("2027-03-10", 8));
+  db().prepare("UPDATE projects SET relaunch_post_at = ? WHERE id = ?").run(toDbTime(jst("2027-03-10", 9)), b);
+  assert.equal(relaunchPostAt(jst("2027-03-10", 15), a), jst("2027-03-11", 8));
+  assert.equal(relaunchPostAt(jst("2027-03-10", 5), a), jst("2027-03-11", 8));
   // 自分の予定は数えない
-  assert.equal(relaunchPostAt(jst("2026-12-28", 10), b), jst("2026-12-28", 21));
-  // 遅れた枠の振り直しは、19時の締め切りを当てず、今より後の最初の空いた21時
+  assert.equal(relaunchPostAt(jst("2027-03-10", 15), b), jst("2027-03-10", 15));
   db().prepare("UPDATE projects SET relaunch_post_at = NULL WHERE id = ?").run(b);
-  assert.equal(relaunchPostAt(jst("2026-12-28", 20), a, false), jst("2026-12-28", 21));
-  assert.equal(relaunchPostAt(jst("2026-12-28", 22), a, false), jst("2026-12-29", 21));
+  // 出せる時刻か
+  assert.deepEqual([7, 8, 17, 18, 19, 20, 22, 23].map((h) => relaunchHourOk(jst("2027-03-10", h))), [false, true, true, false, false, true, true, false]);
 });
 
 test("出し直し: 差し替わったら、お知らせを出さずに出し直しの枠に入れる。見送られたら出し直しを終えて元の流れに戻す", async () => {
@@ -99,12 +104,14 @@ test("出し直し: 差し替わったら、お知らせを出さずに出し直
   db().prepare("UPDATE projects SET public_version = 4, lp_version = 4 WHERE id = ?").run(id);
   const notes: string[] = [];
   const posts: string[] = [];
-  await finishHitUpdates({ notify: (t) => notes.push(t), post: async (_id, pl) => { posts.push(pl); return null; }, draft: async () => { posts.push("draft"); } });
+  const swapped = jst("2027-03-12", 10);
+  await finishHitUpdates({ now: () => swapped, notify: (t) => notes.push(t), post: async (_id, pl) => { posts.push(pl); return null; }, draft: async () => { posts.push("draft"); } });
   assert.equal(posts.length, 0);
   assert.equal(notes.length, 0);
   const p = getProject(id)!;
-  assert.ok(p.relaunch_post_at);
-  assert.equal(new Date(fromDbTime(p.relaunch_post_at!) + JST).getUTCHours(), 21);
+  // 出せる時刻なら、すぐ（見回りの relaunchDue が投稿する）
+  assert.equal(fromDbTime(p.relaunch_post_at!), swapped);
+  assert.match(events(id, "relaunch-scheduled")[0], /すぐに出し直しの投稿をして/);
   assert.equal(events(id, "relaunch-scheduled").length, 1);
   // 2回目の見回りでは何もしない
   await finishHitUpdates({ notify: (t) => notes.push(t), post: async () => null, draft: async () => undefined });
@@ -128,12 +135,14 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   await startRelaunch(id, "m", "", askWith(IDEA));
   db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ?").run(id);
   db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute'), spread_hit = 0 WHERE id = ?").run(id);
+  // 試しは、いつ動かしても出せる時刻として扱う（時刻の決まりは上の試しで見る）
+  const hourOk = () => true;
   const before = getSettings().killSwitch;
   const posted: [number, string][] = [];
   const post = async (pid: number, announce: string) => { posted.push([pid, announce]); return ["Bluesky", "X（動画付き）"]; };
   saveSettings({ killSwitch: true });
   try {
-    assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
+    assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk }), 0);
   } finally {
     saveSettings({ killSwitch: before });
   }
@@ -141,12 +150,12 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   const hu = getSettings().hitUpdate;
   saveSettings({ hitUpdate: false });
   try {
-    assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
+    assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk }), 0);
   } finally {
     saveSettings({ hitUpdate: hu });
   }
   assert.equal(getProject(id)!.relaunched_at, null);
-  assert.equal(await relaunchDue({ post, notify: () => undefined }), 1);
+  assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk }), 1);
   assert.deepEqual(posted, [[id, "遊撃手モード"]]);
   const p = getProject(id)!;
   assert.ok(p.relaunched_at && p.resumed_at);
@@ -154,37 +163,38 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   assert.equal(relaunchWaiting(p), false);
   assert.match(events(id, "relaunch")[0], /Bluesky・X（動画付き）に投稿しました。判定はここから数え直します/);
   // 2回は出さない
-  assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
+  assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk }), 0);
   assert.equal(posted.length, 1);
   // 出し直しの投稿は1日1件: 今日もう別の作品を出し直したので、次の枠に回す
   const f = add();
   await startRelaunch(f, "m", "", askWith(IDEA));
   db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(f);
   const fail = async () => { throw new Error("Buffer が落ちた"); };
-  assert.equal(await relaunchDue({ post: fail, notify: () => undefined }), 0);
+  assert.equal(await relaunchDue({ post: fail, notify: () => undefined, hourOk }), 0);
   assert.equal(getProject(f)!.relaunched_at, null);
   assert.ok(fromDbTime(getProject(f)!.relaunch_post_at!) > Date.now());
   // 次の日になった（前の出し直しは昨日）: 投稿に失敗しても、判定は数え直す
   db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days') WHERE id = ?").run(id);
   db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(f);
-  assert.equal(await relaunchDue({ post: fail, notify: () => undefined }), 1);
+  assert.equal(await relaunchDue({ post: fail, notify: () => undefined, hourOk }), 1);
   assert.ok(getProject(f)!.resumed_at);
   assert.match(events(f, "relaunch")[0], /投稿はできませんでした（Buffer が落ちた）/);
-  // 枠の時刻から2時間以上過ぎていたら（緊急停止で止めていた など）、その日は出さずに次の枠に回す
+  // 今が出せない時刻（夜中・新作の19時の投稿の前後。緊急停止を解いたのが夜中 など）なら、出さずに次に出せる時刻に回す
   db().prepare("UPDATE projects SET relaunched_at = datetime('now', '-2 days') WHERE id = ?").run(f);
   const late = add();
   await startRelaunch(late, "m", "", askWith(IDEA));
-  db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-2 hours') WHERE id = ?").run(late); // ちょうど2時間でも回す
-  assert.equal(await relaunchDue({ post, notify: () => undefined }), 0);
+  db().prepare("UPDATE projects SET relaunch_post_at = datetime('now', '-1 minute') WHERE id = ?").run(late);
+  assert.equal(await relaunchDue({ post, notify: () => undefined, hourOk: () => false }), 0);
   assert.equal(getProject(late)!.relaunched_at, null);
-  assert.equal(new Date(fromDbTime(getProject(late)!.relaunch_post_at!) + JST).getUTCHours(), 21);
+  assert.ok(fromDbTime(getProject(late)!.relaunch_post_at!) > Date.now());
+  assert.match(events(late, "relaunch-scheduled").at(-1)!, /今は出せない時刻/);
   // 出し直しの開発待ちそのものが見送られたら、7日を待たずに終える
   const d = add();
   await startRelaunch(d, "m", "", askWith(IDEA));
   db().prepare("UPDATE approvals SET status = 'rejected' WHERE project_id = ? AND kind = 'dev'").run(d);
   // 見送ったあとに依頼した同じ作品の別件（開発待ち）は閉じない
   const otherDev = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', '別件', 'r', '{}')").run(d).lastInsertRowid);
-  await relaunchDue({ post, notify: () => undefined });
+  await relaunchDue({ post, notify: () => undefined, hourOk });
   assert.equal(db().prepare("SELECT status FROM approvals WHERE id = ?").pluck().get(otherDev), "pending");
   assert.ok(getProject(d)!.relaunched_at);
   assert.equal(relaunchWaiting(getProject(d)!), false);
@@ -193,7 +203,7 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   const s = add();
   await startRelaunch(s, "m", "", askWith(IDEA));
   db().prepare(`UPDATE projects SET relaunch_at = datetime('now', '-${RELAUNCH_GIVE_UP_DAYS} days', '-1 minute') WHERE id = ?`).run(s);
-  await relaunchDue({ post, notify: () => undefined });
+  await relaunchDue({ post, notify: () => undefined, hourOk });
   assert.ok(getProject(s)!.relaunched_at);
   assert.match(events(s, "relaunch-end")[0], /差し替わらなかった/);
   assert.equal(db().prepare("SELECT status FROM approvals WHERE project_id = ? AND kind = 'dev'").pluck().get(s), "rejected");
@@ -205,7 +215,7 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   // 同じ作品の別件の判断待ち（あとからできたもの）は閉じない
   const other = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'decision', '別件', 'r', '{}')").run(w).lastInsertRowid);
   db().prepare(`UPDATE projects SET relaunch_at = datetime('now', '-${RELAUNCH_GIVE_UP_DAYS} days', '-1 minute') WHERE id = ?`).run(w);
-  await relaunchDue({ post, notify: () => undefined });
+  await relaunchDue({ post, notify: () => undefined, hourOk });
   assert.deepEqual(db().prepare("SELECT id FROM approvals WHERE project_id = ? AND status = 'pending'").pluck().all(w), [other]);
   // あとの見回りが、閉じた判断待ちを見つけても、記録を重ねない
   await finishHitUpdates({ notify: () => undefined, post: async () => null, draft: async () => undefined });
