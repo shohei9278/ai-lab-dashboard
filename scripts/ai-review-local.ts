@@ -53,14 +53,21 @@ export function codexEnv(home = REVIEW_HOME, pathEnv = process.env.PATH ?? ""): 
   return { HOME: os.homedir(), PATH, CODEX_HOME: home } as unknown as NodeJS.ProcessEnv;
 }
 
-// --name 値。付いていなければ undefined、付いているのに値がなければ止める（指定の間違いのまま、古い説明文や既定の比べる元で見ないように）
-export function arg(argv: string[], name: string): string | undefined {
-  const i = argv.indexOf(name);
-  if (i < 0) return undefined;
-  const v = argv[i + 1];
-  // 値が「-」で始まるものは、抜けか、git にオプションとして読まれるので受け付けない
-  if (!v || v.startsWith("-")) throw new Error(`${name} のあとに値がありません（「-」で始まる値は使えません）`);
-  return v;
+// 指定（--body <ファイル>・--base <比べる元>。--body=ファイル の形もよい）を読む。知らない指定・余分な値・同じ指定の重なり・値の抜けは止める
+// （書き間違いのまま、古い説明文や既定の比べる元で黙って見ないように。PR #565 の ai-review の指摘）
+export function parseCli(argv: string[]): { body?: string; base?: string } {
+  const out: { body?: string; base?: string } = {};
+  for (let i = 0; i < argv.length; i++) {
+    const m = argv[i].match(/^--(body|base)(?:=(.*))?$/);
+    if (!m) throw new Error(`知らない指定です: ${argv[i]}`);
+    const name = m[1] as "body" | "base";
+    const v = m[2] ?? argv[++i];
+    // 値が「-」で始まるものは、抜けか、git にオプションとして読まれるので受け付けない
+    if (!v || v.startsWith("-")) throw new Error(`--${name} のあとに値がありません（「-」で始まる値は使えません）`);
+    if (out[name] !== undefined) throw new Error(`--${name} が2回あります`);
+    out[name] = v;
+  }
+  return out;
 }
 
 const git = (args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -88,8 +95,11 @@ function currentPr(): { body?: string; comments: PrComment[] } {
 // 置き場の設定を書き直す。置き場やその設定がリンク（ほかの場所の書き換え）・ふだんの ~/.codex と同じ場所・この仕組みが書いていない設定なら、書かずに理由を返す
 export function prepareHome(home: string): string {
   const mine = "ai-lab の手元のレビュー専用";
-  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  if (fs.lstatSync(home).isSymbolicLink()) return `${home} がリンクなので、使いません`;
+  // 作る前にリンクかを調べる（先のないリンクだと、作るときにエラーで落ちるため。PR #565 の ai-review の指摘）
+  const homeSt = fs.lstatSync(home, { throwIfNoEntry: false });
+  if (homeSt?.isSymbolicLink()) return `${home} がリンクなので、使いません`;
+  if (homeSt && !homeSt.isDirectory()) return `${home} がフォルダではないので、使いません`;
+  if (!homeSt) fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const real = fs.realpathSync(home);
   for (const other of [path.join(os.homedir(), ".codex"), process.env.CODEX_HOME].filter((x): x is string => !!x)) {
     if (fs.existsSync(other) && fs.realpathSync(other) === real) return `${home} がふだんの Codex の置き場（${other}）と同じなので、使いません`;
@@ -137,8 +147,9 @@ function main(): number {
   }
   let base: string, bodyFile: string | undefined;
   try {
-    base = arg(process.argv, "--base") ?? "origin/main";
-    bodyFile = arg(process.argv, "--body");
+    const cli = parseCli(process.argv.slice(2));
+    base = cli.base ?? "origin/main";
+    bodyFile = cli.body;
   } catch (e) {
     console.error(`${e instanceof Error ? e.message : e}。使い方: npm run review:local -- [--body <ファイル>] [--base <比べる元>]`);
     return 2;

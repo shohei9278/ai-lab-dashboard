@@ -3,7 +3,7 @@ import { test } from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { arg, codexArgs, codexEnv, DISABLED_FEATURES, LOCAL_MODEL, localPrompt, prepareHome, REVIEW_CONFIG } from "../scripts/ai-review-local";
+import { codexArgs, codexEnv, DISABLED_FEATURES, LOCAL_MODEL, localPrompt, parseCli, prepareHome, REVIEW_CONFIG } from "../scripts/ai-review-local";
 import { REVIEW_MODEL, reviewInstructions } from "../scripts/ai-review-core";
 
 test("手元のレビュー: CI と同じ頼み方で、道具を持たせない Codex に、専用の置き場と空のフォルダから頼む（12/27）", () => {
@@ -38,13 +38,18 @@ test("手元のレビュー: CI と同じ頼み方で、道具を持たせない
   assert.ok(p.startsWith(instructions));
   assert.ok(p.includes("差分:\ndiff --git a/x b/x"));
   assert.match(p, /JSON だけを書く/);
-  // 指定の値が抜けていたら止める（古い説明文や既定の比べる元のまま見ない）
-  assert.equal(arg(["x", "--body", "a.md"], "--body"), "a.md");
-  assert.equal(arg(["x"], "--body"), undefined);
-  assert.throws(() => arg(["x", "--body"], "--body"), /--body のあとに値がありません/);
-  assert.throws(() => arg(["x", "--body", "--base", "main"], "--body"), /--body のあとに値がありません/);
-  // 「-」で始まる値は、git にオプションとして読まれるので受け付けない
-  assert.throws(() => arg(["x", "--base", "-Sfoo"], "--base"), /--base のあとに値がありません/);
+  // 指定は --body・--base だけ（= の形もよい）。知らない指定・余分な値・重なり・値の抜け・「-」で始まる値は止める（PR #565 の ai-review の指摘）
+  assert.deepEqual(parseCli(["--body", "a.md", "--base", "main"]), { body: "a.md", base: "main" });
+  assert.deepEqual(parseCli(["--body=a.md"]), { body: "a.md" });
+  assert.deepEqual(parseCli([]), {});
+  assert.throws(() => parseCli(["--body"]), /--body のあとに値がありません/);
+  assert.throws(() => parseCli(["--body", "--base", "main"]), /--body のあとに値がありません/);
+  assert.throws(() => parseCli(["--body="]), /--body のあとに値がありません/);
+  assert.throws(() => parseCli(["--base", "-Sfoo"]), /--base のあとに値がありません/);
+  assert.throws(() => parseCli(["--bdy", "a.md"]), /知らない指定です: --bdy/);
+  assert.throws(() => parseCli(["a.md"]), /知らない指定です: a.md/);
+  assert.throws(() => parseCli(["--body", "a.md", "b.md"]), /知らない指定です: b.md/);
+  assert.throws(() => parseCli(["--body", "a.md", "--body=b.md"]), /--body が2回あります/);
 });
 
 test("手元のレビュー: 置き場の設定は、この仕組みが書いたものだけを書き直す（ふだんの Codex の設定やリンクの先を書き換えない）", () => {
@@ -84,6 +89,11 @@ test("手元のレビュー: 置き場の設定は、この仕組みが書いた
     assert.match(prepareHome(home), /すでにある/);
     assert.equal(fs.readFileSync(target, "utf8"), "keep");
     fs.unlinkSync(path.join(home, `config.toml.${process.pid}.tmp`));
+    // 置き場そのものが先のないリンク・ファイルでも、落ちずに理由を返す
+    fs.symlinkSync(path.join(root, "nowhere-dir"), path.join(root, "deadhome"));
+    assert.match(prepareHome(path.join(root, "deadhome")), /リンクなので/);
+    fs.writeFileSync(path.join(root, "filehome"), "");
+    assert.match(prepareHome(path.join(root, "filehome")), /フォルダではない/);
     // 置き場そのものがリンクなら使わない
     fs.symlinkSync(home, path.join(root, "homelink"));
     assert.match(prepareHome(path.join(root, "homelink")), /リンクなので/);
