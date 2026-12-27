@@ -182,7 +182,8 @@ const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+
 // ルーティンが作ったデータを入れる。形が合わなければ理由を投げる（直して入れ直せる）。入れたら、人の確認に出す
 // 受け取るのは、頼んだ確認待ちの、決めた項目の行と、出どころ・確かめたこと・画面に出す出典の文だけ
 // approve: 自動で承認するときに呼ぶもの（試しで差し替える。ふだんは人が承認したときと同じ decide）
-export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve?: (approvalId: number, comment: string) => Promise<unknown> } = {}): { rows: number; auto: boolean } {
+// 返す autoStarted: 自動の承認を始めたか（承認し終えたかではない。終わりは記録と判断待ちで分かる）
+export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve?: (approvalId: number, comment: string) => Promise<unknown> } = {}): { rows: number; autoStarted: boolean } {
   const w = dataWait(a.payload);
   const spec = specOf(w.specId);
   if (!forRoutine(a) || !spec) throw new Error("データを入れられる確認待ちではありません");
@@ -191,7 +192,7 @@ export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve
   const failed = str(body.failed, 300);
   if (failed) {
     if (!giveToHuman(a, `クラウドの Claude Code がデータを作れませんでした（${failed}）`, cleanSources(body.sources))) throw new DataJobGone();
-    return { rows: 0, auto: false };
+    return { rows: 0, autoStarted: false };
   }
   if (!Array.isArray(body.rows) || !body.rows.length) throw new Error("rows に、1件ずつの配列を書いてください");
   const clean = cleanRows(body.rows, spec.fields, Number.MAX_SAFE_INTEGER);
@@ -214,7 +215,7 @@ export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve
   if (gaps?.some((g) => !g)) throw new Error("gaps に空の項目があります。残った抜けがなければ [] にしてください");
   if (gaps?.some((g) => g.length > GAP_MAX)) throw new Error(`gaps の1件は${GAP_MAX}文字までにしてください`);
   const explained = Object.keys(judged.explained).length ? { explained: judged.explained } : {};
-  const full: DeepSpec = { ...spec, sources: spec.sources, from: { sources, checks, credit: str(body.credit, 200), ...explained, ...(gaps?.length ? { gaps } : {}) } };
+  const full: DeepSpec = { ...spec, sources: spec.sources, from: { sources, checks, credit: str(body.credit, 200), ...explained, ...(gaps ? { gaps } : {}) } };
   const auto = dataAutoOk({ explained: judged.explained, gaps, revising: !!(w.prevDataId || w.comment) });
   db().transaction(() => {
     const dataId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows) VALUES (?, ?, ?)").run(a.project_id, JSON.stringify(full), JSON.stringify(rows)).lastInsertRowid);
@@ -226,9 +227,10 @@ export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve
   })();
   if (!auto) {
     notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: クラウドの Claude Code が作ったデータ（${rows.length}件）を確かめてください`);
-    return { rows: rows.length, auto: false };
+    return { rows: rows.length, autoStarted: false };
   }
-  // 自動の承認（人が承認したときと同じ decide を通す。ツール作りに進む）。返事は先に返し、うまくいかなければ人の確認に残す
+  // 自動の承認（人が承認したときと同じ decide を通す。ツール作りに進む）。承認はツール作り（AI を何回も呼ぶ）まで続くので、終わりを待たずに
+  // 「自動の承認を始めた」（autoStarted）と返す。うまくいかなければ、人の確認に残して知らせる
   // 記録と知らせは、それぞれ失敗しても、もう片方は試す（記録の書き込みに失敗して、人に知らせ損ねないように）
   const tryDo = (f: () => void) => { try { f(); } catch (e) { console.error(e); } };
   void (opts.approve ?? ((id, comment) => decide(id, "approve", comment)))(a.id, DATA_AUTO_COMMENT).then(
@@ -238,7 +240,7 @@ export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve
       tryDo(() => notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: クラウドの Claude Code が作ったデータ（${rows.length}件）を確かめてください（自動の承認に失敗）`));
     },
   ).catch((e: unknown) => console.error(e));
-  return { rows: rows.length, auto: true };
+  return { rows: rows.length, autoStarted: true };
 }
 
 // データを人の確認なしで承認してよいか（12/27 に運営者が決めた。運営者が見ても分からない所が多く、確認の手間が重かった）
