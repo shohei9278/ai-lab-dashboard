@@ -23,7 +23,7 @@ export type ApprovalView = {
   // error: 下書きに失敗したとき（id は null）。owner: 運営者が見ているか（データを自分で入れられる）
   data?: { id: number | null; count: number; groups: number; note: string; fields: { key: string; label: string; kind: "fact" | "view" }[]; sample?: Record<string, unknown>[]; error?: string; owner: boolean;
     // goal: 要る件数と抜けてはいけないもの / from: 出どころと確かめたこと / sources・wait: まだデータがないときの、使えそうな公開の表と、待っている相手（dataRoutine.ts）
-    goal?: string; from?: { sources: DataSource[]; checks: string; credit: string; explained?: Record<string, string> }; sources?: DataSource[];
+    goal?: string; from?: { sources: DataSource[]; checks: string; credit: string; explained?: Record<string, string>; gaps?: string[] }; sources?: DataSource[];
     wait?: { kind: "routine"; at: string | null; working: boolean; url: string | null } | { kind: "human"; failed?: string } };
   // アイデアの採用で、設計書を書くルーティンが、書く前の下調べで「作らない方がよい」と止めたもの（理由は reason）
   stop?: true;
@@ -428,6 +428,14 @@ function DataCheck({ d, approvalId }: { d: NonNullable<ApprovalView["data"]>; ap
           <Sources title="データの出どころ" list={d.from.sources} />
           {d.from.checks && <p className="text-xs text-ink-2"><span className="font-medium text-ink">確かめたこと: </span>{d.from.checks}</p>}
           {d.from.credit && <p className="text-xs text-ink-2"><span className="font-medium text-ink">ツールの画面に出す出典: </span>{d.from.credit}</p>}
+          {d.from.gaps && d.from.gaps.length > 0 && (
+            <div className="text-xs text-ink-2">
+              <span className="font-medium text-ink">残った抜け（{d.from.gaps.length}件。これがあるので自動では承認していません）</span>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                {d.from.gaps.map((g, i) => <li key={i}>{g}</li>)}
+              </ul>
+            </div>
+          )}
           {d.from.explained && Object.keys(d.from.explained).length > 0 && (
             <details className="text-xs text-ink-2">
               <summary className="cursor-pointer" data-demo-ok><span className="font-medium text-ink">理由を付けて通したもの（{Object.keys(d.from.explained).length}件）</span>: 値の跳ね・件数の少なさ・前の版から消したものなど</summary>

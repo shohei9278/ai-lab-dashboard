@@ -4,7 +4,7 @@ import { db, getSettings, type ApprovalRow } from "./db";
 import { checkText, judgeData } from "./dataCheck";
 import { capRows, cleanRows, cleanSources, type DeepRow, type DeepSource, type DeepSpec } from "./deep";
 import { notifyHuman } from "./liveNotify";
-import { getProject, logEvent, projectTitle } from "./loop";
+import { decide, getProject, logEvent, projectTitle } from "./loop";
 import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
 import { TOOL_DATA_MAX, TOOL_DATA_ROWS_MAX } from "../../lp-site/src/lp/content";
 
@@ -106,7 +106,11 @@ ${sourceLines(spec.sources) || "（挙がっていない。公開の表がない
 ## データの説明（設計した AI の言葉）
 ${spec.note}${w.comment ? `\n\n## 運営者の修正の指示\n${w.comment}` : ""}${prev ? `\n\n## 前の版のデータ（${prev.length.toLocaleString("en-US")}件）
 運営者が修正を指示した前の版です。この依頼文と同じ呼び出しに \`?prev=1\` を付けると（\`GET $LAB_DASHBOARD_URL/api/data-jobs/${a.id}?prev=1\`。合言葉と合い札も同じに付ける）、\`{"rows": [...]}\` で読めます。大きいので、画面に出さずにファイルに保存し、コードで読んでください。
-前の版を元にして、修正の指示と、下の項目の変更に要る所だけを直します。指示にないもの（品物・行・値）は、前の版から消したり変えたりしません。` : ""}${checkText(spec.check, !!prev, prevData?.id)}`;
+前の版を元にして、修正の指示と、下の項目の変更に要る所だけを直します。指示にないもの（品物・行・値）は、前の版から消したり変えたりしません。` : ""}${checkText(spec.check, !!prev, prevData?.id)}
+
+## 残った抜け（gaps）
+入れる本文に \`"gaps": [...]\` を必ず書いてください。埋められなかった抜け・確かめられなかったこと（「抜けてはいけないもの」のうち見つからなかったもの、別の出どころと見比べられなかった値など）を、1つ100文字までで1件ずつ書きます。何も残っていなければ \`"gaps": []\` にします。
+gaps が空で、上の確かめに例外の理由（explained）もなければ、運営者の確認を待たずに、このデータでツールを作り始めます。分からないことを空にしないでください。`;
 }
 
 // 確認待ちを1件、ルーティンに頼む
@@ -177,7 +181,8 @@ const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+
 
 // ルーティンが作ったデータを入れる。形が合わなければ理由を投げる（直して入れ直せる）。入れたら、人の確認に出す
 // 受け取るのは、頼んだ確認待ちの、決めた項目の行と、出どころ・確かめたこと・画面に出す出典の文だけ
-export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number } {
+// approve: 自動で承認するときに呼ぶもの（試しで差し替える。ふだんは人が承認したときと同じ decide）
+export function submitRoutineData(a: ApprovalRow, body: unknown, opts: { approve?: (approvalId: number, comment: string) => Promise<unknown> } = {}): { rows: number; auto: boolean } {
   const w = dataWait(a.payload);
   const spec = specOf(w.specId);
   if (!forRoutine(a) || !spec) throw new Error("データを入れられる確認待ちではありません");
@@ -186,7 +191,7 @@ export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number
   const failed = str(body.failed, 300);
   if (failed) {
     if (!giveToHuman(a, `クラウドの Claude Code がデータを作れませんでした（${failed}）`, cleanSources(body.sources))) throw new DataJobGone();
-    return { rows: 0 };
+    return { rows: 0, auto: false };
   }
   if (!Array.isArray(body.rows) || !body.rows.length) throw new Error("rows に、1件ずつの配列を書いてください");
   const clean = cleanRows(body.rows, spec.fields, Number.MAX_SAFE_INTEGER);
@@ -202,8 +207,11 @@ export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number
   if (sources.some((s) => !s.url || !s.license)) throw new Error("sources の url（https）と license（使ってよい条件）は、どれにも書いてください");
   const checks = str(body.checks, 800);
   if (!checks) throw new Error("checks に、件数・抜け・値の確かめ方と、確かめられなかったことを書いてください");
+  if (body.gaps !== undefined && (!Array.isArray(body.gaps) || body.gaps.some((g) => typeof g !== "string"))) throw new Error("gaps は、残った抜けを文字で1件ずつ書いた配列にしてください（なければ []）");
+  const gaps = Array.isArray(body.gaps) ? (body.gaps as string[]).map((g) => str(g, 100)).filter(Boolean).slice(0, 20) : undefined;
   const explained = Object.keys(judged.explained).length ? { explained: judged.explained } : {};
-  const full: DeepSpec = { ...spec, sources: spec.sources, from: { sources, checks, credit: str(body.credit, 200), ...explained } };
+  const full: DeepSpec = { ...spec, sources: spec.sources, from: { sources, checks, credit: str(body.credit, 200), ...explained, ...(gaps?.length ? { gaps } : {}) } };
+  const auto = dataAutoOk({ explained: judged.explained, gaps, revising: !!(w.prevDataId || w.comment) });
   db().transaction(() => {
     const dataId = Number(db().prepare("INSERT INTO deep_data (project_id, spec, rows) VALUES (?, ?, ?)").run(a.project_id, JSON.stringify(full), JSON.stringify(rows)).lastInsertRowid);
     const n = db().prepare("UPDATE approvals SET payload = ?, proposal = ?, reason = ? WHERE id = ? AND status = 'pending' AND payload IS ?").run(
@@ -212,6 +220,28 @@ export function submitRoutineData(a: ApprovalRow, body: unknown): { rows: number
     if (!n) throw new DataJobGone();
     logEvent(a.project_id, "ai", "deep-data", `クラウドの Claude Code（ルーティン）が、データを作って入れました（${rows.length}件・項目${spec.fields.length}個・出どころ${sources.length}件）`);
   })();
-  notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: クラウドの Claude Code が作ったデータ（${rows.length}件）を確かめてください`);
-  return { rows: rows.length };
+  if (!auto) {
+    notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: クラウドの Claude Code が作ったデータ（${rows.length}件）を確かめてください`);
+    return { rows: rows.length, auto: false };
+  }
+  // 自動の承認（人が承認したときと同じ decide を通す。ツール作りに進む）。返事は先に返し、うまくいかなければ人の確認に残す
+  void (opts.approve ?? ((id, comment) => decide(id, "approve", comment)))(a.id, DATA_AUTO_COMMENT).then(
+    () => logEvent(a.project_id, "system", "deep-data-auto", `データ（${rows.length}件）を自動で承認しました（${DATA_AUTO_COMMENT}）`),
+    (e: unknown) => {
+      logEvent(a.project_id, "system", "deep-data-auto", `データを自動で承認できませんでした（${e instanceof Error ? e.message : String(e)}）。人の確認に残します`);
+      notifyHuman(`${projectTitle(a.project_id)}あなたの判断待ち: クラウドの Claude Code が作ったデータ（${rows.length}件）を確かめてください（自動の承認に失敗）`);
+    },
+  );
+  return { rows: rows.length, auto: true };
+}
+
+// データを人の確認なしで承認してよいか（12/27 に運営者が決めた。運営者が見ても分からない所が多く、確認の手間が重かった）
+// コードの確かめ（件数・単位・跳ね・抜け・消えた品物）と、出どころ・使ってよい条件・確かめたことの必須は、ここまでで済んでいる。そのうえで:
+// - 例外の理由（explained）を書いて通した問題がない（理由が本当かは人が見る）
+// - ルーティンが「残った抜け」を空と書いた（gaps: []。書いていない・何か残っているなら人が見る）
+// - 運営者の修正の指示による作り直しではない（指示どおり直ったかは、指示した人が見る）
+// データの誤りは、このあとのツールのチェックと、運営者の最初の公開の承認でも気づける
+export const DATA_AUTO_COMMENT = "自動で承認: コードの確かめに例外なし・残った抜けなし・作り直しではない";
+export function dataAutoOk(o: { explained: Record<string, string>; gaps: string[] | undefined; revising: boolean }): boolean {
+  return !Object.keys(o.explained).length && !!o.gaps && o.gaps.length === 0 && !o.revising;
 }

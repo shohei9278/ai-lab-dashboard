@@ -15,7 +15,7 @@ export type DeepField = { key: string; label: string; kind: "fact" | "view" };
 // from: データの出どころ（クラウドの Claude Code か人が入れたもの）。checks: 確かめたこと・credit: ツールの画面に出す出典
 // explained: 受け取るときの確かめ（check。dataCheck.ts）で見つかり、ルーティンが理由を書いて通したもの（{"跳ね:milk:2011": "理由"}）
 export type DeepSource = { name: string; url: string; license: string; use: string };
-export type DeepSpec = { fields: DeepField[]; groups: string[]; per_group: string; note: string; sources?: DeepSource[]; goal?: string; check?: DeepCheck; from?: { sources: DeepSource[]; checks: string; credit: string; explained?: Record<string, string> } };
+export type DeepSpec = { fields: DeepField[]; groups: string[]; per_group: string; note: string; sources?: DeepSource[]; goal?: string; check?: DeepCheck; from?: { sources: DeepSource[]; checks: string; credit: string; explained?: Record<string, string>; gaps?: string[] } };
 
 // 公開の表の一覧を、決めた形にそろえる（名前のないものは捨てる。URL は https だけ。5つまで）
 export function cleanSources(v: unknown): DeepSource[] {
