@@ -40,7 +40,7 @@ export function HitCoreCard({ projectId, core, max, editBlock, canSplit = false,
         {editBlock ? `${editBlock}。` : core?.via === "learn" && !mine ? `この作品だけの芯を書くと、引き継いだ芯の代わりに、この作品とそのシリーズで使います。` : ""}
       </p>
       {split && (
-        <p className="text-xs text-muted">この作品は芯を分けています。元の当たりの芯を引き継がず、当たったら AI がこの作品の芯を書き、あなたが確かめます。公開も、元の作品が落ち始めるのを待ちません。</p>
+        <p className="text-xs text-muted">この作品は芯を分けています。元の当たりの芯を引き継がず、当たったら AI がこの作品の芯を書き、あなたが確かめます（分けたときにもう当たっていたら、ここで書いてください）。公開も、元の作品が落ち始めるのを待ちません。</p>
       )}
       {canSplit && !editing && (
         <div className="space-y-1 rounded border border-line p-3">

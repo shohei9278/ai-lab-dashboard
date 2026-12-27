@@ -4695,7 +4695,9 @@ export function splitCore(projectId: number, nowMs = Date.now()): void {
   const parent = seriesParentOf(p.ai_reason)!;
   db().transaction(() => {
     if (!db().prepare("UPDATE projects SET core_own_at = datetime('now') WHERE id = ? AND core_own_at IS NULL").run(projectId).changes) throw new Error("もう芯を分けています");
-    logEvent(projectId, "human", "core-split", `元の当たり #${parent} の芯を引き継がず、この作品の芯を持つようにしました（遊び方が元と大きく違うため）。当たったら、AI がこの作品の芯を書き、あなたが確かめます。公開は、元の作品が落ち始めるのを待ちません`);
+    // もう当たっている作品は、AI が芯を書く機会（育てる段階に入るとき）が過ぎているので、運営者に書いてもらう（手元のレビューの指摘）
+    const hitAlready = isHitProject(p) && !p.hit_core?.trim();
+    logEvent(projectId, "human", "core-split", `元の当たり #${parent} の芯を引き継がず、この作品の芯を持つようにしました（遊び方が元と大きく違うため）。${hitAlready ? "もう当たっているので、この作品の芯を案件の画面で書いてください（書くまでは、次の作品の案は AI が教訓から芯を推測します）" : "当たったら、AI がこの作品の芯を書き、あなたが確かめます"}。公開は、元の作品が落ち始めるのを待ちません`);
     const cur = getProject(projectId)!;
     if (cur.stage !== "lp" || !cur.publish_at || !cur.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) return;
     const base = isSpreadFirst(cur)

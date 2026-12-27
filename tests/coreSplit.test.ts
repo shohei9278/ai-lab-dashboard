@@ -62,6 +62,17 @@ test("芯を分ける: 分けたシリーズの作品は、元の当たりの芯
   assert.equal(coreEditBlock(getProject(orphan)!, true), "シリーズの元の作品が見つからないので、芯を書けません");
 });
 
+test("芯を分ける: もう当たっている作品を分けたら、芯を画面で書くよう記録に残し、書けるようにする", () => {
+  reset();
+  const root = add();
+  setHitCore(root, "屋台の手技を、指ひとつで試せる", "human");
+  const child = add({ reason: `#${root} のシリーズ。題材を変えた` });
+  db().prepare("UPDATE projects SET spread_hit = 1, growth_phase = 1 WHERE id = ?").run(child);
+  splitCore(child);
+  assert.match(db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'core-split'").pluck().get(child) as string, /もう当たっているので、この作品の芯を案件の画面で書いてください/);
+  assert.equal(coreEditBlock(getProject(child)!, true), null);
+});
+
 test("芯を分ける: 元の作品が落ち始めるのを待つ公開待ちに入っていたら、待たずにふだんの19時に入れ直す", () => {
   reset();
   const root = add();
