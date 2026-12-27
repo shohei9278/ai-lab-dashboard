@@ -5157,11 +5157,14 @@ export async function maybeAutoJudge(projectId: number) {
     // 前に「当たらないがよく遊ばれた」（spread-mid）と判定され、まだ出し直しを使っていない作品は、そのあとの判定で訪問が少なくても（宣伝を止めていて人が来ない）、
     // 前の判定の数字で出し直しに進む（12/27 に運営者が決めた。#107 は12/24 に「集客を見直す」となったあと投稿が出ず、次の判定は訪問が下限に届かずに延ばし→撤退になるところで、
     // 出し直しのきっかけに入らなかった）。始められなかった（AI が考えられなかった）ときは、今までどおりの流れに戻す
+    // carryTried: この判定で、前の判定の数字で出し直しを試したか（AI が考えられなかったときに、同じ判定の中でもう一度聞かないように）
+    let carryTried = false;
     const relaunchCarry = async (): Promise<boolean> => {
       if (p.relaunch_at || !s.hitUpdate || s.killSwitch || p.kind !== "tool" || !p.public_slug) return false;
       const past = pastSpreadMid(projectId);
       if (!past) return false;
-      const why = `${past}（そのあと宣伝の投稿がなく、判定に要る訪問が集まらないので、前の判定の数字で出し直す）`;
+      carryTried = true;
+      const why = `${past}（前の判定でよく遊ばれ、そのあとの判定で当たりの線に届かなかったので、前の判定の数字で出し直す）`;
       const r = await startRelaunch(projectId, why, spreadPlayNote(p));
       if (r.kind === "started") {
         logEvent(projectId, "system", "spread-mid", `前の判定で、当たらないがよく遊ばれたので、大きめの更新を足して出し直します（${past.slice(0, 200)}）`);
@@ -5263,7 +5266,7 @@ export async function maybeAutoJudge(projectId: number) {
         await concludeOrAsk(projectId, `${missed}（大きめの更新を足して出し直したあとも届かなかった。出し直しは1作品1回まで）`, spreadPlayNote(p));
         return true;
       }
-      if (!p.relaunch_at && s.hitUpdate && !s.killSwitch && p.kind === "tool" && p.public_slug) {
+      if (!carryTried && !p.relaunch_at && s.hitUpdate && !s.killSwitch && p.kind === "tool" && p.public_slug) {
         const r = await startRelaunch(projectId, missed, spreadPlayNote(p));
         if (r.kind === "started") {
           logEvent(projectId, "system", "spread-mid", `${missed}が、利用率が目標の半分以上あるので、大きめの更新を足して出し直します${spreadPlayNote(p)}`);

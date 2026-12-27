@@ -268,6 +268,8 @@ test("出し直し: 前に「当たらないがよく遊ばれた」と判定さ
   await maybeAutoJudge(id).catch(() => undefined);
   assert.equal(events(id, "relaunch-error").length, 1);
   assert.equal(getProject(id)!.relaunch_at, null);
+  // 今までどおりの流れ（集客の期限で撤退。全自動でなければ撤退の判断を人に回す）に戻っている
+  assert.ok(getProject(id)!.stage !== "live" || !!db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND kind = 'decision' AND status = 'pending'").get(id));
   // 前の判定がない作品は試さない
   const n = add({ publishedDaysAgo: 8 });
   metrics(n, 5, 1);
