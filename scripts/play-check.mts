@@ -28,7 +28,7 @@ fs.mkdirSync(out, { recursive: true });
 const seed = given.seed ?? 1;
 console.log(`手順 ${given.steps.length}つ・見積もり ${playSeconds(given.steps).toFixed(1)}秒・乱数の種 ${seed} で録画します…`);
 const r = await renderPlay({ hook: given.hook ?? "（一言はAIが書きます）", caption: "", steps: given.steps }, play.html.trim(), { fonts: true, images, files, seed }, title, path.join(out, "play.mp4"));
-if (r.fallback) console.log(`1コマずつ録れなかったため、ふつうの録り方で録りました: ${r.fallback}`);
+if (r.fallback) console.log(`1コマずつ録れなかったため、画素1倍のふつうの録り方で録りました: ${r.fallback}`);
 else if (r.lowRes) console.log(`画素2倍では時間に収まらなかったため、画素1倍で1コマずつ録りました: ${r.lowRes}`);
 r.shots.forEach((b, i) => fs.writeFileSync(path.join(out, `shot-${i + 1}.jpg`), b));
 console.log(`できた手順: ${r.done}つ`);

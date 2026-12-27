@@ -904,7 +904,7 @@ export async function makeOnce(projectId: number, step: (status: string) => void
       // 作った人の台本（今の版・前の版）は、種を書いていなくても1のまま（手元の play-check.mts と同じ動きにする。PR #513 の ai-review の指摘）
       seed = script.seed ?? (given || inherited ? 1 : round + 1);
       const r = await render(script, tool.html, { ...opts, seed }, p.title, playVideoPath(file)!);
-      if (r.fallback) logEvent(p.id, "system", "play-video", `1コマずつ録れなかったため、ふつうの録り方で録りました（${r.fallback}）`);
+      if (r.fallback) logEvent(p.id, "system", "play-video", `1コマずつ録れなかったため、画素1倍のふつうの録り方で録りました（${r.fallback}）`);
       else if (r.lowRes) logEvent(p.id, "system", "play-video", `画素2倍では時間に収まらなかったため、画素1倍で1コマずつ録りました（${r.lowRes}）`);
       // 最後の画面（遊んだ結果）を、動画と並べて残す（X の宣伝に付ける画像）
       const last = r.shots.at(-1);
