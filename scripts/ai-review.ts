@@ -1,4 +1,4 @@
-// CIから呼ぶ: コードを書いたClaudeとは別の会社のAI（GPT。REVIEWER=gemini なら Gemini）に差分を読ませ、結果をコミットかPRにコメントする
+// CIから呼ぶ: コードを書いたClaudeとは別の会社のAI（REVIEWER=gemini なら Gemini。CI は Gemini を渡す。渡さなければ GPT）に差分を読ませ、結果をコミットかPRにコメントする
 // 参考意見なのでデプロイは止めない。差分はレビューの対象としてだけ扱う
 // ルーティンが作った PR（自動マージの対象）は、ここではなく自動マージの見回り（auto-merge.ts）が、main のコードの中で自分でレビューする
 import { execFileSync } from "node:child_process";

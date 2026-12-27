@@ -75,9 +75,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      # レビューは Gemini（コードは Claude が書き、プッシュの前に手元で GPT（Codex）が見るので、ここは別の会社にする。12/27 に運営者が決めた）
       - run: npx tsx scripts/ai-review.ts
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          REVIEWER: gemini
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

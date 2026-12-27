@@ -1,0 +1,11 @@
+{
+  "day": "2026-12-27",
+  "kind": "direction",
+  "title": "PR の ai-review を GPT から Gemini に替えた（プッシュの前の下見は手元の GPT に任せる）",
+  "happened": "PR #563 で、ai-review の指摘を直してプッシュし直すたびに、CI の全体の試し（5〜7分）を待ってからレビューが出ていた。レビューは6回になり、待ち時間だけで40分ほどかかった。",
+  "noticed": "運営者が、API でやっているレビューは手元で先にやってから PR を出した方が早く、使い切っていない ChatGPT のプランの枠も使えると考え、手元を GPT（Codex）にするなら GitHub のレビューは Gemini にした方がよいかと聞いた。",
+  "decision": "GitHub の ai-review は、手元で回し忘れたときも通る最後の確かめとして残し、モデルを Gemini に替えると運営者が決めた（ルーティンが作る PR は、もとから CI の ai-review ではなく、自動マージの見回りが GPT と Gemini の両方に頼んでいる）。手元では、プッシュの前に Codex（運営者の ChatGPT のプラン）で GPT に同じレビューを頼む。Codex はこのMacでの作業にだけ使い、クラウドのルーティンやサーバーには入れない。",
+  "result": null,
+  "found_by": "human",
+  "commit_sha": null
+}
