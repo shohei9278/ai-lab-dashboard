@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { beforeEach, test } from "node:test";
 import { NextRequest } from "next/server";
 import { GET, POST } from "../src/app/api/data-jobs/[id]/route";
-import { DATA_ROUTINE_PER_DAY, autoDataRoutine, dataRequestText, dataRoutineConfigured, dataTokenOk, dataWait } from "../src/lib/dataRoutine";
+import { DATA_AUTO_COMMENT, DATA_ROUTINE_PER_DAY, autoDataRoutine, dataAutoOk, dataRequestText, dataRoutineConfigured, dataTokenOk, dataWait, submitRoutineData } from "../src/lib/dataRoutine";
 import { db, getSettings, saveSettings, type ApprovalRow } from "../src/lib/db";
 import { cleanSources, dataFactsText, type DeepSpec } from "../src/lib/deep";
 import { decide, uploadDeepData } from "../src/lib/loop";
@@ -270,4 +270,64 @@ test("データの作り方: つながっていればクラウドに頼み、つ
     saveSettings({ loopModel: keep.model });
     if (keep.key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = keep.key;
   }
+});
+
+test("データのルーティン: 例外の理由がなく・残った抜けを空と書き・作り直しでないデータは、人の確認を待たずに自動で承認する（12/27）", async () => {
+  // 条件そのもの
+  assert.equal(dataAutoOk({ explained: {}, gaps: [], revising: false }), true);
+  assert.equal(dataAutoOk({ explained: {}, gaps: undefined, revising: false }), false); // 残った抜けを書いていない
+  assert.equal(dataAutoOk({ explained: {}, gaps: ["5年前の星がない"], revising: false }), false);
+  assert.equal(dataAutoOk({ explained: { "跳ね:a:1→2": "理由" }, gaps: [], revising: false }), false);
+  assert.equal(dataAutoOk({ explained: {}, gaps: [], revising: true }), false);
+  // 依頼文で、残った抜け（gaps）を必ず書くよう伝える
+  const { id: rid } = waitingCase();
+  assert.match(dataRequestText(row(rid)), /"gaps": \[\]/);
+  assert.match(dataRequestText(row(rid)), /1件100文字まで・20件まで/);
+  assert.match(dataRequestText(row(rid)), /運営者の確認を待たずに/);
+  // 作り直しの依頼では、自動では作り始めないと伝える（実際の動きと食い違わないように）
+  const { id: rrid } = waitingCase(SPEC, { comment: "距離を直して" });
+  assert.match(dataRequestText(row(rrid)), /作り直しなので、入れたデータは運営者が確かめます/);
+  assert.doesNotMatch(dataRequestText(row(rrid)), /運営者の確認を待たずに/);
+  // 自動で承認するときは、承認の関数を呼び、人に知らせない
+  const { id } = waitingCase();
+  const called: [number, string][] = [];
+  const r = submitRoutineData(row(id), { ...GOOD, gaps: [] }, { approve: async (aid, comment) => { called.push([aid, comment]); } });
+  assert.deepEqual(r, { rows: 2, autoStarted: true });
+  await new Promise((ok) => setImmediate(ok));
+  assert.deepEqual(called, [[id, DATA_AUTO_COMMENT]]);
+  assert.ok((db().prepare("SELECT message FROM events WHERE kind = 'deep-data-auto'").all() as { message: string }[]).some((e) => e.message.includes("自動で承認しました")));
+  // 承認に失敗したら、人の確認に残す（承認待ちはそのまま）
+  const { id: fid } = waitingCase();
+  const f = submitRoutineData(row(fid), { ...GOOD, gaps: [] }, { approve: async () => { throw new Error("緊急停止中"); } });
+  assert.equal(f.autoStarted, true); // 始めたことを返す（終わりは待たない）
+  await new Promise((ok) => setImmediate(ok));
+  assert.equal(row(fid).status, "pending");
+  assert.ok((db().prepare("SELECT message FROM events WHERE kind = 'deep-data-auto'").all() as { message: string }[]).some((e) => e.message.includes("自動で承認できませんでした（緊急停止中）")));
+});
+
+test("データのルーティン: 残った抜けがある・書いていない・作り直しのデータは、人の確認に出し、残った抜けを画面に出す", async () => {
+  const never = async () => { throw new Error("呼ばれないはず"); };
+  // 残った抜けがある
+  const { id, pid } = waitingCase();
+  assert.deepEqual(submitRoutineData(row(id), { ...GOOD, gaps: [" 5年前の星が\nない "] }, { approve: never }), { rows: 2, autoStarted: false });
+  assert.deepEqual(pendingApprovals(pid, true)[0].data!.from!.gaps, ["5年前の星が ない"]);
+  // 空白だけの項目・上限を超えるものは、切ったり消したりせずに理由を返す（[] と同じに見て自動で承認しないように）
+  const { id: id5 } = waitingCase();
+  assert.throws(() => submitRoutineData(row(id5), { ...GOOD, gaps: [" ", ""] }, { approve: never }), /空の項目/);
+  assert.throws(() => submitRoutineData(row(id5), { ...GOOD, gaps: Array.from({ length: 21 }, (_, i) => `抜け${i}`) }, { approve: never }), /20件まで/);
+  assert.throws(() => submitRoutineData(row(id5), { ...GOOD, gaps: ["あ".repeat(101)] }, { approve: never }), /100文字まで/);
+  assert.equal(row(id5).status, "pending");
+  // 書いていない（今までの形）
+  const { id: id2 } = waitingCase();
+  assert.equal(submitRoutineData(row(id2), GOOD, { approve: never }).autoStarted, false);
+  assert.equal(pendingApprovals(row(id2).project_id, true)[0].data!.from!.gaps, undefined);
+  // 運営者の修正の指示による作り直し
+  const { id: id3 } = waitingCase(SPEC, { comment: "距離を直して" });
+  assert.equal(submitRoutineData(row(id3), { ...GOOD, gaps: [] }, { approve: never }).autoStarted, false);
+  // 明示した [] は記録に残し、書いていないものと区別できる
+  assert.deepEqual(pendingApprovals(row(id3).project_id, true)[0].data!.from!.gaps, []);
+  // 形の違う gaps は受け取らない
+  const { id: id4 } = waitingCase();
+  assert.throws(() => submitRoutineData(row(id4), { ...GOOD, gaps: "なし" }, { approve: never }), /gaps は/);
+  assert.throws(() => submitRoutineData(row(id4), { ...GOOD, gaps: [1] }, { approve: never }), /gaps は/);
 });
