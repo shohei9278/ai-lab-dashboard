@@ -222,14 +222,14 @@ export async function finishHitUpdates(deps: AnnounceDeps = {}): Promise<number>
     // 承認して予約したなど、まだ差し替わっていなければ待つ
     if (!version || !first.decided_at || live !== version) continue;
     // 印と答え合わせは一緒に残す（印が残れば2回目は通らない）
-    // 出し直しの更新は、お知らせを出さず、出し直しの枠（21時）に入れる（投稿は relaunchDue が、その時刻に新作と同じく動画付きで出す）
+    // 出し直しの更新は、お知らせを出さず、出し直しの枠に入れる（投稿は relaunchDue が、出せる時刻ならすぐ、新作と同じく動画付きで出す）
     if (card.trigger === "relaunch") {
       db().transaction(() => {
         mark("published");
         db().prepare("UPDATE approvals SET payload = json_set(payload, '$.update.announced', json('true')) WHERE id = ?").run(a.id);
         if (card.plan.before !== version) saveCheck(a.project_id, version, { ...card.plan, at: new Date(now()).toISOString() });
-        // 締め切りは、差し替わった時刻（公開の判断を承認した時刻）で見る。出し直しを終えていたら（あきらめた・見送った）枠は当てない
-        scheduleRelaunchPost(a.project_id, card.title, fromDbTime(first.decided_at!), now());
+        // 出し直しを終えていたら（あきらめた・見送った）枠は当てない
+        scheduleRelaunchPost(a.project_id, card.title, now());
       })();
       n++;
       continue;
