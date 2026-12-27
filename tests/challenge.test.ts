@@ -14,10 +14,24 @@ test("挑戦枠: 3社すべてに、社ごとに別の空気で頼む。空気�
   assert.deepEqual(rounds[0].asks.map((x) => x.author), ["a", "b", "c"]);
   assert.deepEqual(rounds.map((r) => r.pickRound), [true, false, true, false], "最初の回は選ぶ回。そのあと1回おき");
   for (const r of rounds) assert.equal(new Set(r.asks.map((x) => x.mood.key)).size, 3, "1回の中で空気は重ならない");
-  // 続けて頼めば、全部の空気を回る（8つの空気と3社で、3回で9件 → 全部出る）
+  // 続けて頼めば、全部の空気を回る（9つの空気と3社で、3回で9件 → 全部出る）
   const seen = new Set(rounds.slice(0, 3).flatMap((r) => r.asks.map((x) => x.mood.key)));
   assert.equal(seen.size, CHALLENGE_MOODS.length);
   assert.equal(challengeOf([], 0), null);
+  // ひと巡りごとに社への振り分けをずらすので、続けて頼めば、どの社にもすべての空気が当たる（9つの空気と3社でも、同じ社に同じ空気だけが当たらない。PR #568 の ai-review の指摘）
+  const many = Array.from({ length: 30 }, (_, n) => challengeOf(authors, n)!);
+  for (const a of authors) assert.equal(new Set(many.flatMap((r) => r.asks.filter((x) => x.author === a).map((x) => x.mood.key))).size, CHALLENGE_MOODS.length, `${a} にすべての空気が当たる`);
+  for (const r of many) assert.equal(new Set(r.asks.map((x) => x.mood.key)).size, 3, "ずらしても1回の中で空気は重ならない");
+  // 社の数と空気の数が割り切れない（2社・4社）ときも、どの社にもすべての空気が当たる
+  for (const group of [["a", "b"], ["a", "b", "c", "d"]]) {
+    const rs = Array.from({ length: 60 }, (_, n) => challengeOf(group, n)!);
+    for (const a of group) assert.equal(new Set(rs.flatMap((r) => r.asks.filter((x) => x.author === a).map((x) => x.mood.key))).size, CHALLENGE_MOODS.length, `${group.length}社: ${a} にすべての空気が当たる`);
+    for (const r of rs) assert.equal(new Set(r.asks.map((x) => x.mood.key)).size, group.length, `${group.length}社: 1回の中で空気は重ならない`);
+  }
+  // 空気に「バカゲー」がある（12/27 に運営者が決めた）。型と短い題名・越えない線を書く
+  const baka = CHALLENGE_MOODS.find((m) => m.key === "bakage");
+  assert.equal(baka?.label, "バカゲー");
+  for (const w of ["好き放題できる立場", "やってはいけないことを我慢する・ついやってしまう", "取られる側・使われる側が主人公", "結果のスケールが段々ばかになる", "結末をたくさん用意", "物理で大暴れ", "題名は短く", "血やけがの描写・差別・性的なものはしない", "作品名・キャラクターは出さない"]) assert.ok(baka!.how.includes(w), w);
 });
 
 test("挑戦枠: 空気に「ありえない前提」がある（作品名・キャラクターは出さない）。「広がる」の在庫づくりでも頼む", () => {
