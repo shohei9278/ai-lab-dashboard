@@ -86,6 +86,34 @@ export const learnedFromOf = (reason: string | null | undefined): number | null 
   return t?.kind === "learn" ? t.id : null;
 };
 
+// 芯を分けた作品（12/27 に運営者が決めた。#125 は #117 のシリーズとして作ったが、運営者の直しで遊び方が大きく変わった（クレープのトンボ回し → 焼いた皮で金魚すくい）。
+// シリーズの芯は元の当たりの芯を使うので、そのまま当たると、その作品の次の作品・大きめの更新が、元の当たりの芯で考えられてしまう）
+// 分けた作品は、自分の芯を持つ（当たったら AI が芯を書き、運営者が確かめる）。元の当たりの次の作品として数えるのは変えない（すぐまた題材替えを頼まないように）
+const coreOwn = (id: number): boolean => !!(db().prepare("SELECT core_own_at FROM projects WHERE id = ?").pluck().get(id) as string | null | undefined);
+// 芯をたどる元: シリーズの元をたどるが、芯を分けた作品で止まる（分けた作品のシリーズは、分けた作品の芯を使う）
+export function coreRoot(id: number): number {
+  let cur = id;
+  const seen = new Set<number>([id]);
+  for (let i = 0; i < 10; i++) {
+    if (coreOwn(cur)) break;
+    const r = db().prepare("SELECT ai_reason FROM projects WHERE id = ?").get(cur) as { ai_reason: string | null } | undefined;
+    const parent = seriesParentOf(r?.ai_reason);
+    if (parent === null || seen.has(parent) || !db().prepare("SELECT 1 FROM projects WHERE id = ?").get(parent)) break;
+    seen.add(parent);
+    cur = parent;
+  }
+  return cur;
+}
+// 芯を分けられない理由（分けられるなら null）。分けられるのは、まだ分けていないシリーズの作品だけ（学んだ新作は、もとから自分の芯を書ける）
+export function coreSplitBlock(p: { ai_reason: string | null; core_own_at: string | null; demo: number }): string | null {
+  if (p.demo) return "デモの案件では分けられません";
+  if (seriesParentOf(p.ai_reason) === null) return "芯を分けられるのは、シリーズの作品だけです";
+  if (p.core_own_at) return "もう芯を分けています";
+  return null;
+}
+// 次の作品の初めての公開で、落ち始めるのを待つ元の作品（待たないなら null）。芯を分けた作品は、遊び方が元と違うので待たない（12/27 に運営者が決めた）
+export const holdParentOf = (p: { ai_reason?: string | null; core_own_at?: string | null }): number | null => (p.core_own_at ? null : nextWorkParentOf(p.ai_reason));
+
 // シリーズの元をたどった、元の当たりと、何代目のシリーズか（元の当たりは 0）
 export function seriesChain(id: number): { root: number; depth: number } {
   let root = id;
@@ -134,7 +162,8 @@ const coreRow = (id: number) => db().prepare("SELECT hit_core, hit_core_by, ai_r
 export function hitCore(id: number, seen = new Set<number>()): HitCore | null {
   if (seen.has(id)) return null;
   seen.add(id);
-  const { root } = seriesChain(id);
+  // シリーズの元をたどる。芯を分けた作品で止まる（coreRoot）
+  const root = coreRoot(id);
   const r = coreRow(root);
   const rootCore = r?.hit_core?.trim() ? { id: root, text: r.hit_core.trim(), by: (r.hit_core_by === "human" ? "human" : "ai") as HitCore["by"], via: (root === id ? "own" : "series") as HitCore["via"] } : null;
   if (rootCore?.by === "human") return rootCore;
@@ -176,8 +205,10 @@ export const dueCore = (d: SeriesDue): string => d.core ?? hitCoreLine(d.id);
 // 運営者がこの作品の芯を書けない理由（書けるなら null）。画面（HitCoreCard）と受け口（/api/loop の hit-core）で同じ決まりを使う（PR #480 の ai-review の指摘）
 // シリーズの作品は、作品の親子関係で見る（芯の出どころでは見ない）。シリーズの芯は元の当たりの画面で直す
 export function coreEditBlock(p: { id: number; ai_reason: string | null }, isHit: boolean): string | null {
-  if (seriesParentOf(p.ai_reason) !== null) return `シリーズの芯は、元の当たり #${seriesChain(p.id).root} の画面で直してください`;
-  if (!isHit && !hitCore(p.id)) return "芯を書けるのは、当たりの作品と、当たりから学んだ新作だけです";
+  // 芯を分けたシリーズの作品は、当たりの作品と同じ扱い（当たったら書ける。coreRoot が自分になる）
+  const root = coreRoot(p.id);
+  if (seriesParentOf(p.ai_reason) !== null && root !== p.id) return `シリーズの芯は、元の当たり #${root} の画面で直してください`;
+  if (!isHit && !hitCore(p.id)) return coreOwn(p.id) ? "芯を分けた作品は、当たると書けます" : "芯を書けるのは、当たりの作品と、当たりから学んだ新作だけです";
   return null;
 }
 // 案出し・採点に渡す芯の文（芯がなければ空）

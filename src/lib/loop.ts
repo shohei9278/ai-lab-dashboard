@@ -19,7 +19,7 @@ import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type
 import { hitsScoreText, hitsText } from "./hits";
 import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
-import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, dueCore, hitCore, hitCoreLine, hitLesson, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue, endSeries } from "./hitSeries";
+import { HIT_CORE_MAX, NEXT_WORK_HOLD_DAYS, coreSplitBlock, dueCore, hitCore, hitCoreLine, hitLesson, holdParentOf, setHitCore, nextWorkParentOf, seriesDue, seriesDueIdeaText, seriesOnlyIdeaText, seriesMadeRecently, seriesParentOf, seriesRefusal, startedFalling, type SeriesDue, endSeries } from "./hitSeries";
 import { addDays } from "./dayContext";
 import { afterSplitText, splitAfterRethink, type SplitPost } from "./postSplit";
 import { HIT_UPDATE_SCENE, hitUpdateDue, hitUpdateEligible, hitUpdateInstruction, hitUpdateSystemFor, hitUpdateUser, isHitUpdateAnswer, trimHitUpdate, type HitUpdateAnswer, type HitUpdateCard, type HitUpdateIdea } from "./hitUpdate";
@@ -779,9 +779,9 @@ export function spreadMadeToday(): number {
 // 数えないもの: 当たりのシリーズで、元の作品が落ち始めるまで待つもの（いつ出るか分からない）・人の作業待ち・仕組み待ち・まだ作ると決めていない推し・見送り・撤退・お休み
 export type SpreadStock = { reserved: { id: number; at: string }[]; approval: number[]; making: number[]; total: number; selecting: boolean };
 export function spreadStock(): SpreadStock {
-  const rows = db().prepare(`SELECT p.id, p.ai_reason, p.publish_at, p.publish_at_reason FROM projects p WHERE p.demo = 0 AND p.oshi = 0 AND p.aim = 'spread' AND p.published_at IS NULL AND p.public_slug IS NULL
+  const rows = db().prepare(`SELECT p.id, p.ai_reason, p.core_own_at, p.publish_at, p.publish_at_reason FROM projects p WHERE p.demo = 0 AND p.oshi = 0 AND p.aim = 'spread' AND p.published_at IS NULL AND p.public_slug IS NULL
       AND p.stage IN ('idea', 'lp', 'deciding') AND NOT (${NEEDS_WAIT_SQL}) AND NOT (p.missing IS NOT NULL AND p.stage = 'idea') ORDER BY COALESCE(p.publish_at, '9999'), p.id`).all() as
-    { id: number; ai_reason: string | null; publish_at: string | null; publish_at_reason: string | null }[];
+    { id: number; ai_reason: string | null; core_own_at: string | null; publish_at: string | null; publish_at_reason: string | null }[];
   const pendingPublish = new Set(db().prepare("SELECT project_id FROM approvals WHERE kind = 'publish' AND status = 'pending'").pluck().all() as number[]);
   const today = jstToday();
   const fell = (parent: number) => startedFalling(parent, today) !== null;
@@ -792,7 +792,7 @@ export function spreadStock(): SpreadStock {
       out.reserved.push({ id: r.id, at: r.publish_at });
     } else {
       // 当たりの次の作品は、承認しても元が落ち始めるまで待つので、毎日の在庫に数えない。元がもう落ち始めていれば、承認したらすぐ予約が入るので数える（PR #521 の ai-review の指摘）
-      const parent = nextWorkParentOf(r.ai_reason);
+      const parent = holdParentOf(r);
       if (parent !== null && !fell(parent)) continue;
       if (pendingPublish.has(r.id)) out.approval.push(r.id);
       else out.making.push(r.id);
@@ -3222,7 +3222,8 @@ async function publishStep(projectId: number, version: number, o: { auto?: boole
     const markAuto = () => db().prepare("UPDATE projects SET auto_published = 1 WHERE id = ?").run(projectId);
     // 当たりの次の作品（シリーズ・元にした新作）を初めて公開するときは、元の作品が落ち始めるまで待つ（12/15 に運営者が決めた。hitSeries.ts の startedFalling）
     // 待つ間は「作成」のまま予約にしておき、見回り（publishScheduledDue）が、元が落ち始めたら公開する。落ち始めなくても NEXT_WORK_HOLD_DAYS 日目に公開する
-    const parent = p.public_slug ? null : nextWorkParentOf(getProject(projectId)!.ai_reason);
+    // 芯を分けた作品は待たない（holdParentOf。12/27 に運営者が決めた）
+    const parent = p.public_slug ? null : holdParentOf(getProject(projectId)!);
     // 元がもう落ち始めていても、いったん公開待ちに入れる（見回りが、すぐ夜の時刻に予約し直し、公開したら落ち方を教訓に残す。PR #449 の ai-review の指摘）
     if (parent !== null) {
       const at = nextWorkHoldAt(Date.now(), isSpreadFirst(getProject(projectId)!));
@@ -4205,7 +4206,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   let aiNowReason: string | null = null;
   // 当たりの次の作品で、時刻を AI に任せたときは、公開待ちに入れる（元が落ち始めた夜に AI が時刻を選ぶ。PR #450 の ai-review の指摘）。運営者が時刻を決めたときは、その時刻に出す
   const holdTarget = a.kind === "publish" && action === "approve" ? getProject(a.project_id) : undefined;
-  if (opts.publishAt === "ai" && holdTarget && !holdTarget.public_slug && nextWorkParentOf(holdTarget.ai_reason) !== null) opts = { ...opts, publishAt: undefined };
+  if (opts.publishAt === "ai" && holdTarget && !holdTarget.public_slug && holdParentOf(holdTarget) !== null) opts = { ...opts, publishAt: undefined };
   if (a.kind === "publish" && action === "approve" && opts.publishAt !== undefined) {
     const target = getProject(a.project_id);
     if (target?.public_slug) throw new Error("公開中の差し替えは、予約できません（すぐ差し替えます）");
@@ -4374,7 +4375,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
       } else {
         // 当たりの次の作品は、人が承認しても、元の作品が落ち始めた夜まで公開を待つ（全自動のときと同じ。publishStep。今すぐ出すときは、案件の画面の「今すぐ公開」）
         const cur = getProject(pid)!;
-        const parent = !cur.public_slug ? nextWorkParentOf(cur.ai_reason) : null;
+        const parent = !cur.public_slug ? holdParentOf(cur) : null;
         // 元がもう落ち始めていても、いったん公開待ちに入れる（見回りが、すぐ夜の時刻に予約し直し、公開したら落ち方を教訓に残す。publishStep と同じ）
         if (parent !== null) {
           const at = nextWorkHoldAt(Date.now(), isSpreadFirst(cur));
@@ -4682,6 +4683,28 @@ export function schedulePublish(projectId: number, at: number, by: "human" | "hu
   } catch (e) {
     logEvent(projectId, "system", "plan-reshift-error", `今日の計画の投稿の予定を見直せませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
   }
+}
+// シリーズの作品の芯を分ける（12/27 に運営者が決めた。hitSeries.ts の coreRoot・holdParentOf）。運営者が案件の画面で押す
+// 元の当たりの芯を引き継がず、この作品の芯を持つ。元の作品が落ち始めるのを待つ公開待ちに入っていたら、待たずに出す時刻に入れ直す
+// （「広がる」はふだんの19時。17時を過ぎていれば次の日。枠が埋まっていれば次の空いた日。slotAtDecide）
+export function splitCore(projectId: number, nowMs = Date.now()): void {
+  const p = getProject(projectId);
+  if (!p) throw new Error("案件が見つかりません");
+  const blocked = coreSplitBlock(p);
+  if (blocked) throw new Error(blocked);
+  const parent = seriesParentOf(p.ai_reason)!;
+  db().transaction(() => {
+    if (!db().prepare("UPDATE projects SET core_own_at = datetime('now') WHERE id = ? AND core_own_at IS NULL").run(projectId).changes) throw new Error("もう芯を分けています");
+    logEvent(projectId, "human", "core-split", `元の当たり #${parent} の芯を引き継がず、この作品の芯を持つようにしました（遊び方が元と大きく違うため）。当たったら、AI がこの作品の芯を書き、あなたが確かめます。公開は、元の作品が落ち始めるのを待ちません`);
+    const cur = getProject(projectId)!;
+    if (cur.stage !== "lp" || !cur.publish_at || !cur.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) return;
+    const base = isSpreadFirst(cur)
+      ? { at: spreadPublishAt(nowMs), reason: spreadPublishWhy(nowMs) }
+      : { at: Math.max(nowMs, aiPublishTimeOnDay(nowMs)), reason: `芯を分けたので、元の作品を待たずに今夜（${AI_PUBLISH_HOURS.from}〜${AI_PUBLISH_HOURS.to}時）に出す` };
+    const slotted = slotAtDecide(cur, base.at, base.reason);
+    schedulePublish(projectId, slotted.at, cur.publish_at_by === "human-ai" ? "human-ai" : "ai", slotted.reason ?? base.reason);
+    logEvent(projectId, "system", "publish-time", `公開の時刻: 芯を分けたので、元の作品 #${parent} が落ち始めるのを待たずに、${jstLabel(slotted.at)}に公開します（${(slotted.reason ?? base.reason).slice(0, 160)}）`);
+  })();
 }
 const clearSchedule = (projectId: number) => db().prepare("UPDATE projects SET publish_at = NULL, publish_at_by = NULL, publish_at_reason = NULL WHERE id = ?").run(projectId);
 

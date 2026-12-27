@@ -1264,6 +1264,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "relaunch_at", "TEXT"], // 出し直しの更新を頼んだ日時（UTC）。あれば、もう出し直しを使った
   ["projects", "relaunch_post_at", "TEXT"], // 差し替わったあと、出し直しの投稿をする予定の日時（UTC。出せる時刻ならすぐ。夜中・新作の19時の前後は次に出せる時刻）
   ["projects", "relaunched_at", "TEXT"], // 出し直しが終わった日時（UTC。投稿して判定を数え直した・見送った・作れなかった）
+  ["projects", "core_own_at", "TEXT"], // 運営者がシリーズの作品の「芯を分けた」日時（UTC）。あれば元の当たりの芯を引き継がず、元の作品が落ち始めるのも待たない（hitSeries.ts の coreRoot・holdParentOf。12/27）
 ];
 
 // 「広がる」の当たりの線を「遊んだ人300人（回ってきた人は数えない）」にしたとき（PR #475）、前の線で当たりになっていたが、新しい線に大きく届かない2件の印を外す
@@ -1779,6 +1780,7 @@ export type ProjectRow = {
   relaunch_at: string | null; // 出し直しの更新を頼んだ日時（relaunch.ts）
   relaunch_post_at: string | null; // 出し直しの投稿の予定（relaunch.ts）
   relaunched_at: string | null; // 出し直しが終わった日時（relaunch.ts）
+  core_own_at: string | null; // シリーズの作品の芯を分けた日時（hitSeries.ts の coreRoot）
   spread_base_roamed: number | null; // 起点のときの、回ってきて遊んだ人の累計
   spread_base_at: string | null; // 上の累計を覚えた日時（UTC）
   spread_hit: number | null; // 「広がる」の判定の結果（1 当たり / 0 当たらず）
