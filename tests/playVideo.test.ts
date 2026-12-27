@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
-import { FAST_MAX, FAST_WAIT_MAX, PLAY_SECONDS_MAX, PLAY_TIME_RULE, bandTitle, fastSlack, inheritedPlayScript, makeOnce, playCheckSystem, playHtmlFor, savePlayScript, waitWithin, PLAY_STEPS_MAX, keepGivenHook, lastPlayIssues, makePlayVideo, parsePlayCheck, parsePlayScript, playSeconds, playVideoPath, renderPlay, type GivenPlay, type PlayDeps, type PlayScript } from "../src/lib/playVideo";
+import { DRAG_PATH_MAX, FAST_MAX, FAST_WAIT_MAX, PLAY_SECONDS_MAX, PLAY_TIME_RULE, bandTitle, pathSampler, fastSlack, inheritedPlayScript, makeOnce, playCheckSystem, playHtmlFor, savePlayScript, waitWithin, PLAY_STEPS_MAX, keepGivenHook, lastPlayIssues, makePlayVideo, parsePlayCheck, parsePlayScript, playSeconds, playVideoPath, renderPlay, type GivenPlay, type PlayDeps, type PlayScript } from "../src/lib/playVideo";
 
 test("遊ぶ様子の動画の台本: 決めた形にそろえ、押す所がない台本は使わない", () => {
   const s = parsePlayScript({
@@ -143,6 +143,70 @@ test("遊ぶ様子の動画の台本（#62 で運営者が見つけた）: ド�
   ]);
   // ドラッグは1つ約1.9秒
   assert.ok(Math.abs(playSeconds(s.steps) - (0.7 + 1.9 * 2 + 2.2)) < 1e-9);
+});
+
+test("遊ぶ様子の動画の台本（12/27 に運営者が指摘）: 円や渦は path で1筆になぞれる。点は 0〜1 にそろえ、動かさない線は使わない", () => {
+  const circle = [[0.5, 0.2], [0.8, 0.5], [0.5, 0.8], [0.2, 0.5], [0.5, 0.2]];
+  const s = parsePlayScript({
+    hook: "h", caption: "c",
+    steps: [
+      { do: "drag", target: "canvas", path: circle, ms: 1200 },
+      { do: "drag", target: "canvas", path: [[0.5, 1.4], [-1, 0.5]] },
+      { do: "drag", target: "canvas", path: [[0.5, 0.5], [0.505, 0.5]] },
+      { do: "drag", target: "canvas", path: Array.from({ length: 40 }, (_, k) => [k / 40, 0.5]) },
+      { do: "drag", target: "canvas", path: [[0.5, 0.5], "x"], dx: 0.5 },
+      { do: "drag", target: "canvas", path: Array.from({ length: DRAG_PATH_MAX }, (_, k) => [k / DRAG_PATH_MAX, 0.5]), ms: 99999 },
+      { do: "drag", target: "canvas", path: [[0, 0.5], [1, 0.5]], ms: 0 },
+    ],
+  })!;
+  assert.deepEqual(s.steps[0], { do: "drag", target: "canvas", path: circle, ms: 1200 });
+  assert.deepEqual(s.steps[1], { do: "drag", target: "canvas", path: [[0.5, 1], [0, 0.5]] });
+  // 点が多すぎる・形の違う点がある path は、切ったり真っすぐに替えたりせず、その手順を使わない
+  assert.equal(s.steps.length, 4);
+  assert.equal(s.steps[2].path!.length, DRAG_PATH_MAX);
+  assert.equal(s.steps[2].ms, 3000);
+  // ms の 0 は、下限の300にする
+  assert.equal(s.steps[3].ms, 300);
+  // なぞる長さは 1秒＋ms（書かなければ path は1.5秒）
+  assert.ok(Math.abs(playSeconds([s.steps[0]]) - (0.7 + 2.2 + 2.2)) < 1e-9);
+  assert.ok(Math.abs(playSeconds([s.steps[1]]) - (0.7 + 2.5 + 2.2)) < 1e-9);
+  // 点を滑らかにつなぐ: 始まりと終わりは最初と最後の点、途中は円の上（45度ごとの8点なら、真ん中からの距離がほぼ同じ）
+  const ring = Array.from({ length: 9 }, (_, k) => [0.5 + 0.3 * Math.sin((Math.PI * k) / 4), 0.5 - 0.3 * Math.cos((Math.PI * k) / 4)] as [number, number]);
+  const at = pathSampler(ring);
+  assert.deepEqual(at(0), ring[0]);
+  assert.ok(Math.hypot(at(1)[0] - 0.5, at(1)[1] - 0.2) < 1e-9);
+  for (const t of [0.0625, 0.19, 0.31, 0.44, 0.56, 0.69, 0.81, 0.94]) {
+    const [x, y] = at(t);
+    const r = Math.hypot(x - 0.5, y - 0.5);
+    assert.ok(r > 0.28 && r < 0.32, `t=${t} r=${r}`);
+  }
+  // 2点なら真っすぐ
+  assert.deepEqual(pathSampler([[0, 0], [1, 1]])(0.5), [0.5, 0.5]);
+  // 枠の外へふくらむ所は、枠の端に寄せてから長さを測る（端で同じ所に止まらず、等速で進む）
+  const edge = pathSampler([[0.5, 0.2], [1, 0.4], [1, 0.6], [0.5, 0.8]], ([x, y]) => [Math.min(x, 1), y]);
+  const xs = Array.from({ length: 21 }, (_, k) => edge(k / 20));
+  assert.ok(xs.every(([x]) => x <= 1));
+  for (let k = 1; k < xs.length; k++) assert.ok(Math.hypot(xs[k][0] - xs[k - 1][0], xs[k][1] - xs[k - 1][1]) > 0.01, `k=${k}`);
+});
+
+test("遊ぶ様子の動画（12/27 に運営者が指摘）: path のなぞりは、1回押したまま曲線を描いて離す。録る画面は幅360px・画素2倍で、ツールの中の画素も細かい（ブラウザと ffmpeg があるときだけ）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  if (spawnSync("ffmpeg", ["-version"]).status !== 0) return t.skip("ffmpeg がありません");
+  // 押してから離すまでに通った点から、真ん中のまわりを何周したかを出す。1回押したまま1周し、ツールの中の画素が2倍・幅360pxのときだけ「閉じた」が押せる
+  const html = `<div id="pad" style="width:300px;height:300px;background:#eee;touch-action:none"></div><button id="ok" disabled>閉じた</button>
+<script>var p=document.getElementById("pad"),downs=0,pts=[];
+p.addEventListener("pointerdown",function(e){downs++;pts=[[e.offsetX,e.offsetY]]});
+p.addEventListener("pointermove",function(e){if(e.buttons)pts.push([e.offsetX,e.offsetY])});
+p.addEventListener("pointerup",function(){var turn=0;for(var i=1;i<pts.length;i++){var a=Math.atan2(pts[i-1][1]-150,pts[i-1][0]-150),b=Math.atan2(pts[i][1]-150,pts[i][0]-150),d=b-a;if(d>Math.PI)d-=2*Math.PI;if(d<-Math.PI)d+=2*Math.PI;turn+=d}
+var laps=Math.abs(turn)/(2*Math.PI);document.getElementById("ok").disabled=!(downs===1&&laps>0.9&&laps<1.1&&devicePixelRatio===2&&innerWidth===360)});</script>`;
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "play-")), "c.mp4");
+  const r = await renderPlay({ hook: "1周なぞる", caption: "c", steps: [{ do: "drag", target: "#pad", path: [[0.5, 0.15], [0.85, 0.5], [0.5, 0.85], [0.15, 0.5], [0.5, 0.15]], ms: 1200 }, { do: "click", target: "閉じた" }] }, html, {}, "なぞる", out);
+  assert.deepEqual(r.failed, []);
+  assert.equal(r.done, 2);
+  const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", out], { encoding: "utf8" });
+  if (probe.status === 0) assert.equal(probe.stdout.trim(), "1080,1920");
 });
 
 test("遊ぶ様子の動画（#62 で運営者が見つけた）: ドラッグで動かすと押せるようになるボタンも、台本どおりに動かして押せる（ブラウザと ffmpeg があるときだけ）", async (t) => {

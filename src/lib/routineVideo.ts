@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { db, type ProjectRow } from "./db";
 import { getProject, logEvent, type Lp } from "./loop";
-import { PLAY_HOOK_MAX, checkPlay, ffmpeg, parseGivenPlay, parsePlayScript, playShotPath, playVideoPath, type PlayCheck, type PlayLimits, type PlayScript } from "./playVideo";
+import { PLAY_HOOK_MAX, ROUTINE_EDIT_SECONDS_MAX, checkPlay, ffmpeg, parseGivenPlay, parsePlayScript, playShotPath, playVideoPath, type PlayCheck, type PlayLimits, type PlayScript } from "./playVideo";
 
 // 新作の初投稿の動画を、ツールを作ったルーティンが手元で録って編集し、入れる（段2。docs/design-routine-video.md。12/24 に運営者が始めると決めた）
 // - ルーティンは、ツールを入れてチェックを通ったあと（?file=status に publish が出たあと）、scripts/play-record.mts で長めに録り、
@@ -13,7 +13,7 @@ import { PLAY_HOOK_MAX, checkPlay, ffmpeg, parseGivenPlay, parsePlayScript, play
 // - ここでは、受け取った動画が今の動画と同じ形か（縦 1080×1920・20秒まで・音なし・9MB まで）を確かめ、
 //   今の AI の3コマの確かめ（checkPlay）も通して、play_videos に source = 'routine' で入れる。新作の初投稿は、こちらを先に使う
 
-export const ROUTINE_VIDEO_SECONDS_MAX = 20;
+export const ROUTINE_VIDEO_SECONDS_MAX = ROUTINE_EDIT_SECONDS_MAX;
 export const ROUTINE_VIDEO_SECONDS_MIN = 2;
 // 大きさの上限。設計では 30MB としたが、ダッシュボードの入口の見張り（src/proxy.ts）を通る本文は、Next.js の既定で 10MB までのため、9MB にした
 // （上限を上げると、合言葉の要らない入口にも大きな本文が届くようになるため、変えない）。20秒の 1080×1920 は、-crf 23 でふつう 3〜8MB に収まる
@@ -208,7 +208,8 @@ export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: Rout
       return { problems: [`コマを取り出せません（${(e instanceof Error ? e.message : String(e)).slice(0, 120)}）`] };
     }
     fs.writeFileSync(playShotPath(file)!, pics.at(-1)!);
-    const result = await check(p, meta.script, pics);
+    // ルーティンの動画は、オチを頭に置いて編集する決まりなので、最初のコマにオチが映っているかも見る（docs/routine-tool-build.md の 8。12/27 に運営者が決めた）
+    const result = await check(p, meta.script, pics, { edited: true });
     // AI がコマを見ていない（キーがない など）動画は、確かめを通ったとはしない（使わない。PR #532 の ai-review の指摘）
     const usable = result.ok && !result.skipped;
     // 確かめている間に版が変わっていたら入れない。版の確かめと書き込みは、ひとまとめにする（PR #532 の ai-review の指摘）

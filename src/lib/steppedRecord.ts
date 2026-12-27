@@ -10,7 +10,7 @@ import type { Page } from "playwright-core";
 // - page は、ツールを開く前に page.clock.install() と page.clock.pauseAt() で時計を止めておくこと（時刻・タイマー・requestAnimationFrame・performance.now が、止めた時計に従う。ツールの枠の中にも効く）
 //   録り始めに止めると、止める時刻を決めてから止めるまでの間にも時計が進み、「過去には進めない」と断られることがあった（テストで分かった）
 // - CSS のアニメーションは止めた時計に従わず、録る間も本当の時間で進む（文字が出る動きなどが、少し速く見えることがある）
-// - page は 1080×1920・deviceScaleFactor 1 で開いておくこと（撮った画面をそのまま動画のコマにする）
+// - 撮った画面は 1080×1920 に合わせて動画のコマにする（playVideo.ts は幅360px・画素2倍で開くので、720×1280 のコマを広げる）
 export const RECORD_FPS = 30;
 const FRAME_MS = 1000 / RECORD_FPS;
 
