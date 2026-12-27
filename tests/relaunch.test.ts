@@ -90,7 +90,10 @@ test("出し直し: 承認したらすぐ投稿する。夜中は朝8時、新�
   assert.equal(relaunchPostAt(jst("2027-03-10", 5), a), jst("2027-03-11", 8));
   // 自分の予定は数えない
   assert.equal(relaunchPostAt(jst("2027-03-10", 15), b), jst("2027-03-10", 15));
-  db().prepare("UPDATE projects SET relaunch_post_at = NULL WHERE id = ?").run(b);
+  // 前の日の予定を遅れて今日出した作品があれば、今日は埋まっている（緊急停止を朝に解いた など）
+  db().prepare("UPDATE projects SET relaunch_post_at = ?, relaunched_at = ? WHERE id = ?").run(toDbTime(jst("2027-03-14", 21)), toDbTime(jst("2027-03-15", 9)), b);
+  assert.equal(relaunchPostAt(jst("2027-03-15", 12), a), jst("2027-03-16", 8));
+  db().prepare("UPDATE projects SET relaunch_post_at = NULL, relaunched_at = NULL WHERE id = ?").run(b);
   // 出せる時刻か
   assert.deepEqual([7, 8, 17, 18, 19, 20, 22, 23].map((h) => relaunchHourOk(jst("2027-03-10", h))), [false, true, true, false, false, true, true, false]);
 });

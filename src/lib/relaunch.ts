@@ -52,11 +52,17 @@ export const relaunchWaiting = (p: Pick<ProjectRow, "relaunch_at" | "relaunched_
 // 実際に出し直したか（投稿して判定を数え直した）。見送った・あきらめた・足さないと決めたときは、枠の予定を空にして終えるので false
 export const relaunchPosted = (p: Pick<ProjectRow, "relaunch_post_at" | "relaunched_at">): boolean => !!p.relaunch_post_at && !!p.relaunched_at;
 
+// 出し直しの枠が埋まっている日（日本時間の日付）: ほかの作品の投稿の予定の日と、実際に出し直した日（緊急停止で遅れて、予定の日より後に出した など）
+// 見送った・あきらめた作品は予定を空にするので数えない
+function relaunchTakenDays(projectId: number): Set<string> {
+  const rows = db().prepare("SELECT relaunch_post_at, relaunched_at FROM projects WHERE id != ? AND relaunch_post_at IS NOT NULL").all(projectId) as { relaunch_post_at: string; relaunched_at: string | null }[];
+  return new Set(rows.flatMap((o) => [jstDay(fromDbTime(o.relaunch_post_at)), ...(o.relaunched_at ? [jstDay(fromDbTime(o.relaunched_at))] : [])]));
+}
+
 // 出し直しの投稿の時刻: now から後で、いちばん早く出せる時刻（承認したらすぐ。夜中なら朝8時、新作の19時の前後なら20時）。
 // 出し直しの枠は1日1件なので、ほかの作品が入っている日は次の日の朝に回す（新作の「広がる」の初めての公開の枠とは別に数える。12/27 に運営者が決めた）
 export function relaunchPostAt(now: number, projectId: number): number {
-  const taken = new Set((db().prepare("SELECT relaunch_post_at FROM projects WHERE id != ? AND relaunch_post_at IS NOT NULL").pluck().all(projectId) as string[])
-    .map((t) => jstDay(fromDbTime(t))));
+  const taken = relaunchTakenDays(projectId);
   let t = now;
   // 1回進めるたびに、次の日か、同じ日のあとの時刻になるので、ふつうは数回で決まる（1日に3回まで進むので、埋まった日が続いても400日分で止める）
   for (let i = 0; i < 1200; i++) {
@@ -206,9 +212,7 @@ export async function relaunchDue(deps: PostDeps = {}): Promise<number> {
     // 出し直しの投稿は1日1件で、夜中と新作の19時の投稿の前後は出さない（緊急停止を解いた直後などに、たまった分をまとめて・夜中に出さない）
     // 今が出せない時刻・今日もう別の作品を出し直した（または今日の予定が入っている）ものは、次に出せる時刻に回す
     // （緊急停止で前の日の分が残っていても、今日の予定の作品から枠を取らない。PR の手元のレビューの指摘）
-    const today = jstDay(now);
-    const others = db().prepare("SELECT relaunch_post_at, relaunched_at FROM projects WHERE id != ? AND relaunch_post_at IS NOT NULL").all(r.id) as { relaunch_post_at: string; relaunched_at: string | null }[];
-    const dayTaken = others.some((o) => jstDay(fromDbTime(o.relaunch_post_at)) === today || (!!o.relaunched_at && jstDay(fromDbTime(o.relaunched_at)) === today));
+    const dayTaken = relaunchTakenDays(r.id).has(jstDay(now));
     if (n > 0 || dayTaken || !(deps.hourOk ?? relaunchHourOk)(now)) {
       // 今日はもう出せないなら、次の日（日本時間の0時から探す）。時刻だけなら、今から次に出せる時刻
       const next = relaunchPostAt(n > 0 || dayTaken ? jstNextDayStart(now) : now, r.id);
