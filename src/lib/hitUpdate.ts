@@ -211,7 +211,7 @@ export async function finishHitUpdates(deps: AnnounceDeps = {}): Promise<number>
     if (first.status !== "approved" || first.kind !== "publish") {
       mark("rejected");
       if (card.trigger === "relaunch") {
-        endRelaunch(a.project_id, `大きめの更新「${card.title}」が見送られた`);
+        await endRelaunch(a.project_id, `大きめの更新「${card.title}」が見送られた`);
         continue;
       }
       logEvent(a.project_id, "human", "hit-update-rejected", `大きめの更新「${card.title}」は出さないことになりました（前の版のまま集客を続けます）`);

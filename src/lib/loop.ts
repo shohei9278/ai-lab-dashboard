@@ -5245,6 +5245,8 @@ export async function maybeAutoJudge(projectId: number) {
           logEvent(projectId, "system", "spread-mid", `${missed}が、利用率が目標の半分以上あるので、大きめの更新を足して出し直します${spreadPlayNote(p)}`);
           return true;
         }
+        // 同じ作品のほかの判定が、もう出し直しを始めていた（二重に判断しない）
+        if (r.kind === "busy") return true;
         if (r.kind === "skipped") {
           await concludeOrAsk(projectId, `${missed}。大きめの更新を足して出し直す案もなかった（${r.why}）`, spreadPlayNote(p), "ai");
           return true;

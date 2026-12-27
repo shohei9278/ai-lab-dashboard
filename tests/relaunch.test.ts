@@ -61,6 +61,11 @@ test("出し直し: 足す値打ちがないと AI が答えたら、出し直�
   assert.equal(relaunchWaiting(p), false);
   assert.equal(db().prepare("SELECT COUNT(*) FROM approvals WHERE project_id = ?").pluck().get(id), 0);
   const e = add();
+  // 考えている間に、同じ作品のほかの判定が出し直しを始めていたら、二重に頼まない
+  const race = add();
+  const slow = (async () => { db().prepare("UPDATE projects SET relaunch_at = datetime('now') WHERE id = ?").run(race); return IDEA; }) as unknown as typeof callJson;
+  assert.deepEqual(await startRelaunch(race, "m", "", slow), { kind: "busy" });
+  assert.equal(db().prepare("SELECT COUNT(*) FROM approvals WHERE project_id = ?").pluck().get(race), 0);
   const err = await startRelaunch(e, "m", "", (async () => { throw new Error("落ちた"); }) as unknown as typeof callJson);
   assert.equal(err.kind, "error");
   assert.equal(getProject(e)!.relaunch_at, null);
@@ -75,6 +80,10 @@ test("出し直し: 出し直しの枠は21時。19時より前に差し替わ�
   assert.equal(relaunchPostAt(jst("2026-12-28", 10), a), jst("2026-12-29", 21));
   // 自分の予定は数えない
   assert.equal(relaunchPostAt(jst("2026-12-28", 10), b), jst("2026-12-28", 21));
+  // 遅れた枠の振り直しは、19時の締め切りを当てず、今より後の最初の空いた21時
+  db().prepare("UPDATE projects SET relaunch_post_at = NULL WHERE id = ?").run(b);
+  assert.equal(relaunchPostAt(jst("2026-12-28", 20), a, false), jst("2026-12-28", 21));
+  assert.equal(relaunchPostAt(jst("2026-12-28", 22), a, false), jst("2026-12-29", 21));
 });
 
 test("出し直し: 差し替わったら、お知らせを出さずに出し直しの枠に入れる。見送られたら出し直しを終えて元の流れに戻す", async () => {
@@ -173,6 +182,14 @@ test("出し直し: 時刻が来たら投稿して、判定をそこから数え
   assert.ok(getProject(s)!.relaunched_at);
   assert.match(events(s, "relaunch-end")[0], /差し替わらなかった/);
   assert.equal(db().prepare("SELECT status FROM approvals WHERE project_id = ? AND kind = 'dev'").pluck().get(s), "rejected");
+  // 作り終えて差し替えの判断待ちになっていても、あきらめたら、いつもの却下と同じ処理で閉じる（判定が止まったままにならないように）
+  const w = add();
+  await startRelaunch(w, "m", "", askWith(IDEA));
+  db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ? AND kind = 'dev'").run(w);
+  db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'publish', 'x', 'r', '{}')").run(w);
+  db().prepare(`UPDATE projects SET relaunch_at = datetime('now', '-${RELAUNCH_GIVE_UP_DAYS} days', '-1 minute') WHERE id = ?`).run(w);
+  await relaunchDue({ post, notify: () => undefined });
+  assert.equal(db().prepare("SELECT COUNT(*) FROM approvals WHERE project_id = ? AND status = 'pending'").pluck().get(w), 0);
   // あきらめたあとに差し替わっても、出し直しの枠は当てない
   db().prepare("UPDATE approvals SET status = 'approved' WHERE project_id = ? AND kind = 'dev'").run(s);
   db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, status, lp_version, decided_at) VALUES (?, 'publish', 'x', 'r', 'approved', 4, datetime('now'))").run(s);
