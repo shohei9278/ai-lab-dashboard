@@ -58,6 +58,7 @@ import { JUDGE_EXPECTED_USES, aimBasis, aimJudgeLine, capacityBasis, cutoffLineF
 import { jstDateTime } from "./format";
 import { LESSON_USE_RULE, recordLessonUses } from "./lessons";
 import { checkRule, improveChecksText, parseCheck, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
+import { relaunchWaiting, startRelaunch } from "./relaunch";
 import { BOTTLENECK_LABEL, finishRoutineImprove, reshiftTodayTasks, planIdeaAim, planIdeaNote, planPausedForHot, planPausesNew, recordPauseProjects, recordPauseRule } from "./plan";
 import { EXPLORE_LABEL, EXPLORE_MANUAL, exploreDone, exploreMissingPlan, exploreSlots, madeGenres, missingDeclared, missingOf, normalizeIdeaMissing, type MissingNeed } from "./explore";
 import { MISSING_WAIT_MAX, missingHolds, missingWaiting, startMissingWait } from "./missingWait";
@@ -214,7 +215,7 @@ function setStage(projectId: number, stage: Stage, opts: { keepPublic?: boolean 
 }
 
 // どのLPの版について聞いたかも残す（人が却下した版で、AIが勝手に変えないようにするため）
-function addApproval(projectId: number, kind: ApprovalRow["kind"], proposal: string, reason: string, payload?: unknown): number {
+export function addApproval(projectId: number, kind: ApprovalRow["kind"], proposal: string, reason: string, payload?: unknown): number {
   // ルーティンが自動で作る開発待ちは、人の判断待ちではないので知らせない（AIの作業待ちに出る。運営者が決めた）
   if (!autoWork({ kind, status: "pending", routine_at: null, routine_tries: 0, payload: JSON.stringify(payload ?? null) })) notifyHuman(`${projectTitle(projectId)}あなたの判断待ち: ${proposal}（${reason.slice(0, 120)}）`);
   return Number(
@@ -5144,6 +5145,8 @@ export async function maybeAutoJudge(projectId: number) {
   const p = getProject(projectId)!;
   // 当たった芯の確認（core）は数えない（NON_BLOCKING_KINDS。提案箱 #272）
   if (p.stage !== "live" || improveApprovalWaiting(projectId) || redesignWaiting(p)) return false;
+  // 出し直しを待っている間（作っている・差し替えの承認待ち・出し直しの枠の時刻待ち）は、判定も集客の期限も止める（relaunch.ts）
+  if (relaunchWaiting(p)) return false;
   const s = getSettings();
   // ねらいが「広がる」の案件（育てる段階に入る前）は、決めた日数たったら、遊んだ人・シェアの数と利用率で見る
   // 当たり（遊んだ人・シェアが基準以上か、訪問が下限以上で利用率が目標以上）なら今の判断の流れ（続ける・育てる）へ
@@ -5229,6 +5232,23 @@ export async function maybeAutoJudge(projectId: number) {
     const missed = `「広がる」の判定: ${days}日で訪問${visits}人・遊んだ人${r.plays}人・シェア${r.shares}件・${rateNote}で、当たりの基準（${spreadHitLine(s, true)}${spreadRateHits(s) ? `か、利用率${(target * 100).toFixed(0)}%以上` : ""}）に届かなかった`;
     // 当たらなくても、利用率が目標の半分以上なら、撤退と決めずにふだんの判断（AI）に回す（12/5 に運営者が決めた）
     if (rate >= target * RATE_LOW_RATIO) {
+      // 宣伝を公開したときだけにしているので「集客を見直す」は投稿が出ず空振りになる。そこで、大きめの更新を足して新作と別の枠で出し直す（1作品1回まで。12/27 に運営者が決めた。relaunch.ts）
+      // 出し直したあとも届かなければ撤退にする。設定で大きめの更新をオフにしている・AI が考えられなかったときは、今までどおり AI が判断する
+      if (p.relaunched_at && p.relaunch_at) {
+        await concludeOrAsk(projectId, `${missed}（出し直しは1作品1回までで、もう使った）`, spreadPlayNote(p));
+        return true;
+      }
+      if (!p.relaunch_at && s.hitUpdate && !s.killSwitch && p.kind === "tool" && p.public_slug) {
+        const r = await startRelaunch(projectId, missed, spreadPlayNote(p));
+        if (r.kind === "started") {
+          logEvent(projectId, "system", "spread-mid", `${missed}が、利用率が目標の半分以上あるので、大きめの更新を足して出し直します${spreadPlayNote(p)}`);
+          return true;
+        }
+        if (r.kind === "skipped") {
+          await concludeOrAsk(projectId, `${missed}。大きめの更新を足して出し直す案もなかった（${r.why}）`, spreadPlayNote(p), "ai");
+          return true;
+        }
+      }
       logEvent(projectId, "system", "spread-mid", `${missed}が、利用率が目標の半分以上あるので、撤退と決めずにAIが判断します${spreadPlayNote(p)}`);
       await judge(projectId, "spread-mid");
       return true;
