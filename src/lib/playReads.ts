@@ -104,13 +104,15 @@ function urlAt(text: string, i: number, hosts: Map<number, boolean>, limit = tex
   return { url: u, end: j };
 }
 // j から始まる URL を、上と同じ規則で切り出したとき、ホストがあるか（先読み）。
-// ホストは「//」のあとから、最初の / \ ? # までで決まるので、そこまで読めば足りる（そこまで止まらずに読めたら、その区切りまでを見る）。
+// ホストは「https:」のあとの / \ を読み飛ばした所から、次の / \ ? # までで決まるので、そこまで読めば足りる（そこまで止まらずに読めたら、その区切りまでを見る）。
+// new URL は「https:///b.example」のような余分なスラッシュも読み飛ばしてホストを取るので、先読みも同じに読み飛ばす（PR #563 の ai-review の指摘（4回目））
 // 結果は hosts に覚える。PR #563 の ai-review の指摘（2回目・3回目）: 先読みのたびに後ろを全部切り出し直すと、引用符・括弧のあとにホストのない URL が
 // 続いたとき、候補の数に対して指数的（覚えても長さの2乗）に遅くなり、呼び出しも深くなって例外で終わっていた
 function hostAt(text: string, j: number, hosts: Map<number, boolean>): boolean {
   const known = hosts.get(j);
   if (known !== undefined) return known;
-  let a = text.indexOf("//", j) + 2;
+  let a = text.indexOf(":", j) + 1;
+  while (a < text.length && /[/\\]/.test(text[a])) a++;
   while (a < text.length && !/[/\\?#]/.test(text[a])) a++;
   const { url, end } = urlAt(text, j, hosts, a);
   const host = hasHost(a < text.length && end === a ? text.slice(j, a + 1) : url);

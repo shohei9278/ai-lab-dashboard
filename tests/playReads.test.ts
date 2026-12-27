@@ -287,6 +287,9 @@ test("あとで直した分: 長い投稿のリンクを切らずに渡す・期
     // 切り出し方は直す前と同じ（12個のときの結果を、直す前のコードと比べて確かめた）
     if (!tail) assert.deepEqual(links, [`https://${sep}https://`]);
   }
+  // 先読みも、new URL と同じに「//」のあとの余分なスラッシュ・バックスラッシュを読み飛ばしてホストを見る（PR #563 の ai-review の指摘（4回目））
+  assert.deepEqual(postLinks("https://a.example/x“https:///b.example/y”"), ["https://a.example/x", "https:///b.example/y"]);
+  assert.deepEqual(postLinks("https://a.example/x(https://\\\\b.example/y)"), ["https://a.example/x", "https://\\\\b.example/y"]);
   // 覚えた結果を使っても、切り出し方は変わらない
   assert.deepEqual(postLinks("(https://a.example/x(https://(https://b.example/y)"), ["https://a.example/x(https://", "https://b.example/y"]);
   // null の game_url は断り、合い札を残す
