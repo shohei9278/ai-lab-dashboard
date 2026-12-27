@@ -6,7 +6,7 @@ import {
   type ApprovalAction,
 } from "@/lib/loop";
 import { markMissingWorkDone } from "@/lib/missingWait";
-import { createFromBrief, draftFromBrief } from "@/lib/loop";
+import { createFromBrief, draftFromBrief, splitCore } from "@/lib/loop";
 import { cancelScheduledPublish, publishScheduledNow } from "@/lib/loop";
 import { signupEmails } from "@/lib/publish";
 import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
@@ -136,6 +136,10 @@ export async function POST(req: Request) {
         setHitCore(p.id, body.text, "human");
         return NextResponse.json({ ok: true });
       }
+      case "core-split":
+        // シリーズの作品の芯を分ける（loop.ts の splitCore。12/27 に運営者が決めた。運営者だけ。来訪者の POST は入口で 403）
+        splitCore(requireProject(body).id);
+        return NextResponse.json({ ok: true });
       case "guest-hide":
         // 来訪者に見せない・見せる（guestHidden.ts。運営者だけ。来訪者の POST は入口で 403）
         if (typeof body.hidden !== "boolean") throw new Error("hidden を true か false で指定してください");

@@ -6,8 +6,11 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 // 当たりの作品の芯（hitSeries.ts の hitCore。12/18 に運営者が決めた）。運営者だけ
 // シリーズ・学んだ新作の案を出す AI と、採点する AI に同じ文で渡す。元の当たりの芯があるシリーズは、元の芯を使う（ここでは読むだけ）
 // 学んだ新作は、学んだ元の当たりの芯を引き継ぐ。運営者がこの作品の芯を書けば、そちらを使う（12/18 に運営者が決めた）
-export function HitCoreCard({ projectId, core, max, editBlock }: {
+export function HitCoreCard({ projectId, core, max, editBlock, canSplit = false, split = false }: {
   projectId: number;
+  // シリーズの作品で、芯を分けられるか・もう分けたか（loop.ts の splitCore。12/27 に運営者が決めた）
+  canSplit?: boolean;
+  split?: boolean;
   // 書けない理由（シリーズなら、元の当たりの画面で直す案内。hitSeries.ts の coreEditBlock）
   editBlock: string | null;
   core: { id: number; text: string; by: "ai" | "human"; via: "own" | "series" | "learn" } | null;
@@ -36,6 +39,15 @@ export function HitCoreCard({ projectId, core, max, editBlock }: {
         シリーズや、当たりから学んだ新作の案を出す AI と、採点する AI に、この文をそのまま渡します（題材や操作の細部ではなく、残したい体験の中心を書きます）。
         {editBlock ? `${editBlock}。` : core?.via === "learn" && !mine ? `この作品だけの芯を書くと、引き継いだ芯の代わりに、この作品とそのシリーズで使います。` : ""}
       </p>
+      {split && (
+        <p className="text-xs text-muted">この作品は芯を分けています。元の当たりの芯を引き継がず、当たったら AI がこの作品の芯を書き、あなたが確かめます（分けたときにもう当たっていたら、ここで書いてください）。公開も、元の作品が落ち始めるのを待ちません。</p>
+      )}
+      {canSplit && !editing && (
+        <div className="space-y-1 rounded border border-line p-3">
+          <p className="text-xs text-ink-2">遊び方を元の当たりから大きく変えたなら、芯を分けられます。分けると、元の当たりの芯を引き継がず、当たったら AI がこの作品の芯を書き、あなたが確かめます。公開も、元の作品が落ち始めるのを待たずに、ふだんの時刻に出します。元には戻せません。</p>
+          <ActionButton disabled={!!busy} onClick={() => { if (confirm("この作品の芯を分けますか？（元の当たりの芯を引き継がず、公開も元の作品を待ちません。元には戻せません）")) void run("芯を分けています…", { action: "core-split", projectId }); }}>芯を分ける</ActionButton>
+        </div>
+      )}
       {own && !editing && (
         <ActionButton disabled={!!busy} onClick={() => { setText(core?.text ?? ""); setEditing(true); }}>{mine ? "芯を直す" : core ? "この作品の芯を書く" : "芯を書く"}</ActionButton>
       )}

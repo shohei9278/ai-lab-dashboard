@@ -1,6 +1,6 @@
 import { isObj, isStr } from "./ai";
 import { db, getSettings, type ProjectRow } from "./db";
-import { hitCoreLine, hitCoreWaiting, hitLesson, seriesChain, startedFalling } from "./hitSeries";
+import { coreRoot, hitCoreLine, hitCoreWaiting, hitLesson, startedFalling } from "./hitSeries";
 import { checkRule, pendingCheck, saveCheck, type ImproveCheck } from "./improveCheck";
 import { fromDbTime } from "./publishSchedule";
 import { getProject, logEvent } from "./loop";
@@ -93,7 +93,8 @@ export function hitUpdateSystem(): string {
 }
 
 export function hitUpdateUser(p: ProjectRow, due: HitUpdateDue): string {
-  const lesson = hitLesson([p.id, seriesChain(p.id).root]);
+  // 芯を分けた作品は、分けた作品までの教訓を使う（元の当たりの教訓は、遊び方が違うので渡さない。coreRoot）
+  const lesson = hitLesson([p.id, coreRoot(p.id)]);
   const core = hitCoreLine(p.id);
   const past = pastHitUpdates(p.id);
   return `ツール名: ${p.title}\n対象: ${p.target}\n中身: ${p.solution}${core ? `\n${core}` : ""}${lesson ? `\nなぜ当たったか（教訓）: ${lesson}` : ""}\n今回考えるきっかけ: ${due.why}\n前に頼んだ大きめの更新: ${past.length ? past.join(" / ") : "まだない"}\n\n${outsideText(p.id, HIT_UPDATE_SCENE, { voices: 20, comments: 10 })}`;
