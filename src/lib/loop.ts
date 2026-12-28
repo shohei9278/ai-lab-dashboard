@@ -4638,12 +4638,12 @@ export const isSpreadFirst = (p: Pick<ProjectRow, "aim" | "published_at" | "publ
 // 見回り（publishScheduledDue）と同じく、AI が時刻を決めた「広がる」の初めての公開にだけ枠を当てる（運営者が時刻を決めた予約は動かさないが、数えには入れる）
 // 見回りと同じ順に、いちばん早い見込みの予約から1件ずつ見る。AI の予約を回したら、回した先の時刻で並べ直す
 // （回した先より前に、運営者が時刻を決めた「広がる」の初めての公開があれば、そちらが先に出て枠を使う。PR #479 の ai-review の指摘）
-export type ExpectedPublish = { id: number; title: string; at: number; booked: number; why: string | null };
+export type ExpectedPublish = { id: number; title: string; at: number; booked: number; why: string | null; reason?: string | null };
 export function expectedPublishes(): ExpectedPublish[] {
   const rows = db().prepare("SELECT id, title, aim, published_at, public_slug, publish_at, publish_at_by, publish_at_reason FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0 ORDER BY publish_at, id").all() as
     (Pick<ProjectRow, "id" | "title" | "aim" | "published_at" | "public_slug" | "publish_at_by" | "publish_at_reason"> & { publish_at: string })[];
   const queue = rows.map((r) => ({
-    r, booked: fromDbTime(r.publish_at), at: fromDbTime(r.publish_at), why: null as string | null,
+    r, booked: fromDbTime(r.publish_at), at: fromDbTime(r.publish_at), why: null as string | null, reason: r.publish_at_reason,
     slotted: aiTimedReservation(r.publish_at_by, r.publish_at_reason) && isSpreadFirst(r),
     waiting: !!r.publish_at_reason?.startsWith(PUBLISH_SLOT_WAIT),
   }));
@@ -4661,15 +4661,50 @@ export function expectedPublishes(): ExpectedPublish[] {
         const m = slotMove(slot, q.at, q.r.publish_at_reason);
         q.at = Math.max(m.at, q.at + 60_000);
         q.why = m.why;
+        q.reason = m.reason;
         q.waiting = true;
         continue;
       }
     }
     queue.shift();
     if (isSpreadFirst(q.r) && (!last || jstDayOf(q.at) > last.day)) last = { id: q.r.id, day: jstDayOf(q.at) };
-    out.push({ id: q.r.id, title: q.r.title, at: q.at, booked: q.booked, why: q.why });
+    out.push({ id: q.r.id, title: q.r.title, at: q.at, booked: q.booked, why: q.why, reason: q.reason });
   }
   return out;
+}
+
+// 公開の枠が重なった予約を、見回りのたびに、実際に出る日へ先に動かす（12/29 に運営者が決めた。#127 が元の作品の落ち始めで12/29 19時に前倒しされ、
+// 先に予約していた #126 と同じ19時に並んだ。公開の時刻には1日1件にそろうが、それまで予約の画面では重なったまま見えていた）
+// 見込みの計算（expectedPublishes）と同じ順・同じ決まりで、AI が時刻を決めた「広がる」の初めての公開だけを動かす。運営者が時刻を決めた予約は動かさない
+// 当たりの次の作品の公開待ち（7日目まで、元の作品が落ち始めるのを待つ予約）は、落ち始めの見張りが理由の印で見るので、ここでは動かさない（時刻が来てから見回りが回す）
+// 回した先がもう過ぎている時刻なら動かさない（その時刻の見回りに任せる）。動かした数を返す
+export function rebalancePublishSlots(now = Date.now()): number {
+  if (getSettings().killSwitch) return 0;
+  // 読む・見込みを出す・書き換えるまでを1つのトランザクションにする（あいだで先の予約が取り消されて、後ろの予約だけが古い見込みで回らないように。手元のレビューの指摘）
+  const moved = db().transaction(() => {
+    const rows = new Map((db().prepare("SELECT id, aim, published_at, public_slug, publish_at, publish_at_by, publish_at_reason FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0").all() as
+      (Pick<ProjectRow, "id" | "aim" | "published_at" | "public_slug" | "publish_at_by" | "publish_at_reason"> & { publish_at: string })[]).map((r) => [r.id, r]));
+    const plan = expectedPublishes();
+    const out: { id: number; line: string; event: string }[] = [];
+    for (const x of plan) {
+      const r = rows.get(x.id);
+      if (!r || x.at === x.booked || x.at <= now || !x.reason) continue;
+      if (!aiTimedReservation(r.publish_at_by, r.publish_at_reason) || !isSpreadFirst(r) || r.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) continue;
+      if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ? AND publish_at_by IS ? AND publish_at_reason IS ?")
+        .run(toDbTime(x.at), x.reason, x.id, r.publish_at, r.publish_at_by, r.publish_at_reason).changes) continue;
+      out.push({
+        id: x.id,
+        line: `${projectTitle(x.id)}${jstLabel(x.booked)} → ${jstLabel(x.at)}`,
+        // 先に枠を使う作品は、見込みの計算が回したときの理由（why の「前の公開: #番号」）で示す（予約の日付から探すと、まだ回っていない予約を見落とすため。手元のレビューの指摘）
+        event: `公開の時刻: ${jstLabel(x.booked)}は先に出る予約で1日1件の枠が埋まるので、${jstLabel(x.at)}に回しました（${x.why ?? "1日1件の枠"}）`,
+      });
+    }
+    return out;
+  }).immediate();
+  // 記録と知らせは、書き換えが確定してから（記録は画面への知らせも送るため）
+  for (const m of moved) logEvent(m.id, "system", "publish-time", m.event);
+  if (moved.length) notifyHuman(`公開の予約が重なったので、後ろに回しました: ${moved.map((m) => m.line).join(" / ")}`.slice(0, 400));
+  return moved.length;
 }
 // 枠に入らなかった予約の、振り替え先の時刻と、保存する理由（時刻を決めたとき・見回り で同じ決まりにする。PR #478 の ai-review の指摘）
 // 出してよい日の19時。先に枠を待っている予約があれば、そのいちばん遅い予約の次の日の19時（1日1件なので、待っている予約がそれぞれ1日を使う。12/23 に19時にそろえた）
