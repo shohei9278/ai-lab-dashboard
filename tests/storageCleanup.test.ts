@@ -171,6 +171,18 @@ test("片付け: 投稿の時点で投稿文のあった動画は、それより
   assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-1.mp4`)), false);
 });
 
+test("片付け: 投稿の時点で使えた動画は、公開前の版の動画も含めて、投稿から POSTED_KEEP_DAYS 日は残す", () => {
+  clear();
+  const vdir = dataDir("videos");
+  const pid = addProject(3, 2);
+  addVideo(pid, 1, 2, now - 4 * 86_400_000);
+  addVideo(pid, 2, 3, now - 3 * 86_400_000);
+  addVideoPost(pid, now - 20 * 3_600_000);
+  addVideo(pid, 3, 2, now - 10 * 3_600_000);
+  cleanupStorage(now);
+  for (const n of [1, 2, 3]) assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-${n}.mp4`)), true, `play-${pid}-${n}`);
+});
+
 test("片付け: 残さない動画は FRESH_HOURS 時間たったら消す（KEEP_DAYS 日を待たない）。新しいものには触らない", () => {
   clear();
   const vdir = dataDir("videos");

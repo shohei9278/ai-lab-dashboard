@@ -38,15 +38,14 @@ function oldFiles(dir: string, limitOf: (file: string) => number | null): { file
   });
 }
 
-// その動画を作ったあとに、その作品を動画付きで投稿した、いちばん新しい時刻（ミリ秒。なければ null）
+// その動画を作ったあとに、その作品を動画付きで投稿したか
 // どの動画を付けたかは記録していないので、動画を作ったあとの動画付きの投稿は、その動画か、それより新しい動画を付けたとみなす
-function postedAfter(projectId: number, file: string): number | null {
-  const at = db().prepare(`SELECT MAX(s.posted_at) FROM sns_posts s JOIN play_videos v ON v.project_id = s.project_id AND v.file = ?
-    WHERE s.project_id = ? AND s.status = 'posted' AND s.media = 'video' AND s.posted_at IS NOT NULL AND s.posted_at >= v.at`).pluck().get(file, projectId) as string | null;
-  return at ? Date.parse(`${at.replace(" ", "T")}Z`) : null;
+function postedAfter(projectId: number, file: string): boolean {
+  return !!db().prepare(`SELECT 1 FROM sns_posts s JOIN play_videos v ON v.project_id = s.project_id AND v.file = ?
+    WHERE s.project_id = ? AND s.status = 'posted' AND s.media = 'video' AND s.posted_at IS NOT NULL AND s.posted_at >= v.at LIMIT 1`).get(file, projectId);
 }
 
-// 残す動画（各作品の、投稿に使う1本と、ファイルが残っているうちで最新の使える1本。動画付きで投稿して POSTED_KEEP_DAYS 日たったものは残さない。それぞれの写真も）
+// 残す動画（各作品の、まだ投稿していない「投稿に使う1本」と「ファイルが残っているうちで最新の使える1本」・投稿から POSTED_KEEP_DAYS 日以内の動画・見本の1本。それぞれの写真も）
 // 最新の行のファイルが消えていたら、その前の行を見る（でないと、使える動画を全部消してしまう）
 export function keptVideos(now = Date.now()): Set<string> {
   const keep = new Set<string>();
@@ -59,22 +58,16 @@ export function keptVideos(now = Date.now()): Set<string> {
   const ids = db().prepare("SELECT DISTINCT project_id FROM play_videos").pluck().all() as number[];
   for (const id of ids) {
     const latest = (db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").pluck().all(id) as string[]).find(playVideoExists);
-    for (const f of [promoVideo(id)?.file ?? null, latest ?? null]) {
-      if (!f) continue;
-      const posted = postedAfter(id, f);
-      if (posted === null || posted >= postedLimit) add(f);
-    }
+    // まだ動画付きで投稿していないものだけ（投稿したものは、下の「投稿から POSTED_KEEP_DAYS 日」で残す）
+    for (const f of [promoVideo(id)?.file ?? null, latest ?? null]) if (f && !postedAfter(id, f)) add(f);
   }
   // POSTED_KEEP_DAYS 日以内の動画付きの投稿に使った動画も残す。投稿のあとに録り直して、上の2本から外れても消さない
-  // どれを付けたかは記録していないので、投稿の時点で使えた動画のうち、いちばん新しい動画・投稿文のあるいちばん新しい動画（promoVideo は投稿文のないものを使わない）・ルーティンの動画（投稿はこれを先に使う）を残す
+  // どれを付けたかは記録していないので、投稿の時点で使えた動画（確かめを通り、ファイルが残っているもの）は、版を問わずすべて残す（毎日の片付けで減るので、数本だけ）
   const recentPosts = db().prepare(`SELECT project_id, posted_at FROM sns_posts WHERE status = 'posted' AND media = 'video' AND posted_at IS NOT NULL AND posted_at >= ?`)
     .all(new Date(postedLimit).toISOString().slice(0, 19).replace("T", " ")) as { project_id: number; posted_at: string }[];
   for (const r of recentPosts) {
-    const rows = db().prepare("SELECT file, source, caption FROM play_videos WHERE project_id = ? AND ok = 1 AND at <= ? ORDER BY id DESC").all(r.project_id, r.posted_at) as { file: string; source: string | null; caption: string }[];
-    const usable = rows.filter((x) => playVideoExists(x.file));
-    add(usable[0]?.file);
-    add(usable.find((x) => x.caption?.trim())?.file);
-    add(usable.find((x) => x.source === "routine")?.file);
+    const files = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND ok = 1 AND at <= ?").pluck().all(r.project_id, r.posted_at) as string[];
+    for (const f of files) if (playVideoExists(f)) add(f);
   }
   // 当たりの作品（当たりの印か「続ける」）と、当たりかをまだ判定していない「広がる」の作品は、見本に使う1本を残す
   // （判定の前に消すと、当たりになったときに見本に入れる動画がない）。選び方は gameRefs.ts の自分たちの当たりと同じ refPlayVideo
