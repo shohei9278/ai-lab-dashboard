@@ -11,7 +11,7 @@ export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
   const { run, busy, error } = useLoopAction();
   const [editing, setEditing] = useState<number | null>(null);
   const [day, setDay] = useState("");
-  // 日付欄の初期値は予約の日（見込みの日ではない）。そのまま押すと、いまの予約と同じ日時としてサーバーが断り、自動の予約を固定しない（手元のレビューの指摘）
+  // 日付欄の初期値は画面を作ったときの予約の日（見込みの日ではない）。日付を変えるまで「この日にする」は押せない。開いたあとに見回りが予約を回していても、元の日へ戻して固定しない。サーバーも、いまの予約と同じ日なら断る（手元のレビューの指摘）
   return (
     <section className="card space-y-2 p-4">
       <h2 className="font-bold">公開の予定</h2>
@@ -43,7 +43,7 @@ export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
             {editing === r.id && (
               <div className="flex flex-wrap items-center gap-2">
                 <input type="date" value={day} onChange={(e) => setDay(e.target.value)} className="rounded border border-line bg-surface px-2 py-1 text-sm" aria-label={`#${r.id} の公開の日`} />
-                <ActionButton variant="primary" disabled={!!busy || !day} onClick={async () => { if (await run("日付を変えています…", { action: "publish-move", projectId: r.id, day })) setEditing(null); }}>この日にする</ActionButton>
+                <ActionButton variant="primary" disabled={!!busy || !day || day === r.bookedDay} onClick={async () => { if (await run("日付を変えています…", { action: "publish-move", projectId: r.id, day })) setEditing(null); }}>この日にする</ActionButton>
               </div>
             )}
           </li>
