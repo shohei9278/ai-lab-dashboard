@@ -188,6 +188,11 @@ export const playShotPath = (file: string): string | null => {
   const v = playVideoPath(file);
   return v ? v.replace(/\.mp4$/, ".jpg") : null;
 };
+// 動画のファイルが残っているか（片付けで消したあとも、行は残る。storageCleanup.ts）
+export const playVideoExists = (file: string): boolean => {
+  const p = playVideoPath(file);
+  return p !== null && fs.existsSync(p);
+};
 const removePlayFiles = (file: string) => {
   for (const f of [playVideoPath(file), playShotPath(file)]) if (f) fs.rmSync(f, { force: true });
 };

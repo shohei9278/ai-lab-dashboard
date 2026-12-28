@@ -4,7 +4,7 @@ import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useRef, useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
-export type PlayVideoView = { id: number; at: string; version: number; file: string; hook: string; caption: string; ok: boolean; issues: string[] };
+export type PlayVideoView = { id: number; at: string; version: number; file: string; hook: string; caption: string; ok: boolean; issues: string[]; gone?: boolean };
 
 // 投稿先（growth.ts の SNS_PLATFORMS のうち、動画を載せる所）
 const VIDEO_PLATFORMS: Record<string, string> = { x: "X", threads: "Threads", bluesky: "Bluesky", instagram: "Instagram", other: "その他" };
@@ -84,7 +84,11 @@ export function PlayVideos({ projectId, videos }: { projectId: number; videos: P
           <ul className="grid gap-4 sm:grid-cols-2">
             {(tab === "latest" ? videos.slice(0, 1) : videos.slice(1)).map((v) => (
               <li key={v.id} className="space-y-2">
-                <video src={`/api/videos/${v.file}`} controls playsInline preload="metadata" className="w-full max-w-[240px] rounded-lg border border-line bg-black" />
+                {v.gone ? (
+                  <p className="rounded-lg bg-surface-2 p-2 text-xs text-muted">動画のファイルは片付けで消しました（投稿のあと・作り直す前の版の動画は、置き場を空けるために消します）</p>
+                ) : (
+                  <video src={`/api/videos/${v.file}`} controls playsInline preload="metadata" className="w-full max-w-[240px] rounded-lg border border-line bg-black" />
+                )}
                 <div className="text-sm font-medium">{v.hook}</div>
                 <div className="text-xs text-muted">第{v.version}版・{v.at}</div>
                 {!v.ok && v.issues.length > 0 && (
@@ -94,8 +98,8 @@ export function PlayVideos({ projectId, videos }: { projectId: number; videos: P
                 )}
                 {v.caption && <p className="whitespace-pre-wrap rounded-lg bg-surface-2 p-2 text-xs">{v.caption}</p>}
                 <div className="flex flex-wrap gap-2">
-                  <a href={`/api/videos/${v.file}`} download={v.file} data-demo-ok className="rounded-lg border border-line px-3 py-1.5 text-sm">動画を保存</a>
-                  {v.caption && (
+                  {!v.gone && <a href={`/api/videos/${v.file}`} download={v.file} data-demo-ok className="rounded-lg border border-line px-3 py-1.5 text-sm">動画を保存</a>}
+                  {v.caption && !v.gone && (
                     <>
                       <select value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="投稿先" className="rounded-lg border border-line bg-surface px-2 py-1 text-sm">
                         {Object.entries(VIDEO_PLATFORMS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
