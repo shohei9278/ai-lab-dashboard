@@ -4942,6 +4942,8 @@ export function movePublish(projectId: number, day: unknown, now = Date.now()): 
     const c = checkHumanPublishAt(`${day} ${hm}`, now);
     if ("error" in c) throw new Error(c.error);
     if ("now" in c) throw new Error("今すぐ公開するなら、案件の画面の「今すぐ公開する」を使ってください");
+    // いまの予約と同じ日時なら、何も変えない（日付を変えずに押しただけで、自動の予約が固定されないように。手元のレビューの指摘）
+    if (c.at === fromDbTime(p.publish_at)) throw new Error("いまの予約と同じ日時です。別の日を選んでください");
     fixPublish(projectId, c.at, "運営者が公開の日を選んだ");
     if (spread) assertNoFixedSpreadClash([projectId]);
     return c.at;

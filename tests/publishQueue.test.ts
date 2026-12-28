@@ -165,3 +165,10 @@ test("今日の19時を過ぎたあとに残る予約は open19 が false（画�
   // サーバーも断る（相手の日の19時にそろえると、時刻が過ぎるため）
   assert.throws(() => swapPublish(next, "earlier", late, now));
 });
+
+test("日付を選ぶ: いまの予約と同じ日時なら断り、自動の予約のまま（手元のレビューの指摘）", () => {
+  const { d1, fell, now } = setup();
+  assert.throws(() => movePublish(fell, d1, now), /いまの予約と同じ日時です/);
+  assert.notEqual(getProject(fell)!.publish_at_by, "human");
+  assert.deepEqual(ids(now)[0], [fell, jst(d1, "19:00"), false]);
+});
