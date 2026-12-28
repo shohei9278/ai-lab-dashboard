@@ -138,7 +138,9 @@ test("重なった予約は、見回りが先に実際に出る日へ回す。�
   assert.equal(getProject(hold)!.publish_at, toDbTime(jst(d1, "19:00")));
   const ev = db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-time'").pluck().all(normal) as string[];
   assert.equal(ev.length, 1);
-  assert.match(ev[0], new RegExp(`#${fell} が先に枠を使う`));
+  assert.match(ev[0], /先に出る予約で1日1件の枠が埋まるので/);
+  // 回した先の日の前の日に出る作品（公開待ちの予約が見込みで使う日）を、理由に出す
+  assert.match(ev[0], new RegExp(`前の公開: #${hold} の`));
   // 見込みは、動かしたあとの予約と同じ
   assert.deepEqual(expectedPublishes().filter((x) => x.id === normal).map((x) => [x.at, x.booked]), [[jst(d4, "19:00"), jst(d4, "19:00")]]);
   // もう一度見回っても、動かさない（毎回、記録や知らせを積まない）

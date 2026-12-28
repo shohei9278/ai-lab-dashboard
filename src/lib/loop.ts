@@ -4689,12 +4689,11 @@ export function rebalancePublishSlots(now = Date.now()): number {
       if (!aiTimedReservation(r.publish_at_by, r.publish_at_reason) || !isSpreadFirst(r) || r.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) continue;
       if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ? AND publish_at_by IS ? AND publish_at_reason IS ?")
         .run(toDbTime(x.at), x.reason, x.id, r.publish_at, r.publish_at_by, r.publish_at_reason).changes) continue;
-      // その日の枠を使う予約（先に出る作品）
-      const owner = plan.find((o) => o.id !== x.id && jstDayOf(o.at) === jstDayOf(x.booked) && rows.get(o.id) && isSpreadFirst(rows.get(o.id)!));
       out.push({
         id: x.id,
         line: `${projectTitle(x.id)}${jstLabel(x.booked)} → ${jstLabel(x.at)}`,
-        event: `公開の時刻: ${jstLabel(x.booked)}は${owner ? ` #${owner.id} が先に枠を使う` : "ほかの予約が先に枠を使う"}ので、${jstLabel(x.at)}に回しました（${x.why ?? "1日1件の枠"}）`,
+        // 先に枠を使う作品は、見込みの計算が回したときの理由（why の「前の公開: #番号」）で示す（予約の日付から探すと、まだ回っていない予約を見落とすため。手元のレビューの指摘）
+        event: `公開の時刻: ${jstLabel(x.booked)}は先に出る予約で1日1件の枠が埋まるので、${jstLabel(x.at)}に回しました（${x.why ?? "1日1件の枠"}）`,
       });
     }
     return out;
