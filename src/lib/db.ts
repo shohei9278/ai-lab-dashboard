@@ -1216,6 +1216,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["design_jobs", "auto", "INTEGER NOT NULL DEFAULT 0"],
   ["design_jobs", "look", "TEXT"],
   ["design_jobs", "snapshot", "TEXT"], // review: 見直しを頼んだときの設計書と売りの瞬間（JSON。見直す間に設計書が書き直されても、作った版の設計書で照らす） // review: 見直しを頼んだときに残っていた見た目の指摘（JSON の配列。公開の判断にそのまま渡す） // review: 見直しのあと、全自動の公開に進めてよい版か（prepareLp の auto）
+  ["design_jobs", "mock", "INTEGER NOT NULL DEFAULT 0"], // 1 = 作り込む前のモックの対象（頼む前に決める。対象ならモックを書かせ、受け取ったらモックの判断待ちにする。mockStage.ts）
   ["select_jobs", "finish_at", "INTEGER NOT NULL DEFAULT 0"],
   ["select_jobs", "finish_key", "TEXT"], // 案件にしている処理の札（拾うたびに作る） // 案件にし始めた時刻（ミリ秒。finishing の間）
   ["projects", "select_notes", "TEXT"], // 案を選ぶルーティンが見つけたこと・直したこと・作る前に確かめること（設計書の材料に渡す。selectRoutine.ts）
@@ -1434,6 +1435,8 @@ export type Settings = {
   // 開発待ちのじっくり案件を、クラウドの Claude Code（ルーティン）に自動で頼むか・同時に頼む数・1日（24時間）に頼む数（toolRoutine.ts）
   // ルーティンはサブスクの使用量で動くので、頼む数は運営者が設定で決める（運営者が決めた）
   toolRoutineAuto: boolean;
+  // 作り込む前にモックを挟むか（新作の「広がる」のゲームの設計書に、モックを書かせ、運営者が遊んで決めるまで作り込まない。12/28 に運営者が決めた。mockStage.ts）
+  mockStage: boolean;
   toolRoutineConcurrent: number;
   toolRoutinePerDay: number;
   toolRoutineFixHeld: boolean;
@@ -1605,6 +1608,7 @@ const DEFAULTS: Settings = {
   deepPerWeek: 3,
   deepDevWaitMax: 3, // 11/28 に2から3にした（ツールを全部じっくり案件として作り、通常案件の開発待ちも数えるようにしたため。運営者が決めた）
   toolRoutineAuto: true,
+  mockStage: true,
   toolRoutineConcurrent: 1,
   toolRoutinePerDay: 6, // 11/28 に3から6にした（通常案件の新しいツールも全部ルーティンが作り、ルーティンが作ったツールの直しも頼むようにしたため。運営者が決めた）
   toolRoutineFixHeld: true,
@@ -1630,7 +1634,7 @@ const DEFAULTS: Settings = {
 };
 
 const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "lastItchRead", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
-const BOOL_KEYS = new Set(["assetImagesAuto", "promoLaunchOnly", "viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
+const BOOL_KEYS = new Set(["assetImagesAuto", "promoLaunchOnly", "viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "mockStage", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {
   const rows = db().prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
@@ -1836,4 +1840,4 @@ export type LessonRow = { id: number; at: string; project_id: number | null; tex
 
 // 案件の段階: アイデア → LP作成 → 集客中 → 判断待ち → 継続 / 撤退（却下はアイデア段階で止めたもの）
 export type Stage = "idea" | "lp" | "live" | "hold" | "deciding" | "continued" | "killed" | "rejected" | "hall"; // hold = 公開は続けるが、宣伝・判断・改善を止めている / hall = 殿堂入り（落ちた当たり。公開は残し、判断・改善・更新を止める。hallOfFame.ts）
-export type ApprovalKind = "idea" | "publish" | "decision" | "data" | "dev" | "core"; // data = じっくり案件のデータの確認 / dev = じっくり案件のツールを Claude Code で作る（開発待ち） / core = AI が書いた当たりの芯の確認（loop.ts の askHitCore）
+export type ApprovalKind = "idea" | "publish" | "decision" | "data" | "dev" | "core" | "mock"; // data = じっくり案件のデータの確認 / dev = じっくり案件のツールを Claude Code で作る（開発待ち） / core = AI が書いた当たりの芯の確認（loop.ts の askHitCore） / mock = 作り込む前のモックを遊んで決める（mockStage.ts）

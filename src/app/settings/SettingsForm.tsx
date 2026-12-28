@@ -192,6 +192,13 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
             </span>
           </label>
           <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={v.mockStage} onChange={(e) => set("mockStage", e.target.checked)} />
+            <span>
+              作り込む前にモックを挟む
+              <span className="block text-xs text-muted">新作の「広がる」のゲームは、設計書のルーティンが設計書と一緒に、遊びの芯だけを動かすモックを書きます。判断待ちでモックを遊んで「作り込む・直してもう一度・見送り」を決めるまで、ツールを作るルーティンには頼みません。データの道具と、公開したあとの直しには挟みません。</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={v.toolRoutineFixHeld} onChange={(e) => set("toolRoutineFixHeld", e.target.checked)} />
             <span>
               公開の前のチェックで止まったツールを、ルーティンに直してもらう

@@ -14,6 +14,7 @@ export const WAIT_LABEL: Record<ApprovalKind, { title: string; action: string }>
   data: { title: "じっくり案件のデータ", action: "データが正しいか確かめる" },
   dev: { title: "じっくり案件の開発", action: "Claude Code で作って、ツールを入れる" },
   core: { title: "当たった芯の確認", action: "AI が書いた芯が合っているか確かめる" },
+  mock: { title: "作り込む前のモック", action: "モックを遊んで、作り込むか決める" },
 };
 
 export type WaitItem = {

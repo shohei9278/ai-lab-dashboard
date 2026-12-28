@@ -11,10 +11,11 @@ import { fixInstruction, pageOnlyIssues } from "@/lib/fixText";
 import { hasUnpublishedVersion, versionLabel } from "@/lib/versionLabel";
 import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
 import { SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR } from "@/lib/publishSchedule";
+import type { MockView } from "@/lib/mockStage";
 
 export type ApprovalView = {
   id: number;
-  kind: "idea" | "publish" | "decision" | "data" | "dev" | "core";
+  kind: "idea" | "publish" | "decision" | "data" | "dev" | "core" | "mock";
   proposal: string;
   reason: string;
   createdAt: string;
@@ -46,6 +47,8 @@ export type ApprovalView = {
   funCheck?: { moment: string | null };
   // AI が書いた当たりの芯の確認（loop.ts の askHitCore）。text: 芯の文 / lesson: 当たった理由の教訓
   core?: { text: string; lesson: string | null; max: number };
+  // 作り込む前のモック（mockStage.ts）。design は運営者にだけ入る。rounds: 「直してもう一度」を送った回数（max まで）
+  mock?: MockView;
   // 当たりの次の作品の初めての公開なら、元の作品の番号（承認しても、元が落ち始めた夜まで待つ）
   nextWorkOf?: number;
   // シリーズの作品の公開のとき、その元の当たり（見送るときに、シリーズを打ち切れる）
@@ -74,6 +77,7 @@ const KIND = {
   stop: { label: "下調べで止めた案", approve: "このまま作る", after: "承認すると、止めずに設計書を書きます。修正を指示すると、指示に沿って設計書を書きます（アイデアも合わせて直します）。却下すると見送ります。", busy: "処理しています…" },
   data: { label: "データの確認", approve: "このデータで作る", after: "承認すると、AIがこのデータを使ってツールを作ります（そのあと、公開の承認があります）。修正を指示すると、データを作り直します。", busy: "AIがツールを作っています…" },
   dev: { label: "開発（Claude Code）", approve: "", after: "依頼文を Claude Code に貼って作り、できたツールのHTMLを入れると、チェック・動作の確かめ・紹介ページづくりをして、公開の判断待ちに出します。修正を指示すると、AIが設計書を直します（指示でツールの中身が変わるときは、案件の解決策・名前なども合わせて直します）。", busy: "処理しています…" },
+  mock: { label: "作り込む前のモック", approve: "作り込む", after: "作り込むと、ツールを作るルーティンが本番のツールを作ります（モックは確かめ済みの部品として渡します）。直してもう一度を指示すると、設計書のルーティンが設計書とモックを書き直し、またここに出ます。却下すると見送ります。", busy: "処理しています…" },
   core: { label: "当たった芯の確認", approve: "この芯で進める", after: "承認すると、この芯でシリーズ・学んだ新作・大きめの更新の案を考えます。言い直すと、書いた文がそのまま芯になります。却下すると、芯なしで進めます。確かめるまで、この作品の次の作品と更新の案は考えません。", busy: "処理しています…" },
   publish: { label: "公開", approve: "公開して集客を始める", after: "承認すると公開されて「集客中」になります（広告の出稿は手動）。", busy: "処理しています…" },
   decision: {
@@ -153,6 +157,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         </dl>
       )}
       {a.kind === "data" && a.data && <DataCheck d={a.data} approvalId={a.id} />}
+      {a.kind === "mock" && a.mock && <MockBox m={a.mock} approvalId={a.id} />}
       {a.kind === "dev" && a.dev && <DevBox d={a.dev} approvalId={a.id} projectId={a.project.id} />}
 
       {a.kind === "publish" && (
@@ -266,7 +271,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
           rows={4}
           maxLength={a.core ? a.core.max : INSTRUCTION_MAX}
           aria-label={a.core ? "芯の文" : undefined}
-          placeholder={a.core ? `芯の文（${a.core.max}文字まで。この文がそのまま芯になります）` : "例: ターゲットを個人ではなく小さな会社に変えて"}
+          placeholder={a.core ? `芯の文（${a.core.max}文字まで。この文がそのまま芯になります）` : a.mock ? "例: 傾ける操作を足して、傾けるほど重いのを巻けるが、こぼしやすくする" : "例: ターゲットを個人ではなく小さな会社に変えて"}
           className="w-full rounded-lg border border-line bg-surface p-2 text-sm"
         />
       )}
@@ -350,7 +355,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         ) : revising ? (
           <>
             <ActionButton variant="primary" disabled={!!busy || !comment.trim()} onClick={() => send("revise", a.core ? "芯を書き換えています…" : "AIが指示を反映しています…")}>
-              {a.core ? "この文を芯にする" : "指示を送ってAIに作り直させる"}
+              {a.core ? "この文を芯にする" : a.mock ? "指示を送って、設計書とモックを書き直させる" : "指示を送ってAIに作り直させる"}
             </ActionButton>
             <ActionButton disabled={!!busy} onClick={() => setRevising(false)}>やめる</ActionButton>
           </>
@@ -361,15 +366,60 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
                 ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && spreadFirst ? `承認して、${SPREAD_PUBLISH_HOUR}時に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
               </ActionButton>
             )}
-            <ActionButton disabled={!!busy} onClick={() => { if (a.core && !comment) setComment(a.core.text); setRevising(true); }}>{a.core ? "芯を言い直す" : "修正を指示"}</ActionButton>
+            {!(a.mock && a.mock.rounds >= a.mock.max) && (
+              <ActionButton disabled={!!busy} onClick={() => { if (a.core && !comment) setComment(a.core.text); setRevising(true); }}>{a.core ? "芯を言い直す" : a.mock ? `直してもう一度（あと${a.mock.max - a.mock.rounds}回）` : "修正を指示"}</ActionButton>
+            )}
             <ActionButton variant="danger" disabled={!!busy} onClick={() => setRejecting(true)}>
-              {a.kind === "decision" ? "採用せず集客を続ける" : "却下"}
+              {a.kind === "decision" ? "採用せず集客を続ける" : a.kind === "mock" ? "見送る" : "却下"}
             </ActionButton>
           </>
         )}
       </div>
       <BusyNote busy={busy} error={error} />
     </article>
+  );
+}
+
+// 作り込む前のモック: 遊ぶ枠・確かめてほしいこと・似たゲーム・見た目で当たる型の注意書き・設計書（運営者だけ）
+// モックは作る側が書いた HTML なので、ダッシュボードと別の場所として動かす（/api/mock/[id] が CSP の sandbox を付けて返す。iframe も sandbox）
+function MockBox({ m, approvalId }: { m: NonNullable<ApprovalView["mock"]>; approvalId: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="space-y-3">
+      {m.look && (
+        <p className="rounded-lg border border-line bg-surface-2 p-2 text-xs" role="note">
+          見た目で当たる型です（{m.look}）。モックでは操作と芯だけを見てください。見た目は、作り込んだあとの確かめで見ます。
+        </p>
+      )}
+      {m.hasMock ? (
+        m.design !== null ? (
+          <iframe src={`/api/mock/${approvalId}`} sandbox="allow-scripts" title="モック" className="h-[640px] w-full max-w-[400px] rounded-lg border border-line bg-white" />
+        ) : (
+          <p className="text-xs text-muted">モックは運営者だけが遊べます。</p>
+        )
+      ) : (
+        <p className="text-xs" style={{ color: "var(--warning)" }}>モックはありません（クラウドの Claude Code で書けず、設計書だけを API の AI が書きました）。</p>
+      )}
+      {m.checks.length > 0 && (
+        <div>
+          <div className="text-xs text-muted">このモックで確かめてほしいこと</div>
+          <ul className="list-disc pl-5 text-sm">{m.checks.map((c, i) => <li key={i}>{c}</li>)}</ul>
+        </div>
+      )}
+      {m.similar && (
+        <div>
+          <div className="text-xs text-muted">似たゲーム（設計書のルーティンが調べた結果）</div>
+          <p className="whitespace-pre-wrap text-sm text-ink-2">{m.similar}</p>
+        </div>
+      )}
+      {m.design !== null && (
+        <div>
+          <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="text-xs text-accent underline">{open ? "設計書を閉じる" : "設計書を読む"}</button>
+          {open && <pre className="mt-1 max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2 p-2 text-xs">{m.design}</pre>}
+        </div>
+      )}
+      {m.rounds >= m.max && <p className="text-xs text-muted">直しは{m.max}回使いました。作り込むか見送るかを選んでください。</p>}
+    </div>
   );
 }
 
