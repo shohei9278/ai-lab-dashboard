@@ -13,9 +13,9 @@ const reset = () => {
   try { for (const t of ["metrics", "events", "approvals", "sns_posts", "projects"]) db().prepare(`DELETE FROM ${t}`).run(); } finally { db().pragma("foreign_keys = ON"); }
 };
 const jst = (day: string, hm: string) => Date.parse(`${day}T${hm}:00+09:00`);
-const add = (o: { publishedAt?: number; reason?: string } = {}) =>
-  Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at) VALUES ('遊び', 't', 'p', 's', 'h', ?, ?, 'claude', 'tool', 'auto', 'spread', ?)")
-    .run(o.reason ?? "r", o.publishedAt ? "live" : "lp", o.publishedAt ? toDbTime(o.publishedAt) : null).lastInsertRowid);
+const add = (o: { publishedAt?: number; reason?: string; aim?: string } = {}) =>
+  Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at) VALUES ('遊び', 't', 'p', 's', 'h', ?, ?, 'claude', 'tool', 'auto', ?, ?)")
+    .run(o.reason ?? "r", o.publishedAt ? "live" : "lp", o.aim ?? "spread", o.publishedAt ? toDbTime(o.publishedAt) : null).lastInsertRowid);
 const ids = (now: number) => publishQueue(now).map((x) => [x.id, x.at, x.fixed]);
 
 // #127（元が落ち始めた次の作品）・#123（運営者の予約）・#126（時刻を任せた予約）と同じ形
@@ -72,4 +72,33 @@ test("日付を選ぶ: その日の19時に動かして固定する。AI の予�
   assert.throws(() => movePublish(normal, "12/31", now), /日付が読めません/);
   assert.throws(() => movePublish(normal, addDays(today, -1), now), /過ぎています/);
   assert.throws(() => movePublish(normal, addDays(today, 400), now), /日以内にしてください/);
+});
+
+test("入れ替えは同じ種類の予約どうし: ほかのねらいの予約を飛ばし、「広がる」が19時以外の時刻で固定されない（手元のレビューの指摘）", () => {
+  const { d1, d2, d3, fell, human, normal, now } = setup();
+  // 役に立つ道具（ほかのねらい）の予約が、d2 の10時に入っている
+  const useful = add({ aim: "useful" });
+  schedulePublish(useful, jst(d2, "10:00"), "human", null);
+  // 並びは見込みの順で、ほかのねらいも混ざる
+  assert.deepEqual(publishQueue(now).map((x) => [x.id, x.spread]), [[fell, true], [useful, false], [human, true], [normal, true]]);
+  // 運営者の予約（d2 19時）を1つ前へ → ほかのねらいを飛ばして、元が落ち始めた次の作品（d1 19時）と入れ替わる
+  assert.deepEqual(swapPublish(human, "earlier", now), { other: fell });
+  assert.equal(getProject(human)!.publish_at, toDbTime(jst(d1, "19:00")));
+  assert.equal(getProject(fell)!.publish_at, toDbTime(jst(d2, "19:00")));
+  // ほかのねらいは、ほかのねらいどうしでしか入れ替えない（となりがない）
+  assert.throws(() => swapPublish(useful, "earlier", now), /これより前の予約はありません/);
+  assert.throws(() => swapPublish(useful, "later", now), /これより後の予約はありません/);
+  // 「広がる」の予約は、どれも19時のまま
+  for (const id of [fell, human, normal]) assert.match(getProject(id)!.publish_at!, / 10:00:00$/);
+  assert.equal(getProject(normal)!.publish_at, toDbTime(jst(d3, "19:00")));
+});
+
+test("入れ替えた先で、ほかの運営者の予約と同じ日になるなら断って、書き換えを戻す", () => {
+  const { d2, human, normal, now } = setup();
+  // 運営者の予約が同じ d2 にもう1件ある（前からの重なり）
+  const extra = add();
+  schedulePublish(extra, jst(d2, "19:00"), "human", null);
+  const before = [getProject(normal)!.publish_at, getProject(human)!.publish_at];
+  assert.throws(() => swapPublish(normal, "earlier", now), /を運営者が予約しています/);
+  assert.deepEqual([getProject(normal)!.publish_at, getProject(human)!.publish_at], before, "書き換えは戻る");
 });

@@ -6,7 +6,7 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
 // 公開の予定（12/29 に運営者が決めた）。これから出る予約を、実際に出る見込みの順に並べ、となりと入れ替える・日付を選ぶ
 // 並びを変えた予約は、運営者が決めた予約として固定する（見回りが元に戻さない）
-export type QueueRow = { id: number; title: string; at: string; day: string; booked: string | null; why: string | null; fixed: boolean };
+export type QueueRow = { id: number; title: string; at: string; day: string; booked: string | null; why: string | null; fixed: boolean; spread: boolean };
 export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
   const { run, busy, error } = useLoopAction();
   const [editing, setEditing] = useState<number | null>(null);
@@ -14,9 +14,13 @@ export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
   return (
     <section className="card space-y-2 p-4">
       <h2 className="font-bold">公開の予定</h2>
-      <p className="text-xs text-ink-2">実際に出る見込みの順です。「広がる」は1日1件、19時に出ます。並びを変えた予約は、あなたが決めた予約として固定し、自動では動かしません。</p>
+      <p className="text-xs text-ink-2">実際に出る見込みの順です。「広がる」は1日1件、19時に出ます。並びを変えた予約は、あなたが決めた予約として固定し、自動では動かしません。入れ替えは「広がる」の初めての公開どうし（それ以外はそれ以外どうし）です。</p>
       <ul className="divide-y divide-line">
-        {rows.map((r, i) => (
+        {rows.map((r) => {
+          // 入れ替えは、同じ種類の予約（「広がる」の初めての公開どうし・それ以外どうし）のとなりと
+          const same = rows.filter((x) => x.spread === r.spread);
+          const k = same.indexOf(r);
+          return (
           <li key={r.id} className="space-y-1 py-2">
             <div className="flex flex-wrap items-baseline gap-x-2">
               <span className="num shrink-0 text-sm font-bold">{r.at}</span>
@@ -25,8 +29,8 @@ export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
             </div>
             {r.booked && <p className="text-xs text-muted">予約は {r.booked}。{r.why ?? "1日1件の枠"}のため、この日に回る見込み</p>}
             <div className="flex flex-wrap gap-2">
-              <ActionButton disabled={!!busy || i === 0} onClick={() => { setEditing(null); void run("入れ替えています…", { action: "publish-swap", projectId: r.id, dir: "earlier" }); }}>1つ前へ</ActionButton>
-              <ActionButton disabled={!!busy || i === rows.length - 1} onClick={() => { setEditing(null); void run("入れ替えています…", { action: "publish-swap", projectId: r.id, dir: "later" }); }}>1つ後へ</ActionButton>
+              <ActionButton disabled={!!busy || k === 0} onClick={() => { setEditing(null); void run("入れ替えています…", { action: "publish-swap", projectId: r.id, dir: "earlier" }); }}>1つ前へ</ActionButton>
+              <ActionButton disabled={!!busy || k === same.length - 1} onClick={() => { setEditing(null); void run("入れ替えています…", { action: "publish-swap", projectId: r.id, dir: "later" }); }}>1つ後へ</ActionButton>
               <ActionButton disabled={!!busy} onClick={() => { setEditing(editing === r.id ? null : r.id); setDay(r.day); }}>日付を選ぶ</ActionButton>
             </div>
             {editing === r.id && (
@@ -36,7 +40,8 @@ export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
               </div>
             )}
           </li>
-        ))}
+          );
+        })}
       </ul>
       <BusyNote busy={busy} error={error} />
     </section>

@@ -43,7 +43,7 @@ export default async function Home() {
   const waiting = waitingItems();
   const queue = owner ? publishQueue().map((x) => ({
     id: x.id, title: x.title, at: jstLabel(x.at), day: new Date(x.at + 9 * 3_600_000).toISOString().slice(0, 10),
-    booked: x.booked !== x.at ? jstLabel(x.booked) : null, why: x.why, fixed: x.fixed,
+    booked: x.booked !== x.at ? jstLabel(x.booked) : null, why: x.why, fixed: x.fixed, spread: x.spread,
   })) : [];
   const autoStats = autoPublishStats();
   const unseenPosts = owner ? unreviewedPostCount() : 0;
