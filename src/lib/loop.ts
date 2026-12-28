@@ -4870,6 +4870,103 @@ export async function publishScheduledNow(projectId: number, why = "運営者が
   return true;
 }
 
+// ---- 公開の予定の並びを、運営者が変える（12/29 に運営者が決めた。「こっちを先にしたい」をすぐできるように。前は予約を取り消して承認し直すしかなかった） ----
+// 並びを変えた予約は、運営者が時刻を決めた予約として固定する（見回りの rebalancePublishSlots が、元が落ち始めた次の作品を先にする決まりで元に戻さないように。運営者が決めた）
+// 並びは、実際に出る見込み（expectedPublishes）の順。これから出るもの（今より後）だけを並べる
+// open19: その日の19時がまだ先か（「広がる」どうしの入れ替えは相手の日の19時にそろえるので、過ぎた日とは入れ替えられない。画面のボタンに使う）
+export type PublishQueueItem = ExpectedPublish & { fixed: boolean; spread: boolean; open19: boolean };
+export function publishQueue(now = Date.now()): PublishQueueItem[] {
+  const by = new Map((db().prepare("SELECT id, aim, published_at, public_slug, publish_at_by, publish_at_reason FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0").all() as
+    (Pick<ProjectRow, "id" | "aim" | "published_at" | "public_slug" | "publish_at_by" | "publish_at_reason">)[]).map((r) => [r.id, r]));
+  // 予約の時刻を過ぎた予約（見回りが回すのを待っている）も外す（見込みだけが先でも、運営者が動かさない。手元のレビューの指摘）
+  return expectedPublishes().filter((x) => x.at > now && x.booked > now && by.has(x.id)).map((x) => {
+    const r = by.get(x.id)!;
+    return { ...x, fixed: !aiTimedReservation(r.publish_at_by, r.publish_at_reason), spread: isSpreadFirst(r), open19: spreadTimeOnDay(x.at) > now };
+  });
+}
+const fixPublish = (id: number, at: number, reason: string) => {
+  if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_by = 'human', publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at IS NOT NULL").run(toDbTime(at), reason.slice(0, 500), id).changes)
+    throw new Error("公開を予約している案件ではなくなりました。画面を読み直してください");
+};
+// 書き換えたあと、「広がる」の初めての公開が、同じ日のほかの運営者の予約と重なっていないか（運営者の予約は見回りが動かさないので、2本出てしまう）。重なれば断る（トランザクションの中で呼び、書き換えを戻す）
+// 時刻を過ぎて見回りが出すのを待っている予約も含めて見る（publishQueue(0) は、これから出るものに絞らない。手元のレビューの指摘）
+function assertNoFixedSpreadClash(ids: number[]) {
+  const q = publishQueue(0);
+  for (const id of ids) {
+    const me = q.find((x) => x.id === id);
+    if (!me?.spread) continue;
+    const clash = q.find((x) => x.id !== id && x.fixed && x.spread && jstDayOf(x.at) === jstDayOf(me.at));
+    if (clash) throw new Error(`${jstLabel(me.at).split(" ")[0]} は #${clash.id} を運営者が予約しています。入れ替えるなら「1つ前へ」「1つ後へ」を使ってください`);
+  }
+}
+// となりの予約と、出る日を入れ替える（dir: earlier = 1つ前へ / later = 1つ後へ）。どちらも運営者が時刻を決めた予約にする
+// となりは、同じ種類の予約（「広がる」の初めての公開どうし・それ以外どうし）から選ぶ（「広がる」が19時以外の時刻を引き継いで、ほかの予約と同じ日に固定されないように。手元のレビューの指摘）
+// expectOther: 画面で見ていた、となりの予約（必ず渡す。開いたあとに並びが変わっていたら、見ていない作品を動かさないよう断る。手元のレビューの指摘）
+export function swapPublish(projectId: number, dir: "earlier" | "later", expectOther: number, now = Date.now()): { other: number } {
+  const done = db().transaction(() => {
+    const all = publishQueue(now);
+    const self = all.find((x) => x.id === projectId);
+    if (!self) throw new Error("これから公開する予約ではありません。画面を読み直してください");
+    const q = all.filter((x) => x.spread === self.spread);
+    const i = q.findIndex((x) => x.id === projectId);
+    const j = dir === "earlier" ? i - 1 : i + 1;
+    if (j < 0 || j >= q.length) throw new Error(dir === "earlier" ? "これより前の予約はありません" : "これより後の予約はありません");
+    const a = q[i], b = q[j];
+    if (b.id !== expectOther) throw new Error("公開の予定が変わりました。画面を読み直してから、もう一度選んでください");
+    // 「広がる」の初めての公開どうしは、相手の日の19時にそろえる（19時以外の運営者の予約の時刻を引き継がないように。手元のレビューの指摘）
+    const toA = a.spread ? spreadTimeOnDay(b.at) : b.at, toB = b.spread ? spreadTimeOnDay(a.at) : a.at;
+    // 同じ日（「広がる」）・同じ時刻の予約どうしは、入れ替えても並びが変わらない（固定だけされる）ので断る
+    if (toA === toB || (a.spread && jstDayOf(a.at) === jstDayOf(b.at))) throw new Error("となりの予約と同じ日なので、入れ替えても変わりません。日付を選んでください");
+    if (toA <= now || toB <= now) throw new Error("入れ替えると、公開の時刻が過ぎてしまいます。日付を選んでください");
+    fixPublish(a.id, toA, `運営者が #${b.id} と公開の日を入れ替えた`);
+    fixPublish(b.id, toB, `運営者が #${a.id} と公開の日を入れ替えた`);
+    assertNoFixedSpreadClash([a.id, b.id]);
+    return { a, b, toA, toB };
+  }).immediate();
+  logEvent(done.a.id, "human", "publish-scheduled", `公開の日を #${done.b.id} と入れ替え、${jstLabel(done.toA)}にしました（運営者が決めた予約として固定）`);
+  logEvent(done.b.id, "human", "publish-scheduled", `公開の日を #${done.a.id} と入れ替え、${jstLabel(done.toB)}にしました（運営者が決めた予約として固定）`);
+  settlePublishPlan();
+  return { other: done.b.id };
+}
+// 公開の日を選んで動かす（day: 日本時間の "YYYY-MM-DD"）。「広がる」の初めての公開はその日の19時、ほかは今の予約と同じ時刻。運営者が時刻を決めた予約にする
+// その日にほかの運営者の予約（「広がる」の初めての公開どうし）があれば断る（2本出てしまうので、入れ替えを使ってもらう）。AI が時刻を決めた予約は、見回りが後ろへ回す
+export function movePublish(projectId: number, day: unknown, now = Date.now()): { at: number } {
+  if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("日付が読めません（2026-12-31 の形）");
+  const at = db().transaction(() => {
+    const p = getProject(projectId);
+    if (!p || p.stage !== "lp" || !p.publish_at || p.demo) throw new Error("公開を予約している案件ではありません");
+    // これから出る予約（見込みが今より後）だけを動かす。公開の時刻を過ぎて見回りが出すのを待っている予約は動かさない（入れ替えと同じ。手元のレビューの指摘）
+    if (!publishQueue(now).some((x) => x.id === projectId)) throw new Error("これから公開する予約ではありません。画面を読み直してください");
+    // いまの予約と同じ日なら、何も変えない（日付を変えずに押しただけで、自動の予約が固定されたり、19時以外の予約が19時に変わったりしないように。手元のレビューの指摘）
+    if (new Date(fromDbTime(p.publish_at) + 9 * 3_600_000).toISOString().slice(0, 10) === day) throw new Error("いまの予約と同じ日です。別の日を選んでください");
+    const spread = isSpreadFirst(p);
+    const hm = spread ? `${String(SPREAD_PUBLISH_HOUR).padStart(2, "0")}:00` : jstLabelHm(fromDbTime(p.publish_at));
+    const c = checkHumanPublishAt(`${day} ${hm}`, now);
+    if ("error" in c) throw new Error(c.error);
+    if ("now" in c) throw new Error("今すぐ公開するなら、案件の画面の「今すぐ公開する」を使ってください");
+    fixPublish(projectId, c.at, "運営者が公開の日を選んだ");
+    if (spread) assertNoFixedSpreadClash([projectId]);
+    return c.at;
+  }).immediate();
+  logEvent(projectId, "human", "publish-scheduled", `公開の日を${jstLabel(at)}に変えました（運営者が決めた予約として固定）`);
+  settlePublishPlan();
+  return { at };
+}
+// 並びを変えたあと、重なった AI の予約を回し、今日の計画の投稿を見直す（見回りを待たずに、画面にすぐ出す）
+function settlePublishPlan() {
+  try {
+    rebalancePublishSlots();
+  } catch (e) {
+    logEvent(null, "system", "publish-scheduled-error", `重なった公開の予約を回せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  try {
+    reshiftTodayTasks();
+  } catch (e) {
+    logEvent(null, "system", "plan-reshift-error", `今日の計画の投稿の予定を見直せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+}
+const jstLabelHm = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(11, 16);
+
 // 予約を取り消す: 公開の承認待ちに戻す（運営者が公開するかを決め直す。全自動で AI が予約したものも同じ）
 export function cancelScheduledPublish(projectId: number) {
   const p = getProject(projectId);
