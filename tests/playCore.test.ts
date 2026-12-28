@@ -54,3 +54,13 @@ test("遊びの芯は、「広がる」のツールの設計書にだけ渡す�
   assert.ok(!devDesignPrompt(getProject(add("useful"))!).system.includes(PLAY_CORE_DESIGN));
   assert.ok(!devDesignPrompt(getProject(add("return"))!).system.includes(PLAY_CORE_DESIGN));
 });
+
+test("何回でも遊べる量: 日付で1日1回分しか遊べない作りにせず、日付のお題は本編に足すおまけにする（12/28 に運営者が決めた）", () => {
+  const [must, tools] = PLAY_CORE_DESIGN.split("題材に合うときだけ使う道具");
+  assert.match(must, /何回でも遊べる量: 初めて来た人が、その場で続けて何回でも遊べるようにする。日付で決まる1日1回分（1ステージ・1問・1つの机）しか遊べない作りにしない/);
+  assert.match(must, /何回でも遊べる本編とは別に「今日のお題」を足す/);
+  assert.match(tools, /使うなら、何回でも遊べる本編に足すおまけにする（今日のお題だけにしない）/);
+  assert.match(REPEAT_SCORE, /日付で決まる1日1回分（1ステージ・1問）しか遊べず、初めて来た人がその場で続けて遊べない案も減点する/);
+  const loop = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  assert.match(loop, /初めて来た人が今日のお題のあとも続けて遊べる（前の日のお題・練習など）ようにする/);
+});
