@@ -58,7 +58,8 @@ test("モック: 新作の「広がる」のゲームは、頼む前に対象と
   const text = await (await get(j.id, key)).text();
   assert.ok(text.includes(designRoutineExtra(true, true, true)));
   assert.match(text, /作り込む前のモック/);
-  assert.match(text, /"mock": \{"checks"/);
+  // 依頼文の例の項目名は、受け取り側（mockExtraOf）が読む名前と同じ
+  assert.match(text, /"mock": \{"checks": \[[^\]]*\], "similar": "[^"]*", "look_driven": "[^"]*"\}/);
   assert.match(text, /遊び方（操作・ルール・結果の形）まで同じゲームが見つかったら/);
 
   const other = await queued("useful");
