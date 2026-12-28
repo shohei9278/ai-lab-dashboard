@@ -4887,8 +4887,9 @@ const fixPublish = (id: number, at: number, reason: string) => {
     throw new Error("公開を予約している案件ではなくなりました。画面を読み直してください");
 };
 // 書き換えたあと、「広がる」の初めての公開が、同じ日のほかの運営者の予約と重なっていないか（運営者の予約は見回りが動かさないので、2本出てしまう）。重なれば断る（トランザクションの中で呼び、書き換えを戻す）
-function assertNoFixedSpreadClash(ids: number[], now: number) {
-  const q = publishQueue(now);
+// 時刻を過ぎて見回りが出すのを待っている予約も含めて見る（publishQueue(0) は、これから出るものに絞らない。手元のレビューの指摘）
+function assertNoFixedSpreadClash(ids: number[]) {
+  const q = publishQueue(0);
   for (const id of ids) {
     const me = q.find((x) => x.id === id);
     if (!me?.spread) continue;
@@ -4910,7 +4911,7 @@ export function swapPublish(projectId: number, dir: "earlier" | "later", now = D
     const a = q[i], b = q[j];
     fixPublish(a.id, b.at, `運営者が #${b.id} と公開の日を入れ替えた`);
     fixPublish(b.id, a.at, `運営者が #${a.id} と公開の日を入れ替えた`);
-    assertNoFixedSpreadClash([a.id, b.id], now);
+    assertNoFixedSpreadClash([a.id, b.id]);
     return { a, b };
   }).immediate();
   logEvent(done.a.id, "human", "publish-scheduled", `公開の日を #${done.b.id} と入れ替え、${jstLabel(done.b.at)}にしました（運営者が決めた予約として固定）`);
@@ -4933,7 +4934,7 @@ export function movePublish(projectId: number, day: unknown, now = Date.now()): 
     if ("error" in c) throw new Error(c.error);
     if ("now" in c) throw new Error("今すぐ公開するなら、案件の画面の「今すぐ公開する」を使ってください");
     fixPublish(projectId, c.at, "運営者が公開の日を選んだ");
-    if (spread) assertNoFixedSpreadClash([projectId], now);
+    if (spread) assertNoFixedSpreadClash([projectId]);
     return c.at;
   }).immediate();
   logEvent(projectId, "human", "publish-scheduled", `公開の日を${jstLabel(at)}に変えました（運営者が決めた予約として固定）`);

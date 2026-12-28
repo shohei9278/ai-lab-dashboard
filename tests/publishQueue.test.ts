@@ -104,3 +104,12 @@ test("入れ替えた先で、ほかの運営者の予約と同じ日になる�
   assert.throws(() => swapPublish(normal, "earlier", now), /を運営者が予約しています/);
   assert.deepEqual([getProject(normal)!.publish_at, getProject(human)!.publish_at], before, "書き換えは戻る");
 });
+
+test("重なりの確かめは、時刻を過ぎて見回りが出すのを待っている運営者の予約も見る（手元のレビューの指摘）", () => {
+  const { today, normal } = setup();
+  // 今日の15時に運営者が決めた予約が、承認待ちなどでまだ出ていない
+  const waiting = add();
+  schedulePublish(waiting, jst(today, "15:00"), "human", null);
+  // 16時に、ほかの作品を今日の19時へ動かそうとすると断る
+  assert.throws(() => movePublish(normal, today, jst(today, "16:00")), new RegExp(`は #${waiting} を運営者が予約しています`));
+});
