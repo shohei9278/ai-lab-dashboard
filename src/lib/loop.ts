@@ -16,6 +16,7 @@ import { autoWork, hasTool, heldToRoutine, lookToRoutine, toolRoutineConfigured 
 import { redesignWaiting, versionDesign } from "./redesign";
 import { playExamplesText } from "./reactionMedia";
 import { checkLook, lookGuide, looksBeforePublish, momentText, parseMoment, type Moment } from "./lookCheck";
+export type { Moment } from "./lookCheck";
 import { hitsScoreText, hitsText } from "./hits";
 import { FUN_CHECK_BLOCK, needsFunCheck, recordFunCheck } from "./funCheck";
 import { dormantSurges } from "./dormant";
@@ -73,6 +74,7 @@ import { challengeLabel, challengeOf, challengeRounds, challengeText, pickChalle
 import { deepAllowance, dataFactsText, designDeepData, draftDeepData, parseUploadedData, sampleRows, type DeepRow, type DeepSpec } from "./deep";
 import { HUMAN_DATA_REASON, dataRoutineOn, dataWait } from "./dataRoutine";
 import { designRoutineOn, dropDesignJobs, queueDesignJob, reviewToDesignRoutine, writeDesignNow } from "./designRoutine";
+import { MOCK_REDO_MAX, buildFromMock, mockPayload, mockRounds, mockTarget } from "./mockStage";
 import { holdSelectJob, queueSelectJob, selectRoutineOn } from "./selectRoutine";
 import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
 import { closeLp, deleteSignups, publicUrl, publishLp, reopenLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
@@ -1272,8 +1274,9 @@ export const DEV_DESIGN_MAX = 6000;
 // 開発待ち（Claude Code で作る・直すのを待っている）のツールの数
 // ツールを全部じっくり案件として作るときは、通常案件の開発待ち（前に作った通常案件の直し・チェックで止まった直し）も数える
 // （ルーティンが作るより速く、新しいツールの案件が増えないように。11/28 に運営者が決めた）。そうでなければ、じっくり案件だけを数える
+// 作り込む前のモックの判断待ちも数える（運営者が遊んで決めるより速く、新しい案件が増えないように。mockStage.ts）
 export function devWaiting(all = allToolsDeep()): number {
-  return (db().prepare(`SELECT COUNT(*) AS n FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'dev' AND a.status = 'pending' AND p.demo = 0${all ? "" : " AND p.deep = 1"}`).get() as { n: number }).n;
+  return (db().prepare(`SELECT COUNT(*) AS n FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind IN ('dev', 'mock') AND a.status = 'pending' AND p.demo = 0${all ? "" : " AND p.deep = 1"}`).get() as { n: number }).n;
 }
 
 // 前の設計書（今の版のツールの元になったもの。まだツールがない案件だけ、いちばん新しい開発待ちのもの）
@@ -1454,12 +1457,16 @@ export async function writeDevDesign(p: ProjectRow, comment?: string, prev?: str
 // 設計書は前のまま（失敗したら元の開発待ちに戻す）という食い違いが残るため（PR #109 の ai-review の指摘）
 // prototype: 設計書のルーティンが、売りの瞬間を確かめた試作の HTML（ツールを作るルーティンが ?file=prototype で読む。designRoutine.ts）
 // wants: 設計書が書いた「要る画像」（画像AIで作る。作り終わってから、ツールのルーティンに頼む。assetImages.ts）
+// 設計書と一緒に来た、アイデアの直しと売りの瞬間を入れる（開発待ちにするときと、モックの判断待ちにするとき。mockStage.ts）
+export function applyDesignMeta(projectId: number, idea: IdeaRevision | null, comment?: string, moment?: Moment | null) {
+  applyIdeaRevision(projectId, idea, comment ? undefined : "設計書を書く前の下調べで分かったことに合わせて");
+  // 設計書を書いた（書き直した）ときは、売りの瞬間も入れ替える（公開前の確かめに使う。lookCheck.ts）。前の設計書を使うときは、そのまま
+  if (moment !== undefined) db().prepare("UPDATE projects SET moment = ? WHERE id = ?").run(moment ? JSON.stringify(moment) : null, projectId);
+  if (moment?.missing) logEvent(projectId, "ai", "design-missing", `設計書: 売りの瞬間を出すのに、使える作り方では足りないもの: ${moment.missing}`);
+}
 export function saveDevRequest(projectId: number, design: string, idea: IdeaRevision | null, instruction?: string, comment?: string, moment?: Moment | null, prototype?: string | null, wants: WantImage[] = []) {
   db().transaction(() => {
-    applyIdeaRevision(projectId, idea, comment ? undefined : "設計書を書く前の下調べで分かったことに合わせて");
-    // 設計書を書いた（書き直した）ときは、売りの瞬間も入れ替える（公開前の確かめに使う。lookCheck.ts）。前の設計書を使うときは、そのまま
-    if (moment !== undefined) db().prepare("UPDATE projects SET moment = ? WHERE id = ?").run(moment ? JSON.stringify(moment) : null, projectId);
-    if (moment?.missing) logEvent(projectId, "ai", "design-missing", `設計書: 売りの瞬間を出すのに、使える作り方では足りないもの: ${moment.missing}`);
+    applyDesignMeta(projectId, idea, comment, moment);
     // 名前を直したときは、カードにも新しい名前を出す
     const p = getProject(projectId)!;
     const first = !p.lp;
@@ -1480,18 +1487,19 @@ export function saveDevRequest(projectId: number, design: string, idea: IdeaRevi
 // 開発待ちにする。最初に作るとき・設計を直す指示のときは、AIが設計書を書く（直すときは、前の設計書と直す指示を渡す）
 // instruction: 公開した版を直すときの指示（改善・修正の指示）。comment: 運営者が設計書を直すよう指示したとき
 // card: 開発待ちのカードから直すときの、そのカードの設計書（まだ作っていない設計書なので、今の版のものではなく、これを直す）
-async function requestDev(projectId: number, instruction?: string, comment?: string, card?: string) {
+// mock: 作り込む前のモックの対象か（モックの「直してもう一度」は、最初に決めた対象を引き継ぐ。ほかは、ここで決める。mockStage.ts）
+async function requestDev(projectId: number, instruction?: string, comment?: string, card?: string, mock?: boolean) {
   const p = getProject(projectId)!;
   const prev = card ?? lastDevDesign(projectId);
-  // 新しく書く設計書は、つながっていれば、クラウドの Claude Code に書いてもらう（12/13 に運営者が決めた。designRoutine.ts）。入ったら開発待ちになる
+  // 新しく書く設計書は、つながっていれば、クラウドの Claude Code に書いてもらう（12/13 に運営者が決めた。designRoutine.ts）。入ったら開発待ちになる（モックの対象なら、モックの判断待ち）
   if ((!prev || comment) && designRoutineOn()) {
-    queueDesignJob(projectId, { instruction, comment, prev });
+    queueDesignJob(projectId, { instruction, comment, prev, mock: mock ?? mockTarget(projectId) });
     return;
   }
   // API で書くときも依頼を残し（古い依頼は置き換える）、保存は、その依頼がまだ最新の時だけにする
   // （書いている間に新しい指示が来たら、古い答えで新しい設計書を上書きしないように。PR #412 の ai-review の指摘）
   // AI を呼べない間（緊急停止・予算の上限）は、依頼を残して、見回りがあとで書く（designRoutine.ts の writeDesignNow）
-  if (!prev || comment) return writeDesignNow(projectId, { instruction, comment, prev }, () => whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev)));
+  if (!prev || comment) return writeDesignNow(projectId, { instruction, comment, prev, mock: mock ?? mockTarget(projectId) }, () => whileBuilding(projectId, "ツールの設計書を書いています", () => writeDevDesign(p, comment, prev)));
   // 前の設計書を使うときも、書いている途中の古い依頼は置き換える（古い答えが、あとからこの開発待ちに重ならないように。PR #412 の ai-review の指摘）
   db().transaction(() => {
     dropDesignJobs(projectId);
@@ -4197,6 +4205,8 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   }
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");
   if (a.kind === "core" && action === "revise" && comment!.trim().length > HIT_CORE_MAX) throw new Error(`芯は${HIT_CORE_MAX}文字までで書いてください`);
+  // モックの「直してもう一度」は MOCK_REDO_MAX 回まで（運営者が決めた。超えたら、作り込むか見送るかだけ）
+  if (a.kind === "mock" && action === "revise" && mockRounds(a.project_id) >= MOCK_REDO_MAX) throw new Error(`モックの直しは${MOCK_REDO_MAX}回までです。作り込むか見送るかを選んでください`);
   // 公開の時刻は、承認リクエストの状態を変える前に確かめる（読めない・過ぎた時刻なら、何も変えずに断る）
   let publishAt: number | null = null;
   // 予約した人（human = 運営者が時刻を決めた / human-ai = 運営者が承認し、時刻は AI に任せた）と、AI が決めた理由
@@ -4290,6 +4300,20 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   // 当たった芯の確認（askHitCore）: 承認は今の芯を運営者が決めた芯に、修正の指示は書いた文を芯に、却下は AI が書いた芯を消して芯なしで進める（上で、決めた印と一緒に書いた）
   // 判断待ちを出したあとに運営者が案件の画面で芯を書いていたら（運営者の芯）、承認・却下では変えない
   if (a.kind === "core") return;
+  // 作り込む前のモック（mockStage.ts）: 作り込む → 開発待ち（ツールを作るルーティンが作る）／直してもう一度 → 設計書のルーティンが設計書とモックを書き直す（モックの対象のまま）／見送り → 案件を見送る
+  if (a.kind === "mock") {
+    if (action === "approve") return buildFromMock(a);
+    if (action === "revise") {
+      const m = mockPayload(a);
+      // 書き直しを頼めなかったら、このカードを判断待ちに戻す（消えると、もう一度指示することも、作り込むこともできなくなる）
+      return requestDev(pid, m.instruction ?? undefined, comment, m.design, true).catch((e) => {
+        db().prepare("UPDATE approvals SET status = 'pending', comment = NULL, decided_at = NULL WHERE id = ?").run(approvalId);
+        logEvent(pid, "system", "mock-error", "設計書とモックの書き直しを頼めなかったため、モックの判断待ちに戻しました");
+        throw e;
+      });
+    }
+    return rejectPublish(pid);
+  }
   if (a.kind === "dev") {
     // 作り直す（設計を直す）指示なら、設計書を書き直して、また開発待ちにする。却下なら、まだ一度も作っていない案件は見送り、公開中の案件は今の版のまま
     // 設計書の書き直しに失敗したら、元の開発待ちに戻す（消えると、HTMLを入れることも、もう一度指示することもできなくなる）

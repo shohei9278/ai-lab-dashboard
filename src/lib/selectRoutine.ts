@@ -189,7 +189,7 @@ function pastSelectsText(): string {
 
 // 5. 時期と、今の作業の混み具合
 function loadText(): string {
-  const dev = (db().prepare("SELECT COUNT(*) AS n FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'dev' AND a.status = 'pending' AND p.demo = 0").get() as { n: number }).n;
+  const dev = (db().prepare("SELECT COUNT(*) AS n FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind IN ('dev', 'mock') AND a.status = 'pending' AND p.demo = 0").get() as { n: number }).n;
   const design = (db().prepare("SELECT COUNT(*) AS n FROM design_jobs WHERE status IN ('waiting', 'api')").get() as { n: number }).n;
   const days = (db().prepare(`SELECT AVG(julianday(published_at) - julianday(created_at)) AS d FROM (SELECT created_at, published_at FROM projects
     WHERE published_at IS NOT NULL AND demo = 0 ORDER BY id DESC LIMIT 10)`).get() as { d: number | null }).d;

@@ -47,6 +47,7 @@ export async function POST(req: Request) {
   if (typeof body.spreadOnPause === "boolean") patch.spreadOnPause = body.spreadOnPause;
   if (typeof body.hitUpdate === "boolean") patch.hitUpdate = body.hitUpdate;
   if (typeof body.toolRoutineAuto === "boolean") patch.toolRoutineAuto = body.toolRoutineAuto;
+  if (typeof body.mockStage === "boolean") patch.mockStage = body.mockStage;
   if (typeof body.toolRoutineFixHeld === "boolean") patch.toolRoutineFixHeld = body.toolRoutineFixHeld;
   if (typeof body.assetImagesAuto === "boolean") patch.assetImagesAuto = body.assetImagesAuto;
   if (typeof body.toolRoutineNormal === "boolean") patch.toolRoutineNormal = body.toolRoutineNormal;

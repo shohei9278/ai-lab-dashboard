@@ -1,4 +1,5 @@
 import { HIT_CORE_MAX, holdParentOf, seriesParentOf } from "./hitSeries";
+import { mockView } from "./mockStage";
 import { needsFunCheck, sellingMoment } from "./funCheck";
 import type { ApprovalView } from "@/components/ApprovalCard";
 import { db, getSettings, type ApprovalRow, type ProjectRow } from "./db";
@@ -109,6 +110,8 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       data: r.kind === "data" ? dataView(r, owner) : undefined,
       dev: r.kind === "dev" ? devView(r.project_id, r.payload, owner, r) : undefined,
       core: r.kind === "core" && r.payload ? coreView(r.payload) : undefined,
+      // 作り込む前のモック（mockStage.ts。設計書は運営者にだけ入れる。モックそのものは /api/mock/[id] から運営者にだけ返す）
+      mock: r.kind === "mock" ? mockView(r, owner) : undefined,
       // 設計書を書くルーティンが、書く前の下調べで止めた案（designRoutine.ts）
       stop: r.kind === "idea" && !!r.payload && (JSON.parse(r.payload) as { stop?: boolean }).stop === true ? true : undefined,
       // 案を選ぶルーティンの推し（selectRoutine.ts）

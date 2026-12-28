@@ -9,6 +9,7 @@ import { reviewFixToRoutine } from "./toolRoutine";
 import { toolAssets } from "./toolAssets";
 import { TOOL_ASSET_KIND_LABEL } from "../../lp-site/src/lp/content";
 import { RoutineFireError, atMs, fireRoutine, routineConfigured, type Fetch } from "./routine";
+import { MOCK_CHECKS_MAX, MOCK_SIMILAR_MAX, mockExtraOf, saveMockRequest } from "./mockStage";
 
 // ツールの設計書を、クラウドの Claude Code（ルーティン「案件の設計書を書く」）に書いてもらう（12/13 に運営者が決めた）
 // 前は API の AI（Opus）が1回の呼び出しで書き切っていた（1回 約26円）。手元で試すと、ルーティンのように時間をかけて調べ・計算してから書くと、
@@ -33,6 +34,8 @@ export type DesignJob = {
   id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed" | "pass" | "skip" | "publishing"; kind: "design" | "review"; version: number | null; auto: number; look: string | null; snapshot: string | null;
   instruction: string | null; comment: string | null; prev: string | null; job_key: string | null;
   routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; api_at: number; error: string | null;
+  // 1 = 作り込む前のモックの対象（頼む前に決めた。mockStage.ts）
+  mock: number;
 };
 
 export const designRoutineConfigured = () => routineConfigured(URL_VAR, TOKEN_VAR) && dataTokenSet();
@@ -53,10 +56,11 @@ export function dropDesignJobs(projectId: number): void {
 }
 
 // 設計書を書く依頼を残す（requestDev から）。同じ案件の前の依頼は、新しい指示で置き換える
-export function queueDesignJob(projectId: number, o: { instruction?: string; comment?: string; prev?: string | null }): number {
+// mock: 作り込む前のモックの対象か（頼む前に決めて残す。受け取るときも、この判定を使う。mockStage.ts）
+export function queueDesignJob(projectId: number, o: { instruction?: string; comment?: string; prev?: string | null; mock?: boolean }): number {
   const id = db().transaction(() => {
     dropDesignJobs(projectId);
-    return Number(db().prepare("INSERT INTO design_jobs (project_id, instruction, comment, prev) VALUES (?, ?, ?, ?)").run(projectId, o.instruction ?? null, o.comment ?? null, o.prev ?? null).lastInsertRowid);
+    return Number(db().prepare("INSERT INTO design_jobs (project_id, instruction, comment, prev, mock) VALUES (?, ?, ?, ?, ?)").run(projectId, o.instruction ?? null, o.comment ?? null, o.prev ?? null, o.mock ? 1 : 0).lastInsertRowid);
   })();
   logEvent(projectId, "system", "design-routine-queued", "設計書を書くのを、クラウドの Claude Code（ルーティン）に頼みます（調べる・計算する・試してから書きます）");
   return id;
@@ -69,7 +73,8 @@ export const canStopDesign = (j: Pick<DesignJob, "project_id" | "comment" | "pre
 // ルーティンに足して頼むこと（API の設計担当と同じ指示の、あとに付ける）
 // 関数にしている: loop.ts と互いに読み込むので、読み込みの途中で loop.ts の値（DEV_DESIGN_MAX）を使わないように
 // fix: 運営者の指示がない依頼（アイデアを直すかは、下調べで決める）。canStop: 作らない方がよいと止めてよい依頼
-export const designRoutineExtra = (fix = false, canStop = false) => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
+// mock: 作り込む前のモックの対象の依頼（モック・似たゲームの調べ・確かめてほしいことを求める。docs/design-mock-stage.md）
+export const designRoutineExtra = (fix = false, canStop = false, mock = false) => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
   1. 本物の数字・データ・確率を使う作品は、公開の情報で調べ、コードで計算して、結果の出方（人ごとにどれくらい違うか・珍しい結果がどのくらい出るか）を確かめる。だれがやってもほぼ同じ結果になるなら、差がつく所に面白さを移す
   2. 売りの瞬間が見た目・動き・手ざわりなら、小さな HTML かコードで試作して、使えるライブラリで出せるかを確かめる（分かったことを設計書に書く。試作の HTML は、下のとおり prototype に添えてよい）
   3. 遊ぶ人として3回遊んだつもりで、選ぶ・迷う所があるか、全部押せば済む・ボタンを押すと結果が出るだけになっていないか、名乗る遊びの形の気持ちよさがあるかを確かめる。足りなければ、設計書の中で直す
@@ -77,7 +82,19 @@ export const designRoutineExtra = (fix = false, canStop = false) => `- 書く前
 - 売りの瞬間を確かめた試作の HTML があれば、1つだけ JSON の prototype に文字で入れてよい（${PROTOTYPE_MAX.toLocaleString("en-US")}文字まで。ツールを作るルーティンが、確かめ済みの部品（計算の式・描き方・物理の決め方など）として読む。公開はしない）${fix ? `
 - 下調べで、アイデアの芯（名前・困りごと・何ができるか・作り込む所・仮説）が弱い・ずれていると分かり、直せば面白くなるなら、直してから設計書を書き、JSON に "idea": {"title":"","problem":"","solution":"","deep_plan":"","hypothesis":""}（変える項目だけ）を足す。誰向けとねらいは変えない。直した値は、元の文の書き方（長さ・無料・登録なしなどの決まり）に合わせる。直したことと理由は「## 書く前に確かめたこと」に書く。直さないときは idea を書かない` : ""}${canStop ? `
 - 直しても面白くならないと分かったとき（だれがやっても結果がほぼ同じで差を付ける所がない・名乗る遊びの形が出せない・要る本物のデータが手に入らない など）は、設計書を書かずに {"stop":"作らない方がよい理由"} だけを POST する（${PRECHECK_STOP_MAX.toLocaleString("en-US")}文字以内。確かめたこと・数字・出典を入れる）。運営者が、このまま作る・直して作る・見送るを決める。直せば良くなる見込みがあるなら、止めずに直して書く` : ""}
-- 答えは、上の「出力はJSONのみ」の形の JSON を、本文として POST する${fix || canStop ? `（${[fix ? "idea を足す" : "", canStop ? "止めるときは stop だけを送る" : ""].filter(Boolean).join("・")}のは、この節に書いた例外）` : ""}`;
+${mock ? mockExtraText(canStop) : ""}
+- 答えは、上の「出力はJSONのみ」の形の JSON を、本文として POST する${fix || canStop || mock ? `（${[fix ? "idea を足す" : "", mock ? "prototype にモックを入れ、mock を足す" : "", canStop ? "止めるときは stop だけを送る" : ""].filter(Boolean).join("・")}のは、この節に書いた例外）` : ""}`;
+
+// 作り込む前のモックの対象の依頼に足すこと（12/28 に運営者が決めた。docs/design-mock-stage.md）
+const mockExtraText = (canStop: boolean) => `- この案件は「作り込む前のモック」の対象です。設計書と一緒に、遊びの芯だけを動かすモックを必ず書く。運営者がスマホで少し遊んで、作り込む・直してもう一度・見送りを決める。決めるまで、ツールを作るルーティンは作らない
+  - モックの HTML は prototype に入れる（この依頼では必須。${PROTOTYPE_MAX.toLocaleString("en-US")}文字まで）。始めてから結果が出るまでの1回が、最後まで遊べること。本番と同じ操作（タップ・長押し・なぞる など）、欲張ったときの迷いと失敗のしかた（破れる・こぼれる・崩れる など）、結果（点・値段・実寸の数字）を入れる
+  - 見た目は、四角や丸、単色の形で済ませてよい。物理や動きの手ざわりが売りなら、そこだけは本番に近い動きにする。3D の素材・作り込んだ絵・音・紹介ページ・遊び方の長い説明は作らない
+  - スマホの幅（360px）で、指で遊べること。外のファイルは読まない（1つの HTML で動く）
+  - JSON に "mock": {"checks": ["このモックで確かめてほしいこと"], "similar": "似たゲームを調べた結果", "look_driven": "見た目で当たる型ならその理由。違えば null"} を足す
+    - checks: 運営者に遊んで確かめてほしいことを1〜${MOCK_CHECKS_MAX}個（例: 操作が単調でないか・卵を足すかで迷うか・こぼれ方が気持ちよいか）
+    - similar: 同じ題材・同じ遊び方のゲームがないかを、日本語と英語で調べる。見つかったら、名前・URL・どこが同じでどこが違うか。見つからなかったときも、調べた言葉を添えて「見つからなかった」と書く（空にしない。${MOCK_SIMILAR_MAX.toLocaleString("en-US")}文字まで）。題材だけで先に出ていることがある（だし巻き卵・大根の桂剥きは、同じ題材のゲームが先にあった）
+    - look_driven: 面白さが見た目（本物らしさ・壊れ方の絵・質感）に大きく頼る作品なら、その理由を書く。モックでは面白さが分かりにくいので、運営者に注意書きとして出す${canStop ? `
+  - 題材だけでなく遊び方（操作・ルール・結果の形）まで同じゲームが見つかったら、設計書もモックも書かずに {"stop": …} だけを送る（理由に、そのゲームの名前・URL・同じ所を書く）。題材が同じだけなら、違いを similar に書いて続ける` : ""}`;
 
 // ルーティンが読む依頼文
 export function designRequestText(j: DesignJob): string {
@@ -93,7 +110,7 @@ ${system}
 ${user}
 
 ## クラウドで書くときに足すこと
-${designRoutineExtra(!j.comment, canStopDesign(j))}${ownAssetsText(j)}${partsText(j)}`;
+${designRoutineExtra(!j.comment, canStopDesign(j), !!j.mock)}${ownAssetsText(j)}${partsText(j)}`;
 }
 
 // 部品集（見た目の練習で、運営者が合格にした作り方。parts.ts）。how で使う部品を選ぶとき、中身を読んで確かめられるようにする
@@ -148,10 +165,14 @@ export function submitRoutineDesign(j: DesignJob, body: unknown): { chars: numbe
   }
   const out = devDesignResult(body, spread, comment, mayIdea);
   const prototype = prototypeOf(body);
+  // 作り込む前のモックの対象なら、モックと添えるもの（確かめてほしいこと・似たゲーム）がそろっていないと受け取らない（付け忘れたまま作り込みに進まないように）
+  if (j.mock && !prototype) throw new Error(`この案件は作り込む前のモックの対象です。prototype に、遊びの芯だけを動かすモックの HTML を入れてください（${PROTOTYPE_MAX.toLocaleString("en-US")}文字まで）`);
+  const extra = j.mock ? mockExtraOf(body) : null;
   db().transaction(() => {
     // クラウドの作業はこれで終わったので、作業中の枠（routine_at）も空ける
     if (!db().prepare("UPDATE design_jobs SET status = 'done', job_key = NULL, routine_at = NULL WHERE id = ? AND status = 'waiting' AND job_key = ?").run(j.id, j.job_key).changes) throw new DesignJobGone();
-    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment, prototype, out.images);
+    if (extra) saveMockRequest(j.project_id, { design: out.design, idea: out.idea, comment, moment: out.moment, prototype, images: out.images, instruction: j.instruction, extra });
+    else saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, comment, out.moment, prototype, out.images);
     logEvent(j.project_id, "ai", "design-routine-done", `クラウドの Claude Code（ルーティン）が、設計書を書きました（${out.design.length.toLocaleString("en-US")}文字${prototype ? `・試作 ${prototype.length.toLocaleString("en-US")}文字` : ""}）`);
   })();
   return { chars: out.design.length };
@@ -214,7 +235,9 @@ async function runApiDesign(j: DesignJob, now: number, write: () => Promise<Desi
       return false;
     }
     if (!db().prepare("UPDATE design_jobs SET status = 'done' WHERE id = ? AND status = 'api' AND api_at = ?").run(j.id, now).changes) return false;
-    saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, j.comment ?? undefined, out.moment, undefined, out.images);
+    // モックの対象なら、API の AI はモックを書けないので、設計書だけでモックの判断待ちにする（運営者が決めるまで作り込まない）
+    if (j.mock) saveMockRequest(j.project_id, { design: out.design, idea: out.idea, comment: j.comment ?? undefined, moment: out.moment, prototype: null, images: out.images, instruction: j.instruction, extra: null });
+    else saveDevRequest(j.project_id, out.design, out.idea, j.instruction ?? undefined, j.comment ?? undefined, out.moment, undefined, out.images);
     return true;
   })();
   if (stopped && direct) throw new GuardError("緊急停止中のため、設計書を保存しませんでした");
@@ -229,10 +252,10 @@ async function writeByApi(j: DesignJob, now: number): Promise<void> {
 }
 
 // ルーティンを使わないとき、指示を受けたその場で API の AI で書く（requestDev から）。依頼を残すので、書いている間に新しい指示が来たら置き換わり、古い答えは保存しない
-export async function writeDesignNow(projectId: number, o: { instruction?: string; comment?: string; prev?: string | null }, write: () => Promise<DesignOut>, now = Date.now()): Promise<void> {
+export async function writeDesignNow(projectId: number, o: { instruction?: string; comment?: string; prev?: string | null; mock?: boolean }, write: () => Promise<DesignOut>, now = Date.now()): Promise<void> {
   const id = db().transaction(() => {
     dropDesignJobs(projectId);
-    return Number(db().prepare("INSERT INTO design_jobs (project_id, status, instruction, comment, prev, api_at) VALUES (?, 'api', ?, ?, ?, ?)").run(projectId, o.instruction ?? null, o.comment ?? null, o.prev ?? null, now).lastInsertRowid);
+    return Number(db().prepare("INSERT INTO design_jobs (project_id, status, instruction, comment, prev, api_at, mock) VALUES (?, 'api', ?, ?, ?, ?, ?)").run(projectId, o.instruction ?? null, o.comment ?? null, o.prev ?? null, now, o.mock ? 1 : 0).lastInsertRowid);
   })();
   await runApiDesign(designJob(id)!, now, write, true);
 }
