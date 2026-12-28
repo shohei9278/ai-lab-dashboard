@@ -11,6 +11,7 @@ import { fixInstruction, pageOnlyIssues } from "@/lib/fixText";
 import { hasUnpublishedVersion, versionLabel } from "@/lib/versionLabel";
 import { FUN_NOTE_MAX, INSTRUCTION_MAX } from "@/lib/limits";
 import { SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR } from "@/lib/publishSchedule";
+import type { MockView } from "@/lib/mockStage";
 
 export type ApprovalView = {
   id: number;
@@ -47,7 +48,7 @@ export type ApprovalView = {
   // AI が書いた当たりの芯の確認（loop.ts の askHitCore）。text: 芯の文 / lesson: 当たった理由の教訓
   core?: { text: string; lesson: string | null; max: number };
   // 作り込む前のモック（mockStage.ts）。design は運営者にだけ入る。rounds: 「直してもう一度」を送った回数（max まで）
-  mock?: { checks: string[]; similar: string; look: string | null; hasMock: boolean; design: string | null; rounds: number; max: number };
+  mock?: MockView;
   // 当たりの次の作品の初めての公開なら、元の作品の番号（承認しても、元が落ち始めた夜まで待つ）
   nextWorkOf?: number;
   // シリーズの作品の公開のとき、その元の当たり（見送るときに、シリーズを打ち切れる）
