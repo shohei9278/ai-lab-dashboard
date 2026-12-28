@@ -40,6 +40,10 @@ function setup() {
 test("公開の予定: 実際に出る見込みの順に並び、運営者が決めた予約かどうかが分かる", () => {
   const { d1, d2, d3, fell, human, normal, now } = setup();
   assert.deepEqual(ids(now), [[fell, jst(d1, "19:00"), false], [human, jst(d2, "19:00"), true], [normal, jst(d3, "19:00"), false]]);
+  // その日の19時がまだ先か（画面の入れ替えボタンに使う。過ぎた日とは「広がる」どうしで入れ替えられない。手元のレビューの指摘）
+  assert.deepEqual(publishQueue(now).map((x) => x.open19), [true, true, true]);
+  assert.deepEqual(publishQueue(jst(d1, "18:59")).map((x) => [x.id, x.open19]), [[fell, true], [human, true], [normal, true]]);
+  assert.deepEqual(publishQueue(jst(d2, "19:30")).filter((x) => x.at > jst(d2, "19:30")).map((x) => [x.id, x.open19]), [[normal, true]]);
 });
 
 test("1つ前へ・1つ後へ: となりと出る日を入れ替え、どちらも運営者が決めた予約として固定する。見回りが元に戻さない", () => {
@@ -147,4 +151,17 @@ test("「広がる」どうしの入れ替えは、相手の日の19時にそろ
   assert.ok(!publishQueue(jst(today, "02:00")).some((x) => x.id === late));
   assert.throws(() => movePublish(late, d2, jst(today, "02:00")), /これから公開する予約ではありません/);
   assert.equal(getProject(human)!.publish_at, toDbTime(jst(d2, "19:00")));
+});
+
+test("今日の19時を過ぎたあとに残る予約は open19 が false（画面で「広がる」どうしの入れ替えボタンを押せない。手元のレビューの指摘）", () => {
+  reset();
+  const today = jstToday(), d1 = addDays(today, 1);
+  const late = add();
+  schedulePublish(late, jst(today, "21:00"), "human", null);
+  const next = add();
+  schedulePublish(next, jst(d1, "19:00"), "human", null);
+  const now = jst(today, "20:00");
+  assert.deepEqual(publishQueue(now).map((x) => [x.id, x.open19]), [[late, false], [next, true]]);
+  // サーバーも断る（相手の日の19時にそろえると、時刻が過ぎるため）
+  assert.throws(() => swapPublish(next, "earlier", late, now));
 });

@@ -6,7 +6,7 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
 // 公開の予定（12/29 に運営者が決めた）。これから出る予約を、実際に出る見込みの順に並べ、となりと入れ替える・日付を選ぶ
 // 並びを変えた予約は、運営者が決めた予約として固定する（見回りが元に戻さない）
-export type QueueRow = { id: number; title: string; at: string; atMs: number; day: string; booked: string | null; why: string | null; fixed: boolean; spread: boolean };
+export type QueueRow = { id: number; title: string; at: string; atMs: number; day: string; booked: string | null; why: string | null; fixed: boolean; spread: boolean; open19: boolean };
 export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
   const { run, busy, error } = useLoopAction();
   const [editing, setEditing] = useState<number | null>(null);
@@ -22,7 +22,8 @@ export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
           const k = same.indexOf(r);
           // となり（画面で見ている相手を送り、開いたあとに並びが変わっていたら断ってもらう）。同じ時刻のとなりとは入れ替えない
           // 「広がる」どうしは相手の日の19時にそろえるので、同じ日のとなりとも入れ替えない（サーバーも断る）
-          const swappable = (o: QueueRow) => (r.spread ? o.day !== r.day : o.atMs !== r.atMs);
+          // そろえた19時が画面を作った時点で過ぎているなら、それも押せない（開いたまま19時を過ぎたときは、サーバーが断る）
+          const swappable = (o: QueueRow) => (r.spread ? o.day !== r.day && o.open19 && r.open19 : o.atMs !== r.atMs);
           const prev = k > 0 && swappable(same[k - 1]) ? same[k - 1] : null;
           const next = k < same.length - 1 && swappable(same[k + 1]) ? same[k + 1] : null;
           return (

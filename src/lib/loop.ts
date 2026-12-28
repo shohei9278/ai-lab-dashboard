@@ -4873,14 +4873,15 @@ export async function publishScheduledNow(projectId: number, why = "運営者が
 // ---- 公開の予定の並びを、運営者が変える（12/29 に運営者が決めた。「こっちを先にしたい」をすぐできるように。前は予約を取り消して承認し直すしかなかった） ----
 // 並びを変えた予約は、運営者が時刻を決めた予約として固定する（見回りの rebalancePublishSlots が、元が落ち始めた次の作品を先にする決まりで元に戻さないように。運営者が決めた）
 // 並びは、実際に出る見込み（expectedPublishes）の順。これから出るもの（今より後）だけを並べる
-export type PublishQueueItem = ExpectedPublish & { fixed: boolean; spread: boolean };
+// open19: その日の19時がまだ先か（「広がる」どうしの入れ替えは相手の日の19時にそろえるので、過ぎた日とは入れ替えられない。画面のボタンに使う）
+export type PublishQueueItem = ExpectedPublish & { fixed: boolean; spread: boolean; open19: boolean };
 export function publishQueue(now = Date.now()): PublishQueueItem[] {
   const by = new Map((db().prepare("SELECT id, aim, published_at, public_slug, publish_at_by, publish_at_reason FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0").all() as
     (Pick<ProjectRow, "id" | "aim" | "published_at" | "public_slug" | "publish_at_by" | "publish_at_reason">)[]).map((r) => [r.id, r]));
   // 予約の時刻を過ぎた予約（見回りが回すのを待っている）も外す（見込みだけが先でも、運営者が動かさない。手元のレビューの指摘）
   return expectedPublishes().filter((x) => x.at > now && x.booked > now && by.has(x.id)).map((x) => {
     const r = by.get(x.id)!;
-    return { ...x, fixed: !aiTimedReservation(r.publish_at_by, r.publish_at_reason), spread: isSpreadFirst(r) };
+    return { ...x, fixed: !aiTimedReservation(r.publish_at_by, r.publish_at_reason), spread: isSpreadFirst(r), open19: spreadTimeOnDay(x.at) > now };
   });
 }
 const fixPublish = (id: number, at: number, reason: string) => {
