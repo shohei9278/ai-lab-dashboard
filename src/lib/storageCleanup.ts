@@ -75,7 +75,7 @@ export function keptVideos(now = Date.now()): Set<string> {
   const recentPosts = db().prepare(`SELECT project_id, posted_at FROM sns_posts WHERE status = 'posted' AND media = 'video' AND posted_at IS NOT NULL AND posted_at >= ?`)
     .all(new Date(postedLimit).toISOString().slice(0, 19).replace("T", " ")) as { project_id: number; posted_at: string }[];
   for (const r of recentPosts) {
-    const rows = db().prepare("SELECT file, source, caption FROM play_videos WHERE project_id = ? AND ok = 1 AND at <= ? ORDER BY at DESC, id DESC").all(r.project_id, r.posted_at) as { file: string; source: string | null; caption: string }[];
+    const rows = db().prepare("SELECT file, source, caption FROM play_videos WHERE project_id = ? AND ok = 1 AND at <= ? ORDER BY id DESC").all(r.project_id, r.posted_at) as { file: string; source: string | null; caption: string }[];
     const usable = rows.filter((x) => fileExists(x.file));
     add(usable[0]?.file);
     add(usable.find((x) => x.caption?.trim())?.file);

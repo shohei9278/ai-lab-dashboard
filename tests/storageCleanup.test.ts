@@ -175,9 +175,10 @@ test("片付け: 残さない動画は FRESH_HOURS 時間たったら消す（KE
   clear();
   const vdir = dataDir("videos");
   const pid = addProject(3, 3);
+  // 本番と同じく、行の番号と録画の時刻は同じ順に入れる
   addVideo(pid, 1, 2, now - 3 * 86_400_000); // 前の版（FRESH_HOURS は過ぎた）
-  addVideo(pid, 2, 3, now - 3_600_000, recent); // 最新
-  addVideo(pid, 3, 2, now - 3 * 86_400_000, recent); // 前の版だが、ファイルが新しい
+  addVideo(pid, 2, 2, now - 2 * 86_400_000, recent); // 前の版だが、ファイルが新しい
+  addVideo(pid, 3, 3, now - 30 * 3_600_000); // 最新（ファイルは FRESH_HOURS を過ぎている）
   cleanupStorage(now);
   assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-1.mp4`)), false);
   assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-2.mp4`)), true);
