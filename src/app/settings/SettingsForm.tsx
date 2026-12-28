@@ -228,7 +228,7 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
           </label>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="同時に頼む数" note="頼んでから3時間以内で、まだツールが入っていないものを、作業中として数えます。0 で自動では頼みません。"><input type="number" min={0} max={5} {...num("toolRoutineConcurrent")} className={input} /></Field>
-            <Field label="1日（24時間）に頼む数" note="手で頼んだ分も数えます。0 で自動では頼みません。"><input type="number" min={0} max={20} {...num("toolRoutinePerDay")} className={input} /></Field>
+            <Field label="1日（24時間）に頼む数" note="手で頼んだ分も数えます。0 で自動では頼みません。"><input type="number" min={0} max={50} {...num("toolRoutinePerDay")} className={input} /></Field>
           </div>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={v.assetImagesAuto} onChange={(e) => set("assetImagesAuto", e.target.checked)} />

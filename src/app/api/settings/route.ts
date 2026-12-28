@@ -136,7 +136,7 @@ export async function POST(req: Request) {
     ["deepPerWeek", 0, 7],
     ["deepDevWaitMax", 1, 10],
     ["toolRoutineConcurrent", 0, 5],
-    ["toolRoutinePerDay", 0, 20],
+    ["toolRoutinePerDay", 0, 50], // 12/28 に20から50にした（作り直しが重なると20回で止まり、新作が待たされたため。運営者が決めた）
     ["assetImagesPerProject", 0, 100],
     ["assetImagesPerDay", 0, 200],
     ["model3dPerProject", 0, 30],
