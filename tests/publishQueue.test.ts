@@ -113,3 +113,17 @@ test("重なりの確かめは、時刻を過ぎて見回りが出すのを待�
   // 16時に、ほかの作品を今日の19時へ動かそうとすると断る
   assert.throws(() => movePublish(normal, today, jst(today, "16:00")), new RegExp(`は #${waiting} を運営者が予約しています`));
 });
+
+test("画面で見ていたとなりと違えば断る。同じ時刻のとなりとは入れ替えない（手元のレビューの指摘）", () => {
+  const { d1, fell, human, normal, now } = setup();
+  // 画面では #normal のとなりが #fell に見えていたが、今は #human
+  assert.throws(() => swapPublish(normal, "earlier", now, fell), /公開の予定が変わりました/);
+  assert.equal(getProject(normal)!.publish_at_by, "human-ai", "断ったら書き換えない");
+  assert.deepEqual(swapPublish(normal, "earlier", now, human), { other: human });
+  // ほかのねらいの予約が同じ時刻に2件
+  const u1 = add({ aim: "useful" }), u2 = add({ aim: "useful" });
+  schedulePublish(u1, jst(d1, "20:30"), "ai", "AI が決めた");
+  schedulePublish(u2, jst(d1, "20:30"), "ai", "AI が決めた");
+  assert.throws(() => swapPublish(u2, "earlier", now), /同じ時刻なので/);
+  assert.equal(getProject(u1)!.publish_at_by, "ai");
+});
