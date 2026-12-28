@@ -53,7 +53,7 @@ import { HIT_CORE_MAX, coreEditBlock, coreSplitBlock, hitCore } from "@/lib/hitS
 import { isHitProject } from "@/lib/loop";
 import { ListingKitCard } from "./ListingKitCard";
 import { listingKit } from "@/lib/listingKit";
-import { listPlayVideos } from "@/lib/playVideo";
+import { listPlayVideos, playVideoExists } from "@/lib/playVideo";
 import { listPosts, postLink } from "@/lib/sns";
 import { projectCost } from "@/lib/cost";
 import { publicUrl } from "@/lib/publish";
@@ -476,7 +476,7 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           projectId={p.id}
           videos={listPlayVideos(p.id).map((v) => {
             const check = v.check_json ? (JSON.parse(v.check_json) as { issues?: string[] }) : {};
-            return { id: v.id, at: jstFull(v.at), version: v.version, file: v.file, hook: v.hook, caption: v.caption, ok: !!v.ok, issues: check.issues ?? [] };
+            return { id: v.id, at: jstFull(v.at), version: v.version, file: v.file, hook: v.hook, caption: v.caption, ok: !!v.ok, issues: check.issues ?? [], gone: !playVideoExists(v.file) };
           })}
         />
       )}
