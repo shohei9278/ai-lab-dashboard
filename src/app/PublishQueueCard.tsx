@@ -21,8 +21,10 @@ export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
           const same = rows.filter((x) => x.spread === r.spread);
           const k = same.indexOf(r);
           // となり（画面で見ている相手を送り、開いたあとに並びが変わっていたら断ってもらう）。同じ時刻のとなりとは入れ替えない
-          const prev = k > 0 && same[k - 1].atMs !== r.atMs ? same[k - 1] : null;
-          const next = k < same.length - 1 && same[k + 1].atMs !== r.atMs ? same[k + 1] : null;
+          // 「広がる」どうしは相手の日の19時にそろえるので、同じ日のとなりとも入れ替えない（サーバーも断る）
+          const swappable = (o: QueueRow) => (r.spread ? o.day !== r.day : o.atMs !== r.atMs);
+          const prev = k > 0 && swappable(same[k - 1]) ? same[k - 1] : null;
+          const next = k < same.length - 1 && swappable(same[k + 1]) ? same[k + 1] : null;
           return (
           <li key={r.id} className="space-y-1 py-2">
             <div className="flex flex-wrap items-baseline gap-x-2">
