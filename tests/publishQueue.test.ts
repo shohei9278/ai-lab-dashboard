@@ -166,9 +166,17 @@ test("今日の19時を過ぎたあとに残る予約は open19 が false（画�
   assert.throws(() => swapPublish(next, "earlier", late, now));
 });
 
-test("日付を選ぶ: いまの予約と同じ日時なら断り、自動の予約のまま（手元のレビューの指摘）", () => {
+test("日付を選ぶ: いまの予約と同じ日なら断り、時刻も自動の予約のまま（手元のレビューの指摘）", () => {
   const { d1, fell, now } = setup();
-  assert.throws(() => movePublish(fell, d1, now), /いまの予約と同じ日時です/);
+  assert.throws(() => movePublish(fell, d1, now), /いまの予約と同じ日です/);
   assert.notEqual(getProject(fell)!.publish_at_by, "human");
   assert.deepEqual(ids(now)[0], [fell, jst(d1, "19:00"), false]);
+  // 19時以外の「広がる」の予約でも、同じ日なら19時に変えない
+  const odd = add();
+  const d5 = addDays(jstToday(), 5);
+  schedulePublish(odd, jst(d5, "15:00"), "human-ai", "時刻を任せた");
+  const before = getProject(odd)!;
+  assert.throws(() => movePublish(odd, d5, now), /いまの予約と同じ日です/);
+  assert.equal(getProject(odd)!.publish_at, before.publish_at);
+  assert.equal(getProject(odd)!.publish_at_by, before.publish_at_by);
 });

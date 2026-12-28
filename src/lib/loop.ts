@@ -4937,13 +4937,13 @@ export function movePublish(projectId: number, day: unknown, now = Date.now()): 
     if (!p || p.stage !== "lp" || !p.publish_at || p.demo) throw new Error("公開を予約している案件ではありません");
     // これから出る予約（見込みが今より後）だけを動かす。公開の時刻を過ぎて見回りが出すのを待っている予約は動かさない（入れ替えと同じ。手元のレビューの指摘）
     if (!publishQueue(now).some((x) => x.id === projectId)) throw new Error("これから公開する予約ではありません。画面を読み直してください");
+    // いまの予約と同じ日なら、何も変えない（日付を変えずに押しただけで、自動の予約が固定されたり、19時以外の予約が19時に変わったりしないように。手元のレビューの指摘）
+    if (new Date(fromDbTime(p.publish_at) + 9 * 3_600_000).toISOString().slice(0, 10) === day) throw new Error("いまの予約と同じ日です。別の日を選んでください");
     const spread = isSpreadFirst(p);
     const hm = spread ? `${String(SPREAD_PUBLISH_HOUR).padStart(2, "0")}:00` : jstLabelHm(fromDbTime(p.publish_at));
     const c = checkHumanPublishAt(`${day} ${hm}`, now);
     if ("error" in c) throw new Error(c.error);
     if ("now" in c) throw new Error("今すぐ公開するなら、案件の画面の「今すぐ公開する」を使ってください");
-    // いまの予約と同じ日時なら、何も変えない（日付を変えずに押しただけで、自動の予約が固定されないように。手元のレビューの指摘）
-    if (c.at === fromDbTime(p.publish_at)) throw new Error("いまの予約と同じ日時です。別の日を選んでください");
     fixPublish(projectId, c.at, "運営者が公開の日を選んだ");
     if (spread) assertNoFixedSpreadClash([projectId]);
     return c.at;
