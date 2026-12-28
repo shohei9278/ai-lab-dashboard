@@ -4685,8 +4685,9 @@ export function rebalancePublishSlots(now = Date.now()): number {
     const r = rows.get(x.id);
     if (!r || x.at === x.booked || x.at <= now || !x.reason) continue;
     if (!aiTimedReservation(r.publish_at_by, r.publish_at_reason) || !isSpreadFirst(r) || r.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) continue;
-    // 見込みを出してから、予約が変わっていたら動かさない
-    if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ?").run(toDbTime(x.at), x.reason, x.id, r.publish_at).changes) continue;
+    // 読んでから、予約が変わっていたら動かさない（同じ時刻のまま、運営者が時刻を決めた予約に変わった場合も。手元のレビューの指摘）
+    if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ? AND publish_at_by IS ? AND publish_at_reason IS ?")
+      .run(toDbTime(x.at), x.reason, x.id, r.publish_at, r.publish_at_by, r.publish_at_reason).changes) continue;
     // その日の枠を使う予約（先に出る作品）
     const owner = plan.find((o) => o.id !== x.id && jstDayOf(o.at) === jstDayOf(x.booked) && rows.get(o.id) && isSpreadFirst(rows.get(o.id)!));
     logEvent(x.id, "system", "publish-time", `公開の時刻: ${jstLabel(x.booked)}は${owner ? ` #${owner.id} が先に枠を使う` : "ほかの予約が先に枠を使う"}ので、${jstLabel(x.at)}に回しました（${x.why ?? "1日1件の枠"}）`);
