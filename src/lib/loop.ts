@@ -4677,23 +4677,31 @@ export function expectedPublishes(): ExpectedPublish[] {
 // 回した先がもう過ぎている時刻なら動かさない（その時刻の見回りに任せる）。動かした数を返す
 export function rebalancePublishSlots(now = Date.now()): number {
   if (getSettings().killSwitch) return 0;
-  const rows = new Map((db().prepare("SELECT id, aim, published_at, public_slug, publish_at, publish_at_by, publish_at_reason FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0").all() as
-    (Pick<ProjectRow, "id" | "aim" | "published_at" | "public_slug" | "publish_at_by" | "publish_at_reason"> & { publish_at: string })[]).map((r) => [r.id, r]));
-  const plan = expectedPublishes();
-  const moved: string[] = [];
-  for (const x of plan) {
-    const r = rows.get(x.id);
-    if (!r || x.at === x.booked || x.at <= now || !x.reason) continue;
-    if (!aiTimedReservation(r.publish_at_by, r.publish_at_reason) || !isSpreadFirst(r) || r.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) continue;
-    // 読んでから、予約が変わっていたら動かさない（同じ時刻のまま、運営者が時刻を決めた予約に変わった場合も。手元のレビューの指摘）
-    if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ? AND publish_at_by IS ? AND publish_at_reason IS ?")
-      .run(toDbTime(x.at), x.reason, x.id, r.publish_at, r.publish_at_by, r.publish_at_reason).changes) continue;
-    // その日の枠を使う予約（先に出る作品）
-    const owner = plan.find((o) => o.id !== x.id && jstDayOf(o.at) === jstDayOf(x.booked) && rows.get(o.id) && isSpreadFirst(rows.get(o.id)!));
-    logEvent(x.id, "system", "publish-time", `公開の時刻: ${jstLabel(x.booked)}は${owner ? ` #${owner.id} が先に枠を使う` : "ほかの予約が先に枠を使う"}ので、${jstLabel(x.at)}に回しました（${x.why ?? "1日1件の枠"}）`);
-    moved.push(`${projectTitle(x.id)}${jstLabel(x.booked)} → ${jstLabel(x.at)}`);
-  }
-  if (moved.length) notifyHuman(`公開の予約が重なったので、後ろに回しました: ${moved.join(" / ")}`.slice(0, 400));
+  // 読む・見込みを出す・書き換えるまでを1つのトランザクションにする（あいだで先の予約が取り消されて、後ろの予約だけが古い見込みで回らないように。手元のレビューの指摘）
+  const moved = db().transaction(() => {
+    const rows = new Map((db().prepare("SELECT id, aim, published_at, public_slug, publish_at, publish_at_by, publish_at_reason FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0").all() as
+      (Pick<ProjectRow, "id" | "aim" | "published_at" | "public_slug" | "publish_at_by" | "publish_at_reason"> & { publish_at: string })[]).map((r) => [r.id, r]));
+    const plan = expectedPublishes();
+    const out: { id: number; line: string; event: string }[] = [];
+    for (const x of plan) {
+      const r = rows.get(x.id);
+      if (!r || x.at === x.booked || x.at <= now || !x.reason) continue;
+      if (!aiTimedReservation(r.publish_at_by, r.publish_at_reason) || !isSpreadFirst(r) || r.publish_at_reason?.startsWith(NEXT_WORK_HOLD)) continue;
+      if (!db().prepare("UPDATE projects SET publish_at = ?, publish_at_reason = ? WHERE id = ? AND stage = 'lp' AND publish_at = ? AND publish_at_by IS ? AND publish_at_reason IS ?")
+        .run(toDbTime(x.at), x.reason, x.id, r.publish_at, r.publish_at_by, r.publish_at_reason).changes) continue;
+      // その日の枠を使う予約（先に出る作品）
+      const owner = plan.find((o) => o.id !== x.id && jstDayOf(o.at) === jstDayOf(x.booked) && rows.get(o.id) && isSpreadFirst(rows.get(o.id)!));
+      out.push({
+        id: x.id,
+        line: `${projectTitle(x.id)}${jstLabel(x.booked)} → ${jstLabel(x.at)}`,
+        event: `公開の時刻: ${jstLabel(x.booked)}は${owner ? ` #${owner.id} が先に枠を使う` : "ほかの予約が先に枠を使う"}ので、${jstLabel(x.at)}に回しました（${x.why ?? "1日1件の枠"}）`,
+      });
+    }
+    return out;
+  }).immediate();
+  // 記録と知らせは、書き換えが確定してから（記録は画面への知らせも送るため）
+  for (const m of moved) logEvent(m.id, "system", "publish-time", m.event);
+  if (moved.length) notifyHuman(`公開の予約が重なったので、後ろに回しました: ${moved.map((m) => m.line).join(" / ")}`.slice(0, 400));
   return moved.length;
 }
 // 枠に入らなかった予約の、振り替え先の時刻と、保存する理由（時刻を決めたとき・見回り で同じ決まりにする。PR #478 の ai-review の指摘）
