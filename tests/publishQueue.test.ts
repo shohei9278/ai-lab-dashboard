@@ -128,6 +128,23 @@ test("画面で見ていたとなりと違えば断る。同じ時刻のとな�
   const u1 = add({ aim: "useful" }), u2 = add({ aim: "useful" });
   schedulePublish(u1, jst(d1, "20:30"), "ai", "AI が決めた");
   schedulePublish(u2, jst(d1, "20:30"), "ai", "AI が決めた");
-  assert.throws(() => swapPublish(u2, "earlier", u1, now), /同じ時刻なので/);
+  assert.throws(() => swapPublish(u2, "earlier", u1, now), /同じ日なので/);
   assert.equal(getProject(u1)!.publish_at_by, "ai");
+});
+
+test("「広がる」どうしの入れ替えは、相手の日の19時にそろえる。予約の時刻を過ぎた予約は一覧にも操作にも出さない（手元のレビューの指摘）", () => {
+  const { today, d1, d2, fell, human, now } = setup();
+  // 運営者が 15時 に決めた予約が今日にある（まだ先）
+  const early = add();
+  schedulePublish(early, jst(today, "15:00"), "human", null);
+  // d1 19時の作品と入れ替えると、今日の19時・d1 の19時になる（15時を引き継がない）
+  assert.deepEqual(swapPublish(fell, "earlier", early, now), { other: early });
+  assert.equal(getProject(fell)!.publish_at, toDbTime(jst(today, "19:00")));
+  assert.equal(getProject(early)!.publish_at, toDbTime(jst(d1, "19:00")));
+  // 予約の時刻を過ぎた予約（見回りが回すのを待っている）は、見込みが先でも一覧に出さず、動かさない
+  const late = add();
+  schedulePublish(late, jst(today, "01:00"), "ai", "AI が決めた");
+  assert.ok(!publishQueue(jst(today, "02:00")).some((x) => x.id === late));
+  assert.throws(() => movePublish(late, d2, jst(today, "02:00")), /これから公開する予約ではありません/);
+  assert.equal(getProject(human)!.publish_at, toDbTime(jst(d2, "19:00")));
 });

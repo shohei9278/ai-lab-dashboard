@@ -4877,7 +4877,8 @@ export type PublishQueueItem = ExpectedPublish & { fixed: boolean; spread: boole
 export function publishQueue(now = Date.now()): PublishQueueItem[] {
   const by = new Map((db().prepare("SELECT id, aim, published_at, public_slug, publish_at_by, publish_at_reason FROM projects WHERE publish_at IS NOT NULL AND stage = 'lp' AND demo = 0").all() as
     (Pick<ProjectRow, "id" | "aim" | "published_at" | "public_slug" | "publish_at_by" | "publish_at_reason">)[]).map((r) => [r.id, r]));
-  return expectedPublishes().filter((x) => x.at > now && by.has(x.id)).map((x) => {
+  // 予約の時刻を過ぎた予約（見回りが回すのを待っている）も外す（見込みだけが先でも、運営者が動かさない。手元のレビューの指摘）
+  return expectedPublishes().filter((x) => x.at > now && x.booked > now && by.has(x.id)).map((x) => {
     const r = by.get(x.id)!;
     return { ...x, fixed: !aiTimedReservation(r.publish_at_by, r.publish_at_reason), spread: isSpreadFirst(r) };
   });
@@ -4911,15 +4912,18 @@ export function swapPublish(projectId: number, dir: "earlier" | "later", expectO
     if (j < 0 || j >= q.length) throw new Error(dir === "earlier" ? "これより前の予約はありません" : "これより後の予約はありません");
     const a = q[i], b = q[j];
     if (b.id !== expectOther) throw new Error("公開の予定が変わりました。画面を読み直してから、もう一度選んでください");
-    // 同じ時刻の予約どうしは、入れ替えても並びが変わらない（固定だけされる）ので断る（手元のレビューの指摘）
-    if (a.at === b.at) throw new Error("となりの予約と同じ時刻なので、入れ替えても変わりません。日付を選んでください");
-    fixPublish(a.id, b.at, `運営者が #${b.id} と公開の日を入れ替えた`);
-    fixPublish(b.id, a.at, `運営者が #${a.id} と公開の日を入れ替えた`);
+    // 「広がる」の初めての公開どうしは、相手の日の19時にそろえる（19時以外の運営者の予約の時刻を引き継がないように。手元のレビューの指摘）
+    const toA = a.spread ? spreadTimeOnDay(b.at) : b.at, toB = b.spread ? spreadTimeOnDay(a.at) : a.at;
+    // 同じ日（「広がる」）・同じ時刻の予約どうしは、入れ替えても並びが変わらない（固定だけされる）ので断る
+    if (toA === toB || (a.spread && jstDayOf(a.at) === jstDayOf(b.at))) throw new Error("となりの予約と同じ日なので、入れ替えても変わりません。日付を選んでください");
+    if (toA <= now || toB <= now) throw new Error("入れ替えると、公開の時刻が過ぎてしまいます。日付を選んでください");
+    fixPublish(a.id, toA, `運営者が #${b.id} と公開の日を入れ替えた`);
+    fixPublish(b.id, toB, `運営者が #${a.id} と公開の日を入れ替えた`);
     assertNoFixedSpreadClash([a.id, b.id]);
-    return { a, b };
+    return { a, b, toA, toB };
   }).immediate();
-  logEvent(done.a.id, "human", "publish-scheduled", `公開の日を #${done.b.id} と入れ替え、${jstLabel(done.b.at)}にしました（運営者が決めた予約として固定）`);
-  logEvent(done.b.id, "human", "publish-scheduled", `公開の日を #${done.a.id} と入れ替え、${jstLabel(done.a.at)}にしました（運営者が決めた予約として固定）`);
+  logEvent(done.a.id, "human", "publish-scheduled", `公開の日を #${done.b.id} と入れ替え、${jstLabel(done.toA)}にしました（運営者が決めた予約として固定）`);
+  logEvent(done.b.id, "human", "publish-scheduled", `公開の日を #${done.a.id} と入れ替え、${jstLabel(done.toB)}にしました（運営者が決めた予約として固定）`);
   settlePublishPlan();
   return { other: done.b.id };
 }
