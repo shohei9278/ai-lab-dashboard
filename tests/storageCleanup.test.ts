@@ -123,6 +123,23 @@ test("片付け: 動画付きで投稿した動画は、投稿から POSTED_KEEP
   assert.equal(fs.existsSync(path.join(vdir, `play-${remade}-1.mp4`)), false);
 });
 
+test("片付け: 投稿のあとに同じ版を録り直しても、投稿に使った動画は投稿から POSTED_KEEP_DAYS 日は残す", () => {
+  clear();
+  const vdir = dataDir("videos");
+  const pid = addProject(2, 2);
+  addVideo(pid, 1, 2, now - 3 * 86_400_000);
+  addVideoPost(pid, now - 20 * 3_600_000);
+  addVideo(pid, 2, 2, now - 10 * 3_600_000);
+  cleanupStorage(now);
+  assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-1.mp4`)), true);
+  assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-1.jpg`)), true);
+  assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-2.mp4`)), true);
+  // 投稿から POSTED_KEEP_DAYS 日たったら、投稿に使った動画は消す（録り直した、まだ投稿していない動画は残す）
+  cleanupStorage(now + POSTED_KEEP_DAYS * 86_400_000);
+  assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-1.mp4`)), false);
+  assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-2.mp4`)), true);
+});
+
 test("片付け: 残さない動画は FRESH_HOURS 時間たったら消す（KEEP_DAYS 日を待たない）。新しいものには触らない", () => {
   clear();
   const vdir = dataDir("videos");

@@ -70,6 +70,13 @@ export function keptVideos(now = Date.now()): Set<string> {
       if (posted === null || posted >= postedLimit) add(f);
     }
   }
+  // POSTED_KEEP_DAYS 日以内の動画付きの投稿に使った動画（投稿の時点で、その作品のいちばん新しい使える動画）も残す。投稿のあとに録り直して、上の2本から外れても消さない
+  const recentPosts = db().prepare(`SELECT project_id, posted_at FROM sns_posts WHERE status = 'posted' AND media = 'video' AND posted_at IS NOT NULL AND posted_at >= ?`)
+    .all(new Date(postedLimit).toISOString().slice(0, 19).replace("T", " ")) as { project_id: number; posted_at: string }[];
+  for (const r of recentPosts) {
+    const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND ok = 1 AND at <= ? ORDER BY (COALESCE(source, '') = 'routine') DESC, id DESC").pluck().all(r.project_id, r.posted_at) as string[];
+    add(rows.find(fileExists));
+  }
   // 当たりの作品（当たりの印か「続ける」）と、当たりかをまだ判定していない「広がる」の作品は、見本に使う1本を残す
   // （判定の前に消すと、当たりになったときに見本に入れる動画がない）。選び方は gameRefs.ts の自分たちの当たりと同じ（公開中の版まででいちばん新しい版の、ルーティンの動画を先に）
   const hits = db().prepare(`SELECT id, public_version AS v FROM projects WHERE demo = 0 AND public_version IS NOT NULL
