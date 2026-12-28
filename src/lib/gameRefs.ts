@@ -8,7 +8,7 @@ import { FUN_PLACES, parseFunPlace, type FunPlace } from "./funTraits";
 import { logEvent } from "./loop";
 import { LOOK_MEDIUMS, LOOK_SCORES, LOOK_STYLES, isLookMedium, isLookStyle, type LookMedium, type LookStyle } from "./lookScores";
 import { imageKindOf, microlinkShot } from "./microlinkShot";
-import { PLAY_BANDS, ffmpeg, latestPlayMedia } from "./playVideo";
+import { PLAY_BANDS, ffmpeg, latestPlayMedia, refPlayVideo } from "./playVideo";
 import { motionStrip } from "./motionStrip";
 import { playReadLine, playReadOf } from "./playReadText";
 import { ITCH_EVERY_DAYS, ITCH_FEEDS, ITCH_FEED_BYTES_MAX, ITCH_PER_FEED, isRss, parseItchFeed } from "./itchGames";
@@ -196,10 +196,9 @@ export function sweepGameRefs(): number {
       AND (spread_hit = 1 OR stage = 'continued') AND stage NOT IN ('killed', 'rejected')
       AND NOT EXISTS (SELECT 1 FROM game_refs r WHERE r.project_id = projects.id AND r.version = projects.public_version)`).all() as { id: number; title: string; v: number }[];
   for (const h of hits) {
-    const versions = db().prepare("SELECT DISTINCT version FROM play_videos WHERE project_id = ? AND ok = 1 AND version <= ? ORDER BY version DESC").pluck().all(h.id, h.v) as number[];
-    const v = versions.find((x) => latestPlayMedia(h.id, x));
-    if (v === undefined) continue;
-    n += db().prepare("INSERT OR IGNORE INTO game_refs (source, project_id, version, title) VALUES ('own', ?, ?, ?)").run(h.id, v, h.title.slice(0, 120)).changes;
+    const ref = refPlayVideo(h.id, h.v);
+    if (!ref) continue;
+    n += db().prepare("INSERT OR IGNORE INTO game_refs (source, project_id, version, title) VALUES ('own', ?, ?, ?)").run(h.id, ref.version, h.title.slice(0, 120)).changes;
   }
   if (n || db().prepare(`SELECT 1 FROM game_refs WHERE (${QUEUED_NOW}) OR (${RECHECKABLE}) OR (${MOTION_FILLABLE}) LIMIT 1`).get(JSON.stringify(laterToday()))) void processGameRefQueue();
   return n;

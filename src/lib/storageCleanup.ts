@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dataDir, db } from "./db";
-import { playVideoPath } from "./playVideo";
+import { playVideoExists, refPlayVideo } from "./playVideo";
 import { toolShotFile } from "./publish";
 import { promoVideo } from "./sns";
 
@@ -38,11 +38,6 @@ function oldFiles(dir: string, limitOf: (file: string) => number | null): { file
   });
 }
 
-const fileExists = (f: string) => {
-  const p = playVideoPath(f);
-  return p !== null && fs.existsSync(p);
-};
-
 // その動画を作ったあとに、その作品を動画付きで投稿した、いちばん新しい時刻（ミリ秒。なければ null）
 // どの動画を付けたかは記録していないので、動画を作ったあとの動画付きの投稿は、その動画か、それより新しい動画を付けたとみなす
 function postedAfter(projectId: number, file: string): number | null {
@@ -63,7 +58,7 @@ export function keptVideos(now = Date.now()): Set<string> {
   const postedLimit = now - POSTED_KEEP_DAYS * 86_400_000;
   const ids = db().prepare("SELECT DISTINCT project_id FROM play_videos").pluck().all() as number[];
   for (const id of ids) {
-    const latest = (db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").pluck().all(id) as string[]).find(fileExists);
+    const latest = (db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND ok = 1 ORDER BY id DESC").pluck().all(id) as string[]).find(playVideoExists);
     for (const f of [promoVideo(id)?.file ?? null, latest ?? null]) {
       if (!f) continue;
       const posted = postedAfter(id, f);
@@ -76,20 +71,16 @@ export function keptVideos(now = Date.now()): Set<string> {
     .all(new Date(postedLimit).toISOString().slice(0, 19).replace("T", " ")) as { project_id: number; posted_at: string }[];
   for (const r of recentPosts) {
     const rows = db().prepare("SELECT file, source, caption FROM play_videos WHERE project_id = ? AND ok = 1 AND at <= ? ORDER BY id DESC").all(r.project_id, r.posted_at) as { file: string; source: string | null; caption: string }[];
-    const usable = rows.filter((x) => fileExists(x.file));
+    const usable = rows.filter((x) => playVideoExists(x.file));
     add(usable[0]?.file);
     add(usable.find((x) => x.caption?.trim())?.file);
     add(usable.find((x) => x.source === "routine")?.file);
   }
   // 当たりの作品（当たりの印か「続ける」）と、当たりかをまだ判定していない「広がる」の作品は、見本に使う1本を残す
-  // （判定の前に消すと、当たりになったときに見本に入れる動画がない）。選び方は gameRefs.ts の自分たちの当たりと同じ（公開中の版まででいちばん新しい版の、ルーティンの動画を先に）
+  // （判定の前に消すと、当たりになったときに見本に入れる動画がない）。選び方は gameRefs.ts の自分たちの当たりと同じ refPlayVideo
   const hits = db().prepare(`SELECT id, public_version AS v FROM projects WHERE demo = 0 AND public_version IS NOT NULL
     AND (spread_hit = 1 OR stage = 'continued' OR (aim = 'spread' AND spread_hit IS NULL)) AND stage NOT IN ('killed', 'rejected')`).all() as { id: number; v: number }[];
-  for (const h of hits) {
-    const rows = db().prepare(`SELECT file FROM play_videos WHERE project_id = ? AND ok = 1 AND version <= ?
-      ORDER BY version DESC, (COALESCE(source, '') = 'routine') DESC, id DESC`).pluck().all(h.id, h.v) as string[];
-    add(rows.find(fileExists));
-  }
+  for (const h of hits) add(refPlayVideo(h.id, h.v)?.file);
   return keep;
 }
 

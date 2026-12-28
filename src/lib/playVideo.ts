@@ -203,6 +203,15 @@ export function latestPlayMedia(projectId: number, version: number): { video: st
   const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY (COALESCE(source, '') = 'routine') DESC, id DESC").all(projectId, version) as { file: string }[];
   return firstMedia(rows);
 }
+// 見本に使う動画（maxVersion の版まででいちばん新しい版の、使える動画）。gameRefs.ts の自分たちの当たりと、片付け（storageCleanup.ts）で同じ選び方にする
+export function refPlayVideo(projectId: number, maxVersion: number): { version: number; file: string } | null {
+  const versions = db().prepare("SELECT DISTINCT version FROM play_videos WHERE project_id = ? AND ok = 1 AND version <= ? ORDER BY version DESC").pluck().all(projectId, maxVersion) as number[];
+  for (const v of versions) {
+    const m = latestPlayMedia(projectId, v);
+    if (m) return { version: v, file: path.basename(m.video) };
+  }
+  return null;
+}
 // その版の、使えるルーティンの動画（確かめを通り、ファイルが残っているもの）。なければ null
 export function routineMedia(projectId: number, version: number): { video: string; shot: string | null } | null {
   return firstMedia(db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 AND source = 'routine' ORDER BY id DESC").all(projectId, version) as { file: string }[]);
