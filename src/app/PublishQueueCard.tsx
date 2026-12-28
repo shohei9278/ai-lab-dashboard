@@ -1,0 +1,44 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
+
+// 公開の予定（12/29 に運営者が決めた）。これから出る予約を、実際に出る見込みの順に並べ、となりと入れ替える・日付を選ぶ
+// 並びを変えた予約は、運営者が決めた予約として固定する（見回りが元に戻さない）
+export type QueueRow = { id: number; title: string; at: string; day: string; booked: string | null; why: string | null; fixed: boolean };
+export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
+  const { run, busy, error } = useLoopAction();
+  const [editing, setEditing] = useState<number | null>(null);
+  const [day, setDay] = useState("");
+  return (
+    <section className="card space-y-2 p-4">
+      <h2 className="font-bold">公開の予定</h2>
+      <p className="text-xs text-ink-2">実際に出る見込みの順です。「広がる」は1日1件、19時に出ます。並びを変えた予約は、あなたが決めた予約として固定し、自動では動かしません。</p>
+      <ul className="divide-y divide-line">
+        {rows.map((r, i) => (
+          <li key={r.id} className="space-y-1 py-2">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <span className="num shrink-0 text-sm font-bold">{r.at}</span>
+              <Link href={`/projects/${r.id}`} className="min-w-0 flex-1 truncate text-sm text-accent hover:underline">#{r.id} {r.title}</Link>
+              <span className="shrink-0 text-xs text-muted">{r.fixed ? "あなたが決めた" : "自動"}</span>
+            </div>
+            {r.booked && <p className="text-xs text-muted">予約は {r.booked}。{r.why ?? "1日1件の枠"}のため、この日に回る見込み</p>}
+            <div className="flex flex-wrap gap-2">
+              <ActionButton disabled={!!busy || i === 0} onClick={() => { setEditing(null); void run("入れ替えています…", { action: "publish-swap", projectId: r.id, dir: "earlier" }); }}>1つ前へ</ActionButton>
+              <ActionButton disabled={!!busy || i === rows.length - 1} onClick={() => { setEditing(null); void run("入れ替えています…", { action: "publish-swap", projectId: r.id, dir: "later" }); }}>1つ後へ</ActionButton>
+              <ActionButton disabled={!!busy} onClick={() => { setEditing(editing === r.id ? null : r.id); setDay(r.day); }}>日付を選ぶ</ActionButton>
+            </div>
+            {editing === r.id && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input type="date" value={day} onChange={(e) => setDay(e.target.value)} className="rounded border border-line bg-surface px-2 py-1 text-sm" aria-label={`#${r.id} の公開の日`} />
+                <ActionButton variant="primary" disabled={!!busy || !day} onClick={async () => { if (await run("日付を変えています…", { action: "publish-move", projectId: r.id, day })) setEditing(null); }}>この日にする</ActionButton>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <BusyNote busy={busy} error={error} />
+    </section>
+  );
+}

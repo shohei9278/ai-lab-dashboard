@@ -21,7 +21,9 @@ import { liveSnapshot } from "@/lib/live";
 import { OwnerActions } from "./office/OwnerActions";
 import { adhocRunning } from "@/lib/adhoc";
 import { members } from "@/lib/weekly";
-import { allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock } from "@/lib/loop";
+import { allToolsDeep, ideaAuthors, ideaPriorityNow, newProjectBlock, publishQueue } from "@/lib/loop";
+import { jstLabel } from "@/lib/publishSchedule";
+import { PublishQueueCard } from "./PublishQueueCard";
 import { searchConfigured } from "@/lib/xPost";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +41,10 @@ export default async function Home() {
   const owner = await isOwner();
   const you = owner ? "あなた" : "運営者";
   const waiting = waitingItems();
+  const queue = owner ? publishQueue().map((x) => ({
+    id: x.id, title: x.title, at: jstLabel(x.at), day: new Date(x.at + 9 * 3_600_000).toISOString().slice(0, 10),
+    booked: x.booked !== x.at ? jstLabel(x.booked) : null, why: x.why, fixed: x.fixed,
+  })) : [];
   const autoStats = autoPublishStats();
   const unseenPosts = owner ? unreviewedPostCount() : 0;
   const diff = o.todaySignups - o.yesterdaySignups;
@@ -137,6 +143,9 @@ export default async function Home() {
           ) : undefined}
         />
       </section>
+
+      {/* 公開の予定（これから出る予約の並び。入れ替え・日付の変更。12/29 に運営者が決めた） */}
+      {owner && queue.length > 0 && <PublishQueueCard rows={queue} />}
 
       {/* 止まっているもの */}
       <section id="waiting" className="card scroll-mt-4 p-4" style={waiting.length ? { borderColor: "var(--accent)" } : undefined}>

@@ -1,0 +1,75 @@
+import "./setup";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { db } from "../src/lib/db";
+import { addDays } from "../src/lib/dayContext";
+import { toDbTime } from "../src/lib/publishSchedule";
+import { NEXT_WORK_FELL, getProject, jstToday, movePublish, publishQueue, rebalancePublishSlots, schedulePublish, swapPublish } from "../src/lib/loop";
+
+// 公開の予定の並びを、運営者が変える（12/29 に運営者が決めた）。並びを変えた予約は、運営者が決めた予約として固定する
+
+const reset = () => {
+  db().pragma("foreign_keys = OFF");
+  try { for (const t of ["metrics", "events", "approvals", "sns_posts", "projects"]) db().prepare(`DELETE FROM ${t}`).run(); } finally { db().pragma("foreign_keys = ON"); }
+};
+const jst = (day: string, hm: string) => Date.parse(`${day}T${hm}:00+09:00`);
+const add = (o: { publishedAt?: number; reason?: string } = {}) =>
+  Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, mode, aim, published_at) VALUES ('遊び', 't', 'p', 's', 'h', ?, ?, 'claude', 'tool', 'auto', 'spread', ?)")
+    .run(o.reason ?? "r", o.publishedAt ? "live" : "lp", o.publishedAt ? toDbTime(o.publishedAt) : null).lastInsertRowid);
+const ids = (now: number) => publishQueue(now).map((x) => [x.id, x.at, x.fixed]);
+
+// #127（元が落ち始めた次の作品）・#123（運営者の予約）・#126（時刻を任せた予約）と同じ形
+function setup() {
+  reset();
+  const today = jstToday();
+  const d1 = addDays(today, 1), d2 = addDays(today, 2), d3 = addDays(today, 3);
+  add({ publishedAt: jst(addDays(today, -1), "19:00") });
+  const parent = add({ publishedAt: jst(addDays(today, -10), "19:00") });
+  const fell = add({ reason: `#${parent} のシリーズ` });
+  schedulePublish(fell, jst(d1, "19:00"), "ai", `${NEXT_WORK_FELL}元の作品 #${parent} が落ち始めた`);
+  const human = add();
+  schedulePublish(human, jst(d2, "19:00"), "human", null);
+  const normal = add();
+  schedulePublish(normal, jst(d1, "19:00"), "human-ai", "「広がる」の初めての公開は毎日19時にそろえる");
+  const now = jst(today, "00:30");
+  rebalancePublishSlots(now);
+  return { today, d1, d2, d3, fell, human, normal, now };
+}
+
+test("公開の予定: 実際に出る見込みの順に並び、運営者が決めた予約かどうかが分かる", () => {
+  const { d1, d2, d3, fell, human, normal, now } = setup();
+  assert.deepEqual(ids(now), [[fell, jst(d1, "19:00"), false], [human, jst(d2, "19:00"), true], [normal, jst(d3, "19:00"), false]]);
+});
+
+test("1つ前へ・1つ後へ: となりと出る日を入れ替え、どちらも運営者が決めた予約として固定する。見回りが元に戻さない", () => {
+  const { d1, d2, d3, fell, human, normal, now } = setup();
+  // 時刻を任せた作品（d3）を1つ前へ → 運営者の予約（d2）と入れ替わる
+  assert.deepEqual(swapPublish(normal, "earlier", now), { other: human });
+  assert.deepEqual(ids(now), [[fell, jst(d1, "19:00"), false], [normal, jst(d2, "19:00"), true], [human, jst(d3, "19:00"), true]]);
+  // さらに1つ前へ → 元が落ち始めた次の作品（d1）と入れ替わる。見回りの「落ち始めた次の作品を先に」でも戻らない
+  swapPublish(normal, "earlier", now);
+  assert.equal(rebalancePublishSlots(now), 0);
+  assert.deepEqual(ids(now), [[normal, jst(d1, "19:00"), true], [fell, jst(d2, "19:00"), true], [human, jst(d3, "19:00"), true]]);
+  assert.equal(getProject(normal)!.publish_at_by, "human");
+  assert.match(getProject(fell)!.publish_at_reason ?? "", new RegExp(`運営者が #${normal} と公開の日を入れ替えた`));
+  const ev = db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled' ORDER BY id DESC LIMIT 1").pluck().get(normal) as string;
+  assert.match(ev, /運営者が決めた予約として固定/);
+  // 端では動かせない
+  assert.throws(() => swapPublish(normal, "earlier", now), /これより前の予約はありません/);
+  assert.throws(() => swapPublish(human, "later", now), /これより後の予約はありません/);
+});
+
+test("日付を選ぶ: その日の19時に動かして固定する。AI の予約が重なれば後ろへ回り、運営者の予約が重なれば断る", () => {
+  const { today, d1, d2, d3, fell, human, normal, now } = setup();
+  // 時刻を任せた作品（d3）を d1 へ → 元が落ち始めた次の作品（AI の予約）は後ろへ回る（d2 は運営者の予約なので d3）
+  assert.deepEqual(movePublish(normal, d1, now), { at: jst(d1, "19:00") });
+  assert.deepEqual(ids(now), [[normal, jst(d1, "19:00"), true], [human, jst(d2, "19:00"), true], [fell, jst(d3, "19:00"), false]]);
+  assert.equal(getProject(fell)!.publish_at, toDbTime(jst(d3, "19:00")), "見回りを待たずに、AI の予約を回す");
+  // 運営者の予約がある日へは動かさない（2本出てしまう）
+  assert.throws(() => movePublish(fell, d2, now), new RegExp(`は #${human} を運営者が予約しています`));
+  assert.throws(() => movePublish(normal, d2, now), new RegExp(`は #${human} を運営者が予約しています`));
+  // 読めない日付・過ぎた日・先すぎる日は断る
+  assert.throws(() => movePublish(normal, "12/31", now), /日付が読めません/);
+  assert.throws(() => movePublish(normal, addDays(today, -1), now), /過ぎています/);
+  assert.throws(() => movePublish(normal, addDays(today, 400), now), /日以内にしてください/);
+});
