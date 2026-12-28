@@ -71,13 +71,14 @@ export function keptVideos(now = Date.now()): Set<string> {
     }
   }
   // POSTED_KEEP_DAYS 日以内の動画付きの投稿に使った動画も残す。投稿のあとに録り直して、上の2本から外れても消さない
-  // どれを付けたかは記録していないので、投稿の時点で使えた動画のうち、ルーティンの動画（投稿はこれを先に使う）と、いちばん新しい動画の両方を残す
+  // どれを付けたかは記録していないので、投稿の時点で使えた動画のうち、いちばん新しい動画・投稿文のあるいちばん新しい動画（promoVideo は投稿文のないものを使わない）・ルーティンの動画（投稿はこれを先に使う）を残す
   const recentPosts = db().prepare(`SELECT project_id, posted_at FROM sns_posts WHERE status = 'posted' AND media = 'video' AND posted_at IS NOT NULL AND posted_at >= ?`)
     .all(new Date(postedLimit).toISOString().slice(0, 19).replace("T", " ")) as { project_id: number; posted_at: string }[];
   for (const r of recentPosts) {
-    const rows = db().prepare("SELECT file, source FROM play_videos WHERE project_id = ? AND ok = 1 AND at <= ? ORDER BY at DESC, id DESC").all(r.project_id, r.posted_at) as { file: string; source: string | null }[];
+    const rows = db().prepare("SELECT file, source, caption FROM play_videos WHERE project_id = ? AND ok = 1 AND at <= ? ORDER BY at DESC, id DESC").all(r.project_id, r.posted_at) as { file: string; source: string | null; caption: string }[];
     const usable = rows.filter((x) => fileExists(x.file));
     add(usable[0]?.file);
+    add(usable.find((x) => x.caption?.trim())?.file);
     add(usable.find((x) => x.source === "routine")?.file);
   }
   // 当たりの作品（当たりの印か「続ける」）と、当たりかをまだ判定していない「広がる」の作品は、見本に使う1本を残す

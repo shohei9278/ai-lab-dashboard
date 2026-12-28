@@ -153,6 +153,24 @@ test("片付け: 投稿の時点で使えたルーティンの動画と、いち
   for (const n of [1, 2, 3]) assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-${n}.mp4`)), true, `play-${pid}-${n}`);
 });
 
+test("片付け: 投稿の時点で投稿文のあった動画は、それより新しい投稿文のない録画があっても、投稿から POSTED_KEEP_DAYS 日は残す", () => {
+  clear();
+  const vdir = dataDir("videos");
+  const pid = addProject(2, 2);
+  addVideo(pid, 1, 2, now - 4 * 86_400_000);
+  db().prepare("UPDATE play_videos SET caption = '投稿文' WHERE file = ?").run(`play-${pid}-1.mp4`);
+  addVideo(pid, 2, 2, now - 3 * 86_400_000);
+  addVideoPost(pid, now - 20 * 3_600_000);
+  addVideo(pid, 3, 2, now - 10 * 3_600_000);
+  // 録り直した動画にも投稿文がある（いまの投稿に使う1本は、こちらになる）
+  db().prepare("UPDATE play_videos SET caption = '投稿文2' WHERE file = ?").run(`play-${pid}-3.mp4`);
+  cleanupStorage(now);
+  assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-1.mp4`)), true);
+  assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-3.mp4`)), true);
+  cleanupStorage(now + POSTED_KEEP_DAYS * 86_400_000);
+  assert.equal(fs.existsSync(path.join(vdir, `play-${pid}-1.mp4`)), false);
+});
+
 test("片付け: 残さない動画は FRESH_HOURS 時間たったら消す（KEEP_DAYS 日を待たない）。新しいものには触らない", () => {
   clear();
   const vdir = dataDir("videos");
