@@ -1,6 +1,7 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { db } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { toDbTime } from "../src/lib/publishSchedule";
@@ -44,10 +45,10 @@ test("公開の予定: 実際に出る見込みの順に並び、運営者が決
 test("1つ前へ・1つ後へ: となりと出る日を入れ替え、どちらも運営者が決めた予約として固定する。見回りが元に戻さない", () => {
   const { d1, d2, d3, fell, human, normal, now } = setup();
   // 時刻を任せた作品（d3）を1つ前へ → 運営者の予約（d2）と入れ替わる
-  assert.deepEqual(swapPublish(normal, "earlier", now), { other: human });
+  assert.deepEqual(swapPublish(normal, "earlier", human, now), { other: human });
   assert.deepEqual(ids(now), [[fell, jst(d1, "19:00"), false], [normal, jst(d2, "19:00"), true], [human, jst(d3, "19:00"), true]]);
   // さらに1つ前へ → 元が落ち始めた次の作品（d1）と入れ替わる。見回りの「落ち始めた次の作品を先に」でも戻らない
-  swapPublish(normal, "earlier", now);
+  swapPublish(normal, "earlier", fell, now);
   assert.equal(rebalancePublishSlots(now), 0);
   assert.deepEqual(ids(now), [[normal, jst(d1, "19:00"), true], [fell, jst(d2, "19:00"), true], [human, jst(d3, "19:00"), true]]);
   assert.equal(getProject(normal)!.publish_at_by, "human");
@@ -55,8 +56,8 @@ test("1つ前へ・1つ後へ: となりと出る日を入れ替え、どちら�
   const ev = db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'publish-scheduled' ORDER BY id DESC LIMIT 1").pluck().get(normal) as string;
   assert.match(ev, /運営者が決めた予約として固定/);
   // 端では動かせない
-  assert.throws(() => swapPublish(normal, "earlier", now), /これより前の予約はありません/);
-  assert.throws(() => swapPublish(human, "later", now), /これより後の予約はありません/);
+  assert.throws(() => swapPublish(normal, "earlier", 0, now), /これより前の予約はありません/);
+  assert.throws(() => swapPublish(human, "later", 0, now), /これより後の予約はありません/);
 });
 
 test("日付を選ぶ: その日の19時に動かして固定する。AI の予約が重なれば後ろへ回り、運営者の予約が重なれば断る", () => {
@@ -84,12 +85,12 @@ test("入れ替えは同じ種類の予約どうし: ほかのねらいの予約
   // 並びは見込みの順で、ほかのねらいも混ざる
   assert.deepEqual(publishQueue(now).map((x) => [x.id, x.spread]), [[fell, true], [useful, false], [human, true], [normal, true]]);
   // 運営者の予約（d2 19時）を1つ前へ → ほかのねらいを飛ばして、元が落ち始めた次の作品（d1 19時）と入れ替わる
-  assert.deepEqual(swapPublish(human, "earlier", now), { other: fell });
+  assert.deepEqual(swapPublish(human, "earlier", fell, now), { other: fell });
   assert.equal(getProject(human)!.publish_at, toDbTime(jst(d1, "19:00")));
   assert.equal(getProject(fell)!.publish_at, toDbTime(jst(d2, "19:00")));
   // ほかのねらいは、ほかのねらいどうしでしか入れ替えない（となりがない）
-  assert.throws(() => swapPublish(useful, "earlier", now), /これより前の予約はありません/);
-  assert.throws(() => swapPublish(useful, "later", now), /これより後の予約はありません/);
+  assert.throws(() => swapPublish(useful, "earlier", 0, now), /これより前の予約はありません/);
+  assert.throws(() => swapPublish(useful, "later", 0, now), /これより後の予約はありません/);
   // 「広がる」の予約は、どれも19時のまま
   for (const id of [fell, human, normal]) assert.match(getProject(id)!.publish_at!, / 10:00:00$/);
   assert.equal(getProject(normal)!.publish_at, toDbTime(jst(d3, "19:00")));
@@ -101,7 +102,7 @@ test("入れ替えた先で、ほかの運営者の予約と同じ日になる�
   const extra = add();
   schedulePublish(extra, jst(d2, "19:00"), "human", null);
   const before = [getProject(normal)!.publish_at, getProject(human)!.publish_at];
-  assert.throws(() => swapPublish(normal, "earlier", now), /を運営者が予約しています/);
+  assert.throws(() => swapPublish(normal, "earlier", extra, now), /を運営者が予約しています/);
   assert.deepEqual([getProject(normal)!.publish_at, getProject(human)!.publish_at], before, "書き換えは戻る");
 });
 
@@ -117,13 +118,16 @@ test("重なりの確かめは、時刻を過ぎて見回りが出すのを待�
 test("画面で見ていたとなりと違えば断る。同じ時刻のとなりとは入れ替えない（手元のレビューの指摘）", () => {
   const { d1, fell, human, normal, now } = setup();
   // 画面では #normal のとなりが #fell に見えていたが、今は #human
-  assert.throws(() => swapPublish(normal, "earlier", now, fell), /公開の予定が変わりました/);
+  assert.throws(() => swapPublish(normal, "earlier", fell, now), /公開の予定が変わりました/);
+  // 入口は、相手の予約がない・数でないときは断る
+  const src = readFileSync(new URL("../src/app/api/loop/route.ts", import.meta.url), "utf8");
+  assert.match(src, /typeof body\.other !== "number" \|\| !Number\.isSafeInteger\(body\.other\) \|\| body\.other <= 0\) throw new Error\("入れ替える相手の予約が分かりません/);
   assert.equal(getProject(normal)!.publish_at_by, "human-ai", "断ったら書き換えない");
-  assert.deepEqual(swapPublish(normal, "earlier", now, human), { other: human });
+  assert.deepEqual(swapPublish(normal, "earlier", human, now), { other: human });
   // ほかのねらいの予約が同じ時刻に2件
   const u1 = add({ aim: "useful" }), u2 = add({ aim: "useful" });
   schedulePublish(u1, jst(d1, "20:30"), "ai", "AI が決めた");
   schedulePublish(u2, jst(d1, "20:30"), "ai", "AI が決めた");
-  assert.throws(() => swapPublish(u2, "earlier", now), /同じ時刻なので/);
+  assert.throws(() => swapPublish(u2, "earlier", u1, now), /同じ時刻なので/);
   assert.equal(getProject(u1)!.publish_at_by, "ai");
 });

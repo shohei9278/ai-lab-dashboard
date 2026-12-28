@@ -4899,8 +4899,8 @@ function assertNoFixedSpreadClash(ids: number[]) {
 }
 // となりの予約と、出る日を入れ替える（dir: earlier = 1つ前へ / later = 1つ後へ）。どちらも運営者が時刻を決めた予約にする
 // となりは、同じ種類の予約（「広がる」の初めての公開どうし・それ以外どうし）から選ぶ（「広がる」が19時以外の時刻を引き継いで、ほかの予約と同じ日に固定されないように。手元のレビューの指摘）
-// expectOther: 画面で見ていた、となりの予約（開いたあとに並びが変わっていたら、見ていない作品を動かさないよう断る。手元のレビューの指摘）
-export function swapPublish(projectId: number, dir: "earlier" | "later", now = Date.now(), expectOther?: number): { other: number } {
+// expectOther: 画面で見ていた、となりの予約（必ず渡す。開いたあとに並びが変わっていたら、見ていない作品を動かさないよう断る。手元のレビューの指摘）
+export function swapPublish(projectId: number, dir: "earlier" | "later", expectOther: number, now = Date.now()): { other: number } {
   const done = db().transaction(() => {
     const all = publishQueue(now);
     const self = all.find((x) => x.id === projectId);
@@ -4910,7 +4910,7 @@ export function swapPublish(projectId: number, dir: "earlier" | "later", now = D
     const j = dir === "earlier" ? i - 1 : i + 1;
     if (j < 0 || j >= q.length) throw new Error(dir === "earlier" ? "これより前の予約はありません" : "これより後の予約はありません");
     const a = q[i], b = q[j];
-    if (expectOther !== undefined && b.id !== expectOther) throw new Error("公開の予定が変わりました。画面を読み直してから、もう一度選んでください");
+    if (b.id !== expectOther) throw new Error("公開の予定が変わりました。画面を読み直してから、もう一度選んでください");
     // 同じ時刻の予約どうしは、入れ替えても並びが変わらない（固定だけされる）ので断る（手元のレビューの指摘）
     if (a.at === b.at) throw new Error("となりの予約と同じ時刻なので、入れ替えても変わりません。日付を選んでください");
     fixPublish(a.id, b.at, `運営者が #${b.id} と公開の日を入れ替えた`);

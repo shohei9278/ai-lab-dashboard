@@ -245,7 +245,9 @@ export async function POST(req: Request) {
       // 公開の予定の並びを変える（12/29 に運営者が決めた）: となりと入れ替える・日付を選ぶ。どちらも運営者が決めた予約として固定する
       case "publish-swap":
         if (body.dir !== "earlier" && body.dir !== "later") throw new Error("入れ替える向きを指定してください");
-        return NextResponse.json({ ok: true, ...swapPublish(requireProject(body).id, body.dir, Date.now(), typeof body.other === "number" ? body.other : undefined) });
+        // 画面で見ていたとなりの予約を必ず受け取る（なければ、見ていない作品を動かしかねないので断る）
+        if (typeof body.other !== "number" || !Number.isSafeInteger(body.other) || body.other <= 0) throw new Error("入れ替える相手の予約が分かりません。画面を読み直してください");
+        return NextResponse.json({ ok: true, ...swapPublish(requireProject(body).id, body.dir, body.other) });
       case "publish-move":
         return NextResponse.json({ ok: true, ...movePublish(requireProject(body).id, body.day) });
       case "api-approve":
