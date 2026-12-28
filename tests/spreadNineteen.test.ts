@@ -143,6 +143,8 @@ test("重なった予約は、見回りが先に実際に出る日へ回す。�
   assert.match(ev[0], new RegExp(`前の公開: #${hold} の`));
   // 見込みは、動かしたあとの予約と同じ
   assert.deepEqual(expectedPublishes().filter((x) => x.id === normal).map((x) => [x.at, x.booked]), [[jst(d4, "19:00"), jst(d4, "19:00")]]);
+  // 全体の並びも変わらない。ふつうの作品に付けた枠待ちの印で、公開待ちの予約（枠を使う順が先）が後ろへ飛ばない（枠待ちの列は、順が同じか先の予約だけを見る。PR #584 の ai-review の指摘を確かめた）
+  assert.deepEqual(expectedPublishes().map((x) => [x.id, x.at]), [[fell, jst(d1, "19:00")], [human, jst(d2, "19:00")], [hold, jst(addDays(today, 3), "19:00")], [normal, jst(d4, "19:00")]]);
   // もう一度見回っても、動かさない（毎回、記録や知らせを積まない）
   assert.equal(rebalancePublishSlots(jst(today, "00:25")), 0);
   // 回した先の時刻がもう過ぎていたら動かさない（その時刻の見回りに任せる）
