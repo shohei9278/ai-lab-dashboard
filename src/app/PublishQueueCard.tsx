@@ -6,11 +6,12 @@ import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
 // 公開の予定（12/29 に運営者が決めた）。これから出る予約を、実際に出る見込みの順に並べ、となりと入れ替える・日付を選ぶ
 // 並びを変えた予約は、運営者が決めた予約として固定する（見回りが元に戻さない）
-export type QueueRow = { id: number; title: string; at: string; atMs: number; day: string; booked: string | null; why: string | null; fixed: boolean; spread: boolean; open19: boolean };
+export type QueueRow = { id: number; title: string; at: string; atMs: number; day: string; bookedDay: string; booked: string | null; why: string | null; fixed: boolean; spread: boolean; open19: boolean };
 export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
   const { run, busy, error } = useLoopAction();
   const [editing, setEditing] = useState<number | null>(null);
   const [day, setDay] = useState("");
+  // 日付欄の初期値は予約の日（見込みの日ではない）。そのまま押すと、いまの予約と同じ日時としてサーバーが断り、自動の予約を固定しない（手元のレビューの指摘）
   return (
     <section className="card space-y-2 p-4">
       <h2 className="font-bold">公開の予定</h2>
@@ -37,7 +38,7 @@ export function PublishQueueCard({ rows }: { rows: QueueRow[] }) {
             <div className="flex flex-wrap gap-2">
               <ActionButton disabled={!!busy || !prev} onClick={() => { setEditing(null); void run("入れ替えています…", { action: "publish-swap", projectId: r.id, dir: "earlier", other: prev?.id }); }}>1つ前へ</ActionButton>
               <ActionButton disabled={!!busy || !next} onClick={() => { setEditing(null); void run("入れ替えています…", { action: "publish-swap", projectId: r.id, dir: "later", other: next?.id }); }}>1つ後へ</ActionButton>
-              <ActionButton disabled={!!busy} onClick={() => { setEditing(editing === r.id ? null : r.id); setDay(r.day); }}>日付を選ぶ</ActionButton>
+              <ActionButton disabled={!!busy} onClick={() => { setEditing(editing === r.id ? null : r.id); setDay(r.bookedDay); }}>日付を選ぶ</ActionButton>
             </div>
             {editing === r.id && (
               <div className="flex flex-wrap items-center gap-2">
