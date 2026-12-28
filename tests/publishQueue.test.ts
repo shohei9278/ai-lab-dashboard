@@ -72,6 +72,8 @@ test("日付を選ぶ: その日の19時に動かして固定する。AI の予�
   assert.throws(() => movePublish(normal, "12/31", now), /日付が読めません/);
   assert.throws(() => movePublish(normal, addDays(today, -1), now), /過ぎています/);
   assert.throws(() => movePublish(normal, addDays(today, 400), now), /日以内にしてください/);
+  // 公開の時刻を過ぎて、見回りが出すのを待っている予約は動かさない（一覧からも外れている）
+  assert.throws(() => movePublish(normal, d3, jst(d1, "19:05")), /これから公開する予約ではありません/);
 });
 
 test("入れ替えは同じ種類の予約どうし: ほかのねらいの予約を飛ばし、「広がる」が19時以外の時刻で固定されない（手元のレビューの指摘）", () => {

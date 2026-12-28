@@ -4925,6 +4925,8 @@ export function movePublish(projectId: number, day: unknown, now = Date.now()): 
   const at = db().transaction(() => {
     const p = getProject(projectId);
     if (!p || p.stage !== "lp" || !p.publish_at || p.demo) throw new Error("公開を予約している案件ではありません");
+    // これから出る予約（見込みが今より後）だけを動かす。公開の時刻を過ぎて見回りが出すのを待っている予約は動かさない（入れ替えと同じ。手元のレビューの指摘）
+    if (!publishQueue(now).some((x) => x.id === projectId)) throw new Error("これから公開する予約ではありません。画面を読み直してください");
     const spread = isSpreadFirst(p);
     const hm = spread ? `${String(SPREAD_PUBLISH_HOUR).padStart(2, "0")}:00` : jstLabelHm(fromDbTime(p.publish_at));
     const c = checkHumanPublishAt(`${day} ${hm}`, now);
