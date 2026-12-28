@@ -5,7 +5,7 @@ import { autopilotTick } from "./autopilot";
 import { finishHitUpdates } from "./hitUpdate";
 import { relaunchDue } from "./relaunch";
 import { reviewUndecidedHolds } from "./holdReview";
-import { checkHitCores, expectedPublishes, logEvent, type ExpectedPublish, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, runSpreadStock, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
+import { checkHitCores, expectedPublishes, rebalancePublishSlots, logEvent, type ExpectedPublish, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, runSpreadStock, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
 import { maybeWeeklyMeeting } from "./weekly";
@@ -74,6 +74,12 @@ async function tick() {
 // 2. 公開する前の公開の見込みを取っておく（公開できて予約が消えたあとも、遅れて実行する投稿がその公開と重ならないように。PR #551 のレビューの指摘）
 // 3. 公開を予約した案件を、時刻になったら公開する（publishSchedule.ts。12/2 に運営者が決めた）
 export async function publishDueWithPlanGuard(publish: () => Promise<unknown> = publishScheduledDue): Promise<ExpectedPublish[]> {
+  // 0. 公開の枠が重なった予約を、実際に出る日へ先に動かす（AI が時刻を決めた予約だけ。12/29 に運営者が決めた。loop.ts の rebalancePublishSlots）
+  try {
+    rebalancePublishSlots();
+  } catch (e) {
+    logEvent(null, "system", "publish-scheduled-error", `重なった公開の予約を回せませんでした: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
   try {
     reshiftTodayTasks();
   } catch (e) {
