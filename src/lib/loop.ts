@@ -145,8 +145,10 @@ export type Decision = {
   check?: unknown; // 改善を選んだときの答え合わせ（予想・変える所・見る数字・いつ判断するか。improveCheck.ts）
 };
 
-// checked: ツールのチェックが、確かめて問題がなかったこと（修正指示ごとにたどった結果 など）。issues には直すべき問題だけを書かせる（提案箱 #297）
-export type Review = { ok: boolean; issues: string[]; checked?: string[] };
+export type Review = { ok: boolean; issues: string[] };
+// ツールのチェックの答え。checked: 確かめて問題がなかったこと（修正指示ごとにたどった結果 など）。issues には直すべき問題だけを書かせる（提案箱 #297）
+// checked は共通の isReview では確かめないので、reviewChecked で整えたあとだけ、この型にする（PR #587 の手元のレビューの指摘）
+export type ToolReview = Review & { checked: string[] };
 
 export const STAGE_LABEL: Record<Stage, string> = {
   idea: "アイデア",
@@ -2503,9 +2505,9 @@ function pastFixInstructions(projectId: number, current?: string): string[] {
   const rows = db().prepare("SELECT json_extract(payload, '$.instruction') FROM approvals WHERE project_id = ? AND kind = 'dev' AND status = 'approved' AND json_extract(payload, '$.instruction') IS NOT NULL ORDER BY id DESC").pluck().all(projectId) as string[];
   return rows.filter((x) => x.trim() && x !== current).slice(0, 5).reverse();
 }
-async function reviewTool(p: ProjectRow, html: string, instruction?: string, solutionDraft?: string): Promise<Review> {
+async function reviewTool(p: ProjectRow, html: string, instruction?: string, solutionDraft?: string): Promise<ToolReview> {
   const head = toolCheckContext({ instruction, past: pastFixInstructions(p.id, instruction), solutionDraft });
-  const out = await callJson<Review>({
+  const out = await callJson<Review & { checked?: unknown }>({
     purpose: "ツールチェック",
     projectId: p.id,
     modelId: lightModelId(),
@@ -2603,7 +2605,7 @@ async function buildTool(p: ProjectRow, shotName: string, instruction?: string, 
     const issues = [...statics, ...ai.issues, ...tests];
     // 1回ごとに残す（ツールのチェックの止めた割合を AIの成績に出す。toolCheckStats.ts）
     db().prepare("INSERT INTO tool_checks (project_id, by, ai_ok, ai_issues, static_issues, test_issues, ai_checked) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(p.id, given !== undefined ? "claude-code" : "ai", ai.ok && ai.issues.length === 0 ? 1 : 0, JSON.stringify(ai.issues), statics.length, tests.length, JSON.stringify(ai.checked ?? []));
+      .run(p.id, given !== undefined ? "claude-code" : "ai", ai.ok && ai.issues.length === 0 ? 1 : 0, JSON.stringify(ai.issues), statics.length, tests.length, JSON.stringify(ai.checked));
     return { review: { ok: issues.length === 0 && ai.ok, issues }, test };
   };
   if (given !== undefined) {
