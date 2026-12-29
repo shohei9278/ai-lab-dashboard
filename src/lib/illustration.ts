@@ -19,9 +19,17 @@ import { THEMES, type IllustrationStyle, type Lp } from "../../lp-site/src/lp/co
 export const MODELS = {
   // high・1536x1024 の目安（外部の料金表で $0.165。予算を少なく見積もらないよう切り上げた）
   "gpt-image-2": { provider: "openai" as const, costUsd: 0.17 },
+  // 背景が透明の画像だけに使う（gpt-image-2 の透明の背景はプレビューで、止まった。12/28 から「Transparent background is not supported for this model」で断られ、#118・#121・#129 の部品が作れなかった）
+  // 透明の背景に正式に対応している（OpenAI の API の説明）。high・1024x1024 の目安は約0.06ドル（外部の料金表）。大きい画像もあるので、予算を少なく見積もらないよう切り上げた
+  "gpt-image-2.5-sunburst": { provider: "openai" as const, costUsd: 0.1 },
   "gemini-3.1-flash-image": { provider: "google" as const, costUsd: 0.07 },
 };
 export type ImageModel = keyof typeof MODELS;
+
+// 背景が透明の画像を頼むときの OpenAI のモデル（ツールの部品。assetImages.ts）
+export const TRANSPARENT_IMAGE_MODEL: ImageModel = "gpt-image-2.5-sunburst";
+// 頼む画像に使うモデル: 背景が透明なら、透明に対応したモデルにする（OpenAI のときだけ。Gemini は透明を作れないので、呼ぶ前に断る）
+export const imageModelFor = (model: ImageModel, transparent: boolean): ImageModel => (transparent && MODELS[model].provider === "openai" ? TRANSPARENT_IMAGE_MODEL : model);
 
 export function pickModel(): ImageModel | null {
   if (hasKey("openai")) return "gpt-image-2";

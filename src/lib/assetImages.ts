@@ -1,7 +1,7 @@
 import OpenAI, { toFile } from "openai";
 import { db, getSettings, monthSpendUsd } from "./db";
 import { gemini } from "./gemini";
-import { MODELS, pickModel, type ImageModel } from "./illustration";
+import { MODELS, imageModelFor, pickModel, type ImageModel } from "./illustration";
 import { getProject, logEvent } from "./loop";
 import { publishingConfigured } from "./publish";
 import { AssetGuardError, addToolAsset, assetVersionId, toolAssetBody, toolAssets } from "./toolAssets";
@@ -320,8 +320,10 @@ async function generateNow(o: GenOpts): Promise<number> {
     if (perDay >= s.assetImagesPerDay) { end("skipped", `1日に作る上限（${s.assetImagesPerDay}枚）に達しました`); continue; }
     // 透明の背景を作れない画像AIしかないときは、呼ばずに終える（数の上限に数えない。PR #534 の ai-review の指摘）
     if (w.transparent && MODELS[model].provider !== "openai") { end("skipped", "背景が透明の画像は、OpenAI の画像AIでしか作れません（キーがありません）"); continue; }
+    // 背景が透明の画像は、透明に対応したモデルで作る（gpt-image-2 は透明の背景を断るようになった。費用もそのモデルで数える）
+    const use = imageModelFor(model, !!w.transparent);
     // 予算: これから作る1枚分の目安を足しても、月の上限に収まるときだけ作る（PR #534 の ai-review の指摘）
-    const overBudget = () => (monthSpendUsd() + MODELS[model].costUsd) * getSettings().usdJpy > getSettings().monthlyBudgetJpy;
+    const overBudget = () => (monthSpendUsd() + MODELS[use].costUsd) * getSettings().usdJpy > getSettings().monthlyBudgetJpy;
     // 予算に収まらないものは、作る前に戻して次へ（後ろの、費用なしで終えられる依頼まで止めない。PR #534 の ai-review の指摘）
     if (overBudget() || drawCount >= (o.max ?? 6)) { back(); continue; }
     const base = w.base ? await toolAssetBody(w.project_id, w.base).catch(() => null) : null;
@@ -338,7 +340,7 @@ async function generateNow(o: GenOpts): Promise<number> {
     let error: string | null = null;
     try {
       drawCount++;
-      const img = await (o.draw ?? drawImage)({ model, prompt: wantPrompt({ prompt: w.prompt, transparent: !!w.transparent }, !!base), size: w.size, transparent: !!w.transparent, base });
+      const img = await (o.draw ?? drawImage)({ model: use, prompt: wantPrompt({ prompt: w.prompt, transparent: !!w.transparent }, !!base), size: w.size, transparent: !!w.transparent, base });
       drawn = true;
       if (w.transparent && !(webpHasAlpha(img.bytes) && (await (o.alphaCheck ?? hasClearPixels)(img.bytes)))) throw new Error("背景が透明になっていませんでした");
       // 開発待ちがまだ続いているかは、一覧に書くのと同じトランザクションの中で確かめる（置き場に置いている間に終わったら、入れない）
@@ -360,7 +362,7 @@ async function generateNow(o: GenOpts): Promise<number> {
     } finally {
       // 画像AIが作れたら、入れられなくても費用を記録する。呼んで失敗したときも、請求されることがあるので1回に数える（数の上限も、この記録で数える）
       db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, ?, 0, 0, ?, ?)")
-        .run(w.project_id, PURPOSE, model, drawn ? MODELS[model].costUsd : 0, error);
+        .run(w.project_id, PURPOSE, use, drawn ? MODELS[use].costUsd : 0, error);
     }
   }
   return made;
