@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { IDEA_LIBS_RULE, PHYSICS_RULE, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
+import { IDEA_LIBS_RULE, PHYSICS_RULE, isReview, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
 import { libWishSummary, recordToolLibWishes, toolLibWishes } from "../src/lib/libWishes";
 import { launch } from "../src/lib/freePage";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -359,4 +359,17 @@ test("アイデア出しに、ライブラリを勧める書き方で、向い�
     assert.match(text, /奥行き・質感・光・壊れ方などの本物らしさが売りになるなら、動きが横や縦の一方向だけの遊びでも使う。文・当たった驚き・データが売りのものや、飾りだけのためには使わない/);
     assert.doesNotMatch(text, /3D が遊びの中心のときだけ/);
   }
+});
+
+test("ツールのチェックの AI に、確かめて問題がなかったことは checked に書かせ、issues には直すべき問題だけを書かせる（提案箱 #297。確かめの文が issues に入り、通る版が止まっていた）", () => {
+  const p = { id: 1, solution: "返信の文体から世代を当てる", brief: null, needs: null, needs_done: null } as unknown as Parameters<typeof toolReviewSystem>[0];
+  const sys = toolReviewSystem(p);
+  assert.match(sys, /issues には直すべき問題だけを書く/);
+  assert.match(sys, /checked に書く/);
+  assert.match(sys, /\{"ok":true または false,"issues":\["直すべき問題"\],"checked":\["確かめて問題がなかったこと"\]\}/);
+  // checked は任意（LPのチェックなど、checked を出さない答えも通す）。形が違えば通さない
+  assert.ok(isReview({ ok: true, issues: [] }));
+  assert.ok(isReview({ ok: true, issues: [], checked: ["修正指示1: 直っている"] }));
+  assert.ok(!isReview({ ok: true, issues: [], checked: "問題なし" }));
+  assert.ok(!isReview({ ok: true, issues: [], checked: [1] }));
 });

@@ -145,7 +145,8 @@ export type Decision = {
   check?: unknown; // 改善を選んだときの答え合わせ（予想・変える所・見る数字・いつ判断するか。improveCheck.ts）
 };
 
-export type Review = { ok: boolean; issues: string[] };
+// checked: ツールのチェックが、確かめて問題がなかったこと（修正指示ごとにたどった結果 など）。issues には直すべき問題だけを書かせる（提案箱 #297）
+export type Review = { ok: boolean; issues: string[]; checked?: string[] };
 
 export const STAGE_LABEL: Record<Stage, string> = {
   idea: "アイデア",
@@ -189,7 +190,8 @@ const isLp = (v: unknown): v is Lp => isLpCore(v);
 const isDecision = (v: unknown): v is Decision =>
   isObj(v) && ["continue", "improve", "kill", "collect", "rethink"].includes(v.decision as string) && isStr(v.reason) && isStr(v.next_action);
 
-export const isReview = (v: unknown): v is Review => isObj(v) && typeof v.ok === "boolean" && Array.isArray(v.issues) && v.issues.every(isStr);
+export const isReview = (v: unknown): v is Review =>
+  isObj(v) && typeof v.ok === "boolean" && Array.isArray(v.issues) && v.issues.every(isStr) && (v.checked === undefined || (Array.isArray(v.checked) && v.checked.every(isStr)));
 
 // ---- 共通 ----
 
@@ -2468,8 +2470,9 @@ export function toolReviewSystem(p: ProjectRow): string {
 - 「〜だけ」「必ず」「すべて」「ちょうど」のように言い切るラベルが付いたスイッチ・チェックボックス・選択肢で、前のまとまり（区間・段・グループなど）の結果を次のまとまりにつなげて出すツールで、前のまとまりの合計が奇数・割り切れない（端数がある）・0 のような境界の入力を1つずつ選んで手でたどると、つなげたあとの表示がラベルの言い切りと食い違う（1つのまとまりだけなら成り立つが、つなげると「〜だけ」以外のものが混じる・「必ず」が成り立たない など）。境界の入力の例と、そのときの表示を issues に書く
 前提:
 - ツールは、ページが用意した枠の中で動く。枠はツールの先頭に [hidden]{display:none!important} を差し込むので、クラスなどで display を決めた要素（.calc{display:flex} など）でも、hidden 属性を付ければ消える。hidden が効かないのは、display に !important を付け、しかも詳細度が [hidden] と同じか高い（クラス・id などで指定した。同じ詳細度ならツールの指定があとなので勝つ）ときだけ。:where() や要素名だけで指定したものは、!important でも hidden が勝つ。hidden を付けた状態で、そうした指定によって実際に表示されるときだけ問題にする（提案箱 #152・#79 で、枠を知らずに「消えない」と止めたため。PR #298 の ai-review の指摘で条件を詳しくした）
-問題がなければ {"ok":true,"issues":[]}。
-形式: {"ok":true または false,"issues":["問題点"]}
+issues には直すべき問題だけを書く。確かめて問題がなかったこと（修正指示ごとにたどった結果、「直っている」「問題なし」「ずれとはみなさない」「実害はない」と確かめたこと など）は issues に書かず、checked に書く（issues に1件でもあれば公開を止めるため。提案箱 #297 で、問題でない確かめの文が issues に入り、通る版が止まっていた）
+問題がなければ {"ok":true,"issues":[],"checked":[...]}。
+形式: {"ok":true または false,"issues":["直すべき問題"],"checked":["確かめて問題がなかったこと"]}
 ${EXTRAS_RULE}`;
 }
 
@@ -2490,7 +2493,7 @@ ${JSON.stringify(data, null, 1)}
 読み方:
 - 目的が変わってよい根拠にできるのは「今回の修正指示」と「前の版までの直す指示」の2つの欄だけ。ここで変えた所は、上の決まりの「ツールの目的」（書き直す前の説明）とのずれとみなさない
 - 指示どうしが食い違うときは、新しいほうに従う（「今回の修正指示」がいちばん新しく、「前の版までの直す指示」は古い順）。あとの指示で取り消された・変え直された変更は、根拠にしない（取り消された変更に戻っていれば、ずれとして指摘する）
-${o.instruction ? `- 「今回の修正指示」の直すこと（番号や文で分かれたもの）を1つずつ、コードのどこで直したかをたどって確かめる。次のどれかに当たれば、issues に「修正指示N: 」（N は指示の番号。番号がなければ上から 1, 2, …）で始めて、どの場面でどうなるかを書く: 直す処理が見つからない／一部の場面（入力や打球の種類、成功と失敗の分かれ道 など）でしか直っていない／直した処理に入る道がない／直した処理のあとに操作できなくなる（次の入力を受け付けない・先へ進まない・終わらない）／指示にある数字（秒・回数・大きさ など）とコードの値が合わない。「紹介ページ:」「デザイン:」で始まる直すことは、ツールのコードでは直さないので確かめない
+${o.instruction ? `- 「今回の修正指示」の直すこと（番号や文で分かれたもの）を1つずつ、コードのどこで直したかをたどって確かめる。次のどれかに当たれば、issues に「修正指示N: 」（N は指示の番号。番号がなければ上から 1, 2, …）で始めて、どの場面でどうなるかを書く: 直す処理が見つからない／一部の場面（入力や打球の種類、成功と失敗の分かれ道 など）でしか直っていない／直した処理に入る道がない／直した処理のあとに操作できなくなる（次の入力を受け付けない・先へ進まない・終わらない）／指示にある数字（秒・回数・大きさ など）とコードの値が合わない。「紹介ページ:」「デザイン:」で始まる直すことは、ツールのコードでは直さないので確かめない。たどった結果、直っていると確かめた直すことは、issues ではなく checked に「修正指示N: 」で始めて書く（issues には直すべき問題だけを書く）
 ` : ""}- 「作った側が書き直した案件の説明」は、照らし合わせる記述で、根拠にはしない。${o.solutionDraft ? "次のどれかに当たれば、issues に「案件の説明: 」で始めて書く: 直す指示の範囲を超えて目的が変わっている／この説明がツールのコードと食い違っている／書き直す前の説明にあった目的やねらい（何をするツールか・何を競うか など）のうち、直す指示で変えていない部分が、この説明から抜けている" : "（今回はない）"}`;
 }
 // 前の版までに出た直す指示（この案件の開発待ちで入れ終わったもの。今回の指示は除く。新しい5件・原文のまま）
@@ -2509,7 +2512,7 @@ async function reviewTool(p: ProjectRow, html: string, instruction?: string, sol
     validate: isReview,
   });
   takeExtras(out, { modelId: getSettings().loopModel, scene: "ツールのチェック", projectId: p.id });
-  return { ok: out.ok, issues: out.issues };
+  return { ok: out.ok, issues: out.issues, checked: out.checked ?? [] };
 }
 
 // ツール本体を書いてチェックし、問題があれば1回だけ直す
@@ -2597,8 +2600,8 @@ async function buildTool(p: ProjectRow, shotName: string, instruction?: string, 
     const tests = testIssues(test);
     const issues = [...statics, ...ai.issues, ...tests];
     // 1回ごとに残す（ツールのチェックの止めた割合を AIの成績に出す。toolCheckStats.ts）
-    db().prepare("INSERT INTO tool_checks (project_id, by, ai_ok, ai_issues, static_issues, test_issues) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(p.id, given !== undefined ? "claude-code" : "ai", ai.ok && ai.issues.length === 0 ? 1 : 0, JSON.stringify(ai.issues), statics.length, tests.length);
+    db().prepare("INSERT INTO tool_checks (project_id, by, ai_ok, ai_issues, static_issues, test_issues, ai_checked) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(p.id, given !== undefined ? "claude-code" : "ai", ai.ok && ai.issues.length === 0 ? 1 : 0, JSON.stringify(ai.issues), statics.length, tests.length, JSON.stringify(ai.checked ?? []));
     return { review: { ok: issues.length === 0 && ai.ok, issues }, test };
   };
   if (given !== undefined) {
