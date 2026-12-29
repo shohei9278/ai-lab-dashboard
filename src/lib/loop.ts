@@ -1060,12 +1060,12 @@ export async function setSiteCategory(projectId: number, value: unknown) {
 // 版がまだない（最初の作成で止まった）ものと、版がある（ツールの取り込み・紹介ページづくり・修正の途中で止まった）ものがある
 // 人の作業待ち（needs）の案件は、止まっているのではなく人を待っているので、見る側（waitingItems など）で外す
 // 公開を予約した案件（publish_at がある）は、止まっているのではなく時刻を待っているので外す（publishSchedule.ts）
-// 設計書のルーティンに頼んでいる（設計書を書く・作ったツールを見直す）間は、止まっていない（designRoutine.ts）
-export const STUCK_SQL = "p.stage IN ('idea', 'lp') AND p.publish_at IS NULL AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending') AND NOT EXISTS (SELECT 1 FROM design_jobs d WHERE d.project_id = p.id AND d.status IN ('waiting', 'api', 'pass', 'skip', 'publishing'))";
+// 設計書のルーティンに頼んでいる（設計書を書く・作ったツールを見直す）間は、止まっていない（designRoutine.ts）。運営者が中断した依頼（stopped）も、運営者の判断を待っているので止まっていない
+export const STUCK_SQL = "p.stage IN ('idea', 'lp') AND p.publish_at IS NULL AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.status = 'pending') AND NOT EXISTS (SELECT 1 FROM design_jobs d WHERE d.project_id = p.id AND d.status IN ('waiting', 'api', 'pass', 'skip', 'publishing', 'stopped'))";
 export function isStuck(p: Pick<ProjectRow, "id" | "stage"> & { publish_at?: string | null }): boolean {
   return (p.stage === "idea" || p.stage === "lp") && !p.publish_at && !buildingNow(p.id)
     && !db().prepare("SELECT 1 FROM approvals WHERE project_id = ? AND status = 'pending'").get(p.id)
-    && !db().prepare("SELECT 1 FROM design_jobs WHERE project_id = ? AND status IN ('waiting', 'api', 'pass', 'skip', 'publishing')").get(p.id);
+    && !db().prepare("SELECT 1 FROM design_jobs WHERE project_id = ? AND status IN ('waiting', 'api', 'pass', 'skip', 'publishing', 'stopped')").get(p.id);
 }
 
 // 途中で止まった案件の、やり直し方（止まる前の最後の操作から決める）。やり直し（resumeStuck）と、案件の画面の説明で同じものを使う

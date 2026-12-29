@@ -1025,6 +1025,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "idea_model", "TEXT"], // アイデアを考えたAI（LPなど以降の作業は設定のAIが行う）
   ["projects", "public_slug", "TEXT"], // 公開用LPサイトでのURLの一部（実際に公開したものだけ）
   ["approvals", "routine_at", "TEXT"], // 開発待ちを、クラウドの Claude Code（ルーティン）に頼んだ日時と、作業の画面の URL（toolRoutine.ts）
+  ["approvals", "routine_stopped_at", "TEXT"], // 運営者がルーティンの作業を「中断」した日時（中断したら、ルーティンは結果を入れられず、見回りも頼み直さない。12/30 に運営者が決めた。toolRoutine.ts）
   ["approvals", "routine_url", "TEXT"],
   ["tool_assets", "kind", "TEXT NOT NULL DEFAULT 'asset'"], // asset = 素材（公開用の置き場・ツールで読む） / ref = 見本（データの場所に置く・公開しない。docs/design-tool-assets-2.md）
   ["tool_assets", "note", "TEXT"], // 使い道（運営者が入れるときに書く1行。依頼文に入る）
@@ -1839,6 +1840,7 @@ export type ApprovalRow = {
   routine_at: string | null;
   routine_url: string | null;
   routine_tries: number;
+  routine_stopped_at?: string | null; // 運営者がルーティンの作業を中断した日時（toolRoutine.ts）
 };
 
 export type EventRow = { id: number; at: string; project_id: number | null; actor: "ai" | "human" | "system"; kind: string; message: string };

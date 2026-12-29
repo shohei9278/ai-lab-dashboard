@@ -68,6 +68,8 @@ import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "@/lib/siteCateg
 import { SiteCategoryPicker } from "./SiteCategoryPicker";
 import { NEED_KINDS, needsOf } from "@/lib/needs";
 import { MissingWaitCard } from "./MissingWaitCard";
+import { DesignRoutineStop } from "./DesignRoutineStop";
+import { designStopView } from "@/lib/designRoutine";
 import { missingHolds } from "@/lib/missingWait";
 import { apiNeedsApproved, apiNeedsDigest, apiNeedsView } from "@/lib/toolApiApproval";
 
@@ -174,6 +176,9 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
       {!owner && journey}
 
       {approvals.map((a) => <ApprovalCard key={a.id} a={a} />)}
+
+      {/* 設計書を書くルーティンの中断と再開（12/30 に運営者が決めた） */}
+      {owner && !p.demo && (() => { const v = designStopView(p.id); return v ? <DesignRoutineStop projectId={p.id} v={v} /> : null; })()}
 
       {/* 公開の予約（予約した時刻まで「作成」のまま待つ。publishSchedule.ts）。AI が決めた理由は、来訪者に届くデータにも入れない（AIの出力のため。PR #285 の ai-review の指摘） */}
       {p.stage === "lp" && p.publish_at && (

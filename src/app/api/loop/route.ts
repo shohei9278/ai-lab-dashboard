@@ -13,7 +13,8 @@ import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
 import { confirmPlayVideo, makePlayVideo, setVideoNote } from "@/lib/playVideo";
 import { addToolAsset, removeToolAsset } from "@/lib/toolAssets";
 import { generateWantedAssets, redoAsset } from "@/lib/assetImages";
-import { startToolRoutine } from "@/lib/toolRoutine";
+import { startToolRoutine, stopToolRoutine } from "@/lib/toolRoutine";
+import { resumeDesignJob, stopDesignJob } from "@/lib/designRoutine";
 import { setGuestHidden } from "@/lib/guestHidden";
 import { HIT_CORE_MAX, coreEditBlock, setHitCore } from "@/lib/hitSeries";
 import { isHitProject } from "@/lib/loop";
@@ -157,6 +158,15 @@ export async function POST(req: Request) {
         const url = await startToolRoutine(Number(body.approvalId), { manual: true });
         return NextResponse.json({ ok: true, sessionUrl: url });
       }
+      // ルーティンの作業の中断と再開（12/30 に運営者が決めた。docs/design-routine-stop.md）
+      case "tool-routine-stop":
+        stopToolRoutine(Number(body.approvalId));
+        return NextResponse.json({ ok: true });
+      case "design-stop":
+        stopDesignJob(requireProject(body).id);
+        return NextResponse.json({ ok: true });
+      case "design-resume":
+        return NextResponse.json({ ok: true, id: resumeDesignJob(requireProject(body).id, body.note) });
       case "dev-upload": {
         // 決まりに合わないHTMLは、すぐ理由を返す。入れたら、チェック・紹介ページづくりは裏で進める（数分かかる）
         const html = typeof body.html === "string" ? body.html : "";
