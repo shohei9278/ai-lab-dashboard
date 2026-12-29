@@ -72,7 +72,7 @@ test("設計書のルーティンの中断: 中断したら依頼は読めず（
   configure();
   const pid = addProject();
   assert.equal(designStopView(pid), null);
-  assert.throws(() => stopDesignJob(pid), /中断できる設計書の依頼がありません/);
+  assert.throws(() => stopDesignJob(pid, 999999), /もう中断できません/);
   const id = queueDesignJob(pid, { comment: "前の指示", prev: "## 一言で\n前の設計書", mock: false });
   assert.equal(designStopView(pid)?.state, "queued");
   fires.length = 0;
@@ -82,7 +82,7 @@ test("設計書のルーティンの中断: 中断したら依頼は読めず（
   const headers = { authorization: `Bearer ${DATA_LAB}`, "x-job-key": key! };
   assert.equal((await designGET(new Request(`http://x/api/design-jobs/${id}`, { headers }), params(id))).status, 200);
   assert.equal(designStopView(pid)?.state, "working");
-  stopDesignJob(pid);
+  stopDesignJob(pid, id);
   assert.equal(designStopView(pid)?.state, "stopped");
   assert.equal((await designGET(new Request(`http://x/api/design-jobs/${id}`, { headers }), params(id))).status, 404, "中断したら、ルーティンは読めない");
   assert.equal(isStuck({ ...getProject(pid)!, publish_at: null }), false, "運営者の判断を待っているので、止まった案件にしない");
@@ -91,14 +91,18 @@ test("設計書のルーティンの中断: 中断したら依頼は読めず（
   await autoDesignRoutine({ fetchImpl: fire as typeof fetch });
   assert.equal(fires.length, 0);
   // 指示を足して頼み直す
-  assert.throws(() => resumeDesignJob(pid, "あ".repeat(1501)), /1,500文字まで/);
-  const id2 = resumeDesignJob(pid, "道具の使い方を決め打ちにしない");
+  assert.throws(() => resumeDesignJob(pid, id, "あ".repeat(1501)), /1,500文字まで/);
+  const id2 = resumeDesignJob(pid, id, "道具の使い方を決め打ちにしない");
   const j2 = db().prepare("SELECT * FROM design_jobs WHERE id = ?").get(id2) as DesignJob;
   assert.equal(j2.status, "waiting");
   assert.equal(j2.comment, "前の指示\n運営者が中断のあとに足した指示: 道具の使い方を決め打ちにしない");
   assert.equal(j2.prev, "## 一言で\n前の設計書");
   assert.equal((db().prepare("SELECT status FROM design_jobs WHERE id = ?").get(id) as { status: string }).status, "gone");
-  assert.throws(() => resumeDesignJob(pid), /中断した設計書の依頼がありません/);
+  // 古い画面の番号では、もう頼み直せない・新しい依頼を止められない（画面に出した依頼だけを操作する）
+  assert.throws(() => resumeDesignJob(pid, id), /もうありません/);
+  assert.throws(() => stopDesignJob(pid, id), /もう中断できません/);
+  stopDesignJob(pid, id2);
+  assert.equal(designStopView(pid)?.id, id2);
   // ルーティンへの依頼文に、区切りごとに読み直して 404 なら終える、がある
   assert.match(designRoutineExtra(), /区切り（調べ終えたとき・試作のあと・入れる前）ごとに、最初に読んだこの依頼の URL（GET）をもう一度読む。404 なら/);
 });

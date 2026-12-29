@@ -26,7 +26,7 @@ export function DesignRoutineStop({ projectId, v }: { projectId: number; v: Desi
               className="mt-1 block w-full rounded border border-line bg-surface px-2 py-1.5 text-sm text-ink"
             />
           </label>
-          <ActionButton variant="primary" disabled={!!busy} onClick={async () => { if (await run("頼み直しています…", { action: "design-resume", projectId, note })) { setNote(""); refresh(); } }}>
+          <ActionButton variant="primary" disabled={!!busy} onClick={async () => { if (await run("頼み直しています…", { action: "design-resume", projectId, jobId: v.id, note })) { setNote(""); refresh(); } }}>
             {note.trim() ? "指示を足して頼み直す" : "そのまま頼み直す"}
           </ActionButton>
         </>
@@ -36,7 +36,7 @@ export function DesignRoutineStop({ projectId, v }: { projectId: number; v: Desi
             {v.state === "working" && v.at ? `クラウドの Claude Code（ルーティン）が設計書を書いています（${jstDateTime(v.at)}に頼みました）。` : "設計書を書く依頼が、ルーティンに頼まれるのを待っています。"}
             方向を変えたいときは、書き終わるのを待たずに中断できます（ルーティンは作業の区切りで止まり、結果は入れられません）。
           </p>
-          <ActionButton disabled={!!busy} onClick={async () => { if (await run("中断しています…", { action: "design-stop", projectId })) refresh(); }}>設計書の作業を中断</ActionButton>
+          <ActionButton disabled={!!busy} onClick={async () => { if (await run("中断しています…", { action: "design-stop", projectId, jobId: v.id })) refresh(); }}>設計書の作業を中断</ActionButton>
         </>
       )}
       <BusyNote busy={busy} error={error} />

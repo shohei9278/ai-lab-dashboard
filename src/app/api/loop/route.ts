@@ -163,10 +163,10 @@ export async function POST(req: Request) {
         stopToolRoutine(Number(body.approvalId));
         return NextResponse.json({ ok: true });
       case "design-stop":
-        stopDesignJob(requireProject(body).id);
+        stopDesignJob(requireProject(body).id, Number(body.jobId));
         return NextResponse.json({ ok: true });
       case "design-resume":
-        return NextResponse.json({ ok: true, id: resumeDesignJob(requireProject(body).id, body.note) });
+        return NextResponse.json({ ok: true, id: resumeDesignJob(requireProject(body).id, Number(body.jobId), body.note) });
       case "dev-upload": {
         // 決まりに合わないHTMLは、すぐ理由を返す。入れたら、チェック・紹介ページづくりは裏で進める（数分かかる）
         const html = typeof body.html === "string" ? body.html : "";

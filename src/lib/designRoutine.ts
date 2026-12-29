@@ -68,16 +68,19 @@ export function designStopView(projectId: number, now = Date.now()): DesignStopV
   if (j.status === "stopped") return { id: j.id, state: "stopped", at: j.routine_at };
   return { id: j.id, state: designWorking(j, now) ? "working" : "queued", at: j.routine_at };
 }
-export function stopDesignJob(projectId: number): void {
-  const j = db().prepare("SELECT * FROM design_jobs WHERE project_id = ? AND kind = 'design' AND status = 'waiting' ORDER BY id DESC LIMIT 1").get(projectId) as DesignJob | undefined;
-  if (!j) throw new Error("中断できる設計書の依頼がありません（API の AI が書いている途中のものは止められません）");
+// jobId: 画面に出した依頼の番号。その依頼だけを操作する（古い画面から押して、置き換わった新しい依頼を止めないように。PR の手元のレビューの指摘）
+const designJobFor = (projectId: number, jobId: number, status: "waiting" | "stopped") =>
+  db().prepare("SELECT * FROM design_jobs WHERE id = ? AND project_id = ? AND kind = 'design' AND status = ?").get(jobId, projectId, status) as DesignJob | undefined;
+export function stopDesignJob(projectId: number, jobId: number): void {
+  const j = designJobFor(projectId, jobId, "waiting");
+  if (!j) throw new Error("この設計書の依頼は、もう中断できません（置き換わった・書き終わった・API の AI が書いている途中）。画面を読み直してください");
   if (!db().prepare("UPDATE design_jobs SET status = 'stopped' WHERE id = ? AND status = 'waiting'").run(j.id).changes) throw new Error("この依頼は、もう処理されています");
   logEvent(projectId, "human", "routine-stop", `設計書を書くルーティンの作業を中断しました（設計書の依頼 #${j.id}）。ルーティンは作業の区切りで止まり、結果は入れられません。案件の画面で、そのまま再開するか、指示を足して再開できます`);
 }
 // 中断した依頼を、同じ内容で頼み直す（note: 足す指示。あれば、前の指示のあとに足す）。新しい依頼の番号を返す
-export function resumeDesignJob(projectId: number, note?: unknown): number {
-  const j = db().prepare("SELECT * FROM design_jobs WHERE project_id = ? AND kind = 'design' AND status = 'stopped' ORDER BY id DESC LIMIT 1").get(projectId) as DesignJob | undefined;
-  if (!j) throw new Error("中断した設計書の依頼がありません");
+export function resumeDesignJob(projectId: number, jobId: number, note?: unknown): number {
+  const j = designJobFor(projectId, jobId, "stopped");
+  if (!j) throw new Error("この中断した設計書の依頼は、もうありません（置き換わった・頼み直した）。画面を読み直してください");
   const extra = typeof note === "string" ? note.trim() : "";
   if (extra.length > STOP_NOTE_MAX) throw new Error(`足す指示は${STOP_NOTE_MAX.toLocaleString("en-US")}文字までです`);
   const comment = extra ? (j.comment ? `${j.comment}\n運営者が中断のあとに足した指示: ${extra}` : extra) : j.comment;
