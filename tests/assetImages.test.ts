@@ -289,6 +289,19 @@ test("透明の確かめ: 透明の印があっても、透明な画素がなけ
   assert.match(wantViews(id)[0].error!, /背景が透明になっていません/);
 }));
 
+test("透明の背景のモデル: 背景が透明の画像は gpt-image-2.5-sunburst で作り、費用もそのモデルで数える。透明でない画像は今までどおり gpt-image-2（12/28 から gpt-image-2 が透明の背景を断るようになった）", () => withKeys(async () => {
+  clearWants();
+  const id = addProject();
+  const webp = Buffer.alloc(32); webp.write("RIFF", 0, "latin1"); webp.write("WEBP", 8, "latin1"); webp.write("VP8X", 12, "latin1"); webp[20] = 0x10;
+  queueWants(id, null, [W("clear", { transparent: true }), W("photo")], "design");
+  const used: { name: string; model: string }[] = [];
+  await generateWantedAssets({ draw: async (o) => { used.push({ name: o.prompt.includes("a clear") ? "clear" : "photo", model: o.model }); return o.transparent ? { bytes: webp, type: "image/webp" } : { bytes: JPG, type: "image/jpeg" }; }, alphaCheck: async () => true });
+  assert.deepEqual(used.sort((a, b) => a.name.localeCompare(b.name)), [{ name: "clear", model: "gpt-image-2.5-sunburst" }, { name: "photo", model: "gpt-image-2" }]);
+  const rows = db().prepare("SELECT model_id, cost_usd FROM ai_calls WHERE project_id = ? AND purpose = 'ツールの画像' ORDER BY model_id").all(id) as { model_id: string; cost_usd: number }[];
+  assert.deepEqual(rows.map((r) => r.model_id), ["gpt-image-2", "gpt-image-2.5-sunburst"]);
+  assert.equal(rows[1].cost_usd, 0.1);
+}));
+
 test("透明の確かめ: 本物の ffmpeg で、半透明の画像は透明あり・不透明な画像は透明なし", { skip: spawnSync("ffmpeg", ["-version"]).status !== 0 }, async () => {
   const make = (color: string) => spawnSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", `color=c=${color}:s=16x16,format=rgba`, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"]).stdout;
   assert.equal(await hasClearPixels(make("red@0.3")), true);
