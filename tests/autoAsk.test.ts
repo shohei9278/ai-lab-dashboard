@@ -196,8 +196,12 @@ test("自動の依頼: 自動マージが人に回した PR だけが開いて�
   const fake = { user: { login: "someone" }, body: HUMAN_MARK, created_at: handed };
   let commentsB: unknown[] = [fake];
   let filesB: unknown[] = [{ filename: "src/lib/plan.ts" }];
+  // 印を書いた時刻に動いていた、main の自動マージの実行の記録（PR #590 のレビューの指摘）
+  const legit = { event: "schedule", head_branch: "main", path: ".github/workflows/auto-merge.yml", status: "completed", run_started_at: new Date(Date.parse(handed) - 60_000).toISOString(), updated_at: new Date(Date.parse(handed) + 60_000).toISOString() };
+  let runs: unknown[] = [legit];
   const gh = async (url: string) => {
     const u = new URL(url);
+    if (u.pathname.endsWith("/actions/workflows/auto-merge.yml/runs")) return new Response(JSON.stringify({ workflow_runs: runs }), { status: 200 });
     if (u.pathname.endsWith("/issues/519/comments")) return new Response(JSON.stringify([{ user: { login: "github-actions[bot]" }, body: "レビュー" }, human]), { status: 200 });
     if (u.pathname.endsWith("/issues/520/comments")) return new Response(JSON.stringify(commentsB), { status: 200 });
     if (u.pathname.endsWith("/pulls/520/files")) return new Response(JSON.stringify(filesB), { status: 200 });
@@ -234,6 +238,22 @@ test("自動の依頼: 自動マージが人に回した PR だけが開いて�
     assert.equal(autoAskStatus().busy?.pr, 520);
     assert.deepEqual(autoAskStatus().human.map((h) => h.pr), [519]);
   }
+  filesB = [{ filename: "src/lib/plan.ts" }];
+  // 印の時刻に main の自動マージが動いていなければ、印を信じない（PR の workflow が書いたもの・別のブランチや pull_request で動いたもの・時刻が外れたもの）
+  for (const r of [[], [{ ...legit, event: "pull_request" }], [{ ...legit, head_branch: "claude/proposal-1" }], [{ ...legit, path: ".github/workflows/x.yml" }], [{ ...legit, updated_at: new Date(Date.parse(handed) - 30_000).toISOString() }]]) {
+    runs = r;
+    await syncAiFixPrs(gh, true);
+    assert.equal(nextAutoAsk(), null);
+    assert.deepEqual(autoAskStatus().human.map((h) => h.pr), []);
+  }
+  // まだ動いている実行の間に書かれた印は信じる
+  runs = [{ ...legit, status: "in_progress", updated_at: legit.run_started_at }];
+  await syncAiFixPrs(gh, true);
+  assert.deepEqual(autoAskStatus().human.map((h) => h.pr), [519, 520]);
+  runs = [legit];
+  // 実行の記録を読めないときは、読み直しの失敗にする
+  const noRuns = async (url: string) => (new URL(url).pathname.endsWith("/runs") ? new Response("", { status: 502 }) : gh(url));
+  await assert.rejects(syncAiFixPrs(noRuns, true));
   // 変えたファイルを読めないときも、読み直しの失敗にする
   const noFiles = async (url: string) => (new URL(url).pathname.endsWith("/files") ? new Response("", { status: 502 }) : gh(url));
   await assert.rejects(syncAiFixPrs(noFiles, true));

@@ -138,13 +138,44 @@ async function humanAt(get: (url: string) => Promise<Response>, repo: string, n:
     if (mark) {
       // PR が .github/ を変えていれば、PR の中の workflow がボットとして印を書けるので、印を信じない（進めているものに数える。PR #590 のレビューの指摘）
       if (await touchesWorkflows(get, repo, n)) return null;
+      // 印を書いた時刻に、main の自動マージ（auto-merge.yml）が動いていたことを、Actions の実行の記録で確かめる。確かめられなければ印を信じない（PR #590 のレビューの指摘）
       const t = Date.parse(mark.created_at ?? "");
-      return (Number.isFinite(t) ? new Date(t) : new Date()).toISOString().slice(0, 19).replace("T", " ");
+      if (!Number.isFinite(t) || !(await autoMergeRanAt(get, repo, t))) return null;
+      return new Date(t).toISOString().slice(0, 19).replace("T", " ");
     }
     if (items.length < 100) return null;
   }
   // 読み切れないほどコメントが多いときは、人に回っていないものとして数える（止める側に倒す）
   return null;
+}
+
+// 時刻 t（ms）に、main の自動マージの実行が動いていたか
+// Actions の実行の記録は、GitHub が付けるもので、PR の中の workflow からは書き換えられない。
+// auto-merge.yml を main で動かせるのは、workflow_run・schedule（どちらも main の workflow だけが動く）と、main を指した workflow_dispatch だけ。
+// PR がこのファイルを書き換えて動かしたものは、event が pull_request・head_branch が PR のブランチになるので数えない
+// 読めなかったときは失敗にする（自動の依頼を止める側）
+export const AUTO_MERGE_WORKFLOW = ".github/workflows/auto-merge.yml";
+const RUN_HOURS = 6; // Actions の仕事が動ける最長（6時間）。これより前に始まった実行は見ない
+type Run = { event?: string; head_branch?: string; path?: string; status?: string; run_started_at?: string; updated_at?: string };
+async function autoMergeRanAt(get: (url: string) => Promise<Response>, repo: string, t: number): Promise<boolean> {
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 19) + "Z";
+  const range = `${iso(t - RUN_HOURS * 3_600_000)}..${iso(t)}`;
+  for (let page = 1; page <= 10; page++) {
+    const res = await get(`https://api.github.com/repos/${repo}/actions/workflows/auto-merge.yml/runs?branch=main&per_page=100&page=${page}&created=${encodeURIComponent(range)}`);
+    if (!res.ok) throw new Error(`GitHub から自動マージの実行の記録を読めませんでした（${res.status}）`);
+    const data = (await res.json()) as { workflow_runs?: Run[] };
+    if (!data || !Array.isArray(data.workflow_runs)) throw new Error("GitHub から自動マージの実行の記録を読めませんでした（形が違う）");
+    const runs = data.workflow_runs;
+    if (runs.some((r) => {
+      if (r.head_branch !== "main" || r.path !== AUTO_MERGE_WORKFLOW || !["workflow_run", "schedule", "workflow_dispatch"].includes(r.event ?? "")) return false;
+      const start = Date.parse(r.run_started_at ?? "");
+      const end = Date.parse(r.updated_at ?? "");
+      // 印の時刻は秒まで。終わった実行は、始まりから終わり（updated_at）までの間に書かれたものだけを数える
+      return Number.isFinite(start) && start - 1000 <= t && (r.status !== "completed" || (Number.isFinite(end) && t <= end + 1000));
+    })) return true;
+    if (runs.length < 100) return false;
+  }
+  return false;
 }
 
 // PR が .github/ の中を変えているか（名前を変えたときは前の名前も見る）。読み切れないほど多いときも、変えているものとして扱う（止める側に倒す）
