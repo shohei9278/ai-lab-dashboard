@@ -2,7 +2,7 @@ import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { applyPendingSolutionDrafts, applySolutionDraft, getProject } from "../src/lib/loop";
+import { applyPendingSolutionDrafts, applySolutionDraft, getProject, solutionChoice } from "../src/lib/loop";
 
 // 作った側が書き直した案件の説明は、チェックに指摘が残ると保存しなかった。#107 は説明が2つ前の操作のまま止まり、
 // 毎回、紹介ページが古い説明と食い違うと指摘され続けた。指摘が残った版の説明は下書きとして残し、その版が公開されたら説明にする（12/20 に運営者が決めた）
@@ -48,4 +48,25 @@ test("説明の下書き: 公開できたあと書き換える前に止まった
   assert.equal(getProject(published)!.solution, "公開できた版の説明");
   assert.equal(getProject(waiting)!.solution, "足で踏んで、引いて離して投げる");
   assert.equal(draftOf(waiting, 6), "まだ公開していない版の説明");
+});
+
+test("説明の下書き: チェックが「案件の説明: 」で説明そのものを指摘したら、下書きに残さず、公開しても説明は変わらない（提案箱 #298）", () => {
+  const now = "足で踏んで、引いて離して投げる";
+  const wrong = solutionChoice("握り替えの1タップで、一塁へ投げる", { ok: false, issues: ["案件の説明: 元の説明にあった方針が消えている。説明とコードが食い違っている"] }, now);
+  assert.deepEqual(wrong, { solutionDraft: null, rejected: true });
+  const id = add(7);
+  version(id, 7, wrong.solutionDraft);
+  assert.equal(draftOf(id, 7), null);
+  assert.equal(applySolutionDraft(id, 7), false);
+  assert.equal(getProject(id)!.solution, now);
+  // ほかの指摘と一緒でも、説明の指摘があれば残さない
+  assert.equal(solutionChoice("新しい説明", { ok: false, issues: ["ボタンが押せない", "案件の説明: ねらいが抜けている"] }, now).solutionDraft, null);
+});
+
+test("説明の下書き: 指摘が「案件の説明: 」以外だけなら下書きに残し、指摘がなければ保存する（12/20 の決まりのまま）", () => {
+  const now = "足で踏んで、引いて離して投げる";
+  assert.deepEqual(solutionChoice("新しい説明", { ok: false, issues: ["スマホでボタンが画面からはみ出す"] }, now), { solutionDraft: "新しい説明", rejected: false });
+  assert.deepEqual(solutionChoice("新しい説明", { ok: true, issues: [] }, now), { solution: "新しい説明", solutionDraft: null, rejected: false });
+  assert.deepEqual(solutionChoice(now, { ok: false, issues: ["案件の説明: 食い違い"] }, now), { solutionDraft: null, rejected: false });
+  assert.deepEqual(solutionChoice(undefined, { ok: false, issues: ["案件の説明: 食い違い"] }, now), { solutionDraft: null, rejected: false });
 });

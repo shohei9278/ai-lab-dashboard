@@ -2959,6 +2959,19 @@ export async function removePage(projectId: number) {
   if (now.public_slug && now.public_version === now.lp_version && now.stage !== "killed") await announcePublish(projectId);
 }
 
+// 作った側が書き直した案件の説明を、ツールのチェックの結果でどう扱うか
+// 指摘がなければ保存する。指摘が残れば下書きにして、公開の承認で説明にする（12/20 の決まり。applySolutionDraft）
+// ただし、チェックが説明そのものを「案件の説明: 」で指摘したとき（コードと食い違う・元のねらいが抜けている）は、下書きにも残さない
+// （提案箱 #298。#113 は指摘がこれだけで、公開を承認すると、誤りと指摘された説明が案件の説明になるところだった）
+export const SOLUTION_ISSUE_PREFIX = "案件の説明: ";
+export function solutionChoice(written: string | undefined, review: Review, current: string | null | undefined): { solution?: string; solutionDraft: string | null; rejected: boolean } {
+  if (!written) return { solutionDraft: null, rejected: false };
+  if (review.ok) return { solution: written, solutionDraft: null, rejected: false };
+  if (written === current) return { solutionDraft: null, rejected: false };
+  if (review.issues.some((i) => i.trimStart().startsWith(SOLUTION_ISSUE_PREFIX))) return { solutionDraft: null, rejected: true };
+  return { solutionDraft: written, rejected: false };
+}
+
 async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { instruction?: string; note: string; keepCore?: boolean; toolHtml?: string; keepTool?: boolean; page?: ToolPageTexts; pageHtml?: string; solution?: string }) {
   const version = nextVersion(p.id);
   // ツールを今のまま使うとき（紹介ページの指摘だけを直す）は、ツールのチェックに紹介ページへの指示を渡さない（ツールで直していないと誤って指摘しないように）
@@ -2973,8 +2986,8 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
   // 書き直した説明を保存するのは、ツールのチェックに指摘が残らなかったときだけ（指摘があれば、目的のずれか説明の食い違いかを分けられないので、前の説明のまま）
   // 指摘が残ったときは、版に下書きとして残し、運営者が公開を承認してこの版が公開されたら説明にする（12/20 に運営者が決めた。applySolutionDraft。
   // #107 は説明が2つ前の操作のまま止まり、毎回、紹介ページが古い説明と食い違うと指摘され、公開の判断待ちに回り続けていた）
-  const solution = opts.solution && tool.review.ok ? opts.solution : undefined;
-  const solutionDraft = opts.solution && !solution && opts.solution !== p.solution ? opts.solution : null;
+  const { solution, solutionDraft, rejected } = solutionChoice(opts.solution, tool.review, p.solution);
+  if (rejected) logEvent(p.id, "system", "solution-update", "書き直した説明はチェックで食い違いを指摘されたので使いません（前の説明のまま）");
   // 下書きを残したときだけ、公開したら書き換えると書く（書き直した説明が今の説明と同じなら、何も残さない。PR #497 の ai-review の指摘）
   if (solutionDraft) logEvent(p.id, "system", "solution-update", "作った側が書き直した案件の説明は、ツールのチェックで指摘が残ったので、まだ保存していません（前の説明のまま。運営者が公開を承認してこの版が公開されたら、書き直した説明にします）");
   // 紹介ページ・まわりのページを作るときは、書き直した説明を使う（保存するのは版を保存するとき）
