@@ -232,11 +232,26 @@ export async function closeLp(p: ProjectRow) {
 }
 
 // Supabase は1回に最大1000行しか返さないので、全部そろうまで続けて取る
-type Row = { version: number; day: string; visitor_id: string; kind?: string; source?: string | null; referrer?: string | null; inapp?: string | null; name?: string; detail?: string };
+type Row = { version: number; day: string; visitor_id: string; kind?: string; source?: string | null; referrer?: string | null; inapp?: string | null; ua_kind?: string | null; name?: string; detail?: string };
 const COLUMNS = {
-  lp_views: "version, day, visitor_id, source, referrer, inapp", signups: "version, day, visitor_id", tool_events: "version, day, visitor_id, kind",
+  lp_views: "version, day, visitor_id, source, referrer, inapp, ua_kind", signups: "version, day, visitor_id", tool_events: "version, day, visitor_id, kind",
   lp_events: "version, day, visitor_id, name, detail",
 } as const;
+
+// 訪問の取得で列がないと言われたとき、そのエラーが示す1列だけを外した列の一覧（外せる列がなければ null）。
+// 列がないというエラー（Postgres の「column lp_views.x does not exist」・PostgREST の「Could not find the 'x' column」）のときだけ外し、
+// 列名を含むほかのエラーでは外さない。1回のエラーで1つ外し、2つ欠けていれば2回目のエラーでもう1つ外す（PR #569 のレビューの指摘）
+const OPTIONAL_COLUMNS = ["source", "referrer", "inapp", "ua_kind"];
+export function missingColumnOf(message: string): string | null {
+  const m = /column\s+(?:"?\w+"?\.)?"?(\w+)"?\s+does not exist/i.exec(message) ?? /Could not find the '(\w+)' column/i.exec(message);
+  return m ? m[1] : null;
+}
+export function dropMissingColumn(columns: string, message: string): string | null {
+  const missing = missingColumnOf(message);
+  const cols = columns.split(",").map((c) => c.trim());
+  if (!missing || !OPTIONAL_COLUMNS.includes(missing) || !cols.includes(missing)) return null;
+  return cols.filter((c) => c !== missing).join(", ");
+}
 
 async function fetchAll(table: keyof typeof COLUMNS, slug: string, columns: string = COLUMNS[table]): Promise<Row[]> {
   const rows: Row[] = [];
@@ -250,10 +265,10 @@ async function fetchAll(table: keyof typeof COLUMNS, slug: string, columns: stri
       ({ data, error } = await get());
     }
     if (error) {
-      // アプリの中のブラウザの計測（inapp 列）を Supabase に追加する前でも、ほかの列は取り込む（提案箱 #108）
-      if (table === "lp_views" && columns.includes("inapp") && /inapp/.test(error.message)) return fetchAll(table, slug, "version, day, visitor_id, source, referrer");
-      // 投稿ごとの計測（source 列）を Supabase に追加する前でも、訪問は数えられるようにする
-      if (table === "lp_views" && columns.includes("source") && /source/.test(error.message)) return fetchAll(table, slug, "version, day, visitor_id");
+      // 後から足した列（投稿ごとの計測 source・referrer、アプリの中のブラウザ inapp（提案箱 #108）、端末の種類 ua_kind（提案箱 #286））を
+      // Supabase に追加する前でも、ほかの列は取り込む。外すのは、エラーで欠けていると分かった列だけ（PR #569 のレビューの指摘）
+      const fewer = table === "lp_views" ? dropMissingColumn(columns, error.message) : null;
+      if (fewer) return fetchAll(table, slug, fewer);
       throw new Error(`集計の取得に失敗しました（${table}）: ${error.message}`);
     }
     const got = (data ?? []) as unknown as Row[];
@@ -437,8 +452,8 @@ function syncChannels(p: ProjectRow, views: Row[], events: Row[], conv: Row[]) {
     const ins = conn.prepare("INSERT INTO lp_channels (project_id, version, data) VALUES (?, ?, ?)");
     for (const [version, rows] of stats) ins.run(p.id, version, JSON.stringify(rows));
     conn.prepare("DELETE FROM lp_channel_days WHERE project_id = ?").run(p.id);
-    const insDay = conn.prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv) VALUES (?, ?, ?, ?, ?, ?)");
-    for (const r of days) insDay.run(p.id, r.day, r.channel, r.host, r.visitors, r.conv);
+    const insDay = conn.prepare("INSERT INTO lp_channel_days (project_id, day, channel, host, visitors, conv, kinds) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    for (const r of days) insDay.run(p.id, r.day, r.channel, r.host, r.visitors, r.conv, r.kinds.length ? JSON.stringify(r.kinds) : null);
   })();
 }
 
