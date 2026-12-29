@@ -724,6 +724,11 @@ export function pickGameRefIds(p: Pick<ProjectRow, "id" | "title" | "solution" |
   const own = rows.filter((r) => r.source === "own" && r.project_id !== p.id).map(rank).sort((a, b) => b.dir - a.dir || b.look - a.look || a.r.used - b.r.used || b.r.id - a.r.id)[0];
   return own ? [...outer, own.r.id] : outer;
 }
+// 案件の画面に出す、選んだ見本の番号（projects.game_ref_ids。読めなければ空。外の作品の題名は出さないので番号だけ）
+export function shownGameRefIds(raw: string | null | undefined): number[] {
+  const ids = parseJ<unknown>(raw ?? null);
+  return Array.isArray(ids) ? ids.filter((id): id is number => Number.isInteger(id)) : [];
+}
 // 案件に見せる見本（最初に選んだものを使い続ける。消された見本があれば選び直す）。選んだら、使った回数を足して経過に残す
 // 設計書で決めた見た目の方向（projects.moment の look。lookCheck.ts の Moment と同じ形。読めなければ null）
 const directionOf = (moment: string | null | undefined): RefDirection | null => {
