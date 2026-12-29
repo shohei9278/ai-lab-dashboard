@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 import { db, type ApprovalRow } from "@/lib/db";
 import { approvedDeepData, designIssueFromRoutine, devPrototype, devRequestText, getProject, logEvent, startDevUpload, type Lp } from "@/lib/loop";
 import { labTokenOk } from "@/lib/toolRoutine";
+import { atMs } from "@/lib/routine";
 import { toolHtmlForFix } from "@/lib/toolAi";
 import { toolPageOf } from "@/lib/toolPage";
 import { toolHashOf } from "@/lib/routineVideo";
@@ -79,7 +80,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     // toolHash: 今の版のツールの HTML のハッシュ（遊ぶ様子の動画を入れるときに、meta に添えて返す。video/route.ts）
     // videoNote: 運営者が書いた動画の指示（見せ場・終わり方。動画を録るときに従う。12/29 に運営者が決めた）
     const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
-    return NextResponse.json({ approval: { id: a.id, status: a.status }, wants: approvalWants(a.id), project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version, toolHash: html ? toolHashOf(html) : null, videoNote: p.video_note?.trim() || null }, pending, events }, { headers: { "Cache-Control": "no-store" } });
+    // approval.stopped: 運営者が作業を中断した（区切りで終える）。approval.routineStamp: いま頼んでいる依頼の印（起動の文の「依頼の印」と違えば、別の依頼に置き換わったので終える。12/30 に運営者が決めた）
+    return NextResponse.json({ approval: { id: a.id, status: a.status, stopped: !!a.routine_stopped_at, routineStamp: a.routine_at ? Math.floor(atMs(a.routine_at) / 1000) : null }, wants: approvalWants(a.id), project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version, toolHash: html ? toolHashOf(html) : null, videoNote: p.video_note?.trim() || null }, pending, events }, { headers: { "Cache-Control": "no-store" } });
   }
   return new Response("Bad request", { status: 400 });
 }
@@ -89,6 +91,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const a = devApproval((await params).id);
   // もう開発待ちでない（人が先に入れた・見送った・入れ終わった）ものは 404（ルーティンは入れ直さずに終える。PR #130 の ai-review の指摘）
   if (!a || a.status !== "pending") return new Response("Not found", { status: 404 });
+  // 運営者が作業を中断したものは、入れさせない（ルーティンは作業を終える。12/30 に運営者が決めた）
+  if (a.routine_stopped_at) return NextResponse.json({ error: "運営者がこの作業を中断しました。入れずに作業を終えてください" }, { status: 409 });
   const body = (await req.json().catch(() => ({}))) as { html?: unknown; page?: unknown; design_issue?: unknown; want_images?: unknown };
   // 作る途中で足りない画像を頼む（画像AIで作り、素材・見本に入る。?file=status の wants と ?file=assets で、できたかを見る。docs/design-tool-assets-2.md の段2）
   if (body.want_images !== undefined) {

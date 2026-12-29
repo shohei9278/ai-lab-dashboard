@@ -39,7 +39,9 @@ export function labTokenOk(header: string | null): boolean {
 }
 
 // 作業中か（頼んでから3時間以内で、まだ開発待ち）
-const working = (a: Pick<ApprovalRow, "status" | "routine_at">, now: number) => a.status === "pending" && !!a.routine_at && now - atMs(a.routine_at) < ROUTINE_WORK_MS;
+// 運営者が中断したもの（routine_stopped_at）は、作業中にも頼む順番にも入れない（運営者が、もう一度頼むか・直す指示を出すか・見送るかを決める）
+const stopped = (a: Pick<ApprovalRow, "routine_stopped_at">) => !!a.routine_stopped_at;
+const working = (a: Pick<ApprovalRow, "status" | "routine_at" | "routine_stopped_at">, now: number) => a.status === "pending" && !!a.routine_at && !stopped(a) && now - atMs(a.routine_at) < ROUTINE_WORK_MS;
 
 // 今のツールがあるか（紹介ページのデータがあっても、ツールがまだないことがある。PR #130 の ai-review の指摘）
 export function hasTool(lp: string | null): boolean {
@@ -55,7 +57,7 @@ export function hasTool(lp: string | null): boolean {
 const INSTRUCTION_IN_FIRE = 1500;
 
 // ルーティンに渡す文（ルーティンの側では、外から来た信用しない文として受け取る）
-export function toolRoutineText(a: ApprovalRow): string {
+export function toolRoutineText(a: ApprovalRow, stamp?: number): string {
   const p = getProject(a.project_id)!;
   const payload = JSON.parse(a.payload ?? "{}") as { instruction?: string | null };
   return [
@@ -63,6 +65,8 @@ export function toolRoutineText(a: ApprovalRow): string {
     p.deep ? "じっくり案件" : "ふつうの案件",
     hasTool(p.lp) ? "直す（今のツールがある）" : "新しく作る",
     `開発待ちの番号: ${a.id}`,
+    // 依頼の印（頼んだ時刻）。作業の区切りごとに ?file=status の approval.routineStamp と比べ、違えば別の依頼に置き換わったので終える（中断。12/30 に運営者が決めた）
+    stamp !== undefined ? `依頼の印: ${stamp}` : "",
     // 起動のときに渡す文は短くする。切ったときは、全文がダッシュボードの依頼文にあると書き添える（ルーティンは作業の最初に依頼文を丸ごと読む）
     payload.instruction ? `直す指示: ${payload.instruction.length > INSTRUCTION_IN_FIRE ? `${payload.instruction.slice(0, INSTRUCTION_IN_FIRE)}…（ここまで。全文はダッシュボードの依頼文にあります）` : payload.instruction}` : "",
   ].filter(Boolean).join("\n");
@@ -74,19 +78,20 @@ export async function startToolRoutine(approvalId: number, opts: { manual?: bool
   const now = opts.now ?? Date.now();
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a || a.kind !== "dev" || a.status !== "pending") throw new Error("ルーティンに頼める開発待ちが見つかりません");
-  if (a.routine_at && now - atMs(a.routine_at) < RETRY_MS) throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
+  // 運営者が中断したものは、すぐにもう一度頼める（中断のあとの再開）
+  if (a.routine_at && !stopped(a) && now - atMs(a.routine_at) < RETRY_MS) throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
   if (wantsWaiting(a.id)) throw new Error("頼んだ画像を、画像AIで作っています。作り終わってから頼みます");
   // 起動する前に「頼んだ」を先に記録し、記録できた呼び出しだけが起動する（見回りと運営者のボタンが同時に来ても、2回起動しない。PR #130 の ai-review の指摘）
   const stamp = Math.floor(now / 1000);
-  const claimed = db().prepare(`UPDATE approvals SET routine_at = datetime(?, 'unixepoch'), routine_url = NULL, routine_tries = routine_tries + 1
-    WHERE id = ? AND kind = 'dev' AND status = 'pending' AND (routine_at IS NULL OR routine_at <= datetime(?, 'unixepoch'))`).run(stamp, approvalId, stamp - RETRY_MS / 1000).changes;
+  const claimed = db().prepare(`UPDATE approvals SET routine_at = datetime(?, 'unixepoch'), routine_url = NULL, routine_tries = routine_tries + 1, routine_stopped_at = NULL
+    WHERE id = ? AND kind = 'dev' AND status = 'pending' AND (routine_at IS NULL OR routine_stopped_at IS NOT NULL OR routine_at <= datetime(?, 'unixepoch'))`).run(stamp, approvalId, stamp - RETRY_MS / 1000).changes;
   if (!claimed) throw new Error("頼んだばかりです。1時間たってから、もう一度頼めます");
   let url: string | null;
   try {
-    url = await fireRoutine(URL_VAR, TOKEN_VAR, toolRoutineText(a), opts.fetchImpl);
+    url = await fireRoutine(URL_VAR, TOKEN_VAR, toolRoutineText(a, stamp), opts.fetchImpl);
   } catch (e) {
-    // 起動できなかったら、頼んだ記録を元に戻す
-    db().prepare("UPDATE approvals SET routine_at = ?, routine_url = ?, routine_tries = ? WHERE id = ?").run(a.routine_at, a.routine_url, a.routine_tries, approvalId);
+    // 起動できなかったら、頼んだ記録を元に戻す（中断の印も戻す）
+    db().prepare("UPDATE approvals SET routine_at = ?, routine_url = ?, routine_tries = ?, routine_stopped_at = ? WHERE id = ?").run(a.routine_at, a.routine_url, a.routine_tries, a.routine_stopped_at ?? null, approvalId);
     throw e;
   }
   db().prepare("UPDATE approvals SET routine_url = ? WHERE id = ?").run(url, approvalId);
@@ -104,8 +109,8 @@ function firedSince(now: number): string[] {
 // 頼む順番を待っている開発待ち（まだ頼んでいないものが先、頼み直しが残っているものはそのあと。作業中のものは入れない）
 // 自動で頼む処理と画面の様子で同じものを使う（PR #233 の ai-review の指摘）
 // 頼んだ画像（画像AIで作る）を作り終わっていない開発待ちは、まだ頼まない（作る側が画像を使えるように。assetImages.ts）
-function routineQueue<T extends Pick<ApprovalRow, "id" | "status" | "routine_at" | "routine_tries">>(rows: T[], now: number): T[] {
-  const pending = rows.filter((x) => x.status === "pending" && !wantsWaiting(x.id));
+function routineQueue<T extends Pick<ApprovalRow, "id" | "status" | "routine_at" | "routine_tries" | "routine_stopped_at">>(rows: T[], now: number): T[] {
+  const pending = rows.filter((x) => x.status === "pending" && !stopped(x) && !wantsWaiting(x.id));
   return [...pending.filter((x) => !x.routine_at), ...pending.filter((x) => x.routine_at && x.routine_tries < AUTO_TRIES && !working(x, now))];
 }
 
@@ -119,7 +124,7 @@ export async function autoToolRoutine(opts: { fetchImpl?: Fetch; now?: number } 
   const rows = db().prepare("SELECT a.* FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'dev' AND p.demo = 0 AND (a.status = 'pending' OR a.routine_at IS NOT NULL) ORDER BY a.id").all() as ApprovalRow[];
   // 頼み直しを使い切っても入らなかったものは、判断待ちに移ったことを人に1回だけ知らせる（AIの作業待ちから黙って移らないように。運営者が決めた）
   // 自動で頼む設定をオフにした・止めるスイッチを入れたあとでも知らせるよう、頼むかどうかを決める前に見る（PR #167 の ai-review の指摘）
-  for (const a of rows.filter((x) => x.status === "pending" && x.routine_at && x.routine_tries >= AUTO_TRIES && !working(x, now))) {
+  for (const a of rows.filter((x) => x.status === "pending" && x.routine_at && !stopped(x) && x.routine_tries >= AUTO_TRIES && !working(x, now))) {
     const tag = `（開発待ち #${a.id}）`;
     if (db().prepare("SELECT 1 FROM events WHERE kind = 'tool-routine-gave-up' AND message LIKE ?").get(`%${tag}`)) continue;
     logEvent(a.project_id, "system", "tool-routine-gave-up", `ルーティンに${a.routine_tries}回頼みましたが、ツールが入らなかったので、判断待ちに出しました${tag}`);
@@ -178,19 +183,34 @@ export function toolRoutineStatus(now = Date.now()): ToolRoutineStatus {
 // AIが自動で進めている作業か（人の判断待ちではなく「AIの作業待ち」に出すもの。運営者が決めた）
 // ルーティンに自動で頼む開発待ちのうち、まだ頼んでいない・作業中・頼み直しが残っているもの。頼み直しを使い切って入らなかったものは、人の判断待ち
 // データの確認待ちのうち、クラウドの Claude Code がデータを作るのを待っているものも、ここに入れる（dataRoutine.ts）
-export function autoWork(a: Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries"> & { payload?: string | null }, now = Date.now()): boolean {
+// 運営者が中断した開発待ちは、人の判断待ち（もう一度頼む・直す指示・見送りを決める）
+export function autoWork(a: Pick<ApprovalRow, "kind" | "status" | "routine_at" | "routine_tries" | "routine_stopped_at"> & { payload?: string | null }, now = Date.now()): boolean {
   if (a.kind === "data") return dataAutoWork(a, now);
   const s = getSettings();
-  if (a.kind !== "dev" || a.status !== "pending" || !s.toolRoutineAuto || s.killSwitch || !toolRoutineConfigured()) return false;
+  if (a.kind !== "dev" || a.status !== "pending" || stopped(a) || !s.toolRoutineAuto || s.killSwitch || !toolRoutineConfigured()) return false;
   return working(a, now) || a.routine_tries < AUTO_TRIES;
 }
 
 // 開発待ちのカードに出す、ルーティンの様子
-export function toolRoutineView(a: Pick<ApprovalRow, "status" | "routine_at" | "routine_url">, now = Date.now()): { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } {
+// stopped: 運営者が中断した日時（中断したら、すぐにもう一度頼める）
+export function toolRoutineView(a: Pick<ApprovalRow, "status" | "routine_at" | "routine_url" | "routine_stopped_at">, now = Date.now()): { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean; stopped: string | null } {
   return {
     configured: toolRoutineConfigured(), at: a.routine_at, url: a.routine_url, working: working(a, now),
-    retryable: a.status === "pending" && (!a.routine_at || now - atMs(a.routine_at) >= RETRY_MS),
+    retryable: a.status === "pending" && (!a.routine_at || stopped(a) || now - atMs(a.routine_at) >= RETRY_MS),
+    stopped: a.routine_stopped_at ?? null,
   };
+}
+
+// ---- ルーティンの作業の中断（12/30 に運営者が決めた。docs/design-routine-stop.md） ----
+// 方向を変えたいときに、作業中のルーティンを待たずに止める。クラウドのルーティンを外から強制的には止められないので、
+// ダッシュボードの側で依頼を中断の扱いにし（結果を入れさせない・見回りも頼み直さない）、ルーティンは作業の区切りごとに ?file=status を見て、自分で終える
+export function stopToolRoutine(approvalId: number, now = Date.now()): void {
+  const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
+  if (!a || a.kind !== "dev" || a.status !== "pending") throw new Error("中断できる開発待ちが見つかりません");
+  if (stopped(a)) throw new Error("もう中断しています");
+  if (!working(a, now)) throw new Error("ルーティンは、いま作業していません");
+  if (!db().prepare("UPDATE approvals SET routine_stopped_at = datetime('now') WHERE id = ? AND status = 'pending' AND routine_stopped_at IS NULL").run(approvalId).changes) throw new Error("もう中断しています");
+  logEvent(a.project_id, "human", "routine-stop", `ツールを作るルーティンの作業を中断しました（開発待ち #${a.id}）。ルーティンは作業の区切りで止まり、結果は入れられません。続けるなら「ルーティンにもう一度頼む」、方向を変えるなら「修正を指示」、やめるなら「却下」`);
 }
 
 // チェックで止まったツールを、ルーティンに直してもらう（運営者が決めた。設定「チェックで止まったツールを、ルーティンに直してもらう」）
@@ -280,7 +300,7 @@ export function reviewFixToRoutine(projectId: number, summary: string, fixes: st
 // ルーティンはクラウドで動くので、ダッシュボードの中の作業中の印には出ない。マージの前に「本番が止まっているか」を見るとき、
 // これを見ないと、作業中のルーティンがツールを入れた直後に本番が入れ替わり、取り込みが途中で止まる（#131 のマージで #65 が止まった）
 export function routinesWorking(now = Date.now()): { id: number; what: string; since: number }[] {
-  const rows = db().prepare("SELECT a.project_id, a.routine_at FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'dev' AND a.status = 'pending' AND a.routine_at IS NOT NULL AND p.demo = 0 ORDER BY a.id").all() as { project_id: number; routine_at: string }[];
+  const rows = db().prepare("SELECT a.project_id, a.routine_at FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'dev' AND a.status = 'pending' AND a.routine_at IS NOT NULL AND a.routine_stopped_at IS NULL AND p.demo = 0 ORDER BY a.id").all() as { project_id: number; routine_at: string }[];
   // データを作っている途中のものも出す（入れた直後に本番が入れ替わらないように）
   const data = (db().prepare("SELECT a.* FROM approvals a JOIN projects p ON p.id = a.project_id WHERE a.kind = 'data' AND a.status = 'pending' AND a.routine_at IS NOT NULL AND p.demo = 0 ORDER BY a.id").all() as ApprovalRow[]).filter((a) => dataWorking(a, now));
   return [

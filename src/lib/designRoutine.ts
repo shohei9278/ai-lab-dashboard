@@ -31,7 +31,7 @@ const API_LEASE_MS = 15 * 60 * 1000; // API の AI で書き始めてから、�
 // kind: design（設計書を書く）/ review（作ったツールを、設計書を書いた側が遊んで見直す。12/13 に運営者が決めた）
 // 見直しの status: waiting（頼む・見ている）→ pass（直す所がなかった）・skip（頼めない・答えが来ない）→ publishing（公開の判断に進めている。api_at が始めた時刻）→ done（進めた・直しを頼んだ）/ gone（見直している間に新しい版ができた）
 export type DesignJob = {
-  id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed" | "pass" | "skip" | "publishing"; kind: "design" | "review"; version: number | null; auto: number; look: string | null; snapshot: string | null;
+  id: number; created_at: string; project_id: number; status: "waiting" | "done" | "api" | "gone" | "failed" | "pass" | "skip" | "publishing" | "stopped"; kind: "design" | "review"; version: number | null; auto: number; look: string | null; snapshot: string | null;
   instruction: string | null; comment: string | null; prev: string | null; job_key: string | null;
   routine_at: string | null; routine_url: string | null; routine_tries: number; fire_errors: number; fire_retry_at: number; api_at: number; error: string | null;
   // 1 = 作り込む前のモックの対象（頼む前に決めた。mockStage.ts）
@@ -52,7 +52,41 @@ export class DesignJobGone extends Error { constructor() { super("この依頼�
 
 // 同じ案件の、まだ入っていない依頼を置き換える（新しい指示が来たとき。ルーティンでも API でも、古い依頼の答えは保存しない）
 export function dropDesignJobs(projectId: number): void {
-  db().prepare("UPDATE design_jobs SET status = 'gone' WHERE project_id = ? AND status IN ('waiting', 'api')").run(projectId);
+  // 運営者が中断した依頼（stopped）も、新しい依頼で置き換える
+  db().prepare("UPDATE design_jobs SET status = 'gone' WHERE project_id = ? AND status IN ('waiting', 'api', 'stopped')").run(projectId);
+}
+
+// ---- 設計書のルーティンの中断（12/30 に運営者が決めた。docs/design-routine-stop.md） ----
+// 方向を変えたいときに、書いている途中の設計書の依頼を止める。中断した依頼は、ルーティンが読んでも 404 になり（合い札が使えない）、結果も入れられない
+// ルーティンは、作業の区切りごとに依頼を読み直し、404 なら自分で終える（designRoutineExtra）。運営者は、そのまま再開するか、指示を足して再開する
+const STOP_NOTE_MAX = 1500;
+export type DesignStopView = { id: number; state: "working" | "queued" | "stopped"; at: string | null };
+// 案件の画面に出す、設計書の依頼の様子（中断・再開のボタンのため）。設計書を書く依頼だけ（作ったツールの見直しは出さない）
+export function designStopView(projectId: number, now = Date.now()): DesignStopView | null {
+  const j = db().prepare("SELECT * FROM design_jobs WHERE project_id = ? AND kind = 'design' AND status IN ('waiting', 'stopped') ORDER BY id DESC LIMIT 1").get(projectId) as DesignJob | undefined;
+  if (!j) return null;
+  if (j.status === "stopped") return { id: j.id, state: "stopped", at: j.routine_at };
+  return { id: j.id, state: designWorking(j, now) ? "working" : "queued", at: j.routine_at };
+}
+// jobId: 画面に出した依頼の番号。その依頼だけを操作する（古い画面から押して、置き換わった新しい依頼を止めないように。PR の手元のレビューの指摘）
+const designJobFor = (projectId: number, jobId: number, status: "waiting" | "stopped") =>
+  db().prepare("SELECT * FROM design_jobs WHERE id = ? AND project_id = ? AND kind = 'design' AND status = ?").get(jobId, projectId, status) as DesignJob | undefined;
+export function stopDesignJob(projectId: number, jobId: number): void {
+  const j = designJobFor(projectId, jobId, "waiting");
+  if (!j) throw new Error("この設計書の依頼は、もう中断できません（置き換わった・書き終わった・API の AI が書いている途中）。画面を読み直してください");
+  if (!db().prepare("UPDATE design_jobs SET status = 'stopped' WHERE id = ? AND status = 'waiting'").run(j.id).changes) throw new Error("この依頼は、もう処理されています");
+  logEvent(projectId, "human", "routine-stop", `設計書を書くルーティンの作業を中断しました（設計書の依頼 #${j.id}）。ルーティンは作業の区切りで止まり、結果は入れられません。案件の画面で、そのまま再開するか、指示を足して再開できます`);
+}
+// 中断した依頼を、同じ内容で頼み直す（note: 足す指示。あれば、前の指示のあとに足す）。新しい依頼の番号を返す
+export function resumeDesignJob(projectId: number, jobId: number, note?: unknown): number {
+  const j = designJobFor(projectId, jobId, "stopped");
+  if (!j) throw new Error("この中断した設計書の依頼は、もうありません（置き換わった・頼み直した）。画面を読み直してください");
+  const extra = typeof note === "string" ? note.trim() : "";
+  if (extra.length > STOP_NOTE_MAX) throw new Error(`足す指示は${STOP_NOTE_MAX.toLocaleString("en-US")}文字までです`);
+  const comment = extra ? (j.comment ? `${j.comment}\n運営者が中断のあとに足した指示: ${extra}` : extra) : j.comment;
+  const id = queueDesignJob(projectId, { instruction: j.instruction ?? undefined, comment: comment ?? undefined, prev: j.prev, mock: !!j.mock });
+  logEvent(projectId, "human", "routine-resume", `中断した設計書の依頼を${extra ? `、指示を足して（${extra.slice(0, 200)}）` : "、そのまま"}頼み直しました（新しい依頼 #${id}）`);
+  return id;
 }
 
 // 設計書を書く依頼を残す（requestDev から）。同じ案件の前の依頼は、新しい指示で置き換える
@@ -74,7 +108,8 @@ export const canStopDesign = (j: Pick<DesignJob, "project_id" | "comment" | "pre
 // 関数にしている: loop.ts と互いに読み込むので、読み込みの途中で loop.ts の値（DEV_DESIGN_MAX）を使わないように
 // fix: 運営者の指示がない依頼（アイデアを直すかは、下調べで決める）。canStop: 作らない方がよいと止めてよい依頼
 // mock: 作り込む前のモックの対象の依頼（モック・似たゲームの調べ・確かめてほしいことを求める。docs/design-mock-stage.md）
-export const designRoutineExtra = (fix = false, canStop = false, mock = false) => `- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
+export const designRoutineExtra = (fix = false, canStop = false, mock = false) => `- 作業の区切り（調べ終えたとき・試作のあと・入れる前）ごとに、最初に読んだこの依頼の URL（GET）をもう一度読む。404 なら、運営者が中断したか新しい依頼に置き換えたので、入れずにそこで作業を終える（報告に、どこまでやったかを書く。12/30 に運営者が決めた）
+- 書く前に、時間をかけて確かめてよい（それが、クラウドに頼む理由）
   1. 本物の数字・データ・確率を使う作品は、公開の情報で調べ、コードで計算して、結果の出方（人ごとにどれくらい違うか・珍しい結果がどのくらい出るか）を確かめる。だれがやってもほぼ同じ結果になるなら、差がつく所に面白さを移す
   2. 売りの瞬間が見た目・動き・手ざわりなら、小さな HTML かコードで試作して、使えるライブラリで出せるかを確かめる（分かったことを設計書に書く。試作の HTML は、下のとおり prototype に添えてよい）
   3. 遊ぶ人として3回遊んだつもりで、選ぶ・迷う所があるか、全部押せば済む・ボタンを押すと結果が出るだけになっていないか、名乗る遊びの形の気持ちよさがあるかを確かめる。足りなければ、設計書の中で直す

@@ -31,7 +31,7 @@ export type ApprovalView = {
   // アイデアの採用で、案を選ぶルーティンが、3社の点では選ばれなかった案を推したもの（理由は reason）
   oshi?: true;
   // じっくり案件の開発待ち（Claude Code で作る）。設計書と依頼文は運営者にだけ入る
-  dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: PanelAsset[]; wants?: PanelWant[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; retryable: boolean } };
+  dev?: { owner: boolean; design: string; request: string; instruction: string | null; hasData: boolean; hasTool: boolean; assets: PanelAsset[]; wants?: PanelWant[]; routine: { configured: boolean; at: string | null; url: string | null; working: boolean; stopped?: string | null; retryable: boolean } };
   // 公開の承認で、ツールに添えた決まり（運営者にだけ入る）。承認すると、今のコードとこの決まりの組み合わせを承認する（toolAi.ts）
   // ai: その場で AI の指示。shared: みんなで共有する保存の選択肢・スコアの決まり
   // digest: カードに出したコードと決まりの組み合わせの印（承認のときに送り、今のものと合うときだけ承認する）
@@ -637,7 +637,9 @@ function DevBox({ d, approvalId, projectId }: { d: NonNullable<ApprovalView["dev
       {r.configured && (
         <div className="rounded-lg border border-line p-2">
           <p>
-            {r.at
+            {r.stopped
+              ? <>ルーティンの作業を中断しました（{jstDateTime(r.stopped)}）。ルーティンは作業の区切りで止まり、結果は入れられません。続けるなら「ルーティンにもう一度頼む」、方向を変えるなら下の「修正を指示」、やめるなら「却下」を押してください。</>
+              : r.at
               ? <>クラウドの Claude Code（ルーティン）に頼みました（{jstDateTime(r.at)}）。{r.working ? "作業中です。できると、ここに入れて、チェック・紹介ページづくりに進みます。" : "3時間たっても入っていません。作業の様子を見て、頼み直すか、手で作って入れてください。"}</>
               : "クラウドの Claude Code（ルーティン）が作ります。設定の数の範囲で、順に自動で頼みます。"}
             {r.url && <> <a href={r.url} target="_blank" rel="noreferrer" className="underline">作業の様子</a></>}
@@ -645,6 +647,12 @@ function DevBox({ d, approvalId, projectId }: { d: NonNullable<ApprovalView["dev
           {r.retryable && (
             <button type="button" disabled={!!busy} onClick={() => run("頼んでいます…", { action: "tool-routine", approvalId })} className="mt-1 rounded-lg border border-line px-3 py-1">
               {r.at ? "ルーティンにもう一度頼む" : "いまルーティンに頼む"}
+            </button>
+          )}
+          {/* 作業中のルーティンを止める（方向を変えたいとき。12/30 に運営者が決めた。ルーティンは作業の区切りで止まり、結果は入れられない） */}
+          {r.working && !r.stopped && (
+            <button type="button" disabled={!!busy} onClick={() => run("中断しています…", { action: "tool-routine-stop", approvalId })} className="ml-2 mt-1 rounded-lg border border-line px-3 py-1" style={{ color: "var(--critical)" }}>
+              ルーティンの作業を中断
             </button>
           )}
         </div>

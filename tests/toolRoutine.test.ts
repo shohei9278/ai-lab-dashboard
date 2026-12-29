@@ -135,7 +135,8 @@ test("ツールのルーティンの入口: 合言葉がないと断り、依頼
   assert.equal((await call("GET", "?file=tool", { auth })).status, 404); // まだツールがない
   assert.equal((await call("GET", "?file=data", { auth })).status, 404); // データがない
   const st = await call("GET", "?file=status", { auth });
-  assert.deepEqual(((await st.json()) as { approval: { id: number; status: string } }).approval, { id: approvalId, status: "pending" });
+  // stopped・routineStamp: 中断の確かめ（12/30。routineStop.test.ts）
+  assert.deepEqual(((await st.json()) as { approval: { id: number; status: string } }).approval, { id: approvalId, status: "pending", stopped: false, routineStamp: null });
   // 外部と通信するツールは入れない（理由を返す）
   const bad = await call("POST", "", { auth, body: { html: `<script>fetch("https://example.com")</script>` } });
   assert.equal(bad.status, 400);
