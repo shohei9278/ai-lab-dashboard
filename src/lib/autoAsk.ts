@@ -6,6 +6,7 @@ import type { Fetch } from "./routine";
 
 // 提案箱の「仕組みの改善」を、運営者が押さなくても、自動でルーティンに頼む（運営者が決めた。人の出番を減らす4つ目と、その続き）
 // - 一度に頼むのは1件だけ（前に頼んだ PR がまだ開いている・PR ができていない間は頼まない）。終わったら、次の見回り（15分に1回）で次を頼む
+//   ただし、自動マージが人に回した PR（運営者が決めるまで動かない）は、開いていても数えない。人に回ったまま開いている PR が HUMAN_PR_MAX 件以上なら頼まない（提案箱 #301。#485・#502・#519 が人に回ってからマージされるまでの約15〜59時間、次を頼めなかった）
 // - 全部合わせて1日（24時間）に DAILY_MAX 件まで（暴走したときの歯止め。種類ごとの上限はやめた。運営者が「1日1件だと遅い」と言い、決めた。たまっていたので、運営者が4件から6件に、11/26 に6件から10件に上げた。仕組みの詰まりで、提案箱の依頼待ちがいちばん長く、上限で止まっていたため）
 // - 頼む順:
 //   1. コードの見直しの守り（直すべき所）: 入ってから1日たっても見送られなければ（その間に運営者が見送れば頼まない）
@@ -43,12 +44,20 @@ const ASK_KINDS = "('auto-ask-fix', 'auto-ask-growth', 'auto-ask-box')";
 // PR ができないまま待つ長さ。ルーティンはふだん10〜30分で PR を作る。直さなくて良いと判断したのに見送りを登録できなかったときなど、
 // 黙って終わったルーティンで、次の依頼が長く止まらないように（1日から短くした。#93 で約1日止まった。運営者が決めた）
 export const NO_PR_WAIT_HOURS = 3;
+// 人に回ったまま開いている PR が、この件数以上あれば次を頼まない（人の判断待ちの PR を積み上げない歯止め）
+export const HUMAN_PR_MAX = 2;
 
 // 頼んだ改善のうち、まだ進んでいるもの（PR が開いている・頼んでから NO_PR_WAIT_HOURS 時間のあいだ PR が見つかっていない）
 // 提案を見送ったあとも、PR が開いている間は数える（PR #154 の ai-review の指摘）。PR の状態は、開いている間は提案の返事に関係なく読み直す（aiFix.ts の syncAiFixPrs）
 // PR がまだないものは、返事待ちの間だけ数える（ルーティンが見送ったら、すぐ次を頼めるように。PR #155 の ai-review の指摘）
+// 自動マージが人に回した PR（ai_fix_human。aiFix.ts の syncRows が PR のコメントの印から読む）は、ここに数えない（提案箱 #301）
 function busyRow(): { id: number; title: string; ai_fix_at: string; ai_fix_pr: number | null } | undefined {
-  return db().prepare("SELECT id, title, ai_fix_at, ai_fix_pr FROM plan_requests WHERE ai_fix_at IS NOT NULL AND (ai_fix_pr_state = 'open' OR (status = 'open' AND ai_fix_pr IS NULL AND ai_fix_at >= datetime('now', ?))) ORDER BY ai_fix_at DESC LIMIT 1").get(`-${NO_PR_WAIT_HOURS} hours`) as { id: number; title: string; ai_fix_at: string; ai_fix_pr: number | null } | undefined;
+  return db().prepare("SELECT id, title, ai_fix_at, ai_fix_pr FROM plan_requests WHERE ai_fix_at IS NOT NULL AND ((ai_fix_pr_state = 'open' AND ai_fix_human IS NULL) OR (status = 'open' AND ai_fix_pr IS NULL AND ai_fix_at >= datetime('now', ?))) ORDER BY ai_fix_at DESC LIMIT 1").get(`-${NO_PR_WAIT_HOURS} hours`) as { id: number; title: string; ai_fix_at: string; ai_fix_pr: number | null } | undefined;
+}
+
+// 人に回ったまま開いている PR（古い順）
+function humanRows(): { id: number; title: string; ai_fix_pr: number; ai_fix_human: string }[] {
+  return db().prepare("SELECT id, title, ai_fix_pr, ai_fix_human FROM plan_requests WHERE ai_fix_at IS NOT NULL AND ai_fix_pr_state = 'open' AND ai_fix_human IS NOT NULL AND ai_fix_pr IS NOT NULL ORDER BY ai_fix_human, id").all() as { id: number; title: string; ai_fix_pr: number; ai_fix_human: string }[];
 }
 
 // 直近24時間に自動で頼んだ日時（古い順）。自動で頼んだ回数は、上書きされない記録（events）で数える
@@ -81,6 +90,8 @@ function candidate(): { next: { row: Row; why: string; kind: AutoKind } | null; 
 export function nextAutoAsk(): { row: Row; why: string; kind: AutoKind } | null {
   // 頼んだ改善が進んでいる間は、次を頼まない
   if (busyRow()) return null;
+  // 人に回ったまま開いている PR が多いときも頼まない
+  if (humanRows().length >= HUMAN_PR_MAX) return null;
   if (askedLastDay().length >= DAILY_MAX) return null;
   return candidate().next;
 }
@@ -93,6 +104,8 @@ export type AutoAskStatus = {
   resumeAt: string | null; // 上限に達しているとき、次に頼めるようになる日時（UTC）
   next: { id: number; title: string; why: string } | null; // 次に頼む提案
   waiting: number; // 頼める状態の提案の数
+  human: { id: number; title: string; pr: number; days: number }[]; // 人に回ったまま開いている PR（人を待っている日数。数えないが、HUMAN_PR_MAX 件以上なら頼まない）
+  humanMax: number;
   nextCheckAt: number | null; // 次に見る時刻（ms）。サーバーが立ち上がってからまだ見ていなければ null（次の見回り）
 };
 export function autoAskStatus(): AutoAskStatus {
@@ -108,6 +121,8 @@ export function autoAskStatus(): AutoAskStatus {
     asked: asked.length, max: DAILY_MAX, resumeAt,
     next: c.next ? { id: c.next.row.id, title: c.next.row.title, why: c.next.why } : null,
     waiting: c.waiting,
+    human: humanRows().map((h) => ({ id: h.id, title: h.title, pr: h.ai_fix_pr, days: Math.max(0, Math.floor((Date.now() - Date.parse(`${h.ai_fix_human.replace(" ", "T")}Z`)) / 86_400_000)) || 0 })),
+    humanMax: HUMAN_PR_MAX,
     nextCheckAt: g.__aiLabAutoAskAt ? g.__aiLabAutoAskAt + ASK_EVERY_MS : null,
   };
 }

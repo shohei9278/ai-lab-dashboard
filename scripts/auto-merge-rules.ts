@@ -4,6 +4,8 @@
 // PR のコメントは誰でも（PR の中の workflow も、ボットとして）書けるので、「指摘なし」のような、マージに進む方向の判断には使わない（PR #153 の ai-review の指摘）
 // コメントの印は、止める方向（人に回した・この版の直しは頼んだ）にだけ使う。偽物でも、止まるだけで、マージはされない
 import { blocking, findingLine, REVIEWERS, type Deliberation, type Finding, type Review, type Reviewer } from "./ai-review-core";
+import { bot, REVIEW_BOT, type PrComment } from "./auto-merge-marks";
+export { HUMAN_MARK, handedToHuman, type PrComment } from "./auto-merge-marks";
 
 export const AUTO_BRANCH = /^claude\/proposal-(\d+)$/;
 export const MAX_FIX_ROUNDS = 3; // ルーティンに直させるのは、この回数まで。超えたら人に回す
@@ -37,9 +39,6 @@ export const protectedFiles = (files: string[]) => files.filter((f) => PROTECTED
 // PR の変えたファイル（GitHub の files API の1件）。名前を変えたときは、前の名前も見る（危ない所から外へ名前を変えて、見張りをすり抜けないように）
 export const changedPaths = (files: { filename: string; previous_filename?: string }[]) => files.flatMap((f) => (f.previous_filename ? [f.filename, f.previous_filename] : [f.filename]));
 
-export type PrComment = { body?: string; user?: { login?: string } | null; created_at?: string };
-const REVIEW_BOT = "github-actions[bot]";
-const bot = (c: PrComment) => c.user?.login === REVIEW_BOT && !!c.body;
 
 // これまでにルーティンに直させた回数（自動マージが書くコメントの印を数える）。印には、直させたときの版（sha）を入れる
 const FIX_MARK = "<!-- auto-merge fix ";
@@ -61,9 +60,7 @@ export function fixState(comments: PrComment[], sha: string, now = new Date()): 
   return !Number.isFinite(at) || now.getTime() - at >= FIX_WAIT_HOURS * 3_600_000 ? "stale" : "waiting";
 }
 
-// 人に回したことの印（同じ PR で何度も知らせない）
-export const HUMAN_MARK = "<!-- auto-merge human -->";
-export const handedToHuman = (comments: PrComment[]) => comments.some((c) => bot(c) && c.body!.includes(HUMAN_MARK));
+// 人に回したことの印（HUMAN_MARK・handedToHuman）は auto-merge-marks.ts にある（ダッシュボードの自動の依頼も読む。提案箱 #301）
 
 // 見回りが書いたレビューの印。次の版のレビューに「前の版への指摘（直ったかを確かめる項目）」として渡す（PR #153 の ai-review の指摘）
 // 偽物が混じっても、確かめる項目が増えるだけで、マージに進む方向には働かない（「直った」「判断済み」の言葉は根拠にしないよう AI に伝える）

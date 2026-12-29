@@ -1,3 +1,4 @@
+import { handedToHuman, type PrComment } from "../../scripts/auto-merge-marks";
 import { db } from "./db";
 import { logEvent } from "./loop";
 import { sourceLabel, type RequestRow } from "./plan";
@@ -58,7 +59,7 @@ export async function startAiFix(id: number, note: string, fetchImpl: Fetch = fe
     const clean = note.trim().slice(0, 300);
     const url = await fireRoutine("CLAUDE_ROUTINE_FIRE_URL", "CLAUDE_ROUTINE_TOKEN", aiFixText(r, clean), fetchImpl);
     // 頼み直したときは、前の PR の番号と状態を消す（新しい PR が見つかるまで「PR はまだ見つかっていません」と出す。PR #126 の ai-review の指摘）
-    db().prepare("UPDATE plan_requests SET ai_fix_at = datetime('now'), ai_fix_url = ?, ai_fix_note = ?, ai_fix_pr = NULL, ai_fix_pr_state = NULL WHERE id = ?").run(url, clean || null, id);
+    db().prepare("UPDATE plan_requests SET ai_fix_at = datetime('now'), ai_fix_url = ?, ai_fix_note = ?, ai_fix_pr = NULL, ai_fix_pr_state = NULL, ai_fix_human = NULL WHERE id = ?").run(url, clean || null, id);
     if (by !== "human") logEvent(null, "system", `auto-ask-${by.slice("auto-".length)}`, `提案箱の「${r.title}」を、自動で Claude Code に直してもらうよう頼みました（${clean}）`);
     else logEvent(null, "human", "plan-request-ai-fix", `提案箱の「${r.title}」を、Claude Code に直してもらうよう頼んだ（PR ができたら、見てマージする）`);
     return { sessionUrl: url };
@@ -94,12 +95,13 @@ async function syncRows(fetchImpl: Fetch): Promise<number> {
   const rows = db().prepare("SELECT * FROM plan_requests WHERE ai_fix_at IS NOT NULL AND ((status = 'open' AND ai_fix_at >= datetime('now', '-30 days')) OR ai_fix_pr_state = 'open') ORDER BY CASE WHEN ai_fix_pr_state = 'open' THEN 0 WHEN ai_fix_pr IS NULL THEN 1 ELSE 2 END, ai_fix_at DESC, id LIMIT 20").all() as RequestRow[];
   const repo = REPO_URL.replace("https://github.com/", "");
   const owner = repo.split("/")[0];
+  const get = (url: string) => fetchImpl(url, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "ai-lab-dashboard", ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
+    signal: AbortSignal.timeout(15_000),
+  });
   let done = 0;
   for (const r of rows) {
-    const res = await fetchImpl(`https://api.github.com/repos/${repo}/pulls?state=all&per_page=10&head=${encodeURIComponent(`${owner}:${aiFixBranch(r.id)}`)}`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "ai-lab-dashboard", ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const res = await get(`https://api.github.com/repos/${repo}/pulls?state=all&per_page=10&head=${encodeURIComponent(`${owner}:${aiFixBranch(r.id)}`)}`);
     if (!res.ok) throw new Error(`GitHub から PR の状態を読めませんでした（${res.status}）`);
     // 頼んだあとに作られた PR だけを見る（頼み直したとき、前の閉じた PR を拾い直さない。PR #126 の ai-review の指摘）
     // 頼んだ時刻は秒までなので、1分前からを許す
@@ -109,7 +111,9 @@ async function syncRows(fetchImpl: Fetch): Promise<number> {
     // 頼み直して PR が2つ以上あるときは、マージされたものを、なければいちばん新しいものを見る
     const pr = pulls.find((x) => x.merged_at) ?? pulls.reduce((a, b) => (b.number > a.number ? b : a));
     const state = pr.merged_at ? "merged" : pr.state === "open" ? "open" : "closed";
-    db().prepare("UPDATE plan_requests SET ai_fix_pr = ?, ai_fix_pr_state = ? WHERE id = ?").run(pr.number, state, r.id);
+    // 開いている PR は、自動マージが人に回したか（コメントの印）も読む。人に回った PR は、運営者が決めるまで動かないので、自動の依頼は次を頼める（autoAsk.ts。提案箱 #301）
+    const human = state === "open" ? await humanAt(get, repo, pr.number) : null;
+    db().prepare("UPDATE plan_requests SET ai_fix_pr = ?, ai_fix_pr_state = ?, ai_fix_human = ? WHERE id = ?").run(pr.number, state, human, r.id);
     if (state === "merged") {
       const n = db().prepare("UPDATE plan_requests SET status = 'done', note = ?, decided_at = datetime('now') WHERE id = ? AND status = 'open'").run(`Claude Code が直した PR #${pr.number} をマージした（自動で記録）`, r.id).changes;
       if (n) {
@@ -119,6 +123,26 @@ async function syncRows(fetchImpl: Fetch): Promise<number> {
     }
   }
   return done;
+}
+
+// 自動マージ（scripts/auto-merge.ts）が PR を人に回した日時（UTC の 'YYYY-MM-DD HH:MM:SS'）。回していなければ null
+// 印の判断は自動マージと同じもの（auto-merge-marks.ts の handedToHuman）を使う。読めなかったときは、数えそこねないよう失敗にする（自動の依頼を止める）
+const COMMENT_PAGES = 10;
+async function humanAt(get: (url: string) => Promise<Response>, repo: string, n: number): Promise<string | null> {
+  for (let page = 1; page <= COMMENT_PAGES; page++) {
+    const res = await get(`https://api.github.com/repos/${repo}/issues/${n}/comments?per_page=100&page=${page}`);
+    if (!res.ok) throw new Error(`GitHub から PR #${n} のコメントを読めませんでした（${res.status}）`);
+    const items = (await res.json()) as PrComment[];
+    if (!Array.isArray(items)) throw new Error(`GitHub から PR #${n} のコメントを読めませんでした（形が違う）`);
+    const mark = items.find((c) => handedToHuman([c]));
+    if (mark) {
+      const t = Date.parse(mark.created_at ?? "");
+      return (Number.isFinite(t) ? new Date(t) : new Date()).toISOString().slice(0, 19).replace("T", " ");
+    }
+    if (items.length < 100) return null;
+  }
+  // 読み切れないほどコメントが多いときは、人に回っていないものとして数える（止める側に倒す）
+  return null;
 }
 
 // 提案箱に出す PR の状態

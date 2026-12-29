@@ -1096,6 +1096,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["plan_requests", "ai_fix_note", "TEXT"],
   ["plan_requests", "ai_fix_pr", "INTEGER"], // ルーティンが作った PR の番号と状態（open / merged / closed）。1時間に1回 GitHub から読む
   ["plan_requests", "ai_fix_pr_state", "TEXT"],
+  // 開いている PR を、自動マージが人に回した日時（PR のコメントの印。UTC の 'YYYY-MM-DD HH:MM:SS'）。人に回っていなければ NULL。自動の依頼は、人に回った PR を「進めている」に数えない（autoAsk.ts。提案箱 #301）
+  ["plan_requests", "ai_fix_human", "TEXT"],
   ["plan_requests", "repeats", "INTEGER NOT NULL DEFAULT 0"],
   ["plan_requests", "wait_notified_at", "TEXT"],
   ["plan_requests", "human_merge", "INTEGER NOT NULL DEFAULT 0"],
