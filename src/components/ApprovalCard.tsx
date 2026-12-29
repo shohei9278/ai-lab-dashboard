@@ -49,6 +49,9 @@ export type ApprovalView = {
   core?: { text: string; lesson: string | null; max: number };
   // 作り込む前のモック（mockStage.ts）。design は運営者にだけ入る。rounds: 「直してもう一度」を送った回数（max まで）
   mock?: MockView;
+  // 「広がる」の初めての公開: カードで動画を見て承認する（承認すると、この動画を公開に使う動画として確かめたことにする。12/29 に運営者が決めた。playVideo.ts）
+  // video: その版の公開に使う動画（まだなければ null）。making: いま作っている。note: 案件に書いた動画の指示
+  publishVideo?: { video: { id: number; file: string; hook: string; routine: boolean; confirmed: boolean } | null; making: boolean; note: string | null };
   // 当たりの次の作品の初めての公開なら、元の作品の番号（承認しても、元が落ち始めた夜まで待つ）
   nextWorkOf?: number;
   // シリーズの作品の公開のとき、その元の当たり（見送るときに、シリーズを打ち切れる）
@@ -119,10 +122,12 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
 
   // 時刻を決めて公開するのに、時刻が日本時間に直せないときは、承認を送らない（時刻なしで送ると、すぐ公開になるため。PR #285 の ai-review の指摘）
   const badTime = scheduling && !publishAtJst;
+  // 「広がる」の初めての公開は、動画ができてカードで見るまで承認しない（サーバーも断る。playVideo.ts）
+  const videoMissing = a.kind === "publish" && !!a.publishVideo && !a.publishVideo.video;
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
     decision === "approve" && badTime ? undefined :
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
-    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : undefined, funNote: a.funCheck ? feel.trim() || undefined : undefined, endSeries: decision === "reject" && a.seriesOf !== undefined && endSeries ? true : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
+    run(label, { action: "decide", approvalId: a.id, decision, comment: decision === "revise" ? comment : decision === "reject" ? reason.trim() || undefined : undefined, funNote: a.funCheck ? feel.trim() || undefined : undefined, videoId: decision === "approve" ? a.publishVideo?.video?.id : undefined, endSeries: decision === "reject" && a.seriesOf !== undefined && endSeries ? true : undefined, aiDigest: decision === "approve" ? a.gates?.digest : undefined, publishAt: decision === "approve" ? (when === "ai" && canSchedule ? "ai" : publishAtJst) : undefined });
 
   return (
     <article className="card space-y-3 p-4">
@@ -162,6 +167,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
 
       {a.kind === "publish" && (
         <div className="space-y-2">
+          {a.publishVideo && <PublishVideoBox v={a.publishVideo} projectId={a.project.id} />}
           {a.review && (
             <div className="text-sm">
               {a.review.ok ? (
@@ -362,7 +368,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         ) : (
           <>
             {!(a.kind === "data" && !a.data?.id) && a.kind !== "dev" && (
-              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && spreadFirst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
+              <ActionButton variant="primary" disabled={!!busy || badTime || videoMissing} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && spreadFirst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
                 ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && spreadFirst ? `承認して、${SPREAD_PUBLISH_HOUR}時に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
               </ActionButton>
             )}
@@ -683,4 +689,26 @@ function toJst(local: string): string | undefined {
   const ms = new Date(local).getTime();
   if (!Number.isFinite(ms)) return undefined;
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms).replace(",", "");
+}
+
+// 「広がる」の初めての公開に付ける動画（12/29 に運営者が決めた）。承認すると、この動画を公開に使う動画として確かめたことにする
+function PublishVideoBox({ v, projectId }: { v: NonNullable<ApprovalView["publishVideo"]>; projectId: number }) {
+  return (
+    <div className="rounded-lg border border-line p-3 text-sm">
+      <p className="font-bold">初投稿に付ける動画</p>
+      {v.video ? (
+        <>
+          <p className="mt-1 text-xs text-ink-2">公開を承認すると、この動画を公開に使う動画として確かめたことにします（初投稿に付けます）。直したいときは、<Link href={`/projects/${projectId}`} className="text-accent underline">案件の画面</Link>の動画で、指示を書いて作り直してください。</p>
+          <video src={`/api/videos/${v.video.file}`} controls playsInline muted preload="metadata" className="mt-2 w-full max-w-[240px] rounded-lg border border-line bg-black" />
+          <p className="mt-1 text-xs text-muted">上の一言: {v.video.hook}（{v.video.routine ? "ツールを作ったルーティンが撮って編集" : "サーバーが自動で撮影"}{v.video.confirmed ? "・確かめ済み" : ""}）</p>
+        </>
+      ) : (
+        <p className="mt-1 text-xs text-ink-2" role="status">
+          {v.making ? "動画を作っています。" : "動画はまだありません。ツールを作ったルーティンが撮るのを待ち、届かなければ自動で作ります。"}
+          できるとここに出るので、見てから承認してください（それまでは承認できません）。<Link href={`/projects/${projectId}`} className="text-accent underline">案件の画面</Link>で、動画の指示を書いたり、自分で作ったりできます。
+        </p>
+      )}
+      {v.note && <p className="mt-2 whitespace-pre-wrap text-xs text-muted">動画の指示: {v.note}</p>}
+    </div>
+  );
 }

@@ -42,6 +42,7 @@ export async function POST(req: Request) {
   if (typeof body.budgetAutopilot === "boolean") patch.budgetAutopilot = body.budgetAutopilot;
   if (typeof body.freePage === "boolean") patch.freePage = body.freePage;
   if (typeof body.playVideoOnPublish === "boolean") patch.playVideoOnPublish = body.playVideoOnPublish;
+  if (typeof body.videoBeforePublish === "boolean") patch.videoBeforePublish = body.videoBeforePublish;
   if (typeof body.fullAuto === "boolean") patch.fullAuto = body.fullAuto;
   if (typeof body.autoPublishTiming === "boolean") patch.autoPublishTiming = body.autoPublishTiming;
   if (typeof body.spreadOnPause === "boolean") patch.spreadOnPause = body.spreadOnPause;

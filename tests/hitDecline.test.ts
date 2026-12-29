@@ -9,6 +9,9 @@ import { postAllowed } from "../src/lib/snsApi";
 import { ruleDecision } from "../src/lib/holdReview";
 import { NEXT_WORK_FELL, NEXT_WORK_HOLD, SERIES_ONLY_RULE, aimBlocks, askIdeas, continueAfterReview, makeSeriesNow, createGate, getProject, jstToday, maybeAutoJudge, publishScheduledDue, schedulePublish, slotCounts, spreadJudgeAtMs, spreadMadeToday } from "../src/lib/loop";
 
+// 公開の時刻・枠を見るテスト。公開の前の動画の確かめは、videoBeforePublish.test.ts で見る（12/29）
+saveSettings({ videoBeforePublish: false });
+
 // 当たりの扱い（12/15 に運営者が決めた）
 // - 当たりの線を超えたら、判定の日を待たずに判定する
 // - 当たりの訪問が落ちてきたら、題材を変えたシリーズを1件作るよう知らせ、そのシリーズは「広がる」の上限とは別に作れる

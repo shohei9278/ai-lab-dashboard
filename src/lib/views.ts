@@ -1,8 +1,10 @@
 import { HIT_CORE_MAX, holdParentOf, seriesParentOf } from "./hitSeries";
 import { mockView } from "./mockStage";
+import { needsVideoConfirm, playVideoPending, publishVideo } from "./playVideo";
 import { needsFunCheck, sellingMoment } from "./funCheck";
 import type { ApprovalView } from "@/components/ApprovalCard";
 import { db, getSettings, type ApprovalRow, type ProjectRow } from "./db";
+import { getProject } from "./loop";
 import { CONV, approvedDeepData, debateFor, devRequestText, projectTotals, shadowModels, targetRate, type Decision, type Lp, type Review, type ShadowRow } from "./loop";
 import { modelInfo } from "./models";
 import { problemLabel } from "./aims";
@@ -72,6 +74,13 @@ function dataView(a: ApprovalRow, owner: boolean): ApprovalView["data"] {
 }
 
 // 承認待ちを、カードに表示できる形にまとめる
+// 公開の判断待ちのカードに出す動画（「広がる」の初めての公開のときだけ。ほかは undefined）
+function publishVideoView(projectId: number): ApprovalView["publishVideo"] {
+  const p = getProject(projectId);
+  if (!p || !needsVideoConfirm(p)) return undefined;
+  return { video: publishVideo(p.id, p.lp_version), making: playVideoPending(p.id), note: p.video_note?.trim() || null };
+}
+
 // owner: 運営者が見ているか（じっくり案件のデータの中身の例は、運営者にだけ出す）
 // which: human = 人の判断が要るものだけ（判断待ち）・auto = AIが自動で進めている作業だけ（AIの作業待ち。toolRoutine.ts の autoWork）・all = 両方（案件のページ）
 // 当たった芯の確認の判断待ちに出す、芯と当たった理由（loop.ts の askHitCore の payload）
@@ -119,6 +128,8 @@ export function pendingApprovals(projectId?: number, owner = false, which: "all"
       gates: r.kind === "publish" && owner ? gatesView(r.project_id) : undefined,
       gateMissing: r.kind === "publish" && owner ? gateMissingView(r.project_id) : undefined,
       // 「広がる」の初めての公開: 人が遊んで面白いかを確かめる（funCheck.ts。設計書の売りの瞬間は運営者にだけ出す）
+      // 「広がる」の初めての公開: カードで動画を見て承認する（12/29 に運営者が決めた。playVideo.ts。運営者にだけ）
+      publishVideo: r.kind === "publish" && owner ? publishVideoView(r.project_id) : undefined,
       funCheck: r.kind === "publish" && needsFunCheck({ aim: r.aim, public_version: r.public_version }) ? { moment: owner ? sellingMoment(r.project_id) : null } : undefined,
       // 当たりの次の作品の初めての公開: 承認しても、元の作品が落ち始めた夜まで待つ（loop.ts の decide）。芯を分けた作品は待たない（holdParentOf）
       nextWorkOf: r.kind === "publish" && r.public_version === null ? holdParentOf(r as { ai_reason?: string | null; core_own_at?: string | null }) ?? undefined : undefined,

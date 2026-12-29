@@ -10,7 +10,9 @@ import { callClaude, callJson, claudeModelId, isObj, isStr, lightModelId } from 
 import { dataDir, db, getSettings, type ProjectRow } from "./db";
 import { launch } from "./freePage";
 import { external } from "./untrusted";
-import { getProject, logEvent, withActivity } from "./loop";
+import { buildingNow, getProject, isSpreadFirst, logEvent, withActivity } from "./loop";
+import { notifyHuman } from "./liveNotify";
+import { toDbTime } from "./publishSchedule";
 import { versionLp } from "./versions";
 import { recordToMp4 } from "./videoRender";
 import { SteppedTimeout, isPlaySeed, recordStepped, seededRandomScript, type RecClock } from "./steppedRecord";
@@ -33,7 +35,7 @@ export type PlayStep = { do: "click" | "fill" | "wait" | "drag"; target?: string
 // seed: ツールの乱数（Math.random）の種。同じ台本・同じ種なら、録るたびに同じ動きになる（steppedRecord.ts。書かなければ、録る側が決める）
 export type PlayScript = { hook: string; steps: PlayStep[]; caption: string; seed?: number };
 export type PlayCheck = { ok: boolean; issues: string[]; skipped?: string };
-export type PlayVideoRow = { id: number; at: string; project_id: number; version: number; file: string; hook: string; caption: string; script: string; check_json: string | null; ok: number };
+export type PlayVideoRow = { id: number; at: string; project_id: number; version: number; file: string; hook: string; caption: string; script: string; check_json: string | null; ok: number; source?: string | null; confirmed_at?: string | null };
 
 export const PLAY_STEPS_MAX = 10;
 // 動画の上の一言の長さの上限（AIが書く台本も、Claude Code が書く台本も同じ）
@@ -199,10 +201,60 @@ const removePlayFiles = (file: string) => {
 
 // 公開中の版の、いちばん新しい遊ぶ様子の動画と、その最後の画面（ファイルが残っているものだけ。確かめで問題が残ったものは使わない）
 export function latestPlayMedia(projectId: number, version: number): { video: string; shot: string | null } | null {
-  // ルーティンが撮って編集した動画（source = 'routine'）があれば、それを先に使う（新作の初投稿の動画。docs/design-routine-video.md）
-  const rows = db().prepare("SELECT file FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY (COALESCE(source, '') = 'routine') DESC, id DESC").all(projectId, version) as { file: string }[];
-  return firstMedia(rows);
+  // 運営者が「この動画で公開する」と確かめた動画を先に、次にルーティンが撮って編集した動画（source = 'routine'）を使う（新作の初投稿の動画。docs/design-routine-video.md）
+  return firstMedia(publishVideoRows(projectId, version));
 }
+// その版の、投稿に使う順に並べた使える動画（確かめた動画 → ルーティンの動画 → 新しい順）。公開の前に運営者が確かめる動画と、投稿に付ける動画を同じ選び方にする
+const publishVideoRows = (projectId: number, version: number) =>
+  db().prepare("SELECT id, file, hook, source, confirmed_at FROM play_videos WHERE project_id = ? AND version = ? AND ok = 1 ORDER BY (confirmed_at IS NOT NULL) DESC, (COALESCE(source, '') = 'routine') DESC, id DESC").all(projectId, version) as
+    { id: number; file: string; hook: string; source: string | null; confirmed_at: string | null }[];
+
+// ---- 公開の前に、運営者が動画を確かめる（12/29 に運営者が決めた。docs/design-video-before-publish.md） ----
+// 「広がる」の動くツールの初めての公開は、その版の動画を運営者が確かめてから出す（初投稿にその動画を付けるため。動画がないまま公開の時刻に作っていた）
+// 運営者は、公開の判断待ちのカード（承認で確かめたことにする）か、案件の画面の「この動画で公開する」で確かめる
+// 設定の「「広がる」の新作は、動画を確かめてから公開する」がオフなら、前と同じく確かめない
+export const needsVideoConfirm = (p: Pick<ProjectRow, "kind" | "aim" | "published_at" | "public_slug" | "demo">): boolean => p.kind === "tool" && !p.demo && isSpreadFirst(p) && getSettings().videoBeforePublish;
+// その版の、公開に使う動画（投稿に付けるのと同じ選び方。ファイルが残っているものだけ）。なければ null
+export function publishVideo(projectId: number, version: number): { id: number; file: string; hook: string; routine: boolean; confirmed: boolean } | null {
+  for (const r of publishVideoRows(projectId, version)) {
+    const video = playVideoPath(r.file);
+    if (video && fs.existsSync(video)) return { id: r.id, file: r.file, hook: r.hook, routine: r.source === "routine", confirmed: !!r.confirmed_at };
+  }
+  return null;
+}
+// 今の版の動画を、運営者が確かめたか（確かめた動画のファイルが残っているときだけ）
+export const videoConfirmed = (p: Pick<ProjectRow, "id" | "lp_version">): boolean => !!publishVideo(p.id, p.lp_version)?.confirmed;
+// 運営者が「この動画で公開する」と確かめる。今の版の、確かめを通った動画だけ。同じ版のほかの動画の印は外す（公開に使う動画を1本にする）
+export function confirmPlayVideo(projectId: number, videoId: number, how = "案件の画面で"): void {
+  const p = getProject(projectId);
+  if (!p) throw new Error("案件が見つかりません");
+  // 対象（「広がる」の動くツールの初めての公開・設定がオン）でなければ、印を変えない（投稿に使う動画の順も変えない。PR の手元のレビューの指摘）
+  if (!needsVideoConfirm(p)) throw new Error("この案件は、公開の前に動画を確かめる作品ではありません（「広がる」の動くツールの、初めての公開だけです）");
+  const v = db().prepare("SELECT id, version, ok, file, hook FROM play_videos WHERE id = ? AND project_id = ?").get(videoId, projectId) as { id: number; version: number; ok: number; file: string; hook: string } | undefined;
+  if (!v) throw new Error("動画が見つかりません");
+  if (v.version !== p.lp_version) throw new Error(`この動画は第${v.version}版のものです。今の第${p.lp_version}版の動画を選んでください`);
+  if (!v.ok) throw new Error("確かめで問題が残った動画は、公開に使えません。作り直してください");
+  const file = playVideoPath(v.file);
+  if (!file || !fs.existsSync(file)) throw new Error("動画のファイルが残っていません。作り直してください");
+  db().transaction(() => {
+    db().prepare("UPDATE play_videos SET confirmed_at = NULL WHERE project_id = ? AND version = ? AND id != ?").run(projectId, v.version, v.id);
+    db().prepare("UPDATE play_videos SET confirmed_at = datetime('now') WHERE id = ?").run(v.id);
+  })();
+  logEvent(projectId, "human", "video-confirm", `${how}、第${v.version}版の遊ぶ様子の動画（「${v.hook}」）を、公開に使う動画として確かめました`);
+}
+// 運営者が書いた、遊ぶ様子の動画の指示（見せ場・終わり方）
+export const VIDEO_NOTE_MAX = 300;
+export function setVideoNote(projectId: number, text: unknown): void {
+  if (typeof text !== "string") throw new Error("動画の指示を文字で書いてください");
+  const note = text.trim();
+  if (note.length > VIDEO_NOTE_MAX) throw new Error(`動画の指示は${VIDEO_NOTE_MAX}文字までです`);
+  if (!getProject(projectId)) throw new Error("案件が見つかりません");
+  db().prepare("UPDATE projects SET video_note = ?, updated_at = datetime('now') WHERE id = ?").run(note || null, projectId);
+  logEvent(projectId, "human", "video-note", note ? `遊ぶ様子の動画の指示を書きました: ${note}` : "遊ぶ様子の動画の指示を消しました");
+}
+// 台本を書く AI に渡す、運営者の動画の指示（なければ空）
+export const videoNoteText = (p: Pick<ProjectRow, "video_note">, fixedSteps = false): string =>
+  p.video_note?.trim() ? `\n\n運営者の動画の指示（見せ場・終わり方。台本に反映する${fixedSteps ? "。手順は変えられないので、一言と投稿文に反映する" : ""}）: ${p.video_note.trim()}` : "";
 // 見本に使う動画（maxVersion の版まででいちばん新しい版の、使える動画）。gameRefs.ts の自分たちの当たりと、片付け（storageCleanup.ts）で同じ選び方にする
 export function refPlayVideo(projectId: number, maxVersion: number): { version: number; file: string } | null {
   const versions = db().prepare("SELECT DISTINCT version FROM play_videos WHERE project_id = ? AND ok = 1 AND version <= ? ORDER BY version DESC").pluck().all(projectId, maxVersion) as number[];
@@ -342,8 +394,8 @@ export const playHtmlFor = (html: string, stepsFixed: boolean) => html.slice(0, 
 export const keepGivenHook = (given: Pick<GivenPlay, "hook"> | undefined, hint: string | undefined): boolean => !!given?.hook && !hint?.trim();
 async function writePlayScript(p: ProjectRow, html: string, issues: string[] = [], opts: { given?: GivenPlay; prev?: PlayScript; hint?: string } = {}): Promise<PlayScript> {
   const { given, prev, hint } = opts;
-  // 運営者の指示があるときは、Claude Code の台本の一言も、指示に合わせて書き直させる（手順は変えない。PR #171 の ai-review の指摘）
-  const keepHook = keepGivenHook(given, hint);
+  // 運営者の指示（作り直しの指示・案件の動画の指示）があるときは、Claude Code の台本の一言も、指示に合わせて書き直させる（手順は変えない。PR #171 の ai-review の指摘）
+  const keepHook = keepGivenHook(given, hint?.trim() || p.video_note?.trim() || undefined);
   const fixed = given ? `\n\nこのツールを作った人が、手元で録画して確かめた台本の手順がある。steps はこのまま返し、${keepHook ? "hook もこのまま返して、" : "hook と "}caption を書く:\n${JSON.stringify(given)}` : "";
   const before = prev ? `\n\n前の台本: ${JSON.stringify({ hook: prev.hook, steps: prev.steps })}` : "";
   const script = await callJson<PlayScript>({
@@ -357,7 +409,7 @@ ${PLAY_STEP_RULES}
 - hook: 動画の上に大きく出す一言（20文字以内）。何をするものか・何が起きるかが一言で分かるもの。誇大な表現・実在の人物や作品の名前は使わない
 - caption: 投稿の本文の案（120文字以内。リンクは付けない（あとで付ける）。${tagRule(PLAY_TAG_MAX)}）
 出力はJSONのみ: {"hook":"","steps":[{"do":"click","target":"回す"},{"do":"wait","ms":1500}],"caption":""}（ドラッグの例: {"do":"drag","target":"#board","from":[0.2,0.8],"dx":0.3,"dy":-0.3}。1周なぞる例: {"do":"drag","target":"canvas","path":[[0.5,0.2],[0.71,0.29],[0.8,0.5],[0.71,0.71],[0.5,0.8],[0.29,0.71],[0.2,0.5],[0.29,0.29],[0.5,0.2]],"ms":1200}。早送りの例: {"do":"wait","ms":8000,"fast":4}）`,
-    user: `ツール名: ${p.title}\n対象: ${p.target}\n何ができるか: ${p.solution}${tagHints()}\n\nツールのHTML:\n${external(playHtmlFor(html, !!given))}${fixed}${before}${issues.length ? `\n\n前の台本で録画したら、次の問題があった。直した台本を書く:\n${issues.map((x) => `- ${x}`).join("\n")}` : ""}${hint ? `\n\n運営者からの指示（台本に反映する${given ? "。手順は変えられないので、一言と投稿文に反映する" : ""}）: ${hint}` : ""}`,
+    user: `ツール名: ${p.title}\n対象: ${p.target}\n何ができるか: ${p.solution}${tagHints()}\n\nツールのHTML:\n${external(playHtmlFor(html, !!given))}${fixed}${before}${issues.length ? `\n\n前の台本で録画したら、次の問題があった。直した台本を書く:\n${issues.map((x) => `- ${x}`).join("\n")}` : ""}${hint ? `\n\n運営者からの指示（台本に反映する${given ? "。手順は変えられないので、一言と投稿文に反映する" : ""}）: ${hint}` : ""}${videoNoteText(p, !!given)}`,
     validate: (v): v is PlayScript => parsePlayScript(v) !== null,
   }).then((v) => parsePlayScript(v)!);
   // 作った人が書いた種は、そのまま使う（AI が書いた種は使わない。AI は録った動画を見ていないため）
@@ -1017,4 +1069,58 @@ export function makePlayVideoOnPublish(p: Pick<ProjectRow, "id" | "kind" | "aim"
   const live = (db().prepare("SELECT public_version FROM projects WHERE id = ?").pluck().get(p.id) as number | null) ?? null;
   if (live !== null && routineMedia(p.id, live)) return;
   void makePlayVideo(p.id).catch((e) => logEvent(p.id, "system", "play-video-error", `遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+}
+
+// ---- 公開の前に、動画を用意しておく（12/29 に運営者が決めた。docs/design-video-before-publish.md） ----
+// 新作の動画は、ツールを作ったルーティンが、チェックを通ったあとに録って入れる。入らなかった・確かめに落ちたときは、公開の時刻に作るのではなく、
+// 公開の判断待ちが出てから VIDEO_ROUTINE_WAIT_MIN 分たっても使える動画がなければ（予約済みなら、すぐ）、サーバーが作る（運営者が公開の前に見られるように）
+export const VIDEO_ROUTINE_WAIT_MIN = 60;
+// サーバーが1つの版に作る回数（1回で台本の書き直しと撮り直しを1回するので、2回で4本まで録る）。超えたら運営者に知らせ、案件の画面で指示を書いて作り直してもらう
+export const VIDEO_SERVER_TRIES = 2;
+// 見回りが作り始めたときの経過の書き出し（作り始めた回数を数えるのに使う）
+const PREPARE_MARK = "公開の前に見られるよう、";
+const waitedOnce = (projectId: number, kind: string, mark: string) =>
+  !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = ? AND message LIKE ?").get(projectId, kind, `%${mark}%`);
+// 1つの版につき1回だけ、経過に残して運営者に知らせる
+function noticeOnce(p: Pick<ProjectRow, "id" | "title" | "lp_version">, kind: string, text: (mark: string) => string): void {
+  const mark = `第${p.lp_version}版`;
+  if (waitedOnce(p.id, kind, mark)) return;
+  const msg = text(mark);
+  logEvent(p.id, "system", kind, msg);
+  notifyHuman(`#${p.id}「${p.title}」: ${msg}`);
+}
+// 予約の時刻になったが、今の版の動画を運営者が確かめていないので、公開を待つ（loop.ts の publishScheduledNow）
+export function videoWaitNotice(p: Pick<ProjectRow, "id" | "title" | "lp_version">): void {
+  const has = !!publishVideo(p.id, p.lp_version);
+  noticeOnce(p, "video-wait", (mark) => has
+    ? `公開の時刻になりましたが、${mark}の遊ぶ様子の動画をまだ確かめていないので、公開を待っています。案件の画面の動画で「この動画で公開する」を押すと、次の見回りで公開します`
+    : `公開の時刻になりましたが、${mark}の遊ぶ様子の動画がまだないので、公開を待っています（動画を作り、できたら確かめてもらいます）`);
+}
+// 公開を待つ「広がる」の新作で、今の版の使える動画がないものに、サーバーで動画を作る（5分ごとの見回りから。1回に1件）。作り始めた案件の番号を返す
+// make: テストで差し替える
+export function prepareVideosBeforePublish(now = Date.now(), make: (projectId: number) => Promise<unknown> = (id) => makePlayVideo(id)): number[] {
+  const s = autoSettings();
+  if (s.killSwitch || !s.videoBeforePublish) return [];
+  const rows = db().prepare(
+    `SELECT * FROM projects p WHERE p.demo = 0 AND p.kind = 'tool' AND p.aim = 'spread' AND p.published_at IS NULL AND p.public_slug IS NULL AND p.stage = 'lp'
+       AND (p.publish_at IS NOT NULL OR EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.kind = 'publish' AND a.status = 'pending' AND a.created_at <= ?))
+     ORDER BY COALESCE(p.publish_at, '9999'), p.id`,
+  ).all(toDbTime(now - VIDEO_ROUTINE_WAIT_MIN * 60_000)) as ProjectRow[];
+  for (const p of rows) {
+    if (pending.has(p.id) || buildingNow(p.id) || publishVideo(p.id, p.lp_version)) continue;
+    // 作り始めた回数で数える（台本や録画で失敗して動画が残らなくても、5分ごとに作り直し続けないように。PR の手元のレビューの指摘）
+    const tries = db().prepare("SELECT COUNT(*) FROM events WHERE project_id = ? AND kind = 'play-video' AND message LIKE ?").pluck().get(p.id, `${PREPARE_MARK}第${p.lp_version}版%`) as number;
+    if (tries >= VIDEO_SERVER_TRIES) {
+      noticeOnce(p, "video-fail", (mark) => `${mark}の遊ぶ様子の動画を自動で${tries}回作りましたが、使える動画ができませんでした（確かめで問題が残った・作れなかった）。案件の画面の「作り直す」に指示を書いて作り直してください（動画を確かめるまで、公開を待ちます）`);
+      continue;
+    }
+    if (s.budgetAutopilot && autopilotLevel().level === "saving") {
+      noticeOnce(p, "video-fail", (mark) => `予算の自動運転が「節約」のため、${mark}の遊ぶ様子の動画を自動では作りません。案件の画面の「動画を作る」で作ってください（動画を確かめるまで、公開を待ちます）`);
+      continue;
+    }
+    logEvent(p.id, "system", "play-video", `${PREPARE_MARK}第${p.lp_version}版の遊ぶ様子の動画を作ります（ルーティンの動画がない・確かめに落ちたため。${tries + 1}回目）`);
+    void make(p.id).catch((e) => logEvent(p.id, "system", "play-video-error", `遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+    return [p.id];
+  }
+  return [];
 }

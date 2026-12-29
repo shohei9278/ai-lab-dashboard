@@ -10,7 +10,7 @@ import { createFromBrief, draftFromBrief, splitCore } from "@/lib/loop";
 import { cancelScheduledPublish, movePublish, publishScheduledNow, swapPublish } from "@/lib/loop";
 import { signupEmails } from "@/lib/publish";
 import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
-import { makePlayVideo } from "@/lib/playVideo";
+import { confirmPlayVideo, makePlayVideo, setVideoNote } from "@/lib/playVideo";
 import { addToolAsset, removeToolAsset } from "@/lib/toolAssets";
 import { generateWantedAssets, redoAsset } from "@/lib/assetImages";
 import { startToolRoutine } from "@/lib/toolRoutine";
@@ -75,7 +75,7 @@ export async function POST(req: Request) {
       case "decide": {
         const action = body.decision as ApprovalAction;
         if (!["approve", "reject", "revise"].includes(action)) throw new Error("操作が不正です");
-        await decide(Number(body.approvalId), action, typeof body.comment === "string" ? body.comment.slice(0, INSTRUCTION_MAX) : undefined, { aiDigest: typeof body.aiDigest === "string" ? body.aiDigest.slice(0, 100) : undefined, publishAt: body.publishAt, funNote: typeof body.funNote === "string" ? body.funNote.slice(0, FUN_NOTE_MAX) : undefined, endSeries: body.endSeries === true });
+        await decide(Number(body.approvalId), action, typeof body.comment === "string" ? body.comment.slice(0, INSTRUCTION_MAX) : undefined, { aiDigest: typeof body.aiDigest === "string" ? body.aiDigest.slice(0, 100) : undefined, publishAt: body.publishAt, funNote: typeof body.funNote === "string" ? body.funNote.slice(0, FUN_NOTE_MAX) : undefined, endSeries: body.endSeries === true, videoId: typeof body.videoId === "number" ? body.videoId : undefined });
         return NextResponse.json({ ok: true });
       }
       case "initial":
@@ -213,6 +213,14 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       case "tool-asset-remove":
         removeToolAsset(requireProject(body).id, typeof body.name === "string" ? body.name : "");
+        return NextResponse.json({ ok: true });
+      // 遊ぶ様子の動画の指示（見せ場・終わり方。12/29 に運営者が決めた）
+      case "video-note":
+        setVideoNote(requireProject(body).id, body.note);
+        return NextResponse.json({ ok: true });
+      // 公開に使う動画として確かめる（「広がる」の初めての公開は、確かめた動画がないと公開しない）
+      case "video-confirm":
+        confirmPlayVideo(requireProject(body).id, Number(body.videoId));
         return NextResponse.json({ ok: true });
       case "play-video": {
         const p = requireProject(body);

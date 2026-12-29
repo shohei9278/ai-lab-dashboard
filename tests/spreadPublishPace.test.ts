@@ -1,11 +1,14 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
+import { db, saveSettings } from "../src/lib/db";
 import { publishesMovedFrom, scheduledPublishesOn } from "../src/lib/plan";
 import { addDays } from "../src/lib/dayContext";
 import { fromDbTime, toDbTime } from "../src/lib/publishSchedule";
 import { NEXT_WORK_FELL, NEXT_WORK_HOLD, PUBLISH_SLOT_WAIT, SPREAD_PUBLISH_EVERY_DAYS, expectedPublishes, getProject, slotAtDecide, jstToday, publishScheduledDue, schedulePublish, slotOriginalReason, slotTime, spreadPublishSlot } from "../src/lib/loop";
+
+// 公開の時刻・枠を見るテスト。公開の前の動画の確かめは、videoBeforePublish.test.ts で見る（12/29）
+saveSettings({ videoBeforePublish: false });
 
 // 「広がる」の初めての公開は1日に1件（12/17 に2日に1件にし、その後1日1件にした）
 // 前の公開は「今日の朝」に置く（同じ日の夜には出さず、次の日に回る）

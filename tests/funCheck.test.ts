@@ -6,6 +6,9 @@ import { addDays } from "../src/lib/dayContext";
 import { FUN_CHECK_BLOCK, needsFunCheck, sellingMomentOf } from "../src/lib/funCheck";
 import { NEXT_WORK_HOLD, continueAfterReview, decide, getProject, jstToday, withFunNote } from "../src/lib/loop";
 
+// 公開の時刻・枠を見るテスト。公開の前の動画の確かめは、videoBeforePublish.test.ts で見る（12/29）
+saveSettings({ videoBeforePublish: false });
+
 // 「広がる」の初めての公開は、人が遊んで面白いかを確かめる（12/16 に運営者が決めた）
 
 const TOOL = "<button id=b>押す</button><script>document.getElementById('b').onclick=()=>{}</script>";
