@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { dataDir, db } from "../src/lib/db";
-import { GameRefLater, GAME_REF_RECHECK_PER_RUN, GAME_REF_RECHECK_TRIES, addGameRefImages, captureGameRef, deleteGameRef, gameRefShotPath, gameRefShotServable, gameRefShots, listGameRefs, normalizeGameRefUrl, parseGameRefTagging, pickTweetVideo, processGameRefQueue, queueGameRefUrls, recheckGameRef, sweepGameRefs, tweetIdOf, type GameRef, type GameRefTagging } from "../src/lib/gameRefs";
+import { GameRefLater, GAME_REF_RECHECK_PER_RUN, GAME_REF_RECHECK_TRIES, addGameRefImages, captureGameRef, deleteGameRef, gameRefShotPath, gameRefShotServable, gameRefShots, listGameRefs, normalizeGameRefUrl, parseGameRefTagging, pickTweetVideo, processGameRefQueue, queueGameRefUrls, recheckGameRef, shownGameRefIds, sweepGameRefs, tweetIdOf, type GameRef, type GameRefTagging } from "../src/lib/gameRefs";
 
 // ゲームの見本の棚（docs/design-game-refs.md）
 
@@ -340,4 +340,12 @@ test("ゲームの見本: 撮影サービスの1日の上限に当たった見�
   db().prepare("INSERT INTO viral_posts (tweet_id, url, status, likes, analysis) VALUES ('7000000001', 'https://x.com/i/status/7000000001', 'ok', 10, ?)").run(JSON.stringify({ genre: "g", type: "launch", aim: "spread" }));
   g.__aiLabGameRefQueue = true;
   assert.equal(sweepGameRefs(), 1, "今日は撮れない見本は、待ちに数えない");
+});
+
+test("ゲームの見本: 案件の画面に出す見本の番号は、記録の JSON から整数だけを読む。読めなければ空", () => {
+  assert.deepEqual(shownGameRefIds("[12,45,3]"), [12, 45, 3]);
+  assert.deepEqual(shownGameRefIds('[12,"x",1.5,null]'), [12]);
+  assert.deepEqual(shownGameRefIds("{}"), []);
+  assert.deepEqual(shownGameRefIds("壊れた"), []);
+  assert.deepEqual(shownGameRefIds(null), []);
 });

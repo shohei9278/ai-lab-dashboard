@@ -38,6 +38,7 @@ import { GATE_LABEL } from "@/lib/loop";
 import { PageCandidatesCard } from "./PageCandidatesCard";
 import { AutoReviewCard } from "./AutoReviewCard";
 import { EventLog } from "./EventLog";
+import { shownGameRefIds } from "@/lib/gameRefs";
 import { ScheduledPublishCard } from "./ScheduledPublishCard";
 import { fromDbTime, jstLabel } from "@/lib/publishSchedule";
 import { ProjectJourney } from "./ProjectJourney";
@@ -303,6 +304,12 @@ export default async function ProjectPage({ params, searchParams }: { params: Pr
           {p.growth_focus && <Item label={`今の集客の方針（見直し ${p.rethink_count}回）`}>{p.growth_focus}</Item>}
           <Item label={isOwnerIdea(p.idea_model) ? "ねらいに効く理由（AI が整えたもの）" : "AIがこれを選んだ理由"}>{p.ai_reason}</Item>
           <Item label={isOwnerIdea(p.idea_model) ? "見込み（AI が整えたもの）" : "AIの自信度"}>{p.ai_confidence === null ? "—" : `${Math.round(p.ai_confidence * 100)}%`}</Item>
+          {/* 設計書と公開前の見た目の確かめに見せた、ゲームの見本の棚の見本（番号だけ。外の作品の題名は出さない） */}
+          {shownGameRefIds(p.game_ref_ids).length > 0 && (
+            <Item label="見せた見本">
+              <Link href="/game-refs" className="num text-accent underline">{shownGameRefIds(p.game_ref_ids).map((id) => `#${id}`).join("・")}</Link>
+            </Item>
+          )}
         </dl>
         {/* 選考のメモ（ルーティン「案を選ぶ」が調べたこと・磨き込みで変えたこと。運営者だけに出す。設計書を書く側にも渡している） */}
         {owner && p.select_notes && (
