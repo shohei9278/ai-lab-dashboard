@@ -228,6 +228,8 @@ export const videoConfirmed = (p: Pick<ProjectRow, "id" | "lp_version">): boolea
 export function confirmPlayVideo(projectId: number, videoId: number, how = "案件の画面で"): void {
   const p = getProject(projectId);
   if (!p) throw new Error("案件が見つかりません");
+  // 対象（「広がる」の動くツールの初めての公開・設定がオン）でなければ、印を変えない（投稿に使う動画の順も変えない。PR の手元のレビューの指摘）
+  if (!needsVideoConfirm(p)) throw new Error("この案件は、公開の前に動画を確かめる作品ではありません（「広がる」の動くツールの、初めての公開だけです）");
   const v = db().prepare("SELECT id, version, ok, file, hook FROM play_videos WHERE id = ? AND project_id = ?").get(videoId, projectId) as { id: number; version: number; ok: number; file: string; hook: string } | undefined;
   if (!v) throw new Error("動画が見つかりません");
   if (v.version !== p.lp_version) throw new Error(`この動画は第${v.version}版のものです。今の第${p.lp_version}版の動画を選んでください`);
@@ -1075,6 +1077,8 @@ export function makePlayVideoOnPublish(p: Pick<ProjectRow, "id" | "kind" | "aim"
 export const VIDEO_ROUTINE_WAIT_MIN = 60;
 // サーバーが1つの版に作る回数（1回で台本の書き直しと撮り直しを1回するので、2回で4本まで録る）。超えたら運営者に知らせ、案件の画面で指示を書いて作り直してもらう
 export const VIDEO_SERVER_TRIES = 2;
+// 見回りが作り始めたときの経過の書き出し（作り始めた回数を数えるのに使う）
+const PREPARE_MARK = "公開の前に見られるよう、";
 const waitedOnce = (projectId: number, kind: string, mark: string) =>
   !!db().prepare("SELECT 1 FROM events WHERE project_id = ? AND kind = ? AND message LIKE ?").get(projectId, kind, `%${mark}%`);
 // 1つの版につき1回だけ、経過に残して運営者に知らせる
@@ -1104,16 +1108,17 @@ export function prepareVideosBeforePublish(now = Date.now(), make: (projectId: n
   ).all(toDbTime(now - VIDEO_ROUTINE_WAIT_MIN * 60_000)) as ProjectRow[];
   for (const p of rows) {
     if (pending.has(p.id) || buildingNow(p.id) || publishVideo(p.id, p.lp_version)) continue;
-    const tries = db().prepare("SELECT COUNT(*) FROM play_videos WHERE project_id = ? AND version = ? AND COALESCE(source, '') != 'routine'").pluck().get(p.id, p.lp_version) as number;
+    // 作り始めた回数で数える（台本や録画で失敗して動画が残らなくても、5分ごとに作り直し続けないように。PR の手元のレビューの指摘）
+    const tries = db().prepare("SELECT COUNT(*) FROM events WHERE project_id = ? AND kind = 'play-video' AND message LIKE ?").pluck().get(p.id, `${PREPARE_MARK}第${p.lp_version}版%`) as number;
     if (tries >= VIDEO_SERVER_TRIES) {
-      noticeOnce(p, "video-fail", (mark) => `${mark}の遊ぶ様子の動画を${tries}回作りましたが、確かめで問題が残ったため、公開に使えません。案件の画面の「作り直す」に指示を書いて作り直してください（動画を確かめるまで、公開を待ちます）`);
+      noticeOnce(p, "video-fail", (mark) => `${mark}の遊ぶ様子の動画を自動で${tries}回作りましたが、使える動画ができませんでした（確かめで問題が残った・作れなかった）。案件の画面の「作り直す」に指示を書いて作り直してください（動画を確かめるまで、公開を待ちます）`);
       continue;
     }
     if (s.budgetAutopilot && autopilotLevel().level === "saving") {
       noticeOnce(p, "video-fail", (mark) => `予算の自動運転が「節約」のため、${mark}の遊ぶ様子の動画を自動では作りません。案件の画面の「動画を作る」で作ってください（動画を確かめるまで、公開を待ちます）`);
       continue;
     }
-    logEvent(p.id, "system", "play-video", `公開の前に見られるよう、第${p.lp_version}版の遊ぶ様子の動画を作ります（ルーティンの動画がない・確かめに落ちたため。${tries + 1}回目）`);
+    logEvent(p.id, "system", "play-video", `${PREPARE_MARK}第${p.lp_version}版の遊ぶ様子の動画を作ります（ルーティンの動画がない・確かめに落ちたため。${tries + 1}回目）`);
     void make(p.id).catch((e) => logEvent(p.id, "system", "play-video-error", `遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
     return [p.id];
   }

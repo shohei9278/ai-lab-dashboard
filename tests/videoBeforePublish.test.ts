@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { db, saveSettings } from "../src/lib/db";
 import { toDbTime } from "../src/lib/publishSchedule";
 import { decide, getProject, publishScheduledDue, publishScheduledNow } from "../src/lib/loop";
+import { aiSpecFor, currentAiDigest, replaceAiSpec } from "../src/lib/toolAi";
 import {
   VIDEO_NOTE_MAX, VIDEO_ROUTINE_WAIT_MIN, VIDEO_SERVER_TRIES, confirmPlayVideo, latestPlayMedia, needsVideoConfirm, playVideoPath, prepareVideosBeforePublish,
   publishVideo, setVideoNote, videoConfirmed, videoNoteText,
@@ -67,6 +68,11 @@ test("動画の確かめ: 今の版の、確かめを通った動画だけ確か
   assert.throws(() => confirmPlayVideo(id, old), /第2版のもの/);
   assert.throws(() => confirmPlayVideo(id, bad), /問題が残った動画/);
   assert.throws(() => confirmPlayVideo(add(), a), /見つかりません/);
+  // 対象でない作品（公開中・ほかのねらい）は、印を変えない
+  const live = add({ published: true });
+  assert.throws(() => confirmPlayVideo(live, addVideo(live, 3)), /動画を確かめる作品ではありません/);
+  const useful = add({ aim: "useful" });
+  assert.throws(() => confirmPlayVideo(useful, addVideo(useful, 3)), /動画を確かめる作品ではありません/);
   assert.equal(videoConfirmed(getProject(id)!), false);
   confirmPlayVideo(id, a);
   assert.equal(videoConfirmed(getProject(id)!), true);
@@ -140,13 +146,22 @@ test("動画の用意: 公開の判断待ちが出て60分たっても使える�
   addVideo(reserved, 3);
   assert.deepEqual(prepareVideosBeforePublish(now, make), [waited]);
   assert.deepEqual(made, [reserved, waited]);
-  // 使える動画があれば作らない。サーバーの動画が2回落ちたら作らずに、1回だけ知らせる
-  addVideo(waited, 3, { ok: 0 });
+  // 使える動画ができないまま（確かめに落ちた・動画を残さずに失敗した）なら、作り始めた回数で数えて2回まで。超えたら作らずに、1回だけ知らせる
   addVideo(waited, 3, { ok: 0 });
   assert.equal(VIDEO_SERVER_TRIES, 2);
+  assert.deepEqual(prepareVideosBeforePublish(now, make), [waited], "2回目");
   assert.deepEqual(prepareVideosBeforePublish(now, make), []);
   assert.deepEqual(prepareVideosBeforePublish(now, make), []);
   assert.equal(events(waited, "video-fail").length, 1);
+  assert.deepEqual(made, [reserved, waited, waited]);
+  // 動画を残さずに失敗する（台本や録画で落ちる）ときも、5分ごとに作り直し続けない
+  const broken = add();
+  db().prepare("UPDATE projects SET publish_at = ? WHERE id = ?").run(toDbTime(now + 3_600_000), broken);
+  const fail = async () => { throw new Error("録画に失敗"); };
+  assert.deepEqual(prepareVideosBeforePublish(now, fail), [broken]);
+  assert.deepEqual(prepareVideosBeforePublish(now, fail), [broken]);
+  assert.deepEqual(prepareVideosBeforePublish(now, fail), []);
+  assert.equal(events(broken, "video-fail").length, 1);
   // ルーティンの動画が確かめに落ちたのは、サーバーの回数に数えない
   const r = add();
   db().prepare("UPDATE projects SET publish_at = ? WHERE id = ?").run(toDbTime(now + 3_600_000), r);
@@ -189,4 +204,20 @@ test("動画の確かめ: 設定でオフにすると、前と同じく動画を
   } finally {
     saveSettings({ videoBeforePublish: true });
   }
+});
+
+test("動画の確かめ: カードの動画が替わって承認を断ったときは、ツールに添えた AI への指示も承認しない（手元のレビューの指摘）", async () => {
+  reset();
+  const html = '<div id="a"></div><script>window.labAi && window.labAi.ask("x")</script>';
+  const needs = JSON.stringify([{ kind: "ai", what: "あだ名を付ける", why: "入力ごとに変えるため" }]);
+  const id = add();
+  db().prepare("UPDATE projects SET needs = ?, needs_done = 1, lp = ? WHERE id = ?").run(needs, JSON.stringify({ headline: "h", tool: { html, shareText: "s" } }), id);
+  replaceAiSpec(id, html, { instruction: "入力された名前に、あだ名を1つ付ける", inputMax: 40, outputMax: 80 });
+  const digest = currentAiDigest(getProject(id)!)!;
+  const seen = addVideo(id, 3);
+  addVideo(id, 3, { source: "routine" });
+  const ap = addPublishApproval(id);
+  await assert.rejects(decide(ap, "approve", undefined, { publishAt: "ai", aiDigest: digest, videoId: seen }), /動画が替わりました/);
+  assert.equal(aiSpecFor(id, html)?.approved, false);
+  assert.equal(db().prepare("SELECT status FROM approvals WHERE id = ?").pluck().get(ap), "pending");
 });

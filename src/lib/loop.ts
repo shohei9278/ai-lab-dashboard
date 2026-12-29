@@ -4220,6 +4220,13 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     const now = getProject(a.project_id);
     // 印が送られてきたら、今の指示の有無や承認にかかわらず照合する（指示のないコード・承認済みの別の組み合わせに差し替わったときも断る。PR #240 の ai-review の指摘）
     if (now && (opts.aiDigest !== undefined || aiSpecPending(now)) && opts.aiDigest !== currentAiDigest(now)) throw new Error("ツールのコードかAIへの指示が変わりました。画面を読み直して、今の内容を確かめてから承認してください");
+    // 「広がる」の初めての公開は、カードに出した動画を見て承認する（12/29 に運営者が決めた）。動画がまだない・カードを開いてから動画が替わったときは、何も変えずに断る（添えた決まりの承認より先に見る。断ったときに決まりだけ承認されないように。PR の手元のレビューの指摘）
+    if (now && needsVideoConfirm(now)) {
+      const v = publishVideo(now.id, now.lp_version);
+      if (!v) throw new Error("この版の遊ぶ様子の動画がまだできていません。動画ができるとカードに出るので、見てから承認してください");
+      if (opts.videoId !== v.id) throw new Error("カードを開いてから、公開に使う動画が替わりました。画面を読み直して、今の動画を見てから承認してください");
+      videoToConfirm = v.id;
+    }
     // 添えた決まり（AI の指示・共有の保存）は、承認リクエストの状態を変える前に承認する。承認できなかったら（印が合わない・許可が取り消された）、
     // 何も変えずに断る（決まりを承認しないまま公開に進まない。PR #245 の ai-review の指摘）
     // 決まりが1つでも添えてあれば（承認済みでも）、許可が今もあるかを確かめる（承認済みの仕組みの許可が取り消されていたら、公開に進まない。PR #245 の ai-review の指摘）
@@ -4232,13 +4239,6 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
         throw new Error("ツールに添えた決まりを承認できませんでした（内容が変わったか、その仕組みを使ってよい案件でなくなりました）。画面を読み直して、今の内容を確かめてください");
       }
       if (wasPending) logEvent(now.id, "human", "ai-spec", `第${now.lp_version}版のツールに添えた決まり（AIへの指示・共有の保存）を承認しました`);
-    }
-    // 「広がる」の初めての公開は、カードに出した動画を見て承認する（12/29 に運営者が決めた）。動画がまだない・カードを開いてから動画が替わったときは、何も変えずに断る
-    if (now && needsVideoConfirm(now)) {
-      const v = publishVideo(now.id, now.lp_version);
-      if (!v) throw new Error("この版の遊ぶ様子の動画がまだできていません。動画ができるとカードに出るので、見てから承認してください");
-      if (opts.videoId !== v.id) throw new Error("カードを開いてから、公開に使う動画が替わりました。画面を読み直して、今の動画を見てから承認してください");
-      videoToConfirm = v.id;
     }
   }
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");
