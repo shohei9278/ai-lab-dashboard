@@ -4,7 +4,9 @@ import { useRouterRefresh } from "@/components/RefreshProvider";
 import { useRef, useState } from "react";
 import { ActionButton, BusyNote, useLoopAction } from "@/components/LoopAction";
 
-export type PlayVideoView = { id: number; at: string; version: number; file: string; hook: string; caption: string; ok: boolean; issues: string[]; gone?: boolean };
+export type PlayVideoView = { id: number; at: string; version: number; file: string; hook: string; caption: string; ok: boolean; issues: string[]; gone?: boolean; confirmed?: boolean };
+// 「広がる」の初めての公開で、運営者が動画を確かめる（12/29 に運営者が決めた。playVideo.ts）。version: 今の版（この版の動画だけ確かめられる）
+export type VideoConfirmView = { version: number };
 
 // 投稿先（growth.ts の SNS_PLATFORMS のうち、動画を載せる所）
 const VIDEO_PLATFORMS: Record<string, string> = { x: "X", threads: "Threads", bluesky: "Bluesky", instagram: "Instagram", other: "その他" };
@@ -12,7 +14,8 @@ const VIDEO_PLATFORMS: Record<string, string> = { x: "X", threads: "Threads", bl
 // 動くツールを遊ぶ様子の動画（運営者だけに見せる。投稿は、保存して手で行う）
 // 投稿文の案は「投稿の下書きにする」で、SNSで広めるの下書きに、その投稿専用のリンク（?s=…）付きで入れる
 // （公開ページのURLをそのまま付けると、どの投稿から来たかが分からず、投稿したものにも出ないため）
-export function PlayVideos({ projectId, videos }: { projectId: number; videos: PlayVideoView[] }) {
+// hasTool: ツールがあるか（なければ、動画の指示だけ書ける）。note: 案件に書いた動画の指示。confirm: 公開の前に動画を確かめる作品なら、その版
+export function PlayVideos({ projectId, videos, hasTool = true, note = null, confirm = null }: { projectId: number; videos: PlayVideoView[]; hasTool?: boolean; note?: string | null; confirm?: VideoConfirmView | null }) {
   const { refresh } = useRouterRefresh();
   const { run, busy, error } = useLoopAction();
   const [accepted, setAccepted] = useState(false);
@@ -51,10 +54,18 @@ export function PlayVideos({ projectId, videos }: { projectId: number; videos: P
     <section className="card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-bold">遊ぶ様子の動画</h2>
-        <ActionButton disabled={!!busy} onClick={async () => { setAccepted(false); if (await run("受け付けています…", { action: "play-video", projectId, hint })) { setAccepted(true); setHint(""); } }}>
-          {videos.length ? "作り直す" : "動画を作る"}（約20円）
-        </ActionButton>
+        {hasTool && (
+          <ActionButton disabled={!!busy} onClick={async () => { setAccepted(false); if (await run("受け付けています…", { action: "play-video", projectId, hint })) { setAccepted(true); setHint(""); } }}>
+            {videos.length ? "作り直す" : "動画を作る"}（約20円）
+          </ActionButton>
+        )}
       </div>
+      <VideoNoteEditor projectId={projectId} note={note} />
+      {confirm && (
+        <p className="rounded-lg bg-surface-2 p-2 text-xs text-ink-2">
+          初めての公開は、第{confirm.version}版の動画を「この動画で公開する」で確かめるまで公開しません（公開の判断待ちのカードで承認しても、そのカードの動画を確かめたことになります）。ルーティンの動画が届かない・確かめに落ちたときは、公開の判断待ちが出てから1時間ほどで、自動で作ります。
+        </p>
+      )}
       {videos.length > 0 && (
         <label className="block text-xs text-ink-2">
           作り直すときの指示（任意。前の動画に残った指摘は、書かなくても台本に渡します）
@@ -96,6 +107,9 @@ export function PlayVideos({ projectId, videos }: { projectId: number; videos: P
                     {v.issues.map((x, i) => <li key={i}>{x}</li>)}
                   </ul>
                 )}
+                {confirm && v.ok && !v.gone && v.version === confirm.version && (v.confirmed
+                  ? <p className="text-xs font-bold" style={{ color: "var(--good)" }}>✓ 公開に使う動画（確かめ済み）</p>
+                  : <ActionButton disabled={!!busy} onClick={async () => { if (await run("確かめています…", { action: "video-confirm", projectId, videoId: v.id })) refresh(); }}>この動画で公開する</ActionButton>)}
                 {v.caption && <p className="whitespace-pre-wrap rounded-lg bg-surface-2 p-2 text-xs">{v.caption}</p>}
                 <div className="flex flex-wrap gap-2">
                   {!v.gone && <a href={`/api/videos/${v.file}`} download={v.file} data-demo-ok className="rounded-lg border border-line px-3 py-1.5 text-sm">動画を保存</a>}
@@ -118,5 +132,32 @@ export function PlayVideos({ projectId, videos }: { projectId: number; videos: P
         </div>
       )}
     </section>
+  );
+}
+
+// 遊ぶ様子の動画の指示（見せ場・終わり方。12/29 に運営者が決めた）。動画を録るルーティンと、サーバーの台本の AI に渡す
+const VIDEO_NOTE_MAX = 300;
+function VideoNoteEditor({ projectId, note }: { projectId: number; note: string | null }) {
+  const { refresh } = useRouterRefresh();
+  const { run, busy, error } = useLoopAction();
+  const [text, setText] = useState(note ?? "");
+  const [saved, setSaved] = useState(false);
+  const changed = text.trim() !== (note ?? "").trim();
+  return (
+    <div className="space-y-1">
+      <label className="block text-xs text-ink-2">
+        動画の指示（見せ場・終わり方。任意。動画を録るルーティンと、自動で作るときの台本に渡します。ツールを作る前に書いておくと、最初の動画から反映されます）
+        <textarea
+          id="video-note" value={text} onChange={(e) => { setText(e.target.value); setSaved(false); }} maxLength={VIDEO_NOTE_MAX} rows={3}
+          placeholder="例: 見せ場は、埃をずるっと取る所と、フィルムを剥がす所。最後は「90%以上汚れを落とすと…？」で終わる"
+          className="mt-1 block w-full rounded border border-line bg-surface px-2 py-1.5 text-sm text-ink"
+        />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <ActionButton disabled={!!busy || !changed} onClick={async () => { if (await run("保存しています…", { action: "video-note", projectId, note: text })) { setSaved(true); refresh(); } }}>動画の指示を保存</ActionButton>
+        {saved && !changed && <span className="text-xs text-ink-2" role="status">保存しました。すでにある動画は変わりません（作り直すと反映されます）</span>}
+      </div>
+      <BusyNote busy={busy} error={error} />
+    </div>
   );
 }

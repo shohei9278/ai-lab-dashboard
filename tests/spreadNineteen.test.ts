@@ -1,10 +1,13 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
+import { db, saveSettings } from "../src/lib/db";
 import { addDays } from "../src/lib/dayContext";
 import { SPREAD_CUTOFF_HOUR, SPREAD_PUBLISH_HOUR, spreadPublishAt, spreadTimeOnDay, toDbTime } from "../src/lib/publishSchedule";
 import { NEXT_WORK_FELL, NEXT_WORK_HOLD, PUBLISH_SLOT_WAIT, rebalancePublishSlots, decide, decidePublishTime, expectedPublishes, getProject, jstToday, nextWorkHoldAt, publishScheduledDue, schedulePublish, slotPriority, spreadPublishSlot } from "../src/lib/loop";
+
+// 公開の時刻・枠を見るテスト。公開の前の動画の確かめは、videoBeforePublish.test.ts で見る（12/29）
+saveSettings({ videoBeforePublish: false });
 
 // 「広がる」の初めての公開は、毎日19時にそろえる（12/23 に運営者が決めた）。17時より前に決まったものはその日、17時以降は次の日
 

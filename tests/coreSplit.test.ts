@@ -1,10 +1,13 @@
 import "./setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db } from "../src/lib/db";
+import { db, saveSettings } from "../src/lib/db";
 import { coreEditBlock, coreSplitBlock, hitCore, holdParentOf, setHitCore } from "../src/lib/hitSeries";
 import { NEXT_WORK_HOLD, decide, getProject, splitCore } from "../src/lib/loop";
 import { fromDbTime, spreadPublishAt, toDbTime } from "../src/lib/publishSchedule";
+
+// 公開の時刻・枠を見るテスト。公開の前の動画の確かめは、videoBeforePublish.test.ts で見る（12/29）
+saveSettings({ videoBeforePublish: false });
 
 // シリーズの作品の芯を分ける（12/27 に運営者が決めた。#125 は #117 のシリーズとして作ったが、直しで遊び方が大きく変わった）
 // - 分けた作品は、元の当たりの芯を引き継がず、自分の芯を持つ（そのシリーズも、分けた作品の芯を使う）

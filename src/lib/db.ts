@@ -1268,6 +1268,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "relaunched_at", "TEXT"], // 出し直しが終わった日時（UTC。投稿して判定を数え直した・見送った・作れなかった）
   ["projects", "core_own_at", "TEXT"], // 運営者がシリーズの作品の「芯を分けた」日時（UTC）。あれば元の当たりの芯を引き継がず、元の作品が落ち始めるのも待たない（hitSeries.ts の coreRoot・holdParentOf。12/27）
   ["tool_checks", "ai_checked", "TEXT"], // JSON（AIのチェックが確かめて問題がなかったこと。修正指示ごとにたどった結果 など。提案箱 #297。前からある行は空）
+  ["projects", "video_note", "TEXT"], // 運営者が書いた、遊ぶ様子の動画の指示（見せ場・終わり方）。動画を録るルーティン・サーバーの台本の AI に渡す（12/29 に運営者が決めた。playVideo.ts）
+  ["play_videos", "confirmed_at", "TEXT"], // 運営者が「この動画で公開する」と確かめた時刻（「広がる」の初めての公開は、確かめた動画がないと公開しない。12/29 に運営者が決めた。playVideo.ts）
 ];
 
 // 「広がる」の当たりの線を「遊んだ人300人（回ってきた人は数えない）」にしたとき（PR #475）、前の線で当たりになっていたが、新しい線に大きく届かない2件の印を外す
@@ -1480,6 +1482,8 @@ export type Settings = {
   freePage: boolean; // 事前登録LPのページ全体と、新しく作るツールのまわりのページを、部品ではなくAIに自由にデザインさせる
   // ねらいが「広がる」の案件を初めて公開したときに、遊ぶ様子の動画を自動で作るか（運営者が、必要なときだけ作れればよいと決めた。最初はオフ。案件の画面のボタンからはいつでも作れる）
   playVideoOnPublish: boolean;
+  // 「広がる」の新作は、運営者が動画を確かめてから公開する（12/29 に運営者が決めた。最初はオン。動画の仕組みが動かないときに止められるように。playVideo.ts）
+  videoBeforePublish: boolean;
   fullAuto: boolean; // 自動モードの案件は、公開・撤退も人の承認なしで行う（人はあとから見て印を付ける）
   autoPublishPerWeek: number; // 人の承認なしで新しく公開してよい件数（直近7日）
   autoPublishTiming: boolean; // 全自動で初めて公開するとき、公開する時刻（18〜22時・48時間以内）を AI に決めさせる。オフならすぐ公開（12/2 に運営者が決めた）。「広がる」の初めての公開は、これによらず毎日19時（12/23）
@@ -1554,6 +1558,7 @@ const DEFAULTS: Settings = {
   illustrations: true,
   freePage: true,
   playVideoOnPublish: false,
+  videoBeforePublish: true,
   fullAuto: false,
   autoPublishPerWeek: 3,
   autoPublishTiming: true,
@@ -1636,7 +1641,7 @@ const DEFAULTS: Settings = {
 };
 
 const STRING_KEYS = new Set(["toolAiMonth", "toolAiMonthAt", "autopilotLevel", "loopModel", "approvalMode", "lastDailyRun", "lpBaseUrl", "trendNotes", "lastWeeklyReport", "operatorName", "contactEmail", "snsAccount", "lastDigest", "lastViralSearch", "lastItchRead", "viralCursor", "lastFollowersTry", "ideaGenres", "promoOff", "plainOff", "notifyOff", "xPlayPromoSince"]);
-const BOOL_KEYS = new Set(["assetImagesAuto", "promoLaunchOnly", "viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "mockStage", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
+const BOOL_KEYS = new Set(["videoBeforePublish", "assetImagesAuto", "promoLaunchOnly", "viralGameOnly", "itchRead", "hitUpdate", "spreadOnPause", "autoAskReview", "budgetAutopilot", "killSwitch", "dailyEnabled", "shadowJudge", "debateEnabled", "weeklyReport", "showcaseEnabled", "showcaseShowLinks", "illustrations", "freePage", "fullAuto", "autoPublishTiming", "autoPost", "viralSearch", "dailyPlan", "dailyReport", "showcaseVoices", "notifyLive", "toolRoutineAuto", "mockStage", "playVideoOnPublish", "toolRoutineFixHeld", "toolRoutineNormal", "xPlayPromo"]);
 
 export function getSettings(): Settings {
   const rows = db().prepare("SELECT key, value FROM settings").all() as { key: string; value: string }[];
@@ -1765,6 +1770,7 @@ export type ProjectRow = {
   site_category_auto: string | null; // 公開するときに軽いAIが選んだカテゴリ（合うものがなければ none）
   genre: string | null;
   brief: string | null; // 運営者が書いた企画（ownerBrief.ts）
+  video_note: string | null; // 運営者が書いた、遊ぶ様子の動画の指示（見せ場・終わり方。playVideo.ts）
   guest_hidden: number; // 1: 来訪者に見せない（guestHidden.ts）
   missing_since: string | null; missing_done_at: string | null; // 仕組み待ちを数え始めた日時・全部できて人の作業待ちに移した日時（missingWait.ts）
   missing: string | null; // 足りない仕組み（JSON。あれば仕組み待ち。missingWait.ts）

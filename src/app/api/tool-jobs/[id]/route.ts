@@ -77,8 +77,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const pending = db().prepare("SELECT kind, proposal FROM approvals WHERE project_id = ? AND status = 'pending' ORDER BY id").all(p.id) as { kind: string; proposal: string }[];
     const events = db().prepare("SELECT at, kind, message FROM events WHERE project_id = ? AND at >= ? ORDER BY id DESC LIMIT 15").all(p.id, a.created_at) as { at: string; kind: string; message: string }[];
     // toolHash: 今の版のツールの HTML のハッシュ（遊ぶ様子の動画を入れるときに、meta に添えて返す。video/route.ts）
+    // videoNote: 運営者が書いた動画の指示（見せ場・終わり方。動画を録るときに従う。12/29 に運営者が決めた）
     const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
-    return NextResponse.json({ approval: { id: a.id, status: a.status }, wants: approvalWants(a.id), project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version, toolHash: html ? toolHashOf(html) : null }, pending, events }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ approval: { id: a.id, status: a.status }, wants: approvalWants(a.id), project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version, toolHash: html ? toolHashOf(html) : null, videoNote: p.video_note?.trim() || null }, pending, events }, { headers: { "Cache-Control": "no-store" } });
   }
   return new Response("Bad request", { status: 400 });
 }

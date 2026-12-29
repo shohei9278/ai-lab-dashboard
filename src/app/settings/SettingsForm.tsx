@@ -302,6 +302,13 @@ export function SettingsForm({ initial, autopilotNow, models, publishing, snsRea
           </span>
         </label>
         <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-1" checked={v.videoBeforePublish} onChange={(e) => set("videoBeforePublish", e.target.checked)} />
+          <span>
+            「広がる」の新作は、動画を確かめてから公開する
+            <span className="block text-xs text-muted">オンにすると、初めての公開は、初投稿に付ける動画を運営者が確かめるまで出しません（公開の判断待ちのカードで動画を見て承認するか、案件の画面の「この動画で公開する」を押す）。動画が届かなければ、公開の前に自動で作ります。オフにすると、前と同じく動画を待たずに公開します（動画の仕組みが動かないときなど）。</span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-1" checked={v.freePage} onChange={(e) => set("freePage", e.target.checked)} />
           <span>
             事前登録LPと、動くツールのページ全体を、AIに自由にデザインさせる

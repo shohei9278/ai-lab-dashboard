@@ -8,6 +8,7 @@ import { reviewUndecidedHolds } from "./holdReview";
 import { checkHitCores, expectedPublishes, rebalancePublishSlots, logEvent, type ExpectedPublish, makeHitUpdateNow, makeSeriesNow, publishScheduledDue, reopenKeptTools, reviveSurging, remindStaleNeeds, retryMissingLessons, sweepStuck, resumeDueHolds, retryFailedPublishing, runDaily, runSpreadStock, syncAndJudge, applyPendingSolutionDrafts } from "./loop";
 import { publishingConfigured, syncSiteCategories } from "./publish";
 import { syncPlayCards } from "./playCard";
+import { prepareVideosBeforePublish } from "./playVideo";
 import { maybeWeeklyMeeting } from "./weekly";
 import { maybeViralForms } from "./viralForms";
 import { backfillOwnTags, maybeWeeklyTrend } from "./viralTrends";
@@ -184,6 +185,12 @@ async function tickNow() {
     sweepStuck();
   } catch (e) {
     logEvent(null, "system", "stuck-error", `止まったままの案件の見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
+  }
+  // 公開を待つ「広がる」の新作で、今の版の使える動画がないものは、公開の前にサーバーで作る（運営者が見て確かめられるように。12/29 に運営者が決めた。playVideo.ts）
+  try {
+    prepareVideosBeforePublish();
+  } catch (e) {
+    logEvent(null, "system", "play-video-error", `公開の前の動画の見回りでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300));
   }
   // 公開を予約した案件を、時刻になったら公開する。その前に、計画の投稿の予定を見直し、公開する前の見込みを取っておく（同じ見回りの runPlanTasks に渡す）
   const pubsBefore = await publishDueWithPlanGuard();

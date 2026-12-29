@@ -11,7 +11,7 @@ import { autoSettings } from "./autopilot";
 import type { Room } from "./officeShared";
 import { formsUsedOf, latestForms, spreadingForms, viralFormsText, type CountedForm } from "./viralForms";
 import { ideaViral, refImageContent, refImagesFor, viralHints, viralIdeaText, viralRefText, type RefSet, viralScoreText, viralUsedOf, type IdeaViral } from "./viralPosts";
-import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, makePlayVideoOnPublish, parseGivenPlay, replacePlayScript } from "./playVideo";
+import { PLAY_HOOK_MAX, PLAY_SECONDS_MAX, PLAY_STEP_RULES, confirmPlayVideo, makePlayVideoOnPublish, needsVideoConfirm, parseGivenPlay, publishVideo, replacePlayScript, videoConfirmed, videoWaitNotice } from "./playVideo";
 import { autoWork, hasTool, heldToRoutine, lookToRoutine, toolRoutineConfigured } from "./toolRoutine";
 import { redesignWaiting, versionDesign } from "./redesign";
 import { playExamplesText } from "./reactionMedia";
@@ -4204,10 +4204,13 @@ export const withFunNote = (instruction: string | undefined, funNote: string | n
   funNote ? `${instruction ?? ""}\n（運営者が遊んでみた感想。直す理由として読む: ${funNote}）` : instruction;
 // funNote: 「広がる」の初めての公開で、人が遊んでみた感想（却下の理由・修正の指示とは別。教訓に残す。funCheck.ts）
 // opts.endSeries: シリーズの作品の公開を見送るときに、元の当たりのシリーズを打ち切る（hitSeries.ts の endSeries。12/20 に運営者が決めた）
-export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown; publishAsk?: typeof callJson; funNote?: string; endSeries?: boolean } = {}) {
+// opts.videoId: 「広がる」の初めての公開で、カードに出した動画（承認すると、その動画を公開に使う動画として確かめたことにする。playVideo.ts）
+export async function decide(approvalId: number, action: ApprovalAction, comment?: string, opts: { aiDigest?: string; publishAt?: unknown; publishAsk?: typeof callJson; funNote?: string; endSeries?: boolean; videoId?: unknown } = {}) {
   const a = db().prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as ApprovalRow | undefined;
   if (!a) throw new Error("承認リクエストが見つかりません");
   if (a.status !== "pending") throw new Error("この承認リクエストは処理済みです");
+  // 公開の承認で、確かめたことにする動画（「広がる」の初めての公開。承認が確定したら印を付ける）
+  let videoToConfirm: number | null = null;
   // 承認していないAIへの指示があるツールの公開は、カードで見た組み合わせと今のものが合うときだけ承認する
   // （カードを開いてから押すまでに、コードか指示が差し替わっていたら、読んでいない指示を承認しないよう、承認リクエストは残したまま断る）
   if (a.kind === "publish" && action === "approve") {
@@ -4229,6 +4232,13 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
         throw new Error("ツールに添えた決まりを承認できませんでした（内容が変わったか、その仕組みを使ってよい案件でなくなりました）。画面を読み直して、今の内容を確かめてください");
       }
       if (wasPending) logEvent(now.id, "human", "ai-spec", `第${now.lp_version}版のツールに添えた決まり（AIへの指示・共有の保存）を承認しました`);
+    }
+    // 「広がる」の初めての公開は、カードに出した動画を見て承認する（12/29 に運営者が決めた）。動画がまだない・カードを開いてから動画が替わったときは、何も変えずに断る
+    if (now && needsVideoConfirm(now)) {
+      const v = publishVideo(now.id, now.lp_version);
+      if (!v) throw new Error("この版の遊ぶ様子の動画がまだできていません。動画ができるとカードに出るので、見てから承認してください");
+      if (opts.videoId !== v.id) throw new Error("カードを開いてから、公開に使う動画が替わりました。画面を読み直して、今の動画を見てから承認してください");
+      videoToConfirm = v.id;
     }
   }
   if (action === "revise" && !comment?.trim()) throw new Error("修正指示を書いてください");
@@ -4321,6 +4331,14 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   else if (publishAt !== null) db().transaction(() => { wrote = writeStatus(); if (wrote) schedulePublish(a.project_id, publishAt!, publishBy, publishReason); })();
   else wrote = writeStatus();
   if (!wrote) throw new Error("この承認リクエストは、ほかの操作でもう処理されました。画面を読み直してください");
+  // 承認は確定したので、動画の印を付けられなくても承認は戻さない（予約の公開が、確かめるまで待つ。publishScheduledNow）
+  if (videoToConfirm !== null) {
+    try {
+      confirmPlayVideo(a.project_id, videoToConfirm, "公開の承認で");
+    } catch (e) {
+      logEvent(a.project_id, "system", "video-confirm", `公開を承認しましたが、動画を確かめた印を付けられませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 200)}）。案件の画面の動画で「この動画で公開する」を押してください`);
+    }
+  }
   const verb = { approve: "承認", reject: "却下", revise: "修正指示" }[action];
   logEvent(a.project_id, "human", "approval", `${verb}: ${a.proposal}${comment ? `（${comment}）` : ""}`);
 
@@ -4882,6 +4900,14 @@ export async function publishScheduledNow(projectId: number, why = "運営者が
   if (!p || p.stage !== "lp" || !p.publish_at) {
     if (expectAt !== undefined) return false;
     throw new Error("公開を予約している案件ではありません");
+  }
+  // 「広がる」の初めての公開は、運営者が今の版の動画を確かめるまで出さない（12/29 に運営者が決めた。予約の時刻を過ぎても待ち、運営者に知らせる）
+  if (needsVideoConfirm(p) && !videoConfirmed(p)) {
+    if (expectAt !== undefined) {
+      videoWaitNotice(p);
+      return false;
+    }
+    throw new Error("この版の遊ぶ様子の動画を、まだ確かめていません。案件の画面の動画で「この動画で公開する」を押してから公開してください");
   }
   // 予約を消すのと「集客中」にするのを1つの書き込みにし、予約が変わっていたら何も変えない
   const done = db().prepare("UPDATE projects SET publish_at = NULL, publish_at_by = NULL, publish_at_reason = NULL, stage = 'live', updated_at = datetime('now') WHERE id = ? AND stage = 'lp' AND publish_at = ?")
