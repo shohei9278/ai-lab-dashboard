@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { IDEA_LIBS_RULE, PHYSICS_RULE, isReview, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
+import { IDEA_LIBS_RULE, PHYSICS_RULE, isReview, reviewChecked, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
 import { libWishSummary, recordToolLibWishes, toolLibWishes } from "../src/lib/libWishes";
 import { launch } from "../src/lib/freePage";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -367,9 +367,14 @@ test("ツールのチェックの AI に、確かめて問題がなかったこ�
   assert.match(sys, /issues には直すべき問題だけを書く/);
   assert.match(sys, /checked に書く/);
   assert.match(sys, /\{"ok":true または false,"issues":\["直すべき問題"\],"checked":\["確かめて問題がなかったこと"\]\}/);
-  // checked は任意（LPのチェックなど、checked を出さない答えも通す）。形が違えば通さない
+  // checked は任意で、形が違っても答えは捨てない（LPのチェックなど、ほかの使い手の答えを落とさない。PR #587 の GPT のレビューの指摘）
   assert.ok(isReview({ ok: true, issues: [] }));
   assert.ok(isReview({ ok: true, issues: [], checked: ["修正指示1: 直っている"] }));
-  assert.ok(!isReview({ ok: true, issues: [], checked: "問題なし" }));
-  assert.ok(!isReview({ ok: true, issues: [], checked: [1] }));
+  assert.ok(isReview({ ok: true, issues: [], checked: null }));
+  assert.ok(isReview({ ok: true, issues: [], checked: "問題なし" }));
+  // 記録に残す checked は、文字だけにする
+  assert.deepEqual(reviewChecked(["修正指示1: 直っている", 1, null]), ["修正指示1: 直っている"]);
+  assert.deepEqual(reviewChecked(null), []);
+  assert.deepEqual(reviewChecked("問題なし"), []);
+  assert.deepEqual(reviewChecked(undefined), []);
 });

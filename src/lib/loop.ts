@@ -190,8 +190,10 @@ const isLp = (v: unknown): v is Lp => isLpCore(v);
 const isDecision = (v: unknown): v is Decision =>
   isObj(v) && ["continue", "improve", "kill", "collect", "rethink"].includes(v.decision as string) && isStr(v.reason) && isStr(v.next_action);
 
-export const isReview = (v: unknown): v is Review =>
-  isObj(v) && typeof v.ok === "boolean" && Array.isArray(v.issues) && v.issues.every(isStr) && (v.checked === undefined || (Array.isArray(v.checked) && v.checked.every(isStr)));
+// checked は見ない（LP のチェックなど、ほかの使い手の答えを、余分な欄の形で落とさないように。PR #587 の GPT のレビューの指摘）
+export const isReview = (v: unknown): v is Review => isObj(v) && typeof v.ok === "boolean" && Array.isArray(v.issues) && v.issues.every(isStr);
+// ツールのチェックの checked: 文字の配列のときだけ文字を残す。形が違えば、答えは捨てずに checked だけを空にする（記録に残すだけで、公開を止める判断には使わないため）
+export const reviewChecked = (v: unknown): string[] => (Array.isArray(v) ? v.filter(isStr) : []);
 
 // ---- 共通 ----
 
@@ -2512,7 +2514,7 @@ async function reviewTool(p: ProjectRow, html: string, instruction?: string, sol
     validate: isReview,
   });
   takeExtras(out, { modelId: getSettings().loopModel, scene: "ツールのチェック", projectId: p.id });
-  return { ok: out.ok, issues: out.issues, checked: out.checked ?? [] };
+  return { ok: out.ok, issues: out.issues, checked: reviewChecked(out.checked) };
 }
 
 // ツール本体を書いてチェックし、問題があれば1回だけ直す
