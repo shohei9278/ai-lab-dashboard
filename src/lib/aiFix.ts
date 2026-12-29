@@ -136,6 +136,8 @@ async function humanAt(get: (url: string) => Promise<Response>, repo: string, n:
     if (!Array.isArray(items)) throw new Error(`GitHub から PR #${n} のコメントを読めませんでした（形が違う）`);
     const mark = items.find((c) => handedToHuman([c]));
     if (mark) {
+      // PR が .github/ を変えていれば、PR の中の workflow がボットとして印を書けるので、印を信じない（進めているものに数える。PR #590 のレビューの指摘）
+      if (await touchesWorkflows(get, repo, n)) return null;
       const t = Date.parse(mark.created_at ?? "");
       return (Number.isFinite(t) ? new Date(t) : new Date()).toISOString().slice(0, 19).replace("T", " ");
     }
@@ -143,6 +145,22 @@ async function humanAt(get: (url: string) => Promise<Response>, repo: string, n:
   }
   // 読み切れないほどコメントが多いときは、人に回っていないものとして数える（止める側に倒す）
   return null;
+}
+
+// PR が .github/ の中を変えているか（名前を変えたときは前の名前も見る）。読み切れないほど多いときも、変えているものとして扱う（止める側に倒す）
+// 提案箱のルーティンの PR（claude/proposal-<番号>）では、CI は PR のコードを、コメントの権限も秘密の値もなしで動かすので（ci.yml）、
+// github-actions[bot] として印を書けるのは、main の自動マージか、PR が足した・書き換えた workflow だけ
+const FILE_PAGES = 30;
+async function touchesWorkflows(get: (url: string) => Promise<Response>, repo: string, n: number): Promise<boolean> {
+  for (let page = 1; page <= FILE_PAGES; page++) {
+    const res = await get(`https://api.github.com/repos/${repo}/pulls/${n}/files?per_page=100&page=${page}`);
+    if (!res.ok) throw new Error(`GitHub から PR #${n} の変えたファイルを読めませんでした（${res.status}）`);
+    const items = (await res.json()) as { filename?: string; previous_filename?: string }[];
+    if (!Array.isArray(items)) throw new Error(`GitHub から PR #${n} の変えたファイルを読めませんでした（形が違う）`);
+    if (items.some((f) => [f.filename, f.previous_filename].some((x) => typeof x === "string" && x.startsWith(".github/")))) return true;
+    if (items.length < 100) return false;
+  }
+  return true;
 }
 
 // 提案箱に出す PR の状態

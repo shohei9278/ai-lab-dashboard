@@ -195,10 +195,12 @@ test("自動の依頼: 自動マージが人に回した PR だけが開いて�
   // 印を書けるのは見回り（github-actions[bot]）だけ。ほかの人が書いた印は数えない
   const fake = { user: { login: "someone" }, body: HUMAN_MARK, created_at: handed };
   let commentsB: unknown[] = [fake];
+  let filesB: unknown[] = [{ filename: "src/lib/plan.ts" }];
   const gh = async (url: string) => {
     const u = new URL(url);
     if (u.pathname.endsWith("/issues/519/comments")) return new Response(JSON.stringify([{ user: { login: "github-actions[bot]" }, body: "レビュー" }, human]), { status: 200 });
     if (u.pathname.endsWith("/issues/520/comments")) return new Response(JSON.stringify(commentsB), { status: 200 });
+    if (u.pathname.endsWith("/pulls/520/files")) return new Response(JSON.stringify(filesB), { status: 200 });
     const head = decodeURIComponent(u.searchParams.get("head") ?? "");
     return new Response(JSON.stringify(head.endsWith(`proposal-${a}`) ? [{ number: 519, state: "open", merged_at: null }] : head.endsWith(`proposal-${b}`) ? [{ number: 520, state: "open", merged_at: null }] : []), { status: 200 });
   };
@@ -224,6 +226,17 @@ test("自動の依頼: 自動マージが人に回した PR だけが開いて�
   await syncAiFixPrs(gh, true);
   assert.equal(nextAutoAsk(), null);
   assert.deepEqual(autoAskStatus().human.map((h) => h.pr), [519, 520]);
+  // PR が .github/ を変えていれば、PR の中の workflow がボットとして印を書けるので、印を信じず進めているものに数える（PR #590 のレビューの指摘）
+  for (const f of [{ filename: ".github/workflows/x.yml" }, { filename: "scripts/x.yml", previous_filename: ".github/workflows/ci.yml" }]) {
+    filesB = [{ filename: "src/lib/plan.ts" }, f];
+    await syncAiFixPrs(gh, true);
+    assert.equal(nextAutoAsk(), null);
+    assert.equal(autoAskStatus().busy?.pr, 520);
+    assert.deepEqual(autoAskStatus().human.map((h) => h.pr), [519]);
+  }
+  // 変えたファイルを読めないときも、読み直しの失敗にする
+  const noFiles = async (url: string) => (new URL(url).pathname.endsWith("/files") ? new Response("", { status: 502 }) : gh(url));
+  await assert.rejects(syncAiFixPrs(noFiles, true));
   // コメントを読めないときは、読み直しの失敗にする（数えそこねて2件目を頼まない）
   const down = async (url: string) => (new URL(url).pathname.includes("/comments") ? new Response("", { status: 502 }) : gh(url));
   await assert.rejects(syncAiFixPrs(down, true));
