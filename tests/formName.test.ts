@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { checkLook, HERO_GAP, HERO_MIN, lookGaps, parseLook, type Look, type LookDeps } from "../src/lib/lookCheck";
 import { LOOK_SCORES } from "../src/lib/lookScores";
-import { BIG_THING_RULE, FORM_NAME_DESIGN, FORM_NAME_SCORE, getProject, MOMENT_TEXT_CHECK, SPOT_DESIGN, SPOT_SCORE } from "../src/lib/loop";
+import { BIG_THING_RULE, FORM_NAME_DESIGN, FORM_NAME_SCORE, getProject, MOMENT_TEXT_CHECK, SHARE_VOICE_IDEA, SHARE_VOICE_SCORE, SPOT_DESIGN, SPOT_SCORE } from "../src/lib/loop";
 
 // 遊びの形の名前（スロット・ガチャなど）だけを借りた案を見る（12/12 に運営者が決めた。#97 はレバーを引くたびに文が1枚出るだけだった）
 
@@ -78,4 +78,14 @@ test("見抜く・選ぶ遊び: 採点で迷う所があるかを見て、一目
   assert.match(src, /- \$\{FORM_NAME_SCORE\}\n- \$\{SPOT_SCORE\}\n/);
   const rule = src.slice(src.indexOf("const momentRule = () =>"), src.indexOf("export const REF_DESIGN_NOTE"));
   assert.match(rule, /\$\{FORM_NAME_DESIGN\}\n\$\{SPOT_DESIGN\}\n使えるライブラリ/);
+});
+
+test("「広がる」: 結果・オチは、遊んだ人や紹介する人が一言でツッコめる・言い表せるかを、案出しと採点の「人に見せたくなる」に足す（12/29 に運営者が決めた。新しい物差しは増やさない）", () => {
+  assert.match(SHARE_VOICE_IDEA, /^結果・オチは、遊んだ人や紹介する人が一言でツッコめる・言い表せるものにする/);
+  assert.match(SHARE_VOICE_SCORE, /^遊んだ人や紹介する人が、一言でツッコめる・言い表せるか/);
+  const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
+  // 案出し: 「人に見せたくなる結果・オチ」を決める文のすぐ後
+  assert.match(src, /と「人に見せたくなる結果・オチ」を決め、少なくともどちらか一方を強くする。\$\{SHARE_VOICE_IDEA\}。/);
+  // 採点: 「結果やオチを人に見せたくなる」の行の中（行は増やさない）
+  assert.match(src, /\n- 結果やオチを人に見せたくなる・誰かに送りたくなるか（人によって結果が違うか）。\$\{SHARE_VOICE_SCORE\}\n/);
 });
