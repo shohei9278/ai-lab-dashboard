@@ -1,0 +1,59 @@
+# 公開サイト（Hitoride）の確認: 30分ごとに、トップと作品のページが開くか、作品の素材が読めるかを見る
+# 12/31 の朝、Supabase が通信量の上限で止められ、作品のページがすべて 500 になったのに、本番の確認（smoke.yml）はダッシュボードしか見ていなかったので気づけなかった
+# ダッシュボードの本番の確認とは分ける（失敗しても、自動の戻し auto-revert.yml の数に入れない。公開サイトが止まるのは、マージと関係ないことが多いため）
+name: 公開サイトの確認
+
+on:
+  schedule:
+    - cron: "15,45 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SITE: https://hitoride.app
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - name: トップと作品のページが開き、素材が読める
+        run: |
+          # Vercel の防御（Security Checkpoint）が機械のアクセスとみなして 403 を返したときは、確かめられなかったとして通す（止まったとは言えないため）
+          get() { curl -s -o "$2" -w '%{http_code}' --retry 2 --retry-all-errors --max-time 40 -A 'hitoride-site-check' "$1"; }
+          code=$(get "$SITE/" top.html)
+          echo "/ $code"
+          if [ "$code" = "403" ]; then echo "::warning::トップが 403（Vercel の防御）。確かめられませんでした"; exit 0; fi
+          [ "$code" = "200" ] || exit 1
+          # トップに並んでいる作品のうち、いちばん初めのもの
+          slug=$(grep -oE 'href="/p[0-9]+"' top.html | head -1 | sed -E 's/href="\/(p[0-9]+)"/\1/')
+          [ -n "$slug" ] || { echo "トップに作品のリンクがありません"; exit 1; }
+          code=$(get "$SITE/$slug" page.html)
+          echo "/$slug $code"
+          if [ "$code" = "403" ]; then echo "::warning::作品のページが 403（Vercel の防御）。確かめられませんでした"; exit 0; fi
+          [ "$code" = "200" ] || exit 1
+          # 作品の素材（このサイトの住所から配っているもの）があれば、1つ読めるか（中身は捨てる）
+          asset=$(grep -oE 'https://hitoride\.app/a/tool-assets/p[0-9]+/[a-z0-9_]+-[0-9a-f]{10}\.[a-z0-9]+' page.html | head -1 || true)
+          if [ -n "$asset" ]; then
+            code=$(get "$asset" /dev/null)
+            echo "${asset#$SITE} $code"
+            [ "$code" = "200" ] || [ "$code" = "403" ] || exit 1
+          else
+            echo "このページには、配っている素材がありません"
+          fi
+      # 失敗が続いているあいだは、最初の1回だけ知らせる（NOTIFY_WEBHOOK_URL を GitHub の Secrets に入れると動く）
+      - name: 失敗をDiscordに知らせる
+        if: failure()
+        env:
+          WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -n "$WEBHOOK" ] || exit 0
+          prev=$(gh api "repos/$REPO/actions/workflows/site-smoke.yml/runs?status=completed&per_page=20" --jq '[.workflow_runs[] | select(.conclusion != "skipped")][0].conclusion // ""')
+          [ "$prev" != "failure" ] || exit 0
+          jq -n --arg c "🚨 公開サイト（Hitoride）の確認に失敗しました。作品のページが開けないかもしれません: $RUN_URL" '{content: $c, allowed_mentions: {parse: []}}' \
+            | curl -sS --fail --max-time 20 -X POST -H 'Content-Type: application/json' -d @- "$WEBHOOK" > /dev/null
