@@ -82,6 +82,31 @@ test("設計書のルーティン: 設計を直す指示は、API で書かず�
   }
 });
 
+// #130（12/30）: チェックの直し（遊びを変えない縛り付き）の開発待ちに、運営者が設計書から書き直す指示を出したら、
+// 運営者の指示は設計書の書き直しにだけ使われ、ツールを作る側には前のチェックの直しの指示だけが渡っていた
+test("設計書のルーティン: 直す指示の付いた開発待ちを、運営者が指示で書き直すと、次の開発待ちの直す指示は運営者の指示が先頭で、前の指示は縛りを外して残す", async () => {
+  const pid = Number(db().prepare("INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep) VALUES ('パリィ', 't', 'p', 's', 'h', 'r', 'lp', 'claude', 'tool', 1)").run().lastInsertRowid);
+  const held = "公開の前のチェックで、次の問題が残りました。\n1. 押せるボタンが見つからない\n\n見た目と画面の使い方の直し（この直しでは、遊びの中身・ルール・操作を変えず、今の動きを壊さない）:\n1. 結果の瞬間の演出が弱い";
+  const card = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', 'x', 'r', ?)").run(pid, JSON.stringify({ design: "## 一言で\n前の設計書", instruction: held, heldFix: true })).lastInsertRowid);
+  await decide(card, "revise", "相手を影絵にして、死んで覚える難しさにする");
+  const j = jobOf(pid);
+  assert.equal(j.comment, "相手を影絵にして、死んで覚える難しさにする");
+  const calls: string[] = [];
+  await autoDesignRoutine({ fetchImpl: fire(calls) });
+  assert.equal((await post(j.id, keyOf(calls[0]), { design: "## 一言で\n新しい設計書", idea: null })).status, 202);
+  const cards = devCards(pid);
+  assert.equal(cards.length, 1);
+  const { instruction } = JSON.parse(cards[0].payload) as { instruction: string };
+  assert.match(instruction, /^運営者の指示で、設計書を書き直しました。[\s\S]*\n相手を影絵にして、死んで覚える難しさにする\n/);
+  assert.match(instruction, /縛りは外す/);
+  assert.ok(instruction.endsWith(held)); // 前の指示（押せるボタンの直しなど）も、後ろに残す
+  // 前の開発待ちに直す指示がなければ、運営者の指示だけを渡す
+  const card2 = Number(db().prepare("INSERT INTO approvals (project_id, kind, proposal, reason, payload) VALUES (?, 'dev', 'x', 'r', ?)").run(pid, JSON.stringify({ design: "## 一言で\n前", instruction: null })).lastInsertRowid);
+  db().prepare("UPDATE approvals SET status = 'revised' WHERE project_id = ? AND id <> ?").run(pid, card2);
+  await decide(card2, "revise", "音を作り込む");
+  assert.equal(jobOf(pid).instruction, "運営者の指示で、設計書を書き直しました。新しい設計書どおりに作り、次の運営者の指示を必ず満たしてください（今のツールがあれば、その動きや遊びの中身を変えてよい）:\n音を作り込む");
+});
+
 test("設計書のルーティン: 同じ案件で指示し直すと、前の依頼は置き換わり、前の合い札では入れられない", async () => {
   const { pid, card } = devCase();
   await decide(card, "revise", "1回目");
