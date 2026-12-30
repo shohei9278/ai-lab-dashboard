@@ -58,6 +58,10 @@ function inPage(o: PageIn): Promise<PageOut> {
           const scale = sHipsRest && sHipsRest.y - sMinY > 1e-6 ? hipsRestWorldY / (sHipsRest.y - sMinY) : 1;
           const pairs = bones.filter((b) => sByName.has(b.name)).map((b) => [b, sByName.get(b.name)]);
           const missing = bones.filter((b) => !sByName.has(b.name)).map((b) => b.name);
+          // 全身の動きを写すのに要る骨（腰・背骨・頭・腕・脚）が、体にあって動きにないなら止める（一部だけ動く動きを、うまくいったように出さない。PR の手元のレビューの指摘）
+          const KEY = ["Hips", "Spine", "Head", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"];
+          const key = missing.filter((n) => KEY.includes(n.replace(/^mixamorig:?/, "")));
+          if (key.length) throw new Error(`${f.name}: 全身の動きに要る骨が、動きの FBX にありません: ${key.join(", ")}（体は Mixamo の骨の名前で骨入れしたものを使ってください）`);
           if (pairs.length < 10) throw new Error(`${f.name}: 骨の名前が体とほとんど合いません（合ったのは${pairs.length}本）。体は Mixamo の骨の名前で骨入れしたものを使ってください`);
           const mixer = new T.AnimationMixer(src);
           // 1回だけ再生し、終わりの時刻で止める（繰り返しのままだと、終わりの時刻で先頭の姿勢に戻る。PR の手元のレビューの指摘）
