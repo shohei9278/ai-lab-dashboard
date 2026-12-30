@@ -34,6 +34,16 @@ const wav = (format = 1, withData = true) => {
   return Buffer.concat([head, body]);
 };
 // 最初のページ（見出し27バイト・区切りの表1つ）に、見出しの包みを1つ入れた Ogg
+// 拡張形式（0xfffe）の WAV。sub は SubFormat の形式の番号
+const wavExt = (sub: number) => {
+  const fmt = Buffer.alloc(48);
+  fmt.write("fmt ", 0, "latin1"); fmt.writeUInt32LE(40, 4); fmt.writeUInt16LE(0xfffe, 8); fmt.writeUInt16LE(2, 10); fmt.writeUInt32LE(48000, 12); fmt.writeUInt32LE(192000, 16); fmt.writeUInt16LE(4, 20); fmt.writeUInt16LE(16, 22); fmt.writeUInt16LE(22, 24);
+  fmt.writeUInt16LE(sub, 32); Buffer.from([0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71]).copy(fmt, 34);
+  const data = Buffer.concat([Buffer.from("data", "latin1"), Buffer.from([64, 0, 0, 0]), Buffer.alloc(64)]);
+  const body = Buffer.concat([Buffer.from("WAVE", "latin1"), fmt, data]);
+  const head = Buffer.alloc(8); head.write("RIFF", 0, "latin1"); head.writeUInt32LE(body.length, 4);
+  return Buffer.concat([head, body]);
+};
 const ogg = (codec = "\u0001vorbis", size = 30) => {
   const head = Buffer.alloc(28); head.write("OggS", 0, "latin1"); head[26] = 1; head[27] = size;
   const pk = Buffer.concat([Buffer.from(codec, "latin1"), Buffer.alloc(Math.max(0, size - codec.length))]);
@@ -54,6 +64,9 @@ test("音の形: MP3・Ogg・WAV を先頭で見分け、読めない中身は�
   assert.equal(audioProblem(wav(), "audio/wav"), null);
   assert.equal(audioProblem(wav(3), "audio/wav"), null);
   assert.match(audioProblem(wav(85), "audio/wav")!, /PCM/);
+  assert.equal(audioProblem(wavExt(1), "audio/wav"), null);
+  assert.equal(audioProblem(wavExt(3), "audio/wav"), null);
+  assert.match(audioProblem(wavExt(85), "audio/wav")!, /PCM/);
   assert.match(audioProblem(wav(1, false), "audio/wav")!, /data/);
   // data の中身が空・途中で切れている
   const empty = wav(); empty.writeUInt32LE(0, empty.length - 68);

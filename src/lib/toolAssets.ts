@@ -63,6 +63,8 @@ function isMp3Frame(b: Buffer, at: number): boolean {
   return ver !== 1 && layer === 1 && rate !== 0 && rate !== 15 && freq !== 3;
 }
 
+// WAV の拡張形式の SubFormat（GUID）のうち、形式の番号（先頭2バイト）より後ろ。PCM・小数で同じ
+const WAV_GUID_TAIL = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]);
 // 音の中身が、ブラウザで読めそうか（decodeAudioData に渡す前の、形の確かめ）。読めなければ理由
 export function audioProblem(b: Buffer, type: AudioType): string | null {
   if (b.length < 64) return "音のファイルが短すぎます（中身がほとんどありません）";
@@ -88,6 +90,12 @@ export function audioProblem(b: Buffer, type: AudioType): string | null {
         if (len < 16 || at + 8 + 16 > b.length) return "WAV の形式（fmt）が読めません";
         const f = b.readUInt16LE(at + 8);
         if (f !== 1 && f !== 3 && f !== 0xfffe) return "WAV の形式が、PCM・小数（float）ではありません（圧縮した WAV は読めないことがあります）";
+        // 拡張形式（0xfffe）は、拡張部の SubFormat（GUID）で PCM か小数かを見る（PR の手元のレビューの指摘）
+        if (f === 0xfffe) {
+          if (len < 40 || at + 8 + 40 > b.length) return "WAV の拡張形式の見出しが途中で切れています";
+          const sub = b.readUInt16LE(at + 8 + 24), rest = b.subarray(at + 8 + 26, at + 8 + 40);
+          if ((sub !== 1 && sub !== 3) || !rest.equals(WAV_GUID_TAIL)) return "WAV の形式が、PCM・小数（float）ではありません（圧縮した WAV は読めないことがあります）";
+        }
         fmt = true;
       } else if (id === "data") {
         // 音の中身があり、書かれた長さがファイルに収まること（空・途中で切れた WAV は読めない。PR の手元のレビューの指摘）
