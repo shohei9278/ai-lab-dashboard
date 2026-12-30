@@ -21,28 +21,30 @@ jobs:
     steps:
       - name: トップと作品のページが開き、素材が読める
         run: |
-          # Vercel の防御（Security Checkpoint）が機械のアクセスとみなして 403 を返したときは、確かめられなかったとして通す（止まったとは言えないため）
-          get() { curl -s -o "$2" -w '%{http_code}' --retry 2 --retry-all-errors --max-time 40 -A 'hitoride-site-check' "$1"; }
-          code=$(get "$SITE/" top.html)
-          echo "/ $code"
-          if [ "$code" = "403" ]; then echo "::warning::トップが 403（Vercel の防御）。確かめられませんでした"; exit 0; fi
-          [ "$code" = "200" ] || exit 1
-          # トップに並んでいる作品のうち、いちばん初めのもの
-          slug=$(grep -oE 'href="/p[0-9]+"' top.html | head -1 | sed -E 's/href="\/(p[0-9]+)"/\1/')
-          [ -n "$slug" ] || { echo "トップに作品のリンクがありません"; exit 1; }
-          code=$(get "$SITE/$slug" page.html)
-          echo "/$slug $code"
-          if [ "$code" = "403" ]; then echo "::warning::作品のページが 403（Vercel の防御）。確かめられませんでした"; exit 0; fi
-          [ "$code" = "200" ] || exit 1
-          # 作品の素材（このサイトの住所から配っているもの）があれば、1つ読めるか（中身は捨てる）
-          asset=$(grep -oE 'https://hitoride\.app/a/tool-assets/p[0-9]+/[a-z0-9_]+-[0-9a-f]{10}\.[a-z0-9]+' page.html | head -1 || true)
-          if [ -n "$asset" ]; then
-            code=$(get "$asset" /dev/null)
-            echo "${asset#$SITE} $code"
-            [ "$code" = "200" ] || [ "$code" = "403" ] || exit 1
-          else
-            echo "このページには、配っている素材がありません"
-          fi
+          # get URL 保存先: 答えの番号を出す。Vercel の防御（Security Checkpoint。見出し x-vercel-mitigated: challenge）の 403 だけは "checkpoint" と出す
+          get() {
+            code=$(curl -s -o "$2" -D head.txt -w '%{http_code}' --retry 2 --retry-all-errors --max-time 40 -A 'hitoride-site-check' "$1")
+            if [ "$code" = "403" ] && grep -qi '^x-vercel-mitigated: *challenge' head.txt; then echo checkpoint; else echo "$code"; fi
+          }
+          # 防御に止められたときは、確かめられなかったとして通す（止まったとは言えないため）。ほかの 403 は失敗にする
+          check() {
+            echo "$1 $2"
+            if [ "$2" = "checkpoint" ]; then echo "::warning::$1 は Vercel の防御に止められ、確かめられませんでした"; exit 0; fi
+            [ "$2" = "200" ] || exit 1
+          }
+          check / "$(get "$SITE/" top.html)"
+          # トップに並んでいる作品を、番号の新しいものから5つまで見る。素材を配っている作品が1つ見つかったら、その素材を1つ読む
+          slugs=$(grep -oE 'href="/p[0-9]+[?"]' top.html | grep -oE '[0-9]+' | sort -rnu | head -5 | sed 's/^/p/' || true)
+          [ -n "$slugs" ] || { echo "トップに作品のリンクがありません"; exit 1; }
+          found=""
+          for slug in $slugs; do
+            check "/$slug" "$(get "$SITE/$slug" page.html)"
+            # Supabase の素材の URL がページに残っていたら、素材の URL の置き換えが壊れている
+            if grep -qE 'supabase\.co/storage/v1/object/public/lp-images/tool-assets/' page.html; then echo "/$slug に Supabase の素材の URL が残っています"; exit 1; fi
+            asset=$(grep -oE 'https://hitoride\.app/a/tool-assets/p[0-9]+/[a-z0-9_]+-[0-9a-f]{10}\.[a-z0-9]+' page.html | head -1 || true)
+            if [ -n "$asset" ]; then check "${asset#$SITE}" "$(get "$asset" asset.bin)"; found=1; break; fi
+          done
+          [ -n "$found" ] || echo "::notice::新しい5つの作品に、配っている素材がありませんでした（素材は確かめていません）"
       # 失敗が続いているあいだは、最初の1回だけ知らせる（NOTIFY_WEBHOOK_URL を GitHub の Secrets に入れると動く）
       - name: 失敗をDiscordに知らせる
         if: failure()
