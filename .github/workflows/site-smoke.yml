@@ -23,7 +23,8 @@ jobs:
         run: |
           # get URL 保存先: 答えの番号を出す。Vercel の防御（Security Checkpoint。見出し x-vercel-mitigated: challenge）の 403 だけは "checkpoint" と出す
           get() {
-            code=$(curl -s -o "$2" -D head.txt -w '%{http_code}' --retry 2 --retry-all-errors --max-time 40 -A 'hitoride-site-check' "$1")
+            # 通信の途中で切れた・時間切れのときは、答えの番号が 200 でも失敗にする（curl-<終わりの番号> と出す）
+            code=$(curl -s -o "$2" -D head.txt -w '%{http_code}' --retry 2 --retry-all-errors --max-time 40 -A 'hitoride-site-check' "$1") || code="curl-$?"
             if [ "$code" = "403" ] && grep -qi '^x-vercel-mitigated: *challenge' head.txt; then echo checkpoint; else echo "$code"; fi
           }
           # 答えが 200 か。防御に止められたときは、確かめられなかったとして 1 を返す（止まったとは言えないため）。ほかの答えは失敗にする

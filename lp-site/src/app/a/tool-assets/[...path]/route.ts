@@ -15,7 +15,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ path: s
   }
   const ext = rest.slice(rest.lastIndexOf(".") + 1);
   const headers: Record<string, string> = { ...ASSET_HEADERS, "Content-Type": ASSET_TYPES[ext] ?? "application/octet-stream" };
+  // 長さは、Supabase が縮めずに返したときだけ渡す（縮めて返すと fetch が元に戻すので、長さが中身と合わなくなる）
+  const enc = res.headers.get("content-encoding");
   const len = res.headers.get("content-length");
-  if (len && /^\d+$/.test(len)) headers["Content-Length"] = len;
+  if ((!enc || enc === "identity") && len && /^\d+$/.test(len)) headers["Content-Length"] = len;
   return new Response(res.body, { status: 200, headers });
 }

@@ -107,6 +107,12 @@ test("素材の中継（入口）: Supabase から読んで流し、Cookie な�
     assert.match(ok.headers.get("cdn-cache-control") ?? "", /max-age=31536000/);
     assert.equal(ok.headers.get("access-control-allow-origin"), "*");
     assert.deepEqual(asked, [asset("p129/glue_gun-9988816ffc.glb")]);
+    // 縮めて返したときは、長さを渡さない（fetch が元に戻した中身と合わなくなる）
+    const realFetch2 = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { "content-encoding": "gzip", "content-length": "2" } })) as typeof fetch;
+    const gz = await call("p129/glue_gun-9988816ffc.glb");
+    assert.equal(gz.headers.get("content-length"), null);
+    globalThis.fetch = realFetch2;
     // 形の違う名前は、Supabase に読みに行かずに 404
     const bad = await call("p129/../x-9988816ffc.glb");
     assert.equal(bad.status, 404);
