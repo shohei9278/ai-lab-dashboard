@@ -36,7 +36,12 @@ function inPage(o: PageIn): Promise<PageOut> {
         // 体の構え（読み込んだときの形）の、骨ごとの回りと位置
         const restLocal = new Map(bones.map((b) => [b, b.quaternion.clone()]));
         const restWorld = new Map(bones.map((b) => [b, b.getWorldQuaternion(new T.Quaternion())]));
-        const hips = bones.find((b) => /hips$/i.test(b.name)) ?? bones[0];
+        // 全身の動きを写すのに要る骨（腰・背骨・頭・腕・脚）。体と動きの両方になければ止める（一部だけ動く動きを、うまくいったように出さない。PR の手元のレビューの指摘）
+        const KEY = ["Hips", "Spine", "Head", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"];
+        const plain = (n: string) => n.replace(/^mixamorig:?/, "");
+        const lack = KEY.filter((k) => !bones.some((b) => plain(b.name) === k));
+        if (lack.length) throw new Error(`体に、全身の動きに要る骨がありません: ${lack.join(", ")}（体は Mixamo の骨の名前で骨入れしたものを使ってください）`);
+        const hips = bones.find((b) => plain(b.name) === "Hips");
         const hipsRestPos = hips.position.clone();
         const tBox = new T.Box3().setFromObject(root);
         const hipsRestWorldY = hips.getWorldPosition(new T.Vector3()).y - (Number.isFinite(tBox.min.y) ? tBox.min.y : 0);
@@ -58,9 +63,7 @@ function inPage(o: PageIn): Promise<PageOut> {
           const scale = sHipsRest && sHipsRest.y - sMinY > 1e-6 ? hipsRestWorldY / (sHipsRest.y - sMinY) : 1;
           const pairs = bones.filter((b) => sByName.has(b.name)).map((b) => [b, sByName.get(b.name)]);
           const missing = bones.filter((b) => !sByName.has(b.name)).map((b) => b.name);
-          // 全身の動きを写すのに要る骨（腰・背骨・頭・腕・脚）が、体にあって動きにないなら止める（一部だけ動く動きを、うまくいったように出さない。PR の手元のレビューの指摘）
-          const KEY = ["Hips", "Spine", "Head", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"];
-          const key = missing.filter((n) => KEY.includes(n.replace(/^mixamorig:?/, "")));
+          const key = missing.filter((n) => KEY.includes(plain(n)));
           if (key.length) throw new Error(`${f.name}: 全身の動きに要る骨が、動きの FBX にありません: ${key.join(", ")}（体は Mixamo の骨の名前で骨入れしたものを使ってください）`);
           if (pairs.length < 10) throw new Error(`${f.name}: 骨の名前が体とほとんど合いません（合ったのは${pairs.length}本）。体は Mixamo の骨の名前で骨入れしたものを使ってください`);
           const mixer = new T.AnimationMixer(src);
@@ -110,9 +113,15 @@ function inPage(o: PageIn): Promise<PageOut> {
         const drop: any[] = [];
         root.traverse((x: any) => { if (x.isMesh) drop.push(x); });
         for (const x of drop) {
-          // 骨が形の子になっている書き出しもあるので、子は親に付け替えてから外す
-          for (const c of [...x.children]) x.parent.add(c);
-          x.parent.remove(x);
+          // 骨が形の子になっている書き出しもあるので、子があれば、同じ位置・向き・大きさの空の物に置き換える（骨の世界での位置を変えない。PR の手元のレビューの指摘）
+          const parent = x.parent;
+          if (x.children.length) {
+            const g = new T.Object3D();
+            g.name = x.name; g.position.copy(x.position); g.quaternion.copy(x.quaternion); g.scale.copy(x.scale);
+            for (const c of [...x.children]) g.add(c);
+            parent.children.splice(parent.children.indexOf(x), 0, g); g.parent = parent;
+          }
+          parent.remove(x);
         }
         new T.GLTFExporter().parse(root, (res: ArrayBuffer) => {
           const u = new Uint8Array(res);
