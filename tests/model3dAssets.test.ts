@@ -13,7 +13,7 @@ import { miniGlb } from "./fixtures/miniAssets";
 const DL = "https://openapi-dl.data.tripo3d.com/tcli_x/20261226";
 type Call = { url: string; body: Record<string, unknown> | null; auth: string | null };
 // Tripo の API と置き場のまね。tasks の様子は、呼ばれるたびに states から1つずつ進む（最後の様子のまま止まる）
-const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?: string; createStatus?: number[]; convStatus?: number[]; taskStatus?: number; cutTask?: boolean; onTask?: (id: string, status: string) => void; onDownload?: () => void } = {}) => {
+const fakeTripo = (o: { gen?: string[]; conv?: string[]; rig?: string[]; glb?: Buffer; modelUrl?: string; createStatus?: number[]; convStatus?: number[]; taskStatus?: number; cutTask?: boolean; onTask?: (id: string, status: string) => void; onDownload?: () => void } = {}) => {
   const calls: Call[] = [];
   const seen: Record<string, number> = {};
   const next = (id: string, states: string[]) => { const i = seen[id] ?? 0; seen[id] = i + 1; return states[Math.min(i, states.length - 1)]; };
@@ -21,19 +21,19 @@ const fakeTripo = (o: { gen?: string[]; conv?: string[]; glb?: Buffer; modelUrl?
   const f = (async (u: string, init?: RequestInit) => {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
     calls.push({ url: u, body, auth: new Headers(init?.headers).get("authorization") });
-    if (u === "https://openapi.tripo3d.ai/v3/generation/text-to-model" || u === "https://openapi.tripo3d.ai/v3/models/convert") {
-      const st = u.endsWith("convert") ? o.convStatus?.shift() : o.createStatus?.shift();
+    if (u === "https://openapi.tripo3d.ai/v3/generation/text-to-model" || u === "https://openapi.tripo3d.ai/v3/models/convert" || u === "https://openapi.tripo3d.ai/v3/animations/rig") {
+      const st = u.endsWith("convert") ? o.convStatus?.shift() : u.endsWith("rig") ? undefined : o.createStatus?.shift();
       if (st === 429) return new Response("busy", { status: 429 });
       if (st) return Response.json({ code: 2010, message: "not enough balance" }, { status: st });
       n++;
-      return Response.json({ code: 0, status: "success", data: { status: "queued", task_id: `${u.endsWith("convert") ? "c" : "g"}${n}` } });
+      return Response.json({ code: 0, status: "success", data: { status: "queued", task_id: `${u.endsWith("convert") ? "c" : u.endsWith("rig") ? "r" : "g"}${n}` } });
     }
     const id = u.match(/\/v3\/tasks\/(\w+)$/)?.[1];
     if (id) {
       if (o.taskStatus) return new Response("busy", { status: o.taskStatus });
       // 本文を読んでいる途中で切れる
       if (o.cutTask) return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"code":0,')); c.error(new Error("socket hang up")); } }));
-      const status = next(id, id.startsWith("c") ? (o.conv ?? ["success"]) : (o.gen ?? ["success"]));
+      const status = next(id, id.startsWith("c") ? (o.conv ?? ["success"]) : id.startsWith("r") ? (o.rig ?? ["success"]) : (o.gen ?? ["success"]));
       o.onTask?.(id, status);
       const output = status === "success" ? { model_url: id.startsWith("c") ? (o.modelUrl ?? `${DL}/${id}/tripo_convert_${id}.glb?Policy=x`) : `${DL}/${id}/raw.glb` } : {};
       return Response.json({ code: 0, data: { task_id: id, status, output } });
@@ -487,4 +487,55 @@ test("ルーティンからも頼める。GLB は Tripo の置き場からだけ
   assert.equal(wantOf(id).status, "failed");
   assert.match(wantOf(id).error!, /決めた置き場/);
   assert.equal(toolAssets(id).length, 0);
+});
+
+// 人型（rig: true）は、生成 → 骨入れ → 変換（骨入れの番号を渡す）の順に頼み、骨入れの分も数える（12/30。#130 の剣士の体）
+const SWORDSMAN = { name: "swordsman", kind: "asset", use: "相手の剣士の体", model3d: true, rig: true, size_cm: 175, prompt: "Japanese samurai swordsman in a kimono and hakama" };
+
+test("要る画像: rig: true の人型は、骨入りの体として読み、決まりに書き方と骨の使い方がある", () => {
+  const got = parseWantImages([SWORDSMAN, { ...PATTY, rig: "yes" }]);
+  assert.deepEqual(got.map((w) => [w.name, w.model3d]), [["swordsman", { sizeCm: 175, rig: true }], ["patty", { sizeCm: 10 }]]);
+  assert.match(WANT_IMAGES_RULE, /"rig":true/);
+  assert.match(WANT_IMAGES_RULE, /R_Hand/);
+  assert.match(WANT_IMAGES_RULE, /T ポーズ/);
+  assert.doesNotMatch(WANT_IMAGES_RULE, /人・動物・キャラクター（骨と動きの要るもの）は頼まない/);
+});
+
+test("見回り: 人型は、生成のあと骨入れを頼み、骨入れの番号を変換に渡して素材に入れる。1体 $0.75 を数える", async () => {
+  clearWants();
+  const id = addProject();
+  const { f, calls, created } = fakeTripo({ gen: ["running", "success"], rig: ["running", "success"], conv: ["success"] });
+  await withTripo(async (uploaded) => {
+    queueWants(id, null, parseWantImages([SWORDSMAN]), "design");
+    assert.equal(await generateWantedAssets({ fetchImpl: f, sleep: noWait, draw: async () => { throw new Error("画像AIは呼ばない"); } }), 1);
+    assert.equal(uploaded.length, 1);
+  });
+  assert.deepEqual(created(), ["generation/text-to-model", "animations/rig", "models/convert"]);
+  const gen = calls.find((c) => c.url.endsWith("text-to-model"))!;
+  assert.match(String(gen.body!.prompt), /^Japanese samurai swordsman in a kimono and hakama\. A single full-body humanoid character standing in a T-pose/);
+  assert.match(String(gen.body!.negative_prompt), /weapon/);
+  assert.deepEqual(calls.find((c) => c.url.endsWith("animations/rig"))!.body, { input: "g1", model: "v3.0-20260909", rig_type: "biped", out_format: "glb" });
+  assert.deepEqual(calls.find((c) => c.url.endsWith("convert"))!.body, { input: "r2", format: "GLTF", texture_size: 1024, texture_format: "JPEG" });
+  const w = wantOf(id);
+  assert.equal(w.status, "done");
+  const job = model3dOf(w.model3d)!;
+  assert.deepEqual([job.rig, job.gen, job.rigTask, job.conv, !!job.rigAt], [true, "g1", "r2", "c3", true]);
+  assert.deepEqual(callsOf(id).map((c) => c.cost_usd), [0.75]);
+  // 物（rig なし）は、今までどおり骨入れを頼まない
+  assert.equal(created().filter((x) => x === "animations/rig").length, 1);
+});
+
+test("見回り: 人型の骨入れが Tripo で失敗したら、生成の分だけ数えて、作れなかったとする", async () => {
+  clearWants();
+  const id = addProject();
+  const { f, created } = fakeTripo({ gen: ["success"], rig: ["failed"] });
+  await withTripo(async () => {
+    queueWants(id, null, parseWantImages([SWORDSMAN]), "design");
+    assert.equal(await generateWantedAssets({ fetchImpl: f, sleep: noWait, draw: async () => { throw new Error("画像AIは呼ばない"); } }), 0);
+  });
+  assert.deepEqual(created(), ["generation/text-to-model", "animations/rig"]);
+  const w = wantOf(id);
+  assert.equal(w.status, "failed");
+  assert.match(w.error ?? "", /骨入れ: failed/);
+  assert.deepEqual(callsOf(id).map((c) => c.cost_usd), [0.4]);
 });

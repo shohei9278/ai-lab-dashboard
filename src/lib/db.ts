@@ -1036,7 +1036,7 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["practice_topics", "submitting_at", "TEXT"],
   ["practice_topics", "copying_at", "TEXT"],
   ["asset_wants", "stock", "TEXT"], // Poly Haven（CC0）から取るもの（{type, query, map} の JSON。stockAssets.ts）。空 = 画像AIで作る
-  ["asset_wants", "model3d", "TEXT"], // Tripo で作る3Dモデル（{sizeCm, gen, conv, call, at} の JSON。model3dAssets.ts）。空 = 3Dモデルでない
+  ["asset_wants", "model3d", "TEXT"], // Tripo で作る3Dモデル（{sizeCm, gen, conv, call, at} の JSON。人型は rig・rigTask・rigAt も。model3dAssets.ts）。空 = 3Dモデルでない
   ["asset_wants", "result", "TEXT"], // できた画像の版の印（?file=assets の id と同じ。同じ名前を別々に頼んだとき、どの依頼の画像かを見分ける）
   ["tool_assets", "credit", "TEXT"], // 入手先と権利の表示（例: Poly Haven・CC0）。紹介ページに出す（docs/design-tool-assets-3.md）
   ["approvals", "initial_choice", "TEXT"], // 判断: AIの意見を見る前に人が選んだもの

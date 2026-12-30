@@ -55,11 +55,17 @@ images（要る画像。なければ空の配列）: 写真のような質感・
 例: {"name":"sky","kind":"asset","use":"夜の街の環境光と背景","stock":"polyhaven","type":"hdri","query":"night city"} / {"name":"wall_nor","kind":"asset","use":"れんがの壁の凹凸","stock":"polyhaven","type":"texture","map":"nor_gl","query":"red brick wall"}
 物の3Dモデル（立体（three）の作品で、画面の主役になる物・本物らしさが要る物。例: 積む具材・手に持つ道具・磨く石）は、Tripo（有料。1体 約78円）で作れる。コードで組んだ形より、ずっと本物らしくなる。背景・床・小物・たくさん並ぶ同じ形は、今までどおりコードで組むか画像で済ませる
 - 書き方: size・transparent・base の代わりに model3d: true と size_cm（実物のだいたいの大きさ。いちばん長い辺の cm）を書く。kind は "asset"
-- prompt: 英語で、その物1つだけを書く（形・素材・色・質感・状態。例: "thick grilled beef burger patty with char marks"）。人・動物・キャラクター（骨と動きの要るもの）は頼まない
+- prompt: 英語で、その物1つだけを書く（形・素材・色・質感・状態。例: "thick grilled beef burger patty with char marks"）。動物（四足など）は頼まない
 - 1つの物を1つのモデルにする（同じ物を何個も並べるときも、頼むのは1体で、ツールの中で複製する）
 - ツールでは await window.labAssets.file("name") を THREE_ADDONS.GLTFLoader の parse で読む。大きさと向き（Tripo の出す向きは +X が前）は、読み込んだあとにツールの中でそろえる（Box3 で測って、決めた大きさに縮める・中心を合わせる）
 - 作れなかった・読めなかったときの代わり（コードで組んだ簡単な形）を必ず用意する
 例: {"name":"patty","kind":"asset","use":"主役の具材。焼き目のあるパティ","model3d":true,"size_cm":10,"prompt":"thick grilled beef burger patty with char marks, juicy, realistic"}
+人（人型）の3Dモデルは、rig: true を足すと、骨（二足・78本）の入った体で作れる（1体 約115円。生成のあと骨入れを通す）。コードで筒や箱をつないだ人形より、ずっと人らしい形になる（#130 で、コードで組んだ剣士がロボットのように見えた）。動く人・戦う相手・踊る人など、人の形と動きが見せ場になる作品で使う
+- 頼むのは体1つ。T ポーズ（両腕を横にまっすぐ伸ばす）の全身1人で、手に何も持たせない（決まりの文はダッシュボードが足す）。prompt には見た目（服・髪・体つき）だけを書く。武器・帽子・鎧などの持ち物は、別の3Dモデル（rig なし）かコードで作り、ツールの中で骨に付ける
+- 相手を何人も出すときも、体は1つで足りることが多い。持ち物・服の色・大きさ・動きで別の相手に見せる
+- 動きはツールのコードで骨を回して作る（用意された動きの再生はしない）。読み込んだ体の中から、名前で骨を探す（gltf.scene.traverse で isBone のもの）。主な骨: Hip・Waist・Spine01・Spine02・NeckTwist01・Head・L_Clavicle/R_Clavicle・L_Upperarm/R_Upperarm・L_Forearm/R_Forearm・L_Hand/R_Hand・L_Thigh/R_Thigh・L_Calf/R_Calf・L_Foot/R_Foot。回すときは、読み込んだときの向き（quaternion）を控え、そこに回転を掛けて決める（関節ごとに少しずつ遅らせると自然に動く）
+- 持ち物は、手の骨の子にする（R_Hand.add(刀)）。同じ体を何体も同時に出すときは、同じ中身を GLTFLoader の parse でもう一度読んで別々に作る（SkeletonUtils は使えない）
+例: {"name":"swordsman","kind":"asset","use":"相手の剣士の体（骨入り）。刀と笠は別に付ける","model3d":true,"rig":true,"size_cm":175,"prompt":"Japanese samurai swordsman in a kimono with wide hanging sleeves and wide pleated hakama trousers, hair tied in a topknot, lean athletic build"}
 実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない`;
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
@@ -113,7 +119,7 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
 // 頼まれた画像として残す（開発待ちと結び付ける。運営者の作り直しは null）
 export function queueWants(projectId: number, approvalId: number | null, wants: WantImage[], source: "design" | "routine" | "redo"): number {
   const ins = db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, use, size, transparent, prompt, base, stock, model3d) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-  for (const w of wants) ins.run(projectId, approvalId, source, w.name, w.kind, w.use, w.size, w.transparent ? 1 : 0, w.prompt, w.base, w.stock ? stockText(w.stock) : null, w.model3d ? model3dText({ sizeCm: w.model3d.sizeCm }) : null);
+  for (const w of wants) ins.run(projectId, approvalId, source, w.name, w.kind, w.use, w.size, w.transparent ? 1 : 0, w.prompt, w.base, w.stock ? stockText(w.stock) : null, w.model3d ? model3dText(w.model3d.rig ? { sizeCm: w.model3d.sizeCm, rig: true } : { sizeCm: w.model3d.sizeCm }) : null);
   const by = source === "design" ? "設計書" : source === "routine" ? "ツールを作るルーティン" : "運営者の作り直し";
   const drawn = wants.filter((w) => !w.stock && !w.model3d);
   const stocks = wants.filter((w) => w.stock);
