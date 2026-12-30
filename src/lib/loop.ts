@@ -4231,7 +4231,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   // 公開の承認で、確かめたことにする動画（「広がる」の初めての公開。承認が確定したら印を付ける）
   let videoToConfirm: number | null = null;
   // 承認したあとに、今の版の動画をルーティンに頼むか（動画がまだないまま承認したとき）
-  let videoAfter = false;
+  let videoAfter: number | null = null;
   // 承認していないAIへの指示があるツールの公開は、カードで見た組み合わせと今のものが合うときだけ承認する
   // （カードを開いてから押すまでに、コードか指示が差し替わっていたら、読んでいない指示を承認しないよう、承認リクエストは残したまま断る）
   if (a.kind === "publish" && action === "approve") {
@@ -4246,12 +4246,13 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     // カードで動画を見て承認したときは、その動画を確かめたことにする（カードを開いてから動画が替わったときは、何も変えずに断る）
     if (now && needsVideoConfirm(now)) {
       const v = publishVideo(now.id, now.lp_version);
-      if (v && opts.videoId !== undefined) {
-        if (opts.videoId !== v.id) throw new Error("カードを開いてから、公開に使う動画が替わりました。画面を読み直して、今の動画を見てから承認してください");
+      if (opts.videoId !== undefined) {
+        // カードで見た動画が消えた・替わったときも断る（見た動画を使えないまま、動画なしの承認にしない。PR の手元のレビューの指摘）
+        if (!v || opts.videoId !== v.id) throw new Error("カードを開いてから、公開に使う動画が替わりました。画面を読み直して、今の動画を見てから承認してください");
         videoToConfirm = v.id;
       } else if (v) {
         throw new Error("カードを開いてから、この版の遊ぶ様子の動画ができました。画面を読み直して、動画を見てから承認してください");
-      } else videoAfter = true;
+      } else videoAfter = now.lp_version;
     }
     // 添えた決まり（AI の指示・共有の保存）は、承認リクエストの状態を変える前に承認する。承認できなかったら（印が合わない・許可が取り消された）、
     // 何も変えずに断る（決まりを承認しないまま公開に進まない。PR #245 の ai-review の指摘）
@@ -4365,7 +4366,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
       logEvent(a.project_id, "system", "video-confirm", `公開を承認しましたが、動画を確かめた印を付けられませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 200)}）。案件の画面の動画で「この動画で公開する」を押してください`);
     }
   }
-  if (videoAfter) void import("./toolRoutine").then((m) => m.startVideoRoutine(a.project_id)).catch((e) => logEvent(a.project_id, "system", "video-routine", `動画をルーティンに頼めませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 200)}）。サーバーが作ります`));
+  if (videoAfter !== null) void import("./toolRoutine").then((m) => m.startVideoRoutine(a.project_id, { version: videoAfter! })).catch((e) => logEvent(a.project_id, "system", "video-routine", `動画をルーティンに頼めませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 200)}）。サーバーが作ります`));
   const verb = { approve: "承認", reject: "却下", revise: "修正指示" }[action];
   logEvent(a.project_id, "human", "approval", `${verb}: ${a.proposal}${comment ? `（${comment}）` : ""}`);
 

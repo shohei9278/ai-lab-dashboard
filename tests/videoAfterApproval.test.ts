@@ -44,6 +44,11 @@ test("動画だけ頼む: 今の版を入れた開発待ち（済み）の番号
   addDev(p2, "approved");
   assert.equal(await startVideoRoutine(p2, { fetchImpl: fire([], false) }), null);
   assert.deepEqual(db().prepare("SELECT video_routine_at, video_routine_version FROM projects WHERE id = ?").get(p2), { video_routine_at: null, video_routine_version: null });
+  // 承認した版と今の版が違えば頼まない
+  const p3 = addProject(6);
+  addDev(p3, "approved");
+  assert.equal(await startVideoRoutine(p3, { fetchImpl: fire(calls), version: 5 }), null);
+  assert.equal(calls.length, 1);
   // 済んだ開発待ちがなければ頼まない
   assert.equal(await startVideoRoutine(addProject(), { fetchImpl: fire(calls) }), null);
 });

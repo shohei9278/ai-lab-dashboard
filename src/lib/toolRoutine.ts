@@ -112,9 +112,11 @@ export function videoRoutineText(p: { id: number; title: string; lp_version: num
 const lastDevApproval = (projectId: number): ApprovalRow | null =>
   (db().prepare("SELECT * FROM approvals WHERE project_id = ? AND kind = 'dev' AND status = 'approved' ORDER BY id DESC LIMIT 1").get(projectId) as ApprovalRow | undefined) ?? null;
 // 頼めたら起動の URL を返す。頼めない（ルーティンがつながっていない・開発待ちがない・同じ版をもう頼んだ）ときは null（見回りがサーバーで作る。playVideo.ts の prepareVideosBeforePublish）
-export async function startVideoRoutine(projectId: number, opts: { fetchImpl?: Fetch; now?: number } = {}): Promise<string | null> {
+// version: 承認した版（承認から頼むまでの間に版が替わっていたら頼まない。PR の手元のレビューの指摘）
+export async function startVideoRoutine(projectId: number, opts: { fetchImpl?: Fetch; now?: number; version?: number } = {}): Promise<string | null> {
   const p = getProject(projectId);
   if (!p || p.kind !== "tool" || !toolRoutineConfigured()) return null;
+  if (opts.version !== undefined && opts.version !== p.lp_version) return null;
   const dev = lastDevApproval(p.id);
   if (!dev) return null;
   const now = opts.now ?? Date.now();

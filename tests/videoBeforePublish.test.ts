@@ -96,6 +96,8 @@ test("動画の確かめ: 動画がなくても公開を承認でき、あとで
   // カードを開いたときは動画がなく、押す前に動画ができた
   const first = addVideo(id, 3);
   await assert.rejects(decide(ap, "approve", undefined, { publishAt: "ai" }), /動画ができました/);
+  // カードで見た動画が消えた（ない番号）ときも、動画なしの承認にせず断る
+  await assert.rejects(decide(ap, "approve", undefined, { publishAt: "ai", videoId: 999999 }), /動画が替わりました/);
   assert.equal(db().prepare("SELECT status FROM approvals WHERE id = ?").pluck().get(ap), "pending");
   // カードを開いたあとにルーティンの動画が入った（公開に使う動画が替わった）
   const routine = addVideo(id, 3, { source: "routine" });
