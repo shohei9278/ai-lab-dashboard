@@ -221,6 +221,8 @@ export async function acceptRoutineVideo(p: ProjectRow, body: Buffer, meta: Rout
     if (id === null) return { stale: true };
     saved = true;
     if (usable) void import("./playCard").then((m) => m.syncPlayCard(p.id)).catch(() => undefined);
+    // 公開を承認したあとに頼んだ動画なら、確かめてもらうよう知らせる（12/30）
+    if (usable) void import("./playVideo").then((m) => m.videoReadyNotice(p.id)).catch(() => undefined);
     logEvent(p.id, "ai", "play-video", `ツールを作ったルーティンが撮って編集した、遊ぶ様子の動画を入れました（第${meta.version}版・${info.duration.toFixed(1)}秒。「${meta.script.hook}」${usable ? "。新作の初投稿に使います" : result.skipped ? `。AI のコマの確かめを飛ばしたため使いません（${result.skipped}）` : `。確かめで残った問題があるため使いません: ${result.issues.join(" / ").slice(0, 200)}`}）`);
     return { id, check: result, usable };
   } finally {

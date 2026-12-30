@@ -1098,18 +1098,30 @@ export function videoWaitNotice(p: Pick<ProjectRow, "id" | "title" | "lp_version
     ? `公開の時刻になりましたが、${mark}の遊ぶ様子の動画をまだ確かめていないので、公開を待っています。案件の画面の動画で「この動画で公開する」を押すと、次の見回りで公開します`
     : `公開の時刻になりましたが、${mark}の遊ぶ様子の動画がまだないので、公開を待っています（動画を作り、できたら確かめてもらいます）`);
 }
-// 公開を待つ「広がる」の新作で、今の版の使える動画がないものに、サーバーで動画を作る（5分ごとの見回りから。1回に1件）。作り始めた案件の番号を返す
+// 動画ができたら、確かめてもらうよう知らせる（公開を承認したあとに作った動画。1つの版につき1回。12/30）
+export function videoReadyNotice(projectId: number): void {
+  const p = getProject(projectId);
+  if (!p || !needsVideoConfirm(p) || !approvedForPublish(p) || !publishVideo(p.id, p.lp_version) || videoConfirmed(p)) return;
+  noticeOnce(p, "video-ready", (mark) => `${mark}の遊ぶ様子の動画ができました。案件の画面の動画で見て「この動画で公開する」を押すと、予約の時刻に公開します`);
+}
+// 今の版の公開を承認したか（予約がある、または今の版を入れたあとに出た公開の判断待ちを承認した）
+export const approvedForPublish = (p: Pick<ProjectRow, "id" | "publish_at">): boolean => !!p.publish_at || !!db().prepare(
+  `SELECT 1 FROM approvals a WHERE a.project_id = ? AND a.kind = 'publish' AND a.status = 'approved'
+     AND a.created_at >= COALESCE((SELECT MAX(v.created_at) FROM lp_versions v WHERE v.project_id = a.project_id), '')`).get(p.id);
+
+// 公開を承認した「広がる」の新作で、今の版の使える動画がないものに、サーバーで動画を作る（5分ごとの見回りから。1回に1件）。作り始めた案件の番号を返す
+// 12/30 から、承認する前（版ごと）には作らない。承認したらまずルーティンに頼み（toolRoutine.ts の startVideoRoutine）、頼めなかった・1時間たっても届かないときだけ作る
 // make: テストで差し替える
 export function prepareVideosBeforePublish(now = Date.now(), make: (projectId: number) => Promise<unknown> = (id) => makePlayVideo(id)): number[] {
   const s = autoSettings();
   if (s.killSwitch || !s.videoBeforePublish) return [];
   const rows = db().prepare(
     `SELECT * FROM projects p WHERE p.demo = 0 AND p.kind = 'tool' AND p.aim = 'spread' AND p.published_at IS NULL AND p.public_slug IS NULL AND p.stage = 'lp'
-       AND (p.publish_at IS NOT NULL OR EXISTS (SELECT 1 FROM approvals a WHERE a.project_id = p.id AND a.kind = 'publish' AND a.status = 'pending' AND a.created_at <= ?))
+       AND (p.video_routine_version IS NOT p.lp_version OR p.video_routine_at <= ?)
      ORDER BY COALESCE(p.publish_at, '9999'), p.id`,
   ).all(toDbTime(now - VIDEO_ROUTINE_WAIT_MIN * 60_000)) as ProjectRow[];
   for (const p of rows) {
-    if (pending.has(p.id) || buildingNow(p.id) || publishVideo(p.id, p.lp_version)) continue;
+    if (pending.has(p.id) || buildingNow(p.id) || publishVideo(p.id, p.lp_version) || !approvedForPublish(p)) continue;
     // 作り始めた回数で数える（台本や録画で失敗して動画が残らなくても、5分ごとに作り直し続けないように。PR の手元のレビューの指摘）
     const tries = db().prepare("SELECT COUNT(*) FROM events WHERE project_id = ? AND kind = 'play-video' AND message LIKE ?").pluck().get(p.id, `${PREPARE_MARK}第${p.lp_version}版%`) as number;
     if (tries >= VIDEO_SERVER_TRIES) {
@@ -1120,8 +1132,8 @@ export function prepareVideosBeforePublish(now = Date.now(), make: (projectId: n
       noticeOnce(p, "video-fail", (mark) => `予算の自動運転が「節約」のため、${mark}の遊ぶ様子の動画を自動では作りません。案件の画面の「動画を作る」で作ってください（動画を確かめるまで、公開を待ちます）`);
       continue;
     }
-    logEvent(p.id, "system", "play-video", `${PREPARE_MARK}第${p.lp_version}版の遊ぶ様子の動画を作ります（ルーティンの動画がない・確かめに落ちたため。${tries + 1}回目）`);
-    void make(p.id).catch((e) => logEvent(p.id, "system", "play-video-error", `遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
+    logEvent(p.id, "system", "play-video", `${PREPARE_MARK}第${p.lp_version}版の遊ぶ様子の動画を作ります（公開を承認したあと、ルーティンの動画が届かない・確かめに落ちたため。${tries + 1}回目）`);
+    void make(p.id).then(() => videoReadyNotice(p.id), (e) => logEvent(p.id, "system", "play-video-error", `遊ぶ様子の動画を作れませんでした: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`));
     return [p.id];
   }
   return [];

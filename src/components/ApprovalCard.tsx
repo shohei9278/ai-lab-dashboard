@@ -122,8 +122,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
 
   // 時刻を決めて公開するのに、時刻が日本時間に直せないときは、承認を送らない（時刻なしで送ると、すぐ公開になるため。PR #285 の ai-review の指摘）
   const badTime = scheduling && !publishAtJst;
-  // 「広がる」の初めての公開は、動画ができてカードで見るまで承認しない（サーバーも断る。playVideo.ts）
-  const videoMissing = a.kind === "publish" && !!a.publishVideo && !a.publishVideo.video;
+  // 「広がる」の初めての公開: 12/30 から、動画がまだなくても承認できる（承認したあと、ルーティンが今の版の動画を撮る。toolRoutine.ts の startVideoRoutine）
   const send = (decision: "approve" | "reject" | "revise", label: string) =>
     decision === "approve" && badTime ? undefined :
     // その場で AI を呼ぶツールの公開は、カードに出したコードと指示の印も送る（承認を押すまでに変わっていたら、サーバーが承認しない）
@@ -368,7 +367,7 @@ function SimpleApprovalCard({ a }: { a: ApprovalView }) {
         ) : (
           <>
             {!(a.kind === "data" && !a.data?.id) && a.kind !== "dev" && (
-              <ActionButton variant="primary" disabled={!!busy || badTime || videoMissing} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && spreadFirst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
+              <ActionButton variant="primary" disabled={!!busy || badTime} onClick={() => send("approve", publishAtJst ? "公開を予約しています…" : when === "ai" && spreadFirst ? "公開を予約しています…" : when === "ai" && canSchedule ? "AI が公開の時刻を決めています…" : k.busy)}>
                 ✓ {publishAtJst ? `${publishAtJst.replace(/^\d{4}-0?(\d+)-0?(\d+)/, "$1/$2")}に公開する` : when === "ai" && spreadFirst ? `承認して、${SPREAD_PUBLISH_HOUR}時に公開する` : when === "ai" && canSchedule ? "承認して、時刻は AI に任せる" : a.nextWorkOf !== undefined ? "承認して、落ち始めた夜に公開する" : k.approve}
               </ActionButton>
             )}
@@ -712,8 +711,8 @@ function PublishVideoBox({ v, projectId }: { v: NonNullable<ApprovalView["publis
         </>
       ) : (
         <p className="mt-1 text-xs text-ink-2" role="status">
-          {v.making ? "動画を作っています。" : "動画はまだありません。ツールを作ったルーティンが撮るのを待ち、届かなければ自動で作ります。"}
-          できるとここに出るので、見てから承認してください（それまでは承認できません）。<Link href={`/projects/${projectId}`} className="text-accent underline">案件の画面</Link>で、動画の指示を書いたり、自分で作ったりできます。
+          {v.making ? "動画を作っています。" : "動画はまだありません。公開を承認すると、ツールを作ったルーティンが今の版の動画を撮ります（1時間たっても届かなければ、自動で作ります）。"}
+          動画ができたら知らせるので、案件の画面で見て「この動画で公開する」を押してください（押すまでは、予約の時刻になっても公開しません）。<Link href={`/projects/${projectId}`} className="text-accent underline">案件の画面</Link>で、動画の指示を書いたり、自分で作ったりできます。
         </p>
       )}
       {v.note && <p className="mt-2 whitespace-pre-wrap text-xs text-muted">動画の指示: {v.note}</p>}

@@ -79,9 +79,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const events = db().prepare("SELECT at, kind, message FROM events WHERE project_id = ? AND at >= ? ORDER BY id DESC LIMIT 15").all(p.id, a.created_at) as { at: string; kind: string; message: string }[];
     // toolHash: 今の版のツールの HTML のハッシュ（遊ぶ様子の動画を入れるときに、meta に添えて返す。video/route.ts）
     // videoNote: 運営者が書いた動画の指示（見せ場・終わり方。動画を録るときに従う。12/29 に運営者が決めた）
+    // videoRoutineStamp・videoRoutineVersion: 動画だけを頼んだ依頼の印と版（起動の文の「依頼の印」と違えば、別の依頼に置き換わったので終える。12/30 に運営者が決めた）
     const html = p.lp ? (JSON.parse(p.lp) as Lp).tool?.html : undefined;
     // approval.stopped: 運営者が作業を中断した（区切りで終える）。approval.routineStamp: いま頼んでいる依頼の印（起動の文の「依頼の印」と違えば、別の依頼に置き換わったので終える。12/30 に運営者が決めた）
-    return NextResponse.json({ approval: { id: a.id, status: a.status, stopped: !!a.routine_stopped_at, routineStamp: a.routine_at ? Math.floor(atMs(a.routine_at) / 1000) : null }, wants: approvalWants(a.id), project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version, toolHash: html ? toolHashOf(html) : null, videoNote: p.video_note?.trim() || null }, pending, events }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ approval: { id: a.id, status: a.status, stopped: !!a.routine_stopped_at, routineStamp: a.routine_at ? Math.floor(atMs(a.routine_at) / 1000) : null }, wants: approvalWants(a.id), project: { id: p.id, stage: p.stage, lpVersion: p.lp_version, publicVersion: p.public_version, toolHash: html ? toolHashOf(html) : null, videoNote: p.video_note?.trim() || null, videoRoutineStamp: p.video_routine_at ? Math.floor(atMs(p.video_routine_at) / 1000) : null, videoRoutineVersion: p.video_routine_version }, pending, events }, { headers: { "Cache-Control": "no-store" } });
   }
   return new Response("Bad request", { status: 400 });
 }
