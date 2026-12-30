@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { WANT_IMAGES_RULE, generateWantedAssets, parseWantImages, queueWants, routineWants } from "../src/lib/assetImages";
-import { MODEL3D_CREDIT, MODEL3D_GIVE_UP_MS, model3dOf, tripoDownload } from "../src/lib/model3dAssets";
+import { MODEL3D_CREDIT, MODEL3D_GIVE_UP_MS, model3dOf, model3dPrompt, tripoDownload } from "../src/lib/model3dAssets";
 import { toolAssets, toolCredits, toolFiles } from "../src/lib/toolAssets";
 import { devRequestText } from "../src/lib/loop";
 import { miniGlb } from "./fixtures/miniAssets";
@@ -514,6 +514,10 @@ test("見回り: 人型は、生成のあと骨入れを頼み、骨入れの番
   const gen = calls.find((c) => c.url.endsWith("text-to-model"))!;
   assert.match(String(gen.body!.prompt), /^Japanese samurai swordsman in a kimono and hakama\. A single full-body humanoid character standing in a T-pose/);
   assert.match(String(gen.body!.negative_prompt), /weapon/);
+  // 決まりの文を足しても、Tripo の上限（1024 文字）に収める
+  assert.ok(model3dPrompt("x".repeat(2000), true).length <= 1024);
+  assert.ok(model3dPrompt("x".repeat(2000)).length <= 1024);
+  assert.equal(model3dPrompt("x".repeat(500), true).slice(0, 501), `${"x".repeat(500)}.`);
   assert.deepEqual(calls.find((c) => c.url.endsWith("animations/rig"))!.body, { input: "g1", model: "v3.0-20260909", rig_type: "biped", out_format: "glb" });
   assert.deepEqual(calls.find((c) => c.url.endsWith("convert"))!.body, { input: "r2", format: "GLTF", texture_size: 1024, texture_format: "JPEG" });
   const w = wantOf(id);

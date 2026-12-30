@@ -80,10 +80,13 @@ export const tripoConfigured = (): boolean => !!process.env.TRIPO_API_KEY;
 
 // Tripo に送る文（決まりを足す）。1つの物だけ・地面や背景なし・文字なし
 // 人型（骨入れを通す）は、骨を入れやすい T ポーズの全身1人・手に何も持たない（武器や小物はツールの中で手の骨に付ける）
+// Tripo の文の上限（1024 文字）から決まりの文の長さを引いた分まで、頼む側の文を切る（人型の決まりの文は長いので、800 文字では上限を超える。PR の手元のレビューの指摘）
+const TRIPO_PROMPT_LIMIT = 1024;
+const OBJECT_RULE = ". A single standalone object, complete and closed shape, no ground plane, no background scenery, no text, no letters, no logos, no brand names.";
+const RIG_RULE = ". A single full-body humanoid character standing in a T-pose with both arms stretched straight out to the sides and legs slightly apart, holding nothing in the hands, no ground plane, no background scenery, no text, no letters, no logos.";
 export function model3dPrompt(p: string, rig = false): string {
-  return rig
-    ? `${p.slice(0, MODEL3D_PROMPT_MAX)}. A single full-body humanoid character standing in a T-pose with both arms stretched straight out to the sides and legs slightly apart, holding nothing in the hands, no ground plane, no background scenery, no text, no letters, no logos.`
-    : `${p.slice(0, MODEL3D_PROMPT_MAX)}. A single standalone object, complete and closed shape, no ground plane, no background scenery, no text, no letters, no logos, no brand names.`;
+  const rule = rig ? RIG_RULE : OBJECT_RULE;
+  return `${p.slice(0, Math.min(MODEL3D_PROMPT_MAX, TRIPO_PROMPT_LIMIT - rule.length))}${rule}`;
 }
 const NEGATIVE = "multiple objects, ground plane, floor, background, text, letters, logo, watermark, broken mesh, low quality";
 const NEGATIVE_RIG = "multiple characters, weapon, sword, held object, ground plane, floor, background, text, letters, logo, watermark, broken mesh, low quality";
@@ -301,7 +304,11 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
       t = await tripoTask(f, job.conv ?? job.rigTask ?? job.gen!, left(TIMEOUT_MS));
     } catch (e) {
       if (e instanceof TripoTransient && !tooOld()) return back();
-      return halt() ?? fail("failed", msg(e));
+      // 様子を見られずに終えるときも、まだ頼んでいない段の分は数えない（PR の手元のレビューの指摘）
+      const h = halt();
+      if (h) return h;
+      setCost(spent());
+      return fail("failed", msg(e));
     }
     if (t.status === "success") {
       // 様子を見ている間に変わったかもしれないので、変換を頼む前・取る前にも見直す。1回の見回りで待つ長さを過ぎていたら、次の見回りに回す
