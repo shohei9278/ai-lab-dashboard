@@ -4,7 +4,9 @@
 // - 1体 約0.5ドル（生成 0.40 + 変換 0.10）。失敗・取り消しは Tripo 側で引かれない
 // - Tripo で作り終わるまで 1〜2分かかる。1回の見回りでは少し待ち、終わらなければ頼んだ番号を残して、次の見回りで続きを見る（作り直して二重に払わないように）
 // - 人（骨と動き）は、12/26 に「必要になるまで待つ」と決め、12/30 に #130（一人称で剣士と戦う）で要るとなって足した。rig: true の人型だけ、
-//   生成のあと Tripo の自動の骨入れ（二足・78本の骨）を通してから変換する（12/30 の試しで、変換のあとも骨が残り 5.4MB → 1.7MB）。動きはツールのコードで骨を回して作る
+//   生成のあと Tripo の自動の骨入れ（二足）を通してから変換する（12/30 の試しで、変換のあとも骨が残り 5.4MB → 1.7MB）
+//   骨の名前は Mixamo と同じ形（mixamorig:Hips など65本。spec: "mixamo"）にする。人の動きを録った動き（Mixamo など）を、そのまま当てられるように
+//   （12/30。scripts/fbx-to-glb.mts で動きの GLB にして素材に入れる。docs/design-tool-assets-motion-sound.md）
 //   1体 約0.75ドル（生成 0.40 + 骨入れ 0.25 + 変換 0.10）。動物（四足など）は、今はまだ頼まない
 
 import { TOOL_FILE_BYTES_MAX } from "../../lp-site/src/lp/content";
@@ -149,9 +151,9 @@ export async function tripoGenerate(f: typeof fetch, prompt: string, rig = false
   }));
 }
 
-// 人型の骨入れを頼む（二足。出力は骨の入った GLB。変換に、この番号を渡す）
+// 人型の骨入れを頼む（二足。骨の名前は Mixamo と同じ形。出力は骨の入った GLB。変換に、この番号を渡す）
 export async function tripoRig(f: typeof fetch, genTaskId: string): Promise<string> {
-  return taskIdOf(await tripoCall(f, "/animations/rig", { input: genTaskId, model: MODEL3D_RIG_MODEL, rig_type: "biped", out_format: "glb" }));
+  return taskIdOf(await tripoCall(f, "/animations/rig", { input: genTaskId, model: MODEL3D_RIG_MODEL, rig_type: "biped", spec: "mixamo", out_format: "glb" }));
 }
 
 // 小さくする変換（1つの .glb・テクスチャ 1024 の JPEG を中に埋め込む・拡張なし）。人型は、骨入れの番号を渡す（骨は残る）

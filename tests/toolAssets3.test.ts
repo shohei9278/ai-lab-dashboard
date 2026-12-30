@@ -66,7 +66,7 @@ test("3Dモデル・HDR を入れる: 素材だけ・入手先と権利が必須
   assert.deepEqual((await toolVisionImages(id, { fetchImpl: ok, shrink: async (b) => b })).images.map((x) => x.name), ["bg"]);
   // 依頼文に、読み方と入手先を書く
   const t = devRequestText(id, "## 一言で\nコップ", null, true);
-  assert.match(t, /- tri: model\/gltf-binary.* → await window\.labAssets\.file\("tri"\) を THREE_ADDONS\.GLTFLoader の parse で読む（入手先: Poly Haven・CC0）/);
+  assert.match(t, /- tri: model\/gltf-binary.* → await window\.labAssets\.file\("tri"\) を THREE_ADDONS\.GLTFLoader の parse で読む（動き（gltf\.animations）が入っていれば.*?）（入手先: Poly Haven・CC0）/);
   assert.match(t, /- sky: image\/vnd\.radiance.*RGBELoader の parse/);
 });
 

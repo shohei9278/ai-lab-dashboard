@@ -35,7 +35,7 @@ import { getWant, wantsAimed, wantsForIdeas, wantsText, type UserWant } from "./
 import { decideSameSource, parseSameSource, sameSourceGate, sameSourceGroups, sameSourceLine, type SameSourceChoice } from "./sameSource";
 import { GuardError, callClaude, callJson, callJsonWithImages, canSendImages, callLong, claudeModelId, isObj, isStr, lightModelId, type ClaudeContent } from "./ai";
 import { DESIGN_OPTIONS, ICONS, ILLUSTRATION_STYLES, PREVIEW_KINDS, SECTIONS, THEMES, TOOL_DATA_ROWS_MAX, TOOL_DEEP_CODE_MAX, TOOL_HTML_MAX, TOOL_IMAGES_MAX, TOOL_IMAGES_TOTAL_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_RESULTS_MAX, TOOL_RESULT_LEN, isLpCore, normalizeLp, type Lp, type ToolFiles, type ToolImages } from "../../lp-site/src/lp/content";
-import { toolAssets, toolCredits, toolFiles, toolImages, toolVisionImages, visionAssetLabel, type VisionSet } from "./toolAssets";
+import { isAudioType, toolAssets, toolCredits, toolFiles, toolImages, toolVisionImages, visionAssetLabel, type VisionSet } from "./toolAssets";
 import { WANT_IMAGES_RULE, WANT_ROUTINE_MAX, parseWantImages, queueWants, type WantImage } from "./assetImages";
 import { TOOL_STORE_MAX } from "../../lp-site/src/lp/toolStore";
 import { hasResultsTag, takeAiScript, takeMeasureScript, takePageScript, takePlayScript, takeSharedScript, toolResultsOf } from "../../lp-site/src/lp/htmlDom";
@@ -1537,10 +1537,11 @@ function imagesNote(projectId: number, routine = false): string {
   const assets = all.filter((x) => x.kind === "asset");
   const refs = all.filter((x) => x.kind === "ref");
   // 3Dモデル（.glb）・HDR の景色（.hdr）は、await window.labAssets.file("名前") で中身を受け取り、parse で読む（docs/design-tool-assets-3.md）
-  const howToRead = (x: (typeof all)[number]) => (x.kind !== "asset" ? "" : x.type === "model/gltf-binary" ? ` → await window.labAssets.file("${x.name}") を THREE_ADDONS.GLTFLoader の parse で読む` : x.type === "image/vnd.radiance" ? ` → await window.labAssets.file("${x.name}") を THREE_ADDONS.RGBELoader の parse で読み、PMREMGenerator で景色の映り込み（scene.environment）にする` : ` → window.labAssets.images.${x.name}`);
+  // 動きの GLB（人の動きを録った動き。scripts/fbx-to-glb.mts）は、gltf.animations を体に当てる。音は decodeAudioData で読む（12/30。docs/design-tool-assets-motion-sound.md）
+  const howToRead = (x: (typeof all)[number]) => (x.kind !== "asset" ? "" : x.type === "model/gltf-binary" ? ` → await window.labAssets.file("${x.name}") を THREE_ADDONS.GLTFLoader の parse で読む（動き（gltf.animations）が入っていれば、骨の名前が同じ体に new THREE.AnimationMixer(体の scene) で再生できる）` : isAudioType(x.type) ? ` → await window.labAssets.file("${x.name}") を AudioContext の decodeAudioData で読み、AudioBufferSourceNode で鳴らす（録音した音。playbackRate で高さ・速さ、GainNode で強さを変えられる）` : x.type === "image/vnd.radiance" ? ` → await window.labAssets.file("${x.name}") を THREE_ADDONS.RGBELoader の parse で読み、PMREMGenerator で景色の映り込み（scene.environment）にする` : ` → window.labAssets.images.${x.name}`);
   const line = (x: (typeof all)[number]) => `- ${x.name}: ${x.type}・${(x.bytes / 1024).toFixed(0)}KB${howToRead(x)}${x.note ? `（使い道: ${x.note}）` : ""}${x.credit ? `（入手先: ${x.credit}）` : ""}`;
   const none = `なし。画像が要るときは、運営者が開発のカードか案件の画面の「画像を入れる」から、名前を付けて入れる（素材は${TOOL_IMAGES_MAX}枚まで・1枚${TOOL_IMAGE_BYTES_MAX / 1024 / 1024}MBまで・合計${TOOL_IMAGES_TOTAL_MAX / 1024 / 1024}MBまで・PNG・JPEG・WebP）`;
-  const want = routine ? `\n足りない画像（写真のような質感・キャラクターの表情違い・入れる物の絵など）は、開発待ちに \`POST {"want_images": [...]}\` で頼めます（画像AIで作り、素材・見本に入ります。1つの開発待ちで${WANT_ROUTINE_MAX}枚まで・1枚 約25円。形は設計書の images と同じ: name・kind・use・size・transparent・prompt・base）。本物の景色（HDR）や壁・床などの写真の質感は、画像AIでなく Poly Haven（CC0・無料）から取れます（費用はかかりませんが、頼める数の8枚には数えます。\`{"name":"sky","kind":"asset","use":"…","stock":"polyhaven","type":"hdri","query":"night city"}\`。質感の写真は \`"type":"texture"\` と \`"map":"diff"\`（色）/ \`"nor_gl"\`（凹凸）/ \`"rough"\` / \`"ao"\` / \`"arm"\` / \`"disp"\` を1枚ずつ。HDR は \`window.labAssets.file("sky")\` で中身を読む）。立体の作品の主役になる物（積む具材・手に持つ道具など）の3Dモデルは、Tripo で作れます（1体 約78円。頼める数の8枚に数えます。\`{"name":"patty","kind":"asset","use":"…","model3d":true,"size_cm":10,"prompt":"thick grilled beef burger patty with char marks"}\`。prompt は英語でその物1つだけ。人型は \`"rig":true\` を足すと骨入りの体で作れる（1体 約115円。動きはコードで骨を回して作る。書き方は設計書の決まりと同じ）。動物は頼まない。でき上がるまで数分〜15分。\`window.labAssets.file("patty")\` を GLTFLoader の parse で読み、大きさと向き（+X が前）をツールの中でそろえ、作れなかったときの代わりの形も用意する）。返事の wantImages の id の画像が、\`?file=status\` の wants で done になったら、\`?file=assets\` から取ります（同じ名前を前にも頼んでいたら、id で今回の分を見分ける）。作れなかった（failed・skipped）ときは、画像なしで作ります` : "";
+  const want = routine ? `\n足りない画像（写真のような質感・キャラクターの表情違い・入れる物の絵など）は、開発待ちに \`POST {"want_images": [...]}\` で頼めます（画像AIで作り、素材・見本に入ります。1つの開発待ちで${WANT_ROUTINE_MAX}枚まで・1枚 約25円。形は設計書の images と同じ: name・kind・use・size・transparent・prompt・base）。本物の景色（HDR）や壁・床などの写真の質感は、画像AIでなく Poly Haven（CC0・無料）から取れます（費用はかかりませんが、頼める数の8枚には数えます。\`{"name":"sky","kind":"asset","use":"…","stock":"polyhaven","type":"hdri","query":"night city"}\`。質感の写真は \`"type":"texture"\` と \`"map":"diff"\`（色）/ \`"nor_gl"\`（凹凸）/ \`"rough"\` / \`"ao"\` / \`"arm"\` / \`"disp"\` を1枚ずつ。HDR は \`window.labAssets.file("sky")\` で中身を読む）。立体の作品の主役になる物（積む具材・手に持つ道具など）の3Dモデルは、Tripo で作れます（1体 約78円。頼める数の8枚に数えます。\`{"name":"patty","kind":"asset","use":"…","model3d":true,"size_cm":10,"prompt":"thick grilled beef burger patty with char marks"}\`。prompt は英語でその物1つだけ。人型は \`"rig":true\` を足すと骨入りの体で作れる（1体 約115円。骨の名前は Mixamo と同じ形。人の動きを録った動きの GLB を運営者が素材に入れていれば、それを再生し、ない動きはコードで骨を回して作る。書き方は設計書の決まりと同じ）。動物は頼まない。でき上がるまで数分〜15分。\`window.labAssets.file("patty")\` を GLTFLoader の parse で読み、大きさと向き（+X が前）をツールの中でそろえ、作れなかったときの代わりの形も用意する）。返事の wantImages の id の画像が、\`?file=status\` の wants で done になったら、\`?file=assets\` から取ります（同じ名前を前にも頼んでいたら、id で今回の分を見分ける）。作れなかった（failed・skipped）ときは、画像なしで作ります` : "";
   if (!all.length) return `${none}${want}`;
   // 作る側が画像を見ずに作らないように（#116 で、見本の写真を入れたのに、作る側は名前しか知らず、描き方が変わらなかった。12/24）
   const how = routine
@@ -1555,6 +1556,8 @@ ${refs.length ? `### 見本（作る側が見て寄せる目標。公開しな�
 - 画像の URL は window.labAssets.images.名前（公開する版にも、そのときの画像が付く）。fetch では読めない（通信は止めている）ので、<img> か Image で読む
 - canvas・WebGL に描くときは、src より先に crossOrigin = "anonymous" を付けて読む（例: var img = new Image(); img.crossOrigin = "anonymous"; img.src = window.labAssets.images.名前;）。付けないと、描いたあと画像を保存できず、WebGL でも使えない
 - 画像がない・読み込めないときも崩れない作りにする（読み込み中の表示と、読めなかったときの代わりを用意する）
+- 動きの GLB（人の動きを録った動き）は、コードで骨を回した動きより自然に見えるので、あれば先に使う。体を何体も出すときは、体ごとに AnimationMixer を作る。動きどうしは AnimationAction の crossFadeTo でつなぎ、timeScale でスロー・早回しにする（スローの間は mixer.update に渡す時間を縮める）。体の向き（どちらを前とするか）は、読み込んだあとに確かめて合わせる
+- 録音した音（.mp3・.ogg・.wav）があれば、コードで作る音より先に使う。最初のタップ（ユーザーの操作）のあとに AudioContext を作り直すか resume してから鳴らす。同じ音を続けて鳴らすときは、playbackRate と強さを少しずつ変えて、同じ音の繰り返しに聞こえないようにする
 - 画像の座標で触れる場所（当たり範囲）を決めるときは、画面の縦横の比率で切り出す範囲（cover で見える部分）が変わる。細長いスマホ（360×780 ほど）から横長の PC（1280×720 ほど）まで、比率ごとに見える範囲を計算し、どの当たり範囲も見える範囲の中に十分な大きさ（指で押せる 44px 四方以上）で入っているかを確かめる（提案箱 #78。#72 で、同じ座標がスマホでは端に寄って触れにくくなった）
 - 手元で確かめるときは、ai-lab のリポジトリで \`npx tsx scripts/tool-preview.mts <ツールのHTML> --image 名前=ファイル\` を実行すると、公開と同じ枠に入れたページ（data/tool-preview/index.html）ができる。動画の台本の play-check にも、同じ --image を付ける`;
 }
@@ -2247,7 +2250,7 @@ function deepToolNote(data: DeepData | null): string {
   return `${FONT_RULE}
 ${data ? `- データは、人が確かめた一覧が window.labData（配列。${data.rows.length}件）として先に置かれている。コードに書き写さず、window.labData を読んで使う。項目: ${data.spec.fields.map((f) => `${f.key}（${f.label}・${f.kind === "fact" ? "事実" : "遊びのための見立て"}）`).join(" / ")}
 - 見立ての項目は、事実のように見せない（結果の画面に「遊びの見立てです」と分かる一言を入れる）
-` : ""}- 見た目に手をかける: 色・余白・文字の大きさ・動き（CSS のアニメーション）を工夫し、結果の画面を、人に見せたくなる・記憶に残るものにする。効果音を使うなら Web Audio API で作り（ファイルは使えない）、最初は鳴らさず、押したときだけ鳴らす
+` : ""}- 見た目に手をかける: 色・余白・文字の大きさ・動き（CSS のアニメーション）を工夫し、結果の画面を、人に見せたくなる・記憶に残るものにする。効果音を使うなら Web Audio API で作り（ファイルは読み込めない。じっくり案件で素材に録音した音があるときだけ、それを使える）、最初は鳴らさず、押したときだけ鳴らす
 - コードは全体で${TOOL_DEEP_CODE_MAX.toLocaleString("en-US")}文字以内${data ? "（データは含めない）" : ""}。読みやすく、動作の確かなコードにする`;
 }
 type DeepData = { spec: DeepSpec; rows: DeepRow[] };

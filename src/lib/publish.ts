@@ -462,8 +462,8 @@ function syncChannels(p: ProjectRow, views: Row[], events: Row[], conv: Row[]) {
 const BUCKET = "lp-images";
 
 // 画像を保存して、誰でも見られるURLを返す。保存領域がまだ無ければ作る
-// 公開用の置き場に置けるもの（画像と、ツールの3Dモデル・HDR）と、1つの大きさの上限
-const BUCKET_TYPES = ["image/webp", "image/png", "image/jpeg", "model/gltf-binary", "image/vnd.radiance"];
+// 公開用の置き場に置けるもの（画像と、ツールの3Dモデル・HDR・音）と、1つの大きさの上限
+const BUCKET_TYPES = ["image/webp", "image/png", "image/jpeg", "model/gltf-binary", "image/vnd.radiance", "audio/mpeg", "audio/ogg", "audio/wav"];
 const BUCKET_BYTES = 8 * 1024 * 1024;
 export async function uploadImage(path: string, bytes: Buffer, contentType: string): Promise<string> {
   if (!publishingConfigured()) throw new Error("Supabase の設定がないため、画像を保存できません");
@@ -474,7 +474,7 @@ export async function uploadImage(path: string, bytes: Buffer, contentType: stri
     if (made.error && !/already exists/i.test(made.error.message)) throw new Error(`画像の保存場所を作れませんでした: ${made.error.message}`);
     ({ error } = await client.storage.from(BUCKET).upload(path, bytes, { contentType, upsert: true }));
   }
-  // 3Dモデル・HDR（12/25。docs/design-tool-assets-3.md）は、前に作った置き場の決まり（画像だけ・5MB まで）で断られる。決まりを広げて1回だけ置き直す
+  // 3Dモデル・HDR（12/25。docs/design-tool-assets-3.md）・音（12/30）は、前に作った置き場の決まり（画像だけ・5MB まで など）で断られる。決まりを広げて1回だけ置き直す
   if (error && /mime|not supported|exceed|too large|payload/i.test(error.message) && BUCKET_TYPES.includes(contentType)) {
     const upd = await client.storage.updateBucket(BUCKET, { public: true, fileSizeLimit: BUCKET_BYTES, allowedMimeTypes: BUCKET_TYPES });
     if (!upd.error) ({ error } = await client.storage.from(BUCKET).upload(path, bytes, { contentType, upsert: true }));

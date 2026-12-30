@@ -21,7 +21,7 @@ const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)}MB`;
 const KINDS: ToolAssetKind[] = ["asset", "ref"];
 const MAX: Record<ToolAssetKind, { count: number; bytes: number }> = { asset: { count: TOOL_IMAGES_MAX, bytes: TOOL_IMAGE_BYTES_MAX }, ref: { count: TOOL_REFS_MAX, bytes: TOOL_REF_BYTES_MAX } };
 const KIND_NOTE: Record<ToolAssetKind, string> = {
-  asset: "ツールの中で使う画像・3Dモデル（.glb）・HDR の景色（.hdr）（公開します）。画像は window.labAssets.images.名前、3Dモデル・HDR は await window.labAssets.file(\"名前\") で読めます",
+  asset: "ツールの中で使う画像・3Dモデル（.glb。動きだけの .glb も）・HDR の景色（.hdr）・音（.mp3・.ogg・.wav）（公開します）。画像は window.labAssets.images.名前、3Dモデル・HDR・音は await window.labAssets.file(\"名前\") で読めます",
   ref: "見た目の目標にする画像（公開しません）。作る側が見て、遊んでいる画面と見比べて寄せます",
 };
 
@@ -65,7 +65,7 @@ export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounde
                 <li key={a.name} className="flex max-w-full items-center gap-2 rounded-lg border border-line p-1.5 pr-2">
                   <a href={src(a)} target="_blank" rel="noreferrer" className="shrink-0">
                     {a.file3d
-                      ? <span className="flex h-12 w-12 items-center justify-center rounded bg-surface-2 text-[10px] text-muted">{/\.hdr$/.test(a.url) ? "HDR" : "3D"}</span>
+                      ? <span className="flex h-12 w-12 items-center justify-center rounded bg-surface-2 text-[10px] text-muted">{/\.hdr$/.test(a.url) ? "HDR" : /\.(mp3|ogg|wav)$/.test(a.url) ? "音" : "3D"}</span>
                       : (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img src={src(a)} alt="" className="h-12 w-12 rounded object-cover" />
@@ -143,7 +143,7 @@ export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounde
             value={credit}
             onChange={(e) => setCredit(e.target.value)}
             maxLength={TOOL_CREDIT_MAX}
-            placeholder="入手先と権利（3Dモデル・HDR は必須。例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）"
+            placeholder="入手先と権利（3Dモデル・HDR・音は必須。例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）"
             aria-label="入手先と権利"
             className="min-w-0 flex-1 basis-full rounded-lg border border-line bg-surface px-2 py-1.5"
           />
@@ -151,17 +151,17 @@ export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounde
             {same ? "差し替える" : "画像を入れる"}
             <input
               type="file"
-              accept={kind === "asset" ? "image/png,image/jpeg,image/webp,.glb,.hdr" : "image/png,image/jpeg,image/webp"}
+              accept={kind === "asset" ? "image/png,image/jpeg,image/webp,.glb,.hdr,.mp3,.ogg,.wav" : "image/png,image/jpeg,image/webp"}
               className="hidden"
               disabled={!valid || full || !!busy}
               onChange={async (e) => {
                 const f = e.target.files?.[0];
                 e.target.value = "";
                 if (!f) return;
-                const is3d = /\.(glb|hdr)$/i.test(f.name);
+                const is3d = /\.(glb|hdr|mp3|ogg|wav)$/i.test(f.name);
                 const limit = is3d ? TOOL_FILE_BYTES_MAX : MAX[kind].bytes;
-                if (f.size > limit) { setMsg(`大きすぎます（${mb(f.size)}。${is3d ? "3Dモデル・HDR" : TOOL_ASSET_KIND_LABEL[kind]}は${limit / 1024 / 1024}MB まで）`); return; }
-                if (is3d && !credit.trim()) { setMsg("3Dモデル・HDR は、入手先と権利を書いてから入れてください"); return; }
+                if (f.size > limit) { setMsg(`大きすぎます（${mb(f.size)}。${is3d ? "3Dモデル・HDR・音" : TOOL_ASSET_KIND_LABEL[kind]}は${limit / 1024 / 1024}MB まで）`); return; }
+                if (is3d && !credit.trim()) { setMsg("3Dモデル・HDR・音は、入手先と権利を書いてから入れてください"); return; }
                 const data = await new Promise<string>((ok, ng) => {
                   const r = new FileReader();
                   r.onload = () => ok(String(r.result).replace(/^data:[^,]*,/, ""));
