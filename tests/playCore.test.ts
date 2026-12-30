@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { readFileSync } from "node:fs";
-import { PLAY_CORE_DESIGN, REPEAT_SCORE, devDesignPrompt, getProject } from "../src/lib/loop";
+import { FEEL_RULE, PLAY_CORE_DESIGN, REPEAT_SCORE, devDesignPrompt, getProject } from "../src/lib/loop";
 
 // 遊びの芯（12/25 に運営者が決めた。伸びたブラウザのゲーム3作の作りを調べた。docs/research-hit-games.md）
 
@@ -11,7 +11,7 @@ const add = (aim: string, kind = "tool") => Number(db().prepare(
   "INSERT INTO projects (title, target, problem, solution, hypothesis, ai_reason, stage, model_id, kind, deep, aim) VALUES ('氷', 't', 'p', 's', 'h', 'r', 'lp', 'claude', ?, 1, ?)",
 ).run(kind, aim).lastInsertRowid);
 
-test("遊びの芯: 必ず書くのは型ごとの楽しさ・失敗のオチ・回ごとの変化。数の決まり・予告・手ごたえ・段・日付のお題は、題材に合うときだけ使う道具（12/27 に運営者が決めた）", () => {
+test("遊びの芯: 必ず書くのは型ごとの楽しさ・失敗のオチ・回ごとの変化。数の決まり・予告・段・日付のお題は、題材に合うときだけ使う道具（12/27 に運営者が決めた。手ごたえは 12/30 に気持ちよさの決まりへ移した）", () => {
   assert.match(PLAY_CORE_DESIGN, /^ゲーム（遊んで結果が出るもの）なら/);
   assert.match(PLAY_CORE_DESIGN, /面白さは題材との掛け合わせで決まるので、下の「必ず書く」に挙げたもののほかは/);
   const [must, tools] = PLAY_CORE_DESIGN.split("題材に合うときだけ使う道具");
@@ -28,7 +28,8 @@ test("遊びの芯: 必ず書くのは型ごとの楽しさ・失敗のオチ・
   assert.match(tools, /全部入れなくてよい。題材の面白さを曲げてまで入れない/);
   assert.match(tools, /一言で言える数の決まり/);
   assert.match(tools, /来る前に見せる（予告の線・影・音）/);
-  assert.match(tools, /結果が決まるまでの待ちは早送りにする/);
+  assert.doesNotMatch(tools, /手ごたえ/);
+  assert.match(FEEL_RULE, /結果が決まるまでの待ちは早送りにする（運試しの期待の時間は別）/);
   assert.match(tools, /段と、段の名前/);
   assert.match(tools, /日付からお題を決めて、毎日だれでも同じお題にする/);
   assert.doesNotMatch(must, /数の決まり|予告の線|段の名前/);
@@ -47,10 +48,11 @@ test("くり返しの変化: 設計書に回ごとに変わるものを書かせ
   assert.match(readFileSync(new URL("../src/lib/designRoutine.ts", import.meta.url), "utf8"), /続けて遊んで、回ごとに変わるもの（条件・お題・注文・出てくる物）があるか/);
 });
 
-test("遊びの芯は、「広がる」のツールの設計書にだけ渡す（売りの瞬間の決まりの中、形の名前の決まりの前）", () => {
+test("遊びの芯は、「広がる」のツールの設計書にだけ渡す（売りの瞬間の決まりの中、気持ちよさの決まりの前）", () => {
   const spread = devDesignPrompt(getProject(add("spread"))!).system;
   assert.ok(spread.includes(PLAY_CORE_DESIGN));
-  assert.ok(spread.indexOf(PLAY_CORE_DESIGN) < spread.indexOf("名前や説明が、スロット・ガチャ・くじなどの遊びの形を名乗るなら"));
+  assert.ok(spread.includes(FEEL_RULE));
+  assert.ok(spread.indexOf(PLAY_CORE_DESIGN) < spread.indexOf(FEEL_RULE));
   assert.ok(!devDesignPrompt(getProject(add("useful"))!).system.includes(PLAY_CORE_DESIGN));
   assert.ok(!devDesignPrompt(getProject(add("return"))!).system.includes(PLAY_CORE_DESIGN));
 });

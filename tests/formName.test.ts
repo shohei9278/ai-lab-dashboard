@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { db } from "../src/lib/db";
 import { checkLook, HERO_GAP, HERO_MIN, lookGaps, parseLook, type Look, type LookDeps } from "../src/lib/lookCheck";
 import { LOOK_SCORES } from "../src/lib/lookScores";
-import { BIG_THING_RULE, FORM_NAME_DESIGN, FORM_NAME_SCORE, getProject, MOMENT_TEXT_CHECK, SHARE_VOICE_IDEA, SHARE_VOICE_SCORE, SPOT_DESIGN, SPOT_SCORE } from "../src/lib/loop";
+import { FEEL_RULE, FORM_NAME_SCORE, getProject, MOMENT_TEXT_CHECK, SHARE_VOICE_IDEA, SHARE_VOICE_SCORE, SPOT_DESIGN, SPOT_SCORE } from "../src/lib/loop";
 
 // 遊びの形の名前（スロット・ガチャなど）だけを借りた案を見る（12/12 に運営者が決めた。#97 はレバーを引くたびに文が1枚出るだけだった）
 
@@ -18,20 +18,22 @@ test("採点: 形の名前を名乗る案は、その形ならではの気持ち
   assert.match(src, /別の言い回しに書き換えて並べるだけ。12\/12 に運営者が決めた）\n- \$\{FORM_NAME_SCORE\}\n/);
 });
 
-test("設計書: 形を名乗るなら、その形の気持ちよさを売りの瞬間に入れさせる", () => {
-  assert.match(FORM_NAME_DESIGN, /売りの瞬間（moment）に入れる。ボタンを押すと文が1つ出るだけにしない$/);
+test("設計書: 形を名乗るなら、その形の気持ちよさを見せさせる（12/30 から気持ちよさの決まりの3に入れた）", () => {
+  assert.match(FEEL_RULE, /遊びの形を名乗るなら、その形ならではの気持ちよさ（回っている間の期待・止まる瞬間・揃い・引く前に見える当たりの珍しさ）を見せ、ボタンを押すと文が1つ出るだけにしない/);
   const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   const rule = src.slice(src.indexOf("const momentRule = () =>"), src.indexOf("export const REF_DESIGN_NOTE"));
-  assert.match(rule, /\$\{FORM_NAME_DESIGN\}\n(\$\{SPOT_DESIGN\}\n)?使えるライブラリ/);
+  assert.match(rule, /\$\{PLAY_CORE_DESIGN\}\n\$\{FEEL_RULE\}\n\$\{SPOT_DESIGN\}\n使えるライブラリ/);
 });
 
 test("設計書: 文や数字が売りなら、その出し方を確かめに入れ、大きく置いたものは売りでなくても見た目に手をかける（文を大きくさせない）", () => {
   assert.match(MOMENT_TEXT_CHECK, /場面のどこに・どの順番で・どの間で出るかを、checks の1つ以上にする（文を大きくする必要はない/);
-  assert.match(BIG_THING_RULE, /売りでなくても見た目に手をかける（平らな図形・線だけの絵のままにしない/);
-  assert.match(BIG_THING_RULE, /文が売りでも、大きく置いた絵を簡単にする理由にしない$/);
+  assert.match(FEEL_RULE, /売りでなくても平らな図形・線だけの絵のままにしない/);
+  assert.match(FEEL_RULE, /文が売りでも、大きく置いた絵を簡単にする理由にしない）$/);
+  // 文や数字だけが売りの作品も、大きく置く物は守る
+  assert.match(FEEL_RULE, /文や数字だけが売りの作品は、5 の大きく置く物だけ守ればよい/);
   const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   const rule = src.slice(src.indexOf("const momentRule = () =>"), src.indexOf("export const REF_DESIGN_NOTE"));
-  assert.match(rule, /見えるもので書く）。\$\{MOMENT_TEXT_CHECK\}\n\$\{BIG_THING_RULE\}\n/);
+  assert.match(rule, /見えるもので書く）。\$\{MOMENT_TEXT_CHECK\}\n/);
   assert.match(rule, /文・当たった驚き・データだけが売りで、立体や物理が売りの瞬間に要らないなら、使わずにその分を中身にかける（文と見た目の両方を売りにしてもよい。そのときは、見た目に要る作り方を、文を理由に下げない）/);
 });
 
@@ -58,7 +60,7 @@ test("見た目の確かめ: いちばん大きく見えるものの作り込み
     const gaps = await checkLook(getProject(id)!, 1, { images: async () => [Buffer.from([0xff, 0xd8])], refs: async () => ({ kind: "level" as const, images: [] }), call: (async (o: { system: string }) => { sys = o.system; return ans(1); }) as unknown as LookDeps["call"] });
     assert.deepEqual(gaps, [HERO_GAP]);
     assert.match(sys, /hero: 遊んでいる途中のコマで、背景・空・地面を除いて、画面の中でいちばん大きく見えるもの（主役かどうかは問わず、見かけの大きさで選ぶ。途中で大きく出る景品・道具なども含む）の作り込み/);
-    assert.match(BIG_THING_RULE, /開いてすぐの画面と、遊んでいる途中の両方で、大きく見えるもの/);
+    assert.match(FEEL_RULE, /開いてすぐの画面と遊んでいる途中の両方で、大きく見えるもの/);
     assert.match(sys, /"hero":1,"medium":"3d","style":"real"\}$/); // 表現と作風も答えさせる（12/27）
     const msg = (db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'look-check' ORDER BY id DESC LIMIT 1").get(id) as { message: string }).message;
     assert.match(msg, /いちばん大きく見えるものの作り込み 1\/3。足りない所があります/);
@@ -77,7 +79,7 @@ test("見抜く・選ぶ遊び: 採点で迷う所があるかを見て、一目
   const src = readFileSync(new URL("../src/lib/loop.ts", import.meta.url), "utf8");
   assert.match(src, /- \$\{FORM_NAME_SCORE\}\n- \$\{SPOT_SCORE\}\n/);
   const rule = src.slice(src.indexOf("const momentRule = () =>"), src.indexOf("export const REF_DESIGN_NOTE"));
-  assert.match(rule, /\$\{FORM_NAME_DESIGN\}\n\$\{SPOT_DESIGN\}\n使えるライブラリ/);
+  assert.match(rule, /\$\{FEEL_RULE\}\n\$\{SPOT_DESIGN\}\n使えるライブラリ/);
 });
 
 test("「広がる」: 結果・オチは、遊んだ人や紹介する人が一言でツッコめる・言い表せるかを、案出しと採点の「人に見せたくなる」に足す（12/29 に運営者が決めた。新しい物差しは増やさない）", () => {
