@@ -6,7 +6,7 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { launch } from "../src/lib/freePage";
 import { checkLook, lookGaps, lookGuide, looksBeforePublish, momentOf, momentText, parseLook, parseMoment, type Look, type LookDeps, type Moment } from "../src/lib/lookCheck";
 import { LOOK_SCORES } from "../src/lib/lookScores";
-import { decide, getProject, lastDevDesign, requestRevision, saveDevRequest, writeDevDesign } from "../src/lib/loop";
+import { decide, getProject, lastDevDesign, requestRevision, reviseDevInstruction, saveDevRequest, writeDevDesign } from "../src/lib/loop";
 import { playFrames, savePlayScript } from "../src/lib/playVideo";
 import { heldToRoutine, lookReturned, lookToRoutine } from "../src/lib/toolRoutine";
 import type { Lp } from "../lp-site/src/lp/content";
@@ -93,7 +93,9 @@ test("設計書: 「広がる」のツールだけ、売りの瞬間・使える
     assert.equal(lastDevDesign(redo), "## やらないこと\n3D表示");
     await decide(pendingId(), "revise", "破片を増やす");
     assert.match(sent, /前の設計書:[^"]*立体で割る/);
-    assert.equal(last().instruction, "3D で作り直す");
+    // 直す指示は、運営者の指示を先頭に、前の直す指示を後ろに残す（12/30。前は前の指示だけを引き継ぎ、運営者の指示が作る側に渡らなかった）
+    assert.equal(last().instruction, reviseDevInstruction("3D で作り直す", "破片を増やす"));
+    assert.match(last().instruction, /^運営者の指示[\s\S]*破片を増やす[\s\S]*3D で作り直す$/);
     // 見送った設計書では、作り直したとみなさない
     await decide(pendingId(), "reject");
     assert.equal(looksBeforePublish(P(redo)), false);
