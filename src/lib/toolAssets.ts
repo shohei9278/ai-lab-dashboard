@@ -65,6 +65,15 @@ function isMp3Frame(b: Buffer, at: number): boolean {
 
 // WAV の拡張形式の SubFormat（GUID）のうち、形式の番号（先頭2バイト）より後ろ。PCM・小数で同じ
 const WAV_GUID_TAIL = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]);
+// MP3 の区切り（レイヤー III）の長さ（バイト）。isMp3Frame で確かめた頭にだけ使う
+const MP3_KBPS = { v1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], v2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160] };
+const MP3_HZ = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] } as Record<number, number[]>;
+function mp3FrameLength(b: Buffer, at: number): number {
+  const ver = (b[at + 1] >> 3) & 3, rate = b[at + 2] >> 4, freq = (b[at + 2] >> 2) & 3, pad = (b[at + 2] >> 1) & 1;
+  const kbps = (ver === 3 ? MP3_KBPS.v1 : MP3_KBPS.v2)[rate], hz = MP3_HZ[ver][freq];
+  return Math.floor(((ver === 3 ? 144 : 72) * kbps * 1000) / hz) + pad;
+}
+
 // 音の中身が、ブラウザで読めそうか（decodeAudioData に渡す前の、形の確かめ）。読めなければ理由
 export function audioProblem(b: Buffer, type: AudioType): string | null {
   if (b.length < 64) return "音のファイルが短すぎます（中身がほとんどありません）";
@@ -116,7 +125,9 @@ export function audioProblem(b: Buffer, type: AudioType): string | null {
     const end = Math.min(b.length - 4, at + 4096);
     while (at <= end && !isMp3Frame(b, at)) at++;
   }
-  return isMp3Frame(b, at) ? null : "MP3 の音の区切り（フレーム）が見つかりません";
+  if (!isMp3Frame(b, at)) return "MP3 の音の区切り（フレーム）が見つかりません";
+  // 最初の区切りが、まるごとファイルに収まること（PR の手元のレビューの指摘）
+  return at + mp3FrameLength(b, at) <= b.length ? null : "MP3 の最初の区切り（フレーム）が途中で切れています";
 }
 
 // ファイルの素材（3Dモデル・HDR・音）の中身の確かめ。読めなければ理由

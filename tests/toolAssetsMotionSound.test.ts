@@ -61,6 +61,9 @@ test("音の形: MP3・Ogg・WAV を先頭で見分け、読めない中身は�
   assert.equal(audioProblem(mp3(), "audio/mpeg"), null);
   assert.equal(audioProblem(mp3(true), "audio/mpeg"), null);
   assert.match(audioProblem(Buffer.concat([Buffer.from("ID3"), Buffer.from([4, 0, 0, 0, 0, 0, 0]), Buffer.alloc(100)]), "audio/mpeg")!, /フレーム/);
+  // 最初の区切り（128kbps・44.1kHz なら 417 バイト）が途中で切れている
+  assert.match(audioProblem(mp3().subarray(0, 300), "audio/mpeg")!, /途中で切れて/);
+  assert.equal(audioProblem(mp3().subarray(0, 417), "audio/mpeg"), null);
   assert.equal(audioProblem(wav(), "audio/wav"), null);
   assert.equal(audioProblem(wav(3), "audio/wav"), null);
   assert.match(audioProblem(wav(85), "audio/wav")!, /PCM/);
