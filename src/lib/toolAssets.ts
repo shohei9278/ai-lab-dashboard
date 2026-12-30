@@ -67,9 +67,17 @@ function isMp3Frame(b: Buffer, at: number): boolean {
 export function audioProblem(b: Buffer, type: AudioType): string | null {
   if (b.length < 64) return "音のファイルが短すぎます（中身がほとんどありません）";
   if (type === "audio/ogg") {
-    // 最初のページに、Vorbis か Opus の見出しがあること
-    const first = b.subarray(0, Math.min(b.length, 200)).toString("latin1");
-    return first.includes("vorbis") || first.includes("OpusHead") ? null : "Ogg の中身が Vorbis・Opus の音ではありません";
+    // 最初のページの区切りの表から、最初の包み（パケット）の長さを出し、その先頭が Vorbis か Opus の見出しであること
+    if (b.length < 28 || b[4] !== 0) return "Ogg の見出しが読めません";
+    const segs = b[26], start = 27 + segs;
+    if (!segs || start > b.length) return "Ogg の最初のページが途中で切れています";
+    let len = 0;
+    for (let i = 0; i < segs; i++) { len += b[27 + i]; if (b[27 + i] < 255) break; }
+    if (start + len > b.length) return "Ogg の最初の包みが途中で切れています";
+    const pk = b.subarray(start, start + len);
+    const vorbis = pk.length >= 30 && pk[0] === 1 && pk.subarray(1, 7).toString("latin1") === "vorbis";
+    const opus = pk.length >= 19 && pk.subarray(0, 8).toString("latin1") === "OpusHead";
+    return vorbis || opus ? null : "Ogg の中身が Vorbis・Opus の音ではありません";
   }
   if (type === "audio/wav") {
     // RIFF の区切りを順に読み、fmt（PCM か小数の形式）と data があること
@@ -81,7 +89,12 @@ export function audioProblem(b: Buffer, type: AudioType): string | null {
         const f = b.readUInt16LE(at + 8);
         if (f !== 1 && f !== 3 && f !== 0xfffe) return "WAV の形式が、PCM・小数（float）ではありません（圧縮した WAV は読めないことがあります）";
         fmt = true;
-      } else if (id === "data") { data = true; break; }
+      } else if (id === "data") {
+        // 音の中身があり、書かれた長さがファイルに収まること（空・途中で切れた WAV は読めない。PR の手元のレビューの指摘）
+        if (len === 0) return "WAV の音（data）が空です";
+        if (at + 8 + len > b.length) return "WAV の音（data）が途中で切れています";
+        data = true; break;
+      }
       at += 8 + len + (len % 2);
     }
     return fmt && data ? null : "WAV の中に、形式（fmt）か音（data）の区切りがありません";

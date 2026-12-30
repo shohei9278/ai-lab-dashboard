@@ -60,14 +60,17 @@ function inPage(o: PageIn): Promise<PageOut> {
           const missing = bones.filter((b) => !sByName.has(b.name)).map((b) => b.name);
           if (pairs.length < 10) throw new Error(`${f.name}: 骨の名前が体とほとんど合いません（合ったのは${pairs.length}本）。体は Mixamo の骨の名前で骨入れしたものを使ってください`);
           const mixer = new T.AnimationMixer(src);
-          mixer.clipAction(clip).play();
-          const n = Math.max(2, Math.round(clip.duration * o.fps) + 1);
+          // 1回だけ再生し、終わりの時刻で止める（繰り返しのままだと、終わりの時刻で先頭の姿勢に戻る。PR の手元のレビューの指摘）
+          const act = mixer.clipAction(clip);
+          act.setLoop(T.LoopOnce, 1); act.clampWhenFinished = true; act.play();
+          // 最後のコマは、必ず動きの終わりの時刻にする
+          const n = Math.max(2, Math.ceil(clip.duration * o.fps) + 1);
           const times = new Float32Array(n);
           const q = new Map(pairs.map(([b]) => [b, new Float32Array(n * 4)]));
           const hp = new Float32Array(n * 3);
           const tw = new T.Quaternion(), pw = new T.Quaternion(), d = new T.Vector3(), inv = new T.Matrix4();
           for (let i = 0; i < n; i++) {
-            const t = Math.min(clip.duration, i / o.fps);
+            const t = i === n - 1 ? clip.duration : Math.min(clip.duration, i / o.fps);
             times[i] = t;
             mixer.setTime(t);
             src.updateMatrixWorld(true);

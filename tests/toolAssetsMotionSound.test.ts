@@ -33,7 +33,12 @@ const wav = (format = 1, withData = true) => {
   const head = Buffer.alloc(8); head.write("RIFF", 0, "latin1"); head.writeUInt32LE(body.length, 4);
   return Buffer.concat([head, body]);
 };
-const ogg = (codec = "\u0001vorbis") => Buffer.concat([Buffer.from("OggS", "latin1"), Buffer.alloc(24), Buffer.from(codec, "latin1"), Buffer.alloc(80)]);
+// 最初のページ（見出し27バイト・区切りの表1つ）に、見出しの包みを1つ入れた Ogg
+const ogg = (codec = "\u0001vorbis", size = 30) => {
+  const head = Buffer.alloc(28); head.write("OggS", 0, "latin1"); head[26] = 1; head[27] = size;
+  const pk = Buffer.concat([Buffer.from(codec, "latin1"), Buffer.alloc(Math.max(0, size - codec.length))]);
+  return Buffer.concat([head, pk, Buffer.alloc(40)]);
+};
 
 test("音の形: MP3・Ogg・WAV を先頭で見分け、読めない中身は理由を返す", () => {
   assert.equal(sniffAsset(mp3()), "audio/mpeg");
@@ -50,9 +55,18 @@ test("音の形: MP3・Ogg・WAV を先頭で見分け、読めない中身は�
   assert.equal(audioProblem(wav(3), "audio/wav"), null);
   assert.match(audioProblem(wav(85), "audio/wav")!, /PCM/);
   assert.match(audioProblem(wav(1, false), "audio/wav")!, /data/);
+  // data の中身が空・途中で切れている
+  const empty = wav(); empty.writeUInt32LE(0, empty.length - 68);
+  assert.match(audioProblem(empty, "audio/wav")!, /空です/);
+  assert.match(audioProblem(wav().subarray(0, wav().length - 10), "audio/wav")!, /途中で切れて/);
   assert.equal(audioProblem(ogg(), "audio/ogg"), null);
   assert.equal(audioProblem(ogg("OpusHead"), "audio/ogg"), null);
   assert.match(audioProblem(ogg("theora"), "audio/ogg")!, /Vorbis・Opus/);
+  // 見出しの包みが短い・途中で切れている
+  assert.match(audioProblem(ogg("\u0001vorbis", 10), "audio/ogg")!, /Vorbis・Opus/);
+  assert.match(audioProblem(ogg("\u0001vorbis", 200).subarray(0, 100), "audio/ogg")!, /途中で切れて/);
+  // 先頭付近に文字があるだけでは通さない（包みの外）
+  assert.match(audioProblem(Buffer.concat([Buffer.from("OggS\0", "latin1"), Buffer.alloc(21), Buffer.from([1, 4]), Buffer.from("abcd"), Buffer.from("OpusHead"), Buffer.alloc(60)]), "audio/ogg")!, /Vorbis・Opus/);
   assert.match(audioProblem(Buffer.from("OggS"), "audio/ogg")!, /短すぎ/);
 });
 
