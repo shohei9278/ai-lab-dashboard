@@ -23,11 +23,16 @@ export type AssetSource = "human" | "ai" | "stock" | "model3d";
 // credit: 入手先と権利の表示（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）。紹介ページに出す
 export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null; source: AssetSource; prompt: string | null; credit: string | null };
 
-const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "model/gltf-binary": "glb", "image/vnd.radiance": "hdr" } as const;
+const EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "model/gltf-binary": "glb", "image/vnd.radiance": "hdr", "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav" } as const;
 type ImageType = "image/png" | "image/jpeg" | "image/webp";
 // 3Dモデル（.glb）と HDR の景色（.hdr）。素材としてだけ入れられる（12/25。docs/design-tool-assets-3.md）
-type FileType = "model/gltf-binary" | "image/vnd.radiance";
-export const isFileType = (t: string): t is FileType => t === "model/gltf-binary" || t === "image/vnd.radiance";
+// 音（.mp3・.ogg・.wav。録音した効果音。12/30 に足した。docs/design-tool-assets-motion-sound.md）も、同じくファイルとして読む
+type AudioType = "audio/mpeg" | "audio/ogg" | "audio/wav";
+type FileType = "model/gltf-binary" | "image/vnd.radiance" | AudioType;
+export const isAudioType = (t: string): t is AudioType => t === "audio/mpeg" || t === "audio/ogg" || t === "audio/wav";
+export const isFileType = (t: string): t is FileType => t === "model/gltf-binary" || t === "image/vnd.radiance" || isAudioType(t);
+// 画面・理由の文で使う、ファイルの素材の呼び名
+export const FILE_ASSET_LABEL = "3Dモデル・HDR・音";
 export type AssetType = ImageType | FileType;
 
 // 中身の先頭のバイトから、画像の種類を決める（名前や申告された種類は信じない）
@@ -38,14 +43,96 @@ export function sniffImage(b: Buffer): ImageType | null {
   return null;
 }
 
-// 中身の先頭から、画像・3Dモデル・HDR のどれかを決める
+// 中身の先頭から、画像・3Dモデル・HDR・音のどれかを決める
 export function sniffAsset(b: Buffer): AssetType | null {
   const img = sniffImage(b);
   if (img) return img;
   if (b.length >= 20 && b.subarray(0, 4).toString("latin1") === "glTF") return "model/gltf-binary";
   const head = b.subarray(0, 12).toString("latin1");
   if (head.startsWith("#?RADIANCE") || head.startsWith("#?RGBE")) return "image/vnd.radiance";
+  if (head.startsWith("OggS")) return "audio/ogg";
+  if (b.length >= 12 && head.startsWith("RIFF") && head.slice(8, 12) === "WAVE") return "audio/wav";
+  if (head.startsWith("ID3") || isMp3Frame(b, 0)) return "audio/mpeg";
   return null;
+}
+
+// MP3 の区切り（フレーム）の頭か（同期の11ビット・MPEG の版・レイヤー III・ビットレートと周波数が決まりの範囲）
+function isMp3Frame(b: Buffer, at: number): boolean {
+  if (at + 4 > b.length || b[at] !== 0xff || (b[at + 1] & 0xe0) !== 0xe0) return false;
+  const ver = (b[at + 1] >> 3) & 3, layer = (b[at + 1] >> 1) & 3, rate = b[at + 2] >> 4, freq = (b[at + 2] >> 2) & 3;
+  return ver !== 1 && layer === 1 && rate !== 0 && rate !== 15 && freq !== 3;
+}
+
+// WAV の拡張形式の SubFormat（GUID）のうち、形式の番号（先頭2バイト）より後ろ。PCM・小数で同じ
+const WAV_GUID_TAIL = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]);
+// MP3 の区切り（レイヤー III）の長さ（バイト）。isMp3Frame で確かめた頭にだけ使う
+const MP3_KBPS = { v1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], v2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160] };
+const MP3_HZ = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] } as Record<number, number[]>;
+function mp3FrameLength(b: Buffer, at: number): number {
+  const ver = (b[at + 1] >> 3) & 3, rate = b[at + 2] >> 4, freq = (b[at + 2] >> 2) & 3, pad = (b[at + 2] >> 1) & 1;
+  const kbps = (ver === 3 ? MP3_KBPS.v1 : MP3_KBPS.v2)[rate], hz = MP3_HZ[ver][freq];
+  return Math.floor(((ver === 3 ? 144 : 72) * kbps * 1000) / hz) + pad;
+}
+
+// 音の中身が、ブラウザで読めそうか（decodeAudioData に渡す前の、形の確かめ）。読めなければ理由
+export function audioProblem(b: Buffer, type: AudioType): string | null {
+  if (b.length < 64) return "音のファイルが短すぎます（中身がほとんどありません）";
+  if (type === "audio/ogg") {
+    // 最初のページの区切りの表から、最初の包み（パケット）の長さを出し、その先頭が Vorbis か Opus の見出しであること
+    if (b.length < 28 || b[4] !== 0) return "Ogg の見出しが読めません";
+    const segs = b[26], start = 27 + segs;
+    if (!segs || start > b.length) return "Ogg の最初のページが途中で切れています";
+    let len = 0;
+    for (let i = 0; i < segs; i++) { len += b[27 + i]; if (b[27 + i] < 255) break; }
+    if (start + len > b.length) return "Ogg の最初の包みが途中で切れています";
+    const pk = b.subarray(start, start + len);
+    const vorbis = pk.length >= 30 && pk[0] === 1 && pk.subarray(1, 7).toString("latin1") === "vorbis";
+    const opus = pk.length >= 19 && pk.subarray(0, 8).toString("latin1") === "OpusHead";
+    return vorbis || opus ? null : "Ogg の中身が Vorbis・Opus の音ではありません";
+  }
+  if (type === "audio/wav") {
+    // RIFF の区切りを順に読み、fmt（PCM か小数の形式）と data があること
+    let at = 12, fmt = false, data = false;
+    while (at + 8 <= b.length) {
+      const id = b.subarray(at, at + 4).toString("latin1"), len = b.readUInt32LE(at + 4);
+      if (id === "fmt ") {
+        if (len < 16 || at + 8 + 16 > b.length) return "WAV の形式（fmt）が読めません";
+        const f = b.readUInt16LE(at + 8);
+        if (f !== 1 && f !== 3 && f !== 0xfffe) return "WAV の形式が、PCM・小数（float）ではありません（圧縮した WAV は読めないことがあります）";
+        // 拡張形式（0xfffe）は、拡張部の SubFormat（GUID）で PCM か小数かを見る（PR の手元のレビューの指摘）
+        if (f === 0xfffe) {
+          if (len < 40 || at + 8 + 40 > b.length) return "WAV の拡張形式の見出しが途中で切れています";
+          const sub = b.readUInt16LE(at + 8 + 24), rest = b.subarray(at + 8 + 26, at + 8 + 40);
+          if ((sub !== 1 && sub !== 3) || !rest.equals(WAV_GUID_TAIL)) return "WAV の形式が、PCM・小数（float）ではありません（圧縮した WAV は読めないことがあります）";
+        }
+        fmt = true;
+      } else if (id === "data") {
+        // 音の中身があり、書かれた長さがファイルに収まること（空・途中で切れた WAV は読めない。PR の手元のレビューの指摘）
+        if (len === 0) return "WAV の音（data）が空です";
+        if (at + 8 + len > b.length) return "WAV の音（data）が途中で切れています";
+        data = true; break;
+      }
+      at += 8 + len + (len % 2);
+    }
+    return fmt && data ? null : "WAV の中に、形式（fmt）か音（data）の区切りがありません";
+  }
+  // MP3: ID3 の見出しがあれば、その後ろがフレームの頭であること
+  let at = 0;
+  if (b.subarray(0, 3).toString("latin1") === "ID3") {
+    if (b.length < 10) return "MP3 の見出し（ID3）が途中で切れています";
+    at = 10 + ((b[6] & 0x7f) << 21 | (b[7] & 0x7f) << 14 | (b[8] & 0x7f) << 7 | (b[9] & 0x7f)) + (b[5] & 0x10 ? 10 : 0);
+    // 見出しのあとに空きを入れる書き出しもあるので、少し先まで探す
+    const end = Math.min(b.length - 4, at + 4096);
+    while (at <= end && !isMp3Frame(b, at)) at++;
+  }
+  if (!isMp3Frame(b, at)) return "MP3 の音の区切り（フレーム）が見つかりません";
+  // 最初の区切りが、まるごとファイルに収まること（PR の手元のレビューの指摘）
+  return at + mp3FrameLength(b, at) <= b.length ? null : "MP3 の最初の区切り（フレーム）が途中で切れています";
+}
+
+// ファイルの素材（3Dモデル・HDR・音）の中身の確かめ。読めなければ理由
+export function fileProblem(b: Buffer, type: FileType): string | null {
+  return type === "model/gltf-binary" ? glbProblem(b) : type === "image/vnd.radiance" ? hdrProblem(b) : audioProblem(b, type);
 }
 
 // GLB の中身が、ツールで読めるか（版2・1つのファイルの中に全部が入っている）。読めなければ理由
@@ -216,7 +303,7 @@ export function assetNoteOf(v: unknown): string | null {
 // 入れられるかを、今の一覧で確かめる（入れられなければ理由。同じ名前は差し替えなので、数に入れない）
 function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes" | "type">[], name: string, kind: ToolAssetKind, bytes: number, type?: string): string | null {
   const others = rows.filter((r) => r.name !== name && r.kind === kind);
-  if (type && isFileType(type) && others.filter((r) => isFileType(r.type)).length >= TOOL_FILES_MAX) return `3Dモデル・HDR は${TOOL_FILES_MAX}つまでです（いらないものを外してから入れてください）`;
+  if (type && isFileType(type) && others.filter((r) => isFileType(r.type)).length >= TOOL_FILES_MAX) return `${FILE_ASSET_LABEL}は合わせて${TOOL_FILES_MAX}つまでです（いらないものを外してから入れてください）`;
   if (kind === "ref") return others.length >= TOOL_REFS_MAX ? `見本は${TOOL_REFS_MAX}枚までです（いらないものを外してから入れてください）` : null;
   if (others.length >= TOOL_IMAGES_MAX) return `素材は${TOOL_IMAGES_MAX}枚までです（いらないものを外してから入れてください）`;
   const total = others.reduce((s, r) => s + r.bytes, 0) + bytes;
@@ -228,7 +315,7 @@ function capacityError(rows: Pick<ToolAsset, "name" | "kind" | "bytes" | "type">
 // source・prompt: 画像AIで作った画像を入れるとき（assetImages.ts）。経過の書き手も AI にする
 // guard: 一覧に書く直前（トランザクションの中）に確かめること。false なら書かずに AssetGuardError を投げる（画像AIで作った画像を、終わった開発待ちに入れないため）
 export class AssetGuardError extends Error {}
-// credit: 入手先と権利の1行。3Dモデル・HDR は必ず書く（外の素材の場所から持ってくるので。docs/design-tool-assets-3.md）
+// credit: 入手先と権利の1行。3Dモデル・HDR・音は必ず書く（外の素材の場所から持ってくるので。docs/design-tool-assets-3.md）
 export async function addToolAsset(projectId: number, name: string, base64: string, opts: { kind?: unknown; note?: unknown; credit?: unknown; source?: AssetSource; prompt?: string | null; guard?: () => boolean } = {}): Promise<ToolAsset> {
   if (opts.kind !== undefined && opts.kind !== "asset" && opts.kind !== "ref") throw new Error("画像の種類は、素材（asset）か見本（ref）にしてください");
   const kind: ToolAssetKind = opts.kind === "ref" ? "ref" : "asset";
@@ -243,13 +330,13 @@ export async function addToolAsset(projectId: number, name: string, base64: stri
   // 形式が分からないものは、画像の大きさの上限を超えていれば、大きすぎるとして断る（前と同じ理由を返す）
   const imgMax = kind === "ref" ? TOOL_REF_BYTES_MAX : TOOL_IMAGE_BYTES_MAX;
   if (!type && bytes.length > imgMax) throw new Error(`大きすぎます（${MB(bytes.length)}。${TOOL_ASSET_KIND_LABEL[kind]}は${imgMax / 1024 / 1024}MB まで）`);
-  if (!type) throw new Error("PNG・JPEG・WebP の画像か、3Dモデル（.glb）・HDR の景色（.hdr）だけ入れられます");
+  if (!type) throw new Error("PNG・JPEG・WebP の画像か、3Dモデル（.glb）・HDR の景色（.hdr）・音（.mp3・.ogg・.wav）だけ入れられます");
   const file3d = isFileType(type);
-  if (file3d && kind === "ref") throw new Error("3Dモデル・HDR は、素材として入れてください（見本にはできません）");
-  if (file3d && !credit) throw new Error("3Dモデル・HDR は、入手先と権利を書いてください（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）");
+  if (file3d && kind === "ref") throw new Error(`${FILE_ASSET_LABEL}は、素材として入れてください（見本にはできません）`);
+  if (file3d && !credit) throw new Error(`${FILE_ASSET_LABEL}は、入手先と権利を書いてください（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）`);
   const max = file3d ? TOOL_FILE_BYTES_MAX : kind === "ref" ? TOOL_REF_BYTES_MAX : TOOL_IMAGE_BYTES_MAX;
-  if (bytes.length > max) throw new Error(`大きすぎます（${MB(bytes.length)}。${file3d ? "3Dモデル・HDR" : TOOL_ASSET_KIND_LABEL[kind]}は${max / 1024 / 1024}MB まで）`);
-  const why = type === "model/gltf-binary" ? glbProblem(bytes) : type === "image/vnd.radiance" ? hdrProblem(bytes) : null;
+  if (bytes.length > max) throw new Error(`大きすぎます（${MB(bytes.length)}。${file3d ? FILE_ASSET_LABEL : TOOL_ASSET_KIND_LABEL[kind]}は${max / 1024 / 1024}MB まで）`);
+  const why = file3d ? fileProblem(bytes, type) : null;
   if (why) throw new Error(why);
   const full = capacityError(toolAssets(projectId), name, kind, bytes.length, type);
   if (full) throw new Error(full);

@@ -1,8 +1,8 @@
 // 手元で確かめるスクリプト（play-check・tool-preview）の、画像（素材）の指定を読む
 // --image 名前=ファイル を、公開と同じ window.labAssets.images の形（名前 → URL）にする。手元では画像そのもの（data: の URL）を渡す
-// --file 名前=ファイル（3Dモデル .glb・HDR の景色 .hdr）を、window.labAssets.file(名前) で読める形にする（12/25。docs/design-tool-assets-3.md）
+// --file 名前=ファイル（3Dモデル .glb・HDR の景色 .hdr・音 .mp3/.ogg/.wav）を、window.labAssets.file(名前) で読める形にする（12/25。docs/design-tool-assets-3.md。音は 12/30）
 import fs from "node:fs";
-import { glbProblem, hdrProblem, sniffAsset, sniffImage } from "../src/lib/toolAssets";
+import { FILE_ASSET_LABEL, fileProblem, isFileType, sniffAsset, sniffImage } from "../src/lib/toolAssets";
 import { TOOL_FILES_MAX, TOOL_FILE_BYTES_MAX, TOOL_IMAGES_MAX, TOOL_IMAGE_BYTES_MAX, TOOL_IMAGE_NAME, type ToolFiles, type ToolImages } from "../lp-site/src/lp/content";
 
 export function parseArgs(argv: string[]): { positional: string[]; images: ToolImages | undefined; files: ToolFiles | undefined } {
@@ -18,8 +18,8 @@ export function parseArgs(argv: string[]): { positional: string[]; images: ToolI
       const bytes = fs.readFileSync(file);
       if (bytes.length > TOOL_FILE_BYTES_MAX) throw new Error(`${file} が大きすぎます（${TOOL_FILE_BYTES_MAX / 1024 / 1024}MB まで。本番でも入れられません）`);
       const type = sniffAsset(bytes);
-      if (type !== "model/gltf-binary" && type !== "image/vnd.radiance") throw new Error(`${file} は 3Dモデル（.glb）・HDR（.hdr）ではありません`);
-      const why = type === "model/gltf-binary" ? glbProblem(bytes) : hdrProblem(bytes);
+      if (!type || !isFileType(type)) throw new Error(`${file} は 3Dモデル（.glb）・HDR（.hdr）・音（.mp3・.ogg・.wav）ではありません`);
+      const why = fileProblem(bytes, type);
       if (why) throw new Error(`${file}: ${why}`);
       files[name] = `data:application/octet-stream;base64,${bytes.toString("base64")}`;
       continue;
@@ -36,6 +36,6 @@ export function parseArgs(argv: string[]): { positional: string[]; images: ToolI
     images[name] = `data:${type};base64,${bytes.toString("base64")}`;
   }
   if (Object.keys(images).length > TOOL_IMAGES_MAX) throw new Error(`画像は${TOOL_IMAGES_MAX}枚までです`);
-  if (Object.keys(files).length > TOOL_FILES_MAX) throw new Error(`3Dモデル・HDR は${TOOL_FILES_MAX}つまでです`);
+  if (Object.keys(files).length > TOOL_FILES_MAX) throw new Error(`${FILE_ASSET_LABEL}は合わせて${TOOL_FILES_MAX}つまでです`);
   return { positional, images: Object.keys(images).length ? images : undefined, files: Object.keys(files).length ? files : undefined };
 }

@@ -111,19 +111,19 @@ export const TOOL_IMAGES_MAX = 16;
 export const TOOL_IMAGE_BYTES_MAX = 2 * 1024 * 1024;
 // 素材の合計（遊ぶ人が開いたときの読み込みを重くしないため。ダッシュボードが入れるときに確かめる）。12/25 に3Dモデル・HDR を足すので 8MB から 16MB にした（docs/design-tool-assets-3.md）
 export const TOOL_IMAGES_TOTAL_MAX = 16 * 1024 * 1024;
-// 3Dモデル（.glb）と HDR の景色（.hdr）。1つ 6MB まで。数は素材の枠（TOOL_IMAGES_MAX）に入れて数える
+// 3Dモデル（.glb）と HDR の景色（.hdr）と音（.mp3・.ogg・.wav。12/30 に足した）。1つ 6MB まで。数は素材の枠（TOOL_IMAGES_MAX）に入れて数える
 export const TOOL_FILE_BYTES_MAX = 6 * 1024 * 1024;
 export const TOOL_FILES_MAX = 8;
 // 入手先と権利の表示（1つの素材に1行。紹介ページに出す）
 export const TOOL_CREDIT_MAX = 120;
 export type ToolFiles = Record<string, string>;
-// 3Dモデル・HDR の一覧として正しいものだけを返す（名前の形・https の URL で .glb か .hdr で終わる・数の上限）
+// 3Dモデル・HDR・音の一覧として正しいものだけを返す（名前の形・https の URL で .glb・.hdr・.mp3・.ogg・.wav で終わる・数の上限）
 // allowData: 中身そのもの（data: の URL）も受け付ける（手元で確かめるときだけ）
 export function toolFilesOf(v: unknown, allowData = false): ToolFiles | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const e = Object.entries(v as Record<string, unknown>);
   if (!e.length || e.length > TOOL_FILES_MAX) return undefined;
-  const okUrl = (u: unknown) => typeof u === "string" && (/^https:\/\/[^\s"'<>?#]+\.(glb|hdr)$/.test(u) || (allowData && /^data:application\/octet-stream;base64,[A-Za-z0-9+/=]+$/.test(u)));
+  const okUrl = (u: unknown) => typeof u === "string" && (/^https:\/\/[^\s"'<>?#]+\.(glb|hdr|mp3|ogg|wav)$/.test(u) || (allowData && /^data:application\/octet-stream;base64,[A-Za-z0-9+/=]+$/.test(u)));
   if (!e.every(([k, u]) => TOOL_IMAGE_NAME.test(k) && okUrl(u))) return undefined;
   return Object.fromEntries(e) as ToolFiles;
 }

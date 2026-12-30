@@ -496,7 +496,8 @@ test("要る画像: rig: true の人型は、骨入りの体として読み、�
   const got = parseWantImages([SWORDSMAN, { ...PATTY, rig: "yes" }]);
   assert.deepEqual(got.map((w) => [w.name, w.model3d]), [["swordsman", { sizeCm: 175, rig: true }], ["patty", { sizeCm: 10 }]]);
   assert.match(WANT_IMAGES_RULE, /"rig":true/);
-  assert.match(WANT_IMAGES_RULE, /R_Hand/);
+  assert.match(WANT_IMAGES_RULE, /mixamorigRightHand/);
+  assert.match(WANT_IMAGES_RULE, /動きの GLB/);
   assert.match(WANT_IMAGES_RULE, /T ポーズ/);
   assert.doesNotMatch(WANT_IMAGES_RULE, /人・動物・キャラクター（骨と動きの要るもの）は頼まない/);
 });
@@ -518,7 +519,7 @@ test("見回り: 人型は、生成のあと骨入れを頼み、骨入れの番
   assert.ok(model3dPrompt("x".repeat(2000), true).length <= 1024);
   assert.ok(model3dPrompt("x".repeat(2000)).length <= 1024);
   assert.equal(model3dPrompt("x".repeat(500), true).slice(0, 501), `${"x".repeat(500)}.`);
-  assert.deepEqual(calls.find((c) => c.url.endsWith("animations/rig"))!.body, { input: "g1", model: "v3.0-20260909", rig_type: "biped", out_format: "glb" });
+  assert.deepEqual(calls.find((c) => c.url.endsWith("animations/rig"))!.body, { input: "g1", model: "v3.0-20260909", rig_type: "biped", spec: "mixamo", out_format: "glb" });
   assert.deepEqual(calls.find((c) => c.url.endsWith("convert"))!.body, { input: "r2", format: "GLTF", texture_size: 1024, texture_format: "JPEG" });
   const w = wantOf(id);
   assert.equal(w.status, "done");

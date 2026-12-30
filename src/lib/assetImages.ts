@@ -60,11 +60,11 @@ images（要る画像。なければ空の配列）: 写真のような質感・
 - ツールでは await window.labAssets.file("name") を THREE_ADDONS.GLTFLoader の parse で読む。大きさと向き（Tripo の出す向きは +X が前）は、読み込んだあとにツールの中でそろえる（Box3 で測って、決めた大きさに縮める・中心を合わせる）
 - 作れなかった・読めなかったときの代わり（コードで組んだ簡単な形）を必ず用意する
 例: {"name":"patty","kind":"asset","use":"主役の具材。焼き目のあるパティ","model3d":true,"size_cm":10,"prompt":"thick grilled beef burger patty with char marks, juicy, realistic"}
-人（人型）の3Dモデルは、rig: true を足すと、骨（二足・78本）の入った体で作れる（1体 約115円。生成のあと骨入れを通す）。コードで筒や箱をつないだ人形より、ずっと人らしい形になる（#130 で、コードで組んだ剣士がロボットのように見えた）。動く人・戦う相手・踊る人など、人の形と動きが見せ場になる作品で使う
+人（人型）の3Dモデルは、rig: true を足すと、骨（二足・65本。名前は Mixamo と同じ形）の入った体で作れる（1体 約115円。生成のあと骨入れを通す）。コードで筒や箱をつないだ人形より、ずっと人らしい形になる（#130 で、コードで組んだ剣士がロボットのように見えた）。動く人・戦う相手・踊る人など、人の形と動きが見せ場になる作品で使う
 - 頼むのは体1つ。T ポーズ（両腕を横にまっすぐ伸ばす）の全身1人で、手に何も持たせない（決まりの文はダッシュボードが足す）。prompt には見た目（服・髪・体つき）だけを書く。武器・帽子・鎧などの持ち物は、別の3Dモデル（rig なし）かコードで作り、ツールの中で骨に付ける
 - 相手を何人も出すときも、体は1つで足りることが多い。持ち物・服の色・大きさ・動きで別の相手に見せる
-- 動きはツールのコードで骨を回して作る（用意された動きの再生はしない）。読み込んだ体の中から、名前で骨を探す（gltf.scene.traverse で isBone のもの）。主な骨: Hip・Waist・Spine01・Spine02・NeckTwist01・Head・L_Clavicle/R_Clavicle・L_Upperarm/R_Upperarm・L_Forearm/R_Forearm・L_Hand/R_Hand・L_Thigh/R_Thigh・L_Calf/R_Calf・L_Foot/R_Foot。回すときは、読み込んだときの向き（quaternion）を控え、そこに回転を掛けて決める（関節ごとに少しずつ遅らせると自然に動く）
-- 持ち物は、手の骨の子にする（R_Hand.add(刀)）。同じ体を何体も同時に出すときは、同じ中身を GLTFLoader の parse でもう一度読んで別々に作る（SkeletonUtils は使えない）
+- 素材に、人の動きを録った動きの GLB（体と同じ骨の名前。運営者が Mixamo などから入れる）があれば、それを再生するのがいちばん自然に動く（読み方は素材の一覧の説明を見る）。動きの GLB がない動き・つなぎは、ツールのコードで骨を回して作る。読み込んだ体の中から、名前で骨を探す（gltf.scene.traverse で isBone のもの。GLTFLoader は名前の「:」を消すので、mixamorig:Hips は mixamorigHips になる）。主な骨: mixamorigHips・Spine・Spine1・Spine2・Neck・Head・LeftShoulder/RightShoulder・LeftArm/RightArm・LeftForeArm/RightForeArm・LeftHand/RightHand・LeftUpLeg/RightUpLeg・LeftLeg/RightLeg・LeftFoot/RightFoot（どれも mixamorig を前に付ける。指の骨もある）。回すときは、読み込んだときの向き（quaternion）を控え、そこに回転を掛けて決める（関節ごとに少しずつ遅らせると自然に動く）
+- 持ち物は、手の骨の子にする（mixamorigRightHand.add(刀)）。同じ体を何体も同時に出すときは、同じ中身を GLTFLoader の parse でもう一度読んで別々に作る（SkeletonUtils は使えない）
 例: {"name":"swordsman","kind":"asset","use":"相手の剣士の体（骨入り）。刀と笠は別に付ける","model3d":true,"rig":true,"size_cm":175,"prompt":"Japanese samurai swordsman in a kimono with wide hanging sleeves and wide pleated hakama trousers, hair tied in a topknot, lean athletic build"}
 実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない`;
 
