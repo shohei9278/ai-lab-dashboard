@@ -405,13 +405,13 @@ test("レビューの指摘（PR #560 の4回目）: 変換は残りが足りな
     await generateWantedAssets({ fetchImpl: t1.f, sleep: noWait });
     assert.equal(wantOf(id).status, "done");
     assert.deepEqual(t1.created(), ["generation/text-to-model", "models/convert"]);
-    // 知らない様子のまま30分たったら、額を残して終える
+    // 知らない様子のまま30分たったら、頼んだ段（生成）までの額にして終える（まだ頼んでいない変換の分は数えない。12/30）
     const later = Date.now() + MODEL3D_GIVE_UP_MS + 60_000;
     queueWants(id, null, parseWantImages([{ ...PATTY, name: "bun" }]), "design");
     await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["mystery"] }).f, sleep: noWait, model3dWaitMs: 0 });
     await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["mystery"] }).f, sleep: noWait, now: () => later });
     assert.equal(wantOf(id).status, "failed");
-    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.5);
+    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.4);
   }, { model3dPerProject: 30, model3dPerDay: 100 });
   // 頼んだあとにキーが外れたら、Tripo を呼ばずに作らなかったとする（変換の前なので、生成の分だけ）
   const t2 = fakeTripo({ gen: ["running"] });
@@ -551,6 +551,24 @@ test("見回り: 人型の骨入れが banned で終わったら、生成と骨�
   await withTripo(async () => {
     queueWants(id, null, parseWantImages([SWORDSMAN]), "design");
     await generateWantedAssets({ fetchImpl: f, sleep: noWait, draw: async () => { throw new Error("画像AIは呼ばない"); } });
+  });
+  assert.equal(wantOf(id).status, "failed");
+  assert.deepEqual(callsOf(id).map((c) => c.cost_usd), [0.65]);
+});
+
+test("見回り: 人型の骨入れが知らない様子のまま30分たったら、生成と骨入れの分だけ数えて打ち切る", async () => {
+  clearWants();
+  const id = addProject();
+  let t = Date.parse("2026-12-30T00:00:00Z");
+  const { f } = fakeTripo({ gen: ["success"], rig: ["mystery"] });
+  await withTripo(async () => {
+    queueWants(id, null, parseWantImages([SWORDSMAN]), "design");
+    // 時計は呼ばれるたびに1秒進める（止めたままだと、締め切りまで様子を見続けて終わらない）
+    const clock = () => (t += 1_000);
+    await generateWantedAssets({ fetchImpl: f, sleep: noWait, model3dWaitMs: 60_000, now: clock });
+    assert.equal(wantOf(id).status, "waiting");
+    t += MODEL3D_GIVE_UP_MS + 60_000;
+    await generateWantedAssets({ fetchImpl: f, sleep: noWait, model3dWaitMs: 60_000, now: clock });
   });
   assert.equal(wantOf(id).status, "failed");
   assert.deepEqual(callsOf(id).map((c) => c.cost_usd), [0.65]);

@@ -379,8 +379,9 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     if (tooOld()) {
       const h = halt();
       if (h) return h;
-      // 生成が queued・running のまま打ち切るときは、変換を頼んでいないので、生成の分だけにする。知らない様子のときは額を残す（PR #560 の ai-review の指摘）
-      if (!job.conv && TRIPO_RUNNING.has(t.status)) setCost(spent());
+      // 打ち切るときは、頼んだ段までの額にする（生成が queued・running のままなら生成の分だけ。PR #560 の ai-review の指摘）
+      // 様子が分からなくても、まだ頼んでいない段の分は数えない（頼んだ段は、引かれたかが分からないので数える。PR の手元のレビューの指摘）
+      setCost(spent());
       return fail("failed", `${MODEL3D_GIVE_UP_MS / 60_000}分たっても、Tripo で作り終わりませんでした`);
     }
     if (now() + POLL_MS > deadline) return back();
