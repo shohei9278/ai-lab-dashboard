@@ -1498,6 +1498,16 @@ export function saveDevRequest(projectId: number, design: string, idea: IdeaRevi
   })();
 }
 
+// 開発待ちへの修正の指示（設計書を書き直す）のあと、ツールを作る側に渡す直す指示。運営者の指示を先頭に置き、前の直しの指示は、ぶつからない所だけ残す
+// 前は前の開発待ちの直す指示をそのまま引き継いでいて、運営者の指示は設計書の書き直しにだけ使われていた。#130 で、前の指示がチェックの直し
+// （「遊びの中身・ルール・操作を変えない」の縛り付き）だったため、ツールを作るルーティンは結果の画面だけ直し、運営者が頼んだ見た目・動き・音・難しさが変わらなかった（12/30 に運営者が見つけた）
+export function reviseDevInstruction(prev: string | null | undefined, comment: string | undefined): string | undefined {
+  const c = comment?.trim();
+  if (!c) return prev ?? undefined;
+  const head = `運営者の指示で、設計書を書き直しました。新しい設計書どおりに作り、次の運営者の指示を必ず満たしてください（今のツールがあれば、その動きや遊びの中身を変えてよい）:\n${c}`;
+  return prev?.trim() ? `${head}\n\n前の直しの指示（運営者の指示や新しい設計書とぶつかる所は、運営者の指示を先にする。「遊びの中身・ルール・操作を変えない」などの縛りは外す）:\n${prev}` : head;
+}
+
 // 開発待ちにする。最初に作るとき・設計を直す指示のときは、AIが設計書を書く（直すときは、前の設計書と直す指示を渡す）
 // instruction: 公開した版を直すときの指示（改善・修正の指示）。comment: 運営者が設計書を直すよう指示したとき
 // card: 開発待ちのカードから直すときの、そのカードの設計書（まだ作っていない設計書なので、今の版のものではなく、これを直す）
@@ -4365,7 +4375,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     // 設計書の書き直しに失敗したら、元の開発待ちに戻す（消えると、HTMLを入れることも、もう一度指示することもできなくなる）
     if (action === "revise") {
       const card = JSON.parse(a.payload ?? "{}") as { instruction?: string | null; design?: string };
-      return requestDev(pid, card.instruction ?? undefined, comment, card.design).catch((e) => {
+      return requestDev(pid, reviseDevInstruction(card.instruction, comment), comment, card.design).catch((e) => {
         db().prepare("UPDATE approvals SET status = 'pending', comment = NULL, decided_at = NULL WHERE id = ?").run(approvalId);
         logEvent(pid, "system", "dev-error", "設計書の書き直しに失敗したため、元の開発待ちに戻しました（もう一度指示するか、HTMLを入れられます）");
         throw e;
