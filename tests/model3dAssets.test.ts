@@ -265,7 +265,7 @@ test("レビューの指摘（PR #560）: 様子を見ている間の変化・�
     assert.equal(wantOf(id).status, "done");
     // use がなくても、大きさの目安は注記に残す
     assert.equal(toolAssets(id).find((a) => a.name === "cheese")!.note, "実物で約10cm");
-    // 知らない様子は、額を残したまま待つ。banned は引かれたものとして額を残して終える
+    // 知らない様子は、額を残したまま待つ。banned は、その段（生成）は引かれたものとして数えて終える（まだ頼んでいない変換の分は数えない。12/30）
     queueWants(id, null, parseWantImages([{ ...PATTY, name: "onion" }]), "design");
     await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["mystery"] }).f, sleep: noWait, model3dWaitMs: 0 });
     assert.equal(wantOf(id).status, "waiting");
@@ -274,7 +274,7 @@ test("レビューの指摘（PR #560）: 様子を見ている間の変化・�
     queueWants(id, null, parseWantImages([{ ...PATTY, name: "pickle" }]), "design");
     await generateWantedAssets({ fetchImpl: fakeTripo({ gen: ["banned"] }).f, sleep: noWait });
     assert.equal(wantOf(id).status, "failed");
-    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.5);
+    assert.equal(callsOf(id).at(-1)!.cost_usd, 0.4);
     // 頼んだときの混み合い（429）は、次の見回りで頼み直す
     const before = callsOf(id).length;
     const t4 = fakeTripo({ createStatus: [429] });
@@ -538,4 +538,16 @@ test("見回り: 人型の骨入れが Tripo で失敗したら、生成の分�
   assert.equal(w.status, "failed");
   assert.match(w.error ?? "", /骨入れ: failed/);
   assert.deepEqual(callsOf(id).map((c) => c.cost_usd), [0.4]);
+});
+
+test("見回り: 人型の骨入れが banned で終わったら、生成と骨入れの分を数え、頼んでいない変換の分は数えない", async () => {
+  clearWants();
+  const id = addProject();
+  const { f } = fakeTripo({ gen: ["success"], rig: ["banned"] });
+  await withTripo(async () => {
+    queueWants(id, null, parseWantImages([SWORDSMAN]), "design");
+    await generateWantedAssets({ fetchImpl: f, sleep: noWait, draw: async () => { throw new Error("画像AIは呼ばない"); } });
+  });
+  assert.equal(wantOf(id).status, "failed");
+  assert.deepEqual(callsOf(id).map((c) => c.cost_usd), [0.65]);
 });

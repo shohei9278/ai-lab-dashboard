@@ -364,7 +364,8 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
       return fail("failed", `Tripo で作れませんでした（${stageName()}: ${t.status}）`);
     }
     if (TRIPO_PAID_END.has(t.status)) {
-      // 引かれたかが分からないので、額はそのまま残す
+      // 終わった段は引かれたかが分からないので数える。まだ頼んでいない段（骨入れ・変換）の分は数えない（PR の手元のレビューの指摘）
+      setCost(spent());
       return fail("failed", `Tripo で作れませんでした（${stageName()}: ${t.status}）`);
     }
     // queued・running と、知らない様子（unknown など）は、もう少し待つ（額は残したまま。30分で打ち切る）
