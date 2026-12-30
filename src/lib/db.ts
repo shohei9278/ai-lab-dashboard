@@ -1269,6 +1269,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["projects", "relaunched_at", "TEXT"], // 出し直しが終わった日時（UTC。投稿して判定を数え直した・見送った・作れなかった）
   ["projects", "core_own_at", "TEXT"], // 運営者がシリーズの作品の「芯を分けた」日時（UTC）。あれば元の当たりの芯を引き継がず、元の作品が落ち始めるのも待たない（hitSeries.ts の coreRoot・holdParentOf。12/27）
   ["tool_checks", "ai_checked", "TEXT"], // JSON（AIのチェックが確かめて問題がなかったこと。修正指示ごとにたどった結果 など。提案箱 #297。前からある行は空）
+  ["projects", "video_routine_at", "TEXT"], // 公開を承認したあと、遊ぶ様子の動画だけをルーティンに頼んだ日時（頼んだ版は video_routine_version。12/30 に運営者が決めた。toolRoutine.ts の startVideoRoutine）
+  ["projects", "video_routine_version", "INTEGER"],
   ["projects", "video_note", "TEXT"], // 運営者が書いた、遊ぶ様子の動画の指示（見せ場・終わり方）。動画を録るルーティン・サーバーの台本の AI に渡す（12/29 に運営者が決めた。playVideo.ts）
   ["play_videos", "confirmed_at", "TEXT"], // 運営者が「この動画で公開する」と確かめた時刻（「広がる」の初めての公開は、確かめた動画がないと公開しない。12/29 に運営者が決めた。playVideo.ts）
 ];
@@ -1772,6 +1774,8 @@ export type ProjectRow = {
   genre: string | null;
   brief: string | null; // 運営者が書いた企画（ownerBrief.ts）
   video_note: string | null; // 運営者が書いた、遊ぶ様子の動画の指示（見せ場・終わり方。playVideo.ts）
+  video_routine_at: string | null; // 公開を承認したあと、動画だけをルーティンに頼んだ日時（toolRoutine.ts の startVideoRoutine）
+  video_routine_version: number | null; // そのとき頼んだ版
   guest_hidden: number; // 1: 来訪者に見せない（guestHidden.ts）
   missing_since: string | null; missing_done_at: string | null; // 仕組み待ちを数え始めた日時・全部できて人の作業待ちに移した日時（missingWait.ts）
   missing: string | null; // 足りない仕組み（JSON。あれば仕組み待ち。missingWait.ts）

@@ -82,13 +82,21 @@ test("動画の確かめ: 今の版の、確かめを通った動画だけ確か
   assert.equal(events(id, "video-confirm").length, 2);
 });
 
-test("動画の確かめ: 公開の承認は、カードに出した動画を見てから。動画がない・カードの動画が替わったら断り、承認すると、その動画を確かめたことにする", async () => {
+test("動画の確かめ: 動画がなくても公開を承認でき、あとで確かめる（12/30）。カードで動画を見て承認したら、その動画を確かめたことにし、カードを開いてから動画が替わった・できたなら断る", async () => {
   reset();
+  // 動画がないまま承認できる（承認したあと、ルーティンに動画だけを頼む。確かめたことにはしない）
+  const none = add();
+  const apNone = addPublishApproval(none);
+  await decide(apNone, "approve", undefined, { publishAt: "ai" });
+  assert.equal(db().prepare("SELECT status FROM approvals WHERE id = ?").pluck().get(apNone), "approved");
+  assert.ok(getProject(none)!.publish_at, "予約した");
+  assert.equal(videoConfirmed(getProject(none)!), false);
   const id = add();
   const ap = addPublishApproval(id);
-  await assert.rejects(decide(ap, "approve", undefined, { publishAt: "ai" }), /動画がまだできていません/);
-  assert.equal(db().prepare("SELECT status FROM approvals WHERE id = ?").pluck().get(ap), "pending");
+  // カードを開いたときは動画がなく、押す前に動画ができた
   const first = addVideo(id, 3);
+  await assert.rejects(decide(ap, "approve", undefined, { publishAt: "ai" }), /動画ができました/);
+  assert.equal(db().prepare("SELECT status FROM approvals WHERE id = ?").pluck().get(ap), "pending");
   // カードを開いたあとにルーティンの動画が入った（公開に使う動画が替わった）
   const routine = addVideo(id, 3, { source: "routine" });
   await assert.rejects(decide(ap, "approve", undefined, { publishAt: "ai", videoId: first }), /動画が替わりました/);
@@ -129,16 +137,23 @@ test("動画の確かめ: 予約の時刻になっても、今の版の動画を
   assert.equal(getProject(useful)!.stage, "live");
 });
 
-test("動画の用意: 公開の判断待ちが出て60分たっても使える動画がなければ（予約済みなら、すぐ）、サーバーで作る。1回に1件・1つの版に2回まで", () => {
+test("動画の用意: 公開を承認する前には作らない。承認したあと、ルーティンに頼めなかった（すぐ）・頼んで60分たっても使える動画がないときだけ、サーバーで作る。1回に1件・1つの版に2回まで（12/30）", () => {
   reset();
   const now = Date.now();
   const made: number[] = [];
   const make = async (pid: number) => { made.push(pid); };
+  // 承認する前（判断待ちのまま）は、何時間たっても作らない
+  const unapproved = add();
+  addPublishApproval(unapproved, now - 5 * 3_600_000);
+  assert.deepEqual(prepareVideosBeforePublish(now, make), [], "承認する前は作らない");
+  // 承認して、ルーティンに頼んでから60分たっていない
   const fresh = add();
-  addPublishApproval(fresh, now - (VIDEO_ROUTINE_WAIT_MIN - 5) * 60_000);
+  db().prepare("UPDATE projects SET publish_at = ?, video_routine_at = ?, video_routine_version = 3 WHERE id = ?").run(toDbTime(now + 3_600_000), toDbTime(now - (VIDEO_ROUTINE_WAIT_MIN - 5) * 60_000), fresh);
   assert.deepEqual(prepareVideosBeforePublish(now, make), [], "ルーティンの動画を待つ");
+  // 承認して、ルーティンに頼んでから60分たった
   const waited = add();
-  addPublishApproval(waited, now - (VIDEO_ROUTINE_WAIT_MIN + 5) * 60_000);
+  db().prepare("UPDATE projects SET publish_at = ?, video_routine_at = ?, video_routine_version = 3 WHERE id = ?").run(toDbTime(now + 7_200_000), toDbTime(now - (VIDEO_ROUTINE_WAIT_MIN + 5) * 60_000), waited);
+  // 承認したが、ルーティンに頼めなかった（すぐ作る）
   const reserved = add();
   db().prepare("UPDATE projects SET publish_at = ? WHERE id = ?").run(toDbTime(now + 3_600_000), reserved);
   // 予約済みを先に（1回に1件）

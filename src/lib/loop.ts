@@ -4230,6 +4230,8 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
   if (a.status !== "pending") throw new Error("この承認リクエストは処理済みです");
   // 公開の承認で、確かめたことにする動画（「広がる」の初めての公開。承認が確定したら印を付ける）
   let videoToConfirm: number | null = null;
+  // 承認したあとに、今の版の動画をルーティンに頼むか（動画がまだないまま承認したとき）
+  let videoAfter = false;
   // 承認していないAIへの指示があるツールの公開は、カードで見た組み合わせと今のものが合うときだけ承認する
   // （カードを開いてから押すまでに、コードか指示が差し替わっていたら、読んでいない指示を承認しないよう、承認リクエストは残したまま断る）
   if (a.kind === "publish" && action === "approve") {
@@ -4240,11 +4242,16 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
     // 印が送られてきたら、今の指示の有無や承認にかかわらず照合する（指示のないコード・承認済みの別の組み合わせに差し替わったときも断る。PR #240 の ai-review の指摘）
     if (now && (opts.aiDigest !== undefined || aiSpecPending(now)) && opts.aiDigest !== currentAiDigest(now)) throw new Error("ツールのコードかAIへの指示が変わりました。画面を読み直して、今の内容を確かめてから承認してください");
     // 「広がる」の初めての公開は、カードに出した動画を見て承認する（12/29 に運営者が決めた）。動画がまだない・カードを開いてから動画が替わったときは、何も変えずに断る（添えた決まりの承認より先に見る。断ったときに決まりだけ承認されないように。PR の手元のレビューの指摘）
+    // 12/30 から: 動画がまだなくても承認でき、承認したあとにルーティンが今の版の動画を撮る（版ごとには撮らない。toolRoutine.ts の startVideoRoutine）。
+    // カードで動画を見て承認したときは、その動画を確かめたことにする（カードを開いてから動画が替わったときは、何も変えずに断る）
     if (now && needsVideoConfirm(now)) {
       const v = publishVideo(now.id, now.lp_version);
-      if (!v) throw new Error("この版の遊ぶ様子の動画がまだできていません。動画ができるとカードに出るので、見てから承認してください");
-      if (opts.videoId !== v.id) throw new Error("カードを開いてから、公開に使う動画が替わりました。画面を読み直して、今の動画を見てから承認してください");
-      videoToConfirm = v.id;
+      if (v && opts.videoId !== undefined) {
+        if (opts.videoId !== v.id) throw new Error("カードを開いてから、公開に使う動画が替わりました。画面を読み直して、今の動画を見てから承認してください");
+        videoToConfirm = v.id;
+      } else if (v) {
+        throw new Error("カードを開いてから、この版の遊ぶ様子の動画ができました。画面を読み直して、動画を見てから承認してください");
+      } else videoAfter = true;
     }
     // 添えた決まり（AI の指示・共有の保存）は、承認リクエストの状態を変える前に承認する。承認できなかったら（印が合わない・許可が取り消された）、
     // 何も変えずに断る（決まりを承認しないまま公開に進まない。PR #245 の ai-review の指摘）
@@ -4358,6 +4365,7 @@ export async function decide(approvalId: number, action: ApprovalAction, comment
       logEvent(a.project_id, "system", "video-confirm", `公開を承認しましたが、動画を確かめた印を付けられませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 200)}）。案件の画面の動画で「この動画で公開する」を押してください`);
     }
   }
+  if (videoAfter) void import("./toolRoutine").then((m) => m.startVideoRoutine(a.project_id)).catch((e) => logEvent(a.project_id, "system", "video-routine", `動画をルーティンに頼めませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 200)}）。サーバーが作ります`));
   const verb = { approve: "承認", reject: "却下", revise: "修正指示" }[action];
   logEvent(a.project_id, "human", "approval", `${verb}: ${a.proposal}${comment ? `（${comment}）` : ""}`);
 

@@ -100,6 +100,41 @@ export async function startToolRoutine(approvalId: number, opts: { manual?: bool
   return url;
 }
 
+// ---- 公開を承認したあとに、遊ぶ様子の動画だけを撮ってもらう（12/30 に運営者が決めた。docs/design-video-before-publish.md） ----
+// 前は版を入れるたびにルーティンが動画を撮り、公開の判断待ちから1時間でサーバーも作っていた。何度も直す作品（#130 は8版）で、使わない動画を毎回作っていた。
+// 今は、運営者が公開を承認してから、今の版の動画だけを、ツールを作ったルーティンに撮ってもらう（オチを頭に置く編集はルーティンのほうがよい。#129 で選んだのもルーティンの動画）。
+// 動画は、今の版を入れた開発待ち（承認済み）の番号で入れる（/api/tool-jobs/<番号>/video。開発待ちの状態は問わない）
+export const VIDEO_ROUTINE_TEXT = "頼むこと: 動画だけ撮る（ツールは作らない・直さない。手順書の「動画だけ撮る依頼」のとおり）";
+export function videoRoutineText(p: { id: number; title: string; lp_version: number }, devId: number, stamp: number): string {
+  return [`案件 #${p.id}「${p.title}」`, VIDEO_ROUTINE_TEXT, `開発待ちの番号: ${devId}`, `撮る版: 第${p.lp_version}版`, `依頼の印: ${stamp}`].join("\n");
+}
+// 今の版を入れた開発待ち（いちばん新しい、済んだ開発待ち）。なければ null
+const lastDevApproval = (projectId: number): ApprovalRow | null =>
+  (db().prepare("SELECT * FROM approvals WHERE project_id = ? AND kind = 'dev' AND status = 'approved' ORDER BY id DESC LIMIT 1").get(projectId) as ApprovalRow | undefined) ?? null;
+// 頼めたら起動の URL を返す。頼めない（ルーティンがつながっていない・開発待ちがない・同じ版をもう頼んだ）ときは null（見回りがサーバーで作る。playVideo.ts の prepareVideosBeforePublish）
+export async function startVideoRoutine(projectId: number, opts: { fetchImpl?: Fetch; now?: number } = {}): Promise<string | null> {
+  const p = getProject(projectId);
+  if (!p || p.kind !== "tool" || !toolRoutineConfigured()) return null;
+  const dev = lastDevApproval(p.id);
+  if (!dev) return null;
+  const now = opts.now ?? Date.now();
+  const stamp = Math.floor(now / 1000);
+  // 先に「頼んだ」を書き、書けた呼び出しだけが起動する（同じ版を2回頼まない）
+  const claimed = db().prepare("UPDATE projects SET video_routine_at = datetime(?, 'unixepoch'), video_routine_version = ? WHERE id = ? AND lp_version = ? AND video_routine_version IS NOT ?")
+    .run(stamp, p.lp_version, p.id, p.lp_version, p.lp_version).changes;
+  if (!claimed) return null;
+  try {
+    const url = await fireRoutine(URL_VAR, TOKEN_VAR, videoRoutineText(p, dev.id, stamp), opts.fetchImpl);
+    logEvent(p.id, "system", "video-routine", `公開を承認したので、第${p.lp_version}版の遊ぶ様子の動画を、クラウドの Claude Code（ルーティン）に撮ってもらいます（1時間たっても届かなければ、サーバーが作ります）`);
+    return url;
+  } catch (e) {
+    // 起動できなかったら、頼んだ印を外す（見回りがサーバーで作る）
+    db().prepare("UPDATE projects SET video_routine_at = NULL, video_routine_version = NULL WHERE id = ? AND video_routine_version = ?").run(p.id, p.lp_version);
+    logEvent(p.id, "system", "video-routine", `動画をルーティンに頼めませんでした（${(e instanceof Error ? e.message : String(e)).slice(0, 200)}）。サーバーが作ります`);
+    return null;
+  }
+}
+
 // 24時間以内にルーティンに頼んだ日時（古い順。手で頼んだ分・頼み直した分も、1回ずつ数える）
 // 自動で頼む処理（autoToolRoutine）と画面の様子（toolRoutineStatus）で同じものを使う（数え方が食い違わないように。PR #233 の ai-review の指摘）
 function firedSince(now: number): string[] {
