@@ -6,7 +6,7 @@ import { devRequestText } from "../src/lib/loop";
 import { addToolAsset, audioProblem, panelAssets, saveToolAsset, sniffAsset, toolFiles } from "../src/lib/toolAssets";
 import { toolFilesOf } from "../lp-site/src/lp/content";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
-import { parseArgs } from "../scripts/fbxToGlbArgs";
+import { parseArgs, sampleTimes } from "../scripts/fbxToGlbArgs";
 
 // 人の動きを録った動きと、録音した音を素材に入れる（12/30。#130 で、コードで回した動きが不自然・コードで作った音が鐘のようだった。docs/design-tool-assets-motion-sound.md）
 
@@ -118,4 +118,16 @@ test("動きの変換の引数: 体・出す先・名前付きの FBX が要り�
   assert.throws(() => parseArgs(["--body", "b", "--out", "o", "a=x.fbx", "a=y.fbx"]), /同じ名前/);
   assert.throws(() => parseArgs(["--body", "b", "--out", "o", "--fps", "5", "a=x.fbx"]), /fps/);
   assert.throws(() => parseArgs(["--body", "b", "--out", "o", "x.fbx"]), /分からない引数/);
+});
+
+test("動きを写し取る時刻: 終わりの時刻で終わり、32ビットの小数にしても必ず増える", () => {
+  for (const [d, fps] of [[0.1, 30], [6.583333, 30], [1, 30], [0.05, 30], [2.5, 24], [0, 30]] as const) {
+    const t = sampleTimes(d, fps);
+    const f = Float32Array.from(t);
+    assert.equal(f[0], 0);
+    assert.equal(f[f.length - 1], Math.fround(d), `${d}`);
+    for (let i = 1; i < f.length; i++) assert.ok(f[i] > f[i - 1], `${d}@${fps}: ${f[i - 1]} → ${f[i]}`);
+  }
+  assert.equal(sampleTimes(1, 30).length, 31);
+  assert.deepEqual(sampleTimes(0, 30), [0]);
 });

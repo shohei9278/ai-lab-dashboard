@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
 import { glbProblem } from "../src/lib/toolAssets";
-import { parseArgs } from "./fbxToGlbArgs";
+import { parseArgs, sampleTimes } from "./fbxToGlbArgs";
 import { TOOL_LIBS } from "../lp-site/src/lp/toolLibs";
 
 // ページの中で動かす部分（three は window.T に置く。ページの中の three は型を持たないので any で扱う）
@@ -64,14 +64,13 @@ function inPage(o: PageIn): Promise<PageOut> {
           const act = mixer.clipAction(clip);
           act.setLoop(T.LoopOnce, 1); act.clampWhenFinished = true; act.play();
           // 最後のコマは、必ず動きの終わりの時刻にする
-          const n = Math.max(2, Math.ceil(clip.duration * o.fps) + 1);
-          const times = new Float32Array(n);
+          const times = Float32Array.from((window as unknown as { sampleTimes: (d: number, f: number) => number[] }).sampleTimes(clip.duration, o.fps));
+          const n = times.length;
           const q = new Map(pairs.map(([b]) => [b, new Float32Array(n * 4)]));
           const hp = new Float32Array(n * 3);
           const tw = new T.Quaternion(), pw = new T.Quaternion(), d = new T.Vector3(), inv = new T.Matrix4();
           for (let i = 0; i < n; i++) {
-            const t = i === n - 1 ? clip.duration : Math.min(clip.duration, i / o.fps);
-            times[i] = t;
+            const t = times[i];
             mixer.setTime(t);
             src.updateMatrixWorld(true);
             for (const b of bones) b.quaternion.copy(restLocal.get(b));
@@ -168,6 +167,13 @@ async function main(): Promise<void> {
     if (!b.subarray(0, 18).toString("latin1").startsWith("Kaydara FBX Binary") && !b.subarray(0, 200).toString("latin1").includes("FBXHeaderExtension")) throw new Error(`${c.file} は FBX ではありません`);
     return { name: c.name, b64: b.toString("base64") };
   });
+  // 出す先が、読む体・動きのファイルと同じなら止める（上書きして元を失わないように。リンクでつながったものも同じとみなす。PR の手元のレビューの指摘）
+  const real = (f: string) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+  const same = (x: string, y: string) => {
+    if (real(x) === real(y)) return true;
+    try { const s1 = fs.statSync(x), s2 = fs.statSync(y); return s1.dev === s2.dev && s1.ino === s2.ino; } catch { return false; }
+  };
+  for (const f of [a.body, ...a.clips.map((c) => c.file)]) if (same(a.out, f)) throw new Error(`出す先（${a.out}）が、読むファイル（${f}）と同じです。別の名前にしてください`);
   const js = await threeBundle();
   const browser = await chromium.launch({ executablePath: chromiumPath() });
   try {
@@ -176,6 +182,7 @@ async function main(): Promise<void> {
     // tsx が関数に付ける名前の補助（__name）を、ページの中でも使えるようにする
     await page.addScriptTag({ content: "window.__name=function(f){return f};" });
     await page.addScriptTag({ content: js });
+    await page.addScriptTag({ content: `window.sampleTimes=${sampleTimes.toString()};` });
     const res = await page.evaluate(inPage, { body: body.toString("base64"), fbx, inPlace: a.inPlace, fps: a.fps });
     const out = Buffer.from(res.glb, "base64");
     const bad = glbProblem(out);
