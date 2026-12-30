@@ -1,3 +1,4 @@
+import { stripProvisional } from "./provisionalTitle";
 import { itchIdeaText } from "./itchGames";
 import { listParts, partsIndexText } from "./parts";
 import { gameRefContent, gameRefImages, gameRefNotes, gameRefsDesignText, gameRefsFor } from "./gameRefs";
@@ -2850,9 +2851,12 @@ async function buildLpVersionNow(projectId: number, opts: { instruction?: string
     if (pageCheck && !pageCheck.ok) review = { ok: false, issues: [...review.issues, ...pageCheck.issues.map((x) => `デザイン: ${x}`)] };
   }
   const conn = db();
-  conn.prepare("UPDATE projects SET lp = ?, lp_version = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(lp), version, projectId);
-  conn.prepare("INSERT INTO lp_versions (project_id, version, lp, note, review, author_model, test) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(projectId, version, JSON.stringify(lp), note, JSON.stringify(review), author, pageCheck ? JSON.stringify(pageCheck) : null);
+  conn.transaction(() => {
+    conn.prepare("UPDATE projects SET lp = ?, lp_version = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(lp), version, projectId);
+    conn.prepare("INSERT INTO lp_versions (project_id, version, lp, note, review, author_model, test) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(projectId, version, JSON.stringify(lp), note, JSON.stringify(review), author, pageCheck ? JSON.stringify(pageCheck) : null);
+    dropProvisionalTitle(projectId);
+  })();
   logEvent(projectId, "ai", "lp", `LPを作成（第${version}版${compete ? "・3社の候補から選択" : ""}${lp.page ? "・自由なデザイン" : ""}）: ${lp.headline}${review.ok ? "" : "（チェックで問題が残っています）"}`);
   return { lp, review, version };
 }
@@ -3076,12 +3080,24 @@ async function buildToolVersion(p: ProjectRow, before: Lp | undefined, opts: { i
     conn.prepare("UPDATE projects SET lp = ?, lp_version = ?, solution = COALESCE(?, solution), updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(lp), version, solution ?? null, p.id);
     conn.prepare("INSERT INTO lp_versions (project_id, version, lp, note, review, author_model, test, tool_model, tool_rewrites, solution_draft) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(p.id, version, JSON.stringify(lp), opts.note, JSON.stringify(review), getSettings().loopModel, JSON.stringify(tool.test), tool.model, tool.rewrites, solutionDraft);
+    dropProvisionalTitle(p.id);
     if (solution && oldSolution !== solution) logEvent(p.id, "ai", "solution-update", `案件の説明を、第${version}版のツールに合わせて書き換えました（前: ${(oldSolution ?? "").replace(/\s+/g, " ").slice(0, 80)}…）`);
   })();
   const shot = firstShotNote(tool.test);
   if (shot) logEvent(p.id, "system", "tool-test", `第${version}版の${shot}`);
   logEvent(p.id, "ai", "lp", `ツールと紹介ページを作成（第${version}版・${(tool.html.length / 1000).toFixed(1)}千文字・コードは${modelLabel(tool.model)}${tool.rewrites ? "・1回直した" : ""}${given ? "・紹介ページの文と見た目はすべてツールを作った側" : opts.page ? `・紹介ページの${pageFieldsText(opts.page)}はツールを作った側の文` : ""}${opts.pageHtml && lp.page?.html === opts.pageHtml ? "・ページ全体もツールを作った側" : ""}）: ${lp.headline}${review.ok ? "" : "（チェックで問題が残っています）"}`);
   return { lp, review, version };
+}
+
+// 最初の版を入れたら、名前の「（仮）」を外す（12/30 に運営者が決めた。provisionalTitle.ts）。版と同じトランザクションの中で呼ぶ
+// 公開したことのある案件も外す（「（仮）」は名前の一部ではなく、外に出したくない印のため）
+export function dropProvisionalTitle(projectId: number): void {
+  const t = db().prepare("SELECT title FROM projects WHERE id = ?").pluck().get(projectId) as string | undefined;
+  if (!t) return;
+  const next = stripProvisional(t);
+  if (next === t) return;
+  db().prepare("UPDATE projects SET title = ?, updated_at = datetime('now') WHERE id = ?").run(next, projectId);
+  logEvent(projectId, "system", "title-provisional", `作り始めたので、名前の「（仮）」を外しました（前: ${t}）`);
 }
 
 // 決まりを添える仕組みの呼び名（経過・承認のカードに出す）

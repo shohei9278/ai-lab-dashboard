@@ -1,3 +1,4 @@
+import { stripProvisional } from "./provisionalTitle";
 import { motionStrip } from "./motionStrip";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
@@ -437,7 +438,8 @@ export const REC_DPR_LOW = 1;
 const u = (v: number) => +(v / SCALE).toFixed(2);
 
 // 下の帯に出すツール名。「ひだ包み職人 ― 餃子を包んで…」のような長い名前は、「―」より前だけにする（帯からはみ出して切れていた。#66 の動画）
-export const bandTitle = (title: string) => title.split(/\s*[―—]\s*/)[0].trim() || title;
+// 名前の「（仮）」は、動画の帯に出さない（provisionalTitle.ts）
+export const bandTitle = (title: string) => { const t = stripProvisional(title); return t.split(/\s*[―—]\s*/)[0].trim() || t; };
 
 // 見えている文字・セレクタから、押す所・入れる所を探す
 // wait: 見つからないとき、出てくるのを待つ長さ（録画の前は待たない。待つ間にもツールの時間が進み、台本とずれるため。PR #104 の ai-review の指摘）

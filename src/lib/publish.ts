@@ -9,6 +9,7 @@ import { channelDays, channelStats, hostOf } from "./channels";
 import { checkToolErrors, notifyPlayDepthMissing } from "./funnel";
 import { autoRollback } from "./rollback";
 import { jstToday, logEvent } from "./loop";
+import { stripProvisional } from "./provisionalTitle";
 import { addDays } from "./dayContext";
 import { classifySiteCategory, isSiteCategory, type SiteCategory } from "./siteCategory";
 import { aiAllowed, approvedGateSpec, recordAllowed, sharedAllowed } from "./toolAi";
@@ -108,7 +109,8 @@ export async function publishLp(p: ProjectRow) {
     slug: slugOf(p.id),
     project_id: p.id,
     version: p.lp_version,
-    title: p.title,
+    // 名前の「（仮）」は、公開サイトに出さない（provisionalTitle.ts。前に作った案件は、版を入れ直すまで名前に残っているため）
+    title: stripProvisional(p.title),
     // 公開サイトの一覧のカテゴリも、中身に入れて渡す（表の列は増やさない）
     // AIの判定に失敗しても公開は止めない（カテゴリなしで公開し、次に起動したときのそろえ直しで、また選ばせる）
     // shot・play は、ここで上げた写真だけにする（LPを書いたAIの出力に紛れたものは使わない）
