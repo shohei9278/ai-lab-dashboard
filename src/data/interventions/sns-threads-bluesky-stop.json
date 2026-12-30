@@ -1,0 +1,11 @@
+{
+  "day": "2026-12-31",
+  "kind": "direction",
+  "title": "Threads と Bluesky への自動の投稿を止めた",
+  "happened": "12月に Threads へ30本、Bluesky へ13本投稿していたが、来た人は Threads から28人、Bluesky から3人だった（X は95本で 19,005人）。12/31 には Threads の接続が切れ、コメントと反応の取り込みが失敗していた。",
+  "noticed": "運営者が、Threads と Bluesky への投稿を止めると決めた。",
+  "decision": "Claude Code が、本番の Railway から Threads と Bluesky のキーを消した。キーがないと、その場所への投稿・反応とコメントの取り込みはしない（snsApi.ts の configured）。",
+  "result": null,
+  "found_by": "human",
+  "commit_sha": null
+}

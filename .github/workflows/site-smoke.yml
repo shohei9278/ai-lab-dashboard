@@ -1,0 +1,63 @@
+# 公開サイト（Hitoride）の確認: 30分ごとに、トップと作品のページが開くか、作品の素材が読めるかを見る
+# 12/31 の朝、Supabase が通信量の上限で止められ、作品のページがすべて 500 になったのに、本番の確認（smoke.yml）はダッシュボードしか見ていなかったので気づけなかった
+# ダッシュボードの本番の確認とは分ける（失敗しても、自動の戻し auto-revert.yml の数に入れない。公開サイトが止まるのは、マージと関係ないことが多いため）
+name: 公開サイトの確認
+
+on:
+  schedule:
+    - cron: "15,45 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SITE: https://hitoride.app
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - name: トップと作品のページが開き、素材が読める
+        run: |
+          # get URL 保存先: 答えの番号を出す。Vercel の防御（Security Checkpoint。見出し x-vercel-mitigated: challenge）の 403 だけは "checkpoint" と出す
+          get() {
+            # 通信の途中で切れた・時間切れのときは、答えの番号が 200 でも失敗にする（curl-<終わりの番号> と出す）
+            code=$(curl -s -o "$2" -D head.txt -w '%{http_code}' --retry 2 --retry-all-errors --max-time 40 -A 'hitoride-site-check' "$1") || code="curl-$?"
+            if [ "$code" = "403" ] && grep -qi '^x-vercel-mitigated: *challenge' head.txt; then echo checkpoint; else echo "$code"; fi
+          }
+          # 答えが 200 か。防御に止められたときは、確かめられなかったとして 1 を返す（止まったとは言えないため）。ほかの答えは失敗にする
+          ok() {
+            echo "$1 $2"
+            if [ "$2" = "checkpoint" ]; then echo "::warning::$1 は Vercel の防御に止められ、確かめられませんでした"; return 1; fi
+            [ "$2" = "200" ] || { echo "$1 が $2 を返しました"; exit 1; }
+          }
+          ok / "$(get "$SITE/" top.html)" || exit 0
+          # トップに並んでいる作品を、番号の新しいものから5つ見る。ページはどれも確かめ、素材を配っている作品があれば、その素材を1つ読む
+          slugs=$(grep -oE 'href="/p[0-9]+[?"]' top.html | grep -oE '[0-9]+' | sort -rnu | head -5 | sed 's/^/p/' || true)
+          [ -n "$slugs" ] || { echo "トップに作品のリンクがありません"; exit 1; }
+          found=""
+          for slug in $slugs; do
+            ok "/$slug" "$(get "$SITE/$slug" page.html)" || continue
+            # Supabase の素材の URL がページに残っていたら、素材の URL の置き換えが壊れている
+            if grep -qE 'supabase\.co/storage/v1/object/public/lp-images/tool-assets/' page.html; then echo "/$slug に Supabase の素材の URL が残っています"; exit 1; fi
+            [ -z "$found" ] || continue
+            asset=$(grep -oE 'https://hitoride\.app/a/tool-assets/p[0-9]+/[a-z0-9_]+-[0-9a-f]{10}\.[a-z0-9]+' page.html | head -1 || true)
+            if [ -n "$asset" ] && ok "${asset#$SITE}" "$(get "$asset" asset.bin)"; then found=1; fi
+          done
+          [ -n "$found" ] || echo "::notice::新しい5つの作品で、配っている素材を読めませんでした（素材がない、または防御に止められた）"
+      # 失敗が続いているあいだは、最初の1回だけ知らせる（NOTIFY_WEBHOOK_URL を GitHub の Secrets に入れると動く）
+      - name: 失敗をDiscordに知らせる
+        if: failure()
+        env:
+          WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -n "$WEBHOOK" ] || exit 0
+          prev=$(gh api "repos/$REPO/actions/workflows/site-smoke.yml/runs?status=completed&per_page=20" --jq '[.workflow_runs[] | select(.conclusion != "skipped")][0].conclusion // ""')
+          [ "$prev" != "failure" ] || exit 0
+          jq -n --arg c "🚨 公開サイト（Hitoride）の確認に失敗しました。作品のページが開けないかもしれません: $RUN_URL" '{content: $c, allowed_mentions: {parse: []}}' \
+            | curl -sS --fail --max-time 20 -X POST -H 'Content-Type: application/json' -d @- "$WEBHOOK" > /dev/null

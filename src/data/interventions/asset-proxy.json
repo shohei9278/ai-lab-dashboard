@@ -1,0 +1,11 @@
+{
+  "day": "2026-12-31",
+  "kind": "direction",
+  "title": "ツールの素材を、公開サイトの住所から配るようにした",
+  "happened": "12/31 の朝、公開サイトの Supabase が通信量の無料の上限を超えて止められ、作品のページがすべてエラーになった。#119・#129 の公開の差し替えも失敗した。来た人の画面が、3D の素材（#129 は1人 約5MB）を Supabase から直接読み込んでいた。",
+  "noticed": "運営者が Supabase を Pro に上げて戻した。そのうえで、素材の配り方を直すと決めた。",
+  "decision": "Claude Code が、公開サイトに素材の入口（/a/tool-assets/…）を足した。Supabase から読んで、Vercel の CDN とブラウザに1年取っておく。公開の中身の素材の URL をそこに替えた。公開サイトの作品のページを30分ごとに見る確認も足した。",
+  "result": null,
+  "found_by": "human",
+  "commit_sha": null
+}

@@ -14,6 +14,8 @@ import { withPlays } from "@/lp/playsLabel";
 import { toolAiSpecOf, type ToolAiSpec } from "@/lp/toolAi";
 import { toolApiSpecOf } from "@/lp/toolApi";
 import { hasGuide } from "@/lp/guide";
+import { toolAssetsViaSite } from "@/lp/assetProxy";
+import { SITE_URL } from "@/lib/site";
 
 export type LpRow = { slug: string; project_id: number; version: number; title: string; content: Lp; status: "published" | "closed" };
 
@@ -23,7 +25,8 @@ export async function getLp(slug: string): Promise<LpRow | null> {
   if (error) throw error;
   if (!data) return null;
   const row = data as LpRow;
-  return { ...row, content: normalizeLp(row.content) };
+  // ツールの素材は、Supabase から直接ではなく、このサイトの住所から読む（12/31。assetProxy.ts）
+  return { ...row, content: toolAssetsViaSite(normalizeLp(row.content), process.env.SUPABASE_URL, SITE_URL) };
 }
 
 // category: 一覧のカテゴリ（ダッシュボードが公開の中身に入れたもの。categories.ts。ないものもある）
