@@ -179,9 +179,15 @@ export async function maybeNightlyReport(now = Date.now()) {
 }
 
 // その日が終わってから書いた日報がなければ書く。画面から頼んでその日のうちに書いた途中の日報は、確定の数字で書き直す（PR #499 の ai-review の指摘）
-async function writeDiaryIfDue(day: string) {
+// 毎日の計画がオフ（または計画がない）日は書かない。日報は朝の計画に対して書くため。黙って止まらないよう、その日について1回だけ記録を残す（提案箱 #308）
+export async function writeDiaryIfDue(day: string) {
   const s = getSettings();
-  if (!s.dailyReport || s.killSwitch || !planFor(day) || diaryFinal(day)) return;
+  if (!s.dailyReport || s.killSwitch || diaryFinal(day)) return;
+  if (!planFor(day)) {
+    const message = `毎日の計画がオフ（または計画がない）ため、${day}の日報は書きませんでした`;
+    if (!db().prepare("SELECT 1 FROM events WHERE kind = 'diary-skip' AND message = ?").get(message)) logEvent(null, "system", "diary-skip", message);
+    return;
+  }
   // 失敗した直後は、1時間あけてから試す
   if (db().prepare("SELECT 1 FROM events WHERE kind = 'diary-error' AND at >= datetime('now', '-1 hours')").get()) return;
   try {

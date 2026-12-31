@@ -54,6 +54,7 @@ export default async function DiaryPage() {
         毎日、日付が変わったあと（0時すぎ）に、その日の朝会を担当したAIの社員が、朝の計画に対して実際にどうだったかを、確定した数字で書きます。うまくいかなかったことも、そのまま残します。
         {s.dailyReport ? "" : "（設定で、毎日の日報は止めています）"}
       </PageIntro>
+      {s.dailyReport && !s.dailyPlan && <p className="card p-3 text-sm text-ink-2" role="status">毎日の計画がオフのため、いまは日報を書いていません（日報は朝の計画に対して書くため）。</p>}
       <DiaryTabs current="/diary" />
       {list.length ? (
         <ShowMore initial={7} className="space-y-3">{list.map((d) => <Diary key={d.id} d={d} />)}</ShowMore>

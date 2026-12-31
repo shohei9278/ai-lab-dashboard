@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { buildDigest, diaryFinal, maybeDailyDigest } from "../src/lib/notify";
-import { diaryNumbers, diaryPrompt, type DiaryContent } from "../src/lib/diary";
+import { diaryNumbers, diaryPrompt, writeDiaryIfDue, type DiaryContent } from "../src/lib/diary";
 import { pauseRuleFor, recordPauseProjects, recordPauseRule, type PlanRow } from "../src/lib/plan";
 import { jstDay } from "../src/lib/sns";
 
@@ -212,4 +212,27 @@ test("日報: その日のうちに書いた途中の日報は確定とみなさ
   put("2020-04-02");
   assert.equal(diaryFinal("2020-04-02"), true);
   assert.equal(diaryFinal("2020-04-03"), false);
+});
+
+// 毎日の計画がオフだと計画がなく、日報は何も残さず止まっていた（12/25 の日報がなかった。提案箱 #308）
+test("日報: 計画がない日は書かず、その日について diary-skip を1回だけ残す（AIは呼ばない）", async () => {
+  const s = getSettings();
+  saveSettings({ dailyReport: true, killSwitch: false, dailyPlan: false });
+  try {
+    const day = "2019-11-01";
+    const count = () => (db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'diary-skip' AND message LIKE ?").get(`%${day}の日報%`) as { n: number }).n;
+    await writeDiaryIfDue(day);
+    await writeDiaryIfDue(day);
+    assert.equal(count(), 1);
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM daily_reports WHERE day = ?").get(day) as { n: number }).n, 0);
+    // 別の日は別に残す
+    await writeDiaryIfDue("2019-11-02");
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'diary-skip' AND message LIKE '%2019-11-02の日報%'").get() as { n: number }).n, 1);
+    // 日報がオフなら残さない
+    saveSettings({ dailyReport: false });
+    await writeDiaryIfDue("2019-11-03");
+    assert.equal((db().prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'diary-skip' AND message LIKE '%2019-11-03の日報%'").get() as { n: number }).n, 0);
+  } finally {
+    saveSettings({ dailyReport: s.dailyReport, killSwitch: s.killSwitch, dailyPlan: s.dailyPlan });
+  }
 });
