@@ -150,6 +150,17 @@ export async function showcaseLearnings(): Promise<Learning[]> {
   return out;
 }
 
+// 概要ページの「公開前チェックの評価」に出すもの（提案箱 #309）
+// 評価は、今の指示と例（prompt_hash）で回した、引退していないAIの、1件でも判定できたものだけ（「分かったこと」の評価と同じ絞り方。提案箱 #145）
+// 1件も残らないときは、ツールのチェックの止めた割合の直近4週を代わりに出す（いまの作品はほとんどが動くツールなので）。AIは呼ばない
+export async function showcaseCheckEvals() {
+  const { checkEvalOverview } = await import("./checkEval");
+  const { toolCheckWeeks } = await import("./toolCheckStats");
+  const ov = checkEvalOverview();
+  const evals = ov.latest.filter((e) => e.ng.total + e.ok.total > 0 && e.run.prompt_hash === ov.promptHash && !isRetired(e.run.model_id));
+  return { cases: ov.cases, evals, toolWeeks: evals.length ? [] : toolCheckWeeks(4) };
+}
+
 // クラウドの Claude Code（ルーティン）が回している数（ポートフォリオの「自分で直して、自分で作る」に出す）
 // ツール: ルーティンが作って入れたツールの案件の数・そのうち公開した数・人の承認なしで公開した数
 // 改善: 提案箱から Claude Code に頼んだ数・できた PR がマージされた数

@@ -13,8 +13,7 @@ import { jstDay } from "@/lib/sns";
 import { INTERVENTION_KIND, listInterventions } from "@/lib/interventions";
 import { showcaseOfficeSnapshot } from "@/lib/office";
 import { showcaseNumbers, showcaseTiles } from "@/lib/showcaseNumbers";
-import { memberMaker, memberProfiles, reachText, showcaseLearnings, showcaseProjects, showcaseRoutineStats, type MemberProfile, type ShowcaseProject } from "@/lib/showcase";
-import { checkEvalOverview } from "@/lib/checkEval";
+import { memberMaker, memberProfiles, reachText, showcaseCheckEvals, showcaseLearnings, showcaseProjects, showcaseRoutineStats, type MemberProfile, type ShowcaseProject } from "@/lib/showcase";
 import { GROWTH_MAX, REVIEW_MAX } from "@/lib/codeReview";
 import { OfficeView } from "@/app/office/OfficeView";
 import { ROBOT_CSS, Robot } from "@/app/office/Robot";
@@ -64,7 +63,7 @@ export default async function Showcase() {
   const latest = listReports()[0];
   const report = latest ? (JSON.parse(latest.content) as Report) : null;
   const learnings = await showcaseLearnings();
-  const evals = checkEvalOverview();
+  const evals = await showcaseCheckEvals();
   const routine = showcaseRoutineStats();
 
   return (
@@ -206,12 +205,13 @@ export default async function Showcase() {
       </section>
 
       {/* 公開前チェックの評価: AIを安全に使う工夫の、数字の裏付け */}
-      {/* 1件も判定できなかった評価は出さない。答えが取れなかった例があれば、その数も出して合計が合うようにする */}
-      {evals.latest.some((e) => e.ng.total + e.ok.total > 0) && (
+      {/* 出すのは、今の指示と例で回した、引退していないAIの評価だけ（1件も判定できなかった評価は出さない）。答えが取れなかった例があれば、その数も出して合計が合うようにする */}
+      {/* 1件も残らないときは、ツールのチェックの止めた割合の直近4週を出す（提案箱 #309） */}
+      {evals.evals.length > 0 ? (
         <section className="space-y-3">
           <SectionHead title="公開前チェックの評価" href="/lab" more="AIの成績で見る" note={`問題を1つだけ入れたページ${evals.cases.ng}件と、問題のないページ${evals.cases.ok}件を、本番と同じ指示でチェックさせた結果です（AIごとの最新）。`} />
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {evals.latest.filter((e) => e.ng.total + e.ok.total > 0).map((e) => (
+            {evals.evals.map((e) => (
               <article key={e.run.id} className="card space-y-2 p-4 text-sm">
                 <div className="flex items-baseline justify-between gap-2">
                   <h3 className="font-bold">{modelInfo(e.run.model_id).label}</h3>
@@ -222,9 +222,34 @@ export default async function Showcase() {
                   <div className="rounded-md bg-surface-2 p-2"><dt className="text-xs text-muted">問題のないページを通した</dt><dd className="text-lg font-bold">{e.ok.passed}/{e.ok.total}</dd></div>
                 </dl>
                 {e.failed > 0 && <p className="text-xs text-ink-2">ほかに{e.failed}件は、答えが取れず判定できませんでした</p>}
-                {e.run.prompt_hash !== evals.promptHash && <p className="text-xs text-muted">このあと、チェックの指示か例を直しています</p>}
               </article>
             ))}
+          </div>
+        </section>
+      ) : evals.toolWeeks.some((w) => w.checks > 0) && (
+        <section className="space-y-3">
+          <SectionHead title="公開前チェックの評価" href="/lab" more="AIの成績で見る" note="いまの作品はほとんどが動くツールなので、ツールのチェックの止めた割合を出しています（紹介ページのチェックの評価は、今の指示ではまだ流していません）" />
+          <div className="card overflow-x-auto p-4">
+            <table className="w-full min-w-[280px] text-sm">
+              <thead>
+                <tr className="text-left text-xs text-muted">
+                  <th className="py-1 font-normal">週（月曜から）</th>
+                  <th className="py-1 text-right font-normal">チェック</th>
+                  <th className="py-1 text-right font-normal">止めた</th>
+                  <th className="py-1 text-right font-normal">割合</th>
+                </tr>
+              </thead>
+              <tbody>
+                {evals.toolWeeks.map((w) => (
+                  <tr key={w.week} className="border-t border-line">
+                    <td className="num py-1.5">{w.week.slice(5).replace("-", "/")}{w.estimate && <span className="ml-1 text-xs text-muted">概算</span>}</td>
+                    <td className="num py-1.5 text-right">{w.checks}回</td>
+                    <td className="num py-1.5 text-right">{w.flagged}回</td>
+                    <td className="num py-1.5 text-right font-medium">{w.rate === null ? "—" : `${Math.round(w.rate * 100)}%`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       )}
