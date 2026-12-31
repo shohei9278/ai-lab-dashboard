@@ -1,3 +1,4 @@
+import { handedToHuman, type PrComment } from "../../scripts/auto-merge-marks";
 import { db } from "./db";
 import { logEvent } from "./loop";
 import { sourceLabel, type RequestRow } from "./plan";
@@ -58,7 +59,7 @@ export async function startAiFix(id: number, note: string, fetchImpl: Fetch = fe
     const clean = note.trim().slice(0, 300);
     const url = await fireRoutine("CLAUDE_ROUTINE_FIRE_URL", "CLAUDE_ROUTINE_TOKEN", aiFixText(r, clean), fetchImpl);
     // 頼み直したときは、前の PR の番号と状態を消す（新しい PR が見つかるまで「PR はまだ見つかっていません」と出す。PR #126 の ai-review の指摘）
-    db().prepare("UPDATE plan_requests SET ai_fix_at = datetime('now'), ai_fix_url = ?, ai_fix_note = ?, ai_fix_pr = NULL, ai_fix_pr_state = NULL WHERE id = ?").run(url, clean || null, id);
+    db().prepare("UPDATE plan_requests SET ai_fix_at = datetime('now'), ai_fix_url = ?, ai_fix_note = ?, ai_fix_pr = NULL, ai_fix_pr_state = NULL, ai_fix_human = NULL WHERE id = ?").run(url, clean || null, id);
     if (by !== "human") logEvent(null, "system", `auto-ask-${by.slice("auto-".length)}`, `提案箱の「${r.title}」を、自動で Claude Code に直してもらうよう頼みました（${clean}）`);
     else logEvent(null, "human", "plan-request-ai-fix", `提案箱の「${r.title}」を、Claude Code に直してもらうよう頼んだ（PR ができたら、見てマージする）`);
     return { sessionUrl: url };
@@ -94,12 +95,13 @@ async function syncRows(fetchImpl: Fetch): Promise<number> {
   const rows = db().prepare("SELECT * FROM plan_requests WHERE ai_fix_at IS NOT NULL AND ((status = 'open' AND ai_fix_at >= datetime('now', '-30 days')) OR ai_fix_pr_state = 'open') ORDER BY CASE WHEN ai_fix_pr_state = 'open' THEN 0 WHEN ai_fix_pr IS NULL THEN 1 ELSE 2 END, ai_fix_at DESC, id LIMIT 20").all() as RequestRow[];
   const repo = REPO_URL.replace("https://github.com/", "");
   const owner = repo.split("/")[0];
+  const get = (url: string) => fetchImpl(url, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "ai-lab-dashboard", ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
+    signal: AbortSignal.timeout(15_000),
+  });
   let done = 0;
   for (const r of rows) {
-    const res = await fetchImpl(`https://api.github.com/repos/${repo}/pulls?state=all&per_page=10&head=${encodeURIComponent(`${owner}:${aiFixBranch(r.id)}`)}`, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "ai-lab-dashboard", ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const res = await get(`https://api.github.com/repos/${repo}/pulls?state=all&per_page=10&head=${encodeURIComponent(`${owner}:${aiFixBranch(r.id)}`)}`);
     if (!res.ok) throw new Error(`GitHub から PR の状態を読めませんでした（${res.status}）`);
     // 頼んだあとに作られた PR だけを見る（頼み直したとき、前の閉じた PR を拾い直さない。PR #126 の ai-review の指摘）
     // 頼んだ時刻は秒までなので、1分前からを許す
@@ -109,7 +111,10 @@ async function syncRows(fetchImpl: Fetch): Promise<number> {
     // 頼み直して PR が2つ以上あるときは、マージされたものを、なければいちばん新しいものを見る
     const pr = pulls.find((x) => x.merged_at) ?? pulls.reduce((a, b) => (b.number > a.number ? b : a));
     const state = pr.merged_at ? "merged" : pr.state === "open" ? "open" : "closed";
-    db().prepare("UPDATE plan_requests SET ai_fix_pr = ?, ai_fix_pr_state = ? WHERE id = ?").run(pr.number, state, r.id);
+    // 開いている PR は、自動マージが人に回したかも読む。人に回った PR は、運営者が決めるまで動かないので、自動の依頼は次を頼める（autoAsk.ts。提案箱 #301）
+    // 一度、自動マージの実行の記録で確かめた PR は、確かめ直さない（記録は書き換えられないが、90日で消えるため。頼み直したときは startAiFix が消す）
+    const human = state !== "open" ? null : r.ai_fix_pr === pr.number && r.ai_fix_human ? r.ai_fix_human : await humanAt(get, repo, pr.number);
+    db().prepare("UPDATE plan_requests SET ai_fix_pr = ?, ai_fix_pr_state = ?, ai_fix_human = ? WHERE id = ?").run(pr.number, state, human, r.id);
     if (state === "merged") {
       const n = db().prepare("UPDATE plan_requests SET status = 'done', note = ?, decided_at = datetime('now') WHERE id = ? AND status = 'open'").run(`Claude Code が直した PR #${pr.number} をマージした（自動で記録）`, r.id).changes;
       if (n) {
@@ -119,6 +124,90 @@ async function syncRows(fetchImpl: Fetch): Promise<number> {
     }
   }
   return done;
+}
+
+// 自動マージ（scripts/auto-merge.ts）が PR を人に回した日時（UTC の 'YYYY-MM-DD HH:MM:SS'）。回していなければ、確かめられなければ null（進めているものに数える）
+// PR のコメントの印（HUMAN_MARK）は、PR の中の workflow もボットとして書けるので、それだけでは信じない（PR #590 のレビューの指摘）。
+// 印は、自動マージの実行を探す手がかりにだけ使い、その実行の記録（Actions のログ）に、自動マージ自身が書いた「#<PR の番号>: human（…）」の行があるときだけ信じる。
+// ログは、GitHub が main の自動マージのスクリプトの出力から書くもので、PR の中の workflow からは書き込めない
+// コメント・実行の記録・ログを読めなかったときは、数えそこねないよう失敗にする（自動の依頼を止める）
+const COMMENT_PAGES = 10;
+const MAX_MARKS = 5; // 印から探す数（新しいほうから）。人に回したあとの印は、ふつう1つ
+const MAX_LOGS = 10; // 1つの PR で読むログの数の上限
+async function humanAt(get: (url: string) => Promise<Response>, repo: string, n: number): Promise<string | null> {
+  const marks: number[] = [];
+  for (let page = 1; page <= COMMENT_PAGES; page++) {
+    const res = await get(`https://api.github.com/repos/${repo}/issues/${n}/comments?per_page=100&page=${page}`);
+    if (!res.ok) throw new Error(`GitHub から PR #${n} のコメントを読めませんでした（${res.status}）`);
+    const items = (await res.json()) as PrComment[];
+    if (!Array.isArray(items)) throw new Error(`GitHub から PR #${n} のコメントを読めませんでした（形が違う）`);
+    // 印は全部集める（時刻の外れた印が先にあっても、あとの正しい印を見逃さない。PR #590 のレビューの指摘）
+    for (const c of items) {
+      const t = Date.parse(c.created_at ?? "");
+      if (handedToHuman([c]) && Number.isFinite(t)) marks.push(t);
+    }
+    if (items.length < 100) break;
+  }
+  if (!marks.length) return null;
+  const seen = new Set<number>();
+  for (const t of marks.sort((x, y) => y - x).slice(0, MAX_MARKS)) {
+    for (const id of await autoMergeRunsAt(get, repo, t)) {
+      if (seen.has(id) || seen.size >= MAX_LOGS) continue;
+      seen.add(id);
+      const at = await handoffInLog(get, repo, id, n);
+      if (at) return at;
+    }
+  }
+  return null;
+}
+
+// 時刻 t（ms）に動いていた、main の自動マージ（auto-merge.yml）の実行の番号
+// main の workflow だけが動くのは、workflow_run と schedule（GitHub がいつも既定のブランチの workflow を動かす）と、main を指した workflow_dispatch。
+// workflow_run の実行は、head_branch がきっかけの PR のブランチになるので、ブランチでは絞らない（PR #590 のレビューの指摘）。
+// PR がこのファイルを書き換えて動かしたもの（pull_request・ほかのブランチを指した workflow_dispatch）は数えない
+export const AUTO_MERGE_WORKFLOW = ".github/workflows/auto-merge.yml";
+const RUN_HOURS = 6; // Actions の仕事が動ける最長（6時間）。これより前に始まった実行は見ない
+type Run = { id?: number; event?: string; head_branch?: string; path?: string; status?: string; run_started_at?: string; updated_at?: string };
+export const mainAutoMergeRun = (r: Run) =>
+  r.path === AUTO_MERGE_WORKFLOW && (r.event === "workflow_run" || r.event === "schedule" || (r.event === "workflow_dispatch" && r.head_branch === "main"));
+async function autoMergeRunsAt(get: (url: string) => Promise<Response>, repo: string, t: number): Promise<number[]> {
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 19) + "Z";
+  const range = `${iso(t - RUN_HOURS * 3_600_000)}..${iso(t)}`;
+  const ids: number[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const res = await get(`https://api.github.com/repos/${repo}/actions/workflows/auto-merge.yml/runs?per_page=100&page=${page}&created=${encodeURIComponent(range)}`);
+    if (!res.ok) throw new Error(`GitHub から自動マージの実行の記録を読めませんでした（${res.status}）`);
+    const data = (await res.json()) as { workflow_runs?: Run[] };
+    if (!data || !Array.isArray(data.workflow_runs)) throw new Error("GitHub から自動マージの実行の記録を読めませんでした（形が違う）");
+    for (const r of data.workflow_runs) {
+      if (!Number.isInteger(r.id) || !mainAutoMergeRun(r)) continue;
+      const start = Date.parse(r.run_started_at ?? "");
+      const end = Date.parse(r.updated_at ?? "");
+      // 印の時刻は秒まで。終わった実行は、始まりから終わり（updated_at）までの間に書かれたものだけ
+      if (Number.isFinite(start) && start - 1000 <= t && (r.status !== "completed" || (Number.isFinite(end) && t <= end + 1000))) ids.push(r.id!);
+    }
+    if (data.workflow_runs.length < 100) break;
+  }
+  return ids;
+}
+
+// 自動マージの実行のログに、PR #n を人に回した行（scripts/auto-merge.ts の main が出す「#<番号>: human（理由）」）があれば、その時刻（UTC の 'YYYY-MM-DD HH:MM:SS'）
+// ログの各行の頭には、GitHub が時刻を付ける。ログが消えていれば（90日を過ぎた）null
+async function handoffInLog(get: (url: string) => Promise<Response>, repo: string, run: number, n: number): Promise<string | null> {
+  const res = await get(`https://api.github.com/repos/${repo}/actions/runs/${run}/jobs?per_page=100`);
+  if (!res.ok) throw new Error(`GitHub から自動マージの実行 ${run} の仕事を読めませんでした（${res.status}）`);
+  const data = (await res.json()) as { jobs?: { id?: number }[] };
+  if (!data || !Array.isArray(data.jobs)) throw new Error(`GitHub から自動マージの実行 ${run} の仕事を読めませんでした（形が違う）`);
+  const line = new RegExp(`^\\uFEFF?(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d)(?:\\.\\d+)?Z #${n}: human（`, "m");
+  for (const j of data.jobs) {
+    if (!Number.isInteger(j.id)) continue;
+    const log = await get(`https://api.github.com/repos/${repo}/actions/jobs/${j.id}/logs`);
+    if (log.status === 404 || log.status === 410) continue;
+    if (!log.ok) throw new Error(`GitHub から自動マージの実行 ${run} のログを読めませんでした（${log.status}）`);
+    const m = line.exec(await log.text());
+    if (m) return m[1].replace("T", " ");
+  }
+  return null;
 }
 
 // 提案箱に出す PR の状態

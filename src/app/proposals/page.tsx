@@ -24,10 +24,15 @@ function AutoAskPanel({ st }: { st: AutoAskStatus }) {
   const busy = st.busy ? `#${st.busy.id}「${st.busy.title}」を ${jstDateTime(st.busy.at)} に頼み、${st.busy.pr ? `PR #${st.busy.pr} のマージまで待っています` : `PR ができるのを待っています（${st.busy.giveUpAt ? jstDateTime(st.busy.giveUpAt) : ""}までにできなければ、次を頼みます）`}` : null;
   // 上限は、止めている・進めている間も重なりうるので、状態とは別にも出す（PR #173 の ai-review の指摘）
   const cap = st.resumeAt ? `直近24時間に${st.asked}件頼み、1日の上限（${st.max}件）に達しています。${jstDateTime(st.resumeAt)} から次を頼めます` : null;
+  // 自動マージが人に回した PR は、運営者が決めるまで動かないので、進めているものに数えない。多すぎるときだけ止める（提案箱 #301）
+  const human = st.human.length ? `人の判断を待っている PR: ${st.human.map((h) => `#${h.pr}（提案 #${h.id}・${h.days}日）`).join("・")}` : null;
+  const humanFull = st.human.length >= st.humanMax;
   const state = st.off
     ? { label: "止まっています", text: `${st.off}。新しい提案は頼みません` }
     : busy
       ? { label: "進めています", text: cap ? `${busy}。終わっても、上限が空くまで次は頼みません` : st.busy?.pr ? `${busy}。終わったら次を頼みます` : busy }
+      : humanFull
+        ? { label: "人の判断を待っています", text: `自動マージが人に回した PR が${st.human.length}件開いています（${st.humanMax}件以上あると次を頼みません）。マージするか閉じると、次を頼みます` }
       : cap
         ? { label: "上限で待っています", text: cap }
         : st.next
@@ -43,10 +48,11 @@ function AutoAskPanel({ st }: { st: AutoAskStatus }) {
       <p className="mt-1 text-xs text-ink-2">{state.text}</p>
       {/* 止めても、止める前に頼んだ PR は進むので、見えるようにする（PR #173 の ai-review の指摘） */}
       {st.off && busy && <p className="mt-1 text-xs text-ink-2">止める前に頼んだもの: {busy}</p>}
-      {cap && (st.off || busy) && <p className="mt-1 text-xs text-ink-2">{cap}</p>}
+      {cap && (st.off || busy || humanFull) && <p className="mt-1 text-xs text-ink-2">{cap}</p>}
+      {human && <p className="mt-1 text-xs text-ink-2">{human}{humanFull ? "" : `（数えずに次を頼みます。${st.humanMax}件になったら止めます）`}</p>}
       {st.next && (
         <>
-          <p className="mt-1 text-xs text-ink-2">{st.off ? (cap ? "再開して上限が空いたら次に頼む提案" : "再開したら次に頼む提案") : cap ? "上限が空いたら次に頼む提案" : "次に頼む提案"}: <b>#{st.next.id}「{st.next.title}」</b></p>
+          <p className="mt-1 text-xs text-ink-2">{st.off ? (cap ? "再開して上限が空いたら次に頼む提案" : "再開したら次に頼む提案") : cap ? "上限が空いたら次に頼む提案" : humanFull && !busy ? "人の判断待ちの PR が減ったら次に頼む提案" : "次に頼む提案"}: <b>#{st.next.id}「{st.next.title}」</b></p>
           <p className="text-xs text-muted">理由: {st.next.why.replace(/^自動: /, "")}</p>
         </>
       )}

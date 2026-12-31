@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { addReviewFindings, GROWTH_SCENE, REVIEW_SCENE } from "../src/lib/codeReview";
-import { ASK_EVERY_MS, DAILY_MAX, maybeAutoAsk, nextAutoAsk } from "../src/lib/autoAsk";
+import { ASK_EVERY_MS, autoAskStatus, DAILY_MAX, HUMAN_PR_MAX, maybeAutoAsk, nextAutoAsk } from "../src/lib/autoAsk";
+import { HUMAN_MARK } from "../scripts/auto-merge-rules";
 import { startAiFix, syncAiFixPrs } from "../src/lib/aiFix";
 import { scoringExisting } from "../src/lib/weekly";
 
@@ -180,6 +181,113 @@ test("自動の依頼: 見送った提案でも、PR が開いている間は次
   assert.equal(nextAutoAsk()?.row.id, f2);
 });
 
+test("自動の依頼: 自動マージが人に回した PR だけが開いていれば次を頼み、人に回ったまま2件開いていれば頼まない（提案箱 #301）", async () => {
+  clear();
+  db().prepare("DELETE FROM events WHERE kind LIKE 'auto-ask%'").run();
+  // 前に頼んで PR が開いている2件（直接入れる。見直しの提案は1回に入れられる数が決まっているため）
+  const asked = db().prepare("INSERT INTO plan_requests (title, target, source, status, ai_fix_at, ai_fix_pr, ai_fix_pr_state) VALUES (?, 'system', 'meeting', 'open', datetime('now', ?), ?, 'open')");
+  const a = Number(asked.run("人に回った改善", "-6 days", 519).lastInsertRowid);
+  const b = Number(asked.run("進めている改善", "-2 days", 520).lastInsertRowid);
+  const [next] = addReviewFindings([fix("守りC")]).added;
+  old(next);
+  const handed = new Date(Date.now() - 6 * 86_400_000 + 3_600_000).toISOString();
+  const human = { user: { login: "github-actions[bot]" }, body: `🙋 自動ではマージしません: プロンプトを変えている。人が見て判断してください。\n\n${HUMAN_MARK}`, created_at: handed };
+  // 印を書けるのは見回り（github-actions[bot]）だけ。ほかの人が書いた印は数えない
+  const fake = { user: { login: "someone" }, body: HUMAN_MARK, created_at: handed };
+  // 印より前に、時刻の外れた印があっても、あとの印から確かめる（PR #590 のレビューの指摘）
+  const early = { ...human, created_at: new Date(Date.parse(handed) - 3 * 86_400_000).toISOString() };
+  let commentsB: unknown[] = [fake];
+  // 印を書いた時刻に動いていた、main の自動マージの実行と、そのログ（PR #590 のレビューの指摘）
+  const legit = { id: 77, event: "workflow_run", head_branch: "claude/proposal-9", path: ".github/workflows/auto-merge.yml", status: "completed", run_started_at: new Date(Date.parse(handed) - 60_000).toISOString(), updated_at: new Date(Date.parse(handed) + 60_000).toISOString() };
+  let runs: unknown[] = [legit];
+  const stamp = (d: string) => `${d.slice(0, 19)}.1234567Z`;
+  const logOf = (...prs: number[]) => [`\uFEFF${stamp(handed)} ##[group]Run npx tsx scripts/auto-merge.ts`, ...prs.map((p) => `${stamp(handed)} #${p}: human（プロンプトを変えている）`), `${stamp(handed)} #600: wait（人に回したまま）`].join("\n");
+  let log = logOf(519, 520);
+  let logStatus = 200;
+  const urls: string[] = [];
+  const gh = async (url: string) => {
+    urls.push(url);
+    const u = new URL(url);
+    if (u.pathname.endsWith("/actions/workflows/auto-merge.yml/runs")) return new Response(JSON.stringify({ workflow_runs: runs }), { status: 200 });
+    if (u.pathname.endsWith("/actions/runs/77/jobs")) return new Response(JSON.stringify({ jobs: [{ id: 5 }] }), { status: 200 });
+    if (u.pathname.endsWith("/actions/jobs/5/logs")) return new Response(log, { status: logStatus });
+    if (u.pathname.endsWith("/issues/519/comments")) return new Response(JSON.stringify([{ user: { login: "github-actions[bot]" }, body: "レビュー" }, human]), { status: 200 });
+    if (u.pathname.endsWith("/issues/520/comments")) return new Response(JSON.stringify(commentsB), { status: 200 });
+    const head = decodeURIComponent(u.searchParams.get("head") ?? "");
+    return new Response(JSON.stringify(head.endsWith(`proposal-${a}`) ? [{ number: 519, state: "open", merged_at: null }] : head.endsWith(`proposal-${b}`) ? [{ number: 520, state: "open", merged_at: null }] : []), { status: 200 });
+  };
+  // 確かめた PR は、確かめ直さないので、確かめ直させるときは消す
+  const reset = () => db().prepare("UPDATE plan_requests SET ai_fix_human = NULL WHERE id IN (?, ?)").run(a, b);
+  await syncAiFixPrs(gh, true);
+  // #520 は人に回っていない（進めている）ので、まだ頼まない
+  assert.equal(nextAutoAsk(), null);
+  assert.equal(autoAskStatus().busy?.pr, 520);
+  // #520 が閉じたら、人に回った #519 だけが開いているので、次を頼む
+  const ghClosed = async (url: string) => {
+    const u = new URL(url);
+    if (decodeURIComponent(u.searchParams.get("head") ?? "").endsWith(`proposal-${b}`)) return new Response(JSON.stringify([{ number: 520, state: "closed", merged_at: null }]), { status: 200 });
+    return gh(url);
+  };
+  await syncAiFixPrs(ghClosed, true);
+  assert.equal(nextAutoAsk()?.row.id, next);
+  const st = autoAskStatus();
+  assert.equal(st.busy, null);
+  assert.equal(st.humanMax, HUMAN_PR_MAX);
+  assert.deepEqual(st.human.map((h) => [h.id, h.pr, h.days]), [[a, 519, 5]]);
+  // 人に回ったまま開いている PR が2件になったら、頼まない
+  assert.equal(HUMAN_PR_MAX, 2);
+  commentsB = [early, human];
+  await syncAiFixPrs(gh, true);
+  assert.equal(nextAutoAsk(), null);
+  assert.deepEqual(autoAskStatus().human.map((h) => h.pr), [519, 520]);
+  // 一度確かめた PR は、次の読み直しでログを読み直さない
+  urls.length = 0;
+  await syncAiFixPrs(gh, true);
+  assert.ok(!urls.some((x) => x.includes("/actions/")));
+  assert.deepEqual(autoAskStatus().human.map((h) => h.pr), [519, 520]);
+  // 印があっても、その時刻の main の自動マージのログに、その PR を人に回した行がなければ信じない（PR の中の workflow が書いた印。PR #590 のレビューの指摘）
+  // 別の PR を人に回した行・時刻の外れた実行・PR が書き換えて動かした実行（pull_request・ほかのブランチを指した workflow_dispatch）・別の workflow・ログが消えたとき
+  const cases: [unknown[], string, number][] = [
+    [[legit], logOf(), 200],
+    [[legit], logOf(5190, 5200), 200],
+    [[], logOf(519, 520), 200],
+    [[{ ...legit, event: "pull_request" }], logOf(519, 520), 200],
+    [[{ ...legit, event: "workflow_dispatch", head_branch: "claude/proposal-1" }], logOf(519, 520), 200],
+    [[{ ...legit, path: ".github/workflows/x.yml" }], logOf(519, 520), 200],
+    [[{ ...legit, updated_at: new Date(Date.parse(handed) - 30_000).toISOString() }], logOf(519, 520), 200],
+    [[legit], logOf(519, 520), 410],
+  ];
+  for (const [r, l, status] of cases) {
+    reset();
+    runs = r;
+    log = l;
+    logStatus = status;
+    await syncAiFixPrs(gh, true);
+    assert.equal(nextAutoAsk(), null);
+    assert.deepEqual(autoAskStatus().human.map((h) => h.pr), []);
+  }
+  logStatus = 200;
+  log = logOf(519, 520);
+  // main を指した workflow_dispatch・schedule・まだ動いている実行の間に書かれた印は信じる
+  for (const r of [{ ...legit, event: "workflow_dispatch", head_branch: "main" }, { ...legit, event: "schedule", head_branch: "main" }, { ...legit, status: "in_progress", updated_at: legit.run_started_at }]) {
+    reset();
+    runs = [r];
+    await syncAiFixPrs(gh, true);
+    assert.deepEqual(autoAskStatus().human.map((h) => h.pr), [519, 520]);
+  }
+  runs = [legit];
+  // 実行の記録・仕事・ログを読めないときは、読み直しの失敗にする
+  for (const part of ["/runs", "/jobs", "/logs"]) {
+    reset();
+    const broken = async (url: string) => (new URL(url).pathname.endsWith(part) ? new Response("", { status: 502 }) : gh(url));
+    await assert.rejects(syncAiFixPrs(broken, true));
+  }
+  // コメントを読めないときは、読み直しの失敗にする（数えそこねて2件目を頼まない）
+  reset();
+  const down = async (url: string) => (new URL(url).pathname.includes("/comments") ? new Response("", { status: 502 }) : gh(url));
+  await assert.rejects(syncAiFixPrs(down, true));
+  await syncAiFixPrs(async () => new Response("[]", { status: 200 }), true);
+});
 
 test("PR の状態の読み直し: 閉じた PR の行が多くても、PR が開いている行を先に読む（自動の依頼が止まり続けない）", async () => {
   clear();

@@ -101,7 +101,8 @@ test("Claude Code に直してもらう: PR の状態を GitHub から読み、�
     return new Response(JSON.stringify(pulls), { status: 200 });
   };
   assert.equal(await syncAiFixPrs(gh, true), 1);
-  assert.ok(urls.every((u) => u.startsWith("https://api.github.com/repos/shohei9278/ai-lab-dashboard/pulls?state=all")));
+  // PR を探すほかに読むのは、開いている PR（#8）のコメントだけ（自動マージが人に回したかを見る。提案箱 #301）
+  assert.deepEqual(urls.filter((u) => !u.startsWith("https://api.github.com/repos/shohei9278/ai-lab-dashboard/pulls?state=all")), ["https://api.github.com/repos/shohei9278/ai-lab-dashboard/issues/8/comments?per_page=100&page=1"]);
   assert.ok(urls.some((u) => u.includes(encodeURIComponent(`shohei9278:claude/proposal-${merged}`))));
   const m = row(merged);
   assert.equal(m.status, "done");
