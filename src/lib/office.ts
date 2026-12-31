@@ -172,6 +172,7 @@ export function officeNumbers() {
     proposals: openRequests().filter((r) => r.source !== "human").length,
     dailyHour: s.dailyEnabled && !s.killSwitch ? s.dailyHour : null,
     killSwitch: s.killSwitch,
+    dailyPlan: s.dailyPlan,
   };
 }
 

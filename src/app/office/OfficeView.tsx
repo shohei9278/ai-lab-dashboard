@@ -363,7 +363,7 @@ export function OfficeView({ initial, owner = false, numbers = true, live, contr
       {idle && (
         <div className="card flex flex-wrap items-center gap-x-4 gap-y-1.5 p-2.5 text-xs sm:text-sm" role="status">
           <p className="flex items-center gap-1 font-bold"><Icon name="moon" />いまは全員休憩中です</p>
-          <p className="text-ink-2">{n.killSwitch ? "緊急停止中のため、AIは動きません" : n.dailyHour !== null ? `次の自動実行は毎日${n.dailyHour}時ごろ（朝の計画のあと、予定の時刻に投稿や判断をします）` : "毎日の自動実行はオフです"}</p>
+          <p className="text-ink-2">{n.killSwitch ? "緊急停止中のため、AIは動きません" : n.dailyHour !== null ? `次の自動実行は毎日${n.dailyHour}時ごろ${n.dailyPlan ? "（朝の計画のあと、予定の時刻に投稿や判断をします）" : "（毎日の計画はオフです）"}` : "毎日の自動実行はオフです"}</p>
           {(n.approvals > 0 || n.proposals > 0 || n.waiting > 0) && (
             <ul className="flex flex-wrap gap-x-3 gap-y-0.5">
               {/* 判断待ち（approvals）は、確認・対応（waiting）の一部。別々の数に見えないように「うち」で出す */}
