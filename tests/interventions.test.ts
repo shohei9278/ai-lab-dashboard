@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { listInterventions, parseSeedRecord, readRecordFiles } from "../src/lib/interventions";
+import { foundByLabels, listInterventions, parseSeedRecord, readRecordFiles } from "../src/lib/interventions";
 
 // 人の手の記録は、新しいものを src/data/interventions/<key>.json に1件1ファイルで足す（PR を並べてもぶつからないように）
 
@@ -35,4 +35,12 @@ test("改善の記録のファイル: 形のおかしいファイルは読まず
   // フォルダでないもの（ファイル）を指したときは、空ではなく理由を返す
   assert.match(readRecordFiles(path.join(dir, "a-old.json")).errors[0], /^フォルダを読めない: /);
   fs.rmSync(dir, { recursive: true });
+});
+
+test("改善の記録の「見つけた」: Gemini のレビューが見つけた記録も読めて、名前が出る（12/27 に ai-review を Gemini に替えた）", () => {
+  const ok = { day: "2026-12-31", kind: "bug", title: "t", happened: "h", noticed: "n", decision: "d", result: null, found_by: "gemini", commit_sha: null };
+  assert.equal(typeof parseSeedRecord("found-by-gemini", ok), "object");
+  assert.equal(typeof parseSeedRecord("found-by-both", { ...ok, found_by: "gpt,gemini" }), "object");
+  assert.deepEqual(foundByLabels("gemini"), ["Geminiのレビュー"]);
+  assert.deepEqual(foundByLabels("gpt,gemini"), ["GPTのレビュー", "Geminiのレビュー"]);
 });

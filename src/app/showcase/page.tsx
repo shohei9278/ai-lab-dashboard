@@ -149,7 +149,7 @@ export default async function Showcase() {
             <h3 className="font-bold">作り方</h3>
             <ul className="list-disc space-y-1 pl-5 text-ink-2">
               <li>コードは主に Claude Code で書き、人は問題の発見・方針の決定・動作の確認を受け持つ</li>
-              <li>変更はすべてPRで、型チェック・lint・テストのCIと、別のAI（GPT）のレビューを通してから本番に出す</li>
+              <li>変更はすべてPRで、型チェック・lint・テストのCIと、別のAI（Gemini）のレビューを通してから本番に出す（push の前に、手元で GPT（Codex）にも下見させる）</li>
               <li>本番に出たあとは、主要ページと閲覧専用の守りを30分ごとに自動で確かめる</li>
               <li>AIの社員が提案した仕組みの改善と、毎日1回 Claude Code が見直して出した提案は、条件を満たすと自動でクラウドの Claude Code に頼み、PR にする（AIの提案は採点の点が7点以上から、なくなれば5点以上も・見直しの守りは1日たっても見送られなければ。運営者が押して頼むこともできる。下の「自分で直して、自分で作る」）</li>
               <li>人が手を入れたところは「改善の記録」に残している</li>

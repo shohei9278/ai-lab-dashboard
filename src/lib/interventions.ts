@@ -13,7 +13,8 @@ export type InterventionKind = "bug" | "design" | "direction";
 export const INTERVENTION_KIND: Record<InterventionKind, string> = { bug: "不具合", design: "仕組みの変更", direction: "方針の判断" };
 
 // 問題を最初に見つけたのは誰（何）か。同じ問題を複数で見つけることもある
-export const FOUND_BY = { human: "人", gpt: "GPTのレビュー", test: "自動テスト", release: "公開後" } as const;
+// CI の ai-review は 12/27 に GPT から Gemini に替えた。gpt はそれまでの記録と手元の下見（Codex）のために残す
+export const FOUND_BY = { human: "人", gpt: "GPTのレビュー", gemini: "Geminiのレビュー", test: "自動テスト", release: "公開後" } as const;
 export type FoundBy = keyof typeof FOUND_BY;
 
 // 列の意味: happened = 問題 / noticed = 人の対応 / decision = AIの対応 / result = 修正後の結果
