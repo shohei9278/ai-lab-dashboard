@@ -340,13 +340,11 @@ async function tickNow() {
     logEvent(null, "system", "plan-task-error", `今日の計画の予定の実行でエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
   }
   // 毎日の計画がオフの間は、朝会も予定の実行も動かないので、開いている試しをここで片付ける（緊急停止のときは触らない。trials.ts。提案箱 #302）
-  const ps = getSettings();
-  if (!ps.dailyPlan && !ps.killSwitch) {
-    try {
-      closeTrialsWithoutPlan();
-    } catch (e) {
-      logEvent(null, "system", "plan-task-error", `計画がオフの間の試しの片付けでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
-    }
+  try {
+    const ps = getSettings();
+    if (!ps.dailyPlan && !ps.killSwitch) closeTrialsWithoutPlan();
+  } catch (e) {
+    logEvent(null, "system", "plan-task-error", `計画がオフの間の試しの片付けでエラー: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500));
   }
   await maybeNightlyReport();
   try {
