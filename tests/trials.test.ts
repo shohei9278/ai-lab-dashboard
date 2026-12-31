@@ -629,3 +629,36 @@ test("投稿の日ごとの訪問・利用: その日にリンクから来た人
   const later = [{ visitor_id: "c", day: "2026-12-05" }];
   assert.deepEqual(postDayCounts(later, new Set(["c"]), [{ visitor_id: "c", day: "2026-12-03" }, { visitor_id: "c", day: "2026-12-05" }]), { "2026-12-05": [1, 1] });
 });
+
+test("試し（提案箱 #302）: 毎日の計画がオフのまま判定日時を過ぎた試しは、判定せずに閉じて人数を残す。前の日の予定を待つ開始待ちも閉じる。判定日時の前の試しは残す", async () => {
+  const { closeTrialsWithoutPlan, NO_PLAN_RESULT } = await import("../src/lib/trials");
+  db().exec("DELETE FROM plan_trials; DELETE FROM plan_tasks; DELETE FROM daily_plans WHERE id IN (71, 72, 73)");
+  const a = live("計画オフで判定待ち"), b = live("計画オフで開始待ち"), c = live("計画オフでまだ数えている");
+  addTrials(71, [{ project_id: a, question: "qa", change: "c", branches: BR, judge_after_hours: 24 }], { live: new Set([a]), model: "claude-opus-5-5", tasks: promo(a), focusNeed: null, now: S });
+  addTrials(72, [{ project_id: b, question: "qb", change: "c", branches: BR }], { live: new Set([b]), model: "claude-opus-5-5", tasks: promo(b), focusNeed: null, now: S });
+  addTrials(73, [{ project_id: c, question: "qc", change: "c", branches: BR, judge_after_hours: 168 }], { live: new Set([c]), model: "claude-opus-5-5", tasks: promo(c), focusNeed: null, now: S });
+  deliver(71, a, S + H); // 午前に届いた: 11/28 の1日分を数え、11/29 0時に判定
+  deliver(72, b, 0, { status: "pending", day: "2026-11-29" }); // 計画オフで実行されないまま残った予定
+  deliver(73, c, S + H);
+  visits(a, DAY0, 7, 2);
+  visits(c, DAY0, 9, 1);
+  // 判定日時を何日も過ぎてから（12/2）見回る
+  const later = Date.parse("2026-12-02T03:00:00Z");
+  assert.equal(closeTrialsWithoutPlan(later), 1);
+  const byProject = (p: number) => db().prepare("SELECT * FROM plan_trials WHERE project_id = ?").get(p) as TrialRow;
+  const ta = byProject(a);
+  assert.equal(ta.status, "expired");
+  assert.equal(ta.result, NO_PLAN_RESULT);
+  assert.equal(ta.final_visits, 7);
+  assert.equal(ta.final_conversions, 2);
+  assert.equal(ta.verdict, null);
+  // 前の日の予定を待つだけの開始待ちは、ふだんの決まりで閉じる
+  assert.equal(byProject(b).status, "expired");
+  assert.match(byProject(b).result ?? "", /届かなかった/);
+  // 判定日時がまだの試しは、そのまま残す
+  assert.equal(byProject(c).status, "open");
+  assert.deepEqual(openTrials().map((t) => t.project_id), [c]);
+  // もう一度動かしても、閉じた試しは変えない
+  assert.equal(closeTrialsWithoutPlan(later), 0);
+  assert.equal(byProject(a).final_visits, 7);
+});
