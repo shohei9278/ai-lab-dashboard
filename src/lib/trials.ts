@@ -292,6 +292,27 @@ export function settleDueTrials(now = Date.now()): TrialRow[] {
   return due;
 }
 
+// 設定で「毎日の計画」がオフの間に、開いている試しを片付ける（5分ごとの見回りから、計画がオフで緊急停止でないときだけ呼ぶ。提案箱 #302）
+// 計画がオフだと、朝会（createPlan の settleDueTrials）も予定の実行（runPlanTasks の startTrials）も動かず、試しが開始待ち・判定待ちのまま残り続け、
+// /plan と案件のあゆみに進行中として出続けて、同時に試せる枠（TRIAL_MAX_OPEN）も使い続けていた
+// 開始待ちは、ふだんと同じ決まり（startTrials）で、届いていれば数え始め、前の日の予定を待つだけなら閉じる
+// 判定日時が来た試しは、延ばさず、AIも呼ばずに、数える期間の数字を残して閉じる（判定に回したときに残した数字があれば、それを変えない）
+export const NO_PLAN_RESULT = "毎日の計画がオフのため、判定せずに閉じた（数字は残した）";
+export function closeTrialsWithoutPlan(now = Date.now()): number {
+  startTrials(now);
+  let n = 0;
+  for (const t of openTrials()) {
+    if (isWaiting(t, now)) continue;
+    const s = keptStats(t) ?? trialStats(t);
+    const r = db().prepare("UPDATE plan_trials SET status = 'expired', result = ?, decided_at = datetime('now'), final_visits = COALESCE(final_visits, ?), final_conversions = COALESCE(final_conversions, ?), final_post_visits = COALESCE(final_post_visits, ?), final_post_conversions = COALESCE(final_post_conversions, ?), final_same_visits = COALESCE(final_same_visits, ?), final_same_conversions = COALESCE(final_same_conversions, ?) WHERE id = ? AND status = 'open'")
+      .run(NO_PLAN_RESULT, s.visits, s.conversions, s.postVisits, s.postConversions, s.sameVisits, s.sameConversions, t.id);
+    if (!r.changes) continue;
+    logEvent(t.project_id, "system", "trial", `試し「${t.question.slice(0, 60)}」は、毎日の計画がオフのため、判定せずに閉じました（訪問${s.visits}人・登録/利用${s.conversions}）`);
+    n++;
+  }
+  return n;
+}
+
 // 朝会が出した、判定日時が来た試しの結論を入れる（判定日時が来ていない試し・知らない番号の結論は入れない）
 export function applyTrialResults(raw: unknown, due: TrialRow[], model: string): number {
   if (!Array.isArray(raw)) return 0;
