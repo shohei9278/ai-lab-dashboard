@@ -401,10 +401,10 @@ test("枠の中で動く: 埋め込んだ zzfx（window.ZzFX）で、効果音�
     const html = `<button id="b">鳴らす</button><script>
       var out = {};
       try {
-        const { zzfx, ZZFX, ZZFXSound } = window.ZzFX;
+        const { zzfx, ZZFX } = window.ZzFX;
         var samples = ZZFX.buildSamples(...[,,1675,,.06,.24,1,1.82,,,837,.06]);
         out.samples = samples instanceof Float32Array && samples.length > 1000 && samples.some(function (x) { return Math.abs(x) > 0.01; });
-        var hit = new ZZFXSound([,,90,,.01,.3,4,,,,,,,,1]);
+        var hit = new window.ZzFX.ZZFXSound([,,90,,.01,.3,4,,,,,,,,1]); // 使い方（use）に書いたのと同じ書き方
         out.sound = hit.samples.length > 0;
         out.ctx = ZZFX.audioContext instanceof AudioContext;
         ZZFX.volume = 0;
