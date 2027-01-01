@@ -2380,6 +2380,10 @@ export const TOOL_LIBS_RULE = `- 決まったライブラリだけを使える�
   - ライブラリなしで十分に作れるものに、無理に使わない
 ${PHYSICS_RULE}`;
 
+// 段のあるツールの、運営者だけの確かめの入口（1/1 に運営者が決めた。#130 で、四人目・五人目の見た目を確かめるのに、毎回一人目から勝ち進む必要があった）
+// window.labDebug は、運営者がダッシュボードで版を開いたときだけ true になる（toolHtml.ts の wrapToolHtml の debug）。公開サイト・自動の確かめ・動画では渡さない
+export const DEBUG_STAGE_RULE = "- ステージ・相手・面・章・日など、順に進む段があるツールは、window.labDebug が true のときだけ、画面の隅（遊ぶ操作のじゃまにならない所）に小さな「確かめ」ボタンを出す。押すと、どの段へもすぐ飛べる（例: 「四人目から」「5面から」）。決着の直前・結果の画面へも飛べるようにする。飛んだ先は、ふつうに進めて着いたときと同じ見た目・同じ動きにする（確かめ用の別の描き方を作らない）。window.labDebug が true でないときは、ボタンも飛ぶ処理も出さない（公開サイトでは出ない）。段のないツールには付けない";
+
 export function toolRules(deep: { data: DeepData | null } | null, short = false, genre: string | null = null, ai = false, shared = false, api: ToolApiSpec[] | null = null, record = false): string {
   return `守ること:
 - 1つのHTMLの断片だけを書く（<style> と <script> を含めてよい。<html><head><body> は書かない）
@@ -2415,6 +2419,7 @@ ${TWEEN_JS}
 \`\`\`
 - 押せない状態（busy・再生中 など）を立ててからタイマーやアニメーション（setTimeout・setInterval・requestAnimationFrame・tween）を動かすときは、止める処理を1つの関数（stopAnim など）にまとめ、その中で、タイマーとアニメーションを止めるのと一緒に、押せない状態も必ず戻す。リセット・やり直し・入力が変わったとき・エラーのときに止めるのは、clearTimeout・clearInterval・cancelAnimationFrame・tween の止める関数を個別に書かず、必ずその関数を通す（タイマーだけ止めると、押せない状態が戻らず、操作できなくなる）
 - 面・ステージ・場面・お題などが複数あり、「どの面でも成功したら〇〇」「すべての場面で△△」のように全部に共通する演出・効果音・表示・記録があるときは、面ごとの描画や処理の関数に1つずつ書き足さない。成功・失敗・終わりのときに必ず通る共通の処理（成功を判定する所・結果を描く共通の関数の成功の分岐 など）に一度だけ書き、どの面からもそこを通す。書いたら、面を1つずつたどり、すべての面でその演出が出るかを確かめる（提案箱 #76。#67 で、成功したときの花びらが5面のうち2面だけに入り、残りの3面で抜けていた）
+${DEBUG_STAGE_RULE}
 `;
 }
 

@@ -139,7 +139,9 @@ var K=["labStore","labAi","labShared","labRecord","labApi"],W={};K.forEach(funct
 // files: じっくり案件で人が入れた3Dモデル（.glb）と HDR の景色（.hdr）。window.labAssets.file(名前) で中身（ArrayBuffer）を読める（12/25。docs/design-tool-assets-3.md）
 //   通信は、そのファイルそのものの URL だけを開ける（CSP の connect-src に、ファイルの URL をそのまま書く。ほかの場所・ほかのファイルには通信できない）
 //   手元で確かめるときは、中身そのもの（data: の URL）を渡す（そのときは data: を読めるようにする）
-export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; files?: ToolFiles; fill?: boolean; libs?: Partial<Record<ToolLibName, string>> } = {}): string {
+// debug: 運営者がダッシュボードで版を開いたときだけ true（window.labDebug）。ステージ・相手・面のような段があるツールは、このときだけ好きな段へ飛べる入口を出す（1/1 に運営者が決めた）。
+//   公開サイト（Hitoride）と自動の確かめ・動画・測りでは渡さない（来た人には出ない）
+export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boolean; illustration?: string; images?: ToolImages; files?: ToolFiles; fill?: boolean; libs?: Partial<Record<ToolLibName, string>>; debug?: boolean } = {}): string {
   const imgOrigin = originOf(opts.illustration);
   const images = toolImagesOf(opts.images, true);
   const files = toolFilesOf(opts.files, true);
@@ -153,6 +155,7 @@ export function wrapToolHtml(html: string, opts: { data?: unknown[]; fonts?: boo
   // file(名前): 入れた3Dモデル・HDR の中身を ArrayBuffer で返す（ないとき・読めないときは失敗の Promise）
   const fileFn = files ? `window.labAssets.file=function(n){var u=window.labAssets.files&&Object.prototype.hasOwnProperty.call(window.labAssets.files,n)?window.labAssets.files[n]:null;if(!u)return Promise.reject(new Error("no file: "+n));return fetch(u).then(function(r){if(!r.ok)throw new Error("file "+r.status);return r.arrayBuffer()})};` : "";
   const assets = `<script>window.labAssets=${JSON.stringify({ ...(imgOrigin ? { illustration: opts.illustration } : {}), ...(images ? { images } : {}), ...(files ? { files } : {}) }).replace(/</g, "\\u003c")};${fileFn}</script>`;
-  return `<!doctype html><html lang="ja"><head>${head}${ERROR_CATCH}${GATES}${data}${assets}${libScripts(opts.libs)}</head><body>${html}${BRIDGE}</body></html>`;
+  const debug = opts.debug ? "<script>window.labDebug=true</script>" : "";
+  return `<!doctype html><html lang="ja"><head>${head}${ERROR_CATCH}${GATES}${debug}${data}${assets}${libScripts(opts.libs)}</head><body>${html}${BRIDGE}</body></html>`;
 }
 
