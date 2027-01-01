@@ -12,5 +12,8 @@ test("遊びの状態: ツールを作る決まりに、状態を1つの変数�
   assert.match(PLAY_STATE_RULE, /スローの演出は、状態を増やさず、時間の進みを遅くして作る/);
   // タイマーを止めるのは、前の決まり（押せない状態を戻す止める関数）と同じ関数を通す
   assert.match(PLAY_STATE_RULE, /上の止める関数で止める/);
-  assert.ok(toolRules(null).indexOf("止める処理を1つの関数（stopAnim など）にまとめ") < toolRules(null).indexOf(PLAY_STATE_RULE), "止める関数の決まりより後ろに置く（「上の」が指す）");
+  // 止める関数の決まりより後ろに置く（「上の」が指す）。指す決まりが消えたら止める（手元のレビューの指摘）
+  const rules = toolRules(null), stop = rules.indexOf("止める処理を1つの関数（stopAnim など）にまとめ"), mine = rules.indexOf(PLAY_STATE_RULE);
+  assert.ok(stop >= 0, "止める関数の決まりがある");
+  assert.ok(stop < mine, "止める関数の決まりより後ろ");
 });
