@@ -17,7 +17,8 @@ export default async function LpPreview({ params, searchParams }: { params: Prom
   const { c, w, v } = await searchParams;
   const p = getProject(Number(id));
   if (!p?.lp) notFound();
-  if (hiddenForGuest(p, await isOwner())) notFound(); // 来訪者に見せない案件（guestHidden.ts）
+  const owner = await isOwner();
+  if (hiddenForGuest(p, owner)) notFound(); // 来訪者に見せない案件（guestHidden.ts）
   const cand = c ? lpCandidates(p.id).find((x) => x.id === Number(c)) : undefined;
   if (c && !cand) notFound();
   const version = v ? Number(v) : p.lp_version;
@@ -58,7 +59,7 @@ export default async function LpPreview({ params, searchParams }: { params: Prom
           </nav>
         )}
       </div>
-      <PreviewBody lp={lp} title={p.title} pc={pc} freePage={!cand} share={cand ? undefined : { url: publicUrl(p.id), live: !!p.public_slug }} />
+      <PreviewBody lp={lp} title={p.title} pc={pc} freePage={!cand} share={cand ? undefined : { url: publicUrl(p.id), live: !!p.public_slug }} debug={owner} />
     </div>
   );
 }

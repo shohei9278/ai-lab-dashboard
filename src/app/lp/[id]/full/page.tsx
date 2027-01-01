@@ -23,7 +23,8 @@ export default async function FullPreview({ params, searchParams }: { params: Pr
   const { v } = await searchParams;
   const p = getProject(Number(id));
   if (!p?.lp) notFound();
-  if (hiddenForGuest(p, await isOwner())) notFound();
+  const owner = await isOwner();
+  if (hiddenForGuest(p, owner)) notFound();
   const version = v ? Number(v) : p.lp_version;
   const lp = versionLp(p, version);
   if (!lp?.tool) notFound();
@@ -39,12 +40,12 @@ export default async function FullPreview({ params, searchParams }: { params: Pr
         {lp.short ? (
           // 公開ページと同じく、PC の幅ではツールの幅を max-w-3xl にして、左右に線を引く（ShortToolView の play）
           <div className="absolute inset-0 mx-auto max-w-3xl overflow-hidden border-line sm:border-x">
-            <ToolFrame html={lp.tool.html} title={p.title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} fill />
+            <ToolFrame html={lp.tool.html} title={p.title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} fill debug={owner} />
             <PreviewShareCheck shareText={lp.tool.shareText} url={publicUrl(p.id)} live={!!p.public_slug} results={lp.tool.results} />
           </div>
         ) : (
           <div className="absolute inset-0 overflow-y-auto">
-            <PreviewBody lp={lp} title={p.title} share={{ url: publicUrl(p.id), live: !!p.public_slug }} />
+            <PreviewBody lp={lp} title={p.title} share={{ url: publicUrl(p.id), live: !!p.public_slug }} debug={owner} />
           </div>
         )}
       </div>

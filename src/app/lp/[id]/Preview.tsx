@@ -10,7 +10,8 @@ import { PreviewShareCheck } from "./PreviewShareCheck";
 
 // share: ツールの「Xでポスト」「共有」を押したときに、公開ページならどんな文が入るかを見せる（PreviewShareCheck。url は公開ページのリンク・live は公開中か）
 // 見比べの画面は2つのツールが並ぶので渡さない
-export function PreviewBody({ share, ...rest }: { lp: Lp; title: string; pc?: boolean; freePage?: boolean; share?: { url: string | null; live: boolean } }) {
+// debug: 運営者が見ているときだけ true。ツールに window.labDebug を渡し、段のあるツールは好きな段へ飛べる入口を出す（来訪者には渡さない）
+export function PreviewBody({ share, ...rest }: { lp: Lp; title: string; pc?: boolean; freePage?: boolean; share?: { url: string | null; live: boolean }; debug?: boolean }) {
   return (
     <>
       <PreviewBodyInner {...rest} />
@@ -20,7 +21,7 @@ export function PreviewBody({ share, ...rest }: { lp: Lp; title: string; pc?: bo
 }
 
 // LP・ツールの本体を、公開サイトと同じ部品で表示する（プレビューと見比べで共通）
-function PreviewBodyInner({ lp, title, pc = false, freePage = true }: { lp: Lp; title: string; pc?: boolean; freePage?: boolean }) {
+function PreviewBodyInner({ lp, title, pc = false, freePage = true, debug = false }: { lp: Lp; title: string; pc?: boolean; freePage?: boolean; debug?: boolean }) {
   const button = <button type="button" aria-disabled title="プレビューでは押せません" className={`${lpButtonClass} cursor-default`} style={lpButtonStyle}>{lp.cta}</button>;
   // 遊び・毎日のお題のツール（short）は、公開サイトと同じく 上の細い帯 → 画面いっぱいのツール → 一行とシェア の形で出す
   // 公開サイトでは枠の高さを画面に合わせるが、プレビューは画面の中の箱なので、よくある画面の高さ（帯の分を引いたもの）に決める
@@ -33,7 +34,7 @@ function PreviewBodyInner({ lp, title, pc = false, freePage = true }: { lp: Lp; 
           lead={lp.subheadline}
           home={<span title="プレビューでは押せません">（公開サイトの屋号）</span>}
           frameHeight={pc ? "676px" : "800px"}
-          tool={<ToolFrame html={lp.tool.html} title={title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} fill />}
+          tool={<ToolFrame html={lp.tool.html} title={title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} fill debug={debug} />}
           after={
             // シェアの欄も、公開サイトと同じ見た目で出す（プレビューでは押せない。押せる形にすると、未公開のページを広めてしまうため）
             <section data-section="share" className="px-6 pb-12 pt-2">
@@ -61,7 +62,7 @@ function PreviewBodyInner({ lp, title, pc = false, freePage = true }: { lp: Lp; 
           title={title}
           imgOrigins={imgOriginsOf(lp.design?.illustration?.url, lp.page.html)}
           operator="運営: （公開サイトの屋号が入ります）"
-          tool={<ToolFrame html={lp.tool.html} title={title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} />}
+          tool={<ToolFrame html={lp.tool.html} title={title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} debug={debug} />}
         />
       </div>
     );
@@ -80,7 +81,7 @@ function PreviewBodyInner({ lp, title, pc = false, freePage = true }: { lp: Lp; 
         title={title}
         topCta={lp.tool ? <a href="#tool" className={lpButtonClass} style={lpButtonStyle}>{lp.cta}</a> : button}
         signup={<div className="text-center">{button}</div>}
-        tool={lp.tool ? <ToolFrame html={lp.tool.html} title={title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} /> : undefined}
+        tool={lp.tool ? <ToolFrame html={lp.tool.html} title={title} data={lp.tool.data} fonts={lp.tool.fonts} illustration={lp.design?.illustration?.url} images={lp.tool.images} files={lp.tool.files} debug={debug} /> : undefined}
       />
     </article>
   );
