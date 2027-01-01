@@ -22,8 +22,8 @@ test("確かめの入口: ツールを作る決まりに、段のあるツール
 });
 
 test("確かめの入口: 公開サイトの部品は debug を渡さない（運営者の画面だけが渡す）", () => {
-  // 公開サイトのページ（lp-site/src/app）は、ToolFrame に debug を渡さない
-  const hits = execSync("grep -rln 'debug=' lp-site/src/app || true", { encoding: "utf8" }).trim();
+  // 公開サイトのページ（lp-site/src/app）は、ToolFrame に debug を渡さない（値を省いた <ToolFrame debug /> も true になるので、語として探す。PR の手元のレビューの指摘）
+  const hits = execSync("grep -rlnw debug lp-site/src/app || true", { encoding: "utf8" }).trim();
   assert.equal(hits, "");
   // 運営者の画面は、ログインした運営者のときだけ渡す
   for (const f of ["src/app/lp/[id]/page.tsx", "src/app/lp/[id]/full/page.tsx", "src/app/lp/[id]/compare/page.tsx"]) {
