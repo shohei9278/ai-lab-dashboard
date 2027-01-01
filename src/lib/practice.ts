@@ -11,7 +11,7 @@ import { VIRAL_ANALYZE_MODEL } from "./viralPosts";
 import { notifyHuman } from "./liveNotify";
 import { PART_NAME, partsIndexText } from "./parts";
 import { TOOL_IMAGE_NAME, TOOL_REF_BYTES_MAX } from "../../lp-site/src/lp/content";
-import { TOOL_LIBS, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
+import { TOOL_LIBS, TOOL_LIBS_LIMIT_TEXT, TOOL_LIB_NAMES } from "../../lp-site/src/lp/toolLibs";
 
 // 見た目の練習（12/25 に運営者と決めた。docs/design-practice-routine.md）
 // 苦手な質感（動く水・ガラスなどの写真らしさ）を、本番の作品の外で、お題の物だけの小さな見本のページとして練習させる
@@ -235,7 +235,7 @@ export function practiceRequestText(t: PracticeTopic): string {
     t.comment ? `## やり直しの指示（運営者の文）\n${fence("operator_comment", t.comment)}` : "",
     last ? `## 前の練習（第${topicResults(t.id).length}回）\n- AI の判定: ${last.judge === null ? "比べられなかった" : `${last.judge}/2`}${last.judge_note ? `（${last.judge_note}）` : ""}\n- 運営者の判断: ${last.decision === "redo" ? "やり直し" : last.decision === "pass" ? "合格" : last.decision === "stop" ? "やめた" : "まだ"}\n- 前の作り方の要点（先頭）:\n${last.recipe.slice(0, 1500)}\n- 前の見本のページは \`GET ${base}?file=last\` で取れます（これを土台に直してもよい）` : "",
     `## 見本の画像（${refs.length}枚。公開しない画像なので、見本のページには貼らない）\n${refs.length ? refs.map((r) => `- ${r.name}${r.note ? `（${r.note}）` : ""}`).join("\n") : "なし（見本がないときは、目標の文だけで作り、届かなかった所に「見本がない」と書く）"}\n一覧は \`GET ${base}?file=assets\`、画像そのものは \`GET ${base}?file=asset&name=名前\` で取れます。作る前に、全部を取って目で見ます`,
-    `## 使える道具（ツールと同じ。1つのページで3つまで）\n使うライブラリは、HTML の中に \`<script type="application/json" id="lab-libs">["three","three_addons"]</script>\` のように名前を書くと、枠が埋め込みます（外から読み込まない。外との通信・保存の領域も使えない）\n${TOOL_LIB_NAMES.map((n) => `- ${n}: ${TOOL_LIBS[n].use}`).join("\n")}`,
+    `## 使える道具（ツールと同じ。1つのページで、${TOOL_LIBS_LIMIT_TEXT}）\n使うライブラリは、HTML の中に \`<script type="application/json" id="lab-libs">["three","three_addons"]</script>\` のように名前を書くと、枠が埋め込みます（外から読み込まない。外との通信・保存の領域も使えない）\n${TOOL_LIB_NAMES.map((n) => `- ${n}: ${TOOL_LIBS[n].use}`).join("\n")}`,
     `## 部品集（前の練習で合格した作り方）\n${parts || "まだありません"}`,
     `## 入れ方\n\`POST ${base}\`（JSON）に、次を1回で入れます\n- html: 見本のページ（お題の物だけ。1つの HTML の断片。${PRACTICE_HTML_MAX.toLocaleString("en-US")}文字まで。ツールと同じ枠の決まりで動くこと。外との通信・保存の領域・<html><head><body> など、ツールの決まりに合わないものは断られる。操作は要らない）\n- shots: 撮った画面（決まった角度で${PRACTICE_SHOTS_MIN}〜${PRACTICE_SHOTS_MAX}枚。PNG か JPEG の base64 の配列。1枚${PRACTICE_SHOT_BYTES_MAX / 1024 / 1024}MBまで）\n- recipe: 作り方の要点（使った部品・設定の値・効いたこと・効かなかったこと。${PRACTICE_TEXT_MAX.toLocaleString("en-US")}文字まで）\n- rounds: 見比べて直した回数と、回ごとの気づき（${PRACTICE_TEXT_MAX.toLocaleString("en-US")}文字まで）\n- run: 起動の文の「実行の番号」（ほかの回の結果と取り違えないため。違うと 404 になる）\n入れたあと、ダッシュボードの AI が見本と撮った画面を見比べ、運営者が合格・やり直し・やめたを決めます。`,
   ].filter(Boolean).join("\n\n");

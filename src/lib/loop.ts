@@ -81,7 +81,7 @@ import { SIMILAR_DESIGN_HEAD, similarDesignText } from "./similarWorks";
 import { closeLp, deleteSignups, publicUrl, publishLp, reopenLp, sb, slugOf, syncRealMetrics, syncSiteCategory } from "./publish";
 import { apiAllowedSpecs, apiKeysPresent, apiNeedsApproved, apiNeedsDigest, apiNeedsOf, apiNeedsProblem, apiSyncStarted, clearApiApprovals, ensureApiKey, markApiSyncStarted, nextApiRev, registerApiKeys, saveApiApprovals } from "./toolApiApproval";
 import { TOOL_API_VISITOR_DAY_MAX, TOOL_API_WAIT_MS, apiKeyVar, redactShown, usesToolApi, type ToolApiSpec } from "../../lp-site/src/lp/toolApi";
-import { TOOL_LIBS, TOOL_LIBS_MAX, TOOL_LIB_NAMES, toolLibNames } from "../../lp-site/src/lp/toolLibs";
+import { TOOL_LIBS, TOOL_LIBS_LIMIT_TEXT, TOOL_LIB_NAMES, toolLibNames } from "../../lp-site/src/lp/toolLibs";
 import { recordToolLibWishes } from "./libWishes";
 import { SITE_CATEGORIES, isSiteCategory, siteCategoryOf } from "./siteCategory";
 import {
@@ -2374,7 +2374,7 @@ export const PHYSICS_RULE = `  - 物理（matter・planck・cannon）を使う�
 
 // ツールで使える決まったライブラリ（toolLibs.ts。12/1 に運営者が決めた）。ページが枠の中に埋め込むので、外から読み込まない
 // 一覧にないものが使いたかったときは lab-lib-wish に書かせ、多いものから運営者が足すかを決める（libWishes.ts）
-export const TOOL_LIBS_RULE = `- 決まったライブラリだけを使える（外から読み込まない。ページが枠の中のツールより前に埋め込む）。使うときは、ツールの HTML の最後に <script type="application/json" id="lab-libs">["名前", …]</script> を1つ添える（${TOOL_LIBS_MAX}つまで）。使えるもの: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version}。${TOOL_LIBS[n].use}）`).join(" / ")}
+export const TOOL_LIBS_RULE = `- 決まったライブラリだけを使える（外から読み込まない。ページが枠の中のツールより前に埋め込む）。使うときは、ツールの HTML の最後に <script type="application/json" id="lab-libs">["名前", …]</script> を1つ添える（${TOOL_LIBS_LIMIT_TEXT}）。使えるもの: ${TOOL_LIB_NAMES.map((n) => `${n}（${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version}。${TOOL_LIBS[n].use}）`).join(" / ")}
   - lab-libs に書いていないライブラリは読み込まれない。一覧にないライブラリを <script src> で読み込んだり、コードに書き写したりしない
   - 一覧にないライブラリがあれば明らかに良くなったときは、ツールの HTML の最後に <script type="application/json" id="lab-lib-wish">[{"name":"ライブラリの名前","purpose":"何に使いたかったか"}]</script> を添える（3つまで。使えるようにするかは運営者が決める）。そのツールは、一覧のライブラリか、ライブラリなしで作る
   - ライブラリなしで十分に作れるものに、無理に使わない

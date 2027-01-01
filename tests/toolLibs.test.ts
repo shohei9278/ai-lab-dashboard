@@ -7,7 +7,7 @@ import { IDEA_LIBS_RULE, PHYSICS_RULE, isReview, reviewChecked, staticToolIssues
 import { libWishSummary, recordToolLibWishes, toolLibWishes } from "../src/lib/libWishes";
 import { launch } from "../src/lib/freePage";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
-import { TOOL_LIBS, TOOL_LIB_NAMES, libScripts, libsForHtml, loadToolLibs, toolLibNames } from "../lp-site/src/lp/toolLibs";
+import { TOOL_LIBS, TOOL_LIBS_LIGHT, TOOL_LIBS_LIMIT_TEXT, TOOL_LIB_NAMES, libScripts, libsForHtml, loadToolLibs, toolLibNames } from "../lp-site/src/lp/toolLibs";
 
 // ツールで使えるライブラリ（toolLibs.ts。12/1 に運営者が決めた）: 決まった版を置き、ツールが lab-libs で書いたときだけ枠の中に埋め込む
 
@@ -30,7 +30,7 @@ test("ライブラリの中身: 置いた中身が一覧の sha256 と同じで�
   assert.equal(libScripts({ matter: "var s='</script>';" }), "<script>var s='<\\/script>';</script>");
 });
 
-test("lab-libs の読み方: 一覧の名前だけを使い、書き方が違うもの・多すぎるものはエラーにする", () => {
+test("lab-libs の読み方: 一覧の名前だけを使い、書き方が違うもの・多すぎるものはエラーにする", async () => {
   assert.deepEqual(toolLibNames("<p>x</p>"), { names: [], unknown: [], error: null });
   assert.deepEqual(toolLibNames(`<p>x</p>${tag(["matter", " noise ", "matter"])}`), { names: ["matter", "noise"], unknown: [], error: null });
   assert.deepEqual(toolLibNames(tag(["matter", "babylon"])), { names: ["matter"], unknown: ["babylon"], error: null });
@@ -39,8 +39,17 @@ test("lab-libs の読み方: 一覧の名前だけを使い、書き方が違う
   assert.match(toolLibNames(tag({ matter: true })).error ?? "", /配列/);
   assert.match(toolLibNames(tag(["matter"]) + tag(["noise"])).error ?? "", /2つ以上/);
   assert.match(toolLibNames('<script id="lab-libs">["matter"]</script>').error ?? "", /application\/json/);
-  // 書いた数そのもので3つまで（重なりを除く前に見る。PR #276 の ai-review の指摘）
-  assert.match(toolLibNames(tag(["matter", "confetti", "noise", "matter"])).error ?? "", /3つまで/);
+  // 大きいものは、書いた数そのもので3つまで（重なりを除く前に見る。PR #276 の ai-review の指摘）
+  assert.match(toolLibNames(tag(["matter", "three", "cannon", "matter"])).error ?? "", /大きいライブラリは3つまで/);
+  assert.match(toolLibNames(tag(["three", "three_addons", "cannon", "babylon"])).error ?? "", /3つまで/, "一覧にない名前は大きいものとして数える");
+  // 小さいもの（confetti・noise・zzfx）は数えない（1/1 に運営者が決めた。#127 で、4つ目の noise か confetti をあきらめていた）
+  assert.deepEqual(TOOL_LIBS_LIGHT, ["confetti", "noise", "zzfx"]);
+  assert.deepEqual(toolLibNames(tag(["three", "three_addons", "cannon", "noise", "confetti", "zzfx"])), { names: ["three", "three_addons", "cannon", "noise", "confetti", "zzfx"], unknown: [], error: null });
+  // 小さいものを何度も書いても、全体は一覧の数（大きい3つ＋小さい3つ）まで
+  assert.match(toolLibNames(tag(["noise", "noise", "noise", "noise", "noise", "noise", "noise"])).error ?? "", /合わせて6つまで/);
+  assert.match(TOOL_LIBS_LIMIT_TEXT, /^大きいライブラリは3つまで。confetti・noise・zzfx は小さいので数えない$/);
+  // 小さいものは、本当に小さい（大きいものを小さいとして数えないように。置いた中身が 30KB まで）
+  for (const n of TOOL_LIBS_LIGHT) assert.ok((await loadToolLibs([n]))[n]!.length <= 30_000, n);
   // HTML のコメントの中の書き方の例は数えない。data-id・data-type は id・type と見なさない（PR #276 の ai-review の指摘）
   assert.deepEqual(toolLibNames(`<!-- 例: ${tag(["noise"])} -->${tag(["matter"])}`), { names: ["matter"], unknown: [], error: null });
   assert.deepEqual(toolLibNames('<script type="application/json" data-id="lab-libs">["matter"]</script>'), { names: [], unknown: [], error: null });
@@ -86,6 +95,8 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   assert.deepEqual(missing(`<script>var w = new CANNON.World(), s = new THREE.Scene();</script>${tag(["three", "cannon"])}`), [], "three と cannon を書けば止めない");
   assert.equal(missing("<script>var w = planck.World();</script>").length, 1, "planck（12/25 に足した）");
   assert.deepEqual(missing(`<script>var w = window.planck.World();</script>${tag(["planck"])}`), [], "planck を書けば止めない");
+  assert.equal(missing("<script>const { zzfx } = ZzFX; zzfx(...[,,90]);</script>").length, 1, "ZzFX（1/1 に足した）");
+  assert.deepEqual(missing(`<script>const { zzfx } = window.ZzFX; zzfx(...[,,90]);</script>${tag(["zzfx"])}`), [], "zzfx を書けば止めない");
   assert.deepEqual(missing("<script>const effects = { confetti() {} }; effects.confetti();</script>"), [], "別のものの同じ名前のメソッド");
   assert.deepEqual(missing("<h1>Dark Matter ガチャ</h1><script>var a = 1;</script>"), [], "画面の文の中の言葉");
   assert.deepEqual(missing("<script>const Matter = { Engine: 1 }; Matter.Engine;</script>"), [], "自分で作った同じ名前");
@@ -93,6 +104,7 @@ test("公開前のチェック: 一覧にない名前・書き方の違い・書
   assert.deepEqual(staticToolIssues("<script>/* Matter.Engine を使わずに書いた */ var a = 1;</script>"), []);
   const rules = toolRules(null);
   for (const n of TOOL_LIB_NAMES) assert.ok(rules.includes(`${n}（${TOOL_LIBS[n].npm} ${TOOL_LIBS[n].version}`), n);
+  assert.ok(rules.includes(`（${TOOL_LIBS_LIMIT_TEXT}）`), "作る決まりに、上限の数え方を渡す");
   assert.match(rules, /lab-lib-wish/);
   assert.match(rules, /入れ替えは collide の中でせず.*world\.fixedStep\(\) が終わってから removeBody・addBody する/); // PR #358 の ai-review の指摘
 });
@@ -377,4 +389,35 @@ test("ツールのチェックの AI に、確かめて問題がなかったこ�
   assert.deepEqual(reviewChecked(null), []);
   assert.deepEqual(reviewChecked("問題なし"), []);
   assert.deepEqual(reviewChecked(undefined), []);
+});
+
+test("枠の中で動く: 埋め込んだ zzfx（window.ZzFX）で、効果音の音を作って鳴らせる（外から読み込まない。1/1 に足した）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  try {
+    const page = await browser.newPage();
+    const requests: string[] = [];
+    page.on("request", (r) => { if (!r.url().startsWith("about:") && !r.url().startsWith("data:")) requests.push(r.url()); });
+    const html = `<button id="b">鳴らす</button><script>
+      var out = {};
+      try {
+        const { zzfx, ZZFX, ZZFXSound } = window.ZzFX;
+        var samples = ZZFX.buildSamples(...[,,1675,,.06,.24,1,1.82,,,837,.06]);
+        out.samples = samples instanceof Float32Array && samples.length > 1000 && samples.some(function (x) { return Math.abs(x) > 0.01; });
+        var hit = new ZZFXSound([,,90,,.01,.3,4,,,,,,,,1]);
+        out.sound = hit.samples.length > 0;
+        out.ctx = ZZFX.audioContext instanceof AudioContext;
+        ZZFX.volume = 0;
+        out.played = typeof zzfx(...[,,220]).stop === "function" && typeof hit.play().stop === "function";
+      } catch (e) { out.error = String(e); }
+      parent.postMessage({ result: out }, "*");
+    </script>${tag(["zzfx"])}`;
+    await page.setContent('<iframe id="f" sandbox="allow-scripts"></iframe><script>addEventListener("message", function (e) { if (e.data && e.data.result) window.__result = e.data.result; });</script>');
+    await page.locator("#f").evaluate((el, h) => { (el as HTMLIFrameElement).srcdoc = h; }, wrapToolHtml(html, { libs: await libsForHtml(html) }));
+    await page.waitForFunction("!!window.__result", null, { timeout: 5000 });
+    assert.deepEqual(await page.evaluate("window.__result"), { samples: true, sound: true, ctx: true, played: true });
+    assert.deepEqual(requests, [], "外への読み込みがない");
+  } finally {
+    await browser.close();
+  }
 });
