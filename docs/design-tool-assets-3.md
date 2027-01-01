@@ -76,6 +76,7 @@
 - 外からライブラリを読み込まない。決まった版を置き、中身の印（sha256）をテストで確かめる
 - WebAssembly は使わない
 - 1つのツールで使うライブラリは3つまで（three・three_addons・cannon で3つ）
+  - 1/1 に運営者が変えた: 数えるのは大きいものだけにし、小さいもの（confetti・noise・zzfx）は数えない。#127 で、three・three_addons に noise と confetti を足せず、どちらかを自前で書いていたため（`TOOL_LIBS_LIGHT`。全体は一覧の数まで）
 
 ## 確かめ方
 - テスト

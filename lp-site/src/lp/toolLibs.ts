@@ -34,7 +34,7 @@ export const TOOL_LIBS = {
     local: /\b(?:var|let|const|function|class)\s+planck\b/,
   },
   confetti: {
-    npm: "canvas-confetti", version: "1.9.3", file: "dist/confetti.browser.js", license: "ISC", global: "confetti",
+    npm: "canvas-confetti", version: "1.9.3", file: "dist/confetti.browser.js", license: "ISC", global: "confetti", light: true,
     idea: "当たり・クリア・結果が出た瞬間の演出",
     use: "紙吹雪の演出。window.confetti。枠の中では作業用のスレッドを使えないので、confetti.create(自分の canvas, { resize: true, useWorker: false }) で作ったものを呼ぶ",
     sha256: "230474c8b50d1b767e47da028111c2a38991eb0b2d5ee61ea9a9ec31af65cf77",
@@ -44,7 +44,7 @@ export const TOOL_LIBS = {
     local: /\bfunction\s+confetti\b|\b(?:var|let|const)\s+confetti\b|(?<![.\w$])confetti\s*=(?!=)|(?<![.\w$])confetti\s*\([^)]*\)\s*\{|(?<![.\w$])confetti\s*:/,
   },
   noise: {
-    npm: "simplex-noise", version: "2.4.0", file: "simplex-noise.js", license: "MIT", global: "SimplexNoise",
+    npm: "simplex-noise", version: "2.4.0", file: "simplex-noise.js", license: "MIT", global: "SimplexNoise", light: true,
     // 中に含まれる乱数の作り方（Alea）の作者の表示（simplex-noise.js の中のコメントにある。PR #276 の ai-review の指摘）
     notices: ["Includes Alea (seedable random number generator) by Johannes Baagøe, 2010, MIT License"],
     idea: "地形・雲・波・揺れ・模様などが、1回ずつ違う形で自然に動く遊び",
@@ -102,12 +102,28 @@ export const TOOL_LIBS = {
     bare: /(?<![.\w$])THREE_ADDONS\s*(?:\.|;|,|\)|\}|$)/m,
     local: /\b(?:var|let|const|function|class)\s+THREE_ADDONS\b/,
   },
+  // 効果音（1/1 に運営者が決めた）。20の引数で、叩く・弾く・当たる・決まる音を、音のファイルなしで1行で作る。ES モジュールの版を包んで window.ZzFX にする（wrap: "esm"）
+  // 読み込んだときに AudioContext を1つ作る（スマホでは、押すまで止まっている）。音量は ZZFX.volume でまとめて変わる
+  zzfx: {
+    npm: "zzfx", version: "1.4.0", file: "ZzFX.js", license: "MIT", global: "ZzFX", wrap: "esm", light: true,
+    idea: "弾く・斬る・当てる・積み上がる・決まった瞬間に、短い効果音で手応えを出す遊び",
+    use: "効果音（音のファイルなしで作る）。const { zzfx, ZZFX } = window.ZzFX; で受け取り、zzfx(...[音量, ばらつき, 高さHz, 立ち上がり, 伸び, 消え方, 波形, …]) で鳴らす（例: 弾く音 zzfx(...[,,1675,,.06,.24,1,1.82,,,837,.06])・当たる音 zzfx(...[,,90,,.01,.3,4,,,,,,,,1]) のように、配列で短く書く）。同じ音を何度も鳴らすなら new window.ZzFX.ZZFXSound([…]) で作っておき .play() で鳴らす（毎回作らない）。読み込んだときに ZZFX.audioContext を1つ作るが、スマホでは押すまで止まっているので、最初に押したとき ZZFX.audioContext.resume() を呼ぶ。消音は ZZFX.volume = 0（戻すときは 0.3）。自分で Web Audio の音も作るなら、新しい AudioContext を作らず ZZFX.audioContext を使い回す",
+    sha256: "fc8d3b391c08b0b7641c5f659fb7e8b43263c5d4f12d2e06d61395788a12cd81",
+    globalRef: /\bwindow\s*\.\s*ZzFX\b/,
+    bare: /(?<![.\w$])ZzFX\s*(?:\.|;|,|\)|\}|$)/m,
+    local: /\b(?:var|let|const|function|class)\s+ZzFX\b/,
+  },
 } as const;
 export type ToolLibName = keyof typeof TOOL_LIBS;
 export const TOOL_LIB_NAMES = Object.keys(TOOL_LIBS) as ToolLibName[];
 export const isToolLibName = (v: unknown): v is ToolLibName => typeof v === "string" && Object.hasOwn(TOOL_LIBS, v);
-// 1つのツールで使えるライブラリの数（埋め込む量を抑える）
+// 1つのツールで使える大きいライブラリの数（埋め込む量を抑える）
+// 小さいもの（light: true。どれも数十KBまで）は数えない（1/1 に運営者が決めた。#127 で、three・three_addons に noise と confetti を足せず、どちらかを自前で書いていた）
 export const TOOL_LIBS_MAX = 3;
+export const TOOL_LIBS_LIGHT = TOOL_LIB_NAMES.filter((n) => "light" in TOOL_LIBS[n] && TOOL_LIBS[n].light);
+const isLight = (n: string) => (TOOL_LIBS_LIGHT as readonly string[]).includes(n);
+// 作る側に渡す、上限の書き方（作る決まり・練習で同じ文を使う）
+export const TOOL_LIBS_LIMIT_TEXT = `大きいライブラリは${TOOL_LIBS_MAX}つまで。${TOOL_LIBS_LIGHT.join("・")} は小さいので数えない`;
 
 // HTML の中の、id がその名前の <script> を探す（HTML のコメントの中は見ない。属性は名前で区切って読み、data-id などを id と見なさない。PR #276 の ai-review の指摘）
 // 返すのは、type 属性（小文字。なければ空）と中身
@@ -134,7 +150,9 @@ export function toolLibNames(html: string): { names: ToolLibName[]; unknown: str
   try { v = JSON.parse(found[0].body); } catch { return { names: [], unknown: [], error: "使うライブラリ（lab-libs）が JSON として読めない" }; }
   if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) return { names: [], unknown: [], error: "使うライブラリ（lab-libs）は名前の配列で書く（例: [\"matter\"]）" };
   // 上限は、書いた数そのもので見る（重なりを除いたあとで見ると、4つ書いても通るため。PR #276 の ai-review の指摘）
-  if (v.length > TOOL_LIBS_MAX) return { names: [], unknown: [], error: `使うライブラリは${TOOL_LIBS_MAX}つまで` };
+  // 数えるのは大きいものだけ。一覧にない名前は、大きいものとして数える。小さいものを何度も書いても通らないよう、全体も一覧の数までにする
+  if (v.filter((x) => !isLight(x.trim())).length > TOOL_LIBS_MAX) return { names: [], unknown: [], error: `使うライブラリは、${TOOL_LIBS_LIMIT_TEXT}` };
+  if (v.length > TOOL_LIBS_MAX + TOOL_LIBS_LIGHT.length) return { names: [], unknown: [], error: `使うライブラリは、合わせて${TOOL_LIBS_MAX + TOOL_LIBS_LIGHT.length}つまで` };
   const uniq = [...new Set(v.map((x) => x.trim()))];
   const names = uniq.filter(isToolLibName);
   const unknown = uniq.filter((x) => !isToolLibName(x));
@@ -150,6 +168,7 @@ const LOADERS: Record<ToolLibName, () => Promise<{ default: string }>> = {
   three: () => import("./libs/three"),
   cannon: () => import("./libs/cannon"),
   three_addons: () => import("./libs/three_addons"),
+  zzfx: () => import("./libs/zzfx"),
 };
 export async function loadToolLibs(names: readonly ToolLibName[]): Promise<Partial<Record<ToolLibName, string>>> {
   const out: Partial<Record<ToolLibName, string>> = {};
