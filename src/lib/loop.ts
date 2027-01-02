@@ -2184,6 +2184,27 @@ function scriptLineComments(js: string, module: boolean): { line: string; text: 
   return out;
 }
 
+// 実行されるスクリプトが文法の誤りで読めないとき、最初の1つの場所と理由を返す（読めないスクリプトは、読み込んだ時点で中身が全部止まる）
+// #135 の第3版で、行のコメントのあとの改行が抜けて「o.fired=true;return true;}」（関数を閉じる } まで）がコメントに入り、画面もゲームも動かなかった。
+// 文がコメントに入ったものを拾う commentedStatements は ; で終わる行しか見ないので見逃し、受け取ってから見直しのチェックで気づいた（1/3 に運営者が決めた）
+// ブラウザと同じく、script の外での return・await は誤りとする（module の await はよい）
+export function scriptSyntaxError(html: string): string | null {
+  const scripts = executableScripts(html);
+  for (let i = 0; i < scripts.length; i++) {
+    const { code, module } = scripts[i]!;
+    try {
+      acornParse(code, { ecmaVersion: "latest", sourceType: module ? "module" : "script", allowHashBang: true });
+    } catch (e) {
+      const loc = (e as { loc?: { line: number; column: number } }).loc;
+      const reason = (e instanceof Error ? e.message : String(e)).replace(/\s*\(\d+:\d+\)$/, "");
+      const line = loc ? (code.split("\n")[loc.line - 1] ?? "").trim().slice(0, 80) : "";
+      const where = `${scripts.length > 1 ? `${i + 1}つ目のスクリプトの` : "スクリプトの"}${loc ? `${loc.line}行目` : ""}`;
+      return `${where}に文法の誤りがあり（${reason}）、読み込んだ時点でスクリプトの中身が全部止まる${line ? `: ${line}` : ""}（誤りの場所は、本当の原因より後ろに出ることがある。閉じ忘れた括弧や、行のコメントに入った文・} も見る）`;
+    }
+  }
+  return null;
+}
+
 export function commentedStatements(html: string): string[] {
   const found: string[] = [];
   for (const s of executableScripts(html)) {
@@ -2238,6 +2259,8 @@ export function staticToolIssues(html: string, deep = false, opts: { ai?: boolea
   if (!libs.error && missingLibs.length) issues.push(`ライブラリ（${missingLibs.join("・")}）を使っているのに、lab-libs に書いていない（書かないと読み込まれない）`);
   // three の追加の部品は、three の本体の上で動く（three なしで書くと、読み込んだときに止まる。docs/design-tool-assets-3.md）
   if (libs.names.includes("three_addons") && !libs.names.includes("three")) issues.push("three_addons は three と一緒に lab-libs に書く（[\"three\", \"three_addons\"]）");
+  const syntax = scriptSyntaxError(src);
+  if (syntax) issues.push(syntax);
   const commented = commentedStatements(src);
   if (commented.length) issues.push(`行のコメント（//）の後ろに文が続いて、文までコメントになっている（コメントと文を別の行に分ける）: ${commented.join(" / ")}`);
   const max = deep || opts.byAi ? TOOL_DEEP_CODE_MAX : TOOL_HTML_MAX;
