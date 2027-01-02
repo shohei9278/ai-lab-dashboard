@@ -8,7 +8,7 @@ import { AssetGuardError, addToolAsset, assetVersionId, toolAssetBody, toolAsset
 import { spawn } from "node:child_process";
 import { wellFormed } from "./wellFormed";
 import { fetchStock, parseStock, stockLabel, stockOf, stockText, type StockCache, type StockWant } from "./stockAssets";
-import { MODEL3D_PER_RUN, MODEL3D_PROMPT_MAX, MODEL3D_WAIT_MS, model3dText, parseModel3d, stepModel3d, type Model3dJob } from "./model3dAssets";
+import { MODEL3D_PER_RUN, MODEL3D_PROMPT_MAX, MODEL3D_WAIT_MS, model3dOf, model3dText, parseModel3d, stepModel3d, type Model3dJob } from "./model3dAssets";
 import { TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGE_NAME, type ToolAssetKind } from "../../lp-site/src/lp/content";
 import { TRIPO_MOTIONS } from "./tripoMotions";
 import { askMixamo, copyFromShelf, motionOf, motionRoute, motionText, parseMotion, type MotionWant } from "./assetShelf";
@@ -353,7 +353,8 @@ async function generateNow(o: GenOpts): Promise<number> {
       continue;
     }
     // 人の動き: Tripo の用意された動きで作れるなら、Tripo の3Dモデルと同じ流れに乗せる。作れなければ、運営者に Mixamo を頼む
-    if (w.motion && !w.model3d) {
+    // Tripo にまだ頼んでいない間（予算待ちなどで戻したときも）は、毎回、体と骨入れの番号を見直す（待っている間に体を差し替えた・期限が来たときに、古い番号で頼まないように。PR の手元のレビューの指摘）
+    if (w.motion && !model3dOf(w.model3d)?.gen) {
       const m = motionOf(w.motion);
       if (!m) { endAs("", "動きを作れませんでした", w, "failed", "頼んだ中身（motion）を読めませんでした"); continue; }
       // 当てる体を、同じ案件でまだ作っている（同じ設計書で体も頼んだ）ときは、体ができてから見る（配列で体を動きより後に書いたときも待つ。PR の手元のレビューの指摘）

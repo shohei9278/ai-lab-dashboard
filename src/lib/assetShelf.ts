@@ -75,10 +75,12 @@ export function putOnShelf(projectId: number, assetName: string, o: { shelfName?
   if (!a) throw new Error(`素材「${assetName}」が見つかりません`);
   if (!isFileType(a.type)) throw new Error(`棚に置けるのは、${FILE_ASSET_LABEL}だけです`);
   if (!a.credit) throw new Error("入手先と権利が書かれていない素材は、棚に置けません");
-  const name = o.shelfName ?? a.name;
-  if (!TOOL_IMAGE_NAME.test(name)) throw new Error("棚の名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください");
   const same = shelfOfUrl(a.url);
   if (same) return same;
+  // 名前を決めなかったときは素材の名前。別の案件の同じ名前が棚にあれば、案件の番号を付けた名前にする（どちらも棚に残るように。PR の手元のレビューの指摘）
+  const suffix = `_p${projectId}`;
+  const name = o.shelfName ?? (shelfAsset(a.name) ? `${a.name.slice(0, 24 - suffix.length)}${suffix}` : a.name);
+  if (!TOOL_IMAGE_NAME.test(name)) throw new Error("棚の名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください");
   if (shelfAsset(name)) throw new Error(`棚に、同じ名前「${name}」の別のものがあります`);
   // 人型は、骨入れの番号も残す（棚から写した体にも、Tripo の用意された動きを当てられるように。7日まで）
   const rig = o.spec === undefined ? rigOfBody(projectId, a) : null;

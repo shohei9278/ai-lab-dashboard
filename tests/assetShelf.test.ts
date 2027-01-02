@@ -91,17 +91,18 @@ test("棚に置く: 3Dモデル・HDR・音だけ。入手先のない素材・�
   // 同じ中身をもう一度置いても、1件のまま
   assert.equal(putOnShelf(a, "clash").name, "clash");
   assert.equal((db().prepare("SELECT COUNT(*) AS n FROM shelf_assets").get() as { n: number }).n, 1);
-  // 別の案件の、同じ名前の別の中身は断る
+  // 別の案件の、同じ名前の別の中身は、案件の番号を付けた名前で置く（名前を決めて置くときは断る）
   const b = addProject();
-  addSound(b, "clash").replace("abcdef", "ffffff");
   saveToolAsset(b, "clash", "https://abc.supabase.co/x/clash-1111111111.mp3", "audio/mpeg", 10, { kind: "asset", credit: "自作" });
-  assert.throws(() => putOnShelf(b, "clash"), /同じ名前/);
+  assert.throws(() => putOnShelf(b, "clash", { shelfName: "clash" }), /同じ名前/);
+  assert.equal(putOnShelf(b, "clash").name, `clash_p${b}`);
+  assert.equal(shelfAsset("clash")?.url, url);
   // 入手先のない素材は置けない（使い回す先の紹介ページに、権利を出せないため）
   saveToolAsset(b, "swing", "https://abc.supabase.co/x/swing-2222222222.mp3", "audio/mpeg", 10, { kind: "asset", credit: null });
   assert.throws(() => putOnShelf(b, "swing"), /入手先と権利/);
   // 画面: 棚にある素材には棚の名前が付く
   assert.equal(panelAssets(a).find((x) => x.name === "clash")?.shelf, "clash");
-  assert.equal(panelAssets(b).find((x) => x.name === "clash")?.shelf, null);
+  assert.equal(panelAssets(b).find((x) => x.name === "clash")?.shelf, `clash_p${b}`);
   removeFromShelf("clash");
   assert.equal(shelfAsset("clash"), null);
   // 棚から外しても、元の案件の素材は残る
@@ -286,4 +287,26 @@ test("人の動き: 同じ設計書で体を動きより後に書いても、体
   await withEnv(async () => { await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: async () => {}, model3dMax: 0 }); });
   const rows = db().prepare("SELECT name, status FROM asset_wants WHERE project_id = ? ORDER BY id").all(a) as { name: string; status: string }[];
   assert.deepEqual(rows, [{ name: "walk1", status: "waiting" }, { name: "mannequin", status: "waiting" }]);
+});
+
+test("人の動き: 予算待ちで戻したあとは、頼む前にもう一度、体の骨入れの番号を見直す", async () => {
+  clearWants();
+  const a = addProject();
+  addRiggedBody(a, "mannequin", new Date().toISOString(), "r8");
+  queueWants(a, null, parseWantImages([{ name: "walk1", kind: "asset", motion: true, body: "mannequin", tripo: "walk", prompt: "walk" }]), "design");
+  const keep = getSettings().monthlyBudgetJpy;
+  await withEnv(async () => {
+    saveSettings({ monthlyBudgetJpy: 0 });
+    await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: async () => {} });
+  });
+  saveSettings({ monthlyBudgetJpy: keep });
+  assert.equal(wantOf(a).status, "waiting");
+  assert.deepEqual(model3dOf(wantOf(a).model3d)?.motion, { preset: "preset:walk", rigTask: "r8" });
+  // 待っている間に、体を別のものに差し替えた
+  saveToolAsset(a, "mannequin", `https://abc.supabase.co/x/p${a}/mannequin-8888888888.glb`, "model/gltf-binary", 2000, { kind: "asset", credit: "自作", source: "human" });
+  const t = fakeTripo();
+  await withEnv(async () => { await generateWantedAssets({ fetchImpl: t.f, sleep: async () => {} }); });
+  assert.deepEqual(t.created(), []);
+  assert.equal(wantOf(a).status, "skipped");
+  assert.match(wantOf(a).error!, /Mixamo/);
 });
