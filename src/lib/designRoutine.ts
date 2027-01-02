@@ -23,7 +23,9 @@ const URL_VAR = "CLAUDE_DESIGN_ROUTINE_FIRE_URL";
 const TOKEN_VAR = "CLAUDE_DESIGN_ROUTINE_TOKEN";
 const WORK_MS = 90 * 60 * 1000; // 頼んでから入れるまでの、作業中とみなす時間
 const AUTO_TRIES = 2; // 最初の1回と、入らなかったときの頼み直し1回。使い切ったら API で書く
-export const DESIGN_ROUTINE_PER_DAY = 8; // 24時間に頼む数（頼み直しも数える）。超えた分は、次の日に回さず API で書く
+// 24時間に頼む数（頼み直しも数える）。超えた分は、次の日に回さず API で書く
+// 8 から 12 に上げた（1/3 に運営者が決めた）。1/2 に #135 のモックの直しを重ね、#136 の直しで8件に達して、モックのない設計書だけが API で書かれたため
+export const DESIGN_ROUTINE_PER_DAY = 12;
 const FIRE_TRIES = 3; // 起動できなかったときに、続けて試す回数（使い切ったら API で書く）
 const FIRE_WAIT_MS = 30 * 60 * 1000;
 const API_LEASE_MS = 15 * 60 * 1000; // API の AI で書き始めてから、終わらなければ止まったとみなして拾い直すまでの時間（デプロイなどで途中で止まったとき）

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { NextRequest } from "next/server";
 import { GET, POST } from "../src/app/api/design-jobs/[id]/route";
-import { autoDesignRoutine, designJob, designRoutineExtra, designRoutineOn, dropDesignJobs, type DesignJob } from "../src/lib/designRoutine";
+import { DESIGN_ROUTINE_PER_DAY, autoDesignRoutine, designJob, designRoutineExtra, designRoutineOn, dropDesignJobs, type DesignJob } from "../src/lib/designRoutine";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { decide, prepareLp } from "../src/lib/loop";
 import { routinesWorking } from "../src/lib/toolRoutine";
@@ -457,4 +457,27 @@ test("設計書のルーティン: 止めた案への修正の指示は、指示
   assert.equal((await post(next.id, key, { stop: "やはり差が付かない" })).status, 400);
   assert.equal((await post(next.id, key, { design: "## 一言で\n間合いで出目が変わる", idea: { solution: "止める間合いで出目が変わる" } })).status, 202);
   assert.match((db().prepare("SELECT message FROM events WHERE project_id = ? AND kind = 'idea-revise'").get(a.pid) as { message: string }).message, /設計を直す指示に合わせて/);
+});
+
+test("設計書のルーティン: 24時間に頼むのは12件まで。11件目までは頼み、12件頼んだあとは頼まない（1/3 に 8 から上げた）", async () => {
+  assert.equal(DESIGN_ROUTINE_PER_DAY, 12);
+  const keep = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new Error("API を呼ばない"); }) as typeof fetch;
+  try {
+    const { pid, card } = devCase();
+    const past = (n: number) => { for (let i = 0; i < n; i++) db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'design-routine', 'x', datetime('now', '-1 hour'))").run(pid); };
+    past(11);
+    await decide(card, "revise", "直す1");
+    const calls: string[] = [];
+    assert.equal(await autoDesignRoutine({ fetchImpl: fire(calls) }), 1, "11件までなら頼む");
+    assert.equal(calls.length, 1);
+    // 頼んだ分を入れて12件。作業中の印を外して、次の依頼を出す
+    db().prepare("UPDATE design_jobs SET routine_at = NULL").run();
+    const { card: card2 } = devCase();
+    await decide(card2, "revise", "直す2");
+    try { await autoDesignRoutine({ fetchImpl: fire(calls) }); } catch { /* API で書くところは、この試しでは失敗してよい */ }
+    assert.equal(calls.length, 1, "12件に達したら頼まない");
+  } finally {
+    globalThis.fetch = keep;
+  }
 });
