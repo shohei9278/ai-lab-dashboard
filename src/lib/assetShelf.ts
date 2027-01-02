@@ -6,7 +6,7 @@
 // - 人の動きは、棚 → Tripo の用意された動き → 運営者に Mixamo から入れるよう頼む、の順で探す
 //   Tripo の用意された動きは、Tripo で骨入れした体にしか当てられず、骨入れの番号は7日で使えなくなる（Tripo の決まり。code 2006）
 
-import { FILE_ASSET_LABEL, isFileType, saveToolAsset, toolAssets, type ToolAsset } from "./toolAssets";
+import { FILE_ASSET_LABEL, assetVersionId, isFileType, saveToolAsset, toolAssets, type ToolAsset } from "./toolAssets";
 import { db } from "./db";
 import { getProject, logEvent } from "./loop";
 import { addProposal } from "./voices";
@@ -50,7 +50,10 @@ export const shelfOfUrl = (url: string): ShelfAsset | null => (url ? shelfAssets
 export function rigOfBody(projectId: number, body: ToolAsset): { rigTask: string; rigAt: string } | null {
   const shelf = shelfOfUrl(body.url)?.spec;
   if (shelf?.rigTask && shelf.rigAt) return { rigTask: shelf.rigTask, rigAt: shelf.rigAt };
-  const rows = db().prepare("SELECT model3d FROM asset_wants WHERE project_id = ? AND name = ? AND status = 'done' AND model3d IS NOT NULL ORDER BY id DESC").all(projectId, body.name) as { model3d: string }[];
+  // 今の素材の版と同じものを作った記録だけを見る（同じ名前で別の体に差し替えたあと、前の体の骨入れの番号を使わないように。PR の手元のレビューの指摘）
+  const version = assetVersionId(body);
+  if (!version) return null;
+  const rows = db().prepare("SELECT model3d FROM asset_wants WHERE project_id = ? AND name = ? AND status = 'done' AND model3d IS NOT NULL AND result = ? ORDER BY id DESC").all(projectId, body.name, version) as { model3d: string }[];
   for (const r of rows) {
     try {
       const j = JSON.parse(r.model3d) as { rig?: unknown; rigTask?: unknown; rigAt?: unknown };
@@ -142,7 +145,7 @@ export function motionRoute(projectId: number, m: MotionWant, now = Date.now()):
   if (!m.tripo) return { via: "mixamo", why: "Tripo の用意された動きに合うものがない" };
   const rig = rigOfBody(projectId, body);
   if (!rig) return { via: "mixamo", why: `体「${m.body}」が Tripo で骨入れした体でない（Tripo の用意された動きは、Tripo で骨入れした体にしか当てられない）` };
-  if (!rigTaskFresh(rig.rigAt, now)) return { via: "mixamo", why: `体「${m.body}」の骨入れから${RIG_TASK_DAYS}日がたち、Tripo で動きを当てられなくなった` };
+  if (!rigTaskFresh(rig.rigAt, now)) return { via: "mixamo", why: `体「${m.body}」の骨入れの番号が、Tripo の期限（骨入れから${RIG_TASK_DAYS}日）を過ぎたか、間もなく過ぎる（当てる途中で切れないよう、6時間前で打ち切る）` };
   return { via: "tripo", preset: `preset:${m.tripo}`, rigTask: rig.rigTask };
 }
 

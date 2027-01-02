@@ -5,7 +5,7 @@ import { db, getSettings, saveSettings } from "../src/lib/db";
 import { WANT_IMAGES_RULE, generateWantedAssets, parseWantImages, queueWants } from "../src/lib/assetImages";
 import { copyFromShelf, motionRoute, putOnShelf, removeFromShelf, rigTaskFresh, shelfAsset, shelfListText } from "../src/lib/assetShelf";
 import { MODEL3D_CREDIT, MOTION_PURPOSE, model3dOf, motionCredit } from "../src/lib/model3dAssets";
-import { panelAssets, saveToolAsset, toolAssets, toolCredits } from "../src/lib/toolAssets";
+import { assetVersionId, panelAssets, saveToolAsset, toolAssets, toolCredits } from "../src/lib/toolAssets";
 import { TRIPO_MOTIONS } from "../src/lib/tripoMotions";
 import { devRequestText } from "../src/lib/loop";
 import { miniGlb } from "./fixtures/miniAssets";
@@ -65,8 +65,9 @@ const withEnv = async (fn: (uploaded: string[]) => Promise<void>) => {
 const addRiggedBody = (pid: number, name: string, rigAt: string, rigTask = "r9") => {
   const url = `https://abc.supabase.co/storage/v1/object/public/lp-images/tool-assets/p${pid}/${name}-0123456789.glb`;
   saveToolAsset(pid, name, url, "model/gltf-binary", 2000, { kind: "asset", note: "体", credit: MODEL3D_CREDIT, source: "model3d" });
-  db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, size, prompt, status, model3d) VALUES (?, NULL, 'design', ?, 'asset', 'square', 'mannequin', 'done', ?)")
-    .run(pid, name, JSON.stringify({ sizeCm: 175, rig: true, rigTask, rigAt, gen: "g1", conv: "c1" }));
+  const version = assetVersionId(toolAssets(pid).find((x) => x.name === name)!);
+  db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, size, prompt, status, model3d, result) VALUES (?, NULL, 'design', ?, 'asset', 'square', 'mannequin', 'done', ?, ?)")
+    .run(pid, name, JSON.stringify({ sizeCm: 175, rig: true, rigTask, rigAt, gen: "g1", conv: "c1" }), version);
   return url;
 };
 const addSound = (pid: number, name: string, credit: string | null = "OpenGameArt・CC0") => {
@@ -204,7 +205,7 @@ test("人の動き（Mixamo）: 合う用意された動きがない・骨入れ
     assert.equal(await generateWantedAssets({ fetchImpl: t.f, sleep: async () => {} }), 0);
   });
   assert.deepEqual(t.created(), []);
-  for (const [pid, name, why] of [[a, "fall_back", /7日がたち/], [b, "sock_hop", /合うものがない/]] as const) {
+  for (const [pid, name, why] of [[a, "fall_back", /期限（骨入れから7日）を過ぎた/], [b, "sock_hop", /合うものがない/]] as const) {
     const w = wantOf(pid);
     assert.equal(w.name, name);
     assert.equal(w.status, "skipped");
@@ -262,4 +263,27 @@ test("作る側への決まり: 棚の一覧と、棚から写す・人の動き
   clearShelf();
   assert.match(shelfListText(), /まだ何もない/);
   assert.equal(typeof devRequestText, "function");
+});
+
+test("人の動き: 同じ名前で別の体に差し替えたら、前の体の骨入れの番号は使わない（Mixamo に回す）", () => {
+  const a = addProject();
+  addRiggedBody(a, "mannequin", new Date().toISOString(), "r5");
+  assert.equal(motionRoute(a, { body: "mannequin", tripo: "walk" }).via, "tripo");
+  saveToolAsset(a, "mannequin", `https://abc.supabase.co/x/p${a}/mannequin-9999999999.glb`, "model/gltf-binary", 2000, { kind: "asset", credit: "自作", source: "human" });
+  const r = motionRoute(a, { body: "mannequin", tripo: "walk" });
+  assert.equal(r.via, "mixamo");
+  assert.match((r as { why: string }).why, /Tripo で骨入れした体でない/);
+});
+
+test("人の動き: 同じ設計書で体を動きより後に書いても、体ができるまで待つ", async () => {
+  clearWants();
+  const a = addProject();
+  queueWants(a, null, parseWantImages([
+    { name: "walk1", kind: "asset", motion: true, body: "mannequin", tripo: "walk", prompt: "walk" },
+    { name: "mannequin", kind: "asset", model3d: true, rig: true, size_cm: 175, prompt: "wooden artist mannequin" },
+  ]), "design");
+  // 体は Tripo の枠が空かないので作る前に戻る（model3dMax: 0）。動きは、体を待って作る前に戻る
+  await withEnv(async () => { await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: async () => {}, model3dMax: 0 }); });
+  const rows = db().prepare("SELECT name, status FROM asset_wants WHERE project_id = ? ORDER BY id").all(a) as { name: string; status: string }[];
+  assert.deepEqual(rows, [{ name: "walk1", status: "waiting" }, { name: "mannequin", status: "waiting" }]);
 });
