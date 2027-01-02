@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { InterventionRow } from "@/lib/interventions";
 
 const EMPTY = { title: "", happened: "", noticed: "", decision: "", result: "", commit: "", kind: "bug", day: "" };
-const FOUND = [["human", "人"], ["gpt", "GPTのレビュー"], ["test", "自動テスト"], ["release", "公開後"]] as const;
+const FOUND = [["human", "人"], ["gpt", "GPTのレビュー"], ["gemini", "Geminiのレビュー"], ["test", "自動テスト"], ["release", "公開後"]] as const;
 const field = "mt-1 block w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink";
 
 // 記録を足す・あとから直す（書いた内容は公開される）。edit を渡すと、その記録を直す
