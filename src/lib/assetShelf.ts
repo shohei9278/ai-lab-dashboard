@@ -179,7 +179,8 @@ export function motionRoute(projectId: number, m: MotionWant, now = Date.now()):
 export function askMixamo(projectId: number, want: { name: string; use: string | null; prompt: string; body: string }, why: string): number | null {
   const p = getProject(projectId);
   return addProposal({
-    title: `「${p?.title ?? `#${projectId}`}」の動き「${want.name}」を Mixamo から入れる`.slice(0, 80),
+    // 案件の番号と動きの名前を先に置き、案件の名前は残りの文字数で切る（同じ名前の案件・長い名前で、別の頼みが重なって消えないように。PR の手元のレビューの指摘）
+    title: `#${projectId} の動き「${want.name}」を Mixamo から入れる（${p?.title ?? ""}`.slice(0, 79) + "）",
     how: [
       `Mixamo（https://www.mixamo.com）で「${want.prompt}」に近い動きを探して落とす（FBX・Without Skin）`,
       `npx tsx scripts/fbx-to-glb.mts --body <体「${want.body}」の .glb> --out ${want.name}.glb ${want.name}=<落とした .fbx> で、体に合わせた動きの GLB にする`,

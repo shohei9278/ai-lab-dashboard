@@ -219,7 +219,8 @@ test("人の動き（Mixamo）: 合う用意された動きがない・骨入れ
     assert.match(w.error!, why);
     assert.match(w.error!, /Mixamo/);
     const p = db().prepare("SELECT title, how, target FROM plan_requests WHERE project_id = ? ORDER BY id DESC LIMIT 1").get(pid) as { title: string; how: string; target: string };
-    assert.match(p.title, new RegExp(`動き「${name}」を Mixamo から入れる`));
+    assert.match(p.title, new RegExp(`^#${pid} の動き「${name}」を Mixamo から入れる（`));
+    assert.ok(p.title.length <= 80);
     assert.equal(p.target, "human");
     assert.match(p.how, /fbx-to-glb/);
     assert.match(p.how, /棚にも置く/);
