@@ -285,6 +285,24 @@ b[3].onclick=function(){p=0;k++};</script>`;
   assert.deepEqual([byKey(disabled.checks).result, byKey(disabled.checks).repeat], [true, false]);
 });
 
+test("本物の Chromium: 結果の少しあとに押せるようになる「もう1本」も、ゲームの時計を進めながら待って押す（提案箱 #325）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  // 結果を出してから700ms後に「もう1本」を押せるようにするツール（#126 の第2版の作り）。押せる前は無効
+  const tool = `<button>強く</button><button>弱く</button><button>投げる</button><button id="again" disabled>もう1本</button><script>
+var p=0,k=0,winds=["弱い","強い","逆"];var b=document.querySelectorAll("button");
+b[0].onclick=function(){p=3};b[1].onclick=function(){p=1};
+b[2].onclick=function(){var v=p*10+3;setTimeout(function(){window.labScore(v,{round:"風: "+winds[k%3]});setTimeout(function(){b[3].disabled=false},700)},400)};
+b[3].onclick=function(){this.disabled=true;p=0;k++};</script>`;
+  const S: MeasureScript = { kind: "skill", mix: [], runs: [{ name: "上手", steps: [click("強く"), click("投げる")] as never }, { name: "雑", steps: [click("弱く"), click("投げる")] as never }, { name: "失敗", steps: [click("投げる")] as never }], again: [click("もう1本"), click("強く"), click("投げる")] as never };
+  const r = await measurePlay(tool, { fonts: false }, S);
+  const rr = r.runs.find((x) => x.repeat)!;
+  assert.equal(rr.error, undefined);
+  assert.deepEqual(rr.rounds!.results.map((x) => x?.round), ["風: 弱い", "風: 強い", "風: 逆"], "続けて3回遊べる");
+  assert.equal(byKey(r.checks).repeat, true);
+});
+
 test("ブラウザを閉じ終えるのが期限を過ぎたら、その回は「時間内に終わらなかった」。集めた数は残す（PR #552・#554 の ai-review の指摘）", async (t) => {
   const fake = { newContext: async () => { throw new Error("試しの失敗"); }, close: () => new Promise(() => undefined) };
   const t0 = Date.now();
