@@ -36,4 +36,6 @@ test("ブラウザと同じく、script の外の return は誤りにする。2�
   assert.match(scriptSyntaxError("<script>return 1;</script>") ?? "", /文法の誤り/);
   const two = scriptSyntaxError("<script>var a=1;</script><script>var b=(;</script>");
   assert.match(two ?? "", /^2つ目のスクリプトの1行目/);
+  // 単独の CR も改行として数え、その行を添える（acorn の行の数え方に合わせる）
+  assert.match(scriptSyntaxError("<script>const a=1;\rconst b=(;</script>") ?? "", /2行目.*: const b=\(;/);
 });
