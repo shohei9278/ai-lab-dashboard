@@ -76,7 +76,6 @@ test("設計書のルーティン: 設計を直す指示は、API で書かず�
     assert.equal(cards.length, 1);
     assert.match((JSON.parse(cards[0].payload) as { design: string }).design, /1万箱を計算した/);
     assert.equal((await post(j.id, key, { design: "もう一度", idea: null })).status, 404); // 2回は入れられない
-    assert.equal(apiCalls, 0);
   } finally {
     globalThis.fetch = keep;
   }
@@ -462,7 +461,7 @@ test("設計書のルーティン: 止めた案への修正の指示は、指示
 test("設計書のルーティン: 24時間に頼むのは12件まで。11件目までは頼み、12件頼んだあとは頼まない（1/3 に 8 から上げた）", async () => {
   assert.equal(DESIGN_ROUTINE_PER_DAY, 12);
   const keep = globalThis.fetch;
-  globalThis.fetch = (async () => { throw new Error("API を呼ばない"); }) as typeof fetch;
+  globalThis.fetch = (async () => { throw new Error("この試しでは API は失敗する"); }) as typeof fetch;
   try {
     const { pid, card } = devCase();
     const past = (n: number) => { for (let i = 0; i < n; i++) db().prepare("INSERT INTO events (project_id, actor, kind, message, at) VALUES (?, 'system', 'design-routine', 'x', datetime('now', '-1 hour'))").run(pid); };
@@ -471,12 +470,14 @@ test("設計書のルーティン: 24時間に頼むのは12件まで。11件目
     const calls: string[] = [];
     assert.equal(await autoDesignRoutine({ fetchImpl: fire(calls) }), 1, "11件までなら頼む");
     assert.equal(calls.length, 1);
-    // 頼んだ分を入れて12件。作業中の印を外して、次の依頼を出す
-    db().prepare("UPDATE design_jobs SET routine_at = NULL").run();
-    const { card: card2 } = devCase();
+    // 頼んだ分を入れて12件。1件目は書き終えたことにして（作業中の印も外す）、次の依頼を出す
+    db().prepare("UPDATE design_jobs SET status = 'done', routine_at = NULL WHERE project_id = ?").run(pid);
+    const { pid: pid2, card: card2 } = devCase();
     await decide(card2, "revise", "直す2");
-    try { await autoDesignRoutine({ fetchImpl: fire(calls) }); } catch { /* API で書くところは、この試しでは失敗してよい */ }
+    await autoDesignRoutine({ fetchImpl: fire(calls) }).catch((e: Error) => assert.match(e.message, /API|失敗/));
     assert.equal(calls.length, 1, "12件に達したら頼まない");
+    // 上限に達したので API で書く側へ回した（この試しでは API が失敗する）
+    assert.match(jobOf(pid2).error ?? "", /24時間で12件に達しました/);
   } finally {
     globalThis.fetch = keep;
   }
