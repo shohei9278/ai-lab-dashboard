@@ -78,8 +78,17 @@ export function putOnShelf(projectId: number, assetName: string, o: { shelfName?
   const same = shelfOfUrl(a.url);
   if (same) return same;
   // 名前を決めなかったときは素材の名前。別の案件の同じ名前が棚にあれば、案件の番号を付けた名前にする（どちらも棚に残るように。PR の手元のレビューの指摘）
-  const suffix = `_p${projectId}`;
-  const name = o.shelfName ?? (shelfAsset(a.name) ? `${a.name.slice(0, 24 - suffix.length)}${suffix}` : a.name);
+  // 案件の番号を付けた名前も埋まっていれば、後ろに数を足して空いている名前を探す（同じ案件で作り直したときも置けるように）
+  const freeName = (): string => {
+    if (!shelfAsset(a.name)) return a.name;
+    for (let i = 1; i < 100; i++) {
+      const suffix = `_p${projectId}${i > 1 ? `_${i}` : ""}`;
+      const n = `${a.name.slice(0, 24 - suffix.length)}${suffix}`;
+      if (!shelfAsset(n)) return n;
+    }
+    return a.name;
+  };
+  const name = o.shelfName ?? freeName();
   if (!TOOL_IMAGE_NAME.test(name)) throw new Error("棚の名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください");
   if (shelfAsset(name)) throw new Error(`棚に、同じ名前「${name}」の別のものがあります`);
   // 人型は、骨入れの番号も残す（棚から写した体にも、Tripo の用意された動きを当てられるように。7日まで）

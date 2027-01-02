@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { WANT_IMAGES_RULE, generateWantedAssets, parseWantImages, queueWants } from "../src/lib/assetImages";
 import { copyFromShelf, motionRoute, putOnShelf, removeFromShelf, rigTaskFresh, shelfAsset, shelfListText } from "../src/lib/assetShelf";
-import { MODEL3D_CREDIT, MOTION_PURPOSE, model3dOf, motionCredit } from "../src/lib/model3dAssets";
+import { MODEL3D_CREATE_TRIES, MODEL3D_CREDIT, MOTION_PURPOSE, model3dOf, motionCredit } from "../src/lib/model3dAssets";
 import { assetVersionId, panelAssets, saveToolAsset, toolAssets, toolCredits } from "../src/lib/toolAssets";
 import { TRIPO_MOTIONS } from "../src/lib/tripoMotions";
 import { devRequestText } from "../src/lib/loop";
@@ -96,13 +96,16 @@ test("棚に置く: 3Dモデル・HDR・音だけ。入手先のない素材・�
   saveToolAsset(b, "clash", "https://abc.supabase.co/x/clash-1111111111.mp3", "audio/mpeg", 10, { kind: "asset", credit: "自作" });
   assert.throws(() => putOnShelf(b, "clash", { shelfName: "clash" }), /同じ名前/);
   assert.equal(putOnShelf(b, "clash").name, `clash_p${b}`);
+  // 同じ案件で別の中身に差し替えて置き直しても、空いている名前で置く
+  saveToolAsset(b, "clash", "https://abc.supabase.co/x/clash-3333333333.mp3", "audio/mpeg", 10, { kind: "asset", credit: "自作" });
+  assert.equal(putOnShelf(b, "clash").name, `clash_p${b}_2`);
   assert.equal(shelfAsset("clash")?.url, url);
   // 入手先のない素材は置けない（使い回す先の紹介ページに、権利を出せないため）
   saveToolAsset(b, "swing", "https://abc.supabase.co/x/swing-2222222222.mp3", "audio/mpeg", 10, { kind: "asset", credit: null });
   assert.throws(() => putOnShelf(b, "swing"), /入手先と権利/);
   // 画面: 棚にある素材には棚の名前が付く
   assert.equal(panelAssets(a).find((x) => x.name === "clash")?.shelf, "clash");
-  assert.equal(panelAssets(b).find((x) => x.name === "clash")?.shelf, `clash_p${b}`);
+  assert.equal(panelAssets(b).find((x) => x.name === "clash")?.shelf, `clash_p${b}_2`);
   removeFromShelf("clash");
   assert.equal(shelfAsset("clash"), null);
   // 棚から外しても、元の案件の素材は残る
@@ -309,4 +312,18 @@ test("人の動き: 予算待ちで戻したあとは、頼む前にもう一度
   assert.deepEqual(t.created(), []);
   assert.equal(wantOf(a).status, "skipped");
   assert.match(wantOf(a).error!, /Mixamo/);
+});
+
+test("人の動き: Tripo が混み合い（429）を返し続けたら、頼み直しの上限で終える（見直しても回数は消えない）", async () => {
+  clearWants();
+  const a = addProject();
+  addRiggedBody(a, "mannequin", new Date().toISOString(), "r3");
+  queueWants(a, null, parseWantImages([{ name: "run1", kind: "asset", motion: true, body: "mannequin", tripo: "run", prompt: "run" }]), "design");
+  const busy = (async (u: string) => (String(u).endsWith("/animations/retarget") ? new Response("busy", { status: 429 }) : new Response("no", { status: 404 }))) as unknown as typeof fetch;
+  let rounds = 0;
+  await withEnv(async () => {
+    for (; rounds < 10 && wantOf(a).status === "waiting"; rounds++) await generateWantedAssets({ fetchImpl: busy, sleep: async () => {} });
+  });
+  assert.equal(wantOf(a).status, "failed");
+  assert.equal(rounds, MODEL3D_CREATE_TRIES);
 });

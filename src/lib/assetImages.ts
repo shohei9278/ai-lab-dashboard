@@ -367,7 +367,9 @@ async function generateNow(o: GenOpts): Promise<number> {
         endAs("", "動きをすぐには作りませんでした", w, "skipped", `${route.why}ので、運営者に Mixamo から探して入れるよう頼みました（入るまでは、ツールのコードで骨を回して作る）`);
         continue;
       }
-      w.model3d = model3dText({ sizeCm: null, motion: { preset: route.preset, rigTask: route.rigTask } });
+      // 混み合いで頼み直した回数は引き継ぐ（見直すたびに消えて、頼み直しの上限に届かなくならないように。PR の手元のレビューの指摘）
+      const tries = model3dOf(w.model3d)?.tries;
+      w.model3d = model3dText({ sizeCm: null, motion: { preset: route.preset, rigTask: route.rigTask }, ...(tries ? { tries } : {}) });
       db().prepare("UPDATE asset_wants SET model3d = ? WHERE id = ?").run(w.model3d, w.id);
     }
     // Tripo で作る3Dモデル（画像AIは呼ばない。3Dモデルの数の上限と、月の予算で止まる。途中なら作る前に戻し、次の見回りで続きを見る）
