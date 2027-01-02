@@ -357,6 +357,8 @@ async function generateNow(o: GenOpts): Promise<number> {
     if (w.motion && !model3dOf(w.model3d)?.gen) {
       const m = motionOf(w.motion);
       if (!m) { endAs("", "動きを作れませんでした", w, "failed", "頼んだ中身（motion）を読めませんでした"); continue; }
+      // 一度待ちに戻して model3d が入ったものは、上の「開発待ちが終わった」の確かめを通らないので、ここでも見る（終わった開発待ちのために、Mixamo を頼まないように。PR #611 の ai-review の指摘）
+      if (!open()) { endAs("", "動きを作りませんでした", w, "skipped", "開発待ちが終わりました"); continue; }
       // 当てる体を、同じ案件でまだ作っている（同じ設計書で体も頼んだ）ときは、体ができてから見る（配列で体を動きより後に書いたときも待つ。PR の手元のレビューの指摘）
       if (db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND id != ? AND motion IS NULL AND status IN ('waiting', 'working')").get(w.project_id, m.body, w.id)) { back(); continue; }
       if (!s.assetImagesAuto) { endAs("", "動きを作りませんでした", w, "skipped", "設定の「要る画像を自動で作る」がオフです"); continue; }

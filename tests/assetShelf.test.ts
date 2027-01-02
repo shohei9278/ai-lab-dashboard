@@ -337,3 +337,25 @@ test("Tripo の置き場: 文書の例の cdn.tripo3d.ai からも取れる。�
   await assert.rejects(tripoDownload(f, "https://example.com/animated.glb"), /決めた置き場/);
   await assert.rejects(tripoDownload(f, "http://cdn.tripo3d.ai/output/animated.glb"), /決めた置き場/);
 });
+
+test("人の動き: 予算待ちで戻したあとに開発待ちが終わったら、Mixamo を頼まずに終える", async () => {
+  clearWants();
+  const a = addProject();
+  addRiggedBody(a, "mannequin", new Date().toISOString(), "r6");
+  const ap = Number(db().prepare("INSERT INTO approvals (project_id, kind, status, proposal, reason) VALUES (?, 'dev', 'pending', 'x', 'y')").run(a).lastInsertRowid);
+  queueWants(a, ap, parseWantImages([{ name: "walk1", kind: "asset", motion: true, body: "mannequin", tripo: "walk", prompt: "walk" }]), "design");
+  const keep = getSettings().monthlyBudgetJpy;
+  await withEnv(async () => {
+    saveSettings({ monthlyBudgetJpy: 0 });
+    await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: async () => {} });
+  });
+  saveSettings({ monthlyBudgetJpy: keep });
+  assert.equal(wantOf(a).status, "waiting");
+  // 待っている間に体を差し替え（Mixamo に回る形）、開発待ちも終わった
+  saveToolAsset(a, "mannequin", `https://abc.supabase.co/x/p${a}/mannequin-7777777777.glb`, "model/gltf-binary", 2000, { kind: "asset", credit: "自作", source: "human" });
+  db().prepare("UPDATE approvals SET status = 'approved' WHERE id = ?").run(ap);
+  await withEnv(async () => { await generateWantedAssets({ fetchImpl: fakeTripo().f, sleep: async () => {} }); });
+  assert.equal(wantOf(a).status, "skipped");
+  assert.match(wantOf(a).error!, /開発待ちが終わりました/);
+  assert.equal((db().prepare("SELECT COUNT(*) AS n FROM plan_requests WHERE project_id = ?").get(a) as { n: number }).n, 0);
+});
