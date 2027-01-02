@@ -12,6 +12,7 @@ import { signupEmails } from "@/lib/publish";
 import { AIMS, genreOnceOf, isAim } from "@/lib/aims";
 import { confirmPlayVideo, makePlayVideo, setVideoNote } from "@/lib/playVideo";
 import { addToolAsset, removeToolAsset } from "@/lib/toolAssets";
+import { putOnShelf, removeFromShelf } from "@/lib/assetShelf";
 import { generateWantedAssets, redoAsset } from "@/lib/assetImages";
 import { startToolRoutine, stopToolRoutine } from "@/lib/toolRoutine";
 import { resumeDesignJob, stopDesignJob } from "@/lib/designRoutine";
@@ -223,6 +224,14 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       case "tool-asset-remove":
         removeToolAsset(requireProject(body).id, typeof body.name === "string" ? body.name : "");
+        return NextResponse.json({ ok: true });
+      // 案件をまたいで使える棚（1/2。docs/design-asset-shelf.md）
+      case "shelf-put":
+        putOnShelf(requireProject(body).id, typeof body.name === "string" ? body.name : "");
+        return NextResponse.json({ ok: true });
+      case "shelf-remove":
+        requireProject(body);
+        removeFromShelf(typeof body.shelf === "string" ? body.shelf : "");
         return NextResponse.json({ ok: true });
       // 遊ぶ様子の動画の指示（見せ場・終わり方。12/29 に運営者が決めた）
       case "video-note":

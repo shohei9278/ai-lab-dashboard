@@ -434,6 +434,21 @@ CREATE TABLE IF NOT EXISTS tool_assets (
   PRIMARY KEY (project_id, name)
 );
 
+-- 案件をまたいで使える素材の棚（assetShelf.ts。1/2。docs/design-asset-shelf.md）
+-- 3Dモデル（人型・動き）・HDR・音を置き、作る側が名前で頼むと案件の素材に写す（ファイルは同じ URL を指す。置き場のファイルは消さないので、写した先の版も読める）
+-- spec: 中身の決まりの JSON（人型: {rig: "mixamo", rigTask, rigAt} / 動き: {rig: "mixamo", motion}）。from_project: 元の案件
+CREATE TABLE IF NOT EXISTS shelf_assets (
+  name TEXT PRIMARY KEY,
+  url TEXT NOT NULL,
+  type TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  note TEXT,
+  credit TEXT,
+  spec TEXT,
+  from_project INTEGER,
+  at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- 作る側（設計書・ツールのルーティン）や運営者が頼んだ、画像AIで作る画像（assetImages.ts。12/24。docs/design-tool-assets-2.md の段2）
 -- waiting = 作る前 / working = 作っている / done = 入れた / failed = 作れなかった / skipped = 上限・設定で作らなかった
 -- approval_id: 頼んだ開発待ち（ルーティンは、その開発待ちの画像が作り終わってから頼む）。運営者の作り直しは null
@@ -1038,6 +1053,8 @@ const EXTRA_COLUMNS: [table: string, column: string, def: string][] = [
   ["asset_wants", "stock", "TEXT"], // Poly Haven（CC0）から取るもの（{type, query, map} の JSON。stockAssets.ts）。空 = 画像AIで作る
   ["asset_wants", "model3d", "TEXT"], // Tripo で作る3Dモデル（{sizeCm, gen, conv, call, at} の JSON。人型は rig・rigTask・rigAt も。model3dAssets.ts）。空 = 3Dモデルでない
   ["asset_wants", "result", "TEXT"], // できた画像の版の印（?file=assets の id と同じ。同じ名前を別々に頼んだとき、どの依頼の画像かを見分ける）
+  ["asset_wants", "shelf", "TEXT"], // 棚から写すもの（棚の名前。assetShelf.ts）。空 = 棚から写さない
+  ["asset_wants", "motion", "TEXT"], // 人の動き（{body, tripo} の JSON。assetShelf.ts）。Tripo の用意された動きに合えば Tripo で作り、合わなければ運営者に Mixamo を頼む
   ["tool_assets", "credit", "TEXT"], // 入手先と権利の表示（例: Poly Haven・CC0）。紹介ページに出す（docs/design-tool-assets-3.md）
   ["approvals", "initial_choice", "TEXT"], // 判断: AIの意見を見る前に人が選んだもの
   ["approvals", "final_choice", "TEXT"], // 判断: AIの意見と議論を見たあとに人が確定したもの
