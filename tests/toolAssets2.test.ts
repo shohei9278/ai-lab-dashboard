@@ -71,7 +71,7 @@ test("見本: 差し替えと外すときに前のファイルを消し、素材
   assert.equal(panelAssets(id)[0].kind, "ref");
   // 一覧に書けば、素材に変わり、見本のファイルは消える
   saveToolAsset(id, "bg", URL1, "image/png", 12, { kind: "asset", note: "背景" });
-  assert.deepEqual(panelAssets(id), [{ name: "bg", url: URL1, bytes: 12, kind: "asset", note: "背景", ai: false, credit: null, file3d: false }]);
+  assert.deepEqual(panelAssets(id), [{ name: "bg", url: URL1, bytes: 12, kind: "asset", note: "背景", ai: false, credit: null, file3d: false, shelf: null }]);
   assert.deepEqual(refFiles(id), []);
 });
 

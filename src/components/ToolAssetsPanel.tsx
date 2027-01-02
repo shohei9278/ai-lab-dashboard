@@ -8,7 +8,8 @@ import {
 } from "../../lp-site/src/lp/content";
 
 // file3d: 3Dモデル（.glb）か HDR の景色（.hdr）。credit: 入手先と権利の表示
-export type PanelAsset = { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai?: boolean; credit?: string | null; file3d?: boolean };
+// shelf: 案件をまたいで使える棚に置いてあれば、その棚の名前（1/2。docs/design-asset-shelf.md）
+export type PanelAsset = { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai?: boolean; credit?: string | null; file3d?: boolean; shelf?: string | null };
 // 画像AIで作る・作った画像の様子（assetImages.ts の wantViews）
 export type PanelWant = { id: number; name: string; kind: ToolAssetKind; status: string; error: string | null; at: string };
 const WANT_LABEL: Record<string, string> = { waiting: "作る前", working: "作っています", done: "入れました", failed: "作れませんでした", skipped: "作りませんでした" };
@@ -77,12 +78,25 @@ export function ToolAssetsPanel({ projectId, assets, wants = [], frame = "rounde
                     <span className="text-xs text-muted">・{Math.round(a.bytes / 1024)}KB</span>
                     {a.note && <><br /><span className="break-words text-xs text-ink-2">{a.note}</span></>}
                     {a.credit && <><br /><span className="break-words text-xs text-muted">入手先: {a.credit}</span></>}
+                    {a.shelf && <><br /><span className="text-xs text-muted">棚: {a.shelf}</span></>}
                   </span>
                   {a.ai && (
                     <button type="button" disabled={!!busy} onClick={() => { setRedo(redo === a.name ? null : a.name); setHint(""); }} className="ml-1 shrink-0 rounded border border-line px-2 py-0.5 text-xs">
                       作り直す
                     </button>
                   )}
+                  {/* 3Dモデル・HDR・音は、ほかの作品でも使える棚に置ける（作る側が名前で頼むと、費用なしで写る） */}
+                  {a.kind === "asset" && a.file3d && (a.shelf
+                    ? (
+                      <button type="button" disabled={!!busy} onClick={() => run("棚から外しています…", { action: "shelf-remove", projectId, shelf: a.shelf })} title={`棚の「${a.shelf}」。外しても、この案件の素材はそのまま使えます`} className="ml-1 shrink-0 rounded border border-line px-2 py-0.5 text-xs">
+                        棚から外す
+                      </button>
+                    )
+                    : (
+                      <button type="button" disabled={!!busy || !a.credit} onClick={() => run("棚に置いています…", { action: "shelf-put", projectId, name: a.name })} title={a.credit ? "ほかの作品でも使えるよう、棚に置く" : "入手先と権利が書かれていないので、棚に置けません"} className="ml-1 shrink-0 rounded border border-line px-2 py-0.5 text-xs">
+                        棚にも置く
+                      </button>
+                    ))}
                   <button type="button" disabled={!!busy} onClick={() => run("外しています…", { action: "tool-asset-remove", projectId, name: a.name })} className="ml-1 shrink-0 rounded border border-line px-2 py-0.5 text-xs">
                     外す
                   </button>

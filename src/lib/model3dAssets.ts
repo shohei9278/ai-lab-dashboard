@@ -15,6 +15,7 @@ import { getProject, logEvent } from "./loop";
 import { publishingConfigured } from "./publish";
 import { readCapped } from "./stockAssets";
 import { AssetGuardError, addToolAsset, assetVersionId, sniffAsset } from "./toolAssets";
+import { putOnShelf } from "./assetShelf";
 
 const API = "https://openapi.tripo3d.ai/v3";
 // GLB を取るのは Tripo の置き場だけ（返事に別の場所が入っていても取りに行かない）
@@ -29,7 +30,13 @@ export const MODEL3D_USD = MODEL3D_GEN_USD + MODEL3D_CONV_USD;
 export const MODEL3D_RIG_USD = 0.25;
 export const MODEL3D_RIG_MODEL = "v3.0-20260909";
 // 頼んだときに数える額（骨入れを頼む人型は、骨入れの分も足す。途中で止めたら、実際に頼んだ分に直す）
-export const model3dUsd = (j: Pick<Model3dJob, "rig">): number => MODEL3D_USD + (j.rig ? MODEL3D_RIG_USD : 0);
+export const model3dUsd = (j: Pick<Model3dJob, "rig" | "motion">): number => (j.motion ? MOTION_USD : MODEL3D_USD + (j.rig ? MODEL3D_RIG_USD : 0));
+// 人の動き（Tripo の用意された動きを、骨入れした体に当てる。1本 0.10ドル。1/2。docs/design-asset-shelf.md）
+// 数の上限と費用の記録は、物の3Dモデルと分ける（人型1体に動きを何本も当てるので、3Dモデルの上限を食わないように）
+export const MOTION_USD = 0.1;
+export const MOTION_PURPOSE = "ツールの動き";
+export const MOTION_PER_PROJECT = 10;
+export const motionCredit = (preset: string) => `Tripo AI の用意された動き（${preset}）`;
 export const MODEL3D_PURPOSE = "ツールの3Dモデル";
 // Tripo の文は 1024 文字まで。決まりの文を後ろに足すので、頼む側の文は短めに切る
 export const MODEL3D_PROMPT_MAX = 800;
@@ -51,7 +58,8 @@ const SIZE_CM_MAX = 1000;
 // tries: 混み合い（429・5xx）で頼めなかった回数（次の見回りで頼み直す。MODEL3D_CREATE_TRIES 回で諦める）
 // convAt: 変換を頼んだ日時（30分を過ぎてから変換を頼んだときも、変換を待てるように、打ち切りは最後に頼んだときから数える）
 // rig: 人型で、骨入れを通す / rigTask: 骨入れを頼んだ番号 / rigAt: 骨入れを頼んだ日時（打ち切りは、これも最後に頼んだときとして数える）
-export type Model3dJob = { sizeCm: number | null; gen?: string; conv?: string; call?: number; at?: string; convAt?: string; tries?: number; rig?: true; rigTask?: string; rigAt?: string };
+// motion: 人の動き（preset: Tripo の用意された動きの名前 / rigTask: 当てる体の骨入れの番号）。gen に、動きを当てる作業の番号が入る。骨入れ・変換はしない
+export type Model3dJob = { sizeCm: number | null; gen?: string; conv?: string; call?: number; at?: string; convAt?: string; tries?: number; rig?: true; rigTask?: string; rigAt?: string; motion?: { preset: string; rigTask: string } };
 
 // 「要る画像」の1件から、3Dモデルの頼みを読む。model3d: true でなければ null
 export function parseModel3d(o: Record<string, unknown>): Model3dJob | null {
@@ -72,10 +80,16 @@ export function model3dOf(v: string | null): Model3dJob | null {
     const call = typeof o.call === "number" && Number.isInteger(o.call) ? o.call : undefined;
     const tries = typeof o.tries === "number" && Number.isInteger(o.tries) && o.tries > 0 ? o.tries : undefined;
     return { sizeCm, gen: optStr(o.gen), conv: optStr(o.conv), call, at: optStr(o.at), ...(optStr(o.convAt) ? { convAt: optStr(o.convAt) } : {}), ...(tries ? { tries } : {}),
-      ...(o.rig === true ? { rig: true as const } : {}), ...(optStr(o.rigTask) ? { rigTask: optStr(o.rigTask) } : {}), ...(optStr(o.rigAt) ? { rigAt: optStr(o.rigAt) } : {}) };
+      ...(o.rig === true ? { rig: true as const } : {}), ...(optStr(o.rigTask) ? { rigTask: optStr(o.rigTask) } : {}), ...(optStr(o.rigAt) ? { rigAt: optStr(o.rigAt) } : {}), ...motionOfJob(o.motion) };
   } catch {
     return null;
   }
+}
+
+function motionOfJob(v: unknown): { motion?: { preset: string; rigTask: string } } {
+  if (!v || typeof v !== "object") return {};
+  const m = v as Record<string, unknown>;
+  return typeof m.preset === "string" && /^preset:[a-z_]+$/.test(m.preset) && typeof m.rigTask === "string" && m.rigTask ? { motion: { preset: m.preset, rigTask: m.rigTask } } : {};
 }
 
 export const tripoConfigured = (): boolean => !!process.env.TRIPO_API_KEY;
@@ -156,6 +170,11 @@ export async function tripoRig(f: typeof fetch, genTaskId: string): Promise<stri
   return taskIdOf(await tripoCall(f, "/animations/rig", { input: genTaskId, model: MODEL3D_RIG_MODEL, rig_type: "biped", spec: "mixamo", out_format: "glb" }));
 }
 
+// 用意された動きを、骨入れした体に当てる（骨入れの作業の番号だけを入力にとる。形なしの動きだけの GLB で受け取る。その場で動く形にはしない）
+export async function tripoRetarget(f: typeof fetch, rigTaskId: string, preset: string): Promise<string> {
+  return taskIdOf(await tripoCall(f, "/animations/retarget", { input: rigTaskId, animation: preset, out_format: "glb", export_with_geometry: false }));
+}
+
 // 小さくする変換（1つの .glb・テクスチャ 1024 の JPEG を中に埋め込む・拡張なし）。人型は、骨入れの番号を渡す（骨は残る）
 export async function tripoConvert(f: typeof fetch, taskId: string): Promise<string> {
   return taskIdOf(await tripoCall(f, "/models/convert", { input: taskId, format: "GLTF", texture_size: 1024, texture_format: "JPEG" }));
@@ -203,7 +222,7 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
   const f = c.fetchImpl ?? fetch;
   const now = c.now ?? Date.now;
   const sleep = c.sleep ?? ((ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)));
-  const label = `3Dモデル「${w.name}」`;
+  const label = `${w.model3d && model3dOf(w.model3d)?.motion ? "動き" : "3Dモデル"}「${w.name}」`;
   const finish = (status: "done" | "failed" | "skipped", error: string | null) =>
     db().prepare("UPDATE asset_wants SET status = ?, error = ?, done_at = datetime('now'), model3d = ? WHERE id = ?").run(status, error, job ? model3dText(job) : w.model3d, w.id);
   const fail = (status: "skipped" | "failed", why: string): Model3dStep => {
@@ -213,15 +232,17 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
   };
   const job = model3dOf(w.model3d);
   if (!job) return fail("failed", "頼んだ中身（model3d）を読めませんでした");
+  const purpose = job.motion ? MOTION_PURPOSE : MODEL3D_PURPOSE;
   const save = () => db().prepare("UPDATE asset_wants SET model3d = ? WHERE id = ?").run(model3dText(job), w.id);
   const back = (): Model3dStep => { db().prepare("UPDATE asset_wants SET status = 'waiting', claimed_at = NULL, model3d = ? WHERE id = ?").run(model3dText(job), w.id); return "wait"; };
   // 実際にかかった額に直す（生成が失敗した・変換の前で止めた）
   // 足し引きの端数（0.65000000000000002 など）を残さない
   const setCost = (usd: number) => { if (job.call) db().prepare("UPDATE ai_calls SET cost_usd = ? WHERE id = ?").run(Math.round(usd * 100) / 100, job.call); };
   // ここまでに頼んだ分（生成・骨入れ・変換）の額。最後の段が引かれない終わり方なら、その段を除く
-  const spent = (): number => MODEL3D_GEN_USD + (job.rigTask ? MODEL3D_RIG_USD : 0) + (job.conv ? MODEL3D_CONV_USD : 0);
-  const lastStageUsd = (): number => (job.conv ? MODEL3D_CONV_USD : job.rigTask ? MODEL3D_RIG_USD : MODEL3D_GEN_USD);
-  const stageName = (): string => (job.conv ? "変換" : job.rigTask ? "骨入れ" : "生成");
+  // 動きは1段だけ（当てる作業）
+  const spent = (): number => (job.motion ? MOTION_USD : MODEL3D_GEN_USD + (job.rigTask ? MODEL3D_RIG_USD : 0) + (job.conv ? MODEL3D_CONV_USD : 0));
+  const lastStageUsd = (): number => (job.motion ? MOTION_USD : job.conv ? MODEL3D_CONV_USD : job.rigTask ? MODEL3D_RIG_USD : MODEL3D_GEN_USD);
+  const stageName = (): string => (job.motion ? "動き" : job.conv ? "変換" : job.rigTask ? "骨入れ" : "生成");
   const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
 
   const deadline = c.until ?? now() + (c.waitMs ?? MODEL3D_WAIT_MS);
@@ -234,10 +255,11 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     if (!publishingConfigured()) return fail("skipped", "素材を置く場所（Supabase）の設定がありません");
     if (!getProject(w.project_id)) return fail("skipped", "案件がありません");
     // 数は、引かれた分だけ数える（Tripo で失敗・取り消しになったものは、引かれないので数えない）
-    const perProject = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE project_id = ? AND purpose = ? AND cost_usd > 0").get(w.project_id, MODEL3D_PURPOSE) as { n: number }).n;
-    if (perProject >= s.model3dPerProject) return fail("skipped", `1つの案件で作る3Dモデルの上限（${s.model3dPerProject}体）に達しました`);
-    const perDay = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE purpose = ? AND cost_usd > 0 AND at >= datetime('now', '-1 day')").get(MODEL3D_PURPOSE) as { n: number }).n;
-    if (perDay >= s.model3dPerDay) return fail("skipped", `1日に作る3Dモデルの上限（${s.model3dPerDay}体）に達しました`);
+    const perProject = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE project_id = ? AND purpose = ? AND cost_usd > 0").get(w.project_id, purpose) as { n: number }).n;
+    const projectMax = job.motion ? MOTION_PER_PROJECT : s.model3dPerProject;
+    if (perProject >= projectMax) return fail("skipped", `1つの案件で作る${job.motion ? "動き" : "3Dモデル"}の上限（${projectMax}${job.motion ? "本" : "体"}）に達しました`);
+    const perDay = (db().prepare("SELECT COUNT(*) AS n FROM ai_calls WHERE purpose = ? AND cost_usd > 0 AND at >= datetime('now', '-1 day')").get(purpose) as { n: number }).n;
+    if (perDay >= s.model3dPerDay) return fail("skipped", `1日に作る${job.motion ? "動き" : "3Dモデル"}の上限（${s.model3dPerDay}${job.motion ? "本" : "体"}）に達しました`);
     // 開発待ちが終わったものは、予算や締め切りで待たせずに終える（PR #560 の ai-review の指摘）
     if (!c.open()) return fail("skipped", "開発待ちが終わりました");
     // 予算: 1体分を足しても月の上限に収まるときだけ頼む。収まらなければ、作る前に戻して待つ（画像と同じ）
@@ -250,7 +272,7 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     slot = c.take ? c.take() : 1;
     if (!slot) return back();
     try {
-      job.gen = await tripoGenerate(f, w.prompt, !!job.rig);
+      job.gen = job.motion ? await tripoRetarget(f, job.motion.rigTask, job.motion.preset) : await tripoGenerate(f, w.prompt, !!job.rig);
     } catch (e) {
       // 混み合い（429・5xx）で受け付けられなかったときは、次の見回りで頼み直す（何回か続いたら諦める）
       if (e instanceof TripoTransient && !e.unsure && (job.tries ?? 0) + 1 < MODEL3D_CREATE_TRIES) { job.tries = (job.tries ?? 0) + 1; return back(); }
@@ -262,10 +284,10 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
       job.at = new Date(now()).toISOString();
       job.tries = undefined;
       job.call = Number(db().prepare("INSERT INTO ai_calls (project_id, purpose, model_id, input_tokens, output_tokens, cost_usd, error) VALUES (?, ?, ?, 0, 0, ?, NULL)")
-        .run(w.project_id, MODEL3D_PURPOSE, MODEL3D_CALL_ID, model3dUsd(job)).lastInsertRowid);
+        .run(w.project_id, purpose, MODEL3D_CALL_ID, model3dUsd(job)).lastInsertRowid);
       save();
     })();
-    logEvent(w.project_id, "ai", "asset-want", `Tripo に${label}${job.rig ? "（人型・骨入り）" : ""}を頼みました（約${Math.round(model3dUsd(job) * s.usdJpy)}円。でき上がるまで数分）`);
+    logEvent(w.project_id, "ai", "asset-want", `Tripo に${label}${job.motion ? `（用意された動き ${job.motion.preset}）` : job.rig ? "（人型・骨入り）" : ""}を頼みました（約${Math.round(model3dUsd(job) * s.usdJpy)}円。でき上がるまで数分）`);
   }
 
   // 通信の待ち時間も、締め切りまでの残りに収める（様子を見に行く前に締め切りを見ているので、残りは正。短すぎて何もできないことがないよう、1秒は待つ。PR #560 の「あとで直す」）
@@ -279,7 +301,8 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
     if (!c.open()) { setCost(spent()); return fail("skipped", "作っている間に、開発待ちが終わりました"); }
     if (getSettings().killSwitch) return back();
     // 「要る画像を自動で作る」を切ったら、変換を頼まずにやめる（もう頼んだ変換は、追加で払わないので取って入れる。ツールづくりを待たせ続けないよう、戻さずに終える）
-    if (!job.conv && !getSettings().assetImagesAuto) { setCost(spent()); return fail("skipped", "設定の「要る画像を自動で作る」がオフになったので、変換を頼まずにやめました"); }
+    // 動きは頼んだ時点で払い終えているので、取って入れる
+    if (!job.conv && !job.motion && !getSettings().assetImagesAuto) { setCost(spent()); return fail("skipped", "設定の「要る画像を自動で作る」がオフになったので、変換を頼まずにやめました"); }
     return null;
   };
   // もう頼んであるもの: 開発待ち・緊急停止・設定・キーを見てから（Tripo を呼ばずに終えられるものは枠を使わない）、枠を取る
@@ -318,9 +341,9 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
       if (stop2) return stop2;
       if (now() > deadline) return back();
       // 変換を頼む通信を待ち切る残りがなければ、次の見回りで頼む（生成の番号は残っているので、次は様子を1回見てすぐ頼む）
-      if (!job.conv && now() + TIMEOUT_MS > deadline) return back();
+      if (!job.conv && !job.motion && now() + TIMEOUT_MS > deadline) return back();
       // 人型は、変換の前に骨入れを頼む（30分を過ぎてから生成ができていても頼む。変換と同じく、払った生成を捨てないため）
-      if (job.rig && !job.rigTask) {
+      if (!job.motion && job.rig && !job.rigTask) {
         try {
           job.rigTask = await tripoRig(f, job.gen!);
         } catch (e) {
@@ -333,7 +356,7 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
         save();
         continue;
       }
-      if (!job.conv) {
+      if (!job.motion && !job.conv) {
         // 30分を過ぎてから生成ができていても、変換は頼む（生成の分はもう払っているので、捨てるより変換して使う）
         try {
           job.conv = await tripoConvert(f, job.rigTask ?? job.gen!);
@@ -356,9 +379,17 @@ export async function stepModel3d(w: Row, c: Model3dOpts): Promise<Model3dStep> 
         const stop3 = gate();
         if (stop3) return stop3;
         const note = job.sizeCm ? (w.use ? `${w.use}（実物で約${job.sizeCm}cm）` : `実物で約${job.sizeCm}cm`) : w.use;
-        const made = await addToolAsset(w.project_id, w.name, bytes.toString("base64"), { kind: "asset", note, credit: MODEL3D_CREDIT, source: "model3d", prompt: w.prompt, guard: still });
+        const made = await addToolAsset(w.project_id, w.name, bytes.toString("base64"), { kind: "asset", note, credit: job.motion ? motionCredit(job.motion.preset) : MODEL3D_CREDIT, source: "model3d", prompt: w.prompt, guard: still });
         db().prepare("UPDATE asset_wants SET result = ? WHERE id = ?").run(assetVersionId(made), w.id);
         finish("done", null);
+        // 骨入りの人型と動きは、案件をまたいで使える棚にも置く（1/2 に運営者が決めた。置けなくても、案件の素材はそのまま使える）
+        if (job.rig || job.motion) {
+          try {
+            putOnShelf(w.project_id, w.name, { by: "system", ...(job.motion ? { spec: { rig: "mixamo" as const, motion: job.motion.preset } } : {}) });
+          } catch (e) {
+            logEvent(w.project_id, "system", "tool-asset", `${label}を、棚に置けませんでした: ${msg(e)}`);
+          }
+        }
         return "done";
       } catch (e) {
         // 入れる途中で止まったときも、開発待ちが終わったのか、緊急停止なのかを分けて扱う

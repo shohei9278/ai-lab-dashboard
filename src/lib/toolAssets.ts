@@ -19,7 +19,7 @@ import {
 // - 作る側（ツールと設計書のルーティン）は、入口（/api/tool-jobs・/api/design-jobs）から、素材も見本も画像そのものを取れる
 
 // source: human = 運営者が入れた / ai = 画像AIで作った（assetImages.ts）/ stock = Poly Haven から取った（stockAssets.ts）。prompt: 画像AIで作ったときの指示文
-export type AssetSource = "human" | "ai" | "stock" | "model3d";
+export type AssetSource = "human" | "ai" | "stock" | "model3d" | "shelf"; // shelf: 案件をまたいで使える棚から写した（assetShelf.ts）
 // credit: 入手先と権利の表示（例: Poly Haven・CC0 / 作者名・CC-BY 4.0 / 自作）。紹介ページに出す
 export type ToolAsset = { name: string; url: string; type: string; bytes: number; at: string; kind: ToolAssetKind; note: string | null; file: string | null; source: AssetSource; prompt: string | null; credit: string | null };
 
@@ -397,8 +397,10 @@ export function removeToolAsset(projectId: number, name: string): void {
 }
 
 // 運営者の画面（開発のカード・案件の画面）に渡す一覧
-export function panelAssets(projectId: number): { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai: boolean; credit: string | null; file3d: boolean }[] {
-  return toolAssets(projectId).map((a) => ({ name: a.name, url: a.url, bytes: a.bytes, kind: a.kind, note: a.note, ai: a.source === "ai", credit: a.credit, file3d: isFileType(a.type) }));
+// shelf: 案件をまたいで使える棚に置いてあれば、その棚の名前（assetShelf.ts。同じ URL を指す1件）
+export function panelAssets(projectId: number): { name: string; url: string; bytes: number; kind: ToolAssetKind; note: string | null; ai: boolean; credit: string | null; file3d: boolean; shelf: string | null }[] {
+  const shelved = new Map((db().prepare("SELECT url, name FROM shelf_assets").all() as { url: string; name: string }[]).map((r) => [r.url, r.name]));
+  return toolAssets(projectId).map((a) => ({ name: a.name, url: a.url, bytes: a.bytes, kind: a.kind, note: a.note, ai: a.source === "ai", credit: a.credit, file3d: isFileType(a.type), shelf: (a.kind === "asset" && shelved.get(a.url)) || null }));
 }
 
 // 版の印（中身の SHA-256 の先頭10文字に、種類と使い道を合わせた印。同じ中身のまま種類・使い道だけを変えても変わる。PR #533 の ai-review の指摘）

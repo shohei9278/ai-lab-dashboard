@@ -10,6 +10,8 @@ import { wellFormed } from "./wellFormed";
 import { fetchStock, parseStock, stockLabel, stockOf, stockText, type StockCache, type StockWant } from "./stockAssets";
 import { MODEL3D_PER_RUN, MODEL3D_PROMPT_MAX, MODEL3D_WAIT_MS, model3dText, parseModel3d, stepModel3d, type Model3dJob } from "./model3dAssets";
 import { TOOL_ASSET_KIND_LABEL, TOOL_ASSET_NOTE_MAX, TOOL_IMAGE_NAME, type ToolAssetKind } from "../../lp-site/src/lp/content";
+import { TRIPO_MOTIONS } from "./tripoMotions";
+import { askMixamo, copyFromShelf, motionOf, motionRoute, motionText, parseMotion, type MotionWant } from "./assetShelf";
 
 // 作る側が要る画像を書き、ダッシュボードが画像AIで作る（段2。12/24 に運営者が決めた。docs/design-tool-assets-2.md）
 // - 設計書（API の AI もルーティンも）が「要る画像」を書くと、開発待ちができたときに頼まれた画像として残る。ツールのルーティンには、作り終えてから頼む
@@ -30,7 +32,9 @@ const SIZES: Record<WantSize, { openai: "1024x1024" | "1024x1536" | "1536x1024";
 };
 // stock: 画像AIで作らず、Poly Haven（CC0）から取るもの（stockAssets.ts。12/25）。そのときの prompt は、画面と経過に出す1行
 // model3d: 画像でなく、Tripo で物の3Dモデル（.glb）を作るもの（model3dAssets.ts。12/26）。prompt は Tripo への文
-export type WantImage = { name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: boolean; prompt: string; base: string | null; stock?: StockWant | null; model3d?: Model3dJob | null };
+// shelf: 案件をまたいで使える棚から写すもの（棚の名前。assetShelf.ts。1/2）。prompt は画面と経過に出す1行
+// motion: 人の動き（当てる体と、合う Tripo の用意された動き。assetShelf.ts。1/2）。prompt は動きの説明（英語。Mixamo で探す言葉にもなる）
+export type WantImage = { name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: boolean; prompt: string; base: string | null; stock?: StockWant | null; model3d?: Model3dJob | null; shelf?: string | null; motion?: MotionWant | null };
 
 // 設計書に書かせる「要る画像」の決まり（devDesignPrompt の出力の形に足す。じっくり案件のツールだけ）
 export const WANT_IMAGES_RULE = `
@@ -66,6 +70,17 @@ images（要る画像。なければ空の配列）: 写真のような質感・
 - 素材に、人の動きを録った動きの GLB（体と同じ骨の名前。運営者が Mixamo などから入れる）があれば、それを再生するのがいちばん自然に動く（読み方は素材の一覧の説明を見る）。動きの GLB がない動き・つなぎは、ツールのコードで骨を回して作る。読み込んだ体の中から、名前で骨を探す（gltf.scene.traverse で isBone のもの。GLTFLoader は名前の「:」を消すので、mixamorig:Hips は mixamorigHips になる）。主な骨: mixamorigHips・Spine・Spine1・Spine2・Neck・Head・LeftShoulder/RightShoulder・LeftArm/RightArm・LeftForeArm/RightForeArm・LeftHand/RightHand・LeftUpLeg/RightUpLeg・LeftLeg/RightLeg・LeftFoot/RightFoot（どれも mixamorig を前に付ける。指の骨もある）。回すときは、読み込んだときの向き（quaternion）を控え、そこに回転を掛けて決める（関節ごとに少しずつ遅らせると自然に動く）
 - 持ち物は、手の骨の子にする（mixamorigRightHand.add(刀)）。同じ体を何体も同時に出すときは、同じ中身を GLTFLoader の parse でもう一度読んで別々に作る（SkeletonUtils は使えない）
 例: {"name":"swordsman","kind":"asset","use":"相手の剣士の体（骨入り）。刀と笠は別に付ける","model3d":true,"rig":true,"size_cm":175,"prompt":"Japanese samurai swordsman in a kimono with wide hanging sleeves and wide pleated hakama trousers, hair tied in a topknot, lean athletic build"}
+案件をまたいで使える素材の棚（下に一覧を出す）にあるもの（骨入りの人型・人の動き・HDR の景色・音）は、作らずに写せる（費用なし。画像AIや Tripo の上限にも数えない）。同じ物が棚にあれば、新しく頼まずに棚から写す
+- 書き方: prompt・size・transparent・base の代わりに shelf: "棚の名前" を書く。kind は "asset"。name は、この作品で読む名前（棚の名前と同じでよい）
+- 読み方は、同じ種類の素材と同じ（3Dモデル・HDR・音は await window.labAssets.file("name")）
+例: {"name":"mannequin","kind":"asset","use":"転ぶ人の体（骨入り）","shelf":"mannequin_wood"}
+人の動き（骨入りの人型に当てる、歩く・よろける・倒れる などの動き）は、棚にあれば shelf で写す。なければ motion: true で頼む
+- 書き方: prompt・size・transparent・base の代わりに motion: true・body（当てる体の name。この作品の骨入りの人型）・tripo を書く。kind は "asset"
+- tripo: Tripo の用意された動き（${TRIPO_MOTIONS.join(" / ")}）のうち、欲しい動きに合うものがあれば、その名前。合うものがなければ書かない
+- prompt: どんな動きかを英語で短く（例: "stumble backward and fall on the back"。Mixamo で探す言葉にもなる）
+- tripo が合えば、ダッシュボードが Tripo で作る（1本 約16円。体の骨入れから7日以内だけ）。合わない・7日を過ぎた体は、運営者に Mixamo から探して入れるよう頼む（すぐには入らないので、その動きはツールのコードで骨を回して作っておく）
+- できた動きは、体と同じ骨の名前の動きの GLB（形なし）。await window.labAssets.file("name") を GLTFLoader の parse で読み、gltf.animations を new THREE.AnimationMixer(体の scene) で再生する
+例: {"name":"fall_back","kind":"asset","use":"後ろに倒れる","motion":true,"body":"mannequin","tripo":"fall","prompt":"stumble backward and fall on the back"}
 実在の人物・既存の作品のキャラクター・ロゴ・商品名は描かせない。画像の中に文字を入れさせない`;
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
@@ -80,6 +95,21 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
     const o = x as Record<string, unknown>;
     // 名前と元にする画像の名前は、切り詰めずに決まりを確かめる（長すぎる名前を切って、別の画像を指さないように。PR #534 の ai-review の指摘）
     const name = str(o.name, 100);
+    // 棚から写すもの: 素材だけ。ほかの作り方とは一緒に使わない
+    if (o.shelf !== undefined) {
+      const shelf = str(o.shelf, 100);
+      if (!TOOL_IMAGE_NAME.test(shelf) || o.model3d !== undefined || o.stock !== undefined || o.motion !== undefined || !TOOL_IMAGE_NAME.test(name) || out.some((w) => w.name === name) || (o.kind !== undefined && o.kind !== "asset")) continue;
+      out.push({ name, kind: "asset", use: str(o.use, TOOL_ASSET_NOTE_MAX) || null, size: "square", transparent: false, prompt: `棚の「${shelf}」を写す`, base: null, shelf });
+      continue;
+    }
+    // 人の動き: 素材だけ。当てる体と、どんな動きか（英語）が要る
+    if (o.motion !== undefined) {
+      const m = parseMotion(o);
+      const prompt = str(o.prompt, MODEL3D_PROMPT_MAX);
+      if (!m || !prompt || o.model3d !== undefined || o.stock !== undefined || !TOOL_IMAGE_NAME.test(name) || m.body === name || out.some((w) => w.name === name) || (o.kind !== undefined && o.kind !== "asset")) continue;
+      out.push({ name, kind: "asset", use: str(o.use, TOOL_ASSET_NOTE_MAX) || null, size: "square", transparent: false, prompt, base: null, motion: m });
+      continue;
+    }
     // Tripo で作る3Dモデル: 素材だけ（見本にしない）。元にする画像・透明・Poly Haven とは一緒に使わない
     if (o.model3d !== undefined) {
       const m = parseModel3d(o);
@@ -118,15 +148,19 @@ export function parseWantImages(v: unknown, max = WANT_DESIGN_MAX): WantImage[] 
 
 // 頼まれた画像として残す（開発待ちと結び付ける。運営者の作り直しは null）
 export function queueWants(projectId: number, approvalId: number | null, wants: WantImage[], source: "design" | "routine" | "redo"): number {
-  const ins = db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, use, size, transparent, prompt, base, stock, model3d) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-  for (const w of wants) ins.run(projectId, approvalId, source, w.name, w.kind, w.use, w.size, w.transparent ? 1 : 0, w.prompt, w.base, w.stock ? stockText(w.stock) : null, w.model3d ? model3dText(w.model3d.rig ? { sizeCm: w.model3d.sizeCm, rig: true } : { sizeCm: w.model3d.sizeCm }) : null);
+  const ins = db().prepare("INSERT INTO asset_wants (project_id, approval_id, source, name, kind, use, size, transparent, prompt, base, stock, model3d, shelf, motion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const w of wants) ins.run(projectId, approvalId, source, w.name, w.kind, w.use, w.size, w.transparent ? 1 : 0, w.prompt, w.base, w.stock ? stockText(w.stock) : null, w.model3d ? model3dText(w.model3d.rig ? { sizeCm: w.model3d.sizeCm, rig: true } : { sizeCm: w.model3d.sizeCm }) : null, w.shelf ?? null, w.motion ? motionText(w.motion) : null);
   const by = source === "design" ? "設計書" : source === "routine" ? "ツールを作るルーティン" : "運営者の作り直し";
-  const drawn = wants.filter((w) => !w.stock && !w.model3d);
+  const drawn = wants.filter((w) => !w.stock && !w.model3d && !w.shelf && !w.motion);
+  const shelves = wants.filter((w) => w.shelf);
+  const motions = wants.filter((w) => w.motion);
   const stocks = wants.filter((w) => w.stock);
   const models = wants.filter((w) => w.model3d);
   if (drawn.length) logEvent(projectId, source === "redo" ? "human" : "ai", "asset-want", `画像AIで作る画像を頼みました（${by}）: ${drawn.map((w) => `${w.name}（${TOOL_ASSET_KIND_LABEL[w.kind]}）`).join("・")}`);
   if (stocks.length) logEvent(projectId, "ai", "asset-want", `Poly Haven（CC0）から取る素材を頼みました（${by}）: ${stocks.map((w) => `${w.name}（${stockLabel(w.stock!)}）`).join("・")}`);
   if (models.length) logEvent(projectId, "ai", "asset-want", `Tripo で作る物の3Dモデルを頼みました（${by}）: ${models.map((w) => w.name).join("・")}`);
+  if (shelves.length) logEvent(projectId, "ai", "asset-want", `棚から写す素材を頼みました（${by}）: ${shelves.map((w) => `${w.name}（棚の「${w.shelf}」）`).join("・")}`);
+  if (motions.length) logEvent(projectId, "ai", "asset-want", `人の動きを頼みました（${by}）: ${motions.map((w) => `${w.name}（体「${w.motion!.body}」${w.motion!.tripo ? `・Tripo の ${w.motion!.tripo}` : "・Tripo に合う動きなし"}）`).join("・")}`);
   return wants.length;
 }
 
@@ -142,7 +176,7 @@ function routineWantsNow(projectId: number, approvalId: number, raw: unknown): (
   const left = WANT_ROUTINE_MAX - used;
   if (left <= 0) throw new Error(`この開発待ちで頼める画像は${WANT_ROUTINE_MAX}枚までです（もう頼み終えています）`);
   const wants = parseWantImages(raw, left);
-  if (!wants.length) throw new Error("want_images は、name（英小文字で始まる24文字まで）と prompt のある画像か、stock: \"polyhaven\"・type・query（texture は map も）のある素材か、model3d: true と prompt のある3Dモデルの配列で送ってください");
+  if (!wants.length) throw new Error("want_images は、name（英小文字で始まる24文字まで）と prompt のある画像か、stock: \"polyhaven\"・type・query（texture は map も）のある素材か、model3d: true と prompt のある3Dモデルか、shelf: \"棚の名前\" か、motion: true・body・prompt のある人の動きの配列で送ってください");
   const from = (db().prepare("SELECT COALESCE(MAX(id), 0) AS m FROM asset_wants").get() as { m: number }).m;
   queueWants(projectId, approvalId, wants, "routine");
   const ids = db().prepare("SELECT id, name FROM asset_wants WHERE approval_id = ? AND id > ? ORDER BY id").all(approvalId, from) as { id: number; name: string }[];
@@ -245,10 +279,15 @@ export function hasClearPixels(b: Buffer): Promise<boolean> {
   });
 }
 
-type WantRow = { id: number; project_id: number; approval_id: number | null; source: string; name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: number; prompt: string; base: string | null; stock: string | null; model3d: string | null };
+type WantRow = { id: number; project_id: number; approval_id: number | null; source: string; name: string; kind: ToolAssetKind; use: string | null; size: WantSize; transparent: number; prompt: string; base: string | null; stock: string | null; model3d: string | null; shelf: string | null; motion: string | null };
 const PURPOSE = "ツールの画像";
 const finish = (id: number, status: "done" | "failed" | "skipped", error: string | null) =>
   db().prepare("UPDATE asset_wants SET status = ?, error = ?, done_at = datetime('now') WHERE id = ?").run(status, error, id);
+// 棚から写す・人の動きの終わりを残す（経過の文は「棚から素材「x」を写せませんでした: 理由」の形）
+const endAs = (from: string, verb: string, w: Pick<WantRow, "id" | "project_id" | "name">, status: "skipped" | "failed", why: string) => {
+  finish(w.id, status, why);
+  logEvent(w.project_id, "system", "asset-want", `${from}${from ? "素材" : ""}「${w.name}」${from ? "を" : "の"}${verb}: ${why}`);
+};
 
 // 頼まれた画像を、古い順に作る（見回りと、頼まれたすぐあとに呼ぶ）。作った数を返す
 // - 設定でオフ・案件の上限・1日の上限・キーや置き場がない・開発待ちが終わった・元にする画像がない: 作らずに skipped か failed にする（ルーティンを待たせ続けないように）
@@ -299,6 +338,37 @@ async function generateNow(o: GenOpts): Promise<number> {
     const open = () => w.approval_id === null || !!db().prepare("SELECT 1 FROM approvals WHERE id = ? AND status = 'pending'").get(w.approval_id);
     // 3Dモデルは、頼んだあとなら費用を直してから終えるので、stepModel3d の中で見る
     if (!w.model3d && !open()) { end("skipped", "開発待ちが終わりました"); continue; }
+    // 棚から写すもの（費用なし。置き場も増えない）
+    if (w.shelf) {
+      if (!s.assetImagesAuto) { endAs("棚から", "写しませんでした", w, "skipped", "設定の「要る画像を自動で作る」がオフです"); continue; }
+      try {
+        const made1 = copyFromShelf(w.project_id, w.shelf, w.name, { note: w.use, guard: open });
+        db().prepare("UPDATE asset_wants SET result = ? WHERE id = ?").run(assetVersionId(made1), w.id);
+        finish(w.id, "done", null);
+        made++;
+      } catch (e) {
+        if (e instanceof AssetGuardError) endAs("棚から", "写しませんでした", w, "skipped", "写している間に、開発待ちが終わりました");
+        else endAs("棚から", "写せませんでした", w, "failed", (e instanceof Error ? e.message : String(e)).slice(0, 300));
+      }
+      continue;
+    }
+    // 人の動き: Tripo の用意された動きで作れるなら、Tripo の3Dモデルと同じ流れに乗せる。作れなければ、運営者に Mixamo を頼む
+    if (w.motion && !w.model3d) {
+      const m = motionOf(w.motion);
+      if (!m) { endAs("", "動きを作れませんでした", w, "failed", "頼んだ中身（motion）を読めませんでした"); continue; }
+      // 当てる体を、同じ案件でまだ作っている（同じ設計書で体も頼んだ）ときは、体ができてから見る
+      if (db().prepare("SELECT 1 FROM asset_wants WHERE project_id = ? AND name = ? AND id < ? AND status IN ('waiting', 'working')").get(w.project_id, m.body, w.id)) { back(); continue; }
+      if (!s.assetImagesAuto) { endAs("", "動きを作りませんでした", w, "skipped", "設定の「要る画像を自動で作る」がオフです"); continue; }
+      const route = motionRoute(w.project_id, m);
+      if (route.via === "none") { endAs("", "動きを作れませんでした", w, "failed", route.why); continue; }
+      if (route.via === "mixamo") {
+        askMixamo(w.project_id, { name: w.name, use: w.use, prompt: w.prompt, body: m.body }, route.why);
+        endAs("", "動きをすぐには作りませんでした", w, "skipped", `${route.why}ので、運営者に Mixamo から探して入れるよう頼みました（入るまでは、ツールのコードで骨を回して作る）`);
+        continue;
+      }
+      w.model3d = model3dText({ sizeCm: null, motion: { preset: route.preset, rigTask: route.rigTask } });
+      db().prepare("UPDATE asset_wants SET model3d = ? WHERE id = ?").run(w.model3d, w.id);
+    }
     // Tripo で作る3Dモデル（画像AIは呼ばない。3Dモデルの数の上限と、月の予算で止まる。途中なら作る前に戻し、次の見回りで続きを見る）
     if (w.model3d) {
       const take = () => (model3dCount >= (o.model3dMax ?? MODEL3D_PER_RUN) ? 0 : ++model3dCount);
