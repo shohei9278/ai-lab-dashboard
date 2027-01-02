@@ -233,8 +233,9 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
     // 時計を止めたまま実時間で待つと、ツールの setTimeout が進まず、押せる前に失敗としていた（提案箱 #325。#126 の第2版）
     const act = async (el: NonNullable<Awaited<ReturnType<typeof find>>>, s: PlayStep, beforeInput?: () => Promise<unknown>) => {
       // 入れる欄は、見えていて書き込めるかで見る（fill には試すだけの形がなく、試しに入れると入力の出来事が起きるため）
+      // 1回の確かめは実時間100msまで（欄がいったん消えると、isEditable は出てくるまで待ち続け、作り直すゲームのタイマーが進まない。PR #612 の ai-review の指摘）
       const ready = s.do === "fill"
-        ? () => el.isEditable().then((ok) => ok && el.isVisible(), () => false)
+        ? () => el.isEditable({ timeout: 100 }).then((ok) => ok && el.isVisible(), () => false)
         : () => el.click({ trial: true, timeout: 100 }).then(() => true, () => false);
       for (let waited = 0; waited < ACT_WAIT_MS && !(await ready()); waited += 100) await tick(100);
       await beforeInput?.();

@@ -303,6 +303,23 @@ b[3].onclick=function(){this.disabled=true;p=0;k++};</script>`;
   assert.equal(byKey(r.checks).repeat, true);
 });
 
+test("本物の Chromium: 入れる欄がゲームのタイマーでいったん消えて作り直されても、時計を進めながら待って入れる（PR #612 の ai-review の指摘）", async (t) => {
+  const browser = await launch();
+  if (typeof browser === "string") return t.skip(browser);
+  await browser.close();
+  // 無効な入力欄を、見つけて待ち始めたあと（ゲームの時間で1500ms後）に取り除き、2500ms後に書き込める欄として作り直すツール
+  const tool = `<div id="box"><input placeholder="名前" disabled></div><button>送る</button><script>
+var box=document.getElementById("box");
+setTimeout(function(){box.innerHTML=""},1500);
+setTimeout(function(){box.innerHTML='<input placeholder="名前">'},2500);
+document.querySelector("button").onclick=function(){window.labScore(null,{item:box.querySelector("input").value})};</script>`;
+  const t0 = Date.now();
+  const r = await playOnce(tool, { fonts: false }, [{ do: "fill", target: "名前", value: "ねこ" } as never, click("送る") as never], 1, { index: 0, name: "作り直し", realMs: 20_000 });
+  assert.equal(r.error, undefined);
+  assert.equal(r.result?.item, "ねこ");
+  assert.ok(Date.now() - t0 < 15_000, "1回ごとの確かめで実時間を待ち続けない");
+});
+
 test("ブラウザを閉じ終えるのが期限を過ぎたら、その回は「時間内に終わらなかった」。集めた数は残す（PR #552・#554 の ai-review の指摘）", async (t) => {
   const fake = { newContext: async () => { throw new Error("試しの失敗"); }, close: () => new Promise(() => undefined) };
   const t0 = Date.now();
