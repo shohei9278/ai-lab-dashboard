@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { db, getSettings, saveSettings } from "../src/lib/db";
 import { WANT_IMAGES_RULE, generateWantedAssets, parseWantImages, queueWants } from "../src/lib/assetImages";
 import { copyFromShelf, motionRoute, putOnShelf, removeFromShelf, rigTaskFresh, shelfAsset, shelfListText } from "../src/lib/assetShelf";
-import { MODEL3D_CREATE_TRIES, MODEL3D_CREDIT, MOTION_PURPOSE, model3dOf, motionCredit } from "../src/lib/model3dAssets";
+import { MODEL3D_CREATE_TRIES, MODEL3D_CREDIT, MOTION_PURPOSE, model3dOf, motionCredit, tripoDownload } from "../src/lib/model3dAssets";
 import { assetVersionId, panelAssets, saveToolAsset, toolAssets, toolCredits } from "../src/lib/toolAssets";
 import { TRIPO_MOTIONS } from "../src/lib/tripoMotions";
 import { devRequestText } from "../src/lib/loop";
@@ -193,6 +193,9 @@ test("人の動き（Tripo）: 体の骨入れの番号に、用意された動�
   assert.deepEqual(calls, [{ purpose: MOTION_PURPOSE, cost_usd: 0.1 }]);
   // 作った動きは棚にも置く（どの動きかと、骨の形を残す）
   assert.deepEqual(shelfAsset("fall_back")?.spec, { rig: "mixamo", motion: "preset:fall" });
+  // 棚から外して置き直しても、どの動きかは残る
+  removeFromShelf("fall_back");
+  assert.deepEqual(putOnShelf(a, "fall_back").spec, { rig: "mixamo", motion: "preset:fall" });
 });
 
 test("人の動き（Mixamo）: 合う用意された動きがない・骨入れから7日を過ぎた体は、Tripo を呼ばずに運営者に頼む（ツールづくりは待たせない）", async () => {
@@ -326,4 +329,11 @@ test("人の動き: Tripo が混み合い（429）を返し続けたら、頼み
   });
   assert.equal(wantOf(a).status, "failed");
   assert.equal(rounds, MODEL3D_CREATE_TRIES);
+});
+
+test("Tripo の置き場: 文書の例の cdn.tripo3d.ai からも取れる。ほかの場所・http は取らない", async () => {
+  const f = (async () => new Response(new Uint8Array(miniGlb()))) as unknown as typeof fetch;
+  assert.ok((await tripoDownload(f, "https://cdn.tripo3d.ai/output/animated.glb")).length > 0);
+  await assert.rejects(tripoDownload(f, "https://example.com/animated.glb"), /決めた置き場/);
+  await assert.rejects(tripoDownload(f, "http://cdn.tripo3d.ai/output/animated.glb"), /決めた置き場/);
 });

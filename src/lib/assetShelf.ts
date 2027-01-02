@@ -62,6 +62,19 @@ export function rigOfBody(projectId: number, body: ToolAsset): { rigTask: string
   }
   return null;
 }
+// 今の素材の版を Tripo で作ったときの、動きの名前（棚から外して置き直しても、どの動きかを棚に残すため）。なければ null
+export function motionOfAsset(projectId: number, a: ToolAsset): string | null {
+  const version = assetVersionId(a);
+  if (!version) return null;
+  const rows = db().prepare("SELECT model3d FROM asset_wants WHERE project_id = ? AND name = ? AND status = 'done' AND model3d IS NOT NULL AND result = ? ORDER BY id DESC").all(projectId, a.name, version) as { model3d: string }[];
+  for (const r of rows) {
+    try {
+      const j = JSON.parse(r.model3d) as { motion?: { preset?: unknown } };
+      if (typeof j.motion?.preset === "string") return j.motion.preset;
+    } catch { /* 読めない記録は飛ばす */ }
+  }
+  return null;
+}
 // 骨入れの番号が、まだ Tripo で使えるか
 export const rigTaskFresh = (rigAt: string, now = Date.now()): boolean => {
   const t = Date.parse(rigAt);
@@ -92,8 +105,10 @@ export function putOnShelf(projectId: number, assetName: string, o: { shelfName?
   if (!TOOL_IMAGE_NAME.test(name)) throw new Error("棚の名前は、英小文字で始まる英小文字・数字・_ の24文字までにしてください");
   if (shelfAsset(name)) throw new Error(`棚に、同じ名前「${name}」の別のものがあります`);
   // 人型は、骨入れの番号も残す（棚から写した体にも、Tripo の用意された動きを当てられるように。7日まで）
+  // Tripo で作った動きは、どの動きかも残す（自動で置いたときと同じ形）
   const rig = o.spec === undefined ? rigOfBody(projectId, a) : null;
-  const spec: ShelfSpec | null = o.spec !== undefined ? o.spec : rig ? { rig: "mixamo", ...rig } : null;
+  const motion = o.spec === undefined && !rig ? motionOfAsset(projectId, a) : null;
+  const spec: ShelfSpec | null = o.spec !== undefined ? o.spec : rig ? { rig: "mixamo", ...rig } : motion ? { rig: "mixamo", motion } : null;
   db().prepare("INSERT INTO shelf_assets (name, url, type, bytes, note, credit, spec, from_project) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
     .run(name, a.url, a.type, a.bytes, a.note, a.credit, spec ? JSON.stringify(spec) : null, projectId);
   logEvent(projectId, o.by ?? "human", "tool-asset", `素材「${a.name}」を、案件をまたいで使える棚に「${name}」として置きました`);

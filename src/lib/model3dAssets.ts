@@ -20,6 +20,8 @@ import { putOnShelf } from "./assetShelf";
 const API = "https://openapi.tripo3d.ai/v3";
 // GLB を取るのは Tripo の置き場だけ（返事に別の場所が入っていても取りに行かない）
 const FILE_HOST = "openapi-dl.data.tripo3d.com";
+// Tripo の文書の、動きを当てた結果の例は cdn.tripo3d.ai を指している（1/2 に読んだ。本番でどちらが返るかは、まだ確かめていない）。どちらも Tripo の置き場なので取ってよい
+const FILE_HOSTS = new Set([FILE_HOST, "cdn.tripo3d.ai"]);
 export const MODEL3D_MODEL = "v3.5-20261108";
 // ai_calls に残す名前（費用の一覧に「Tripo（3Dモデル）」と出す。models.ts の modelInfo）
 export const MODEL3D_CALL_ID = "tripo-3d";
@@ -194,7 +196,7 @@ export async function tripoTask(f: typeof fetch, id: string, timeoutMs = TIMEOUT
 export async function tripoDownload(f: typeof fetch, url: string, timeoutMs = 60_000): Promise<Buffer> {
   let u: URL;
   try { u = new URL(url); } catch { throw new Error("Tripo の返した GLB の場所を読めませんでした"); }
-  if (u.protocol !== "https:" || u.hostname !== FILE_HOST) throw new Error(`Tripo の返した GLB が、決めた置き場（${FILE_HOST}）にありません`);
+  if (u.protocol !== "https:" || !FILE_HOSTS.has(u.hostname)) throw new Error(`Tripo の返した GLB が、決めた置き場（${[...FILE_HOSTS].join("・")}）にありません`);
   let r: Response;
   try {
     r = await f(u.toString(), { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
