@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
 import { db } from "../src/lib/db";
-import { IDEA_LIBS_RULE, PHYSICS_RULE, isReview, reviewChecked, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
+import { IDEA_LIBS_RULE, PHYSICS_RULE, THREE_LOOK_RULE, isReview, reviewChecked, staticToolIssues, toolReviewSystem, toolRules } from "../src/lib/loop";
 import { libWishSummary, recordToolLibWishes, toolLibWishes } from "../src/lib/libWishes";
 import { launch } from "../src/lib/freePage";
 import { wrapToolHtml } from "../lp-site/src/lp/toolHtml";
@@ -325,6 +325,24 @@ test("物理を使うときの作り方を、ツールを作る決まりに渡�
   assert.match(PHYSICS_RULE, /前の刻みと今の刻みの位置を結んだ線が、その所と交わるか/);
   assert.match(PHYSICS_RULE, /当たりの形は、見た目の絵の輪郭に合わせる/);
   assert.match(r, /planck（planck 1\.5\.1。2D の物理（Box2D/);
+});
+
+test("立体（three）で作るときの見た目の決まりを、どの作る決まりにも渡す（1/2）", () => {
+  for (const r of [toolRules(null), toolRules(null, true, "ゲーム"), toolRules({ data: null })]) assert.ok(r.includes(THREE_LOOK_RULE));
+  // ライブラリの決まりの中で、物理の作り方の後ろに、同じ深さの項目として置く
+  const r = toolRules(null);
+  const physics = r.indexOf(PHYSICS_RULE);
+  assert.ok(physics >= 0 && r.indexOf(THREE_LOOK_RULE) > physics);
+  assert.match(THREE_LOOK_RULE, /^ {2}- 立体（three）で作るときの見た目:\n/);
+  assert.match(THREE_LOOK_RULE, /1つずつ大きさ・向き・欠け方・色の濃さを少しずつ変え/);
+  assert.match(THREE_LOOK_RULE, /揺れ始めの時間をずらす/);
+  assert.match(THREE_LOOK_RULE, /画面に映らない所に置いた物の、影や映り込みだけ/);
+  assert.match(THREE_LOOK_RULE, /金属・ガラス・濡れた物・つやのある物が主役なら、three_addons の景色の映り込み（RoomEnvironment）/);
+  assert.match(THREE_LOOK_RULE, /1つの定数で外せる/);
+  assert.match(THREE_LOOK_RULE, /同じカメラの位置で見た目と1秒のコマ数を比べ/);
+  // 名前を挙げたライブラリと部品が、使える一覧にある（消えたのに指示だけ残らないように）
+  assert.ok(TOOL_LIB_NAMES.includes("three_addons"));
+  assert.ok(TOOL_LIBS.three_addons.entries?.includes("environments/RoomEnvironment"));
 });
 
 test("ツールのチェックの AI に、枠が hidden を必ず効かせることを伝える（提案箱 #152・#79 で、枠を知らずに「消えない」と止めた）", () => {
