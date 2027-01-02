@@ -76,6 +76,7 @@ test("設計書のルーティン: 設計を直す指示は、API で書かず�
     assert.equal(cards.length, 1);
     assert.match((JSON.parse(cards[0].payload) as { design: string }).design, /1万箱を計算した/);
     assert.equal((await post(j.id, key, { design: "もう一度", idea: null })).status, 404); // 2回は入れられない
+    assert.equal(apiCalls, 0);
   } finally {
     globalThis.fetch = keep;
   }
