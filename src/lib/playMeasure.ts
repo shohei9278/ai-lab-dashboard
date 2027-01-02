@@ -31,6 +31,8 @@ export const MEASURE_SECONDS_MAX = 60;
 const RUNS_MIN: Record<MeasureKind, number> = { skill: 3, luck: 1, chill: 1, guess: 3 };
 // 最後の操作のあと、結果を待つ長さ（ゲームの中の時間）
 export const RESULT_WAIT_MS = 15_000;
+// 押す・入れる所が押せるようになるまで待つ長さ（ゲームの時間。提案箱 #325）
+const ACT_WAIT_MS = 3000;
 // 合否の線
 export const WAIT_OK_MS = 5_000;
 export const LUCK_WAIT_MAX_MS = 6_000;
@@ -227,6 +229,20 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
     let inputStart = 0;
     const now = () => pg.evaluate(() => Date.now());
     const mark = async () => { lastPos = await pg.evaluate(() => (window as unknown as { __m: unknown[] }).__m.length); return now(); };
+    // 押す・入れる: 押せるようになるまで（結果のあと少しして出る「もう1本」など）、ゲームの時計を進めながら待つ。
+    // 時計を止めたまま実時間で待つと、ツールの setTimeout が進まず、押せる前に失敗としていた（提案箱 #325。#126 の第2版）
+    const act = async (el: NonNullable<Awaited<ReturnType<typeof find>>>, s: PlayStep, beforeInput?: () => Promise<unknown>) => {
+      // 入れる欄は、見えていて書き込めるかで見る（fill には試すだけの形がなく、試しに入れると入力の出来事が起きるため）
+      // 1回の確かめは実時間100msまで（欄がいったん消えると、isEditable は出てくるまで待ち続け、作り直すゲームのタイマーが進まない。PR #612 の ai-review の指摘）
+      const ready = s.do === "fill"
+        ? () => el.isEditable({ timeout: 100 }).then((ok) => ok && el.isVisible(), () => false)
+        : () => el.click({ trial: true, timeout: 100 }).then(() => true, () => false);
+      for (let waited = 0; waited < ACT_WAIT_MS && !(await ready()); waited += 100) await tick(100);
+      await beforeInput?.();
+      // 期限まで押せなかったときは、今までと同じく、押せなかった理由（Playwright の言葉）で止まる
+      if (s.do === "fill") await el.fill(s.value ?? "", { timeout: 2000 });
+      else await el.click({ timeout: 2000 });
+    };
     // 1つの手順を遊ぶ。track: 結果を待つ操作として記録する（もう一回始める手順は記録しない）。対象が見つからなければ理由を返す
     const doStep = async (s: PlayStep, track: boolean): Promise<string | null> => {
       if (s.do === "wait") { await tick(s.ms ?? 800); return null; }
@@ -236,16 +252,15 @@ async function playIn(browser: Browser, html: string, env: ToolEnv, steps: PlayS
       let before: Buffer | null = null;
       if (track && o.watchResponse) {
         await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => undefined);
-        before = await shot();
+        // 押す・入れるときは、押せるようになるのを待ったあとに撮る（待つ間に出たボタンなどを応えに数えない）
+        if (s.do === "drag") before = await shot();
       }
       if (!track) {
-        if (s.do === "fill") await el.fill(s.value ?? "", { timeout: 2000 });
-        else if (s.do === "click") await el.click({ timeout: 2000 });
+        if (s.do === "fill" || s.do === "click") await act(el, s);
         else await drag(pg, frame, el, s, tick);
       }
       // 待ち時間の起点は、操作を入れた時刻（画面の変化を見るための待ちは含めない。PR #552 の ai-review の指摘）
-      else if (s.do === "fill") { lastInput = inputStart = await mark(); await el.fill(s.value ?? "", { timeout: 2000 }); }
-      else if (s.do === "click") { lastInput = inputStart = await mark(); await el.click({ timeout: 2000 }); }
+      else if (s.do === "fill" || s.do === "click") await act(el, s, async () => { if (o.watchResponse) before = await shot(); lastInput = inputStart = await mark(); });
       else {
         // ドラッグは、押してから離すまでを1つの操作として扱う（なぞっている途中で決まった結果も、結果にする。PR #552 の ai-review の指摘）
         lastPos = await pg.evaluate(() => (window as unknown as { __m: unknown[] }).__m.length);
